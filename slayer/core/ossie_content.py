@@ -14,7 +14,7 @@ TEMPORAL_DATATYPES = frozenset({"Date", "Time", "DateTime", "DateTimeTz"})
 class AIContextObject(BaseModel):
     """Ossie's structured ``ai_context``; any other key is kept as given."""
 
-    model_config = ConfigDict(extra="allow", strict=True)
+    model_config = ConfigDict(extra="allow", strict=True, frozen=True)
 
     instructions: str | None = None
     synonyms: list[str] | None = None
@@ -27,19 +27,23 @@ AIContext = str | AIContextObject
 class Dimension(BaseModel):
     """Ossie's field ``dimension``: ``is_time``, the time role flag."""
 
-    model_config = ConfigDict(extra="forbid", strict=True)
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
     is_time: bool | None = None
 
 
 def ai_context_data(value: AIContext | None) -> str | dict[str, Any] | None:
-    """``value`` as Ossie writes it."""
-    return value.model_dump(mode="json", exclude_none=True) if isinstance(value, AIContextObject) else value
+    """``value`` as Ossie writes it: unset declared keys dropped, every other key kept as given."""
+    if not isinstance(value, AIContextObject):
+        return value
+    return {k: v for k, v in value.model_dump(mode="json").items() if v is not None or k not in AIContextObject.model_fields}
 
 
 def ai_instructions(value: AIContext | None) -> str | None:
     """The instructions of ``value``: the whole string form, else its ``instructions``."""
-    return value if isinstance(value, str) else (value.instructions if value is not None else None)
+    if value is None or isinstance(value, str):
+        return value
+    return value.instructions
 
 
 class OSIAIContextObject(BaseModel):

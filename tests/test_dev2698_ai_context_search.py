@@ -6,14 +6,28 @@ show instructions beside each description (search hits); › A model's instructi
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
+from slayer.inspect.service import InspectService
 from slayer.search.retrievers.tantivy import TantivyRetriever
 from slayer.search.service import SearchHit, SearchService
 from slayer.storage.base import StorageBackend
-from tests._dev2243_fixtures import DS, dataset, document_engine, document_text, field, metric, relationship
+from tests._dev2243_fixtures import (
+    DS,
+    dataset,
+    document_engine,
+    document_text,
+    field,
+    make_storage,
+    metric,
+    place_document,
+    relationship,
+)
 from tests._dev2698_fixtures import BACKENDS, TABLES, labelled
 
 NOTE = field("note", description="free text, sometimes mentions turnover")
@@ -161,6 +175,28 @@ async def test_a_search_hit_carries_the_instructions(compact: bool) -> None:
     assert getattr(amount, "instructions") == "net of refunds"
     assert "all amounts are in cents" not in (amount.text or "")
     assert "all amounts are in cents" not in (amount.description or "")
+
+
+@pytest.mark.parametrize("entity", ["orders", "orders.amount", "orders.revenue"])
+async def test_a_named_entity_hit_carries_the_instructions(entity: str) -> None:
+    doc = _orders_doc(orders_context={"instructions": "read carefully"}, amount_context="read carefully",
+                      revenue_context={"instructions": "read carefully"})
+    async with document_engine(documents=(doc,), tables=TABLES) as engine:
+        response = await SearchService(storage=engine.storage).search(entities=[f"{DS}.{entity}"])
+    assert _hit(response.results, f"{DS}.{entity}").instructions == "read carefully"
+
+
+@pytest.mark.filterwarnings("ignore:skipped stored semantic model")
+async def test_a_non_string_document_description_is_read_as_absent(tmp_path: Path) -> None:
+    doc = yaml.safe_load(_orders_doc(root_context={"instructions": "zebra rules"}))
+    place_document(tmp_path, yaml.safe_dump({**doc, "description": {"en": "zebra"}}), name=doc["name"])
+    storage = make_storage("yaml", tmp_path)
+    hits = (await SearchService(storage=storage).search(question="zebra", max_results=50)).results
+    [model] = [h for h in hits if h.kind == "semantic_model"]
+    assert (model.description, model.instructions) == (None, "zebra rules")
+    shown = await InspectService(storage=storage).inspect(reference=f"{DS}.{doc['name']}", entity_type="semantic_model",
+                                                          descriptions_max_chars=3, format="json")
+    assert json.loads(shown)["description"] is None
 
 
 async def test_a_hit_without_instructions_carries_none() -> None:

@@ -19,11 +19,11 @@ from pydantic import BaseModel
 
 from slayer.core.ossie_content import AIContext, ai_instructions
 from slayer.core.relationship_walker import addressable_token, neighbors
-from slayer.core.models import SlayerDataset, field_type_text
+from slayer.core.models import SlayerDataset, field_type_text, listed
 from slayer.core.semantic_model import ModelScopedMetric
 from slayer.core.document_text import parse_document_text
 from slayer.core.errors import OssieDocumentInvalidError, UnreadableDocumentError
-from slayer.search.render import document_ai_context, expression_text
+from slayer.search.render import document_ai_context, document_description, expression_text
 from slayer.storage.base import StorageBackend
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
 from slayer.inspect.dataset_render import (
@@ -51,9 +51,7 @@ async def model_summaries(storage: StorageBackend, data_source: str) -> list[Mod
         except (UnreadableDocumentError, OssieDocumentInvalidError):
             doc = {}
         doc = doc if isinstance(doc, dict) else {}
-        description = doc.get("description")
-        out.append(ModelSummary(name=name, description=description if isinstance(description, str) else None,
-                                ai_context=document_ai_context(doc)))
+        out.append(ModelSummary(name=name, description=document_description(doc), ai_context=document_ai_context(doc)))
     return out
 
 
@@ -167,6 +165,26 @@ def _inherited_lines(m: SlayerDataset, errors: Mapping[str, str]) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
+async def render_datasource_summary(
+    *,
+    storage: StorageBackend,
+    datasource_name: str,
+    datasets: list[SlayerDataset],
+    fmt: str,
+    compact: bool,
+    descriptions_max_chars: int | None = None,
+    inherited_errors: Mapping[str, str] | None = None,
+) -> str:
+    """``datasets_summary`` of a datasource from its read ``datasets`` and what its storage holds besides them."""
+    return render_datasets_summary(
+        datasource_name=datasource_name, datasets=datasets, fmt=fmt, compact=compact,
+        descriptions_max_chars=descriptions_max_chars, inherited_errors=inherited_errors,
+        model_metrics=[m for m in await storage.list_model_scoped_metrics(datasource_name) if listed(m)],
+        ignored=await storage.ignored_entities(datasource_name),
+        semantic_models=await model_summaries(storage, datasource_name),
+    )
+
+
 def render_datasets_summary(
     *,
     datasource_name: str,
@@ -194,7 +212,7 @@ def render_datasets_summary(
         if fmt == "json":
             return json.dumps({**json.loads(rendered), "ignored_entities": list(ignored)}, indent=2)
         return rendered + "\n\n## Ignored stored entities\n" + "\n".join(f"- {line}" for line in ignored)
-    if not datasets:
+    if not (datasets or model_metrics or semantic_models):
         # An empty datasource must still emit valid JSON under fmt="json"
         # (a plain-text sentinel would break json.loads for the caller).
         if fmt == "json":

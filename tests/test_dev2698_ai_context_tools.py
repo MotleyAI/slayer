@@ -20,7 +20,7 @@ from slayer.search.service import SearchService
 from slayer.storage.base import StorageBackend
 from tests._cli_inprocess import run_cli_in_process
 from tests._dev2243_fixtures import DS, STORAGES, document_engine, make_storage, store_document
-from tests._dev2698_fixtures import OPTED_OUT, ai, dimension, orders_doc, reply
+from tests._dev2698_fixtures import OPTED_OUT, TABLES, ai, dimension, orders_doc, reply
 
 ORDERS_CONTEXT = {"instructions": "exclude test accounts"}
 AMOUNT_CONTEXT = {"synonyms": ["turnover"]}
@@ -121,6 +121,16 @@ async def test_an_omitted_dataset_ai_context_is_kept(tmp_path: Path) -> None:
     assert _orders(_doc(await _text(storage)))["ai_context"] == ORDERS_CONTEXT
 
 
+async def test_a_null_extra_key_is_kept(tmp_path: Path) -> None:
+    storage = make_storage("yaml", tmp_path)
+    context = {**ORDERS_CONTEXT, "owner": None}
+    await store_document(storage, orders_doc(ai_context=context))
+    await _ok(storage, "edit_dataset", dataset_name="orders", data_source=DS, ai_context=context,
+              fields=[{"name": "amount", "ai_context": context}])
+    orders = _orders(_doc(await _text(storage)))
+    assert (orders["ai_context"], _by_name(orders["fields"], "amount")["ai_context"]) == (context, context)
+
+
 @pytest.mark.parametrize("kind", STORAGES)
 async def test_null_clears_a_field_metric_and_relationship(tmp_path: Path, kind: str) -> None:
     storage = make_storage(kind, tmp_path)
@@ -175,6 +185,16 @@ async def test_create_dataset_sets_ai_context_and_dimension() -> None:
     assert revenue is not None
     assert (ai(orders), ai(amount), ai(revenue), dimension(status)) == (
         ORDERS_CONTEXT, AMOUNT_CONTEXT, "net of refunds", OPTED_OUT)
+
+
+async def test_a_query_backed_create_dataset_sets_ai_context() -> None:
+    query = {"population": "orders", "dimensions": ["orders.status"],
+             "metrics": [{"metric": "count(orders.*)", "alias": "n"}]}
+    async with document_engine(documents=(orders_doc(),), tables=TABLES) as engine:
+        await _ok(engine.storage, "create_dataset", name="by_status", query=query, ai_context=ORDERS_CONTEXT)
+        saved = await engine.storage.get_dataset("by_status", data_source=DS)
+    assert saved is not None
+    assert ai(saved) == ORDERS_CONTEXT
 
 
 # --------------------------------------------------------------------------- #

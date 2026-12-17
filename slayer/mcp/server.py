@@ -45,7 +45,6 @@ from slayer.core.models import (
     DatasetMetric,
     SlayerDataset,
     checked_ai_context,
-    listed,
 )
 from slayer.core.format import encode_json, encode_text
 from slayer.core.granularity import CustomGranularity
@@ -94,9 +93,8 @@ from slayer.inspect.dataset_render import (  # noqa: F401 — re-exported for ba
     render_dataset_inspection,
 )
 from slayer.inspect.collection_render import (
-    model_summaries,
     render_datasource_list,
-    render_datasets_summary,
+    render_datasource_summary,
     with_relationships_as_read,
 )
 from slayer.inspect.service import InspectService
@@ -981,16 +979,14 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         # Rendering delegates to the shared renderer (also used by
         # the ``inspect`` dataset collection view) — one code path, no drift.
         read, inherited_errors = await with_relationships_as_read(matched, engine)
-        return render_datasets_summary(
+        return await render_datasource_summary(
+            storage=storage,
             datasource_name=datasource_name,
             datasets=read,
             fmt=fmt,
             compact=compact,
             descriptions_max_chars=descriptions_max_chars,
             inherited_errors=inherited_errors,
-            model_metrics=[m for m in await storage.list_model_scoped_metrics(datasource_name) if listed(m)],
-            ignored=await storage.ignored_entities(datasource_name),
-            semantic_models=await model_summaries(storage, datasource_name),
         )
 
     @tool(title="Inspect entity", hints=reads_db)
@@ -1140,6 +1136,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
                     variables=variables,
                     access_tags=access_tags,
                     warnings_out=notes,
+                    ai_context=ai_context,
                 )
             except _DB_FAILURES as e:
                 raise _db_tool_failure(e) from e

@@ -366,8 +366,8 @@ def bind_time_dimension(
             bucketed_zones=_bucketed_zones(source, scope=scope, bundle=bundle),
             is_expression=True,
         )
-    field_type, upstream = _field_facts(bound_col, scope=scope, bundle=bundle)
     terminal = _terminal_field(bound_col, scope=scope, bundle=bundle)
+    field_type, upstream = _facts_of(terminal, bundle=bundle)
     routed = _canonical_if_routed(parsed=parsed, value_key=bound_col)
     zone = _bucket_zone(bound_col, scope=scope, bundle=bundle) if upstream is not None else None
     return BoundTimeDimension(
@@ -468,7 +468,12 @@ def _field_facts(
     col: FieldKey | FieldSqlKey, *, scope: DatasetScope, bundle: ResolvedSourceBundle,
 ) -> Tuple[Optional[DataType], Optional[Granularity]]:
     """A field's (type, recorded bucket granularity): the terminal ``DatasetField`` its path reaches."""
-    found = _terminal_field(col, scope=scope, bundle=bundle)
+    return _facts_of(_terminal_field(col, scope=scope, bundle=bundle), bundle=bundle)
+
+
+def _facts_of(
+    found: Optional[DatasetField], *, bundle: ResolvedSourceBundle,
+) -> Tuple[Optional[DataType], Optional[Granularity]]:
     upstream = None
     if found is not None and found.granularity is not None:
         upstream = resolve_granularity(found.granularity, defined=bundle.granularities)

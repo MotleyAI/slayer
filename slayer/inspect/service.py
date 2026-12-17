@@ -21,7 +21,7 @@ from slayer.core.errors import (
     UnreadableDocumentError,
 )
 from slayer.core.models import DatasetField, DatasetMetric, SlayerDataset
-from slayer.core.ossie_content import ai_instructions
+from slayer.core.ossie_content import AIContext, ai_instructions
 from slayer.core.enums import DataType
 from slayer.core.field_expression import portable_text
 from slayer.core.ossie_validity import reads_source_measure
@@ -32,11 +32,10 @@ from slayer.inspect.collection_render import (
     datasource_skeleton_fields,
     render_datasource_list,
     render_dataset_oneliner_index,
-    render_datasets_summary,
+    render_datasource_summary,
     with_relationships_as_read,
 )
 from slayer.inspect.dataset_render import (
-    _TRUNCATION_MARKER,
     _resolve_inspect_sections,
     _truncate_description,
     load_visible_datasets,
@@ -59,6 +58,7 @@ from slayer.search.render import (
     compact_description_from_learning,
     render_memory_text,
     document_ai_context,
+    document_description,
     expression_text,
     render_metric_text,
     render_model_scoped_metric_text,
@@ -93,8 +93,7 @@ _COLLECTION_UNSUPPORTED = (
 )
 
 _DESCRIPTION_PREFIX = "Description: "
-#: Rendered-text lines ``descriptions_max_chars`` cuts.
-_CUT_PREFIXES = (_DESCRIPTION_PREFIX, "Instructions: ")
+_INSTRUCTIONS_PREFIX = "Instructions: "
 
 # A rule, not a heading: block bodies may carry their own ``##`` headings.
 _BATCH_BLOCK_SEP = "\n\n---\n\n"
@@ -380,19 +379,18 @@ class InspectService:
 
     @staticmethod
     def _truncate_description_field(
-        text: str, max_chars: int | None,
+        text: str, max_chars: int | None, *, description: str | None, ai_context: AIContext | None,
     ) -> str:
-        """Truncate only the ``Description:`` and ``Instructions:`` line(s) of a rendered blob, keeping structural
-        lines."""
+        """Cut the ``Description:`` and ``Instructions:`` values of a rendered blob whole, multi-line ones included,
+        keeping structural lines."""
         if max_chars is None:
             return text
-        out: list[str] = []
-        for line in text.split("\n"):
-            prefix = next((p for p in _CUT_PREFIXES if line.startswith(p)), None)
-            if prefix is not None and len(line) - len(prefix) > max_chars:
-                line = prefix + line[len(prefix):len(prefix) + max_chars] + _TRUNCATION_MARKER
-            out.append(line)
-        return "\n".join(out)
+        values = (_DESCRIPTION_PREFIX, description), (_INSTRUCTIONS_PREFIX, ai_instructions(ai_context))
+        for prefix, value in values:
+            cut = _truncate_description(value, max_chars)
+            if value and cut != value:
+                text = text.replace(f"{prefix}{value}", f"{prefix}{cut}", 1)
+        return text
 
     @classmethod
     def _with_renamed(cls, rendered: str, renamed: list[str], *, fmt: str) -> str:
@@ -460,15 +458,15 @@ class InspectService:
                 groups=groups, fmt=fmt, warnings=[], inherited_errors=inherited_errors,
             )
         if fmt == "json":
-            return self._collection_dataset_verbose_json(
+            return await self._collection_dataset_verbose_json(
                 groups=groups, descriptions_max_chars=descriptions_max_chars, inherited_errors=inherited_errors,
             )
-        return self._collection_dataset_verbose_markdown(
+        return await self._collection_dataset_verbose_markdown(
             groups=groups, descriptions_max_chars=descriptions_max_chars, inherited_errors=inherited_errors,
         )
 
-    @staticmethod
-    def _collection_dataset_verbose_json(
+    async def _collection_dataset_verbose_json(
+        self,
         *,
         groups: list[tuple[str, list[SlayerDataset] | None]],
         descriptions_max_chars: int | None,
@@ -481,8 +479,8 @@ class InspectService:
                     {"data_source": ds, "error": "invalid config", "datasets": []}
                 )
             else:
-                entries.append(json.loads(render_datasets_summary(
-                    datasource_name=ds, datasets=datasets, fmt="json",
+                entries.append(json.loads(await render_datasource_summary(
+                    storage=self._storage, datasource_name=ds, datasets=datasets, fmt="json",
                     compact=False, descriptions_max_chars=descriptions_max_chars,
                     inherited_errors=inherited_errors.get(ds),
                 )))
@@ -493,8 +491,8 @@ class InspectService:
             "warnings": [],
         }, indent=2, default=str)
 
-    @staticmethod
-    def _collection_dataset_verbose_markdown(
+    async def _collection_dataset_verbose_markdown(
+        self,
         *,
         groups: list[tuple[str, list[SlayerDataset] | None]],
         descriptions_max_chars: int | None,
@@ -505,8 +503,8 @@ class InspectService:
             if datasets is None:
                 blocks.append(f"Datasource '{ds}' has an invalid config.")
                 continue
-            blocks.append(render_datasets_summary(
-                datasource_name=ds, datasets=datasets, fmt="markdown",
+            blocks.append(await render_datasource_summary(
+                storage=self._storage, datasource_name=ds, datasets=datasets, fmt="markdown",
                 compact=False, descriptions_max_chars=descriptions_max_chars,
                 inherited_errors=inherited_errors.get(ds),
             ))
@@ -1054,7 +1052,7 @@ class InspectService:
         ai_context = document_ai_context(doc)
         payload: dict[str, Any] = {
             "canonical_id": canonical, "entity_type": "semantic_model", "name": name,
-            "description": _truncate_description(text=doc.get("description"), max_chars=descriptions_max_chars),
+            "description": _truncate_description(text=document_description(doc), max_chars=descriptions_max_chars),
             **agent_context_payload(ai_context, compact=compact, max_chars=descriptions_max_chars),
             "datasets": [d.name for d in members], "relationships": relationships,
             "metrics": [{"name": m.name, "expression": expression_text(m.expression)} for m in metrics],
@@ -1132,7 +1130,8 @@ class InspectService:
         metric = found[0]
         canonical = f"{metric.data_source}.{metric.name}"
         text = self._truncate_description_field(render_model_scoped_metric_text(metric=metric, compact=compact),
-                                                descriptions_max_chars)
+                                                descriptions_max_chars, description=metric.description,
+                                                ai_context=metric.ai_context)
         if fmt == "json":
             return _OneResult(canonical, False, json.dumps({
                 "canonical_id": canonical, "entity_type": "metric", "name": metric.name,
@@ -1192,7 +1191,7 @@ class InspectService:
         )
         ai_context = member.ai_context if member is not None else None
         full_text = self._truncate_description_field(
-            text=entry.text, max_chars=descriptions_max_chars,
+            text=entry.text, max_chars=descriptions_max_chars, description=entry.description, ai_context=ai_context,
         )
         # Metric/aggregation text is essential and sample-free, so shown even when compact.
         show_full = bool(full_text) and (

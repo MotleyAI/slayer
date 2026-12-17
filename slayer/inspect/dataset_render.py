@@ -178,8 +178,9 @@ def _hop_ai_context(hop: OrientedRelationship, *, dataset: SlayerDataset, peers:
     else:
         owner = dataset if hop.declaring_dataset == dataset.name else peers.get(hop.declaring_dataset)
         name, ends, pairs = hop.name, {hop.to, hop.source_dataset}, set(hop.column_pairs)
-    oriented = pairs | {(b, a) for a, b in pairs}
-    found = next((j for j in owner.relationships if j.name == name and j.to in ends and set(j.column_pairs) <= oriented),
+    orientations = (pairs, {(b, a) for a, b in pairs})
+    found = next((j for j in owner.relationships
+                  if j.name == name and j.to in ends and set(j.column_pairs) in orientations),
                  None) if owner is not None else None
     return found.ai_context if found is not None else None
 

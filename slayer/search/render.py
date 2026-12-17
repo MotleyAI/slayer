@@ -313,6 +313,12 @@ def document_ai_context(document: dict[str, Any]) -> AIContext | None:
         return None
 
 
+def document_description(document: dict[str, Any]) -> str | None:
+    """A semantic-model document's ``description``; ``None`` when unset or not a string."""
+    description = document.get("description")
+    return description if isinstance(description, str) else None
+
+
 def ai_context_lines(ai_context: AIContext | None) -> list[str]:
     """An ``ai_context`` on labelled lines: ``AI context`` for the string form, else ``Instructions``, ``Synonyms``
     and ``Examples``, each when set."""
@@ -346,8 +352,9 @@ def time_role_text(field: DatasetField) -> str | None:
 def render_semantic_model_text(*, data_source: str, name: str, document: dict[str, Any]) -> str:
     """A semantic-model document: its name, description and ``ai_context``."""
     lines = [f"Semantic model: {data_source}.{name}"]
-    if document.get("description"):
-        lines.append(f"Description: {document['description']}")
+    description = document_description(document)
+    if description:
+        lines.append(f"Description: {description}")
     lines.extend(ai_context_lines(document_ai_context(document)))
     return "\n".join(lines)
 

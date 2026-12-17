@@ -13,9 +13,10 @@ from typing import Any
 
 import pytest
 
-from slayer.core.models import SlayerDataset
+from slayer.core.models import DatasetRelationship, SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine
+from slayer.inspect.collection_render import render_datasource_summary
 from slayer.inspect.service import InspectService
 from tests._dev2243_fixtures import DS, dataset, document_engine, document_text, field, metric, relationship
 from tests._dev2698_fixtures import as_json, find_dicts, labelled, named, reply, row, section
@@ -206,6 +207,47 @@ async def test_the_summary_shows_instructions_and_cuts_them_like_descriptions(en
         for name, values in cut.items():
             assert values, name
             assert all(v.startswith(long[name][:20]) and v != long[name] for v in values), (name, values)
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+async def test_a_summary_without_datasets_still_lists_its_models(engine: SlayerQueryEngine, fmt: str) -> None:
+    shown = await render_datasource_summary(storage=engine.storage, datasource_name=DS, datasets=[], fmt=fmt,
+                                            compact=True)
+    assert ROOT["instructions"] in shown
+    assert "arpu" in shown
+
+
+@pytest.mark.filterwarnings("ignore:Dataset 'hubs'")
+async def test_unnamed_relationships_each_show_their_own_ai_context(engine: SlayerQueryEngine) -> None:
+    narrow = DatasetRelationship(to="stores", from_columns=["customer_id"], to_columns=["customer_id"],
+                                 ai_context="narrow link")
+    wide = DatasetRelationship(to="stores", from_columns=["customer_id", "region"],
+                               to_columns=["customer_id", "store_id"], ai_context="wide link")
+    await engine.storage.save_dataset(table_dataset("hubs", fields=["hub_id", "customer_id", "region"],
+                                                    primary_key=["hub_id"], relationships=[narrow, wide]))
+    payload = as_json(await _inspect(engine, "hubs", "dataset", compact=False, format="json",
+                                     sections=["relationships"]))
+    assert sorted(r["ai_context"] for r in payload["relationships"] if r.get("ai_context")) == [
+        "narrow link", "wide link"]
+
+
+@pytest.mark.parametrize("compact", [True, False], ids=["compact", "full"])
+@pytest.mark.parametrize(("reference", "kind"), [("orders.revenue", "dataset"), ("arpu", "model")])
+async def test_a_multiline_value_is_cut_whole(engine: SlayerQueryEngine, reference: str, kind: str,
+                                              compact: bool) -> None:
+    tail, description = "second line stays long", "abcdef\ndescription tail stays long"
+    entry = {"ai_context": {"instructions": f"abcdef\n{tail}"}, "description": description}
+    if kind == "dataset":
+        out = await reply(engine.storage, "edit_dataset", dataset_name="orders", data_source=DS,
+                          metrics=[{"name": "revenue", **entry}])
+    else:
+        out = await reply(engine.storage, "edit_semantic_model", name="sales", data_source=DS, metrics=[
+            {"name": "arpu", "expression": "AGG(orders.revenue) / COUNT(DISTINCT customers.customer_id)", **entry}])
+    assert "Error" not in out, out
+    shown = await _inspect(engine, reference, "metric", compact=compact, descriptions_max_chars=3)
+    assert "abc" in shown
+    assert tail not in shown
+    assert "description tail" not in shown
 
 
 # --------------------------------------------------------------------------- #
