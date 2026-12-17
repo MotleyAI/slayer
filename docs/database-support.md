@@ -1,93 +1,90 @@
 # Database support
 
-SLayer uses [sqlglot](https://github.com/tobymao/sqlglot) for dialect-aware
-SQL generation. Databases are supported at two tiers.
-The extra each type needs is listed under [Datasources](configuration/datasources.md#database-drivers).
+SLayer runs on 17 databases. It writes the SQL in each database's own dialect, so a query does not change from one
+database to another.
 
-## Tier 1 — fully tested
+You pick a database when you add a [datasource](configuration/datasources.md) and install its driver. Your agent
+then queries it through MCP, and apps through REST, Python or the CLI. They get the same columns back on every
+database.
 
-Live-instance integration tests must not regress. Where Docker images exist,
-the suites spin up the engine via `testcontainers`; the cloud-only engines
-(BigQuery, Snowflake) skip cleanly when credentials aren't available and run
-against the live service in CI when they are.
+Where a database lacks a feature, the query fails before it runs. The error names the feature and the database.
 
-| Engine | Live test | Docker example |
-|---|---|---|
-| **SQLite** | `tests/integration/test_integration.py` (in-process) | `examples/embedded/` |
-| **Postgres** | `tests/integration/test_integration_postgres.py` (pytest-postgresql, spawned temp instance) | `examples/postgres/` |
-| **DuckDB** | `tests/integration/test_integration_duckdb.py` (in-process) | `examples/embedded/` (DuckDB mode) |
-| **MySQL** | `tests/integration/test_integration_mysql.py` (`testcontainers[mysql]`) | `examples/mysql/` |
-| **ClickHouse** | `tests/integration/test_integration_clickhouse.py` (`testcontainers[clickhouse]`) | `examples/clickhouse/` |
-| **SQL Server** | `tests/integration/test_integration_sqlserver.py` (`testcontainers`, `msodbcsql18` + `unixodbc-dev` on the runner) | `examples/sqlserver/` |
-| **Trino** | `tests/integration/test_integration_trino.py` (`testcontainers[trino]`, `memory` catalog) | `examples/trino/` |
-| **Snowflake** | `tests/integration/test_integration_snowflake.py` (skips without `~/.snowflake/connections.toml`; profile name overridable via `$SLAYER_SNOWFLAKE_CONNECTION`) | `examples/snowflake/` (no Docker) |
-| **BigQuery** | `tests/integration/test_integration_bigquery.py` (live ingestion against a temp dataset in the billing project; skips without `GCP_PROJECT_ID` + ADC) plus `examples/bigquery/verify.py` driven by CI against `bigquery-public-data.thelook_ecommerce` (gated on `GCP_PROJECT_ID` / `GCP_SA_KEY_B64` repo secrets) | `examples/bigquery/` (no Docker — managed service) |
+## Supported databases
 
-A filter whose predicate can hold on a null-extended related row (`customers.tier = 'gold'
-or orders.status = 'ok'`) renders its semi-join from a one-row derived table
-carrying the outer keys — supported on Postgres, SQLite, DuckDB and MySQL 8.0.14+;
-ClickHouse, BigQuery and older MySQL reject it with the engine's own error.
+| Database | Datasource `type` | Tier | Install |
+|----------|-------------------|------|---------|
+| SQLite | `sqlite` | 1 | Built in. |
+| DuckDB | `duckdb` | 1 | Built in. |
+| Postgres | `postgres`, `postgresql` | 1 | `pip install 'motley-slayer[postgres]'` |
+| MySQL | `mysql` | 1 | `pip install 'motley-slayer[mysql]'` |
+| MariaDB | `mariadb` | 2 | `pip install 'motley-slayer[mysql]'` |
+| ClickHouse | `clickhouse` | 1 | `pip install 'motley-slayer[clickhouse]'` |
+| SQL Server | `sqlserver`, `mssql`, `tsql` | 1 | `pip install 'motley-slayer[sqlserver]'`, plus the system ODBC Driver 18. |
+| Trino | `trino` | 1 | `pip install 'motley-slayer[trino]'` |
+| Snowflake | `snowflake` | 1 | `pip install 'motley-slayer[snowflake]'` |
+| BigQuery | `bigquery` | 1 | `pip install 'motley-slayer[bigquery]'` |
+| Presto | `presto` | 2 | `pip install 'motley-slayer[presto]'` |
+| Athena | `athena` | 2 | `pip install 'motley-slayer[athena]'` |
+| Databricks | `databricks` | 2 | `pip install 'motley-slayer[databricks]'` |
+| Spark | `spark` | 2 | `pip install 'motley-slayer[spark]'` |
+| Oracle | `oracle` | 2 | `pip install 'motley-slayer[oracle]'` |
+| MotherDuck | `motherduck` | 2 | `pip install 'motley-slayer[postgres]'` |
+| Redshift | `redshift` | 2 | `pip install sqlalchemy-redshift redshift-connector` |
 
-On a Postgres datasource whose URL names `asyncpg`, a column-type probe gets no exact-numeric scale from the driver, so a `NUMERIC` result column is typed `Float` (named `numeric`), even at scale 0.
+`pip install 'motley-slayer[all]'` installs every extra. [Datasources](configuration/datasources.md#database-drivers)
+shows the connection settings for each type.
 
-BigQuery CI coverage has two layers, both in the `bigquery-example` job of
-`.github/workflows/ci.yml`: the example's `verify.py` exercises query
-execution against the public dataset (basic projection, joins, time-grain
-dimensions, and the cardinality / sum-of-grouped-equals-total invariants),
-and `test_integration_bigquery.py` exercises live schema ingestion — creating
-a temporary dataset with table/column/dataset descriptions in the billing
-project, asserting comment import and idempotent re-ingest semantics, then
-deleting it. The service account therefore needs dataset create/delete rights
-in the billing project (e.g. `roles/bigquery.user`), not just `jobUser`.
+### What a tier means
 
-BigQuery and Snowflake bill per query, so on a pull request their CI jobs run
-only on the first push, on the push that archives the PR's OpenSpec change,
-and after a failed run (`.github/workflows/expensive-job-gate.yml`). Every push
-to `main` runs them.
+- **Tier 1**: tested against a live database in CI. A regression there fails the build. Each one has a runnable
+  example under `examples/` in the repository.
+- **Tier 2**: the SQL SLayer writes is covered by unit tests. Oracle, Presto, Spark and MotherDuck also have a
+  connection test against a live server. MariaDB writes MySQL's SQL.
 
-[List fields](concepts/filters.md#list-fields), the list functions and `collect` run on Postgres, DuckDB, BigQuery, Snowflake, ClickHouse, Trino and Presto, and fail at plan time on SQLite, MySQL, MariaDB, SQL Server, Redshift, Databricks, Spark and Oracle. `ARRAY_AGG` runs on Postgres, DuckDB, Snowflake, Trino and Presto; ClickHouse and BigQuery also refuse it, since their lists cannot hold its NULLs.
-On ClickHouse, an element filter on a list reached through a relationship, like any filter across a to-many hop, needs server 25.4 or later, while a list field of the query's own dataset filters on every version. A filter across a to-many hop in a query that also reads a list's elements needs 25.8 or later. A dataset filter that reads a joined dataset across a hop not proven to-one also needs 25.4 or later.
+## Feature support
 
-## Tier 2 — code-covered
+Most features work on every database. These do not:
 
-Code-covered; Oracle, Presto, Spark and MotherDuck also have a connection smoke test.
+| Feature | Works on | Not on |
+|---------|----------|--------|
+| [List fields](concepts/filters.md#list-fields), list functions and `collect` | Postgres, DuckDB, BigQuery, Snowflake, ClickHouse, Trino, Presto | SQLite, MySQL, MariaDB, SQL Server, Redshift, Databricks, Spark, Oracle |
+| `array_agg` | Postgres, DuckDB, Snowflake, Trino, Presto | Every other database |
+| `median`, `percentile`, `stddev_*`, `var_*`, `corr`, `covar_*` | Every Tier 1 database | See [Aggregation support](#aggregation-support) |
+| The portable function library | Tier 1, MariaDB, Presto, Athena, with a few gaps | Most functions on Redshift, Databricks, Spark, Oracle. See [Portable library support](#portable-library-support) |
+| [Time of day](#time-of-day) | Tier 1, MariaDB. ClickHouse needs server 25.6 or later. | Parts of a time and `current_time()` on other Tier 2 databases |
+| Windowed `COUNT(DISTINCT …)`, `MEDIAN`, `PERCENTILE_CONT` | DuckDB, Snowflake | See [Window functions](#window-functions) |
+| A filter on a related dataset that can match a missing row, such as `customers.tier = 'gold' or orders.status = 'ok'` | Postgres, SQLite, DuckDB, MySQL 8.0.14 or later | ClickHouse, BigQuery, older MySQL |
+| A [read-only connection](#read-only-connections) | SQLite, DuckDB, Postgres, MySQL, MariaDB, ClickHouse, Oracle, MotherDuck | Every other database |
 
-Redshift, Presto, Athena (its own type, generating Presto's SQL), Databricks, Spark, Oracle, MotherDuck. Every one
-but Redshift connects from typed fields with an install extra; see [Datasources](configuration/datasources.md#tier-2-with-an-install-extra).
-
-MotherDuck (type `motherduck`) connects to MotherDuck's Postgres endpoint and generates DuckDB's SQL, so it supports
-what DuckDB supports: what this page says every Tier-2 database refuses does not describe it, and its column on the
-tables below is DuckDB's. It is Tier 2 because that SQL is tested on DuckDB 1.x while the endpoint runs DuckDB 2. The
-endpoint enforces no statement timeout, so SLayer cancels an over-time statement itself.
-
-Presto translates the portable library as Trino does; Redshift, Databricks, Spark and Oracle translate only `LIKE` / `ILIKE`, `trim` / `ltrim` / `rtrim`, `replace`, `strpos` / `instr`, `greatest` and `least` (see [below](#portable-library-support)), and on Oracle an empty string is NULL, so these functions read `''` as NULL there.
+MotherDuck writes DuckDB's SQL, so it supports what DuckDB supports.
 
 ## Read-only connections
 
-SLayer only reads your data. Its default SQL client sends only statements it can classify as reads
-(see [SQL Clients](configuration/sql-clients.md#the-contract)), and on every backend below that
-allows it, the database itself refuses writes on the connections SLayer opens, sync and async alike;
-an engine you pass to a client keeps its own settings.
+SLayer only reads your data. Its SQL client sends only statements it knows are reads. See
+[SQL clients](configuration/sql-clients.md#the-contract).
 
-| Backend | Read-only | How |
-|---|---|---|
-| **SQLite** (file) | Yes | `PRAGMA query_only = ON` on every connection, covering attached and temporary databases |
-| **DuckDB** (file) | Yes | The file is opened `read_only` |
-| **SQLite / DuckDB** (in memory) | No | Stays writable |
-| **Postgres** | Yes | `default_transaction_read_only` from connection start (psycopg, psycopg2, asyncpg, pg8000), kept alongside the URL's own `options`; on a `transaction_pooler` datasource each transaction begins `READ ONLY` instead. Other drivers are refused |
-| **MySQL / MariaDB** | Yes | The session is made read-only by the connection's `init_command`; a URL that sets its own `init_command` is refused |
-| **ClickHouse** | Yes | Each request carries `readonly = 2` when the user's own level is 0; a user at 1 or 2 is already read-only. Only the `clickhouse+http` driver is accepted |
-| **Oracle** | Yes | From 23ai the session is read-only from connection start (`ALTER SESSION SET READ_ONLY = TRUE`); before 23ai each transaction begins `SET TRANSACTION READ ONLY`, one extra request per transaction; there a DDL statement, which Oracle commits implicitly, ends that transaction and is not refused by the database, nor is a later write in the same transaction |
-| **MotherDuck** | Yes | Each transaction begins `READ ONLY` (the endpoint has no session read-only mode), so each statement costs a transaction start and end as well. Only psycopg is accepted |
-| **SQL Server, Snowflake, BigQuery, Trino, Presto, Athena, Databricks, Spark** | No | No connection-level read-only mode |
-| **Redshift** | No | Not yet |
+On many databases, the connection itself is read-only too, so the database refuses any write. An engine you pass to a
+client keeps its own settings.
 
-A local SQLite or DuckDB file that does not exist is refused rather than created. A database that
-rejects the read-only setting fails the connection with its own error.
+| Database | Read-only | How |
+|----------|-----------|-----|
+| SQLite, file | Yes | `PRAGMA query_only = ON` on every connection. |
+| DuckDB, file | Yes | The file is opened read-only. |
+| SQLite or DuckDB, in memory | No | Stays writable. |
+| Postgres | Yes | The session is read-only from the start. Works with psycopg, psycopg2, asyncpg and pg8000. Other drivers are refused. |
+| MySQL, MariaDB | Yes | The session is read-only through `init_command`. A URL with its own `init_command` is refused. |
+| ClickHouse | Yes | Each request sets `readonly = 2`, unless the user is read-only already. Only the `clickhouse+http` driver is accepted. |
+| Oracle | Yes | From 23ai, the session is read-only. Before 23ai, each transaction is read-only, but a DDL statement ends the transaction and is not refused. |
+| MotherDuck | Yes | Each transaction starts read-only. Only psycopg is accepted. |
+| SQL Server, Snowflake, BigQuery, Trino, Presto, Athena, Databricks, Spark | No | The database has no read-only connection mode. |
+| Redshift | No | Not yet. |
+
+SLayer refuses a SQLite or DuckDB file that does not exist. It does not create one.
 
 ## Portable library support
 
-Each database runs a [portable library function](concepts/references.md) only where SLayer translates it for that database; anywhere else the query fails at plan time naming the function and the database (express the computation in a field's entry for that database's dialect instead). `TRY_CAST` also covers comparing or computing text with numbers, which reads through it, and the regex and JSON operators (`~`, `->>`, …) share their function's row.
+Each database runs a [portable library function](concepts/references.md) only where SLayer translates it. Elsewhere the
+query fails before it runs. To run it anyway, give the field its own SQL for that database.
 
 | Function | Postgres | DuckDB | SQLite | MySQL | MariaDB | ClickHouse | SQL Server | Trino | Presto | Snowflake | BigQuery | Redshift | Databricks | Spark | Oracle |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -134,351 +131,218 @@ Each database runs a [portable library function](concepts/references.md) only wh
 | `trim` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | `try_cast` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | — | — | — |
 
-`regexp_count` of a pattern that can match the empty string (`'x*'`) runs only on Postgres; elsewhere it fails at plan time.
+- The regex and JSON operators, such as `~` and `->>`, follow their function's row.
+- Comparing text with a number goes through `try_cast`, so it follows that row.
+- MotherDuck follows DuckDB, and Athena follows Presto.
+- On Oracle an empty string is NULL, so these functions read `''` as NULL.
+- `regexp_count` of a pattern that can match the empty string, such as `'x*'`, runs only on Postgres.
+- Some functions need a recent server. See [Notes per database](#notes-per-database).
 
 ## Time of day
 
-A [time of day](concepts/references.md#time-of-day) is the database's own microsecond time type on DuckDB, PostgreSQL, MySQL, SQL Server, Trino, Snowflake and BigQuery, and canonical text `HH:MM:SS.ffffff` on SQLite, where stored time text is read in any of the literal's forms.
+A [time of day](concepts/references.md#time-of-day) works on every Tier 1 database.
 
-On ClickHouse it needs server 25.6 or later: from 25.12 the query runs as written, on 25.6 to 25.11 SLayer sends `enable_time_time64_type = 1` with the statement (a `readonly = 1` user without that setting is refused), and an older or unknown server is refused before the query runs; computed values are `Time64(6)`.
-
-MariaDB behaves as MySQL; Redshift and Oracle keep the `TIME` cast for the literal and the cast, and every Tier-2 database refuses `current_time()` and the parts of a time of day.
-
-## How names compare
-
-SLayer compares catalog, schema and table names the way the connected database does, so a spelling the database resolves to an existing table never reads as drift:
-
-| Database | Names compared |
-|---|---|
-| Postgres, Oracle, ClickHouse | exactly |
-| SQLite, DuckDB | ignoring the case of ASCII letters (`Shop` = `shop`, `Äpfel` ≠ `äpfel`) |
-| MySQL | exactly with `lower_case_table_names=0`; database and table names lower-cased with `1` or `2` |
-| Trino | lower-cased |
-| Spark | database and table names lower-cased |
-| SQL Server | database names by the server's collation, schema and table names by the current database's catalog collation (a contained database's own): ignoring case and accents where the collation does (kana type and width compare exactly) |
-| Snowflake | exactly; case-folded when the session has `QUOTED_IDENTIFIERS_IGNORE_CASE` on |
-| BigQuery | exactly, except a dataset created with `is_case_insensitive=TRUE`, whose own and tables' names are case-folded |
-| every other database | exactly |
-
-The setting is read from the connection on each ingest and drift check; where it cannot be read, names compare exactly.
-
-## Identifier length limits
-
-Some databases cap identifier length (Postgres is the tightest at 63 bytes, and
-truncates over-limit names *silently*). SLayer's relationship-path aliases like
-`orders.customers.regions.name` can exceed that on a deep chain, so any
-over-limit alias is trimmed at emission to `<head>_<hash>_<tail>`. The same
-trimming applies to internal query-generated identifiers (e.g. CTE column
-aliases), while identifiers you write yourself pass through untouched. This does
-**not** affect output column names — `response.data` / `response.columns` keep
-the canonical dotted alias — but `response.sql` (and `dry_run` / `EXPLAIN`)
-shows the trimmed form, so account for it if you introspect the SQL.
+- **Most Tier 1 databases** store it in their own time type, to the microsecond.
+- **SQLite** stores it as text, `HH:MM:SS.ffffff`. Stored text in any of the literal's forms is read too.
+- **ClickHouse** needs server 25.6 or later. On 25.6 to 25.11, the user must be allowed to set
+  `enable_time_time64_type`.
+- **MariaDB** behaves as MySQL.
+- **Other Tier 2 databases** refuse `current_time()` and the parts of a time of day.
 
 ## Aggregation support
 
-Most aggregations (`sum`, `avg`, `min`, `max`, `count`, `count_distinct`,
-`sum_distinct`, `avg_distinct`, `count_distinct_approx`, `first`, `last`, `weighted_avg`) work on every
-supported database. `count_distinct_approx` is dialect-aware (see
-[below](#count_distinct_approx-by-dialect)) but always available — it falls
-back to an exact `COUNT(DISTINCT)` where there's no native function.
-`median`, `percentile`, `percentile_disc` (see [below](#discrete-and-approximate-percentiles-by-dialect)),
-the variance/stddev family (`stddev_samp`,
-`stddev_pop`, `var_samp`, `var_pop`), and the paired statistics
-(`corr`, `covar_samp`, `covar_pop`) need dialect-specific handling
-because no standard syntax works everywhere:
+These aggregations work on every database: `sum`, `avg`, `min`, `max`, `count`, `count_distinct`, `sum_distinct`,
+`avg_distinct`, `count_distinct_approx`, `first`, `last` and `weighted_avg`.
 
-| Engine | `median` | `percentile(p=...)` | `stddev_*` / `var_*` | `corr` / `covar_*` (`other=...`) | `collect` | How |
-|---|---|---|---|---|---|---|
-| Postgres | yes | yes | yes | yes | yes | Native `PERCENTILE_CONT(p) WITHIN GROUP (ORDER BY x)`, native `STDDEV_*`/`VAR_*`/`CORR`/`COVAR_*`. |
-| DuckDB | yes | yes | yes | yes | yes | sqlglot rewrites ordered-set percentiles to `QUANTILE_CONT`. Native `STDDEV_*`/`VAR_*`/`CORR`/`COVAR_*` (sqlglot may emit `VARIANCE` for `var_samp`). |
-| SQLite | yes | yes | yes | yes | **no** | Python aggregate UDFs registered on every connection — see "SQLite caveats" below. |
-| ClickHouse | yes | yes | yes | yes | yes | The exact `quantileExactInclusive(p)(x)`, NULL over no values; native `stddev_*`/`var_*`/`corr`/`covar*` (camelCase variants emitted by sqlglot for `var_samp`). |
-| Snowflake | yes | `PARTITION BY` only | `PARTITION BY` only | yes | yes | Native `MEDIAN`, `PERCENTILE_CONT(p) WITHIN GROUP`, `STDDEV_*`/`VAR_*`/`CORR`/`COVAR_*`. No native `LOG10` or `LOG2`; both render as `LOG(base, x)`. |
-| MySQL | yes | yes | yes | **no** | **no** | `MEDIAN`/`PERCENTILE_CONT` interpolate over `ROW_NUMBER`/`COUNT` windows in a subquery. No native `CORR`/`COVAR_*` and no Python-UDF mechanism — SLayer raises `NotImplementedError` for those. `STDDEV_SAMP`/`STDDEV_POP`/`VAR_SAMP`/`VAR_POP` are native on MySQL. |
-| SQL Server (T-SQL) | yes | yes | yes | yes (decomposed) | **no** | T-SQL's `PERCENTILE_CONT` is window-only: SLayer computes it per row in a subquery and regroups. Native `STDEV`/`STDEVP`/`VAR`/`VARP` (slayer renames the canonical `STDDEV_*`/`VAR_*` names at emit time). `CORR`/`COVAR_*` use the same variance-decomposition formula as MySQL (`cov(x,y) = (var(x+y) − var(x) − var(y)) / 2`, `corr = cov / (stddev(x) · stddev(y))`). |
-| Trino | yes | yes | yes | yes | yes | `MEDIAN`/`PERCENTILE_CONT` interpolate over `ROW_NUMBER`/`COUNT` windows in a subquery, exactly. Native `STDDEV_*`/`VAR_*`/`CORR`/`COVAR_*`. |
-| BigQuery | yes | yes | yes | yes | yes | BigQuery's `PERCENTILE_CONT` is analytic-only: SLayer computes it per row in a subquery and regroups. Native `STDDEV_SAMP`/`STDDEV_POP`/`VAR_SAMP`/`VAR_POP`/`CORR`/`COVAR_SAMP`/`COVAR_POP` (sqlglot may emit `VARIANCE` for `var_samp`). |
+The statistical ones need each database's own SQL. On the Tier 1 databases:
 
-`median` and `percentile` are exact on every database above, on groups of any size.
+| Database | `median`, `percentile` | `stddev_*`, `var_*` | `corr`, `covar_*` | `collect` |
+|----------|------------------------|---------------------|-------------------|-----------|
+| Postgres | yes | yes | yes | yes |
+| DuckDB | yes | yes | yes | yes |
+| SQLite | yes | yes | yes | no |
+| ClickHouse | yes | yes | yes | yes |
+| Snowflake | yes | yes | yes | yes |
+| MySQL | yes | yes | yes | no |
+| SQL Server | yes | yes | yes | no |
+| Trino | yes | yes | yes | yes |
+| BigQuery | yes | yes | yes | yes |
+
+`median` and `percentile` are exact on every database in this table, on groups of any size.
 
 ### Discrete and approximate percentiles by dialect
 
-`percentile_disc(x, p)` returns an observed value of any ordered type, exactly; `percentile_approx(x, p)` uses the
-database's own approximate percentile where one takes any fraction, else the exact `percentile`, and is a float
-everywhere.
+`percentile_disc(x, p)` returns a value that is in the data. It is exact, and works on any type you can sort.
 
-| Engine | `percentile_disc` | `percentile_approx` |
-|---|---|---|
-| Postgres | `PERCENTILE_DISC(p) WITHIN GROUP (ORDER BY x)` | `percentile` (exact) |
-| Snowflake | `PERCENTILE_DISC(p) WITHIN GROUP (ORDER BY x)` over a number, the ranked subquery otherwise | `APPROX_PERCENTILE(x, p)` |
-| DuckDB | `QUANTILE_DISC` | `APPROX_QUANTILE(x, p)` |
-| SQLite | the `percentile_disc(x, p)` UDF | `percentile` (exact) |
-| MySQL / Trino / ClickHouse | the value ranked ⌈p·n⌉ over `ROW_NUMBER`/`COUNT` windows in a subquery | exact on MySQL; `approx_percentile(x, p)` on Trino; `quantile(p)(x)` on ClickHouse |
-| SQL Server (T-SQL) | windowed `PERCENTILE_DISC` over a number, the ranked subquery otherwise | `APPROX_PERCENTILE_CONT(p) WITHIN GROUP (ORDER BY x)` |
-| BigQuery | analytic `PERCENTILE_DISC(x, p)` per row, regrouped | `percentile` (exact) |
+`percentile_approx(x, p)` uses the database's own approximate percentile. Where there is none, it returns the exact
+`percentile`. The result is always a float.
+
+| Database | `percentile_approx` is |
+|----------|------------------------|
+| DuckDB, Snowflake, Trino, ClickHouse, SQL Server | Approximate. |
+| Postgres, SQLite, MySQL, BigQuery | Exact. |
 
 ### `count_distinct_approx` by dialect
 
-`count_distinct_approx` emits each database's native approximate-distinct
-function where one exists, and falls back to an **exact** `COUNT(DISTINCT)`
-where it does not. The fallback is exact (more accurate, never approximate),
-so results are always at least as precise as requested. The per-dialect
-mapping lives in `SqlDialect.build_approx_count_distinct`.
+`count_distinct_approx` uses the database's own approximate count. Where there is none, it counts exactly.
 
-| Engine | Emitted SQL |
-|---|---|
-| DuckDB / Spark / Databricks | `approx_count_distinct(x)` |
-| ClickHouse | `uniq(x)` |
-| BigQuery / Snowflake / SQL Server (T-SQL) / Oracle | `APPROX_COUNT_DISTINCT(x)` |
-| Trino / Presto | `approx_distinct(x)` |
-| Redshift | `APPROXIMATE COUNT(DISTINCT x)` |
-| Postgres / SQLite / MySQL | `COUNT(DISTINCT x)` (exact fallback) |
-
-### SQLite caveats
-
-SQLite has no table or column comments, so ingestion imports no descriptions
-there (every other Tier 1 database's comments are imported — see
-[Ingestion — Comments and descriptions](concepts/ingestion.md#comments-and-descriptions)).
-
-SQLite has a much smaller built-in math/stat catalog than the other supported
-engines. SLayer registers Python aggregate and scalar UDFs on every new SQLite
-connection via SQLAlchemy's `connect` event (see
-`slayer/sql/dialects/sqlite.py`). An asynchronous SQLite driver cannot take them, so a
-`sqlite+aiosqlite://` URL is refused with an `UnsupportedDriverError`; use `sqlite://`.
-
-**Aggregate UDFs:**
-
-- `median(x)` — 1-arg, average of the two middle values for even N.
-- `percentile_cont(x, p)` — 2-arg, linear interpolation (matches Postgres).
-- `percentile_disc(x, p)` — 2-arg, smallest value v with `cume_dist(v) >= p`.
-- `stddev_samp(x)` — sample stddev; NULL when N ≤ 1 (matches Postgres).
-- `stddev_pop(x)` — population stddev; NULL at N=0, 0 at N=1.
-- `var_samp(x)` — sample variance; NULL when N ≤ 1. Also registered as
-  `variance(x)` because sqlglot rewrites `var_samp` → `VARIANCE` on SQLite.
-- `var_pop(x)` — population variance; NULL at N=0, 0 at N=1. Also registered
-  as `variance_pop(x)` (same sqlglot rewrite reason).
-- `corr(x, y)` — Pearson correlation. NULL when fewer than 2 non-null pairs
-  OR either side has zero variance. NULL pairs are skipped entirely.
-- `covar_samp(x, y)` — sample covariance (Bessel-corrected); NULL when N ≤ 1.
-- `covar_pop(x, y)` — population covariance; NULL at N=0, 0 at N=1. NULL
-  pairs are skipped for both covariance variants.
-
-**Scalar UDFs:**
-
-- `ln(x)`, `log10(x)`, `log2(x)`, `exp(x)`, `sqrt(x)` — single-arg, registered on **every** SQLite version (overriding ≥3.35's built-ins).
-- `log(B, X)` — base-first 2-arg logarithm (log_B(X)), registered on **every** SQLite version, in the same argument order as SQLite ≥3.35's built-in and Postgres's `LOG(b, x)`.
-- `pow(x, n)` and `power(x, n)` — both spellings registered (sqlglot may emit
-  either).
-- The portable library's own `slayer_*` functions: `slayer_like_glob`, `slayer_regexp_like` / `_extract` / `_replace` / `_count`, `slayer_try_cast`, `slayer_date_add`, `slayer_lpad` / `_rpad` / `_reverse` / `_repeat` / `_split_part` / `_concat_ws`, `slayer_trunc` (one and two arguments), `slayer_fmod`, `slayer_pi`, `slayer_cbrt`, `slayer_radians`, `slayer_degrees` and the trigonometric `slayer_sin` … `slayer_atan2`.
-
-NULL inputs return NULL on every UDF, and so do math-domain inputs (`ln(0)`,
-`sqrt(-1)`, `pow(0, -1)`), as on every database (overflow still raises).
-A Mode-B `LIKE` renders as `GLOB slayer_like_glob(…)` and `ILIKE` as SQLite's own case-insensitive `LIKE`, so dry-run SQL that uses the library runs only on a connection with these functions registered, not on a plain `sqlite3` one.
-
-These are registered automatically as long as connections go through
-`SlayerSQLClient` (which uses the cached SQLAlchemy engine). If you open a
-SQLite connection directly outside SLayer, the UDFs will not be available —
-import and call the registration helper manually if you need them:
-
-```python
-from slayer.sql.dialects.sqlite import register_sqlite_udfs
-register_sqlite_udfs(connection)
-```
-
-### MySQL caveats
-
-MySQL has no `PERCENTILE_CONT`, `PERCENTILE_DISC` or `MEDIAN`: SLayer ranks each group's values with `ROW_NUMBER` and `COUNT` windows in
-a subquery and interpolates between the two ranks either side of the requested percentile, exactly. It has no native `CORR` or `COVAR_SAMP` /
-`COVAR_POP` and no Python-UDF mechanism (UDFs are loadable C `.so` files requiring server-side install); SLayer raises
-`NotImplementedError` for those at SQL generation time.
-
-**String-literal escaping** (`{variable}` substitution and generated SQL
-generally) assumes MySQL's **default** `sql_mode` where a backslash escapes
-the following character. A server running with `sql_mode=NO_BACKSLASH_ESCAPES`
-treats backslash as an ordinary char; SLayer's entire sqlglot-based MySQL
-emission — not just variable substitution — assumes that mode is off, so
-backslash-bearing string values are not supported on such servers.
-
-**Version gates.** SLayer reads `VERSION()` when a query needs it: the regex functions and `~` operators, and `TRY_CAST` to a number (so comparing or computing text with numbers), need MySQL 8.0, and `json_value` 8.0.21; an older server fails at plan time, and an unreadable version emits the SQL and lets the server decide.
-
-**MariaDB** renders as MySQL, except that the portable library's regex functions and `~` operators, `TRY_CAST` to a number (and so comparing or computing text with numbers) and `json_value` with its spellings are refused at plan time.
-
-### SQL Server (T-SQL) caveats
-
-Under a query `time_zone`, zones map to Windows zone names by CLDR 49; `America/Vancouver`, `America/Edmonton` and `America/Winnipeg` map to the 2026 Windows zones British Columbia, Alberta and Manitoba Standard Time, which a host needs the Windows time zone update to resolve.
-
-T-SQL has `STDEV`/`STDEVP`/`VAR`/`VARP` (not `STDDEV_SAMP`/`STDDEV_POP`/
-`VAR_SAMP`/`VAR_POP`); sqlglot's tsql transpiler emits incorrect names like
-`VAR_SAMP` and `VARIANCE_POP`, so the T-SQL dialect overrides the canonical
-spellings via `Anonymous` rewrites in `slayer/sql/dialects/tsql.py`.
-
-`CORR`/`COVAR_SAMP`/`COVAR_POP` are derived from variance:
-`cov(x, y) = (var(x + y) − var(x) − var(y)) / 2`,
-`corr = cov / (stddev(x) · stddev(y))`. The decomposition is shared with
-MySQL via `_build_covar_decomposition` in `slayer/sql/dialects/base.py`.
-
-`MEDIAN` doesn't exist, and `PERCENTILE_CONT` in T-SQL is a window function only — there is no `WITHIN GROUP`
-aggregate form. SLayer computes both per row as `PERCENTILE_CONT(p) WITHIN GROUP (ORDER BY x) OVER (PARTITION BY
-<grouping keys>)` in a subquery and regroups it.
-
-Other T-SQL specifics surfaced by the dialect:
-
-- `DATETRUNC(unit, col)` for time-grain dimensions (SQL Server 2022+ —
-  earlier versions don't have `DATETRUNC` and aren't supported).
-- `DATETRUNC(iso_week, col)` for Monday-aligned week truncation —
-  `@@DATEFIRST`-independent so the bucketing is deterministic.
-- `DATEADD(unit, n, col)` for time-shift arithmetic — T-SQL has no
-  `INTERVAL` literal.
-- Bracketed `[ident]` quoting — `<dataset>.<field>` SLayer aliases get
-  mangled to `<dataset>___<field>` at emit and decoded back on result-row
-  keys (mirror of the BigQuery `___` mangling).
-- Native `LOG10`, no native `LOG2` (`log2(x)` falls through to the
-  canonical 2-arg `LOG(2, x)` form).
-- **Version gates.** `greatest` / `least` need SQL Server 2022 and the regex functions 2025; SLayer reads `SERVERPROPERTY('ProductMajorVersion')`, fails an older server at plan time, and emits the SQL when the version is unknown.
-- **`json_value`.** On 2022 or later (and an unknown version) a scalar over 4,000 characters fails the query with SQL Server's truncation error; before 2022 it reads as NULL, and so does a document that is itself a scalar (`"x"`).
-
-### Postgres caveats
-
-`TRY_CAST`'s NULL for an unconvertible value, the text-to-number coercion that reads through it, and `json_value`'s NULL for malformed JSON need Postgres 16 (`pg_input_is_valid`); on an older or unknown server they are a plain cast, so one bad row fails the query.
-
-`regexp_count` needs Postgres 15; an older server fails at plan time.
-
-`ANY_VALUE` also needs Postgres 16; on an older or unknown server SLayer reads `mode() WITHIN GROUP`, which needs a sortable type, so a `json`, `xml` or geometric value there fails the query.
-
-### ClickHouse caveats
-
-`JSON` and `Object` columns are read natively by `json_value` through their ingested `db_type` (from `system.columns`), so datasets ingested before that need a re-ingest.
-
-ClickHouse has no NULL `Array`, `Map`, `Tuple`, `Nested`, `Variant` or `Dynamic` value, so in a [joined population](concepts/queries.md#joined-population) a row an outer join pads reads such a field as its empty value (`[]`, `{}`) where other databases read NULL.
-
-Under a query `time_zone`, a converted timestamp is a `DateTime64(6, zone)` instant, so adding hours or minutes across a DST transition adds elapsed time (01:30 + 1 hour on a spring-forward day gives 03:30, where Postgres or DuckDB give 02:30), and in a repeated hour a `civil` wall clock equals only one of the two instants that read as it.
-
-### Snowflake caveats
-
-Snowflake is a fully managed cloud warehouse — no Docker, no local instance.
-The integration suite skips by default unless `~/.snowflake/connections.toml`
-contains a profile named `slayer_test` (override with
-`$SLAYER_SNOWFLAKE_CONNECTION`). See [Datasources →
-Snowflake](configuration/datasources.md#snowflake) for connection setup.
-
-- **`LIMIT 0` type probes still compile.** SLayer infers column types via
-  `LIMIT 0` wrapper queries. Snowflake compiles those — consuming a small
-  amount of warehouse compute — even though no rows are returned. A future
-  `DESCRIBE QUERY`-based probe would skip this; not yet implemented.
-- **Identifier casing.** Snowflake stores unquoted identifiers in uppercase
-  but resolves them case-insensitively. sqlglot's snowflake dialect emits
-  bare lowercase identifiers, which therefore resolve correctly against
-  uppercase storage. **Mixed-case** names like `"Revenue"` get double-quoted
-  by sqlglot and become case-sensitive — they must match the stored case
-  exactly.
-- **Declarative FK constraints are surfaced.** Unlike ClickHouse / BigQuery,
-  Snowflake exposes its (non-enforced) FK metadata via the Inspector. Auto-
-  ingestion discovers relationships like Postgres / MySQL / SQLite.
-- **Untyped `ARRAY` columns.** Ingestion infers their element type from a sample of each column's `TYPEOF`s, one query per untyped `ARRAY` column, and `json_value` reads a `VARIANT`, `OBJECT` or `ARRAY` column natively.
-- **No native LOG10 or LOG2.** `log10(x)` and `log2(x)` in a field's dialect entry fall
-  through to the canonical 2-arg `LOG(10, x)` / `LOG(2, x)` form; the rest of
-  the math / statistical functions are native.
-
-### Trino caveats
-
-The live suite runs against the `memory` catalog in a `trinodb/trino` container.
-Set `database: <catalog>/<schema>` (e.g. `memory/default`) on the datasource.
-
-- **Exact `median` / `percentile` / `percentile_disc`.** Trino has no exact `PERCENTILE_CONT` or `PERCENTILE_DISC`:
-  SLayer ranks each group's values with `ROW_NUMBER` and `COUNT` windows in a subquery, as on MySQL.
-- **No FK introspection.** Trino connectors expose no foreign keys, so
-  auto-ingestion discovers no relationships; hand-declare `DatasetRelationship`s. Table and column
-  comments are imported.
-- **Statement timeout.** SLayer sends the timeout as the `query_max_run_time`
-  session property with the query itself and restores your own value afterwards.
-- **`timestamp with time zone`** ingests as `DateTimeTz`, and truncation follows the
-  client session's time zone.
-- **HTTPS.** SLayer connects over HTTPS whenever the URL carries credentials
-  (a password, `access_token`, `cert` + `key`, or `externalAuthentication`);
-  `?http_scheme=http` or `?http_scheme=https` overrides. The HTTPS path is
-  unit-tested only — the live suite runs without TLS.
-- **Cross-catalog joins.** Datasets on one Trino datasource may join tables from
-  different catalogs by catalog-qualifying `sql_table` (e.g. `postgresql.public.customers`).
-
-### BigQuery caveats
-
-BigQuery is a fully managed cloud warehouse — no Docker, no local instance.
-CI runs the example's `verify.py` against `bigquery-public-data.thelook_ecommerce`,
-gated on `GCP_PROJECT_ID` and `GCP_SA_KEY_B64` repo secrets (forks without
-them skip cleanly). Auth via Google Application Default Credentials
-(`$GOOGLE_APPLICATION_CREDENTIALS` pointing at a service-account JSON key,
-plus `$GCP_PROJECT_ID` for billing). The `bigquery://` driver requires the
-`motley-slayer[bigquery]` extra.
-
-- **No FK introspection.** BigQuery exposes no foreign-key metadata via
-  `INFORMATION_SCHEMA`, so auto-ingestion cannot discover relationships. Hand-declare
-  `DatasetRelationship`s on the dataset.
-- **Descriptions ARE imported.** Auto-ingestion maps BigQuery column
-  descriptions → `DatasetField.description`, table descriptions →
-  `SlayerDataset.description`, and the dataset description → the datasource's
-  `description` (fill-if-empty; see
-  [Ingestion — Comments and descriptions](concepts/ingestion.md#comments-and-descriptions)).
-- **Dotted alias mangling.** BigQuery rejects column names containing `.`
-  (output schema names must match `[A-Za-z_][A-Za-z0-9_]*`), so SLayer
-  rewrites `<dataset>.<field>` aliases (`orders._count`,
-  `orders.products.category`) to `<dataset>___<field>` at emit time and
-  reverses the mapping on result rows. The triple-underscore separator is
-  distinct from `__` (used by the query-backed virtual-dataset wrap for cross-dataset leaf
-  flattening), so the two encodings never collide. In a field's dialect entry,
-  fully-qualified table paths must be backticked per-segment
-  (`` `project`.`dataset`.`table` ``) — a single backticked dotted path of
-  word-only segments (`` `my_dataset.my_table` ``) would false-positive
-  mangle.
-- **No `MEDIAN` aggregate; `PERCENTILE_CONT` is analytic-only.** SLayer computes both per row as
-  `PERCENTILE_CONT(x, p) OVER (PARTITION BY <grouping keys>)` in a subquery and regroups it.
-- **SLayer timestamps are `DATETIME`.** `now()`, timestamp literals, `TRY_CAST(… AS TIMESTAMP)`, `json_value(… RETURNING TIMESTAMP)` and the date functions produce naive `DATETIME` values (UTC wall clock), and a `TIMESTAMP` column, which ingestion types `DateTimeTz` (a stored `DateTime` field with `db_type: TIMESTAMP` loads as one), reads as its UTC wall clock without a query `time_zone` everywhere except as a direct comparison operand, where it stays bare (keeping partition pruning) and the other side is cast to `TIMESTAMP`.
-- **A NULL list is an empty list.** BigQuery stores a `NULL` `REPEATED` value as `[]`, so `length` returns 0, `IS NULL` is false and `count(list)` counts it where other databases see `NULL`.
-- **Graph measures.** A dataset whose source is exactly `SELECT * FROM GRAPH_EXPAND('<graph>')`, optionally with the
-  arguments `start_node => '<label>'` and `flatten_results => TRUE`, evaluates `AGG(source.measure)` metrics with
-  BigQuery's own `AGG`, exact under joins; statements reading `GRAPH_EXPAND` run
-  with cached results disabled. See [engine compliance](interfaces/engine-compliance.md).
-- **No native EXPLAIN.** BigQuery has no SQL-level `EXPLAIN`, so `engine.execute(..., explain=True)` raises
-  `ExplainUnsupportedError` (a `ValueError`); use `dry_run=True` to see the SQL.
+| Database | `count_distinct_approx` is |
+|----------|----------------------------|
+| DuckDB, Spark, Databricks, ClickHouse, BigQuery, Snowflake, SQL Server, Oracle, Trino, Presto, Redshift | Approximate. |
+| Postgres, SQLite, MySQL | Exact. |
 
 ## Window functions
 
-Every Tier 1 database runs Ossie's [window functions](concepts/expressions.md#sql-window-functions-over) — the
-ranking and offset functions and the windowed `SUM`, `COUNT`, `AVG`, `MIN`, `MAX`, `STDDEV` / `VARIANCE` family —
-with no frame or Ossie's frame forms; where a database lacks one, SLayer writes an exact equivalent:
+Every Tier 1 database runs the [window functions](concepts/expressions.md#sql-window-functions-over): ranking,
+offset, and windowed `SUM`, `COUNT`, `AVG`, `MIN`, `MAX`, `STDDEV` and `VARIANCE`, with or without a frame. Where a
+database lacks one, SLayer writes an exact equivalent. These cases are refused or differ:
 
-- **NULL placement** is stated on every order item: `NULLS FIRST` / `NULLS LAST` where the database has the clause,
-  a `CASE WHEN x IS NULL THEN 1 ELSE 0 END` key before the item on MySQL and SQL Server, and on BigQuery under a
-  `RANGE` frame, where Ossie's placement differs from theirs. A `RANGE` frame with an offset takes only one order key,
-  so there such an item is refused unless its stated placement is the database's own.
-- **SQL Server** has no `NTH_VALUE`: SLayer rewrites it over the default frame, `ROWS` / `RANGE BETWEEN UNBOUNDED
-  PRECEDING AND CURRENT ROW` and `ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING`, and refuses it over any other frame.
-- **ClickHouse** has no `CUME_DIST` (written as two counts); its `LAG` / `LEAD` read the whole partition, a sample
-  statistic over one row is NULL rather than NaN, and `COUNT(x)` sums non-NULL flags.
-- **SQLite** runs the statistics through its window-capable SLayer functions.
-- **Snowflake** refuses `LAST_VALUE` over the running `RANGE` frame (the default with an `ORDER BY`), `FIRST_VALUE`
-  over `RANGE BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING` and `NTH_VALUE` under most `RANGE` frames. SLayer computes
-  these exactly over each row's peers, or, for a running `NTH_VALUE`, over the whole partition once the frame holds
-  `n` rows. It refuses `NTH_VALUE` over any other `RANGE` frame except the whole partition. A ranking, offset or
-  value function, or a frame, in a window with no `ORDER BY` orders by a constant.
-- **BigQuery** refuses a window with no `ORDER BY` for a ranking function other than `ROW_NUMBER`, an offset or value
-  function, or a `ROWS` frame other than the whole partition. Such a window raises a `WindowFunctionError`. A
-  `RANGE` frame there reads the whole partition, so SLayer drops it.
+- **SQL Server** runs `NTH_VALUE` only over the default frame, a running frame, or `ROWS BETWEEN 1 PRECEDING AND 1
+  FOLLOWING`.
+- **Snowflake** runs `NTH_VALUE` under a `RANGE` frame only over a running frame or the whole partition.
+- **BigQuery** needs an `ORDER BY` in the window for ranking functions other than `ROW_NUMBER`, for offset and value
+  functions, and for a `ROWS` frame other than the whole partition.
+- **ClickHouse** returns NULL, not NaN, for a sample statistic over one row.
+- **MySQL, SQL Server and BigQuery**: under a `RANGE` frame with an offset, an order item must keep the database's own
+  NULL placement.
 
-`COUNT(DISTINCT …)`, `MEDIAN` and `PERCENTILE_CONT` under `OVER` run where the database windows them and are refused
-with a `WindowFunctionError` elsewhere:
+`COUNT(DISTINCT …)`, `MEDIAN` and `PERCENTILE_CONT` under `OVER` run only where the database supports them:
 
-| Engine | `COUNT(DISTINCT …) OVER` | `MEDIAN(…) OVER` | `PERCENTILE_CONT(…) OVER` |
+| Database | `COUNT(DISTINCT …) OVER` | `MEDIAN(…) OVER` | `PERCENTILE_CONT(…) OVER` |
 |---|---|---|---|
-| DuckDB | yes | yes | yes (as `quantile_cont`) |
-| Snowflake | yes | yes | yes |
+| DuckDB | yes | yes | yes |
+| Snowflake | yes | yes, with only `PARTITION BY` | yes, with only `PARTITION BY` |
 | SQLite, Postgres, MySQL, ClickHouse, SQL Server, Trino, BigQuery | refused | refused | refused |
+
+## How names compare
+
+When SLayer reads your schema, it compares catalog, schema and table names the way the database does. So a spelling
+that the database accepts never counts as a changed table.
+
+| Database | Names compare |
+|----------|---------------|
+| Postgres, Oracle, ClickHouse | Exactly. |
+| SQLite, DuckDB | Ignoring the case of ASCII letters: `Shop` = `shop`, but `Äpfel` ≠ `äpfel`. |
+| MySQL | Exactly with `lower_case_table_names=0`. Database and table names lower-cased with `1` or `2`. |
+| Trino | Lower-cased. |
+| Spark | Database and table names lower-cased. |
+| SQL Server | By the collation: the server's for database names, the database's for schema and table names. |
+| Snowflake | Exactly. Case-folded when the session has `QUOTED_IDENTIFIERS_IGNORE_CASE` on. |
+| BigQuery | Exactly, except in a dataset created with `is_case_insensitive=TRUE`. |
+| Every other database | Exactly. |
+
+SLayer reads the setting on each ingest and drift check. If it cannot, names compare exactly.
+
+## Identifier length limits
+
+Some databases limit the length of a name in SQL. Postgres has the tightest limit, 63 bytes, and cuts longer names
+without warning.
+
+SLayer shortens its own long names in the SQL it writes, such as `orders.customers.regions.name`. Names you write
+yourself are not changed. The column names in the result never change, but the SQL in `sql` and `dry_run` shows the
+short form.
+
+## Notes per database
+
+### Postgres
+
+- `try_cast`, comparing text with a number, and `json_value` on bad JSON return NULL from Postgres 16. On an older
+  server, one bad row fails the query.
+- `regexp_count` needs Postgres 15.
+- Before Postgres 16, some queries fail on a `json`, `xml` or geometric column, because SLayer must sort its values.
+- With the `asyncpg` driver, a `NUMERIC` result column is typed `Float`.
+
+### MySQL and MariaDB
+
+- The regex functions, `~` and `try_cast` to a number need MySQL 8.0. `json_value` needs 8.0.21.
+- If SLayer cannot read the server version, it sends the SQL and lets the server decide.
+- A server with `sql_mode=NO_BACKSLASH_ESCAPES` cannot take string values that contain a backslash.
+- MariaDB writes MySQL's SQL, but refuses the regex functions, `try_cast` to a number and `json_value`.
+
+### SQL Server
+
+- Time dimensions need SQL Server 2022 or later.
+- `greatest` and `least` need SQL Server 2022. The regex functions need 2025.
+- On 2022 or later, `json_value` fails on a value over 4,000 characters. Before 2022, it returns NULL for that value,
+  and for a document that is a single value such as `"x"`.
+- Under a query `time_zone`, zones map to Windows zone names. `America/Vancouver`, `America/Edmonton` and
+  `America/Winnipeg` need the Windows time zone update on the host.
+
+### SQLite
+
+- SQLite has few math and statistical functions. SLayer adds its own on every connection: `median`, the percentiles,
+  `stddev_*`, `var_*`, `corr`, `covar_*`, `ln`, `log`, `log10`, `log2`, `exp`, `sqrt`, `pow` and the portable library.
+- These functions return NULL for a NULL input and for an input out of range, such as `ln(0)`.
+- The async driver cannot take these functions, so use `sqlite://`, not `sqlite+aiosqlite://`.
+- SQL from `dry_run` can use these functions. It then runs only on a connection where SLayer added them.
+- SQLite has no table or column comments, so [ingestion](concepts/ingestion.md#comments-and-descriptions) imports no
+  descriptions.
+
+### ClickHouse
+
+- A filter across a to-many relationship needs server 25.4. So does a filter on a list in a related dataset.
+- A query that reads a list's items and filters across a to-many relationship needs 25.8.
+- `json_value` reads `JSON` and `Object` columns directly. Re-ingest datasets ingested before this was added.
+- ClickHouse has no NULL list or map. In a [joined population](concepts/queries.md#joined-population), a missing row
+  reads as `[]` or `{}`.
+- Under a query `time_zone`, adding hours across a daylight-saving change adds elapsed time: 01:30 plus 1 hour can
+  give 03:30.
+
+### Snowflake
+
+- To read column types, SLayer runs the query with `LIMIT 0`. Snowflake still compiles it, which uses a little
+  warehouse compute.
+- Unquoted names are case-insensitive. A mixed-case name such as `"Revenue"` must match the stored case exactly.
+- Snowflake exposes foreign keys, so ingestion finds relationships.
+- Ingestion reads the item type of an untyped `ARRAY` column from a sample, with one query per column.
+- `json_value` reads `VARIANT`, `OBJECT` and `ARRAY` columns directly.
+- [Datasources](configuration/datasources.md#snowflake) shows how to connect.
+
+### Trino
+
+- Set the datasource's `database` to `<catalog>/<schema>`, such as `memory/default`.
+- Trino exposes no foreign keys, so ingestion finds no relationships. Table and column comments are imported.
+- SLayer sends the statement timeout as the `query_max_run_time` session property of the query alone.
+- `timestamp with time zone` reads as `DateTimeTz`. Truncation follows the session's time zone.
+- SLayer connects over HTTPS when the URL has credentials. `?http_scheme=http` or `?http_scheme=https` overrides it.
+- A dataset can read a table in another catalog: `sql_table: postgresql.public.customers`.
+
+### BigQuery
+
+- BigQuery exposes no foreign keys, so ingestion finds no relationships.
+- Ingestion imports table and column descriptions, and the BigQuery dataset's description into an empty datasource
+  description.
+- In a field's own SQL for BigQuery, quote each part of a table path: `` `project`.`dataset`.`table` ``.
+- SLayer's own timestamps are `DATETIME` values in UTC. A `TIMESTAMP` column reads as its UTC time, unless the query
+  has a `time_zone`.
+- BigQuery stores a NULL list as `[]`. So `length` returns 0 and `IS NULL` is false.
+- A dataset whose source is `SELECT * FROM GRAPH_EXPAND('<graph>')` can use BigQuery's graph measures. See
+  [engine compliance](interfaces/engine-compliance.md).
+- BigQuery has no `EXPLAIN`. Use `dry_run` to see the SQL.
+
+### MotherDuck
+
+- MotherDuck connects through its Postgres endpoint and writes DuckDB's SQL.
+- It is Tier 2 because that SQL is tested on DuckDB 1.x, while the endpoint runs DuckDB 2.
+- The endpoint does not enforce a statement timeout, so SLayer cancels a slow statement itself.
+
+### Redshift, Databricks, Spark and Oracle
+
+- They translate only `like`, `ilike`, `trim`, `ltrim`, `rtrim`, `replace`, `strpos`, `instr`, `greatest` and `least`
+  from the portable library.
+- Redshift connects only through a `connection_string`. The others also take typed fields. See
+  [Datasources](configuration/datasources.md#tier-2-connections).
 
 ## Adding a new dialect
 
-1. Subclass `SqlDialect` (`slayer/sql/dialects/base.py`), setting `sqlglot_name` and
-   `ds_type_aliases`.
+1. Subclass `SqlDialect` in `slayer/sql/dialects/base.py`. Set `sqlglot_name` and `ds_type_aliases`.
 2. Import the subclass in `slayer/sql/dialects/__init__.py`.
-3. Register it in `_ALL_DIALECTS`, or in `_DS_TYPE_ONLY_DIALECTS` when it shares another
-   dialect's `sqlglot_name` (as MariaDB does). Otherwise it silently overwrites that
-   dialect's entry in `_BY_SQLGLOT_NAME`.
+3. Add it to `_ALL_DIALECTS`. If it shares another dialect's `sqlglot_name`, as MariaDB does, add it to
+   `_DS_TYPE_ONLY_DIALECTS` instead.
 4. Add tests to `tests/dialects/test_multi_dialect_generation.py`.
+
+## See also
+
+- [Datasources](configuration/datasources.md): how to connect each database.
+- [SQL clients](configuration/sql-clients.md): how SLayer runs SQL.
+- [Expressions](concepts/expressions.md): the functions and aggregations you can write.

@@ -186,7 +186,8 @@ Install the extra for your database, such as `pip install 'motley-slayer[postgre
 | `sqlite` | 1 | Built in | `sqlite:///path/to/db.sqlite` |
 | `duckdb` | 1 | Built in | `duckdb:///path/to/db.duckdb` |
 | `postgres`, `postgresql` | 1 | `motley-slayer[postgres]` | `postgresql://user:pass@host:5432/db` |
-| `mysql`, `mariadb` | 1 | `motley-slayer[mysql]` | `mysql://user:pass@host:3306/db` |
+| `mysql` | 1 | `motley-slayer[mysql]` | `mysql://user:pass@host:3306/db` |
+| `mariadb` | 2 | `motley-slayer[mysql]` | `mysql://user:pass@host:3306/db` |
 | `clickhouse` | 1 | `motley-slayer[clickhouse]` | `clickhouse+http://user:pass@host:8123/db` |
 | `mssql`, `sqlserver`, `tsql` | 1 | `motley-slayer[sqlserver]`, plus ODBC Driver 18 | `mssql+pyodbc://user:pass@host:1433/db?driver=ODBC+Driver+18+for+SQL+Server` |
 | `snowflake` | 1 | `motley-slayer[snowflake]` | `snowflake://?connection_name=default` |
@@ -200,8 +201,7 @@ Install the extra for your database, such as `pip install 'motley-slayer[postgre
 | `motherduck` | 2 | `motley-slayer[postgres]` | `postgresql://postgres:TOKEN@pg.eu-central-1-aws.motherduck.com:5432/db?sslmode=verify-full` |
 | `redshift` | 2 | `pip install sqlalchemy-redshift redshift-connector` | Use separate keys. |
 
-Tier 1 databases are tested against live servers. Tier 2 databases are covered by unit tests.
-[Database support](../database-support.md) has what each database can do.
+[Database support](../database-support.md#what-a-tier-means) says what a tier means and what each database can do.
 
 A URL that names no driver, such as `postgresql://`, gets the default one: psycopg for Postgres, pymysql for MySQL.
 To use another driver, name it in the URL and install it yourself.
