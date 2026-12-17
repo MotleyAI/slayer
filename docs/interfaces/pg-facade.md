@@ -256,7 +256,8 @@ A column's type is known without running the statement: `Describe` reads no data
 | SLayer datatype | Postgres type (OID) |
 |---|---|
 | `Integer` | `int8` (20) |
-| `Decimal`, `Float` | `float8` (701) |
+| `Decimal` | `numeric` (1700), every digit |
+| `Float` | `float8` (701) |
 | `String` | `text` (25) |
 | `Boolean` | `bool` (16) |
 | `Date` | `date` (1082) |

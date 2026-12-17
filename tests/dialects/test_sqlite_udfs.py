@@ -6,6 +6,7 @@ import math
 import random
 import statistics
 import sys
+from decimal import Decimal
 
 import numpy as np
 import pytest
@@ -22,13 +23,13 @@ from slayer.sql.dialects.sqlite import (
     _PercentileDiscAgg,
     _pow,
     _round,
-    _slayer_cast_decimal,
     _StddevPopAgg,
     _StddevSampAgg,
     _VarPopAgg,
     _VarSampAgg,
     register_sqlite_udfs,
 )
+from slayer.sql.dialects.sqlite_decimals import cast_decimal
 from slayer.storage.sqlite_conn import open_connection, transaction
 
 
@@ -400,12 +401,13 @@ def test_round_beyond_default_decimal_precision(x, digits, expected):
 
 
 @pytest.mark.parametrize(("value", "precision", "scale", "expected"), [
-    ("1" * 30, 38, 0, 1.111111111111111e29), ("123456789012345678901234567.891", 38, 2, 1.2345678901234568e26),
-    ("1" * 19, 19, 0, 1111111111111111111), ("1" * 30, 29, 0, None), ("1" + "0" * 19, 20, 0, 1e19),
-    ("0", 2, 2, 0), (0, 3, 3, 0), ("0.004", 2, 2, 0), ("0.5", 2, 2, 0.5), ("1", 2, 2, None),
+    ("1" * 30, 38, 0, "1" * 30), ("123456789012345678901234567.891", 38, 2, "123456789012345678901234567.89"),
+    ("1" * 19, 19, 0, "1" * 19), ("1" * 30, 29, 0, None), ("1" + "0" * 19, 20, 0, "1" + "0" * 19),
+    ("0", 2, 2, "0"), (0, 3, 3, "0"), ("0.004", 2, 2, "0"), ("0.5", 2, 2, "0.5"), ("1", 2, 2, None),
 ])
 def test_cast_decimal_beyond_default_decimal_precision(value, precision, scale, expected):
-    assert _slayer_cast_decimal(value, precision, scale) == expected
+    result = cast_decimal(value, precision, scale)
+    assert (result if result is None else Decimal(result)) == (expected if expected is None else Decimal(expected))
 
 
 # ---------------------------------------------------------------------------
@@ -429,6 +431,9 @@ def test_log_udf_registered_unconditionally():
             pass
 
         def create_window_function(self, name, narg, cls):  # noqa: ARG002
+            pass
+
+        def create_collation(self, name, fn):  # noqa: ARG002
             pass
 
     register_sqlite_udfs(_SpyConn())

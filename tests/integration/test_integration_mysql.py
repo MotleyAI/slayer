@@ -131,6 +131,7 @@ from tests.integration._consecutive_periods_calendar import (
     streak_dataset,
 )
 from tests.integration._one_request import PATHS, assert_one_request_each, run_three
+from tests._exact_decimal_fixtures import big_dataset, check_decimal_scenarios, decimal_statements
 
 pytest.importorskip("testcontainers.mysql")
 
@@ -2678,3 +2679,29 @@ def test_json_column_cells_are_the_servers_json_text(mysql_container) -> None:
         )
     finally:
         _drop_module_db(mysql_container, db_name)
+
+
+# ---------------------------------------------------------------------------
+# Exact decimals (spec: queries/exact-decimals)
+# ---------------------------------------------------------------------------
+@pytest.fixture
+def mysql_decimals_env(mysql_container):
+    db_name = _create_module_db(mysql_container)
+    conn = _admin_connect(mysql_container, dbname=db_name)
+    try:
+        with conn.cursor() as cur:
+            for statement in decimal_statements("mysql"):
+                cur.execute(statement)
+        conn.commit()
+    finally:
+        conn.close()
+    storage = YAMLStorage(base_dir=tempfile.mkdtemp())
+    run_sync(storage.save_datasource(_ds_config(mysql_container, db_name)))
+    run_sync(storage.save_dataset(big_dataset(data_source="testmysql")))
+    yield SlayerQueryEngine(storage=storage)
+    _drop_module_db(mysql_container, db_name)
+
+
+@pytest.mark.integration
+async def test_decimals_are_exact_mysql(mysql_decimals_env: SlayerQueryEngine) -> None:
+    await check_decimal_scenarios(mysql_decimals_env, dialect="mysql")

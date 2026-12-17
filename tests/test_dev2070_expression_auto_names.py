@@ -133,7 +133,7 @@ async def test_nested_transform_operand(engine: SlayerQueryEngine, partition) ->
 
 async def test_decimal_literal_spelled_plainly(engine) -> None:
     value = await only_value(engine, "sum(orders.amount * 0.0000001)", "orders.amount_0_0000001_sum")
-    assert value == pytest.approx(0.0000175)
+    assert value == Decimal("0.0000175")
 
 
 async def test_null_literal_spelled_null(engine) -> None:

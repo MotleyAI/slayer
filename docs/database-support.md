@@ -144,6 +144,10 @@ On ClickHouse it needs server 25.6 or later: from 25.12 the query runs as writte
 
 MariaDB behaves as MySQL; Redshift and Oracle keep the `TIME` cast for the literal and the cast, and every Tier-2 database refuses `current_time()` and the parts of a time of day.
 
+## Exact decimals
+
+An [exact decimal](concepts/datasets.md#exact-decimals) is the database's own decimal type everywhere except SQLite, which holds it as decimal text computed by registered functions. On ClickHouse a decimal product is widened to `Decimal256` and a remainder's operands take one scale, and a fractional literal beside a decimal is written as a decimal (on BigQuery as `NUMERIC`). Trino and SQL Server cut fractional digits from a result whose precision would pass 38 digits, as their own decimal rules do.
+
 ## How names compare
 
 SLayer compares catalog, schema and table names the way the connected database does, so a spelling the database resolves to an existing table never reads as drift:

@@ -61,8 +61,8 @@ def _format_for_widened_type_dict(verdict: DataType) -> dict | None:
 
 
 def _is_double(value: object) -> bool:
-    """A stored datatype of the double kind."""
-    return kind_of(stored_datatype(value)) is TypeKind.DOUBLE
+    """A stored fractional datatype (``Float`` or ``Decimal``)."""
+    return kind_of(stored_datatype(value)) in (TypeKind.DOUBLE, TypeKind.DECIMAL)
 
 
 def has_refineable_fields(d: dict) -> bool:
