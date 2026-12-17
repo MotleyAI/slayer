@@ -1,6 +1,8 @@
 version: 32
 name: promotions
-sql_table: promotions
+source: promotions
+primary_key:
+- id
 source_kind: table
 query_variables: {}
 data_source: jaffle_shop
@@ -8,23 +10,17 @@ fields:
 - name: id
   expression: id
   datatype: String
-  primary_key: true
-  unique: false
   label: Promotion ID
   hidden: false
 - name: product_type
   expression: product_type
   datatype: String
-  primary_key: false
-  unique: false
   description: The product category (jaffle or beverage) the promotion discounts.
   label: Category
   hidden: false
 - name: discount
   expression: discount
   datatype: Float
-  primary_key: false
-  unique: false
   description: Price discount, as a fraction of the list price.
   label: Discount
   hidden: false
@@ -34,16 +30,12 @@ fields:
 - name: starts_at
   expression: starts_at
   datatype: Date
-  primary_key: false
-  unique: false
   description: First day of the promotion.
   label: Starts
   hidden: false
 - name: ends_at
   expression: ends_at
   datatype: Date
-  primary_key: false
-  unique: false
   description: Last day of the promotion.
   label: Ends
   hidden: false

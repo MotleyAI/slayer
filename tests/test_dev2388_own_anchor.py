@@ -48,6 +48,7 @@ from slayer.core.models import (
     SlayerDataset,
 )
 from slayer.core.query import SlayerQuery
+from slayer.core.source_names import ossie_spelling
 from slayer.engine.query_engine import SlayerQueryEngine
 
 from tests._dev1737_fixtures import TableSpec, seed_backend
@@ -88,8 +89,8 @@ def _ds(name: str, pk: Optional[str], *cols: str, rels: tuple[DatasetRelationshi
         return DataType.DATE if c == "ordered_at" else DataType.FLOAT if c in numeric else DataType.STRING
     fields = [*([DatasetField(name=pk, datatype=DataType.STRING)] if pk else []),
               *(DatasetField(name=c, datatype=dtype(c)) for c in cols)]
-    return SlayerDataset(name=name, source=name, data_source=DS, primary_key=[pk] if pk else [], fields=fields,
-                         relationships=list(rels), **extra)
+    return SlayerDataset(name=name, source=ossie_spelling(name, read=None), data_source=DS,
+                         primary_key=[pk] if pk else [], fields=fields, relationships=list(rels), **extra)
 
 
 @contextlib.asynccontextmanager

@@ -18,7 +18,7 @@
 - [x] 2.4 The deprecated twins as properties with assignment, `.assign` included (decision 15).
 - [x] 2.5 One key API (the dataset's key sets) replacing `unique_key_sets`, `is_identifier`'s flag count and every per-field flag read; key checks at validation and save.
 - [x] 2.6 A given `SLAYER` entry is read by the document loader's reader (decision 5); mind core P7 when placing it.
-- [ ] 2.7 Respell every construction site under `slayer/` and `tests/` to the Ossie keys (decision 20), with a throwaway script plus hand fixes; `model_copy(update=...)` sites included.
+- [x] 2.7 Respell every construction site under `slayer/` and `tests/` to the Ossie keys (decision 20), with a throwaway script plus hand fixes; `model_copy(update=...)` sites included.
 
 ## 3. Consumers
 
@@ -41,10 +41,10 @@
 - [x] 5.1 `docs/concepts/datasets.md` (dataset and field tables), `docs/concepts/semantic-models.md`, `docs/concepts/ingestion.md`, `docs/concepts/schema-drift.md`, `docs/osi/osi_import.md`, `docs/osi/osi_export.md`, `docs/upgrading/stored-format.md`.
 - [x] 5.2 `docs/reference/mcp.md`, `rest-api.md`, `cli.md`, `python-client.md`, `graphql.md`; `docs/interfaces/pg-facade.md`; `docs/cube/cube_import.md`, `docs/dbt/dbt_import.md`.
 - [x] 5.3 `docs/upgrading/2.0.md`: the old dataset spellings, the 2.x change of output keys, and the text at "Ossie keys SLayer does not read yet".
-- [ ] 5.4 Example YAMLs (`docs/examples/09_lightning_talk/slayer_datasets`) and notebooks respelled; every edited notebook re-run with its outputs saved.
+- [x] 5.4 Example YAMLs (`docs/examples/09_lightning_talk/slayer_datasets`) and notebooks respelled; every edited notebook re-run with its outputs saved.
 
 ## 6. Gates
 
-- [ ] 6.1 Local test scope (`la-affected-tests`), `ruff`, `la-typecheck`, `la-arch-check`, `npx -y likec4@1.47.0 validate architecture`.
-- [ ] 6.2 `trmv:rename-move` for any pure rename that falls out (decision 11).
+- [x] 6.1 Local test scope (`la-affected-tests`), `ruff`, `la-typecheck`, `la-arch-check`, `npx -y likec4@1.47.0 validate architecture`.
+- [x] 6.2 `trmv:rename-move` for any pure rename that falls out (decision 11).
 - [x] 6.3 Regenerate `tests/fixtures/format_freeze/` (`build.py`, once it holds keys over a SLayer-only field) and `tests/fixtures/per_file_goldens.json` (`python -m tests._per_file_goldens`) on the implemented code.

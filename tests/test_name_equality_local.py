@@ -17,6 +17,7 @@ from slayer.core.errors import SchemaDriftError
 from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
 from slayer.core.query import SlayerQuery
+from slayer.core.source_names import ossie_spelling
 from slayer.database import engine_factory
 from slayer.database.client import DelegatingSqlClient, SlayerSQLClient, SqlClient
 from slayer.live_schema import ingestion
@@ -44,7 +45,7 @@ def _shop(directory: Path) -> DatasourceConfig:
 
 
 def _orders(sql_table: str, *, name: str = "orders", extra: list[DatasetField] | None = None) -> SlayerDataset:
-    return SlayerDataset(name=name, source=sql_table, data_source="ds", fields=[
+    return SlayerDataset(name=name, source=ossie_spelling(sql_table, read=None), data_source="ds", fields=[
         DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
         DatasetField(name="amount", expression="amount", datatype=DataType.INTEGER),
         *(extra or []),

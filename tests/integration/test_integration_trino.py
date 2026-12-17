@@ -27,6 +27,7 @@ from slayer.core.enums import DataType, TimeGranularity
 from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.models import DatasetField, DatasourceConfig, DatasetRelationship, SlayerDataset
 from slayer.core.query import OrderItem, QueryDimension, QueryMetric, SlayerQuery, TimeDimension
+from slayer.core.source_names import ossie_spelling
 from slayer.live_schema import ingestion
 from slayer.live_schema.ingestion import ingest_datasource_idempotent
 from slayer.live_schema.schema_drift import validate_datasource
@@ -1576,7 +1577,7 @@ async def test_a_case_differing_spelling_is_the_same_table(trino_container) -> N
     """Spec: models/schema-drift › A case-differing spelling on Trino."""
     with _seeded_schema(trino_container, ["CREATE TABLE orders (id INTEGER, amount INTEGER)"]) as schema:
         ds = _ds_config(trino_container, schema)
-        model = SlayerDataset(name="orders", source=f"{schema.capitalize()}.Orders", data_source=ds.name, fields=[
+        model = SlayerDataset(name="orders", source=ossie_spelling(f"{schema.capitalize()}.Orders", read="trino"), data_source=ds.name, fields=[
             DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="amount", expression="amount", datatype=DataType.INTEGER),
         ])

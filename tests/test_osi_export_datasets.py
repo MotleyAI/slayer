@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 import sqlglot
+import yaml
 from sqlglot import exp
 
 from slayer.core.enums import DataType
@@ -24,6 +25,7 @@ from tests._osi_export_helpers import (
     mentions, payload, reimport, rows, run_sql, same_sql, save,
 )
 from tests._osi_helpers import ds, f, flat
+from tests._stored_format_fixtures import legacy_folder
 
 
 @pytest.fixture
@@ -159,6 +161,29 @@ async def test_imported_description_is_stable(env) -> None:
     assert amount is not None
     assert amount["description"] == "Order amount"
     assert amount["ai_context"] == context
+
+
+async def test_an_empty_ai_context_survives_a_rendered_export(env, tmp_path: Path) -> None:
+    # A legacy-layout dataset has no stored entity, so the export renders all of it.
+    legacy = {
+        "version": 32, "name": "orders", "sql_table": "orders", "data_source": env.datasource, "ai_context": "",
+        "fields": [{"name": "id", "expression": "o_orderkey", "datatype": "Integer", "primary_key": True},
+                   {"name": "amount", "datatype": "Float", "ai_context": ""},
+                   {"name": "customer_id", "expression": "o_custkey", "datatype": "Integer"}],
+        "metrics": [{"name": "n", "expression": "count(*)", "ai_context": ""}],
+        "relationships": [{"name": "orders_customers", "to": "customers", "from_columns": ["customer_id"],
+                           "to_columns": ["id"], "cardinality": "many_to_one", "ai_context": ""}],
+    }
+    await save(env, customers())
+    legacy_folder(tmp_path, data_source=env.datasource).mkdir(parents=True, exist_ok=True)
+    (legacy_folder(tmp_path, data_source=env.datasource) / "orders.yaml").write_text(yaml.safe_dump(legacy))
+    doc = (await export(env)).document
+    orders_ds = dataset(doc, "orders")
+    amount = field(orders_ds, "amount")
+    assert amount is not None
+    [metric] = orders_ds["metrics"]
+    [link] = [r for r in doc["relationships"] if r["name"] == "orders_customers"]
+    assert [e.get("ai_context") for e in (orders_ds, amount, metric, link)] == ["", "", "", ""]
 
 
 # ─────────────────────────── datatypes and time role ───────────────────────

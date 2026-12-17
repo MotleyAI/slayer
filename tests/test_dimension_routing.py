@@ -16,6 +16,7 @@ from slayer.core.errors import UnresolvableDimensionRelationshipError
 from slayer.core.relationship_search import HopFilter, addressable_hops
 from slayer.core.relationship_walker import canonical_token
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
+from slayer.core.source_names import ossie_spelling
 from slayer.engine.population.dimension_routing import (
     route_dotted_target,
     short_form_route_or_none,
@@ -38,7 +39,7 @@ def _dataset(
     name: str, cols: list[DatasetField], relationships: list[DatasetRelationship] | None = None
 ) -> SlayerDataset:
     return SlayerDataset(
-        name=name, source=name, data_source="ds", fields=cols, primary_key=["id"],
+        name=name, source=ossie_spelling(name, read=None), data_source="ds", fields=cols, primary_key=["id"],
         relationships=relationships or [],
     )
 

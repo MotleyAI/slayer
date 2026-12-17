@@ -1,6 +1,8 @@
 version: 32
 name: items
-sql_table: items
+source: items
+primary_key:
+- id
 source_kind: table
 query_variables: {}
 data_source: jaffle_shop
@@ -8,23 +10,17 @@ fields:
 - name: id
   expression: id
   datatype: String
-  primary_key: true
-  unique: false
   label: Item ID
   hidden: false
 - name: order_id
   expression: order_id
   datatype: String
-  primary_key: false
-  unique: false
   description: Order this line belongs to.
   label: Order
   hidden: false
 - name: sku
   expression: sku
   datatype: String
-  primary_key: false
-  unique: false
   description: Product sold on this line.
   label: Product
   hidden: false

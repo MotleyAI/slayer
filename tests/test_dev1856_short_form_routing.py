@@ -23,6 +23,7 @@ from slayer.core.models import (
     SlayerDataset,
 )
 from slayer.core.query import SlayerQuery
+from slayer.core.source_names import ossie_spelling
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.live_schema.schema_drift import (
     EditDatasetDelete,
@@ -192,7 +193,7 @@ def _multi_datasets(*, branches: int, safe: int) -> list[SlayerDataset]:
         cols = [_id(), _d("t_id")] if is_safe else [_id(), _t("t_grp")]
         pairs = [["t_id", "id"]] if is_safe else [["t_grp", "grp"]]
         mids.append(SlayerDataset(
-            name=f"M{i}", source=f"M{i}", data_source="test",
+            name=f"M{i}", source=ossie_spelling(f"M{i}", read=None), data_source="test",
             primary_key=["id"], fields=cols, relationships=[_relationship("Tag", pairs)],
         ))
         root_cols.append(_d(f"m{i}_id"))

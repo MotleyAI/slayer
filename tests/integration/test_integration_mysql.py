@@ -73,6 +73,7 @@ from slayer.core.models import (
     SlayerDataset,
 )
 from slayer.core.query import OrderItem, QueryDimension, QueryMetric, SlayerQuery, TimeDimension
+from slayer.core.source_names import ossie_spelling
 from slayer.live_schema import ingestion
 from slayer.live_schema.schema_drift import WholeDatasetDelete, validate_datasource
 from slayer.live_schema.schema_scope import IngestScope, resolve_ingest_scope
@@ -2551,7 +2552,7 @@ def mysql_ci_container():
 
 
 def _shop_orders(sql_table: str, *, name: str = "orders") -> SlayerDataset:
-    return SlayerDataset(name=name, source=sql_table, data_source="testmysql", fields=[
+    return SlayerDataset(name=name, source=ossie_spelling(sql_table, read="mysql"), data_source="testmysql", fields=[
         DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
         DatasetField(name="amount", expression="amount", datatype=DataType.INTEGER),
     ])

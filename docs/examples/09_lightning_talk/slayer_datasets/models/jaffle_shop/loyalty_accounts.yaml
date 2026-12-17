@@ -1,6 +1,8 @@
 version: 32
 name: loyalty_accounts
-sql_table: loyalty_accounts
+source: loyalty_accounts
+primary_key:
+- customer_id
 source_kind: table
 query_variables: {}
 data_source: jaffle_shop
@@ -8,40 +10,30 @@ fields:
 - name: customer_id
   expression: customer_id
   datatype: String
-  primary_key: true
-  unique: false
   description: The account's customer.
   label: Customer ID
   hidden: false
 - name: tier
   expression: tier
   datatype: String
-  primary_key: false
-  unique: false
   description: 'Loyalty tier: bronze, silver or gold.'
   label: Tier
   hidden: false
 - name: joined_at
   expression: joined_at
   datatype: Date
-  primary_key: false
-  unique: false
   description: When the customer joined the programme.
   label: Joined
   hidden: false
 - name: referrer_id
   expression: referrer_id
   datatype: String
-  primary_key: false
-  unique: false
   description: The customer who referred this member, if any.
   label: Referrer ID
   hidden: false
 - name: home_store_id
   expression: home_store_id
   datatype: String
-  primary_key: false
-  unique: false
   description: The store where the member joined (no relationship declared).
   label: Home Store ID
   hidden: false

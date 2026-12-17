@@ -85,6 +85,7 @@ from slayer.core.models import (
     SlayerDataset,
 )
 from slayer.core.query import OrderItem, QueryDimension, QueryMetric, SlayerQuery, TimeDimension
+from slayer.core.source_names import ossie_spelling
 from slayer.live_schema import ingestion
 from slayer.live_schema.schema_drift import WholeDatasetDelete, validate_datasource
 from slayer.live_schema.schema_scope import resolve_ingest_scope
@@ -2231,7 +2232,7 @@ def _collated_db(sqlserver_container, *, collation: str, schema: str,
 
 
 def _collated_orders(sql_table: str) -> SlayerDataset:
-    return SlayerDataset(name="orders", source=sql_table, data_source="testmssql", fields=[
+    return SlayerDataset(name="orders", source=ossie_spelling(sql_table, read="tsql"), data_source="testmssql", fields=[
         DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
         DatasetField(name="amount", expression="amount", datatype=DataType.INTEGER),
     ])
