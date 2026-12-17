@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 import pytest_asyncio
-from hypothesis import HealthCheck, assume, given, settings
+from hypothesis import HealthCheck, assume, example, given, settings
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
@@ -264,6 +264,10 @@ GENERATED = settings(max_examples=150, deadline=None, derandomize=DERANDOMIZE,
 
 @MODULE_LOOP
 @GENERATED
+@example(query={
+    "dimensions": ["orders.status", {"field": "customers.region", "alias": "status"}],
+    "time_dimensions": [{"field": "orders.created_at", "granularity": "day"}],
+    "metrics": ["cumsum(sum(orders.amount))", "max(customers.tier)"]})
 @given(query=st.one_of(queries(), stage_lists()))
 async def test_a_generated_query_round_trips(shop: SlayerQueryEngine, query: Any) -> None:
     assume(await _valid(shop, query))
