@@ -1,174 +1,215 @@
 # Flight SQL
 
-SLayer exposes an [Arrow Flight SQL](https://arrow.apache.org/docs/format/FlightSql.html) endpoint on port **5144** by
-default (one above the REST API's 5143). Results arrive as Arrow record batches, so it suits clients that want columnar
-data: ADBC, the Arrow Flight SQL JDBC driver, `pyarrow`.
+The Flight SQL server lets tools query SLayer over [Arrow Flight SQL](https://arrow.apache.org/docs/format/FlightSql.html).
+Results come back as Arrow tables, column by column, with no conversion to rows of text.
 
-Every data statement it receives is a [SLayer SQL](slayer-sql.md) statement, read and run exactly as
-`execute_slayer_sql` runs it. The endpoint is **read-only**.
-
-> No Arrow driver at hand? The [SQL API](pg-facade.md) (`slayer pg-serve`) serves the same statements over the
-> Postgres wire protocol.
-
-## Quick start
-
-Each step below was run against the bundled demo; the output shown is what it printed.
-
-**1. Install and start the server.** Flight SQL needs the `flight` extra.
+Use it from notebooks and data tools that read Arrow: an [ADBC](https://arrow.apache.org/adbc/) driver in Python, R,
+Go or Java, or the Arrow Flight SQL JDBC driver. They send [SLayer SQL](slayer-sql.md) and get Arrow tables back.
+Agents do not need it: they use [MCP](../getting-started/mcp.md).
 
 ```bash
 pip install 'motley-slayer[flight]'
 slayer flight-serve --demo
 ```
 
-**2. Connect** with the [ADBC Flight SQL driver](https://arrow.apache.org/adbc/current/driver/flight_sql.html)
-(`pip install adbc-driver-flightsql adbc-driver-manager pyarrow`), then list the relations, describe one, query with a
-measure, and bind a parameter (`?`):
+Connect to `grpc://127.0.0.1:5144` and send:
 
-```python
-import adbc_driver_flightsql.dbapi as flightsql
-
-with flightsql.connect("grpc://127.0.0.1:5144") as conn, conn.cursor() as cur:
-    cur.execute("SELECT table_schema, table_name FROM information_schema.tables ORDER BY 2 LIMIT 3")
-    print(cur.fetchall())
-    cur.execute("DESCRIBE jaffle_shop.stores")
-    for row in cur.fetchall():
-        print(row)
-    cur.execute("SELECT status, AGG(total_revenue) AS revenue FROM jaffle_shop.orders "
-                "GROUP BY status ORDER BY status")
-    print(cur.fetchall())
-    cur.execute("SELECT status, AGG(order_count) AS orders FROM jaffle_shop.orders "
-                "WHERE ordered_at >= ? GROUP BY status ORDER BY status", ["2025-01-01"])
-    print(cur.fetchall())
+```sql
+SELECT status, AGG(total_revenue) AS revenue, COUNT(*) AS orders
+FROM jaffle_shop.orders GROUP BY status ORDER BY status
 ```
 
-```text
-[('jaffle_shop', 'customers'), ('jaffle_shop', 'items'), ('jaffle_shop', 'loyalty_accounts')]
-('id', 'STRING', None)
-('name', 'STRING', 'Store name.')
-('opened_at', 'DATE', 'When the store opened.')
-('tax_rate', 'FLOAT', 'Local sales-tax rate.')
-('region_id', 'STRING', 'Region the store belongs to.')
-('store_count', 'INTEGER MEASURE', 'Number of stores.')
-('regions', 'MANY_TO_ONE RELATIONSHIP TO jaffle_shop.regions ON region_id = id', None)
-[('cancelled', 92078.95), ('completed', 2725433.72), ('refunded', 212185.13)]
-[('cancelled', 8260), ('completed', 246703), ('refunded', 19079)]
+| status: string | revenue: double | orders: int64 |
+|----------------|-----------------|---------------|
+| cancelled | 92078.95 | 8300 |
+| completed | 2725433.72 | 247716 |
+| refunded | 212185.13 | 19149 |
+
+`total_revenue` is a metric saved on the `orders` dataset. `AGG` computes it for each group.
+
+No Arrow driver? The [SQL API](pg-facade.md) takes the same statements over the Postgres protocol.
+
+## How SLayer looks from a Flight SQL client
+
+- **The catalog** is `slayer`. There is only one.
+- **Schemas** are [semantic models](../concepts/semantic-models.md), such as `jaffle_shop`.
+- **Tables** are [datasets](../concepts/datasets.md).
+- **Columns** are the dataset's fields, then its metrics.
+- **Measures** are the metric columns. `AGG(total_revenue)` computes one for each group.
+
+The server is read-only. A write or a `CREATE` is refused.
+
+## Examples
+
+Every example runs on the bundled demo, started with `slayer flight-serve --demo`.
+
+### Follow a relationship
+
+`stores.name` follows the relationship from orders to stores, so you write no join.
+
+```sql
+SELECT stores.name AS store, AGG(total_revenue) AS revenue
+FROM jaffle_shop.orders GROUP BY 1 ORDER BY 1
 ```
 
-Each semantic model is a schema and each of its datasets a table. `DESCRIBE` lists a relation's fields, then its
-measures (marked `MEASURE`), then its relationships. `AGG(<measure>)` evaluates a measure for each group.
+| store | revenue |
+|-------|---------|
+| Brooklyn | 1454657.9 |
+| Chicago | 149107.18 |
+| Philadelphia | 1303962.44 |
+| San Francisco | 121970.28 |
 
-## Start the server
+### Bind a parameter
 
-```bash
-# Local dev — loopback, no auth needed
-slayer flight-serve --demo
+`?` stands for a value the client sends separately. Prepare the statement, then bind one row of values.
 
-# Production-ish — non-loopback bind requires a bearer token
-slayer flight-serve --host 0.0.0.0 --token "$(pass slayer-token)"
-
-# TLS-enabled
-slayer flight-serve --host 0.0.0.0 --token TOK \
-    --tls-cert /etc/ssl/slayer.crt --tls-key /etc/ssl/slayer.key
+```sql
+SELECT status, AGG(order_count) AS orders FROM jaffle_shop.orders
+WHERE ordered_at >= ? GROUP BY status ORDER BY status
 ```
 
-| Flag | Description |
-|---|---|
-| `--host HOST` | Bind address. Default `0.0.0.0`. With `--demo` and no token, defaults to `127.0.0.1` for the loopback fallback. |
-| `--port PORT` | Default `5144`. |
-| `--token T` | Bearer token. Falls back to `$SLAYER_FLIGHT_TOKEN`. Required for non-loopback binds. |
-| `--tls-cert C` / `--tls-key K` | TLS certificate + key pair (must be supplied together). |
-| `--demo` | Generate + ingest the bundled Jaffle Shop dataset before starting. |
-| `--storage PATH` | Storage path (same as the REST + MCP servers). |
+### Describe a table
 
-## Authentication and TLS
+`DESCRIBE` lists the fields, then the measures, then the relationships.
 
-* No token configured → the server accepts unauthenticated requests **only** from a loopback bind. Non-loopback binds
-  without a token are refused at startup.
-* Token configured → every call must carry `Authorization: Bearer <token>`. A missing or wrong token raises
-  `UNAUTHENTICATED`. The token is read from each call's header; the server has no handshake step, so a client that
-  exchanges its token through a Flight handshake cannot authenticate.
-* Pass `--tls-cert` and `--tls-key` together to enable TLS; the server then serves `grpc+tls://<host>:<port>`.
+```sql
+DESCRIBE jaffle_shop.stores
+```
 
-## How a statement is routed
+| column_name | data_type | comment |
+|-------------|-----------|---------|
+| name | STRING | Store name. |
+| store_count | INTEGER MEASURE | Number of stores. |
+| regions | MANY_TO_ONE RELATIONSHIP TO jaffle_shop.regions ON region_id = id | |
+| … | | |
 
-The server answers these itself: a connection probe (`SELECT 1`, `SELECT NULL WHERE 1=0`, `SELECT version()`,
-`SELECT current_database()`), a write or DDL statement (refused as read-only), a no-op (`BEGIN`, `COMMIT`, `ROLLBACK`,
-`SET`, `RESET`, `USE`), and a query reading only `information_schema` relations.
+## Reference
 
-Every other statement is a data statement: it reaches [SLayer SQL](slayer-sql.md) as the text the client sent. Joins of
-every type, subqueries, CTEs, set operators, grouping sets and SLayer SQL's extensions all work.
+### `slayer flight-serve` flags
 
-A relation is resolved per statement, across every datasource of the store: `<model>.<dataset>` names it exactly, and
-a bare `<dataset>` resolves when one dataset has that name. A statement reads datasets of one datasource.
+| Flag | What it does |
+|------|--------------|
+| `--host` | The address to listen on. Default `0.0.0.0`, or `127.0.0.1` with `--demo` and no token. |
+| `--port` | The port. Default `5144`. |
+| `--token` | The bearer token clients must send. Default `$SLAYER_FLIGHT_TOKEN`. |
+| `--tls-cert` | A TLS certificate, as a PEM file. Needs `--tls-key`. |
+| `--tls-key` | The TLS private key, as a PEM file. Needs `--tls-cert`. |
+| `--demo` | Loads the bundled Jaffle Shop demo before starting. |
+| `--storage` | Where datasets are stored. Default `$SLAYER_STORAGE`. |
+| `--debug` | Shows the full traceback when the command fails. |
 
-## Parameters
+Flight SQL needs the `flight` extra: `pip install 'motley-slayer[flight]'`.
 
-`?` is a positional placeholder, read wherever a literal is, `LIMIT` and `OFFSET` included; placeholders are numbered
-by their order in the text. A bound value takes part as a literal of its type, and the statement's text is never
-rewritten.
+### Authentication and TLS
 
-* `CreatePreparedStatement` returns the result schema and a parameter schema with one field per placeholder, each typed
-  as the statement types it (the type of the value it is compared with, else text).
-* A `DoPut` of `CommandPreparedStatementQuery` binds the one row it carries and returns a new handle holding the
-  statement with those values. The server keeps no state per handle: a handle serves any number of calls, and closing
-  one never affects another.
-* A bind carrying no row or several rows is refused; so is a row whose width differs from the parameter count, and a
-  value of a type no literal has (binary, …).
-* Executing a statement with a placeholder left unbound is refused, naming the parameter.
+| Server setup | What clients need |
+|--------------|-------------------|
+| No token, loopback address | Nothing. Only local clients can connect. |
+| No token, other address | The server refuses to start. |
+| A token | The header `Authorization: Bearer <token>` on every call. Otherwise the call fails with `UNAUTHENTICATED`. |
+| `--tls-cert` and `--tls-key` | The URI `grpc+tls://<host>:<port>`, and trust in the certificate. |
 
-## Conformance
+The server has no Flight handshake. A client that sends its token only in a handshake cannot log in.
 
-Each call reads its statement under a [conformance](slayer-sql.md#conformances): `slayer` unless the call carries the
-header `x-slayer-conformance: ossie-l2`. Any other value is refused, `ossie-l3` included (Ossie Layer 3 has no SQL
-binding). The conformance never changes what the catalog
-lists.
+### Statements
 
-## Discovery
+A statement is SLayer SQL, unless the server answers it itself. It answers these:
 
-There is one catalog, `slayer`. `GetDbSchemas`, `GetTables` and `information_schema` agree with each other and with
-the [SQL API](pg-facade.md#discovery):
+| Statement | What happens |
+|-----------|--------------|
+| `SELECT 1`, `SELECT NULL WHERE 1=0`, `SELECT version()`, `SELECT current_database()` | Answered as a connection check. |
+| A write or DDL | Refused with a message that says `read-only`. |
+| `BEGIN`, `COMMIT`, `ROLLBACK`, `SET`, `RESET`, `USE` | Accepted and ignored. |
+| A query over `information_schema` only | Answered from the catalog. |
 
-* **Schemas are semantic models**; datasets belonging to no named model are listed under a schema named as their
-  datasource.
-* **Measures are columns.** With `include_schema`, `GetTables` returns each table's Arrow schema: its fields, then its
-  measures. A measure's Arrow field has its base type, and its `ARROW:FLIGHT:SQL:TYPE_NAME` metadata is the base type
-  name followed by ` MEASURE` (`BIGINT MEASURE`). A statement's schema marks a measure column the same way. In
-  `information_schema.columns`, `data_type` carries the marker and `column_kind` is `MEASURE` or `FIELD`.
-* **Relationships** are `RELATIONSHIP` rows of `information_schema.table_constraints`, as on the SQL API.
-* **Keys.** `GetPrimaryKeys`, `GetImportedKeys`, `GetExportedKeys` and `GetCrossReference` list the primary and
-  foreign keys the [SQL API](pg-facade.md#discovery) lists.
-* **Descriptions** are in a field's `ARROW:FLIGHT:SQL:REMARKS` metadata and in the `description` column of
-  `information_schema.columns`.
+Every other statement runs as [SLayer SQL](slayer-sql.md). Joins, subqueries, CTEs, set operators, grouping sets and
+SLayer SQL's own extensions all work.
 
-A datasource's name, advertised as a schema before schemas were models, is no longer listed but keeps resolving in
-statements. See [Upgrading the SQL interfaces](../upgrading/sql-interfaces.md).
+A table name can be `<model>.<dataset>`, or a bare `<dataset>` when only one dataset has that name. One statement
+reads datasets from one datasource.
 
-## Type mapping
+### Parameters
 
-A statement's schema is known without running it: `GetFlightInfo` and `CreatePreparedStatement` read no database.
+| Rule | Detail |
+|------|--------|
+| Placeholders | `?`, wherever a literal can go, `LIMIT` and `OFFSET` included. They are numbered in order. |
+| Prepare | `CreatePreparedStatement` returns the result schema and one parameter per `?`. |
+| Parameter type | The type of what it is compared with. Otherwise text. |
+| Bind | A `DoPut` with exactly one row of values. It returns a new handle for the bound statement. |
+| Value types | Any type a literal can have. Binary values are refused. |
+| Unbound | Running a statement with a `?` left unbound is refused. |
+| Safety | A value is always a literal. It never changes the statement. |
 
-| SLayer datatype | Arrow type | Type name |
-|---|---|---|
+The server keeps no state per handle. A handle works for any number of calls.
+
+### Conformance
+
+A [conformance](slayer-sql.md#conformances) sets which SQL rules a statement follows. Each call uses `slayer`, the
+default, unless it carries the header `x-slayer-conformance: ossie-l2`. Any other value is refused.
+
+### Discovery
+
+`GetDbSchemas`, `GetTables` and `information_schema` list the same tables a statement can read.
+They match the [SQL API's catalog](pg-facade.md#discovery).
+
+| SLayer | In the catalog |
+|--------|----------------|
+| Semantic model | A schema in catalog `slayer`. A dataset outside any named model is in a schema named after its datasource. |
+| Dataset | A table. |
+| Field | A column. In `information_schema.columns`, its `column_kind` is `FIELD`. |
+| Metric | A column after the fields. Its Arrow field has the plain type, and its type name ends in ` MEASURE`. |
+| Relationship | A row in `information_schema.table_constraints` with `constraint_type = 'RELATIONSHIP'`. |
+| Primary and foreign keys | From `GetPrimaryKeys`, `GetImportedKeys`, `GetExportedKeys` and `GetCrossReference`. |
+| Description | The field's `ARROW:FLIGHT:SQL:REMARKS` metadata, and the `description` column of `information_schema.columns`. |
+
+The type name of a column is in its `ARROW:FLIGHT:SQL:TYPE_NAME` metadata, such as `BIGINT MEASURE`. `GetTables`
+returns each table's Arrow schema when asked with `include_schema`.
+
+### Other commands
+
+| Command | What it returns |
+|---------|-----------------|
+| `GetCatalogs` | The one catalog, `slayer`. |
+| `GetTableTypes` | `TABLE`, `VIEW` and `SEMANTIC_MODEL`. |
+| `GetSqlInfo` | The server name and version, and that it is read-only. |
+| `GetXdbcTypeInfo` | The types the server uses. |
+| `ClosePreparedStatement` | Nothing. It is accepted and ignored. |
+
+### Types
+
+A statement's schema is known before it runs.
+
+| SLayer type | Arrow type | Type name |
+|-------------|------------|-----------|
 | `Integer` | `int64` | `BIGINT` |
 | `Decimal`, `Float` | `float64` | `DOUBLE` |
 | `String` | `utf8` | `VARCHAR` |
 | `Boolean` | `bool` | `BOOLEAN` |
 | `Date` | `date32` | `DATE` |
 | `Time` | `time64[us]` | `TIME` |
-| `Timestamp`, zoned timestamp | `timestamp[us]` | `TIMESTAMP` |
-| list, JSON, untyped | `utf8` | `VARCHAR` |
+| `DateTime`, `DateTimeTz` | `timestamp[us]` | `TIMESTAMP` |
+| `Array`, JSON, `Opaque` | `utf8` | `VARCHAR` |
 
-A list travels as its JSON array text and a JSON value as its JSON text; a UUID as its string, bytes as `\x` followed
-by lowercase hex, an interval as an ISO-8601 duration.
+A list comes back as its JSON text, and a UUID as its string.
 
-## Errors
+### Errors
 
-A statement SLayer SQL refuses (a syntax error, an unknown relation or column, a refusal under `ossie-l2`, …) is
-reported as `INVALID_ARGUMENT` with the error's message. A write is refused with a message containing `read-only`. An
-authentication failure is `UNAUTHENTICATED`. A database's own error propagates with its message.
+| Failure | Flight status |
+|---------|---------------|
+| A statement SLayer SQL refuses, such as a syntax error or an unknown column | `INVALID_ARGUMENT`, with the error's message. |
+| A write or DDL | An error whose message says `read-only`. |
+| A missing or wrong token | `UNAUTHENTICATED`. |
+| An error from your database | An error with the database's message. |
 
-## Other commands
+## Worth knowing
 
-`GetCatalogs`, `GetTableTypes`, `GetSqlInfo` (server name, version, read-only) and `GetXdbcTypeInfo` are answered.
-`ClosePreparedStatement` is a no-op.
+- **Send the token on every call.** The server has no handshake.
+- **Old schema names still work.** A datasource's name is no longer listed as a schema, but statements that use it
+  keep running. See [Upgrading the SQL interfaces](../upgrading/sql-interfaces.md).
+- **The conformance is per call.** Set the header on each call that needs `ossie-l2`.
+
+## See also
+
+- [SLayer SQL](slayer-sql.md): the statements you can send.
+- [SQL API](pg-facade.md): the same statements over the Postgres protocol.
+- [Ossie compliance](ossie-compliance.md): what the `ossie-l2` conformance changes.
