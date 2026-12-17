@@ -153,7 +153,7 @@ def test_saved_metrics_that_read_a_variable_with_no_default_are_typed(
         fields = gql(client, '{ __type(name: "shop_orders") { fields { name type { name } } } }').json()
     types = {f["name"]: f["type"]["name"] for f in fields["data"]["__type"]["fields"]}
     assert {m: types[m] for m in ("revenue", "big_orders", "status_revenue", "band_orders")} == {
-        "revenue": "Float", "big_orders": "Long", "status_revenue": "Float", "band_orders": "Long"}
+        "revenue": "Decimal", "big_orders": "Long", "status_revenue": "Decimal", "band_orders": "Long"}
     assert [r for r in caplog.records if "has no returned type" in r.getMessage()] == []
 
 
@@ -259,7 +259,7 @@ def test_a_default_and_a_replaced_default(client: TestClient) -> None:
 def test_several_variables_and_several_metrics(client: TestClient, runs: list[dict[str, Any]]) -> None:
     rows = _rows(client, 'orders(variables: {floor: 100, max_amount: 100, wanted: "paid"}) '
                          "{ big_orders band_orders status_revenue }")
-    assert rows == [{"big_orders": 2, "band_orders": 4, "status_revenue": 270.0}]
+    assert rows == [{"big_orders": 2, "band_orders": 4, "status_revenue": "270.00"}]
     assert _ran(runs)["variables"] == {"floor": 100, "max_amount": 100, "wanted": "paid"}
 
 
@@ -303,7 +303,7 @@ def test_a_metric_with_a_variable_in_where_and_order_by(client: TestClient) -> N
 def test_two_root_fields_with_two_values(client: TestClient, runs: list[dict[str, Any]]) -> None:
     body = gql(client, '{ shop { paid: orders(variables: {max_amount: 1000, wanted: "paid"}) { status_revenue } '
                        'open: orders(variables: {max_amount: 1000, wanted: "open"}) { status_revenue } } }').json()
-    assert body["data"]["shop"] == {"paid": [{"status_revenue": 270.0}], "open": [{"status_revenue": 180.0}]}
+    assert body["data"]["shop"] == {"paid": [{"status_revenue": "270.00"}], "open": [{"status_revenue": "180.00"}]}
     assert sorted(run["variables"]["wanted"] for run in runs) == ["open", "paid"]
 
 

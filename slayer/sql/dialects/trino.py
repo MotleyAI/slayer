@@ -83,6 +83,7 @@ Trino.Generator.TRANSFORMS.pop(exp.AtTimeZone, None)
 class PrestoFamilyDialect(SqlDialect):
     """Grammar and portable library shared by Trino, Presto and Athena."""
     enforces_unique_keys: ClassVar[bool] = False
+    round_keeps_scale: ClassVar[bool] = True
     system_schemas_any_case: ClassVar[frozenset[str]] = frozenset({"information_schema"})
 
     sqlglot_name: str = "presto"

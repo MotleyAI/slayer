@@ -6,9 +6,11 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import hashlib
+import json
 import logging
 import os
 import time
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -185,13 +187,15 @@ def test_same_members_as_the_sql_interface(client: TestClient, shop: YAMLStorage
 def test_field_types_follow_data_types(client: TestClient) -> None:
     orders = _fields(client, _row(client, "orders"))
     assert {name: orders[name]["name"] for name in ("id", "amount", "status", "revenue")} == {
-        "id": "Long", "amount": "Decimal", "status": "String", "revenue": "Float",
+        "id": "Long", "amount": "Decimal", "status": "String", "revenue": "Decimal",
     }
     assert all(orders[name]["kind"] != "NON_NULL" for name in ("id", "amount", "status", "revenue"))
-    assert _fields(client, "shop_orders_Aggregate_sum")["amount"]["name"] == "Float"
+    assert _fields(client, "shop_orders_Aggregate_sum")["amount"]["name"] == "Decimal"
     assert _fields(client, "shop_orders_AggregateFunctions")["count"]["name"] == "Long"
     response = gql(client, "{ shop { orders(where: {id: {eq: 5}}) { aggregate { sum { amount } } } } }")
-    assert isinstance(response.json()["data"]["shop"]["orders"][0]["aggregate"]["sum"]["amount"], float)
+    summed = response.json()["data"]["shop"]["orders"][0]["aggregate"]["sum"]["amount"]
+    assert isinstance(summed, str)
+    assert Decimal(summed).is_finite()
 
 
 def test_long_and_timestamps_serialize_as_rest_does() -> None:
@@ -918,7 +922,8 @@ def test_a_metric_that_needs_a_variable(tmp_path: Path) -> None:
     assert rest.status_code == 200, rest.text
     unread = gql(client, "{ shop { orders { revenue } } }").json()
     assert "errors" not in unread, unread
-    assert unread["data"]["shop"]["orders"] == [{"revenue": next(iter(rest.json()["data"][0].values()))}]
+    [(revenue,)] = [row.values() for row in json.loads(rest.text, parse_float=Decimal)["data"]]
+    assert [Decimal(r["revenue"]) for r in unread["data"]["shop"]["orders"]] == [revenue]
     given = gql(client, "{ shop { orders(variables: {threshold: 20}) { above } } }").json()
     want = client.post("/query", json={"population": "orders", "metrics": ["orders.above"],
                                        "variables": {"threshold": 20}}).json()["data"][0]

@@ -126,6 +126,7 @@ from tests._list_mixed_numbers import check_mixed_numbers, mixed_numbers_dataset
 from tests._reserved_alias_probe import keyword_universe, sa_statement_fails, unquoted_alias_failures
 from tests.integration import _dev2458_matrix as dev2458
 from tests.integration._one_request import PATHS, assert_one_request_each, run_three
+from tests._exact_decimal_fixtures import big_dataset, check_decimal_scenarios, decimal_statements
 
 pytest.importorskip("testcontainers.clickhouse")
 pytest.importorskip("clickhouse_sqlalchemy")
@@ -2900,3 +2901,25 @@ def test_json_column_cells_are_the_servers_json_text(clickhouse_container) -> No
         )
     finally:
         _drop_module_db(clickhouse_container, db_name)
+
+
+# ---------------------------------------------------------------------------
+# Exact decimals (spec: queries/exact-decimals)
+# ---------------------------------------------------------------------------
+@pytest.fixture
+def clickhouse_decimals_env(clickhouse_container):
+    db_name = _create_module_db(clickhouse_container)
+    with disposable_engine(_ds_url_for_db(clickhouse_container, db_name)) as engine:
+        with engine.begin() as conn:
+            for statement in decimal_statements("clickhouse"):
+                conn.execute(sa.text(statement))
+    storage = YAMLStorage(base_dir=tempfile.mkdtemp())
+    run_sync(storage.save_datasource(_ds_config(clickhouse_container, db_name)))
+    run_sync(storage.save_dataset(big_dataset(data_source="testclickhouse")))
+    yield SlayerQueryEngine(storage=storage)
+    _drop_module_db(clickhouse_container, db_name)
+
+
+@pytest.mark.integration
+async def test_decimals_are_exact_clickhouse(clickhouse_decimals_env: SlayerQueryEngine) -> None:
+    await check_decimal_scenarios(clickhouse_decimals_env, dialect="clickhouse")

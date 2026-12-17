@@ -100,12 +100,12 @@ The `aggregate` field SHALL hold the field `count`, the number of rows (`COUNT(*
 - **THEN** `aggregate` of `orders` has one `count`, the row count, and `_meta` lists `Count` as skipped with the reason `reserved name`
 
 #### Scenario: Aggregation types follow the engine's result
-- **WHEN** the engine computes `sum` and `max` of the `Decimal` field `amount` as floating-point numbers
-- **THEN** the `amount` fields under `sum` and `max` are typed `Float`, and their values equal those of `POST /query`
+- **WHEN** a client introspects `sum`, `max` and `avg` under `aggregate` of `orders`, whose field `amount` is a `Decimal`
+- **THEN** the `amount` fields under `sum` and `max` are typed `Decimal` and the one under `avg` is typed `Float`, and their values equal those of `POST /query`
 
 #### Scenario: A metric declared Decimal and computed as a float
-- **WHEN** on DuckDB `orders` has the saved metric `exact_rev = sum(amount)` with the data type `Decimal`, and the query casts its value to a float
-- **THEN** the `exact_rev` field is typed `Float`, and its value equals that of `POST /query`
+- **WHEN** on DuckDB `orders` has the saved metrics `exact_rev = sum(amount)` and `mean_rev = avg(amount)`, each with the data type `Decimal`
+- **THEN** both fields are typed `Decimal`, `mean_rev` being its float value cast to a decimal (`queries/exact-decimals`), and each value equals that of `POST /query`
 
 #### Scenario: A field that lists its allowed aggregations
 - **WHEN** the field `amount` of `orders` sets `allowed_aggregations` to `max` and the custom aggregation `geomean`

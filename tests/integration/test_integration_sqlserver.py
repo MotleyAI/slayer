@@ -138,6 +138,7 @@ from tests._dev2217_fixtures import DS as WIDE_TABLE_DS
 from tests._dev2677_fixtures import SCENARIOS, Shape, ordered_rows, retail_engine, run_shape
 from tests._ossie_gate_fixtures import Placement, seed_statements as gate_seed_statements, fixture_tables
 from tests._dev2457_fixtures import server_statements as window_statements, window_datasets
+from tests._exact_decimal_fixtures import big_dataset, check_decimal_scenarios, decimal_statements
 from tests._dev2457_matrix import CASE_IDS as WINDOW_CASE_IDS, CASES as WINDOW_CASES, WindowCase, check_case
 from tests.integration._consecutive_periods_calendar import (
     CALENDAR_CASES,
@@ -2316,3 +2317,25 @@ async def test_a_value_named_twice_in_an_order_answers(retail_ds, tmp_path, shap
     async with retail_engine(tmp_path, retail_ds) as engine:
         response = await run_shape(engine, shape)
     assert ordered_rows(response, shape.keys) == shape.rows
+
+
+# ---------------------------------------------------------------------------
+# Exact decimals (spec: queries/exact-decimals)
+# ---------------------------------------------------------------------------
+@pytest.fixture
+def sqlserver_decimals_env(sqlserver_container):
+    db_name = _create_module_db(sqlserver_container)
+    with disposable_engine(_db_url(sqlserver_container, db_name)) as engine:
+        with engine.begin() as conn:
+            for statement in decimal_statements("tsql"):
+                conn.execute(sa.text(statement))
+    storage = YAMLStorage(base_dir=tempfile.mkdtemp())
+    run_sync(storage.save_datasource(_ds_config(sqlserver_container, db_name)))
+    run_sync(storage.save_dataset(big_dataset(data_source="testmssql")))
+    yield SlayerQueryEngine(storage=storage)
+    _drop_module_db(sqlserver_container, db_name)
+
+
+@pytest.mark.integration
+async def test_decimals_are_exact_sqlserver(sqlserver_decimals_env: SlayerQueryEngine) -> None:
+    await check_decimal_scenarios(sqlserver_decimals_env, dialect="tsql")

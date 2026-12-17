@@ -146,7 +146,7 @@ class TestGreatestLeastKeepTheirType:
         ("greatest(CAST(lib.ts AS DATE), DATE '2025-03-10')", DataType.DATE),
         ("least(CAST(lib.ts AS DATE), lib.ts)", DataType.DATETIME),
         ("greatest(TIME '10:00:00', TIME '11:00:00')", DataType.TIME),
-        ("least(lib.num_txt, 5)", None),
+        ("least(lib.num_txt, 5)", DataType.FLOAT),
     ])
     @pytest.mark.parametrize("dialect", TIER1)
     def test_logical_type(self, dialect: str, expr: str, expected: DataType | None) -> None:

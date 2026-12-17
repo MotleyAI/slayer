@@ -191,14 +191,13 @@ class TestKeptAsWritten:
 @pytest.mark.parametrize("backend", ["sqlite", "duckdb"])
 async def test_behaviour_follows_the_old_kind(backend: str) -> None:
     queries = [
-        {"population": "orders", "dimensions": ["orders.status"], "metrics": ["sum(orders.amount)", "avg(orders.amount)", "max(orders.amount)"]},
         {"population": "orders", "metrics": ["count(orders.*)"], "time_dimensions": [
             {"field": "orders.created_at", "granularity": "month", "date_range": ["2024-03-01", "2024-06-30"]}]},
         {"population": "orders", "metrics": ["count(orders.*)"], "filter": "orders.created_at >= '2024-06-01'"},
     ]
-    async with typed_engine(backend, {"amount": "Decimal", "created_at": "DateTimeTz"}) as engine:
+    async with typed_engine(backend, {"created_at": "DateTimeTz"}) as engine:
         ossie = [await outcome(engine, q) for q in queries]
-    async with typed_engine(backend, {"amount": "DOUBLE", "created_at": "TIMESTAMP"}) as engine:
+    async with typed_engine(backend, {"created_at": "TIMESTAMP"}) as engine:
         with recorded():
             old = [await outcome(engine, q) for q in queries]
     assert ossie == old

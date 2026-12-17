@@ -107,6 +107,8 @@ class TestSqliteKeepsInferredCast:
         assert amount is not None
         assert amount.db_type is not None
         assert "DECIMAL" in amount.db_type
+        model = model.model_copy(update={"fields": [
+            f.model_copy(update={"datatype": DataType.FLOAT}) if f.name == "amount" else f for f in model.fields]})
 
         query = {"population": "orders", "metrics": ["sum(orders.amount)"]}
         storage = YAMLStorage(base_dir=str(tmp_path / "models"))

@@ -182,7 +182,7 @@ CASES: dict[str, _Case] = {
         {"dimensions": ["orders.region", "orders.status"], "metrics": [m("sum(orders.quantity, partition_by=orders.region)")]},
         ["region", "status"], INT, {("N", "paid"): 9, ("S", "open"): 8}, cast=None),
     "cross-dataset-sum": _Case(_metric("sum(customers.spend)"), ["region"], DEC, {"N": 350.75, "S": 300.75},
-                               cast=_pg(DEC), cast_alias="spend_sum_host"),
+                               cast=None, cast_alias="spend_sum_host"),
     "cross-dataset-max": _Case(_metric("max(customers.created_at)"), ["region"], TS,
                                {"N": "2023-07-01", "S": "2023-06-01"}, cast=None, cast_alias="created_at_max_host"),
     "custom-avg": _Case(_metric("my_avg(orders.quantity)"), ["region"], DOUBLE, {"N": 3.0, "S": 4.0}, cast=_pg(DOUBLE)),

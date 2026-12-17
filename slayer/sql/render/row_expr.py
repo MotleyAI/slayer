@@ -49,12 +49,18 @@ from slayer.core.keys import (
     boolean_valued,
     check_scalar_arity,
     date_promotion_positions,
+    decimal_literal_positions,
+    decimal_widened_positions,
+    float_operand_positions,
     integer_valued,
     is_list_call,
     list_element_type,
+    literal_digits,
+    literal_type,
     mixed_nullif,
     numbers_read_list,
     numeric_boolean_positions,
+    rounded_quotient_digits,
     temporal_pair,
     temporal_type,
     unit_word,
@@ -67,6 +73,9 @@ from slayer.sql.dialects.base import (
     SqlDialect,
     TemporalComparisonOp,
     bare_comparands,
+    is_decimal_arithmetic_op,
+    is_decimal_comparison_op,
+    is_decimal_scalar,
     case,
     cast_target,
     decimal_parts,
@@ -94,6 +103,18 @@ _BINARY_OPS: Dict[str, Any] = {
 }
 
 
+def _decimal_text(value: Decimal) -> str:
+    """A fractional literal positionally within 38 digits (an exponent form such as ``1E-7`` reads as a float on
+    most databases); a whole number or a longer one as written, which no decimal type would hold."""
+    if not value.is_finite() or value == value.to_integral_value():
+        return str(value)
+    _, digits, exponent = value.as_tuple()
+    assert isinstance(exponent, int)
+    # Sized from the tuple: ``format`` of ``1E-1000000000`` would build a billion characters first.
+    width = len(digits) if len(digits) > -exponent else -exponent + 1  # a leading 0 when no integer digit
+    return format(value, "f") if width <= 38 else str(value)
+
+
 def _literal(value: Any, *, dialect: Optional[SqlDialect] = None) -> Expression:
     """Render a scalar leaf; unsupported types RAISE rather than stringify to a wrong value."""
     if isinstance(value, date) and dialect is not None:
@@ -105,7 +126,7 @@ def _literal(value: Any, *, dialect: Optional[SqlDialect] = None) -> Expression:
     if isinstance(value, bool):
         return exp.true() if value else exp.false()
     if isinstance(value, Decimal):
-        return exp.Literal.number(str(value))
+        return exp.Literal.number(_decimal_text(value))
     if isinstance(value, (int, float)):
         return exp.Literal.number(str(value))
     if isinstance(value, str):
@@ -328,8 +349,8 @@ def slot_cast_type(slot: ValueSlot, *, dialect: SqlDialect) -> Optional[DataType
 
 
 def returned_type(slot: ValueSlot, *, dialect: SqlDialect) -> DataType:
-    """The type of the value projected ``slot`` returns: the type its projection cast reads as (a ``Decimal`` cast
-    is a ``DOUBLE``), else its planned type."""
+    """The type of the value projected ``slot`` returns: the type its projection cast reads as, else its planned
+    type."""
     cast = slot_cast_type(slot, dialect=dialect)
     if cast is None or not casts_to(cast, dialect=dialect) or cast.kind in (TypeKind.TIMESTAMP, TypeKind.TIME):
         return slot.type
@@ -337,7 +358,10 @@ def returned_type(slot: ValueSlot, *, dialect: SqlDialect) -> DataType:
 
 
 def _cast_to_type(expr: Expression, dt: Optional[DataType], *, dialect: SqlDialect) -> Expression:
-    """:func:`wrap_cast_for_type` without its bare-column skip."""
+    """:func:`wrap_cast_for_type` without its bare-column skip; a ``Decimal`` value is never cast, only carried as the
+    dialect carries one."""
+    if dt is DataType.DECIMAL:
+        return dialect.carry_decimal(expr)
     if dt is None or not casts_to(dt, dialect=dialect):
         return expr
     if dt in (DataType.DATETIME, DataType.DATETIME_TZ):
@@ -363,20 +387,14 @@ def render_cast(
     ``json_value`` (``RETURNING``) as the dialect's typed read when ``direct`` (its inputs readable) and the type
     has no length or scale to apply."""
     if key.declared:  # a coercion casts a materialised column too
-        return _cast_to_type(part(key.source), dialect.declared_cast_type(key.data_type), dialect=dialect)
+        return _declared_cast(key=key, part=part, dialect=dialect)
     to = cast_target(key.type_text, dialect=dialect)
     if key.try_:
         require_library(dialect, "try_cast")
         to = dialect.try_cast_type(to, data_type=key.data_type)
     source = key.source
-    if key.data_type is DataType.TIME:
-        value = part(source)
-        if key.try_:
-            value.meta[CONSTANT_INPUT] = reads_no_rows(source)
-        return dialect.build_time_cast(value, to, source=key.temporal_source, try_=key.try_)
-    if key.temporal_source is DataType.TIME:
-        text, length = dialect.build_time_text(part(source)), text_length(to)
-        return text if length is None else dialect.build_varchar_cast(text, length)
+    if DataType.TIME in (key.data_type, key.temporal_source):
+        return _time_cast(key=key, to=to, part=part, dialect=dialect)
     sized = text_length(to) is not None or decimal_parts(to) is not None
     if key.try_ and direct and not sized and isinstance(source, ScalarCallKey) and source.name == "json_value":
         value, path, native = json_operands(source, part=part, dialect=dialect)
@@ -389,6 +407,25 @@ def render_cast(
     # Under a zone a zoned timestamp is its instant's wall clock there.
     zoned = to.is_type(exp.DataType.Type.TIMESTAMPTZ, exp.DataType.Type.TIMESTAMPLTZ)
     return dialect.zoned_cast(cast) if zoned else cast
+
+
+def _declared_cast(*, key: CastKey, part: Callable[[Any], Expression], dialect: SqlDialect) -> Expression:
+    if key.data_type is DataType.DECIMAL:
+        return dialect.build_fixed_decimal_cast(part(key.source))
+    return _cast_to_type(part(key.source), dialect.declared_cast_type(key.data_type), dialect=dialect)
+
+
+def _time_cast(
+    *, key: CastKey, to: exp.DataType, part: Callable[[Any], Expression], dialect: SqlDialect,
+) -> Expression:
+    """An author cast to ``TIME``, or of a ``TIME`` to text."""
+    if key.data_type is DataType.TIME:
+        value = part(key.source)
+        if key.try_:
+            value.meta[CONSTANT_INPUT] = reads_no_rows(key.source)
+        return dialect.build_time_cast(value, to, source=key.temporal_source, try_=key.try_)
+    text, length = dialect.build_time_text(part(key.source)), text_length(to)
+    return text if length is None else dialect.build_varchar_cast(text, length)
 
 
 def render_temporal_comparison(
@@ -518,12 +555,25 @@ def _bounded_digits(digits: Expression) -> Expression:
 
 def _render_digits_call(
     *, key: ScalarCallKey, args: List[Expression], dialect: SqlDialect, field_type: FieldTypeFn,
+    part: Callable[[Any], Expression],
 ) -> Expression:
-    """``round`` (``round(x)`` is ``round(x, 0)``) and two-argument ``trunc``, by their operand's type."""
-    value, digits = args[0], _bounded_digits(args[1] if len(args) == 2 else lit(0))
+    """``round`` (``round(x)`` is ``round(x, 0)``) and two-argument ``trunc``, by their operand's type; a rounded
+    quotient of exact numbers is computed in decimal."""
+    quotient_digits = rounded_quotient_digits(key, field_type=field_type)
+    quotient = key.args[0]
+    if quotient_digits is not None and isinstance(quotient, ArithmeticKey):
+        dividend, divisor = (part(o) for o in quotient.operands)
+        return dialect.build_decimal_quotient(dividend, divisor, digits=max(quotient_digits, -_DIGITS_BOUND),
+                                              truncate=key.name == "trunc")
+    value, digits = args[0], _bounded_digits(_digits_arg(key, args))
+    operand = value_type(key.args[0], field_type=field_type)
+    floated = operand is DataType.DECIMAL and value_type(key, field_type=field_type) is DataType.FLOAT
+    floating = operand is DataType.FLOAT or floated
+    if floated and dialect.exact_decimal_native:
+        # Non-literal digits: the decimal is read as a float (DuckDB's ROUND takes no column digits over one).
+        value = exp.Cast(this=value, to=data_type_target(DataType.FLOAT))
     if key.name == "trunc":
         return dialect.build_trunc(value, digits, integer=integer_valued(key.args[0], field_type=field_type))
-    floating = value_type(key.args[0], field_type=field_type) is DataType.FLOAT
     rounded = dialect.build_round(value, digits, floating=floating)
     return rounded if rounded is not None else passthrough_call(name="round", args=[value, digits], dialect=dialect)
 
@@ -532,11 +582,15 @@ def render_scalar_key(
     *, key: ScalarCallKey, args: List[Expression], dialect: SqlDialect, field_type: FieldTypeFn,
     part: Callable[[Any], Expression], field_element: Optional[FieldElementFn] = None,
 ) -> Expression:
-    """A non-date scalar key: ``mod``, ``round`` and ``trunc`` by their operand types, else ``render_scalar_call``."""
+    """A non-date scalar key: a number function typed ``Decimal`` through the dialect, ``mod``, ``round`` and ``trunc``
+    by their operand types, else ``render_scalar_call``."""
+    exact = _decimal_scalar(key=key, args=args, dialect=dialect, field_type=field_type)
+    if exact is not None:
+        return exact
     if key.name == "mod":
         return render_modulo(key=key, operands=args, dialect=dialect, field_type=field_type)
     if key.name == "round" or (key.name == "trunc" and len(args) == 2):
-        return _render_digits_call(key=key, args=args, dialect=dialect, field_type=field_type)
+        return _render_digits_call(key=key, args=args, dialect=dialect, field_type=field_type, part=part)
     if is_list_fn(key.name) and is_list_call(key, field_type=field_type):
         numbers = numbers_read_list(key, field_type=field_type)
         if numbers is not None:
@@ -546,6 +600,27 @@ def render_scalar_key(
         element = _shared_element(key, field_type=field_type, field_element=field_element or _no_element)
         return dialect.rewrite_target_ast(dialect.build_list_call(key.name, tuple(args), element=element))
     return render_scalar_call(name=key.name, args=args, dialect=dialect)
+
+
+def _decimal_scalar(
+    *, key: ScalarCallKey, args: List[Expression], dialect: SqlDialect, field_type: FieldTypeFn,
+) -> Optional[Expression]:
+    """A number function typed ``Decimal`` through the dialect (its digits bounded), else ``None``."""
+    name = key.name
+    if not (is_decimal_scalar(name) and value_type(key, field_type=field_type) is DataType.DECIMAL
+            and rounded_quotient_digits(key, field_type=field_type) is None):
+        return None
+    if name in DIGITS_SCALARS and len(args) == 2:
+        args = [args[0], _bounded_digits(_digits_arg(key, args))]
+    return dialect.build_decimal_scalar(name, args)
+
+
+def _digits_arg(key: ScalarCallKey, args: List[Expression]) -> Expression:
+    """``round`` / ``trunc`` digits, a literal cast written as its literal; 0 when absent."""
+    if len(args) < 2:
+        return lit(0)
+    known = literal_digits(key.args[1])
+    return args[1] if known is None else lit(known)
 
 
 def _no_element(_key: Any) -> Optional[DataType]:
@@ -648,17 +723,39 @@ def coerced_parts(
     *, key: Any, parts: List[Expression], field_type: FieldTypeFn, dialect: SqlDialect,
 ) -> List[Expression]:
     """``key``'s rendered children with each boolean in a numeric position read as its integer, each DATE in a
-    TIMESTAMP position as its midnight, and two compared temporal values as the dialect compares them."""
+    TIMESTAMP position as its midnight, each fractional literal of a ``Decimal`` operation as an exact decimal, each
+    ``Decimal`` an operation typed ``Float`` reads as the dialect's float, and two compared temporal values as the
+    dialect compares them."""
     ints = numeric_boolean_positions(key, field_type=field_type)
     dates = date_promotion_positions(key, field_type=field_type)
+    decimals = _decimal_parts(key=key, parts=parts, field_type=field_type, dialect=dialect)
     out = [
-        int_value(p) if i in ints else dialect.promote_to_timestamp(p) if i in dates else p
+        int_value(p) if i in ints else dialect.promote_to_timestamp(p) if i in dates else decimals[i]
         for i, p in enumerate(parts)
     ]
     out = _typed_null_safe(key=key, parts=out, field_type=field_type, dialect=dialect)
     if temporal_pair(key, field_type=field_type) is not None:
         out = list(dialect.build_temporal_comparands(out[0], out[1]))
     return out
+
+
+def _decimal_parts(
+    *, key: Any, parts: List[Expression], field_type: FieldTypeFn, dialect: SqlDialect,
+) -> List[Expression]:
+    """``parts`` with each fractional literal of a ``Decimal`` operation as an exact decimal, each ``Decimal`` an
+    operation typed ``Float`` reads as the dialect's float, and each ``Integer`` a ``Decimal`` ``greatest`` /
+    ``least`` compares as a decimal."""
+    exact = decimal_literal_positions(key, field_type=field_type)
+    floats = float_operand_positions(key, field_type=field_type)
+    widened = decimal_widened_positions(key, field_type=field_type)
+    children = key.args if isinstance(key, ScalarCallKey) else getattr(key, "operands", ())
+    literals = {i: c.value for i, c in enumerate(children)
+                if i in exact and isinstance(c, LiteralKey) and isinstance(c.value, Decimal)}
+    return [
+        dialect.exact_decimal_literal(p, literals[i]) if i in literals
+        else dialect.decimal_as_float(p) if i in floats else dialect.read_decimal(p) if i in widened else p
+        for i, p in enumerate(parts)
+    ]
 
 
 def bucket_operand(key: TimeTruncKey, *, field_type: FieldTypeFn) -> DataType:
@@ -785,14 +882,31 @@ def render_in_predicate(
             "IS NOT NULL.",
         )
     operand = temporal_type(key.field, field_type=field_type)
+    if value_type(key.field, field_type=field_type) is DataType.DECIMAL:
+        members = [dialect.build_decimal_comparison("=", column.copy(), _decimal_member(v.value, dialect=dialect))
+                   for v in key.values]
+        found = [m for m in members if m is not None]
+        if found and len(found) == len(members):
+            either = found[0]
+            for member in found[1:]:
+                either = exp.Or(this=either, expression=member)
+            return exp.Not(this=exp.Paren(this=either)) if key.negated else either
     if operand is DataType.DATE and any(_off_midnight(v.value) for v in key.values):
         # No DATE equals an off-midnight instant: the column reads as its midnight instead.
         column, operand = dialect.promote_to_timestamp(column), DataType.DATETIME
+    decimal = value_type(key.field, field_type=field_type) is DataType.DECIMAL
     node = exp.In(this=column, expressions=[
-        _literal(typed_temporal_literal(v.value, operand=operand, dialect=dialect), dialect=dialect)
+        _decimal_member(v.value, dialect=dialect) if decimal
+        else _literal(typed_temporal_literal(v.value, operand=operand, dialect=dialect), dialect=dialect)
         for v in key.values
     ])
     return exp.Not(this=node) if key.negated else node
+
+
+def _decimal_member(value: Any, *, dialect: SqlDialect) -> Expression:
+    """An ``IN`` member beside a ``Decimal``: a fractional literal as the dialect's exact decimal."""
+    literal = _literal(value, dialect=dialect)
+    return dialect.exact_decimal_literal(literal, value) if literal_type(value) is DataType.DECIMAL else literal
 
 
 def render_row_expression(
@@ -858,12 +972,29 @@ def _row_arithmetic(
         return render_temporal_comparison(op=op, operand=rendered, value=value, dialect=dialect)
     rendered = list_keyed(key.operands, [part(o) for o in key.operands], dialect=dialect)
     operands = coerced_parts(key=key, parts=rendered, field_type=field_type, dialect=dialect)
+    exact = render_decimal_operation(key=key, operands=operands, dialect=dialect, field_type=field_type)
+    if exact is not None:
+        return exact
     if key.op in NULL_SAFE_COMPARISON_OPS:
         return render_null_safe(op=key.op, operands=operands, dialect=dialect)
     if key.op == "%":
         return render_modulo(key=key, operands=operands, dialect=dialect, field_type=field_type)
     rendered = render_arithmetic(op=key.op.lower(), operands=operands)
     return dialect.true_division(rendered) if key.op == "/" else rendered
+
+
+def render_decimal_operation(
+    *, key: ArithmeticKey, operands: List[Expression], dialect: SqlDialect, field_type: FieldTypeFn,
+) -> Optional[Expression]:
+    """An arithmetic typed ``Decimal``, or a comparison with a ``Decimal`` operand, through the dialect; ``None``
+    when the database's own operator computes it."""
+    op = key.op.lower()
+    if is_decimal_arithmetic_op(op) and value_type(key, field_type=field_type) is DataType.DECIMAL:
+        return dialect.build_decimal_arithmetic(op, operands)
+    if is_decimal_comparison_op(op) and len(operands) == 2 and any(
+            value_type(o, field_type=field_type) is DataType.DECIMAL for o in key.operands):
+        return dialect.build_decimal_comparison(op, operands[0], operands[1])
+    return None
 
 
 def render_modulo(

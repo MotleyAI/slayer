@@ -176,4 +176,5 @@ async def test_a_measure_through_an_alias_reads_its_column_not_a_string(tmp_path
     tree = await _sql(engine, tmp_path, {"population": self_join("left"), "metrics": ["m.sum_sal"]})
     names = {"sal", "m__sal"}
     assert not [s for s in tree.find_all(exp.Literal) if s.is_string and s.this in names], tree.sql()
-    assert any(c.name == "sal" for s in tree.find_all(exp.Sum) for c in s.find_all(exp.Column)), tree.sql()
+    sums = [*tree.find_all(exp.Sum), *(f for f in tree.find_all(exp.Anonymous) if f.name.upper() == "SLAYER_DEC_SUM")]
+    assert any(c.name == "sal" for s in sums for c in s.find_all(exp.Column)), tree.sql()
