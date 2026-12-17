@@ -196,7 +196,7 @@ A dimension is a string, or an object when it needs a name or a label.
 
 The population is the dataset you count. Each result row is a group of its rows.
 
-Without a `population`, the rows come from the metrics, so a value with no data is left out. This query lists only
+Without a `population`, SLayer takes the rows from the metrics, so a value with no data is usually left out. This query lists only
 customers who have tweeted:
 
 <!-- doc-check: not-a-query -->
@@ -284,7 +284,7 @@ The warnings you are most likely to see:
 ## Worth knowing
 
 - **Without metrics, you get distinct values.** Set `distinct_dimension_values` to `false` for every row.
-- **Without a population, empty groups are left out.** Name a `population` to list them with 0.
+- **Without a population, empty groups are usually left out.** Name a `population` to list them with 0.
 - **Grouped results are sorted by their dimensions** unless you set `order`. `limit` keeps the first rows in that
   order, not the biggest.
 - **NULLs sort last**, in both directions, unless you set `nulls`. SQL Server keeps its own order.

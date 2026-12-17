@@ -1,35 +1,51 @@
 # Expressions
 
-An expression is the string that defines a metric. It is an aggregation of a field, or arithmetic, functions and
-transforms over aggregations. SLayer compiles it to SQL, so everything runs in the database. Filters are written in
-the same language; see [Filters](filters.md#filters).
+An expression says how to compute a number, such as `sum(orders.order_total)`. It can add up a column, divide one
+total by another, or compare a month with the month before. SLayer turns it into SQL that runs in your database.
+
+You write an expression in a query's `metrics`, in a dataset's saved metrics and in filters on metrics. You get one
+value for each row of the result.
 
 ```json
 {
-  "population": "orders",
   "dimensions": ["orders.status"],
   "metrics": [
-    "sum(orders.order_total)",
-    {"metric": "sum(orders.order_total) / count(orders.*)", "alias": "avg_order"}
+    {"metric": "sum(orders.order_total)", "alias": "revenue"},
+    {"metric": "round(revenue / count(orders.*), 2)", "alias": "avg_order"}
   ]
 }
 ```
 
-`sum(orders.order_total)` aggregates a field and `count(orders.*)` counts rows. The second metric divides one by the
-other, and its `alias` names the result. Every reference starts with its dataset and can follow relationships into
-other datasets; see [Cross-dataset metrics](cross-dataset-queries.md#cross-dataset-metrics).
+| orders.status | revenue | avg_order |
+|---------------|---------|-----------|
+| cancelled | 92078.95 | 11.09 |
+| completed | 2725433.72 | 11.0 |
+| refunded | 212185.13 | 11.08 |
+
+## The parts of an expression
+
+- **Aggregations** turn many rows into one value: `sum(orders.order_total)`, `count(orders.*)`.
+- **Names** reuse a value: a saved metric such as `orders.total_revenue`, or another metric of the query such as
+  `revenue`.
+- **Arithmetic and functions** combine values: `revenue / count(orders.*)`, `round(x, 2)`.
+- **Options** tune an aggregation: `window=` reads a trailing period, `partition_by=` totals over fewer dimensions
+  and `FILTER (WHERE …)` keeps only some rows.
+- **Transforms** read a metric's values in other rows of the result: `change`, `cumsum`, `rank`, `lag`.
+- **Conditionals** choose between values: `CASE WHEN … END` and `iif`.
+
+The parts nest: `round(change_pct(revenue) * 100, 1)`. Every field name starts with its dataset, as in
+[queries](queries.md).
 
 ## Examples
 
 Every example runs on the bundled demo (`slayer datasources create demo --ingest`).
 
-### Change from the previous period
+### Change from the previous month
 
-`change` subtracts the previous bucket's value. `change_pct` divides that difference by the previous value.
+`change` is this month's value minus last month's. `change_pct` divides that by last month's value.
 
 ```json
 {
-  "population": "orders",
   "metrics": [
     {"metric": "sum(orders.order_total)", "alias": "revenue"},
     {"metric": "change(revenue)", "alias": "change"},
@@ -43,12 +59,13 @@ Every example runs on the bundled demo (`slayer datasources create demo --ingest
 
 ### Running total
 
+`cumsum` adds up the values so far.
+
 ```json
 {
-  "population": "orders",
   "metrics": [
-    "sum(orders.order_total)",
-    {"metric": "cumsum(sum(orders.order_total))", "alias": "running_total"}
+    {"metric": "sum(orders.order_total)", "alias": "revenue"},
+    {"metric": "cumsum(revenue)", "alias": "running_total"}
   ],
   "time_dimensions": [
     {"field": "orders.ordered_at", "granularity": "month", "date_range": "last 6 months"}
@@ -56,13 +73,12 @@ Every example runs on the bundled demo (`slayer datasources create demo --ingest
 }
 ```
 
-### Same period last year
+### Same month last year
 
-`time_shift` reads the value from another time bucket, here the same month one year back.
+`time_shift` reads the value from another period, here one year back.
 
 ```json
 {
-  "population": "orders",
   "metrics": [
     {"metric": "sum(orders.order_total)", "alias": "revenue"},
     {"metric": "time_shift(revenue, -1, 'year')", "alias": "revenue_last_year"}
@@ -73,16 +89,15 @@ Every example runs on the bundled demo (`slayer datasources create demo --ingest
 }
 ```
 
-### Trailing window
+### Last 90 days
 
-`window=` makes an aggregation read a trailing period. Each month's `revenue_90d` sums the orders of the 90 days
-that end with that month.
+`window=` makes an aggregation read a trailing period. Each month's `revenue_90d` sums the 90 days that end with that
+month.
 
 ```json
 {
-  "population": "orders",
   "metrics": [
-    "sum(orders.order_total)",
+    {"metric": "sum(orders.order_total)", "alias": "revenue"},
     {"metric": "sum(orders.order_total, window='90d')", "alias": "revenue_90d"}
   ],
   "time_dimensions": [
@@ -93,8 +108,7 @@ that end with that month.
 
 ### Share of a total
 
-`partition_by=` computes an aggregation over fewer dimensions than the query has. `region_revenue` is the region's
-total, repeated on each of its store rows.
+`partition_by=` totals over fewer dimensions. `region_revenue` is the region's total, repeated on each store's row.
 
 ```json
 {
@@ -108,13 +122,12 @@ total, repeated on each of its store rows.
 }
 ```
 
-### Rank and top N
+### Top 5 customers
 
-`rank` numbers the rows by a value. A filter on the rank keeps the top rows.
+`rank` numbers the rows by a value. A filter on the rank keeps the top five.
 
 ```json
 {
-  "population": "orders",
   "dimensions": ["customers.name"],
   "metrics": [
     {"metric": "sum(orders.order_total)", "alias": "revenue"},
@@ -125,17 +138,15 @@ total, repeated on each of its store rows.
 }
 ```
 
-### Aggregate an expression, or only some rows
+### Count only some rows
 
-<a id="expression-aggregation"></a>An aggregation can read an expression over a row's fields instead of one field. A
-comparison aggregates as 1 or 0, so `sum(orders.order_total > 20)` counts the orders above 20.
+<a id="expression-aggregation"></a>An aggregation can read a calculation on each row. A comparison counts as 1 or 0,
+so `sum(orders.order_total > 20)` counts the orders above 20.
 
-<a id="filtered-aggregation-filter-where"></a>`FILTER (WHERE …)` makes an aggregation read only the rows that pass
-a condition.
+<a id="filtered-aggregation-filter-where"></a>`FILTER (WHERE …)` makes an aggregation read only the rows that match.
 
 ```json
 {
-  "population": "orders",
   "dimensions": ["stores.name"],
   "metrics": [
     {"metric": "sum(orders.order_total - orders.tax_paid)", "alias": "net"},
@@ -147,12 +158,10 @@ a condition.
 
 ### Average of group totals
 
-Wrapping an aggregation that has `partition_by=` in a second aggregation aggregates the group values, not the rows.
-This returns each region's average revenue per store.
+An aggregation around another aggregation works on the group totals. This is each region's average revenue per store.
 
 ```json
 {
-  "population": "orders",
   "dimensions": ["stores.regions.name"],
   "metrics": [
     {
@@ -163,236 +172,27 @@ This returns each region's average revenue per store.
 }
 ```
 
-### First and last period
+### Label each store
 
-<a id="first-and-last-over-an-aggregate"></a>Over an aggregation, `first` and `last` pick the value of the earliest
-or latest time bucket. This returns each month's revenue with the first and the last month's revenue on every row.
+`CASE` and `iif` choose a value by a condition.
 
 ```json
 {
-  "population": "orders",
+  "dimensions": ["stores.name"],
   "metrics": [
-    {"metric": "sum(orders.order_total)", "alias": "revenue"},
-    {"metric": "first(revenue)", "alias": "first_month"},
-    {"metric": "last(revenue)", "alias": "last_month"}
-  ],
-  "time_dimensions": [
-    {"field": "orders.ordered_at", "granularity": "month", "date_range": "last 6 months"}
+    {"metric": "CASE WHEN sum(orders.order_total) >= 500000 THEN 'large' ELSE 'small' END", "alias": "size"},
+    {"metric": "iif(count(orders.*) > 30000, 1, 0)", "alias": "busy"}
   ]
 }
 ```
 
-## Reference
+### Number each store's orders
 
-### What an expression can contain
-
-| Element | Example |
-|---------|---------|
-| Aggregation of a field | `sum(orders.order_total)` |
-| Row count | `count(orders.*)` |
-| [Saved metric](datasets.md#metrics-named-expressions) of a dataset | `orders.total_revenue`, or `AGG(orders.total_revenue)` |
-| Name of another entry in the same query | `revenue` |
-| Number or string literal | `100`, `'completed'` |
-| Arithmetic | `sum(orders.order_total) / count(orders.*)` |
-| Scalar function | `round(sum(orders.order_total), 2)` |
-| Conditional | `CASE WHEN … THEN … ELSE … END` |
-| Transform | `change(sum(orders.order_total))` |
-| SQL window function | `RANK() OVER (ORDER BY sum(orders.order_total) DESC)` |
-
-These combine and nest: `cumsum(orders.total_revenue)`, `round(change_pct(revenue) * 100, 1)`,
-`last(change(revenue))`. Outside an aggregation, a metric can read a field only when that field is a dimension of
-the query.
-
-Without an `alias`, the result column is named after the expression: `sum(orders.order_total) / count(orders.*)`
-returns as `orders.order_total_sum_count`.
-
-### Aggregations
-
-| Aggregation | What it returns |
-|-------------|-----------------|
-| `sum(x)`, `avg(x)`, `min(x)`, `max(x)` | Sum, average, smallest and largest value. |
-| `count(x)` | Number of non-null values. `count(orders.*)` counts rows. |
-| `count_distinct(x)` | Number of distinct non-null values. `count(distinct x)` is the same. |
-| `count_distinct_approx(x)` | Approximate number of distinct non-null values. |
-| `sum_distinct(x)`, `avg_distinct(x)` | Sum and average of the distinct values. |
-| `median(x)` | Median. |
-| `percentile(x, p=0.9)` | Continuous percentile at the fraction `p`. |
-| `percentile_disc(x, p=0.9)` | The observed value at the percentile `p`. |
-| `percentile_approx(x, p=0.9)` | Approximate percentile at the fraction `p`. |
-| `stddev_samp(x)`, `stddev_pop(x)` | Sample and population standard deviation. |
-| `var_samp(x)`, `var_pop(x)` | Sample and population variance. |
-| `weighted_avg(x, weight=w)` | Average of `x`, weighted by `w`. |
-| `corr(x, other=y)` | Correlation of `x` with `y`. |
-| `covar_samp(x, other=y)`, `covar_pop(x, other=y)` | Sample and population covariance of `x` with `y`. |
-| `first(x)`, `last(x)` | The value in the earliest or latest row, by time. See [`first` and `last`](datasets.md#the-first-and-last-aggregations). |
-| `collect(x)` | The distinct values as a sorted list. See [List fields](filters.md#list-fields). |
-| `ARRAY_AGG(x ORDER BY y)` | SQL's `ARRAY_AGG`: every value as a list, NULLs kept. |
-
-`stddev` means `stddev_samp`, and `var` and `variance` mean `var_samp`. A dataset can define
-[its own aggregations](datasets.md), which are called the same way. A field can limit the aggregations it accepts;
-see [Aggregation eligibility](datasets.md#aggregation-eligibility).
-
-A built-in aggregation over no rows returns 0 for the `count` aggregations, `[]` for `collect`, and NULL for the others.
-
-### Aggregation arguments
-
-| Argument | Applies to | What it does |
-|----------|------------|--------------|
-| first argument | every aggregation | The value to aggregate: a field, or an expression over fields of its dataset and of datasets that dataset reaches through to-one relationships. `dataset.*` is for `count` only. |
-| `p=` | `percentile`, `percentile_disc`, `percentile_approx` | The fraction, a number from 0 to 1. |
-| `weight=` | `weighted_avg` | The weight: a field or a row-level expression. |
-| `other=` | `corr`, `covar_samp`, `covar_pop` | The second value: a field or a row-level expression. |
-| second argument | `first`, `last` | The value to rank by, as in `last(orders.order_total, orders.ordered_at)`. Default: time. |
-| `window='90d'` | every aggregation | Aggregates a trailing period. See [Windowed aggregations](#windowed-aggregations). |
-| `partition_by=` | every aggregation | Aggregates over fewer dimensions. See [`partition_by=`](#aggregate-at-a-coarser-grain-partition_by). |
-| `FILTER (WHERE c)` | every aggregation | Written after the call. Aggregates only the rows where the row-level condition `c` holds. |
-
-`p`, `weight` and `other` are required, unless the dataset sets a default for them. They can also be passed by
-position: `percentile(orders.order_total, 0.9)`.
-
-`FILTER (WHERE c)` can also follow a saved metric or a parenthesised expression. It then applies to every
-aggregation inside: `(sum(orders.order_total) / count(orders.*)) FILTER (WHERE orders.status = 'completed')`.
-
-Over an aggregation, the ranking value of `first` and `last` can be another aggregation:
-`last(sum(orders.order_total), count(orders.*), partition_by=stores.regions.name)` is the revenue of each region's
-busiest store.
-
-### Windowed aggregations
-
-`window=` takes a quoted duration: a whole number and a unit, or several in a row, such as `'90d'`, `'6h'` or
-`'1y2m'`.
-
-| Unit | Meaning |
-|------|---------|
-| `y` | years |
-| `m` | months |
-| `w` | weeks |
-| `d` | days |
-| `h` | hours |
-| `min` | minutes |
-| `s` | seconds |
-
-For each time bucket, the aggregation reads the rows of the period that ends when the bucket ends. The window is
-measured on the raw timestamps, so it can be longer or shorter than the bucket. The query needs a time dimension.
-A windowed aggregation works wherever an aggregation does, including inside a transform, a filter and `order`.
-
-### Aggregate at a coarser grain (`partition_by=`)
-
-`partition_by=` names the dimensions to aggregate over. The value repeats on every finer row.
-
-| Value | Result |
-|-------|--------|
-| `partition_by=stores.name` | One value per store. |
-| `partition_by=[stores.name, orders.status]` | One value per combination. |
-| `partition_by=[]` | The grand total. |
-| `partition_by=orders.ordered_at` | One value per bucket of that time dimension. |
-| `partition_by=stores.*` | One value per row of the dataset, by its primary key. |
-
-A key can also be a row-level expression or a [name of the query](queries.md#names-in-a-query). In a metric, each
-key must be a dimension of the query or a value that the dimensions determine. The keys can be finer than the
-query's dimensions in two places: inside a [re-aggregation](#re-aggregation-aggregate-over-an-attached-value), and
-in a [dimension computed from an aggregate](queries.md#grouping-by-an-expression-over-an-aggregate).
-
-The query's filters on rows apply before the aggregation. Filters on metrics, `limit` and `offset` change which
-rows are returned and never change the total.
-
-An expression can mix aggregations with different `partition_by=` keys. An aggregation's own argument can read one
-too: `sum(orders.order_total > avg(orders.order_total, partition_by=[]))` counts the orders above the overall
-average.
-
-### Re-aggregation (aggregate over an attached value)
-
-`outer(inner(x, partition_by=[…]))` first computes `inner` once per combination of the keys, then applies `outer`
-to those values. List the query's dimensions among the keys, plus the finer ones. The result is an unweighted
-aggregate of the groups: `avg(sum(…))` is the average group total, not a per-row average.
-
-The outer aggregation takes `window=`, `partition_by=` and `FILTER (WHERE …)` like any other. The inner one can be
-a `first` or `last`: `sum(last(orders.order_total, partition_by=[orders.customer_id, stores.name]))` adds up each
-customer's latest order per store.
-
-### Operators
-
-| Operator | What it does |
-|----------|--------------|
-| `+`, `-`, `*` | Add, subtract, multiply. |
-| `/` | Divide. The result is not truncated: `5 / 2` is `2.5`. Division by zero is NULL. |
-| `**` | Power. |
-| `%` | Remainder. It takes the sign of the left operand. |
-
-Precedence, tightest first: `::`, `**`, unary `-` and `+`, `*` `/` `%`, `+` `-`, `||` `->` `->>`, comparisons, `NOT`,
-`AND`, `OR`. [Filters](filters.md#comparison-operators) lists the comparison operators.
-
-### Transform functions
-
-A transform computes a value from a metric's values in other rows of the result.
-
-| Transform | What it returns |
-|-----------|-----------------|
-| `cumsum(x)` | Running total of `x` over time. |
-| `change(x)` | `x` minus its value in the previous time bucket. |
-| `change_pct(x)` | That change divided by the previous value. NULL when the previous value is 0 or missing. |
-| `time_shift(x, periods)` | `x` from the bucket `periods` buckets away. Negative is back, positive is ahead. |
-| `time_shift(x, periods, granularity)` | `x` from the bucket that is `periods` of `granularity` away, such as `-1, 'year'`. |
-| `lag(x, periods)` | `x` from `periods` rows back. `periods` defaults to 1. |
-| `lead(x, periods)` | `x` from `periods` rows ahead. `periods` defaults to 1. |
-| `consecutive_periods(condition)` | The number of buckets in a row, ending with this one, where `condition` holds. 0 when it does not. A bucket with no rows ends the run. |
-| `rank(x, direction=…)` | Position of the row by `x`. Ties share a position and the next one is skipped: 1, 1, 3. |
-| `dense_rank(x, direction=…)` | The same, without gaps after ties: 1, 1, 2. |
-| `percent_rank(x)` | Relative position from 0 to 1. The lowest value is 0. |
-| `ntile(x, n=…)` | The number of the bucket, from 1 to `n`, when the rows are split into `n` equal groups. Bucket 1 holds the lowest values. |
-
-| Keyword | Applies to | What it does |
-|---------|------------|--------------|
-| `periods=` | `time_shift` (required), `lag`, `lead` | A whole number. Also accepted by position. |
-| `granularity=` | `time_shift` | The unit of the shift. Default: the query's granularity. Also accepted by position. |
-| `direction=` | `rank`, `dense_rank` | Required. `'desc'` gives the highest value position 1, `'asc'` the lowest. `'descending'` and `'ascending'` also work. |
-| `n=` | `ntile` | Required. A positive whole number. |
-| `partition_by=` | `rank`, `dense_rank`, `percent_rank`, `ntile` | Ranks within each group instead of across the whole result. Takes the same keys as an aggregation's `partition_by=`. |
-
-`cumsum`, `change`, `change_pct`, `time_shift`, `lag`, `lead` and `consecutive_periods` follow time. The query needs
-a time dimension. When it has several, set the query's `main_time_dimension`. These transforms run separately for
-each combination of the query's other dimensions: grouped by `orders.status`, `cumsum` keeps one total per status.
-
-`rank`, `dense_rank`, `percent_rank` and `ntile` need no time dimension. A row whose value is NULL gets NULL, and
-the other rows are ranked as if it were absent.
-
-This example counts how many months in a row revenue has grown:
+SQL's `OVER` syntax works too. With no aggregation inside, it numbers the dataset's rows, so you use it as a
+dimension.
 
 ```json
 {
-  "population": "orders",
-  "metrics": [
-    {"metric": "sum(orders.order_total)", "alias": "revenue"},
-    {"metric": "consecutive_periods(change(revenue) > 0)", "alias": "growth_streak"}
-  ],
-  "time_dimensions": [
-    {"field": "orders.ordered_at", "granularity": "month", "date_range": "last 6 months"}
-  ]
-}
-```
-
-### SQL window functions (`OVER`)
-
-An expression can also use SQL window syntax:
-`function(args) OVER ([PARTITION BY …] [ORDER BY … [ASC|DESC] [NULLS FIRST|LAST]] [ROWS|RANGE frame])`.
-
-| Kind | Functions |
-|------|-----------|
-| Ranking | `ROW_NUMBER`, `RANK`, `DENSE_RANK`, `PERCENT_RANK`, `CUME_DIST`, `NTILE(n)` |
-| Offset | `LAG`, `LEAD`, `FIRST_VALUE`, `LAST_VALUE`, `NTH_VALUE` |
-| Aggregate | `SUM`, `COUNT`, `AVG`, `MIN`, `MAX`, `STDDEV`, `STDDEV_SAMP`, `STDDEV_POP`, `VARIANCE`, `VAR_SAMP`, `VAR_POP`, `MEDIAN`, `PERCENTILE_CONT`, with or without `FILTER (WHERE …)`. No other aggregation: not `first`, `last`, `collect` or a dataset's own. |
-
-A window with an aggregation inside it works like a transform: it is computed over the rows of the result.
-Dimensions that it does not name in `PARTITION BY` do not partition it. As a metric grouped by `stores.name`,
-`RANK() OVER (ORDER BY sum(orders.order_total) DESC)` ranks the stores by revenue.
-
-A window with no aggregation inside it is computed over the dataset's rows, after the query's filters on fields.
-Use it as a dimension or in a [filter](filters.md#window-functions-in-filters). This numbers each store's orders
-above 100 by time:
-
-```json
-{
-  "population": "orders",
   "distinct_dimension_values": false,
   "dimensions": [
     "orders.id",
@@ -403,46 +203,236 @@ above 100 by time:
 }
 ```
 
-Without `NULLS FIRST` or `NULLS LAST`, a NULL sorts as the largest value. `COUNT(DISTINCT …)`, `MEDIAN` and
-`PERCENTILE_CONT` under `OVER` run only on databases that support them as window functions; see
-[Database support](../database-support.md#window-functions).
+To save an expression under a name, add it to a dataset's [metrics](datasets.md#metrics).
+
+## Reference
+
+### What an expression can contain
+
+| Element | Example |
+|---------|---------|
+| Aggregation of a field | `sum(orders.order_total)` |
+| Row count | `count(orders.*)` |
+| [Saved metric](datasets.md#metrics-named-expressions) | `orders.total_revenue` |
+| Another metric of the same query, by name | `revenue` |
+| Number or string | `100`, `'completed'` |
+| Arithmetic | `sum(orders.order_total) / count(orders.*)` |
+| [Scalar function](#scalar-functions) | `round(sum(orders.order_total), 2)` |
+| [Conditional](#conditionals-case-when-iif) | `CASE WHEN … THEN … ELSE … END` |
+| [Transform](#transform-functions) | `change(sum(orders.order_total))` |
+| [SQL window function](#sql-window-functions-over) | `RANK() OVER (ORDER BY sum(orders.order_total) DESC)` |
+
+Outside an aggregation, a metric can read a field only if that field is a dimension of the query.
+
+Without an `alias`, the column is named after the expression. `sum(orders.order_total)` becomes
+`orders.order_total_sum`.
+
+### Aggregations
+
+| Aggregation | What it returns |
+|-------------|-----------------|
+| `sum(x)`, `avg(x)`, `min(x)`, `max(x)` | The sum, average, smallest or largest value. |
+| `count(x)` | The number of non-null values. `count(orders.*)` counts rows. |
+| `count_distinct(x)` | The number of distinct non-null values. Same as `count(distinct x)`. |
+| `count_distinct_approx(x)` | An approximate number of distinct values. |
+| `sum_distinct(x)`, `avg_distinct(x)` | The sum or average of the distinct values. |
+| `median(x)` | The median. |
+| `percentile(x, p=0.9)` | The percentile at fraction `p`, interpolated. |
+| `percentile_disc(x, p=0.9)` | A value from the data, at the percentile `p`. |
+| `percentile_approx(x, p=0.9)` | An approximate percentile. |
+| `stddev_samp(x)`, `stddev_pop(x)` | The sample or population standard deviation. |
+| `var_samp(x)`, `var_pop(x)` | The sample or population variance. |
+| `weighted_avg(x, weight=w)` | The average of `x`, weighted by `w`. |
+| `corr(x, other=y)` | The correlation of `x` with `y`. |
+| `covar_samp(x, other=y)`, `covar_pop(x, other=y)` | The sample or population covariance of `x` with `y`. |
+| `first(x)`, `last(x)` | The value in the earliest or latest row. See [`first` and `last`](datasets.md#the-first-and-last-aggregations). |
+| `collect(x)` | The distinct values as a sorted list. See [List fields](filters.md#list-fields). |
+| `ARRAY_AGG(x ORDER BY y)` | Every value as a list, NULLs included. |
+
+`stddev` means `stddev_samp`. `var` and `variance` mean `var_samp`.
+
+Over no rows, the `count` aggregations return 0 and `collect` returns `[]`. The others return NULL.
+
+A dataset can add [its own aggregations](datasets.md#custom-aggregations), which you call the same way. A field can
+limit the aggregations it accepts: see [Aggregation eligibility](datasets.md#aggregation-eligibility).
+
+### Aggregation arguments
+
+| Argument | Works with | What it does |
+|----------|------------|--------------|
+| First argument | Every aggregation | The value: a field, or a calculation on one row. `orders.*` works with `count` only. |
+| `p=` | The percentiles | The fraction, from 0 to 1. |
+| `weight=` | `weighted_avg` | The weight: a field or a calculation on one row. |
+| `other=` | `corr`, `covar_samp`, `covar_pop` | The second value: a field or a calculation on one row. |
+| Second argument | `first`, `last` | What to order by, such as `orders.ordered_at`. Default: the query's date, then the dataset's `default_time_dimension`. |
+| `window='90d'` | Every aggregation | Reads a trailing period. See [Windowed aggregations](#windowed-aggregations). |
+| `partition_by=` | Every aggregation | Totals over fewer dimensions. See [`partition_by=`](#aggregate-at-a-coarser-grain-partition_by). |
+| `FILTER (WHERE c)` | Every aggregation | Written after the call. Reads only the rows where `c` holds. |
+
+`p`, `weight` and `other` are required unless the dataset sets a default. You can also pass them by position:
+`percentile(orders.order_total, 0.9)`.
+
+`FILTER (WHERE c)` can also follow a saved metric or an expression in brackets. It then applies to every aggregation
+inside: `(sum(orders.order_total) / count(orders.*)) FILTER (WHERE orders.status = 'completed')`.
+
+Over an aggregation, `first` and `last` pick a value by time bucket. `first(revenue)` is the revenue of the first
+bucket, repeated on every row.
+
+### Windowed aggregations
+
+`window=` takes a quoted length of time: a number and a unit, such as `'90d'`. Units can combine, as in `'1y2m'`.
+
+| Unit | Meaning |
+|------|---------|
+| `y` | Years |
+| `m` | Months |
+| `w` | Weeks |
+| `d` | Days |
+| `h` | Hours |
+| `min` | Minutes |
+| `s` | Seconds |
+
+For each time bucket, the aggregation reads the period that ends when the bucket ends. The period can be longer or
+shorter than the bucket. The query needs a time dimension.
+
+A windowed aggregation works wherever an aggregation does, including inside a transform, a filter or `order`.
+
+### Aggregate at a coarser grain (`partition_by=`)
+
+`partition_by=` lists the dimensions to total over. The value repeats on every row of the group.
+
+| Value | Result |
+|-------|--------|
+| `partition_by=stores.name` | One value per store. |
+| `partition_by=[stores.name, orders.status]` | One value per combination. |
+| `partition_by=[]` | The grand total. |
+| `partition_by=orders.ordered_at` | One value per bucket of that time dimension. |
+| `partition_by=stores.*` | One value per row of the dataset, by its primary key. |
+
+A key can also be a calculation or a [name of the query](queries.md#names-in-a-query). Each key must be a dimension
+of the query, or have one value per row, such as a store's region when you group by store.
+
+Keys can be finer than the query's dimensions in two places: a [re-aggregation](#re-aggregation-aggregate-over-an-attached-value)
+and a [dimension computed from an aggregate](queries.md#grouping-by-an-expression-over-an-aggregate).
+
+Filters on fields apply before the total. Filters on metrics, `limit` and `offset` only remove rows. They never change
+the total.
+
+An aggregation's own argument can use `partition_by=`. `sum(orders.order_total > avg(orders.order_total,
+partition_by=[]))` counts the orders above the overall average.
+
+### Re-aggregation (aggregate over an attached value)
+
+`outer(inner(x, partition_by=[…]))` computes `inner` once per group, then `outer` over those values. List the query's
+dimensions among the keys, plus the finer ones.
+
+Each group counts once, whatever its size. `avg(sum(…))` is the average group total, not a per-row average.
+
+The inner aggregation can be `first` or `last`. `sum(last(orders.order_total, partition_by=[orders.customer_id,
+stores.name]))` adds up each customer's latest order at each store.
+
+### Operators
+
+| Operator | What it does |
+|----------|--------------|
+| `+`, `-`, `*` | Add, subtract, multiply. |
+| `/` | Divide. `5 / 2` is `2.5`. Division by zero gives NULL. |
+| `**` | Power. |
+| `%` | Remainder. It has the sign of the left side. |
+
+Precedence, tightest first: `::`, `**`, unary `-` and `+`, `*` `/` `%`, `+` `-`, `||` `->` `->>`, comparisons, `NOT`,
+`AND`, `OR`. [Filters](filters.md#comparison-operators) lists the comparisons.
+
+### Transform functions
+
+A transform reads a metric's values in other rows of the result.
+
+| Transform | What it returns |
+|-----------|-----------------|
+| `cumsum(x)` | The running total of `x` over time. |
+| `change(x)` | `x` minus its value in the previous time bucket. |
+| `change_pct(x)` | That change divided by the previous value. NULL if the previous value is 0 or missing. |
+| `time_shift(x, periods)` | `x` from `periods` buckets away. Negative is back, positive is ahead. |
+| `time_shift(x, periods, granularity)` | `x` from `periods` of `granularity` away, such as `-1, 'year'`. |
+| `lag(x, periods)` | `x` from `periods` rows back. Default 1. |
+| `lead(x, periods)` | `x` from `periods` rows ahead. Default 1. |
+| `consecutive_periods(condition)` | How many buckets in a row, up to this one, the condition holds. 0 if it does not. |
+| `rank(x, direction=…)` | The row's position by `x`. Ties share a position, then one is skipped: 1, 1, 3. |
+| `dense_rank(x, direction=…)` | The same, with no gap after ties: 1, 1, 2. |
+| `percent_rank(x)` | The relative position, from 0 for the lowest value to 1. |
+| `ntile(x, n=…)` | The group number, from 1 to `n`, after splitting the rows into `n` equal groups. Group 1 has the lowest values. |
+
+| Keyword | Works with | What it does |
+|---------|------------|--------------|
+| `periods=` | `time_shift`, `lag`, `lead` | A whole number. Required for `time_shift`. |
+| `granularity=` | `time_shift` | The unit of the shift. Default: the query's granularity. |
+| `direction=` | `rank`, `dense_rank` | Required. `'desc'` puts the highest value first, `'asc'` the lowest. |
+| `n=` | `ntile` | Required. The number of groups. |
+| `partition_by=` | `rank`, `dense_rank`, `percent_rank`, `ntile` | Ranks within each group instead of across the result. |
+
+You can pass `periods` and `granularity` by position. `direction=` also takes `'descending'` and `'ascending'`.
+
+`cumsum`, `change`, `change_pct`, `time_shift`, `lag`, `lead` and `consecutive_periods` follow time. The query needs a
+time dimension. With several, set the query's `main_time_dimension`.
+
+These time transforms run once per group of the other dimensions. Grouped by `orders.status`, `cumsum` keeps one
+running total per status.
+
+The ranks need no time dimension. A row whose value is NULL gets a NULL rank.
+
+### SQL window functions (`OVER`)
+
+You can write SQL window syntax:
+`function(args) OVER ([PARTITION BY …] [ORDER BY … [ASC|DESC] [NULLS FIRST|LAST]] [ROWS|RANGE frame])`.
+
+| Kind | Functions |
+|------|-----------|
+| Ranking | `ROW_NUMBER`, `RANK`, `DENSE_RANK`, `PERCENT_RANK`, `CUME_DIST`, `NTILE(n)` |
+| Offset | `LAG`, `LEAD`, `FIRST_VALUE`, `LAST_VALUE`, `NTH_VALUE` |
+| Aggregate | `SUM`, `COUNT`, `AVG`, `MIN`, `MAX`, `STDDEV`, `STDDEV_SAMP`, `STDDEV_POP`, `VARIANCE`, `VAR_SAMP`, `VAR_POP`, `MEDIAN`, `PERCENTILE_CONT`. `FILTER (WHERE …)` works with them. |
+
+With an aggregation inside, the window runs over the rows of the result, like a transform. Grouped by `stores.name`,
+`RANK() OVER (ORDER BY sum(orders.order_total) DESC)` ranks the stores by revenue.
+
+With no aggregation inside, it runs over the dataset's rows, after filters on fields. Use it as a dimension or in a
+[filter](filters.md#window-functions-in-filters).
+
+Without `NULLS FIRST` or `NULLS LAST`, NULL sorts as the largest value. `COUNT(DISTINCT …)`, `MEDIAN` and
+`PERCENTILE_CONT` with `OVER` run only on some databases. See [Database support](../database-support.md#window-functions).
 
 ### Conditionals (`CASE WHEN` / `iif`)
 
-Any expression can branch with SQL `CASE`. `iif(condition, then, otherwise)` is the short form.
+| Form | Example |
+|------|---------|
+| `CASE WHEN … THEN … END` | `CASE WHEN sum(orders.order_total) >= 500000 THEN 'large' ELSE 'small' END` |
+| `CASE x WHEN … THEN … END` | `sum(CASE orders.status WHEN 'completed' THEN 1 ELSE 0 END)` |
+| `iif(condition, then, otherwise)` | `iif(count(orders.*) > 30000, 1, 0)` |
 
-```json
-{
-  "population": "orders",
-  "dimensions": ["stores.name"],
-  "metrics": [
-    {"metric": "CASE WHEN sum(orders.order_total) >= 500000 THEN 'large' ELSE 'small' END", "alias": "size"},
-    {"metric": "iif(count(orders.*) > 30000, 1, 0)", "alias": "busy"}
-  ]
-}
-```
-
-Both forms of `CASE` work: `CASE WHEN c1 THEN v1 … END` and `CASE x WHEN v1 THEN r1 … END`. Without an `ELSE`, the
-result is NULL when no branch matches. The branches must return compatible types.
+Without an `ELSE`, a row that matches no branch gets NULL. All branches must return the same kind of value.
 
 ### Scalar functions
 
-A scalar function can wrap an aggregation or any other part of an expression:
-`round(sum(orders.order_total) / count(orders.*), 2)`. An argument outside a function's domain, such as `ln(0)`,
-gives NULL; written as a literal, it is refused.
+A scalar function works on one value, such as `round(x, 2)`. It can wrap an aggregation or any other part of an
+expression.
 
-Math, text and date functions, `coalesce`, `div`, trigonometry and more are in the
-[portable function library](references.md#the-portable-function-library). A scalar function outside the library is
-not accepted.
+Math, text and date functions are in the [portable function library](references.md#the-portable-function-library).
+Functions outside the library are not accepted. A value a function cannot take, such as `ln(0)`, gives NULL.
 
 ## Worth knowing
 
-- **A date range does not limit what `time_shift`, `change`, `change_pct` and `window=` read.** They reach data
-  before the first returned bucket. See [Time](time.md#time-bounds-do-not-clip-the-window).
-- **`lag` and `lead` step by row, not by calendar.** They see only the buckets inside the date range, so the first
-  row's `lag` is NULL. Where a period has no rows, the previous row is an earlier period. `time_shift` steps by calendar.
-- **Time transforms restart for each group; ranks do not.** `rank` ranks across the whole result unless it has
-  `partition_by=`.
-- **Transforms are computed before filters on metrics.** Such a filter removes rows without renumbering ranks, and
-  `lag` can still read a removed row. A filter on a rank drops rows whose value is NULL, because their rank is NULL.
-- **Division by zero is NULL**, not an error.
+- **Transforms are computed before filters on metrics.** A filter removes rows but does not renumber the ranks of the
+  rest. `lag` can still read a removed row.
+- **A date range does not limit what `change`, `time_shift` and `window=` read.** The first month's `change` uses the
+  month before the range. See [Time](time.md#time-bounds-do-not-clip-the-window).
+- **`lag` and `lead` step by row, `time_shift` by calendar.** `lag` sees only the result's rows, so the first row
+  gets NULL and a month with no data is skipped.
+- **Time transforms restart for each group. Ranks do not**, unless you give them `partition_by=`.
+- **Division by zero gives NULL**, not an error.
+
+## See also
+
+- [Queries](queries.md): where metrics go.
+- [Datasets](datasets.md#metrics): saving an expression as a metric.
+- [Filters](filters.md): the same language in conditions.
+- [References](references.md): names, paths and the function library.
+- [Time](time.md) and [Cross-dataset queries](cross-dataset-queries.md).
