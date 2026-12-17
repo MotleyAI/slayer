@@ -951,6 +951,17 @@ def _is_array_agg(words: List[_Word]) -> bool:
     return len(words) == 1 and words[0].name.lower() == ARRAY_AGG
 
 
+def _distinct_callee(name: str, *, words: List[_Word], args: Tuple[Any, ...]) -> str:
+    """The callee ``name(DISTINCT …)`` names, refusing a call that takes no ``DISTINCT``."""
+    values = [a for a in args if not isinstance(a, NamedArg)]
+    known = name.lower() in _DISTINCT_CALLS or name.lower() == ARRAY_AGG
+    if not known or len(words) > 1 or len(values) != 1 or isinstance(args[0], (StarSource, NamedArg)):
+        raise _Problem(f"{_DISTINCT_ONLY}.")
+    if name.lower() not in _OSSIE_DISTINCT_CALLS and name.lower() != ARRAY_AGG:
+        _spelled(f"{name.upper()}(DISTINCT …)")
+    return _DISTINCT_CALLS.get(name.lower(), name)
+
+
 def _dispatch_pending(call: _PendingCall) -> Any:
     words = call.words
     name = words[-1].name
@@ -960,13 +971,7 @@ def _dispatch_pending(call: _PendingCall) -> Any:
     if call.order is not None and not _is_array_agg(words):
         raise _Problem(f"{_CALL_ORDER_ONLY}.")
     if distinct:
-        values = [a for a in args if not isinstance(a, NamedArg)]
-        known = name.lower() in _DISTINCT_CALLS or name.lower() == ARRAY_AGG
-        if not known or len(words) > 1 or len(values) != 1 or isinstance(args[0], (StarSource, NamedArg)):
-            raise _Problem(f"{_DISTINCT_ONLY}.")
-        if name.lower() not in _OSSIE_DISTINCT_CALLS and name.lower() != ARRAY_AGG:
-            _spelled(f"{name.upper()}(DISTINCT …)")
-        name = _DISTINCT_CALLS.get(name.lower(), name)
+        name = _distinct_callee(name, words=words, args=args)
     if len(words) > 1:
         return _method_call(
             path=tuple(w.name for w in words[:-1]), name=name, args=args, kwargs=kwargs, span=(call.start, call.end),

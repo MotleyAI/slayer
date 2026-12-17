@@ -2995,6 +2995,34 @@ def _bind_transform_input(
     )
 
 
+def _advertised_kwargs(*, op: str, allowed: frozenset[str]) -> frozenset[str]:
+    """The keywords a refusal names as accepted by ``op``."""
+    accepted = allowed
+    if op in TIME_TRANSFORMS:
+        accepted = allowed | _ORDER_KEYWORDS
+    elif op in RANK_FAMILY_TRANSFORMS:
+        accepted = allowed | {"partition_by"}
+    return with_direction_kwarg(op=op, accepted=accepted)
+
+
+def _scalar_kwarg(*, op: str, name: str, value: ParsedExpr, allowed: frozenset[str], stray: Optional[str]) -> object:
+    """The scalar ``op``'s keyword ``name`` carries, refusing an unknown keyword or a non-literal."""
+    if name not in allowed:
+        raise TransformArgumentError(
+            summary=f"Transform {op!r} does not accept keyword "
+            f"argument {name!r}. Accepted: {sorted(_advertised_kwargs(op=op, allowed=allowed))}.",
+            suggestion=comparison_hint(name),
+        )
+    scalar = _fold_to_scalar(value)
+    if scalar is _NOT_SCALAR:
+        raise TransformArgumentError(
+            summary=f"Transform {op!r} keyword {name!r} must be a "
+            f"scalar literal; got expression of kind "
+            f"{type(value).__name__}.{_stray_hint(op, stray)}"
+        )
+    return scalar
+
+
 def _bind_transform_params(
     *, op: str, inp: ValueKey,
     args: Tuple[ParsedExpr, ...], kwargs: Tuple[Tuple[str, ParsedExpr], ...],
@@ -3011,9 +3039,6 @@ def _bind_transform_params(
     seen_kwargs: set = set()
     rank_family = op in RANK_FAMILY_TRANSFORMS
     ordered = op in TIME_TRANSFORMS
-    advertised = with_direction_kwarg(
-        op=op, accepted=allowed_kwargs | (_ORDER_KEYWORDS if ordered else {"partition_by"} if rank_family else set()),
-    )
     direction_value: object = _NOT_SCALAR
     order: Tuple[OrderItem, ...] = ()
     partition_written = False
@@ -3032,21 +3057,8 @@ def _bind_transform_params(
             seen_kwargs.add(k)
             direction_value = _fold_to_scalar(v)
             continue
-        if k not in allowed_kwargs:
-            raise TransformArgumentError(
-                summary=f"Transform {op!r} does not accept keyword "
-                f"argument {k!r}. Accepted: {sorted(advertised)}.",
-                suggestion=comparison_hint(k),
-            )
+        bound_kwargs.append((k, _scalar_kwarg(op=op, name=k, value=v, allowed=allowed_kwargs, stray=stray)))
         seen_kwargs.add(k)
-        scalar = _fold_to_scalar(v)
-        if scalar is _NOT_SCALAR:
-            raise TransformArgumentError(
-                summary=f"Transform {op!r} keyword {k!r} must be a "
-                f"scalar literal; got expression of kind "
-                f"{type(v).__name__}.{_stray_hint(op, stray)}"
-            )
-        bound_kwargs.append((k, scalar))
     direction = rank_direction(op=op, given="direction" in seen_kwargs, value=direction_value)
     if direction is not None:
         bound_kwargs.append(("direction", direction))

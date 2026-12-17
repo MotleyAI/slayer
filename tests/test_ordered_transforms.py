@@ -205,6 +205,18 @@ class TestCalendarOrder:
         assert by_region_month(resp) == by_region_month(resp, "v1")
         assert by_region_month(resp, "v1")[("North", "2024-02")] is not None
 
+    @pytest.mark.parametrize("transform", [
+        "change({x}{series})", "time_shift({x}, -1, 'month'{series})", "cumsum({x}{series})",
+    ])
+    async def test_writing_the_default_series_changes_nothing(
+        self, monthly_engine: SlayerQueryEngine, transform: str,
+    ) -> None:
+        resp = await monthly_engine.execute(monthly_query(
+            transform.format(x=M_AMOUNT, series=", order_by=monthly.ordered_at, partition_by=monthly.region"),
+            transform.format(x=M_AMOUNT, series="")))
+        assert by_region_month(resp) == by_region_month(resp, "v1")
+        assert by_region_month(resp, "v1")[("North", "2024-02")] is not None
+
     async def test_naming_the_time_dimension_keeps_the_calendar_streak(
         self, customer_engine: SlayerQueryEngine,
     ) -> None:
