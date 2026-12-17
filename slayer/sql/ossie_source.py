@@ -13,7 +13,6 @@ point for future per-database routing.
 
 from __future__ import annotations
 
-import re
 import threading
 from collections import OrderedDict
 from collections.abc import Callable
@@ -27,13 +26,10 @@ from sqlglot.errors import SqlglotError
 from slayer.core.errors import DatasetSourceError
 from slayer.core.models import SlayerDataset
 from slayer.core.source_names import (
-    identifier_quotes, is_bare_call, looks_like_query, name_parts, ossie_spelling, slayer_spelling,
+    PLAIN_PART, identifier_quotes, is_bare_call, looks_like_query, name_parts, ossie_spelling, slayer_spelling,
 )
 from slayer.core.source_measures import MeasureRelation, UnsupportedMeasureRelation
 from slayer.sql.dialects import SqlDialect
-
-_PLAIN = re.compile(r"[A-Za-z_]\w*", re.ASCII)
-
 
 class ParsedSource(BaseModel):
     """A parsed OSI dataset source."""
@@ -103,7 +99,7 @@ def table_name(parts: list[str], *, dialect: SqlDialect | None = None) -> str:
     """The ``sql_table`` naming exactly the table ``parts``: a part quoted only where SLayer would not read it
     unquoted as itself."""
     read, fold = dialect.sqlglot_name if dialect else None, _fold(dialect)
-    return ".".join(exp.Identifier(this=p, quoted=not (_PLAIN.fullmatch(p) and fold(p) == p)).sql(dialect=read)
+    return ".".join(exp.Identifier(this=p, quoted=not (PLAIN_PART.fullmatch(p) and fold(p) == p)).sql(dialect=read)
                     for p in parts)
 
 

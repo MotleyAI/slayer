@@ -444,7 +444,9 @@ def dataset_from_stage_schema(
         columns=frozenset(c.name for c in schema.fields if c.hidden))
     if schema.grain == []:
         out = out.as_singleton()
-    return absorb_inherited({name: out})[name] if schema.inherited_edges else out
+    out = absorb_inherited({name: out})[name] if schema.inherited_edges else out
+    # The CTE is read by its exact name, never re-read by Ossie's identifier rule.
+    return out.read_on(None, table=name) if sql is None else out
 
 
 def _carried_edge(carried: CarriedAlias) -> DatasetRelationship:

@@ -17,7 +17,8 @@ _SELECT_RE = re.compile(r"\bselect\b", re.IGNORECASE)
 _BARE_CALL_RE = re.compile(r"[A-Za-z_][\w$]*(?:\.[A-Za-z_][\w$]*)*\s*\(.*\)", re.DOTALL)
 #: ``VALUES (…)``: a query, not a call.
 _VALUES_RE = re.compile(r"values\b", re.IGNORECASE)
-_PLAIN = re.compile(r"[A-Za-z_]\w*", re.ASCII)
+#: A plain identifier part: written bare, read exactly once folded.
+PLAIN_PART = re.compile(r"[A-Za-z_]\w*", re.ASCII)
 
 
 def _quote_pairs(quotes: Any) -> dict[str, str]:
@@ -134,7 +135,7 @@ def _exact(part: str) -> str:
     """A quoted part as a SLayer table name spells it: unquoted when SLayer reads that spelling exactly (a plain
     identifier holding an upper-case letter), else as written."""
     inner = part[1:-1]
-    return inner if _PLAIN.fullmatch(inner) and any(c.isupper() for c in inner) else part
+    return inner if PLAIN_PART.fullmatch(inner) and any(c.isupper() for c in inner) else part
 
 
 def slayer_spelling(source: str, *, read: str | None, fold: Callable[[str], str] = str.lower) -> str:
