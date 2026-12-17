@@ -17,8 +17,8 @@ from tests._osi_export_fixtures import (
     BASIC_METRICS, DATASOURCE, PG_DDL, col, customers, slayer_metric, orders, orders_fields, to_customers, visits,
 )
 from tests._osi_export_helpers import (
-    Env, all_metrics, carries, dataset, export, export_datasets, expression_sql, field, make_env, metric, reimport,
-    relationships, rows, run_sql, same_sql, save,
+    Env, all_metrics, carries, dataset, export, export_datasets, expression_sql, field, make_env, metric, metric_sql,
+    reimport, relationships, rows, run_sql, same_sql, save,
 )
 from tests._pg_helpers import pg_database
 
@@ -120,7 +120,7 @@ async def test_percentile_on_sqlite_is_standard(tmp_path: Path) -> None:
 
 
 def _paid_metric_sql(document: dict[str, Any], *, target: str) -> str:
-    return expression_sql(metric(dataset(document, "orders"), "paid") or {}, target=target)
+    return metric_sql(metric(dataset(document, "orders"), "paid") or {}, target=target)
 
 
 @pytest.mark.parametrize("dialect", ["duckdb", "sqlite"])

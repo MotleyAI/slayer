@@ -21,7 +21,7 @@ from pydantic import BaseModel
 from slayer.core.models import DatasourceConfig, SlayerDataset
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.ingest_report import ConversionResult, ConversionWarning
-from slayer.sql.ossie_dialects import read, render, select_expression
+from slayer.sql.ossie_dialects import OSSIE_SQL, Candidate, field_translation, read, render
 from slayer.osi.exporter import OsiExportResult, export_osi
 from slayer.core.ossie_expression import OSIExpression
 from slayer.sql.ossie_source import parse_source
@@ -202,11 +202,37 @@ def carries(entity: dict[str, Any], value: str) -> bool:
     return walk(payload(entity))
 
 
+def _portable_sql(expression: OSIExpression, *, target: str) -> str | None:
+    if not expression.sql:
+        return None
+    candidate = Candidate(dialect=OSSIE_SQL, text=expression.sql)
+    return render(candidate, read(candidate), target=target)
+
+
+def _own_or_translated(expression: OSIExpression, *, target: str) -> str:
+    token = target.upper()
+    own = [e.expression for e in expression.nonportable_dialects if e.dialect.strip().upper() == token]
+    if own:
+        return own[0]
+    translation = field_translation(expression.nonportable_dialects, target=token)
+    assert translation.text is not None, translation.reason
+    return translation.text
+
+
 def expression_sql(entity: dict[str, Any], *, target: str) -> str:
-    """The importer's reading of ``entity``'s expression, rendered for ``target``."""
-    selection = select_expression(OSIExpression.model_validate(entity["expression"]), override=None, target=target)
-    assert selection.candidate is not None, selection.reason
-    return render(selection.candidate, read(selection.candidate), target=target)
+    """A load's reading of field ``entity``'s expression on ``target`` (a sqlglot dialect): its ``target`` entry
+    verbatim, else its ``sql``, else its translated entry."""
+    expression = OSIExpression.model_validate(entity["expression"])
+    if any(e.dialect.strip().upper() == target.upper() for e in expression.nonportable_dialects):
+        return _own_or_translated(expression, target=target)
+    return _portable_sql(expression, target=target) or _own_or_translated(expression, target=target)
+
+
+def metric_sql(entity: dict[str, Any], *, target: str) -> str:
+    """Metric ``entity``'s expression on ``target`` (a sqlglot dialect): its ``sql``, else its ``target`` entry
+    verbatim, else its translated entry."""
+    expression = OSIExpression.model_validate(entity["expression"])
+    return _portable_sql(expression, target=target) or _own_or_translated(expression, target=target)
 
 
 def same_sql(actual: str, expected: str, *, read_dialect: str = "snowflake") -> bool:
