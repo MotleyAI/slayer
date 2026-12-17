@@ -46,7 +46,7 @@ Each entry in `dimensions` is either a string (a field reference or an expressio
 | Field | Type | Description |
 |-------|------|-------------|
 | `field` | string | A field reference (dotted paths for joined datasets) or a row-level expression. A double-quoted segment (`orders."status"`) matches its declared name exactly, else the one whose Ossie normalized form it is (see [References](references.md)). |
-| `alias` | string | Optional result key |
+| `alias` | string | Optional result key: any name. `"Grand Total"` and `Grand Total` are one alias; other positions read a non-regular alias double-quoted |
 | `label` | string | Optional human-readable display name |
 
 ### Expression dimensions
@@ -332,7 +332,8 @@ local ones. Fields used only for ordering are computed but not returned.
 }
 ```
 
-Result keys are always this canonical dotted form, on every backend. Where a
+Result keys are always this canonical dotted form, on every backend; a name that is not a regular identifier is
+double-quoted in it (`"My Orders"."Order Total_sum"`). Where a
 database's own rules force a different spelling in the emitted SQL — BigQuery
 and SQL Server reject dotted column aliases, and most engines cap identifier
 length — the alias is rewritten on the way out and restored on the way back, so

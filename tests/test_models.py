@@ -81,10 +81,10 @@ class TestColumnRef:
         assert ref.name == "name"
         assert ref.full_name == "customers.regions.name"
 
-    def test_invalid_name_part_rejected(self) -> None:
-        """Name parts must match identifier pattern."""
-        with pytest.raises(ValueError):
-            FieldRef(name="123invalid")
+    def test_a_non_identifier_name_is_one_segment(self) -> None:
+        ref = FieldRef(name="123invalid")
+        assert ref.name == "123invalid"
+        assert ref.dataset is None
 
 
 class TestOrderItem:
@@ -487,15 +487,13 @@ class TestSlayerModel:
         dim = DatasetField(name="customer_name")
         assert dim.name == "customer_name"
 
-    def test_dimension_name_rejects_dot(self) -> None:
-        """Dots are path syntax, not allowed in dimension names."""
-        with pytest.raises(ValueError, match=r"must not contain '\.'"):
-            DatasetField(name="customers.name")
+    def test_dimension_name_accepts_dot(self) -> None:
+        """A dotted name is one name; references quote it."""
+        assert DatasetField(name="customers.name").name == "customers.name"
 
-    def test_measure_name_rejects_dot(self) -> None:
-        """Dots are path syntax, not allowed in metric names."""
-        with pytest.raises(ValueError, match=r"must not contain '\.'"):
-            DatasetField(name="customers.name_sum", expression="name", datatype=DataType.FLOAT)
+    def test_measure_name_accepts_dot(self) -> None:
+        dotted = DatasetField(name="customers.name_sum", expression="name", datatype=DataType.FLOAT)
+        assert dotted.name == "customers.name_sum"
 
     def test_dimension_name_without_dot_allowed(self) -> None:
         dim = DatasetField(name="region_name")
@@ -548,31 +546,17 @@ class TestSlayerModel:
         with pytest.raises(ValueError, match="must not contain ':'"):
             SlayerDataset(name="orders", sql_table="t", data_source="memory:42")
 
-    def test_model_name_rejects_colon(self) -> None:
-        """Colon is reserved as the DSL aggregation separator
-        (``revenue:sum``) — dataset names sharing the shape would collide
-        with expression parsing."""
-        with pytest.raises(ValueError, match="must not contain ':'"):
-            SlayerDataset(name="rev:sum", sql_table="t", data_source="ds")
+    def test_model_name_accepts_colon(self) -> None:
+        assert SlayerDataset(name="rev:sum", sql_table="t", data_source="ds").name == "rev:sum"
 
-    def test_query_name_rejects_colon(self) -> None:
-        """SlayerQuery names share the same naming space as SlayerDataset
-        names (a query can be persisted as a query-backed dataset), so the
-        same rejection rules apply."""
-        with pytest.raises(ValueError, match="must not contain ':'"):
-            SlayerQuery(name="rev:sum", population="orders")
+    def test_query_name_accepts_colon(self) -> None:
+        assert SlayerQuery(name="rev:sum", population="orders").name == "rev:sum"
 
-    def test_query_name_rejects_dot(self) -> None:
-        """Dotted SlayerQuery names would collide with the dotted-path
-        reference syntax used in queries."""
-        with pytest.raises(ValueError, match=r"must not contain '\.'"):
-            SlayerQuery(name="prod.summary", population="orders")
+    def test_query_name_accepts_dot(self) -> None:
+        assert SlayerQuery(name="prod.summary", population="orders").name == "prod.summary"
 
-    def test_column_name_rejects_colon(self) -> None:
-        """Field names containing ``:`` would collide with the
-        aggregation colon syntax (``revenue:sum``)."""
-        with pytest.raises(ValueError, match="must not contain ':'"):
-            DatasetField(name="rev:sum")
+    def test_column_name_accepts_colon(self) -> None:
+        assert DatasetField(name="rev:sum").name == "rev:sum"
 
 
 class TestWithinListDuplicateNames:

@@ -39,7 +39,7 @@ class TestModelJoinNameField:
                          from_columns=["customer_id"], to_columns=["id"])
         assert join.name is None
 
-    @pytest.mark.parametrize("bad", ["a.b", "a:b", "__slayer_x"])
+    @pytest.mark.parametrize("bad", ["__slayer_x"])
     def test_model_name_identifier_rules_apply(self, bad: str) -> None:
         with pytest.raises(ValueError):
             DatasetRelationship(to="customers",

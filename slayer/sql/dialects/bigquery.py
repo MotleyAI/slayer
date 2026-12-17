@@ -9,7 +9,6 @@ from __future__ import annotations
 import contextlib
 import importlib
 import json
-import re
 import threading
 from collections.abc import Generator, Sequence
 from contextvars import ContextVar
@@ -85,8 +84,6 @@ if TYPE_CHECKING:
     from slayer.core.models import DatasourceConfig
 
 
-# Caveat: a single-backticked word-only path like `ds.tbl` false-positive mangles; quote segments singly.
-_DOTTED_ALIAS_RE = re.compile(r"`(\w+(?:\.\w+)+)`", re.ASCII)
 _WEEK_ANCHORS = {TimeGranularity.WEEK: "MONDAY", TimeGranularity.WEEK_SUNDAY: "SUNDAY"}
 _DATETIME = exp.DataType.build("DATETIME")
 _NUMERIC_INTEGER_DIGITS, _NUMERIC_SCALE = 29, 9
@@ -331,9 +328,6 @@ class BigqueryDialect(DottedAliasManglingMixin, SqlDialect):
     approx_count_distinct_native: bool = True
     url_scheme: str | None = "bigquery"
     install_extra: str | None = "bigquery"
-    dotted_alias_re: ClassVar[re.Pattern[str]] = _DOTTED_ALIAS_RE
-    alias_quote_open: ClassVar[str] = "`"
-    alias_quote_close: ClassVar[str] = "`"
     regex_flavour: ClassVar[Optional[RegexFlavour]] = RE2
     like_escape_clause: ClassVar[bool] = False
     zoned_timestamp_db_types: ClassVar[frozenset[str]] = frozenset({"TIMESTAMP"})

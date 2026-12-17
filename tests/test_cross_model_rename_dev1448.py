@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import pytest
 import sqlglot
-from pydantic import ValidationError
 from sqlglot import exp
 
 from slayer.core.enums import DataType
@@ -706,11 +705,17 @@ class TestRenameRegressionGuards:
         assert _public_projection_aliases(sql) == ["orders.status", "rev"], sql
         assert 'SUM(orders.amount) AS REAL) AS "rev"' in sql, sql
 
-    async def test_cross_model_canonical_unreachable_via_user_name(self) -> None:  # NOSONAR(S7503) — sibling tests in this class do await
-        """Invariant: cross-dataset canonicals contain dots but ``DatasetMetric.name``
-        rejects them, so a name can never equal a cross-dataset canonical."""
-        with pytest.raises(ValidationError, match=r"only letters, digits, and underscores"):
-            DatasetMetric(expression="sum(customers.revenue)", name="customers.revenue_sum")
+    async def test_cross_model_canonical_unreachable_via_user_name(
+        self, orders_customers_engine: tuple[SlayerQueryEngine, SlayerDataset],
+    ) -> None:
+        """Invariant: a dotted metric name keys quoted, so it never equals a cross-dataset canonical."""
+        engine, orders = orders_customers_engine
+        await engine.storage.save_dataset(orders.model_copy(update={"metrics": [
+            DatasetMetric(expression="SUM(revenue)", name="customers.revenue_sum")]}))
+        resp = await engine.execute(query=SlayerQuery(population="orders", metrics=[
+            QueryMetric(metric='orders."customers.revenue_sum"'), QueryMetric(metric="sum(customers.revenue)")]),
+            dry_run=True)
+        assert resp.columns == ['orders."customers.revenue_sum"', "customers.revenue_sum"]
 
 
 # Group F — label/type propagation through the rename.

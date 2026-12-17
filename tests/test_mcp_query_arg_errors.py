@@ -12,7 +12,7 @@ from slayer.mcp.server import create_mcp_server
 from slayer.storage.yaml_storage import YAMLStorage
 
 ONE_ERROR = re.compile(r"\b1 validation error for\b")
-_BAD_NAME_QUERY = {"population": "orders", "metrics": [{"metric": "count(orders.*)", "alias": "bad name"}]}
+_BAD_NAME_QUERY = {"population": "orders", "metrics": [{"metric": "count(orders.*)", "alias": ""}]}
 _FIRST_STAGE = {"name": "a", "population": "orders", "metrics": ["count(orders.*)"]}
 
 
@@ -30,7 +30,7 @@ async def _error(server: Any, query: Any) -> str:
 async def test_invalid_query_object_reports_only_its_errors(server: Any) -> None:
     message = await _error(server, _BAD_NAME_QUERY)
     assert ONE_ERROR.search(message), message
-    assert "Invalid name 'bad name'" in message
+    assert "metrics.0.alias" in message
     assert "valid string" not in message
     assert "valid list" not in message
 
@@ -38,7 +38,6 @@ async def test_invalid_query_object_reports_only_its_errors(server: Any) -> None
 async def test_invalid_stage_reports_only_its_errors_at_that_stage(server: Any) -> None:
     message = await _error(server, [_FIRST_STAGE, _BAD_NAME_QUERY])
     assert ONE_ERROR.search(message), message
-    assert "Invalid name 'bad name'" in message
     assert ".1.metrics.0.alias" in message
     assert "valid string" not in message
     assert "valid dictionary" not in message

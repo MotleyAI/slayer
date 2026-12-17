@@ -339,18 +339,24 @@ async def test_a_stored_query_with_colliding_names_keeps_running() -> None:
 
 
 @pytest.mark.parametrize(("parts", "quoted", "expected"), [
-    (("Foo", "BAR"), (True, False), "Foo.bar"),
+    (("Foo", "BAR"), (True, False), ("Foo", "bar")),
     (("foo", "bar"), (True, False), None),
     (("foo", "Bar"), (False, True), None),
-    (("FOO", "BAR"), (), "Foo.bar"),
+    (("FOO", "BAR"), (), ("Foo", "bar")),
 ])
-def test_dotted_names_match_per_segment(parts: tuple[str, ...], quoted: tuple[bool, ...], expected: str | None) -> None:
-    assert match_path(parts=parts, declared=["Foo.bar", "other"], quoted=quoted) == expected
+def test_dotted_names_match_per_segment(parts: tuple[str, ...], quoted: tuple[bool, ...],
+                                        expected: tuple[str, ...] | None) -> None:
+    assert match_path(parts=parts, declared=[("Foo", "bar"), ("other",)], quoted=quoted) == expected
 
 
 def test_dotted_names_colliding_by_case_are_ambiguous() -> None:
     with pytest.raises(AmbiguousReferenceError):
-        match_path(parts=("a", "b"), declared=["A.b", "a.B"], quoted=())
+        match_path(parts=("a", "b"), declared=[("A", "b"), ("a", "B")], quoted=())
+
+
+def test_a_dotted_segment_is_not_a_path() -> None:
+    assert match_path(parts=("a.b",), declared=[("a", "b"), ("a.b",)], quoted=(True,)) == ("a.b",)
+    assert match_path(parts=("a", "b"), declared=[("a", "b"), ("a.b",)], quoted=()) == ("a", "b")
 
 
 @pytest.mark.parametrize(("dimension", "quoted"), [

@@ -15,9 +15,9 @@ from sqlglot import exp
 from sqlglot.expressions.core import Expression as SqlExpression
 
 from slayer.core.enums import DataType
-from slayer.core.errors import AggInFieldError, FieldExpressionError, QueryTypeError, VariableError
+from slayer.core.errors import AggInFieldError, FieldExpressionError, QueryTypeError, SlayerError, VariableError
 from slayer.core.field_expression import (
-    ExpressionObject, dialect_entries, portable_text, running_form, unquoted_identifier,
+    ExpressionObject, column_reading, dialect_entries, portable_text, running_form, unquoted_identifier,
 )
 from slayer.core.keys import FieldKey, FieldSqlKey, Phase
 from slayer.core.models import (
@@ -297,15 +297,26 @@ def _resolved_field(
     form = running_form(owner=f"Field {field.name!r}", expression=field.expression, dialect=ossie_token(ds_type))
     if form.native:
         return field.with_native(form.text, windowed=holds_window(form.text, dialect=dialect_for_ds_type(ds_type).sqlglot_name))
-    if unquoted_identifier(form.text) is not None:
-        return field.with_native(form.text)
+    if (reading := column_reading(form.text)) is not None:
+        column = exp.column(exp.to_identifier(reading[0], quoted=True if reading[1] else None))
+        return field.with_native(column.sql(dialect=dialect_for_ds_type(ds_type).sqlglot_name))
     try:
         native = portable_native(form.text, field=field.name, dataset=dataset, datasets=datasets, ds_type=ds_type,
                                  live=live)
     except VariableError as exc:  # it reads a field lacking a variable's value
         return field.with_binding_error(exc)
+    except SlayerError as exc:  # a stored definition that cannot resolve fails only its readers
+        return field.with_binding_error(_naming_field(exc, field=field.name))
     return field.with_native(native, windowed=holds_window(native, dialect=dialect_for_ds_type(ds_type).sqlglot_name),
                              states_nulls=True)
+
+
+def _naming_field(exc: SlayerError, *, field: str) -> SlayerError:
+    """``exc``, of its own type, its message naming the field whose definition raised it."""
+    out = type(exc).__new__(type(exc))
+    out.__dict__.update(exc.__dict__)
+    out.args = (f"Field {field!r} cannot be resolved: {exc}",)
+    return out
 
 
 def _metric_readers(dataset: SlayerDataset, *, live: ColumnTypes, ds_type: str | None) -> list[DatasetField]:

@@ -48,7 +48,7 @@ A document that is not valid Ossie stores nothing and is refused with every reas
 - a root mixing the flat and wrapper shapes, or holding none of a semantic-model, ontology or mapping document's root keys;
 - an empty `semantic_model`, or a wrapper declaring `0.3.0.dev0` (whose documents are flat);
 - a key Ossie does not define, or an unknown version;
-- a duplicate name, compared as Ossie compares identifiers;
+- a duplicate name, compared as Ossie compares identifiers (any other non-empty name imports and is read double-quoted);
 - a key or relationship naming an undeclared field, mismatched relationship key lengths, or a relationship naming a dataset outside the document;
 - a metric reference that breaks Ossie's metric scoping;
 - an expression with neither `sql` nor a `nonportable_dialects` entry;

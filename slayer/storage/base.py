@@ -66,7 +66,7 @@ from slayer.engine.field_dependency import (
     check_model_metric_filters, check_source_measures, validate_derived_fields, warn_broken_dependents,
 )
 from slayer.core.relationship_walker import edges_between, unique_key_sets
-from slayer.core.names import folded_collisions
+from slayer.core.names import check_name, folded_collisions, match_name
 from slayer.core.legacy_spellings import LegacySpan, emit_deprecations
 from slayer.core.field_expression import stored_definition_text
 from slayer.core.models import (
@@ -74,7 +74,6 @@ from slayer.core.models import (
     DatasetField,
     DatasetRelationship,
     SlayerDataset,
-    _validate_field_name,
     case_collisions,
     name_collision_warnings,
     is_base_field_sql,
@@ -83,7 +82,7 @@ from slayer.core.models import (
 )
 from slayer.core.query import JoinedRelation, SlayerQuery, check_joined_population, mode_a_texts
 from slayer.core.semantic_model import OSSIE_VERSION, ModelScopedMetric, SemanticModelDocument, ossie_validity_errors
-from slayer.core.syntax import parse_expr
+from slayer.core.syntax import parse_expr, text_references
 from slayer.core.vocabulary import Spellings, bridge_renamed_hooks, method_twin
 from slayer.core.warnings import (
     SlayerUnreadConnectionFieldWarning,
@@ -336,11 +335,12 @@ def canonical_relationship_keys(*, relationship: dict, source_fields: Any, targe
 
 
 def _undeclared_key(*, key: Any, fields: list) -> bool:
-    """A valid field name that no field of ``fields`` declares or spells physically."""
-    if not isinstance(key, str):
+    """A valid field name that no field of ``fields`` declares or spells physically; a stored key holding ``.`` or
+    ``:`` is the qualified spelling of a store that never held such names, never a field to declare."""
+    if not isinstance(key, str) or "." in key or ":" in key:
         return False
     try:
-        _validate_field_name(key, "relationship key")
+        check_name(key, label="relationship key name")
     except ValueError:
         return False
     return not any(
@@ -830,6 +830,36 @@ def _validate_path_component(value: str, *, kind: str) -> None:
             raise ValueError(
                 f"Invalid {kind} {value!r}: must not contain {ch!r}."
             )
+
+
+def _metric_reads(text: str, *, dataset: SlayerDataset, names: list[str]) -> set[str]:
+    """The metrics of ``dataset`` (named ``names``) that metric ``text`` reads, each matched as a reference matches."""
+    out: set[str] = set()
+    for parts, quoted in text_references(text):
+        own = len(parts) == 2 and match_name(name=parts[0], declared=[dataset.name], quoted=quoted[0]) is not None
+        if len(parts) == 1 or own:
+            try:
+                found = match_name(name=parts[-1], declared=names, quoted=quoted[-1])
+            except AmbiguousReferenceError:
+                continue
+            if found is not None:
+                out.add(found)
+    return out
+
+
+def _validate_entity_name(value: str, *, kind: str) -> None:
+    """Reject a raw entity name a lookup could not have stored: empty, a NUL, or a path traversal sequence."""
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"Invalid {kind} {value!r}: must be a non-empty string.")
+    if "\x00" in value or value.startswith("..") or "/.." in value or "\\.." in value:
+        raise ValueError(f"Invalid {kind} {value!r}: path traversal sequences and NUL bytes are not allowed.")
+
+
+def _refuse_metric_cycles(dataset: SlayerDataset) -> None:
+    """A dataset metric reading itself through its siblings fails the save."""
+    names = [m.name for m in dataset.metrics if m.name]
+    metric_cycle({m.name: _metric_reads(m.text, dataset=dataset, names=names) - {m.name}
+                  for m in dataset.metrics if m.name and m.text})
 
 
 def _refuse_colon_metrics(dataset: SlayerDataset) -> None:
@@ -1552,6 +1582,7 @@ class StorageBackend(ABC):
         if is_spine_spelling(dataset.name) and (dataset.data_source, dataset.name) not in identities:
             raise ReservedDatasetNameError(name=dataset.name)
         _refuse_colon_metrics(dataset)
+        _refuse_metric_cycles(dataset)
         check_enforced_keys(dataset)
         datasource = await self.get_datasource(dataset.data_source) if dataset.data_source else None
         stored = await self.get_dataset(dataset.name, data_source=dataset.data_source)
@@ -3189,7 +3220,7 @@ class StorageBackend(ABC):
         data_source: str | None,
     ) -> tuple[str, str] | None:
         """Sanitize inputs and resolve a bare ``name`` to its ``(data_source, name)`` identity via the priority list; ``None`` when ``data_source`` is omitted and no such bare name exists."""
-        _validate_path_component(name, kind="dataset name")
+        _validate_entity_name(name, kind="dataset name")
         if data_source is not None:
             _validate_path_component(data_source, kind="data_source")
             return (data_source, name)

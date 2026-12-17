@@ -60,7 +60,6 @@ from slayer.sql._identifier_fit import (
     SqlLexis,
     fit_identifier,
     overlimit_in,
-    qualifiers_in,
     quoted_in,
     substitute_in,
 )
@@ -96,6 +95,7 @@ from slayer.sql.dialects.reflection import (
     result_cell_kind,
     result_column_type_of_name,
 )
+from slayer.sql.introduced_names import rename_introduced
 from slayer.sql.naming_bijection import decode_alias, encode_alias
 from slayer.sql.reserved_keywords import prequote_reserved_identifiers
 from slayer.sql.root_scope import FragmentReference, fragment_references
@@ -2584,6 +2584,13 @@ class SqlDialect(BaseModel):
         """Rewrite the assembled statement once, just before its single render. Default: identity."""
         return statement
 
+    def encode_names(
+        self, statement: Expression, *, exempt: frozenset[str] = frozenset(),  # NOSONAR(S1172) — hook signature
+    ) -> tuple[Expression, frozenset[str]]:
+        """The statement with each name it introduces spelled as the database accepts it, and the names so spelled
+        (they already fit). Default: unchanged."""
+        return statement, frozenset()
+
     def apply_pagination(
         self,
         select: exp.Select,
@@ -3375,15 +3382,16 @@ class SqlDialect(BaseModel):
 _MixinBase = SqlDialect if TYPE_CHECKING else object
 
 
+#: The characters an introduced name holding one of is encoded for (``encode_alias``).
+_ENCODED_CHARS = frozenset('.%"')
+
+
 class DottedAliasManglingMixin(_MixinBase):
     """Shared ``.``-to-``___`` alias mangling for BigQuery / T-SQL.
 
     Mix in before ``SqlDialect`` so the base length pass runs first.
     """
 
-    dotted_alias_re: ClassVar[re.Pattern[str]]
-    alias_quote_open: ClassVar[str]
-    alias_quote_close: ClassVar[str]
 
     def fit_alias(self, name: str) -> str:
         """Fit against the post-mangle length; the result stays dotted."""
@@ -3395,20 +3403,24 @@ class DottedAliasManglingMixin(_MixinBase):
         """The final identifier: length-fitted, then dot-mangled."""
         return encode_alias(self.fit_alias(alias))
 
-    def fit_emitted(
-        self, text: MaskedSql, *, aliases: Sequence[str] = (), exempt: frozenset[str] = frozenset(),
-    ) -> MaskedSql:
-        """Base LENGTH pass, then ``.`` -> ``___`` inside quoted identifiers."""
-        fitted = super().fit_emitted(text, aliases=aliases, exempt=exempt)
-        q_open, q_close = self.alias_quote_open, self.alias_quote_close
-        # A name qualifying another (a schema or table) is never an alias.
-        qualifiers = qualifiers_in(fitted, quote_open=q_open, quote_close=q_close)
-        dotted = {
-            name: encode_alias(name)
-            for name in quoted_in(fitted, quote_open=q_open, quote_close=q_close) - qualifiers
-            if self.dotted_alias_re.fullmatch(f"{q_open}{name}{q_close}")
-        }
-        return substitute_in(fitted, dotted, quote=lambda name: f"{q_open}{name}{q_close}")
+    def encode_names(
+        self, statement: Expression, *, exempt: frozenset[str] = frozenset(),
+    ) -> tuple[Expression, frozenset[str]]:
+        """Each name the statement introduces, and each reference to one, length-fitted then encoded; a physical
+        table, and a column read from one, keep their names."""
+        owner: dict[str, str] = {}
+
+        def rename(name: str) -> Optional[str]:
+            if not _ENCODED_CHARS.intersection(name):
+                return None
+            emitted = encode_alias(name) if name in exempt else self.emit_alias(name)
+            prior = owner.setdefault(emitted, name)
+            if prior != name:
+                raise IdentifierCollisionError(first=prior, second=name, emitted=emitted, dialect=self.sqlglot_name,
+                                               limit=self.max_identifier_bytes)
+            return emitted
+
+        return rename_introduced(statement, rename=rename), frozenset(owner)
 
     def decode_result_keys(
         self,

@@ -442,7 +442,7 @@ class TestSplitModel:
 @pytest.mark.parametrize("kind", STORAGES)
 async def test_ignored_entities_name_no_hidden_dataset(tmp_path: Path, kind: str) -> None:
     inner = await store_with_datasource(kind, tmp_path, data_source=SHOP)
-    fields = [{"name": "id", "expression": {"sql": "id"}}, {"name": "a.b", "expression": {"sql": "id"}}]
+    fields = [{"name": "id", "expression": {"sql": "id"}}, {"name": "__slayer_ab", "expression": {"sql": "id"}}]
     await inner.save_semantic_model_text(data_source=SHOP, name="staff", text=yaml.safe_dump({
         "version": "0.3.0.dev0", "name": "staff", "datasets": [
             {"name": "orders", "source": "orders", "fields": fields},

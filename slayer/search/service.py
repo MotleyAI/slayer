@@ -22,6 +22,8 @@ from slayer.core.errors import (
 )
 from slayer.core.models import SlayerDataset, listed
 from slayer.core.query import SlayerQuery
+from slayer.core.syntax import entity_segments
+from slayer.core.names import entity_reference
 from slayer.engine.profiling import ensure_samples_fresh, refresh_table_backed_dataset_sampled
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.memories.models import MEMORY_CANONICAL_PREFIX as _MEMORY_PREFIX
@@ -488,18 +490,18 @@ async def _lookup_named_entity(
     found = _corpus_lookup(canonical=canonical, corpus=corpus)
     if found is not None:
         return found
-    segments = canonical.split(".")
-    if len(segments) == 1:
+    ds, *rest = entity_segments(canonical) or (canonical,)
+    if not rest:
         return await _lookup_bare_datasource_canonical(
-            ds=segments[0], storage=storage, failures=failures or DocumentLoadFailures(),
+            ds=ds, storage=storage, failures=failures or DocumentLoadFailures(),
         )
     return await _lookup_dataset_or_leaf_canonical(
         canonical=canonical,
-        ds=segments[0],
-        dataset_name=segments[1],
-        leaf=segments[2] if len(segments) >= 3 else None,
+        ds=ds,
+        dataset_name=rest[0],
+        leaf=rest[1] if len(rest) >= 2 else None,
         storage=storage,
-        concepts=(concepts or {}).get(segments[0]),
+        concepts=(concepts or {}).get(ds),
     )
 
 
@@ -514,7 +516,7 @@ def _group_field_hits(
     for idx, hit in enumerate(results):
         if hit.kind != "field":
             continue
-        segments = hit.id.split(".")
+        segments = entity_segments(hit.id) or ()
         if len(segments) != 3:
             continue
         data_source, dataset_name, field_name = segments
@@ -1204,19 +1206,19 @@ class SearchService:
         self, *, datasource: str | None, failures: DocumentLoadFailures,
     ) -> set:
         out: set = {
-            f"{ds}.{name}" for ds, name in await self._storage._list_all_dataset_identities()
+            entity_reference(ds, name) for ds, name in await self._storage._list_all_dataset_identities()
             if datasource is None or ds == datasource
         }
         for dataset in failures.skip(await self._storage.load_datasets(data_source=datasource)):
             ds, name = dataset.data_source, dataset.name
             for field in dataset.fields:
-                out.add(f"{ds}.{name}.{field.name}")
+                out.add(entity_reference(ds, name, field.name))
             for metric in dataset.metrics:
                 if metric.name is None:
                     continue
-                out.add(f"{ds}.{name}.{metric.name}")
+                out.add(entity_reference(ds, name, metric.name))
             for agg in dataset.aggregations:
-                out.add(f"{ds}.{name}.{agg.name}")
+                out.add(entity_reference(ds, name, agg.name))
         return out
 
     async def _stale_query_warnings(
@@ -1286,13 +1288,13 @@ class SearchService:
                 document = document if isinstance(document, dict) else {}
                 ai_context = document_ai_context(document)
                 out.append(RenderedEntity(
-                    canonical_id=f"{ds}.{name}", kind="semantic_model",
+                    canonical_id=entity_reference(ds, name), kind="semantic_model",
                     text=render_semantic_model_text(data_source=ds, name=name, document=document),
                     description=document_description(document), synonyms=ai_synonyms(ai_context),
                     instructions=ai_instructions(ai_context)))
             for metric in filter(listed, await self._storage.list_model_scoped_metrics(ds)):
                 out.append(RenderedEntity(
-                    canonical_id=f"{ds}.{metric.name}", kind="metric",
+                    canonical_id=entity_reference(ds, metric.name), kind="metric",
                     text=render_model_scoped_metric_text(metric=metric), description=metric.description,
                     synonyms=ai_synonyms(metric.ai_context), instructions=ai_instructions(metric.ai_context)))
         return out
