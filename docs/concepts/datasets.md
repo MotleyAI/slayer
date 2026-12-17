@@ -185,8 +185,8 @@ source_queries:
 
 ### Dataset keys
 
-<a id="fields-at-a-glance"></a>`name` and `data_source` are required, and so is exactly one source: `sql_table`,
-`sql` or `source_queries`.
+<a id="fields-at-a-glance"></a>`name` is required, and so is exactly one source: `sql_table`, `sql` or
+`source_queries`. `data_source` is required too, except on a query-backed dataset, which takes it from its query.
 
 | Key | Type | What it does |
 |-----|------|--------------|
@@ -379,7 +379,7 @@ one customer. Leave it out when you do not know it.
 
 Cardinality does not change the join. It tells SLayer which hops lead to at most one row. A hop is to-one when the
 relationship says so in that direction, or when its key on the far side is that dataset's primary key or a `unique`
-field. A dimension reached over to-one hops splits a metric exactly. Over any other hop the metric's cells overlap,
+field. A dimension reached over to-one hops splits a metric exactly. Over any other hop the metric's cells can overlap,
 and the response carries an `associated` warning; see
 [Cross-dataset metrics](cross-dataset-queries.md#cross-dataset-metrics).
 
@@ -459,7 +459,7 @@ in queries, see [Variables](filters.md#variables).
 ## Worth knowing
 
 - **A bare name is a source column** in a field's `expression` and `filter` and in dataset `filters`. Only in a
-  metric is it a field or metric. To read a field from a field, write the path: `sales.tax_share`.
+  metric, and in an aggregation parameter's default, is it a field or metric. To read a field from a field, write the path: `sales.tax_share`.
 - **A field `filter` blanks values; it does not remove rows.** `count(sales.*)` still counts every row. To drop rows,
   use dataset `filters` or a query's `filters`.
 - **Dataset `filters` follow the dataset everywhere**, also when another dataset reaches it through a relationship.
