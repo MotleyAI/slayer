@@ -209,6 +209,30 @@ async def test_the_summary_shows_instructions_and_cuts_them_like_descriptions(en
             assert all(v.startswith(long[name][:20]) and v != long[name] for v in values), (name, values)
 
 
+_VALUE = "abcdef\nsecond line stays long"
+_LITERAL = f"'x\nDescription: {_VALUE}\nInstructions: {_VALUE}'"
+
+
+@pytest.mark.parametrize("compact", [True, False], ids=["compact", "full"])
+@pytest.mark.parametrize(("slot", "entry"), [
+    pytest.param("fields", {"name": "note", "expression": f"status || {_LITERAL}"}, id="field"),
+    pytest.param("metrics", {"name": "note", "expression": f"max(status || {_LITERAL})"}, id="metric"),
+])
+async def test_the_cut_leaves_an_expression_holding_the_same_text(engine: SlayerQueryEngine, slot: str,
+                                                                  entry: dict[str, Any], compact: bool) -> None:
+    out = await reply(engine.storage, "edit_dataset", dataset_name="orders", data_source=DS, **{
+        slot: [{**entry, "description": _VALUE, "ai_context": {"instructions": _VALUE}}]})
+    assert "Error" not in out, out
+    shown = await _inspect(engine, "orders.note", "field" if slot == "fields" else "metric", compact=compact,
+                           format="json", descriptions_max_chars=3)
+    text = as_json(shown).get("text")
+    if text is None:  # a compact field view carries no text
+        return
+    assert _LITERAL in text
+    assert "\nDescription: abc ... [truncated]\n" in text
+    assert "\nInstructions: abc ... [truncated]" in text
+
+
 @pytest.mark.parametrize("fmt", FORMATS)
 async def test_a_summary_without_datasets_still_lists_its_models(engine: SlayerQueryEngine, fmt: str) -> None:
     shown = await render_datasource_summary(storage=engine.storage, datasource_name=DS, datasets=[], fmt=fmt,

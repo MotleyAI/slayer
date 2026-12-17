@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, TypeVar
 
 from slayer.core.document_text import parse_document_text
 from slayer.core.time_spine import TIME_SPINE_DATASET
@@ -20,7 +20,8 @@ from slayer.core.errors import (
     SlayerError,
     UnreadableDocumentError,
 )
-from slayer.core.models import DatasetField, DatasetMetric, SlayerDataset
+from slayer.core.models import Aggregation, DatasetField, DatasetMetric, SlayerDataset
+from slayer.core.semantic_model import ModelScopedMetric
 from slayer.core.ossie_content import AIContext, ai_instructions
 from slayer.core.enums import DataType
 from slayer.core.field_expression import portable_text
@@ -92,8 +93,36 @@ _COLLECTION_UNSUPPORTED = (
     "'dataset' or 'datasource'."
 )
 
-_DESCRIPTION_PREFIX = "Description: "
-_INSTRUCTIONS_PREFIX = "Instructions: "
+_Cuttable = TypeVar("_Cuttable", DatasetField, DatasetMetric, Aggregation, ModelScopedMetric)
+
+
+def _cut_ai_context(value: AIContext | None, max_chars: int | None) -> AIContext | None:
+    if isinstance(value, str):
+        return _truncate_description(value, max_chars)
+    if value is None or value.instructions is None:
+        return value
+    return value.model_copy(update={"instructions": _truncate_description(value.instructions, max_chars)})
+
+
+def _cut(member: _Cuttable, max_chars: int | None) -> _Cuttable:
+    """``member`` with its description and ``ai_context`` instructions cut, to render a capped view from."""
+    if max_chars is None:
+        return member
+    update: dict[str, Any] = {"description": _truncate_description(member.description, max_chars)}
+    if not isinstance(member, Aggregation):
+        update["ai_context"] = _cut_ai_context(member.ai_context, max_chars)
+    return member.model_copy(update=update)
+
+
+def _with_cut_leaf(dataset: SlayerDataset, *, leaf: str, max_chars: int | None) -> SlayerDataset:
+    """``dataset`` with its member ``leaf`` cut (see ``_cut``)."""
+    if max_chars is None:
+        return dataset
+    return dataset.model_copy(update={
+        "fields": [_cut(f, max_chars) if f.name == leaf else f for f in dataset.fields],
+        "metrics": [_cut(m, max_chars) if m.name == leaf else m for m in dataset.metrics],
+        "aggregations": [_cut(a, max_chars) if a.name == leaf else a for a in dataset.aggregations],
+    })
 
 # A rule, not a heading: block bodies may carry their own ``##`` headings.
 _BATCH_BLOCK_SEP = "\n\n---\n\n"
@@ -377,20 +406,6 @@ class InspectService:
             out.append(_warn_line(arg="show_sql", entity_type=entity_type))
         return out
 
-    @staticmethod
-    def _truncate_description_field(
-        text: str, max_chars: int | None, *, description: str | None, ai_context: AIContext | None,
-    ) -> str:
-        """Cut the ``Description:`` and ``Instructions:`` values of a rendered blob whole, multi-line ones included,
-        keeping structural lines."""
-        if max_chars is None:
-            return text
-        values = (_DESCRIPTION_PREFIX, description), (_INSTRUCTIONS_PREFIX, ai_instructions(ai_context))
-        for prefix, value in values:
-            cut = _truncate_description(value, max_chars)
-            if value and cut != value:
-                text = text.replace(f"{prefix}{value}", f"{prefix}{cut}", 1)
-        return text
 
     @classmethod
     def _with_renamed(cls, rendered: str, renamed: list[str], *, fmt: str) -> str:
@@ -983,7 +998,8 @@ class InspectService:
         )
         warnings = [*warnings, *load_warnings(dataset, kind=entity_type, name=leaf)]
 
-        pairs = collect_dataset_entity_pairs(dataset=dataset, include_hidden=True)
+        cut = _with_cut_leaf(dataset, leaf=leaf, max_chars=descriptions_max_chars)
+        pairs = collect_dataset_entity_pairs(dataset=cut, include_hidden=True)
         matches = [
             p for p in pairs
             if p.canonical_id == canonical and p.kind == entity_type
@@ -996,7 +1012,8 @@ class InspectService:
             if unread is not None:
                 warnings = [*warnings, unread]
             member = _leaf_member(dataset, entity_type=entity_type, leaf=leaf)
-            entry = _leaf_entry(matches[0], dataset=dataset, member=member, compact=compact, typed=typed)
+            entry = _leaf_entry(matches[0], dataset=cut, member=_leaf_member(cut, entity_type=entity_type, leaf=leaf),
+                                compact=compact, typed=typed)
             body = self._render_leaf_entry(
                 entry=entry, canonical=canonical, entity_type=entity_type,
                 compact=compact, fmt=fmt,
@@ -1129,9 +1146,7 @@ class InspectService:
                                           f"{places}.")
         metric = found[0]
         canonical = f"{metric.data_source}.{metric.name}"
-        text = self._truncate_description_field(render_model_scoped_metric_text(metric=metric, compact=compact),
-                                                descriptions_max_chars, description=metric.description,
-                                                ai_context=metric.ai_context)
+        text = render_model_scoped_metric_text(metric=_cut(metric, descriptions_max_chars), compact=compact)
         if fmt == "json":
             return _OneResult(canonical, False, json.dumps({
                 "canonical_id": canonical, "entity_type": "metric", "name": metric.name,
@@ -1190,9 +1205,7 @@ class InspectService:
             text=entry.description, max_chars=descriptions_max_chars,
         )
         ai_context = member.ai_context if member is not None else None
-        full_text = self._truncate_description_field(
-            text=entry.text, max_chars=descriptions_max_chars, description=entry.description, ai_context=ai_context,
-        )
+        full_text = entry.text
         # Metric/aggregation text is essential and sample-free, so shown even when compact.
         show_full = bool(full_text) and (
             not compact or entity_type in {"metric", "aggregation"}
