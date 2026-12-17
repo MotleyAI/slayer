@@ -138,6 +138,12 @@ from tests._dev2677_fixtures import SCENARIOS, Shape, ordered_rows, retail_engin
 from tests._ossie_gate_fixtures import Placement, seed_statements as gate_seed_statements, fixture_tables
 from tests._dev2457_fixtures import server_statements as window_statements, window_datasets
 from tests._dev2457_matrix import CASE_IDS as WINDOW_CASE_IDS, CASES as WINDOW_CASES, WindowCase, check_case
+from tests._ordered_transforms_fixtures import (
+    assert_cell_streak,
+    assert_pareto_running_total,
+    server_datasets as ordered_datasets,
+    server_statements as ordered_statements,
+)
 from tests.integration._consecutive_periods_calendar import (
     CALENDAR_CASES,
     assert_calendar_streak,
@@ -2315,3 +2321,38 @@ async def test_a_value_named_twice_in_an_order_answers(retail_ds, tmp_path, shap
     async with retail_engine(tmp_path, retail_ds) as engine:
         response = await run_shape(engine, shape)
     assert ordered_rows(response, shape.keys) == shape.rows
+
+
+# ---------------------------------------------------------------------------
+# Ordered transforms under a general order (spec: queries/transforms › A general order runs on every database)
+# ---------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def _sqlserver_ordered_storage(sqlserver_container, tmp_path_factory):
+    db_name = _create_module_db(sqlserver_container)
+    try:
+        with disposable_engine(_db_url(sqlserver_container, db_name)) as engine:
+            with engine.begin() as conn:
+                for stmt in ordered_statements("tsql"):
+                    conn.execute(sa.text(stmt))
+        storage = YAMLStorage(base_dir=str(tmp_path_factory.mktemp("sqlserver_ordered")))
+        run_sync(storage.save_datasource(_ds_config(sqlserver_container, db_name)))
+        for model in ordered_datasets(data_source="testmssql"):
+            run_sync(storage.save_dataset(model))
+        yield storage
+    finally:
+        _drop_module_db(sqlserver_container, db_name)
+
+
+@pytest.fixture
+def sqlserver_ordered(_sqlserver_ordered_storage) -> SlayerQueryEngine:
+    return SlayerQueryEngine(storage=_sqlserver_ordered_storage)
+
+
+@pytest.mark.integration
+class TestSQLServerOrderedTransforms:
+    async def test_a_streak_counts_consecutive_cells(self, sqlserver_ordered: SlayerQueryEngine) -> None:
+        await assert_cell_streak(sqlserver_ordered)
+
+    async def test_the_pareto_running_total(self, sqlserver_ordered: SlayerQueryEngine) -> None:
+        await assert_pareto_running_total(sqlserver_ordered)

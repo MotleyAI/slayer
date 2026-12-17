@@ -124,6 +124,12 @@ from tests._dev2457_matrix import (
     check_case,
     window_values,
 )
+from tests._ordered_transforms_fixtures import (
+    assert_cell_streak,
+    assert_pareto_running_total,
+    server_datasets as ordered_datasets,
+    server_statements as ordered_statements,
+)
 from tests.integration._consecutive_periods_calendar import (
     CALENDAR_CASES,
     assert_calendar_streak,
@@ -2678,3 +2684,41 @@ def test_json_column_cells_are_the_servers_json_text(mysql_container) -> None:
         )
     finally:
         _drop_module_db(mysql_container, db_name)
+
+
+# ---------------------------------------------------------------------------
+# Ordered transforms under a general order (spec: queries/transforms › A general order runs on every database)
+# ---------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def _mysql_ordered_storage(mysql_container, tmp_path_factory):
+    db_name = _create_module_db(mysql_container)
+    try:
+        conn = _admin_connect(mysql_container, dbname=db_name)
+        try:
+            with conn.cursor() as cur:
+                for stmt in ordered_statements("mysql"):
+                    cur.execute(stmt)
+        finally:
+            conn.close()
+        storage = YAMLStorage(base_dir=str(tmp_path_factory.mktemp("mysql_ordered")))
+        run_sync(storage.save_datasource(_ds_config(mysql_container, db_name)))
+        for model in ordered_datasets(data_source="testmysql"):
+            run_sync(storage.save_dataset(model))
+        yield storage
+    finally:
+        _drop_module_db(mysql_container, db_name)
+
+
+@pytest.fixture
+def mysql_ordered(_mysql_ordered_storage) -> SlayerQueryEngine:
+    return SlayerQueryEngine(storage=_mysql_ordered_storage)
+
+
+@pytest.mark.integration
+class TestMySQLOrderedTransforms:
+    async def test_a_streak_counts_consecutive_cells(self, mysql_ordered: SlayerQueryEngine) -> None:
+        await assert_cell_streak(mysql_ordered)
+
+    async def test_the_pareto_running_total(self, mysql_ordered: SlayerQueryEngine) -> None:
+        await assert_pareto_running_total(mysql_ordered)

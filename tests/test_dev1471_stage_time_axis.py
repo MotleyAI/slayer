@@ -229,6 +229,29 @@ async def test_main_time_dimension_selects_stage_axis(backend: str) -> None:
     assert chg == {"2025-01-01": None, "2025-02-01": 150.0, "2025-03-01": 150.0}
 
 
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_order_by_selects_stage_axis(backend: str) -> None:
+    def outer(metric: str, **extra) -> SlayerQuery:
+        return SlayerQuery.model_validate({
+            "population": "s1",
+            "time_dimensions": [
+                TimeDimension(field="s1.created_at", granularity=TG.MONTH),
+                TimeDimension(field="s1.shipped_at", granularity=TG.MONTH),
+            ],
+            "metrics": [{"metric": metric, "alias": "chg"}], **extra,
+        })
+
+    with tempfile.TemporaryDirectory() as tmp:
+        engine = await _two_td_engine(backend, tmp)
+        named = await engine.execute(query=[_TWO_TD_INNER, outer("change(sum(s1.rev), order_by=s1.shipped_at)")])
+        main = await engine.execute(
+            query=[_TWO_TD_INNER, outer("change(sum(s1.rev))", main_time_dimension="s1.shipped_at")])
+    # One shipped bucket per created month: no previous bucket on the shipped axis.
+    expected = {"2025-01-01": None, "2025-02-01": None, "2025-03-01": None}
+    assert {date_str(r["s1.created_at"]): r["chg"] for r in main.data} == expected
+    assert {date_str(r["s1.created_at"]): r["chg"] for r in named.data} == expected
+
+
 # --- functional surfaces on a stage time dimension ---
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_order_by_stage_bucket(backend: str) -> None:

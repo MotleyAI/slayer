@@ -37,6 +37,7 @@ from __future__ import annotations
 import pytest
 
 from slayer.core.enums import DataType, TimeGranularity
+from slayer.core.errors import QueryTypeError
 from slayer.core.keys import (
     AggregateKey,
     FieldKey,
@@ -351,9 +352,7 @@ class TestIterSlotDepsTransformAux:
         assert region in deps
         assert customer in deps
 
-    def test_partition_by_rejected_on_non_rank_transform(self) -> None:
-        # Explicit partition_by on a time-ordered transform is
-        # rejected at bind time (a coarse ROWS-frame partition is nondeterministic).
+    def test_partition_key_outside_the_operand_grain_is_refused(self) -> None:
         q = SlayerQuery(
             population="orders",
             metrics=[
@@ -367,7 +366,7 @@ class TestIterSlotDepsTransformAux:
             ],
         )
         bundle = _bundle()
-        with pytest.raises(ValueError, match=r"partition_by"):
+        with pytest.raises(QueryTypeError, match=r"orders\.region"):
             plan_query(query=q, bundle=bundle)
 
 

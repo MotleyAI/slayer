@@ -14,6 +14,7 @@
 
 - [ ] 2.1 Read and write `order_by=` on the seven transforms through the existing order-item node; verify 1.5 passes
 - [ ] 2.2 Give the transform key a canonical order and a written-or-not partition (design.md Decision 13); verify 1.6 passes and `trmv-typecheck` shows no new errors
+- [ ] 2.3 Migrate the existing tests that construct `TransformKey(…, time_key=…)` or read `.time_key` to the new key shape, changing only the spelling of the key, never what a test asserts (user-approved); find them by grepping `tests/` for `time_key`; verify each migrated file passes
 
 ## 3. Semantics and SQL
 

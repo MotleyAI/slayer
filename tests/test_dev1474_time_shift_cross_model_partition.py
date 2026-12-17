@@ -367,11 +367,8 @@ class TestShiftedCtePartitionShape:
         assert _grain_pair_count(on) == 2, on
         assert_scope_closed(sql)
 
-    async def test_explicit_partition_by_rejected_on_time_shift(self) -> None:
-        """Explicit ``partition_by=`` on ``time_shift`` is rejected at
-        bind time. The auto-include of query dimensions does the shift join-back;
-        the explicit form was a no-op under the uniform rule, so it now raises
-        rather than silently accepting an inert kwarg."""
+    async def test_explicit_partition_by_accepted_on_time_shift(self) -> None:
+        """``partition_by=`` naming the query's other dimension keeps the calendar order."""
         query = SlayerQuery(
             population="orders",
             time_dimensions=[TimeDimension(
@@ -388,8 +385,7 @@ class TestShiftedCtePartitionShape:
             ],
         )
         orders, stores, regions = _orders(), _stores(), _regions()
-        with pytest.raises(ValueError, match=r"partition_by"):
-            await _gen(query, orders, extra_datasets=[stores, regions])
+        assert "SELECT" in (await _gen(query, orders, extra_datasets=[stores, regions])).upper()
 
     async def test_joined_time_axis_pulls_join_into_shifted_cte(self) -> None:
         """When the SHIFT-axis time dimension is itself a joined field

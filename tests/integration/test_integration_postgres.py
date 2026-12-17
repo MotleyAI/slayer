@@ -31,6 +31,12 @@ from tests._dev2457_matrix import (
 )
 from tests._pg_helpers import pg_query_engine
 from tests._reserved_alias_probe import keyword_universe, unquoted_alias_failures
+from tests._ordered_transforms_fixtures import (
+    assert_cell_streak,
+    assert_pareto_running_total,
+    server_datasets as ordered_datasets,
+    server_statements as ordered_statements,
+)
 from tests.integration._consecutive_periods_calendar import (
     CALENDAR_CASES,
     assert_calendar_streak,
@@ -1700,3 +1706,44 @@ class TestPostgresWindows:
         self, pg_windows: SlayerQueryEngine, expression: str, function: str,
     ) -> None:
         await assert_typed_refusal(pg_windows, "orders", expression, function, "(?i)postgre")
+
+
+# ---------------------------------------------------------------------------
+# Ordered transforms under a general order (spec: queries/transforms › A general order runs on every database)
+# ---------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def _pg_ordered_storage(postgresql_proc, tmp_path_factory):
+    conn, db_name = _create_module_db(postgresql_proc)
+    try:
+        cur = conn.cursor()
+        for stmt in ordered_statements("postgres"):
+            cur.execute(cast(LiteralString, stmt))
+        conn.commit()
+        storage = YAMLStorage(base_dir=str(tmp_path_factory.mktemp("pg_ordered")))
+        info = postgresql_proc
+        run_sync(storage.save_datasource(DatasourceConfig(
+            name="testpg", type="postgres", host=info.host, port=info.port,
+            database=db_name, username=info.user, password="",
+        )))
+        for model in ordered_datasets(data_source="testpg"):
+            run_sync(storage.save_dataset(model))
+        yield storage
+    finally:
+        conn.close()
+        _drop_module_db(postgresql_proc, db_name)
+
+
+@pytest.fixture
+async def pg_ordered(_pg_ordered_storage) -> AsyncIterator[SlayerQueryEngine]:
+    async with owned_query_engine(storage=_pg_ordered_storage) as engine:
+        yield engine
+
+
+@pytest.mark.integration
+class TestPostgresOrderedTransforms:
+    async def test_a_streak_counts_consecutive_cells(self, pg_ordered: SlayerQueryEngine) -> None:
+        await assert_cell_streak(pg_ordered)
+
+    async def test_the_pareto_running_total(self, pg_ordered: SlayerQueryEngine) -> None:
+        await assert_pareto_running_total(pg_ordered)
