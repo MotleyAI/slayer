@@ -54,7 +54,7 @@ from slayer.core.keys import (
     unmasked,
 )
 from slayer.core.models import DatasetField, JoinedColumns, SlayerDataset, aggregation_definition
-from slayer.core.names import match_name
+from slayer.core.names import match_name, qualified_reference
 from slayer.core.syntax import (
     SUBQUERY_NODES,
     AggCall,
@@ -82,6 +82,7 @@ from slayer.core.syntax import (
     WINDOW_FUNCTION_ARITIES,
     WindowCall,
     _BaseNode,
+    name_segments,
     walk_references,
 )
 from slayer.core.relationship_walker import walk_terminal
@@ -197,17 +198,12 @@ class AliasAllocator(BaseModel):
 
 
 def result_key(*, source_relation: str, path: Tuple[str, ...] = (), leaf: str) -> str:
-    """Dotted final-stage key ``source_relation`` . ``path`` . ``leaf`` (``leaf`` has no dot); the
+    """Final-stage key ``source_relation`` . ``path`` . ``leaf``, each name spelled as a reference segment; the
     shared time axis keys from the spine itself."""
-    if "." in leaf:
-        raise ValueError(
-            f"result_key leaf must not contain '.': {leaf!r}. Pass hops via "
-            f"`path`, or use result_key_from_alias for a canonical dotted alias."
-        )
     path = tuple(display_token(t) for t in path)
     if path and path[0] == TIME_SPINE_DATASET:
-        return ".".join((*path, leaf))
-    return ".".join((source_relation, *path, leaf))
+        return qualified_reference(*path, leaf)
+    return qualified_reference(source_relation, *path, leaf)
 
 
 def result_key_from_alias(*, source_relation: str, alias: str) -> str:
@@ -289,17 +285,15 @@ def next_slot_result_key(
 
 
 def flat_name(dotted: str, *, strip_relation: Optional[str] = None, aliases: Iterable[str] = ()) -> str:
-    """Flatten a dotted name to its ``__``-joined bind name; ``strip_relation`` removes an exact ``f"{strip_relation}."`` prefix first,
-    as does a joined population's alias of ``aliases`` (SQL names its column by the field alone)."""
-    remainder = dotted
-    head = dotted.split(".", 1)[0]
-    if "." in dotted and head in set(aliases):
-        strip_relation = head
-    if strip_relation is not None:
-        prefix = f"{strip_relation}."
-        if remainder.startswith(prefix):
-            remainder = remainder[len(prefix):]
-    return remainder.replace(".", "__")
+    """Flatten a key to its ``__``-joined bind name, each name unquoted and kept as written; ``strip_relation`` removes
+    a leading segment naming it first, as does a joined population's alias of ``aliases`` (SQL names its column by the
+    field alone)."""
+    segments = name_segments(dotted)
+    if len(segments) > 1 and segments[0] in set(aliases):
+        strip_relation = segments[0]
+    if strip_relation is not None and len(segments) > 1 and segments[0] == strip_relation:
+        segments = segments[1:]
+    return "__".join(segments)
 
 
 # Structural aliases taken as constants: each scopes a derived table its own pass creates.
@@ -504,10 +498,25 @@ for _tree_kind in (NameAggregate, NameTransform, NameBucket, NameExpression):
     _tree_kind.model_rebuild()
 
 
-def _guarded(name: str) -> str:
+def _guarded(name: str, *, node: NameNode) -> str:
+    """``name``, ``expr`` when empty; a leading digit guarded unless a declared name leads it."""
     if not name:
         return "expr"
-    return f"e_{name}" if name[0].isdigit() else name
+    return f"e_{name}" if name[0].isdigit() and not _leads_with_name(node) else name
+
+
+def _leads_with_name(node: NameNode) -> bool:
+    """Whether ``node``'s composed name starts with a declared name."""
+    if isinstance(node, (NameField, NameStar)):
+        return True
+    if isinstance(node, NameAggregate):
+        return _leads_with_name(node.source)
+    if isinstance(node, NameBucket):
+        return _leads_with_name(node.source)
+    if isinstance(node, NameExpression):
+        first = next((p for p in node.parts if not isinstance(p, str) or _sanitised(p).strip("_")), None)
+        return first is not None and not isinstance(first, str) and _leads_with_name(first)
+    return False
 
 
 def _operand(node: NameNode) -> str:
@@ -529,9 +538,9 @@ def _partition(keys: Sequence[NameNode]) -> List[str]:
 
 def _compose(node: NameNode) -> str:  # NOSONAR(S3776) — explicit dispatch over the name-tree kinds, fail-closed tail.
     if isinstance(node, NameField):
-        return "_".join(_NON_WORD_RE.sub("_", p) for p in node.parts)
+        return "_".join(node.parts)
     if isinstance(node, NameStar):
-        return "_".join(_NON_WORD_RE.sub("_", p) for p in node.path)
+        return "_".join(node.path)
     if isinstance(node, NameLiteral):
         return _sanitised(node.text.lower()).strip("_")
     if isinstance(node, NameAggregate):
@@ -555,14 +564,15 @@ def _compose(node: NameNode) -> str:  # NOSONAR(S3776) — explicit dispatch ove
     if isinstance(node, NameBucket):
         return _joined([name_of(node.source), node.granularity])
     if isinstance(node, NameExpression):
-        text = " ".join(p if isinstance(p, str) else _operand(p) for p in node.parts)
-        return _sanitised(text).strip("_")
+        pieces = (_sanitised(p) if isinstance(p, str) else _operand(p)
+                  for p in node.parts)
+        return _joined(piece.strip("_") for piece in pieces)
     raise TypeError(f"The namer has no rule for {type(node).__name__}")
 
 
 def name_of(node: NameNode) -> str:
     """The composed (unfolded) name of a name-tree node."""
-    return _guarded(_compose(node))
+    return _guarded(_compose(node), node=node)
 
 
 def fold_name(name: str) -> str:
@@ -1007,12 +1017,13 @@ def with_partition_aliases(parsed: object, aliases: Mapping[str, object]) -> obj
 
 def name_of_text(text: str) -> str:
     """The composed name of a formula read only as text (a template whose variables the parser cannot keep)."""
-    return _guarded(_sanitised(text.lower()).strip("_"))
+    return _guarded(_sanitised(text.lower()).strip("_"), node=NameLiteral(text=text))
 
 
 def derived_key(*, prefix: Sequence[str], name: str) -> str:
-    """An unnamed entry's result key: its references' common anchored prefix, then its folded name."""
-    return ".".join((*prefix, fold_name(name)))
+    """An unnamed entry's result key: its references' common anchored prefix, then its folded name, each spelled as a
+    reference segment."""
+    return qualified_reference(*prefix, fold_name(name))
 
 
 # The four alias-derivation profiles, named so impossible combinations can't be built.
@@ -1078,7 +1089,7 @@ def canonical_aggregate_alias(
     # A source's anchor carries its relationship path, so ``count(customers.*)`` keeps the hop.
     path: Tuple[str, ...] = tuple(display_token(t) for t in anchor)
     if profile == "stage_expression":
-        return ".".join((*path, canonical))
+        return qualified_reference(*path, canonical)
     assert source_relation is not None  # guaranteed by the validation above
     return result_key(source_relation=source_relation, path=path, leaf=canonical)
 

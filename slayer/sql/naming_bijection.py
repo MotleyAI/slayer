@@ -22,12 +22,15 @@ pass through ``encode_alias``.
 from __future__ import annotations
 
 _ALIAS_SEP = "___"
+#: A double quote, which neither dialect's output names hold, percent-escaped (``%`` itself first).
+_PERCENT, _QUOTE = ("%", "%25"), ('"', "%22")
 
 
 def encode_alias(alias: str) -> str:
-    """Forward encode: escape any pre-existing ``___`` to ``______``, then
-    map ``.`` to ``___``. Inverse is :func:`decode_alias`."""
-    return alias.replace(_ALIAS_SEP, _ALIAS_SEP * 2).replace(".", _ALIAS_SEP)
+    """Forward encode: percent-escape ``%`` and ``"``, escape any pre-existing ``___`` to ``______``, then map ``.`` to
+    ``___``. Inverse is :func:`decode_alias`."""
+    escaped = alias.replace(*_PERCENT).replace(*_QUOTE)
+    return escaped.replace(_ALIAS_SEP, _ALIAS_SEP * 2).replace(".", _ALIAS_SEP)
 
 
 def decode_alias(key: str) -> str:
@@ -49,4 +52,4 @@ def decode_alias(key: str) -> str:
         else:
             out.append(key[i])
             i += 1
-    return "".join(out)
+    return "".join(out).replace(_QUOTE[1], _QUOTE[0]).replace(_PERCENT[1], _PERCENT[0])

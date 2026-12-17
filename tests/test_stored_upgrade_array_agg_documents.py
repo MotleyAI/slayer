@@ -404,7 +404,7 @@ def test_a_core_text_edited_elsewhere_drops_the_override(tmp_path: Path, kind: s
 #: ``SALES`` with a dataset metric whose name SLayer cannot reference.
 ODD_NAME = document_text(name=MODEL, datasets=[
     dataset("orders", primary_key=["id"], fields=_fields(), metrics=[
-        {"name": "statuses", "expression": STATUSES}, {"name": "Total statuses", "expression": STATUSES}]),
+        {"name": "statuses", "expression": STATUSES}, {"name": "__slayer_statuses", "expression": STATUSES}]),
 ])
 
 
@@ -413,9 +413,9 @@ def test_an_unsupported_metric_name_stays_inert(tmp_path: Path, kind: str) -> No
     """A metric loaded inert holds no reading, and the rest of the datasource loads."""
     storage = _store(kind, tmp_path, ODD_NAME)
     assert _values(storage, "orders.statuses") == (COLLECT_ALL, COLLECT_BY_REGION)
-    (odd,) = [m for m in stored_dataset(kind, tmp_path, "orders")["metrics"] if m["name"] == "Total statuses"]
+    (odd,) = [m for m in stored_dataset(kind, tmp_path, "orders")["metrics"] if m["name"] == "__slayer_statuses"]
     _upgrade(kind, tmp_path)
-    assert _named(stored_dataset(kind, tmp_path, "orders")["metrics"], "Total statuses") == odd
+    assert _named(stored_dataset(kind, tmp_path, "orders")["metrics"], "__slayer_statuses") == odd
 
 
 # --------------------------------------------------------------------------- #

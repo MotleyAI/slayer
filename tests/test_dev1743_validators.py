@@ -46,26 +46,22 @@ class TestDunderNamesAccepted:
 # --------------------------------------------------------------------------- #
 # The remaining bans stay: dots and colons are still illegal in names.
 # --------------------------------------------------------------------------- #
-class TestDotAndColonStillRejected:
-    @pytest.mark.parametrize("bad", ["a.b", "orders.customers", "a:b"])
-    def test_dotted_or_coloned_model_name_rejected(self, bad: str) -> None:
-        with pytest.raises(ValueError):
-            SlayerDataset(name=bad, data_source="ds", sql_table="t")
+class TestDottedAndColonedNamesAccepted:
+    @pytest.mark.parametrize("name", ["a.b", "orders.customers", "a:b"])
+    def test_dotted_or_coloned_model_name_accepted(self, name: str) -> None:
+        assert SlayerDataset(name=name, data_source="ds", sql_table="t").name == name
 
-    @pytest.mark.parametrize("bad", ["a.b", "a:b"])
-    def test_dotted_or_coloned_column_name_rejected(self, bad: str) -> None:
-        with pytest.raises(ValueError):
-            DatasetField(name=bad, datatype=DataType.STRING)
+    @pytest.mark.parametrize("name", ["a.b", "a:b"])
+    def test_dotted_or_coloned_column_name_accepted(self, name: str) -> None:
+        assert DatasetField(name=name, datatype=DataType.STRING).name == name
 
-    @pytest.mark.parametrize("bad", ["a.b", "a:b"])
-    def test_dotted_or_coloned_measure_name_rejected(self, bad: str) -> None:
-        with pytest.raises(ValueError):
-            DatasetMetric(name=bad, expression="sum(amount)")
+    @pytest.mark.parametrize("name", ["a.b", "a:b"])
+    def test_dotted_or_coloned_measure_name_accepted(self, name: str) -> None:
+        assert DatasetMetric(name=name, expression="sum(amount)").name == name
 
-    @pytest.mark.parametrize("bad", ["a.b", "a:b"])
-    def test_dotted_or_coloned_query_name_rejected(self, bad: str) -> None:
-        with pytest.raises(ValueError):
-            SlayerQuery(name=bad, population="orders")
+    @pytest.mark.parametrize("name", ["a.b", "a:b"])
+    def test_dotted_or_coloned_query_name_accepted(self, name: str) -> None:
+        assert SlayerQuery(name=name, population="orders").name == name
 
 
 # --------------------------------------------------------------------------- #

@@ -50,7 +50,7 @@
      "source_queries": null,
      "sql": null,
      "sql_table": "Customers",
-     "version": 35
+     "version": 36
     },
     {
      "access_tags": [],
@@ -80,13 +80,13 @@
        ],
        "population": "orders",
        "population_inferred": false,
-       "version": 24,
+       "version": 25,
        "whole_periods_only": false
       }
      ],
      "sql": null,
      "sql_table": null,
-     "version": 35
+     "version": 36
     },
     {
      "access_tags": [],
@@ -108,7 +108,7 @@
      "source_queries": null,
      "sql": null,
      "sql_table": "crm_seed",
-     "version": 35
+     "version": 36
     },
     {
      "access_tags": [],
@@ -212,7 +212,7 @@
      "source_queries": null,
      "sql": null,
      "sql_table": "customers",
-     "version": 35
+     "version": 36
     },
     {
      "access_tags": [],
@@ -361,7 +361,7 @@
      "source_queries": null,
      "sql": null,
      "sql_table": "items",
-     "version": 35
+     "version": 36
     },
     {
      "access_tags": [],
@@ -505,7 +505,7 @@
      "source_queries": null,
      "sql": null,
      "sql_table": "orders",
-     "version": 35
+     "version": 36
     },
     {
      "access_tags": [],
@@ -636,7 +636,7 @@
      "source_queries": null,
      "sql": null,
      "sql_table": "regions",
-     "version": 35
+     "version": 36
     },
     {
      "access_tags": [],
@@ -730,14 +730,14 @@
      "source_queries": null,
      "sql": null,
      "sql_table": "regions_link",
-     "version": 35
+     "version": 36
     }
    ],
    "failures": [
     [
      "dataset",
      "broken",
-     "StoredDocumentLoadError: shop.broken: 1 validation error for SlayerDataset\n  Value error, Dataset 'broken' must specify exactly one source: sql_table, sql, or source_queries (none specified). [type=value_error, input_value={'version': 35, 'name': '...elds': [{'name': 'id'}]}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/<version>/v/value_error"
+     "StoredDocumentLoadError: shop.broken: 1 validation error for SlayerDataset\n  Value error, Dataset 'broken' must specify exactly one source: sql_table, sql, or source_queries (none specified). [type=value_error, input_value={'version': 36, 'name': '...elds': [{'name': 'id'}]}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/<version>/v/value_error"
     ]
    ],
    "ignored": [],
@@ -765,7 +765,7 @@
   },
   "texts": {
    "Customers-aabe76f1f4ec.dataset.yaml": "version: 0.3.0.dev0\ndataset:\n  name: Customers\n  source: '\"Customers\"'\n  fields:\n  - name: id\n    expression:\n      sql: id\n    datatype: String\n",
-   "by_region.dataset.yaml": "version: 0.3.0.dev0\ndataset:\n  name: by_region\n  source: by_region\n  nonportable_extensions:\n  - vendor_name: SLAYER\n    data:\n      version: 4\n      entity: by_region\n      fingerprint: 147795dffa4235b9a4cc72066ea47055d1d6358781bcc15b89604198cb32ab7a\n      kind: dataset\n      source:\n        source_queries:\n        - version: 24\n          population: orders\n          metrics:\n          - orders.revenue\n          dimensions:\n          - customers.region\n",
+   "by_region.dataset.yaml": "version: 0.3.0.dev0\ndataset:\n  name: by_region\n  source: by_region\n  nonportable_extensions:\n  - vendor_name: SLAYER\n    data:\n      version: 4\n      entity: by_region\n      fingerprint: ae4ab5a60e4e1f716138e09ef90804524f5d16ab1f341d3847da75170b00125c\n      kind: dataset\n      source:\n        source_queries:\n        - version: 25\n          population: orders\n          metrics:\n          - orders.revenue\n          dimensions:\n          - customers.region\n",
    "crm.semantic_model.yaml": "version: 0.3.0.dev0\nname: crm\ndatasets:\n- name: crm_seed\n  iri: crm_seed.dataset.yaml\n- name: Customers\n  iri: Customers-aabe76f1f4ec.dataset.yaml\n",
    "crm_seed.dataset.yaml": "version: 0.3.0.dev0\ndataset:\n  name: crm_seed\n  source: crm_seed\n",
    "customers.dataset.yaml": "version: 0.3.0.dev0\ndataset:\n  name: customers\n  source: customers\n  fields:\n  - name: id\n    expression:\n      sql: id\n    datatype: String\n  - name: name\n    expression:\n      sql: name\n    datatype: String\n  - name: region\n    expression:\n      sql: region\n    datatype: String\n  primary_key:\n  - id\n",
@@ -827,7 +827,7 @@
      "source_queries": null,
      "sql": null,
      "sql_table": "Customers",
-     "version": 35
+     "version": 36
     },
     {
      "access_tags": [],
@@ -857,13 +857,13 @@
        ],
        "population": "orders",
        "population_inferred": false,
-       "version": 24,
+       "version": 25,
        "whole_periods_only": false
       }
      ],
      "sql": null,
      "sql_table": null,
-     "version": 35
+     "version": 36
     },
     {
      "access_tags": [],
@@ -885,7 +885,7 @@
      "source_queries": null,
      "sql": null,
      "sql_table": "crm_seed",
-     "version": 35
+     "version": 36
     },
     {
      "access_tags": [],
@@ -989,7 +989,7 @@
      "source_queries": null,
      "sql": null,
      "sql_table": "customers",
-     "version": 35
+     "version": 36
     },
     {
      "access_tags": [],
@@ -1138,7 +1138,7 @@
      "source_queries": null,
      "sql": null,
      "sql_table": "items",
-     "version": 35
+     "version": 36
     },
     {
      "access_tags": [],
@@ -1282,7 +1282,7 @@
      "source_queries": null,
      "sql": null,
      "sql_table": "orders",
-     "version": 35
+     "version": 36
     },
     {
      "access_tags": [],
@@ -1413,7 +1413,7 @@
      "source_queries": null,
      "sql": null,
      "sql_table": "regions",
-     "version": 35
+     "version": 36
     },
     {
      "access_tags": [],
@@ -1507,14 +1507,14 @@
      "source_queries": null,
      "sql": null,
      "sql_table": "regions_link",
-     "version": 35
+     "version": 36
     }
    ],
    "failures": [
     [
      "dataset",
      "broken",
-     "StoredDocumentLoadError: shop.broken: 1 validation error for SlayerDataset\n  Value error, Dataset 'broken' must specify exactly one source: sql_table, sql, or source_queries (none specified). [type=value_error, input_value={'fields': [{'name': 'id'...'broken', 'version': 35}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/<version>/v/value_error"
+     "StoredDocumentLoadError: shop.broken: 1 validation error for SlayerDataset\n  Value error, Dataset 'broken' must specify exactly one source: sql_table, sql, or source_queries (none specified). [type=value_error, input_value={'fields': [{'name': 'id'...'broken', 'version': 36}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/<version>/v/value_error"
     ]
    ],
    "ignored": [],
@@ -1542,7 +1542,7 @@
   },
   "texts": {
    "Customers-aabe76f1f4ec.dataset.yaml": "version: 0.3.0.dev0\ndataset:\n  name: Customers\n  source: '\"Customers\"'\n  fields:\n  - name: id\n    expression:\n      sql: id\n    datatype: String\n",
-   "by_region.dataset.yaml": "version: 0.3.0.dev0\ndataset:\n  name: by_region\n  source: by_region\n  nonportable_extensions:\n  - vendor_name: SLAYER\n    data:\n      version: 4\n      entity: by_region\n      fingerprint: 147795dffa4235b9a4cc72066ea47055d1d6358781bcc15b89604198cb32ab7a\n      kind: dataset\n      source:\n        source_queries:\n        - version: 24\n          population: orders\n          metrics:\n          - orders.revenue\n          dimensions:\n          - customers.region\n",
+   "by_region.dataset.yaml": "version: 0.3.0.dev0\ndataset:\n  name: by_region\n  source: by_region\n  nonportable_extensions:\n  - vendor_name: SLAYER\n    data:\n      version: 4\n      entity: by_region\n      fingerprint: ae4ab5a60e4e1f716138e09ef90804524f5d16ab1f341d3847da75170b00125c\n      kind: dataset\n      source:\n        source_queries:\n        - version: 25\n          population: orders\n          metrics:\n          - orders.revenue\n          dimensions:\n          - customers.region\n",
    "crm.semantic_model.yaml": "version: 0.3.0.dev0\nname: crm\ndatasets:\n- name: crm_seed\n  iri: crm_seed.dataset.yaml\n- name: Customers\n  iri: Customers-aabe76f1f4ec.dataset.yaml\n",
    "crm_seed.dataset.yaml": "version: 0.3.0.dev0\ndataset:\n  name: crm_seed\n  source: crm_seed\n",
    "customers.dataset.yaml": "version: 0.3.0.dev0\ndataset:\n  name: customers\n  source: customers\n  fields:\n  - name: id\n    expression:\n      sql: id\n    datatype: String\n  - name: name\n    expression:\n      sql: name\n    datatype: String\n  - name: region\n    expression:\n      sql: region\n    datatype: String\n  primary_key:\n  - id\n",
@@ -1576,7 +1576,7 @@
      "source_queries": null,
      "sql": null,
      "sql_table": "bar",
-     "version": 35
+     "version": 36
     },
     {
      "access_tags": [],
@@ -1598,7 +1598,7 @@
      "source_queries": null,
      "sql": null,
      "sql_table": "foo",
-     "version": 35
+     "version": 36
     },
     {
      "access_tags": [],
@@ -1648,7 +1648,7 @@
      "source_queries": null,
      "sql": null,
      "sql_table": "seed",
-     "version": 35
+     "version": 36
     }
    ],
    "failures": [
@@ -1715,7 +1715,7 @@
      "source_queries": null,
      "sql": null,
      "sql_table": "bar",
-     "version": 35
+     "version": 36
     },
     {
      "access_tags": [],
@@ -1737,7 +1737,7 @@
      "source_queries": null,
      "sql": null,
      "sql_table": "foo",
-     "version": 35
+     "version": 36
     },
     {
      "access_tags": [],
@@ -1787,7 +1787,7 @@
      "source_queries": null,
      "sql": null,
      "sql_table": "seed",
-     "version": 35
+     "version": 36
     }
    ],
    "failures": [
@@ -1882,7 +1882,7 @@
      "source_queries": null,
      "sql": null,
      "sql_table": "foo",
-     "version": 35
+     "version": 36
     }
    ],
    "failures": [
@@ -1962,7 +1962,7 @@
      "source_queries": null,
      "sql": null,
      "sql_table": "foo",
-     "version": 35
+     "version": 36
     }
    ],
    "failures": [
@@ -2042,7 +2042,7 @@
      "source_queries": null,
      "sql": null,
      "sql_table": "Foo",
-     "version": 35
+     "version": 36
     },
     {
      "access_tags": [],
@@ -2064,7 +2064,7 @@
      "source_queries": null,
      "sql": null,
      "sql_table": "a_seed",
-     "version": 35
+     "version": 36
     },
     {
      "access_tags": [],
@@ -2114,7 +2114,7 @@
      "source_queries": null,
      "sql": null,
      "sql_table": "foo",
-     "version": 35
+     "version": 36
     }
    ],
    "failures": [],
@@ -2190,7 +2190,7 @@
      "source_queries": null,
      "sql": null,
      "sql_table": "Foo",
-     "version": 35
+     "version": 36
     },
     {
      "access_tags": [],
@@ -2212,7 +2212,7 @@
      "source_queries": null,
      "sql": null,
      "sql_table": "a_seed",
-     "version": 35
+     "version": 36
     },
     {
      "access_tags": [],
@@ -2262,7 +2262,7 @@
      "source_queries": null,
      "sql": null,
      "sql_table": "foo",
-     "version": 35
+     "version": 36
     }
    ],
    "failures": [],
@@ -2338,7 +2338,7 @@
      "source_queries": null,
      "sql": null,
      "sql_table": "Foo",
-     "version": 35
+     "version": 36
     },
     {
      "access_tags": [],
@@ -2360,7 +2360,7 @@
      "source_queries": null,
      "sql": null,
      "sql_table": "a_seed",
-     "version": 35
+     "version": 36
     },
     {
      "access_tags": [],
@@ -2491,7 +2491,7 @@
      "source_queries": null,
      "sql": null,
      "sql_table": "regions",
-     "version": 35
+     "version": 36
     }
    ],
    "failures": [],
@@ -2565,7 +2565,7 @@
      "source_queries": null,
      "sql": null,
      "sql_table": "Foo",
-     "version": 35
+     "version": 36
     },
     {
      "access_tags": [],
@@ -2587,7 +2587,7 @@
      "source_queries": null,
      "sql": null,
      "sql_table": "a_seed",
-     "version": 35
+     "version": 36
     },
     {
      "access_tags": [],
@@ -2718,7 +2718,7 @@
      "source_queries": null,
      "sql": null,
      "sql_table": "regions",
-     "version": 35
+     "version": 36
     }
    ],
    "failures": [],

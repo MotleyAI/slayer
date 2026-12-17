@@ -22,7 +22,7 @@ from enum import Enum
 from functools import lru_cache, partial
 from itertools import count
 from types import MappingProxyType
-from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Set, Tuple, Union, cast
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Set, Tuple, TypeGuard, Union, cast
 
 import pyparsing as pp
 from pydantic import BaseModel, ConfigDict
@@ -61,7 +61,7 @@ from slayer.core.legacy_spellings import LegacySpan, note_legacy_spellings
 from slayer.core.keys import (
     DATE_UNIT_ARGS, RESERVED_SCALAR_NAMES, SCALAR_FUNCTIONS, SCALAR_SPELLING_REGISTRY, SPELLING_REWRITE, check_scalar_arity,
 )
-from slayer.core.names import match_name
+from slayer.core.names import match_name, quoted_segment, spelled_name
 from slayer.core.regex_pattern import RegexPattern
 from slayer.core.scalar_args import STRING_SLOTS, check_path, check_pattern, check_replacement, slot_name
 
@@ -3234,9 +3234,7 @@ def classify_arguments(
 
 
 def _named_comparison(item: NamedArg, *, call: str) -> Cmp:
-    if isinstance(item.value, (tuple, StarSource)) or (
-        isinstance(item.value, DottedRef) and item.value.parts[-1:] == ("*",)
-    ):
+    if isinstance(item.value, (tuple, StarSource)) or wildcard_ref(item.value):
         raise CallArgumentError(
             f"{call}(): {item.name!r} is not a parameter of {call}(), so `{item.name} = …` is a comparison, "
             f"which cannot take a list or '*'."
@@ -3400,6 +3398,27 @@ def drop_root_qualifier(parts: Sequence[str], root: Optional[str], *, quoted: Se
     return (*drop_root_hop(parts[:-1], root, head_quoted=bool(quoted[:1]) and quoted[0]), parts[-1])
 
 
+def wildcard_ref(node: Any) -> TypeGuard[DottedRef]:
+    """``<path>.*``: a dotted ref whose last segment is an unquoted ``*`` (a quoted one names a field)."""
+    return isinstance(node, DottedRef) and node.parts[-1:] == ("*",) and not node.quoted_at(len(node.parts) - 1)
+
+
+def leaf_quoted(node: "Ref | DottedRef") -> bool:
+    """Whether a ref's last segment was double-quoted."""
+    return node.quoted if isinstance(node, Ref) else node.quoted_at(len(node.parts) - 1)
+
+
+def rebased_ref(ref: DottedRef, rest: Tuple[str, ...]) -> Any:
+    """``ref`` spelled as ``rest``, its leaf's quoting kept; a lone wildcard is the star."""
+    if rest == ("*",) and wildcard_ref(ref):
+        return StarSource()
+    quoted = leaf_quoted(ref)
+    if len(rest) == 1:
+        return Ref(name=rest[0], quoted=quoted, evaluated=ref.evaluated)
+    return DottedRef(parts=rest, quoted_parts=(*(False,) * (len(rest) - 1), quoted), quoted=quoted,
+                     evaluated=ref.evaluated)
+
+
 def dotted_quoting(node: Any) -> Tuple[bool, ...]:
     """Each segment's quoted flag of a parsed ``Ref`` / ``DottedRef``."""
     if isinstance(node, Ref):
@@ -3422,7 +3441,7 @@ def _root_relative(node: Any, *, root: str, memo: Dict[int, Any]) -> Any:
             all_quoted = dotted_quoting(node)
             parts = drop_root_qualifier(node.parts, root, quoted=all_quoted)
             quoted_parts = all_quoted[len(node.parts) - len(parts):]
-            if parts == ("*",):
+            if parts == ("*",) and wildcard_ref(node):
                 memo[id(node)] = StarSource()
             elif len(parts) == 1:
                 memo[id(node)] = Ref(name=parts[0], quoted=quoted_parts[0], evaluated=node.evaluated)
@@ -3457,6 +3476,92 @@ def text_references(text: str) -> List[Tuple[Tuple[str, ...], Tuple[bool, ...]]]
         ((node.name,) if isinstance(node, Ref) else tuple(node.parts), dotted_quoting(node))
         for node in walk_parsed(parsed) if isinstance(node, (Ref, DottedRef))
     ]
+
+
+class ReferenceReading(BaseModel):
+    """One reference read from text: its segments, unescaped, and each segment's quoted flag."""
+
+    model_config = ConfigDict(frozen=True)
+
+    parts: Tuple[str, ...]
+    quoted: Tuple[bool, ...]
+
+
+@lru_cache(maxsize=8192)
+def reference_reading(text: str) -> Optional[ReferenceReading]:
+    """``text`` read as exactly one reference, bare or double-quoted per segment, else ``None``; a keyword or reserved
+    name stands alone as one bare or quoted segment."""
+    stripped = text.strip()
+    try:
+        parsed = _probe_tree(stripped)
+    except Exception:  # noqa: BLE001 — not one parseable reference
+        parsed = None
+    if parsed is not None:
+        reading = _reference_reading(parsed)
+        if reading is None or any(p == "*" and not q for p, q in zip(*reading)):
+            return None
+        return ReferenceReading(parts=reading[0], quoted=reading[1])
+    quoted = quoted_segment(stripped)
+    if quoted is not None:
+        return ReferenceReading(parts=(quoted,), quoted=(True,))
+    if stripped.isidentifier():
+        return ReferenceReading(parts=(unicodedata.normalize("NFKC", stripped),), quoted=(False,))
+    return None
+
+
+class LocatedReference(BaseModel):
+    """A reference of a text at ``text[start:end]``: its reading."""
+
+    model_config = ConfigDict(frozen=True)
+
+    start: int
+    end: int
+    reading: ReferenceReading
+
+
+def located_references(text: str) -> Tuple[LocatedReference, ...]:
+    """The references of Mode-B template ``text`` with their offsets, in source order; none when it does not parse."""
+    try:
+        parsed, spans = reference_spans(_bound_strings(text))
+    except Exception:  # noqa: BLE001 — unparseable text reads nothing
+        return ()
+    out = []
+    for node in walk_parsed(parsed):
+        reading = _reference_reading(node)
+        span = spans.get(id(node))
+        if reading is not None and span is not None:
+            out.append(LocatedReference(start=span[0], end=span[1],
+                                        reading=ReferenceReading(parts=reading[0], quoted=reading[1])))
+    return tuple(sorted(set(out), key=lambda r: r.start))
+
+
+def entity_segments(text: str) -> Optional[Tuple[str, ...]]:
+    """The names of an entity reference: a leading datasource name as written (it may hold a hyphen), each further
+    segment read as a reference reads it; ``None`` when ``text`` is none."""
+    reading = reference_reading(text)
+    if reading is not None:
+        return reading.parts
+    head, dot, rest = text.strip().partition(".")
+    if not head or head.startswith('"') or '"' in head:
+        return None
+    tail = reference_reading(rest) if dot else None
+    if dot and tail is None:
+        return None
+    return (head, *(tail.parts if tail is not None else ()))
+
+
+def name_segments(text: str) -> Tuple[str, ...]:
+    """The segments of a name SLayer spelled as a reference; text that reads as none is one name."""
+    reading = reference_reading(text)
+    return reading.parts if reading is not None else (text,)
+
+
+def lone_name(text: str) -> Optional[Tuple[str, bool]]:
+    """``(name, quoted)`` when ``text`` is one unqualified name, bare or double-quoted, else ``None``."""
+    reading = reference_reading(text)
+    if reading is None or len(reading.parts) != 1:
+        return None
+    return reading.parts[0], reading.quoted[0]
 
 
 def text_paths(text: str, *, root: Optional[str]) -> List[Tuple[str, ...]]:
@@ -3952,11 +4057,16 @@ def split_entity_agg_ref(raw: str) -> Tuple[str, Optional[str]]:
     source = parsed.source
     if isinstance(source, StarSource):
         prefix = "*"
-    elif isinstance(source, Ref):
-        prefix = source.name
     else:
-        prefix = ".".join(source.parts)
+        prefix = ref_text(source)
     return prefix, _functional_suffix_text(raw, agg=parsed.agg)
+
+
+def ref_text(node: "Ref | DottedRef") -> str:
+    """A bare or dotted ref as text, each name segment spelled as a reference spells it, an unquoted ``*`` kept."""
+    if isinstance(node, Ref):
+        return spelled_name(node.name)
+    return ".".join(p if p == "*" and not node.quoted_at(i) else spelled_name(p) for i, p in enumerate(node.parts))
 
 
 def metric_text_at_path(expression: str, *, path: Sequence[str]) -> str:
@@ -6103,11 +6213,11 @@ __all__ = [
     "parse_mapping_expression", "MappedValue", "mapped_value", "RequiresReading", "read_requires",
     "aggregation_reading", "bind_variables", "call_keywords", "call_source", "canonical_metric_text",
     "classify_arguments", "colon_twin", "comparison_hint",
-    "bare_literal_text", "dotted_quoting", "drop_root_hop", "drop_root_qualifier", "has_bindings", "keyword_spelling",
+    "bare_literal_text", "dotted_quoting", "drop_root_hop", "drop_root_qualifier", "has_bindings", "keyword_spelling", "leaf_quoted",
     "map_refs", "metric_dependency_problems", "metric_text_at_path", "onto_path",
-    "quote_blind_metric_text", "statement_text",
+    "quote_blind_metric_text", "rebased_ref", "statement_text",
     "parse_bound_expr", "parse_expr", "parse_template", "placeholder_names", "positional_hint", "referenced_paths",
-    "respell_references", "rewrite_colon_spans", "root_relative", "split_entity_agg_ref", "StringLiteralSpan",
+    "ref_text", "respell_references", "rewrite_colon_spans", "root_relative", "split_entity_agg_ref", "StringLiteralSpan",
     "string_literal_spans", "text_paths", "text_references", "unknown_call_hint", "value_text", "variable_names",
-    "walk_parsed", "walk_parsed_refs",
+    "walk_parsed", "walk_parsed_refs", "wildcard_ref",
 ]
