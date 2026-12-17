@@ -174,7 +174,7 @@ A stage is a query object (see [Query fields](queries.md#query-fields)) or a [se
   of a relationship, or in a reference such as `per_customer.revenue`.
 - A stage cannot read itself or the final stage, and stages cannot read each other in a cycle.
 - The order of the stages before the final one does not matter.
-- A stage that the final stage does not need is ignored.
+- A stage that the final stage does not need is left out of the SQL. It must still be a valid query.
 
 A later stage reads a stage's columns by these names. `s` is the stage's name.
 
@@ -250,9 +250,10 @@ A refinement takes these query fields, written as in a query. It takes no other 
 - **A stage name wins over a dataset with the same name**, but only for the queries of its own list. Stored
   relationships still reach the dataset.
 - **A column from a related dataset gets a flat name in a stage.** A stage `s` with the dimension `customers.name`
-  is read as `s.customers__name`, not `s.customers.name`.
+  returns the column `s.customers__name`. `s.customers.name` does not read that column.
 - **A refinement changes the final stage only.** It can read what the final stage can read: the columns of the
-  stages before it and the datasets related to them.
+  stages before it and the datasets related to them. A saved query whose final stage is a set query cannot be
+  refined; use it as the `population` of another query instead.
 - **A refinement cannot change a saved entry.** The same name with another expression is an error, and so is another
   `date_range` on a saved time dimension. To narrow a saved date range, add a filter on the time field.
 - **Adding a second granularity renames the saved column.** Refining a monthly `orders.ordered_at` with a yearly
