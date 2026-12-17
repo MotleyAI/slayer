@@ -189,11 +189,12 @@ async def test_the_statement_generates_the_querys_sql(shop: SlayerQueryEngine) -
 
 @MODULE_LOOP
 async def test_a_named_stage_with_the_two_entries_stays_refused(shop: SlayerQueryEngine) -> None:
-    stages = [{**FIRST, "name": "s"}, {"population": "s", "metrics": ["count(s.*)"]}]
     with pytest.raises(NameCollisionError) as raised:
-        await shop.execute(stages)
+        await shop.execute([{**FIRST, "name": "s"}, {"population": "s", "metrics": ["count(s.*)"]}])
     message = str(raised.value)
-    assert "'orders.status'" in message and "'status'" in message and "alias" in message
+    assert "'orders.status'" in message
+    assert "'status'" in message
+    assert "alias" in message
 
 
 @MODULE_LOOP

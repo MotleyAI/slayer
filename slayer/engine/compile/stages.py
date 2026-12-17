@@ -351,7 +351,8 @@ def _regroup_producer_prebound(  # NOSONAR(S3776) — one producer-prebound asse
     public_alias_by_agg = public_alias_by_agg or {}
     explicit_types = explicit_types or {}
     grain_name_by_key = grain_name_by_key or {}
-    ordered = list(pks)
+    # A key the caller repeats is one grain column.
+    ordered = list(dict.fromkeys(pks))
     dims = [pk for pk in ordered if not isinstance(pk, TimeTruncKey)]
     tds = [pk for pk in ordered if isinstance(pk, TimeTruncKey)]
     if window_td_key is not None and window_td_key not in pks:
@@ -361,8 +362,7 @@ def _regroup_producer_prebound(  # NOSONAR(S3776) — one producer-prebound asse
     original_of: Dict[ValueKey, ValueKey] = {}
     for agg in aggs:
         original_of.setdefault(canonical_of[agg], agg)
-    # Declared names are reserved first; a colliding synthesized name gets a suffix.
-    used_names: set[str] = {n for pk in grain_keys if (n := grain_name_by_key.get(pk))}
+    used_names: set[str] = set()
 
     def _unique(name: str) -> str:
         candidate = name
@@ -373,6 +373,11 @@ def _regroup_producer_prebound(  # NOSONAR(S3776) — one producer-prebound asse
         used_names.add(candidate)
         return candidate
 
+    # Declared names claim in grain order, synthesized ones after; a later holder of a name gets a suffix.
+    grain_names = {pk: _unique(n) for pk in grain_keys if (n := grain_name_by_key.get(pk))}
+    for pk in grain_keys:
+        if pk not in grain_names:
+            grain_names[pk] = _unique(_regroup_grain_name(pk))
     typed = typing if dataset is not None else None
     grain_dms: List[DeclaredMetric] = []
     for pk in grain_keys:
@@ -382,8 +387,7 @@ def _regroup_producer_prebound(  # NOSONAR(S3776) — one producer-prebound asse
             d_fmt, d_desc = dimension_key_format_description(dataset=dataset, key=pk)
         else:
             d_fmt, d_desc = None, None
-        # A combined attach names its grain by the consumer's dimension name.
-        name = grain_name_by_key.get(pk) or _unique(_regroup_grain_name(pk))
+        name = grain_names[pk]
         grain_dms.append(DeclaredMetric(
             bound=BoundExpr(value_key=pk),
             declared_name=name, public_name=name,
@@ -392,8 +396,6 @@ def _regroup_producer_prebound(  # NOSONAR(S3776) — one producer-prebound asse
             # A grain key is a dimension the producer GROUPS BY; marking a computed one makes its inner aggregate a ROW attach.
             is_dimension=True,
         ))
-    grain_names = [dm.public_name for dm in grain_dms]
-    assert len(set(grain_names)) == len(grain_names), grain_names
     # Constituents fall back to a bare op/name (``sum(cumsum(a) - cumsum(b))``);
     # disambiguated like grain names — wiring is by key, labels need only be unique.
     agg_dms: List[DeclaredMetric] = []
@@ -438,6 +440,12 @@ def _regroup_producer_prebound(  # NOSONAR(S3776) — one producer-prebound asse
         ranking_candidates=tuple(ranking_candidates),
     )
     return prebound, [*dims, *tds], canonical_of
+
+
+def _producer_grain_names(prebound: PreboundQuery) -> Dict[ValueKey, str]:
+    """Each grain key's column name in a synthesized producer, as its builder assigned it."""
+    return {dm.bound.value_key: dm.declared_name for dm in prebound.grain_declared_metrics
+            if dm.declared_name is not None}
 
 
 def _at_producer_grain(key: ValueKey, *, grain: Grain) -> ValueKey:
@@ -4224,7 +4232,8 @@ def _plan_operand_cells(
         inherited=filters, n_date_range=0, grain_name_by_key=name_of, mode_policy=policy, ranking_candidates=(),
         window_td_key=axis if isinstance(axis, TimeTruncKey) else None,
     )
-    prebound = _with_cell_aliases(prebound, extra=[(v, name(k)) for k, v in at_home.items() if name(k) != name_of[v]])
+    assigned = _producer_grain_names(prebound)
+    prebound = _with_cell_aliases(prebound, extra=[(v, name(k)) for k, v in at_home.items() if name(k) != assigned[v]])
     plan = compile_synthesized(
         prebound=prebound, source_dataset=cells_host.name, bundle=home_bundle,
         scope=DatasetScope(population=cells_host), stage_schemas=context.stage_schemas,
@@ -4372,8 +4381,9 @@ def _spine_rows(
     """A spine plan's rows as one relation a plan off the spine reads: its tuples × every in-frame bucket (semantics
     Axiom 15)."""
     def rows_on(on: Sequence[ValueKey], name: Callable[[ValueKey], str]) -> PlannedRowSupply:
+        on = list(dict.fromkeys(on))
         prebound, _, _ = _regroup_producer_prebound(
-            pks=list(on), aggs=[],
+            pks=on, aggs=[],
             typing=_typing(scope=DatasetScope(population=context.host_dataset), bundle=context.bundle,
                            producer_registry=producer_registry),
             inherited=context.masks.filters, n_date_range=context.masks.n_date_range,
@@ -4384,7 +4394,7 @@ def _spine_rows(
             prebound=prebound, source_dataset=context.host_dataset.name, bundle=context.bundle, scope=context.scope,
             stage_schemas=context.stage_schemas, producer_registry=producer_registry,
             population=NoInheritedPopulation(reason="its rows are the supply it is given"),
-            row_supply=reader(on, name),
+            row_supply=reader(on, _producer_grain_names(prebound).__getitem__),
         )
         return PlannedRowSupply(branches=[PlannedRowBranch(cells=plan.model_copy(update={
             "stage_bundle": context.bundle}))])
