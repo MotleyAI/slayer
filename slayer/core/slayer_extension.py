@@ -13,7 +13,7 @@ import math
 from collections.abc import Mapping
 from typing import Annotated, Any, Literal, Union
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, SerializerFunctionWrapHandler, TypeAdapter, WrapSerializer
 
 from slayer.core.enums import DataType, DesiredDirection, ObjectKind
 from slayer.core.field_expression import Expression as FieldExpression
@@ -75,13 +75,38 @@ class _Payload(BaseModel):
         return set(self.minimal()) <= set(COMMON_KEYS)
 
 
+def v4_member(data: Any) -> Any:
+    """A dumped SLayer-only member as version 4 holds it: ``ai_context`` and ``dimension.is_time`` under ``meta``
+    (``osi_ai_context``, ``osi_is_time``); a load reads them back into the attributes."""
+    if not isinstance(data, dict) or not ({"ai_context", "dimension"} & set(data)):
+        return data
+    out = {k: v for k, v in data.items() if k not in ("ai_context", "dimension")}
+    moved: dict[str, Any] = {}
+    if data.get("ai_context") is not None:
+        moved["osi_ai_context"] = data["ai_context"]
+    dimension = data.get("dimension")
+    if isinstance(dimension, dict) and dimension.get("is_time") is not None:
+        moved["osi_is_time"] = dimension["is_time"]
+    if moved:
+        out["meta"] = {**(out.get("meta") or {}), **moved}
+    return out
+
+
+def _v4(value: Any, handler: SerializerFunctionWrapHandler) -> Any:
+    return v4_member(handler(value))
+
+
+#: A SLayer-only member a payload embeds, dumped in the version-4 spelling.
+_Held = WrapSerializer(_v4)
+
+
 class RelationshipDeclaration(BaseModel):
     """One SLayer relationship an Ossie relationship stands for, on its declaring dataset."""
 
     model_config = ConfigDict(extra="forbid")
 
     dataset: str
-    relationship: DatasetRelationship
+    relationship: Annotated[DatasetRelationship, _Held]
 
 
 class RelationshipPayload(_Payload):
@@ -91,11 +116,12 @@ class RelationshipPayload(_Payload):
     declarations: list[RelationshipDeclaration]
 
     def _excluded(self) -> Any:
-        return {"fingerprint": True, "declarations": {"__all__": {"relationship": {"cardinality"}}}}
+        return {"fingerprint": True, "declarations": {"__all__": {"relationship": {"cardinality", "ai_context"}}}}
 
 
-#: A core metric's attributes Ossie holds (``display_name``, ``extended_metadata``), never written to its payload.
-CORE_METRIC_ATTRIBUTES = frozenset({"label", "hidden", "group_labels", "desired_direction"})
+#: A core metric's attributes Ossie holds (``display_name``, ``extended_metadata``, ``ai_context``), never written to
+#: its payload.
+CORE_METRIC_ATTRIBUTES = frozenset({"label", "hidden", "group_labels", "desired_direction", "ai_context"})
 
 
 class MetricPayload(_Payload):
@@ -159,9 +185,9 @@ class DatasetPayload(_Payload):
     meta: dict[str, Any] | None = None
     aggregations: list[Aggregation] = []
     #: SLayer-only content: fields reading joined datasets, metrics and relationships Ossie cannot express.
-    fields: list[DatasetField] = []
-    metrics: list[DatasetMetric] = []
-    relationships: list[DatasetRelationship] = []
+    fields: list[Annotated[DatasetField, _Held]] = []
+    metrics: list[Annotated[DatasetMetric, _Held]] = []
+    relationships: list[Annotated[DatasetRelationship, _Held]] = []
     enforced_keys: list[list[str]] = []
 
 

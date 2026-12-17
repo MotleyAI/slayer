@@ -880,15 +880,44 @@ def _rebuild_field_text(where: str, value: Any) -> FieldTextError:
 
 
 class DefaultTimeDimensionTypeError(SlayerError):
-    """A dataset's declared ``default_time_dimension`` names a field of a non-temporal type."""
+    """A dataset's declared ``default_time_dimension`` names a field that is no axis candidate."""
 
-    def __init__(self, *, dataset: str, field: str, field_type: str) -> None:
+    def __init__(self, *, dataset: str, field: str, field_type: str, reason: str | None = None) -> None:
         self.dataset = dataset
         self.field = field
+        self.field_type = field_type
+        self.reason = reason
         super().__init__(
-            f"Dataset {dataset!r}: default_time_dimension {field!r} has type {field_type}; "
-            f"it must name a date or time field."
+            f"Dataset {dataset!r}: default_time_dimension {field!r} "
+            + (reason or f"has type {field_type}; it must name a date or time field.")
         )
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return _rebuild_default_time_dimension_error, (self.dataset, self.field, self.field_type, self.reason)
+
+
+def _rebuild_default_time_dimension_error(dataset: str, field: str, field_type: str,
+                                          reason: str | None) -> DefaultTimeDimensionTypeError:
+    return DefaultTimeDimensionTypeError(dataset=dataset, field=field, field_type=field_type, reason=reason)
+
+
+class AIContextError(SlayerError):
+    """An entity's ``ai_context`` is neither a string nor ``{instructions, synonyms, examples}``."""
+
+    def __init__(self, *, owner: str, detail: str) -> None:
+        self.owner = owner
+        self.detail = detail
+        super().__init__(
+            f"{owner}: ai_context must be a string or an object with instructions (a string), synonyms and examples "
+            f"(lists of strings); {detail}"
+        )
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return _rebuild_ai_context_error, (self.owner, self.detail)
+
+
+def _rebuild_ai_context_error(owner: str, detail: str) -> AIContextError:
+    return AIContextError(owner=owner, detail=detail)
 
 
 class EnforcedKeyError(SlayerError):
