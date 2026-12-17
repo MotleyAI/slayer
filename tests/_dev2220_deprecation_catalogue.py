@@ -20,11 +20,13 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Literal
 
+import httpx
 import pytest
 import yaml
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, ConfigDict
 
+from slayer.api.server import create_app
 from slayer.client.slayer_client import SlayerClient
 from slayer.core.enums import DataType
 from slayer.core.errors import NameCollisionError
@@ -53,6 +55,7 @@ from slayer.storage.migrations import CURRENT_VERSIONS
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._cli_inprocess import run_cli_in_process
 from tests._dataset_access_fixtures import mcp_text
+from tests._mcp_http_helpers import served_here
 from tests._ossie_vocabulary_fixtures import SAVED_QUERY, normal, shop_customers, shop_orders, shop_store
 from tests._ossie_vocabulary_fixtures import orders_doc as vocab_orders_doc
 from tests._stored_upgrade_fixtures import DS
@@ -72,7 +75,7 @@ Surface = Literal[
     "dataset key", "query key", "refinement key", "extension key", "datatype value", "root-relative reference",
     "REST route", "CLI", "MCP argument", "search vocabulary", "environment", "Python name", "attribute", "method",
     "error", "storage hook", "Mode-B spelling", "strict", "source_model extension", "field sql", "broadcast",
-    "notice", "stored", "expression key", "SLayer SQL", "schema spelling",
+    "notice", "stored", "expression key", "SLayer SQL", "schema spelling", "MCP transport",
 ]
 Kind = Literal["deprecated_input", "deprecated_spelling", "notice", "silent"]
 #: ``python``: a ``FutureWarning`` per conversion; ``stderr``: the CLI prints it as one ``Deprecated: …`` line.
@@ -1187,8 +1190,22 @@ SCHEMA_FORMS: tuple[Case, ...] = (
 )
 
 
+async def _sse_still_connects(ctx: Ctx) -> Observed:
+    app = create_app(storage=ctx.env.shop)
+    async with (served_here(app) as url, app.router.lifespan_context(app),
+                httpx.AsyncClient(base_url=url, timeout=30) as http, http.stream("GET", "/mcp/sse") as stream):
+        assert stream.status_code == 200
+        return Observed(deprecation_header=stream.headers.get("deprecation") == "true")
+
+
+MCP_TRANSPORTS: tuple[Case, ...] = (
+    Case(id="MCP transport:SSE", pinned=("slayer/api/server.py", "SSE"), surface="MCP transport",
+         kind="deprecated_spelling", deprecation_header=True, check=_sse_still_connects),
+)
+
+
 CASES: tuple[Case, ...] = (
     *DATASET_KEYS, *DATATYPE_VALUES, *QUERY_KEYS, *REST_ROUTES, *CLI, *MCP, *SEARCH, *ENVIRONMENT, *PYTHON_NAMES,
     *ERRORS, *METHODS, *ATTRIBUTES, *STORAGE_HOOKS, *MODE_B, *STRICT_CASES, *ROOT_EXTENSIONS, *FIELD_SQL, *EXPRESSION_KEYS,
-    *ROOT_RELATIVE, *BROADCAST_CASES, *NOTICES, *STORED, *SLAYER_SQL, *SCHEMA_FORMS,
+    *ROOT_RELATIVE, *BROADCAST_CASES, *NOTICES, *STORED, *SLAYER_SQL, *SCHEMA_FORMS, *MCP_TRANSPORTS,
 )

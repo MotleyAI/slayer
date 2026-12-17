@@ -15,7 +15,7 @@ For databases other than SQLite, add the driver extra (see [full list](../config
 uv tool install 'motley-slayer[postgres]'
 ```
 
-The API runs at `http://localhost:5143`. An MCP SSE endpoint is also available at `/mcp/sse`.
+The API runs at `http://localhost:5143`. MCP is also served at `/mcp` (Streamable HTTP); the SSE endpoint at `/mcp/sse` is deprecated.
 
 ## Connect a database
 
