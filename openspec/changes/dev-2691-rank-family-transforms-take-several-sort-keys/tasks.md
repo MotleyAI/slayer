@@ -25,24 +25,24 @@
 
 ## 2. Key and binding
 
-- [ ] 2.1 Give the rank-family `TransformKey` its canonical sort keys (design › Decision 7): `input` the first key,
+- [x] 2.1 Give the rank-family `TransformKey` its canonical sort keys (design › Decision 7): `input` the first key,
       `order` the later keys, `descending` one flag per key; no `direction` kwarg on the key; hash, eq, `children()`,
       `map_children()`, `map_child_edges`, rerooting and path mapping include them. Verify with the identity and
       dedupe tests.
-- [ ] 2.2 Rework `core/direction.py` so `direction` is the one-key shorthand on all four (required on `rank` /
+- [x] 2.2 Rework `core/direction.py` so `direction` is the one-key shorthand on all four (required on `rank` /
       `dense_rank` without `order_by=`, default `asc` on `ntile` / `percent_rank`), advertised for all four, with the
       `order_by=` conflict and item messages. Verify with the refusal tests.
-- [ ] 2.3 Bind `order_by=` in `engine/binding.py` (design › Decision 10): no-positional form only with `order_by=`,
+- [x] 2.3 Bind `order_by=` in `engine/binding.py` (design › Decision 10): no-positional form only with `order_by=`,
       single item normalised, conflict checks before binding either side, items recognised from the parse tree.
       Verify with the binding and refusal tests.
-- [ ] 2.4 Add the shared fail-closed check for `asc` / `desc` outside `order_by=` (design › Decision 11). Verify with
+- [x] 2.4 Add the shared fail-closed check for `asc` / `desc` outside `order_by=` (design › Decision 11). Verify with
       the "asc and desc outside order_by are refused" tests in every position.
-- [ ] 2.5 Route the importer validator (`core/formula.py`) through the same rank-family argument normaliser. Verify
+- [x] 2.5 Route the importer validator (`core/formula.py`) through the same rank-family argument normaliser. Verify
       with the importer-parity tests.
 
 ## 3. Readers of a transform's operands
 
-- [ ] 3.1 Make every reader of a rank-family key read all sort keys (design › Decision 8): `transform_operands`,
+- [x] 3.1 Make every reader of a rank-family key read all sort keys (design › Decision 8): `transform_operands`,
       `cell_read_keys`, `transform_operand_grain` / `_operand_grain`, the grain-refining-leaf check,
       `refs._transform_display`, `spine._reads_spine`, `elaborate_env._time_search_children` / `_first_row_leaf`,
       `engine/compile/stages.py` substitution, binder provenance, row supply. Sweep for any other `.input` reader of a
@@ -51,20 +51,20 @@
 
 ## 4. Rendering and naming
 
-- [ ] 4.1 Render the window from the canonical keys (design › Decision 9): NULL guard and flag from the first key;
+- [x] 4.1 Render the window from the canonical keys (design › Decision 9): NULL guard and flag from the first key;
       later keys through `SqlDialect.window_order_item` with NULL-largest placement; `ntile` grain ties after the
       written keys. Verify with the execution tests and the golden baselines on all five dialects.
-- [ ] 4.2 Extend both namers in `sql/naming.py` (design › Decision 12). Verify with the naming tests, and that every
+- [x] 4.2 Extend both namers in `sql/naming.py` (design › Decision 12). Verify with the naming tests, and that every
       existing name test still passes.
 
 ## 5. Stored upgrade
 
-- [ ] 5.1 Make the `direction='desc'` fill-in in `storage/rank_direction_migration.py` skip a call carrying a
+- [x] 5.1 Make the `direction='desc'` fill-in in `storage/rank_direction_migration.py` skip a call carrying a
       top-level `order_by=`. Verify with the stored-upgrade tests.
 
 ## 6. Docs
 
-- [ ] 6.1 Update `docs/concepts/expressions.md` (transforms table signatures, the rank-family section: `order_by=`,
+- [x] 6.1 Update `docs/concepts/expressions.md` (transforms table signatures, the rank-family section: `order_by=`,
       `direction=` on `ntile` / `percent_rank`, the NULL rule for later keys, and a top-N-per-group example with a
       tie-break, e.g. `rank(order_by=[desc(sum(orders.revenue)), asc(products.name)], partition_by=customers.region)
       <= 3`) and `slayer/memories/help_content/04_transforms.md`; check every other page showing the rank family
@@ -73,7 +73,7 @@
 
 ## 7. Close-out
 
-- [ ] 7.1 Run the local test scope, `ruff`, `basedpyright` (no new errors vs baseline) and the enforcement bundle
+- [x] 7.1 Run the local test scope, `ruff`, `basedpyright` (no new errors vs baseline) and the enforcement bundle
       (`la-arch-check`, likec4 validate, `trmv-typecheck`); verify each is green.
 - [ ] 7.2 When the PR opens, draft the GitHub #577 reply describing both forms as landed (the function form's
       `order_by=` / `direction=` and the `OVER` form with its `NULLS LAST` caveat) and get the user's approval of the

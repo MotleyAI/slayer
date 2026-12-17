@@ -344,10 +344,10 @@ Functions apply window operations to metrics:
 | `change(x)` | Period-over-period difference (partition-safe, resets per group) | Desugars to `x - time_shift(x, -1)` |
 | `change_pct(x)` | Period-over-period % change, e.g. month-over-month growth (partition-safe, resets per group; NULL when the prior period's value is 0 or missing) | Desugars to `CASE WHEN ts != 0 THEN (x - ts) / ts END` where `ts = time_shift(x, -1)` |
 | `consecutive_periods(predicate)` | Current trailing run length where predicate is true | Staged window CTEs with reset groups |
-| `rank(x, direction='asc'\|'desc'[, partition_by=...])` | Ranking by value in the required direction | `RANK() OVER ([PARTITION BY ...] ORDER BY x ASC\|DESC)` |
-| `percent_rank(x[, partition_by=...])` | Relative rank in [0, 1] (ascending) | `PERCENT_RANK() OVER ([PARTITION BY ...] ORDER BY x ASC)` |
-| `dense_rank(x, direction='asc'\|'desc'[, partition_by=...])` | Ranking with no gaps after ties, in the required direction | `DENSE_RANK() OVER ([PARTITION BY ...] ORDER BY x ASC\|DESC)` |
-| `ntile(x, n=N[, partition_by=...])` | Bucket the rows into N equal groups (ascending) | `NTILE(N) OVER ([PARTITION BY ...] ORDER BY x ASC)` |
+| `rank(x, direction='asc'\|'desc'[, partition_by=...])` or `rank(order_by=[desc(x), asc(y), ...][, partition_by=...])` | Ranking by value in the required direction, or by several sort keys | `RANK() OVER ([PARTITION BY ...] ORDER BY x ASC\|DESC[, y ASC, ...])` |
+| `percent_rank(x[, direction=...][, partition_by=...])` or `percent_rank(order_by=[...])` | Relative rank in [0, 1] (ascending by default) | `PERCENT_RANK() OVER ([PARTITION BY ...] ORDER BY x ASC\|DESC[, ...])` |
+| `dense_rank(x, direction='asc'\|'desc'[, partition_by=...])` or `dense_rank(order_by=[...])` | Ranking with no gaps after ties, in the required direction | `DENSE_RANK() OVER ([PARTITION BY ...] ORDER BY x ASC\|DESC[, ...])` |
+| `ntile(x, n=N[, direction=...][, partition_by=...])` or `ntile(n=N, order_by=[...])` | Bucket the rows into N equal groups (ascending by default) | `NTILE(N) OVER ([PARTITION BY ...] ORDER BY x ASC\|DESC[, ...])` |
 
 **Time dimension requirement:** All time-ordered transforms (`cumsum`, `time_shift`, `change`, `change_pct`, `lag`, `lead`, `consecutive_periods`) require an explicit `time_dimensions` entry in the query. With a single entry, it's used automatically. With 2+ time dimensions, specify the query's `main_time_dimension` to disambiguate, or the dataset's `default_time_dimension` is used if it's among the query's time dimensions. A downstream stage's own time dimension counts, so these transforms work over a re-bucketed stage column too. A stage has no dataset-level default, so set `main_time_dimension` when a stage has 2+ time dimensions. In every position, the operand grain must contain the time axis: by month, `time_shift(sum(orders.amount, partition_by=orders.region), -1)` is a `TimeAxisError` (add the time key: `partition_by=[orders.region, orders.ordered_at]`), and a nested `first` / `last` over an aggregate ranked by the time bucket (its default key) consumes it. The rank-family transforms (`rank`, `percent_rank`, `dense_rank`, `ntile`) do not need a time dimension.
 
@@ -428,7 +428,7 @@ Use `show_sql=True` on the query to see what SQL is generated for complex expres
 
 The rank family — `rank`, `percent_rank`, `dense_rank`, `ntile` — are timeless window-function transforms that order rows by the inner value and emit a per-row rank value. They do not need a time dimension and, unlike the time-ordered transforms (`cumsum`, `lag`, `lead`, …), they default to **no `PARTITION BY`** — every cell of the operand is ranked against every other cell. `rank(sum(orders.revenue, partition_by=orders.region), direction='desc')` grouped by `orders.region` and `orders.city` ranks the regions by their totals, each city row carrying its region's rank.
 
-`rank` and `dense_rank` take a **required** `direction=` keyword: `direction='desc'` ranks the highest value 1, `direction='asc'` the lowest (`ascending` / `descending` and any case are accepted too). Leaving it out is an error that shows both spellings. The inner value may be any orderable type, so `rank(min(orders.created_at), direction='asc')` ranks the earliest first. `ntile` and `percent_rank` take no `direction=` and always order ascending: bucket `1` holds the lowest values and the lowest value has `percent_rank` `0`.
+`rank` and `dense_rank` take a **required** `direction=` keyword: `direction='desc'` ranks the highest value 1, `direction='asc'` the lowest (`ascending` / `descending` and any case are accepted too). Leaving it out is an error that shows both spellings. The inner value may be any orderable type, so `rank(min(orders.created_at), direction='asc')` ranks the earliest first. `ntile` and `percent_rank` take an optional `direction=`, ascending by default: bucket `1` holds the lowest values and the lowest value has `percent_rank` `0`, while `ntile(sum(orders.revenue), n=4, direction='desc')` puts the highest values in bucket `1`.
 
 ```json
 {
@@ -448,18 +448,31 @@ Combine with a filter to get "top N" (or `direction='asc'` for "bottom N"):
 {"filters": ["rank(sum(orders.revenue), direction='desc') <= 10"]}
 ```
 
-A row whose inner value is NULL gets a NULL result from all four, takes no rank position or `ntile` bucket, and does not count in `percent_rank`'s denominator; the other rows rank as if it were absent, on every database. A `rank(...) <= N` filter therefore drops NULL-valued rows.
+**Several sort keys (`order_by=`):** to break ties, give the four transforms an ordered list of sort keys instead of the positional value, each wrapped in `asc(…)` or `desc(…)`: `rank(order_by=[desc(sum(orders.revenue)), asc(orders.customer_name)])`. A key may be a measure, a formula, a dimension, a row-level expression or a nested transform, and the window orders by every key in turn. `direction=` is the one-key spelling: `rank(x, direction='desc')` and `rank(order_by=[desc(x)])` are the same value, and a single item may drop the brackets (`rank(order_by=desc(x))`). A call takes either a positional value or `order_by=`, never both, nor `direction=` beside `order_by=`; every item needs its `asc` / `desc`, and `asc(…)` / `desc(…)` are refused anywhere else. Top 3 products per region by revenue, ties going to the alphabetically first name:
 
-An unnamed rank metric's result key spells its direction as a bare value: `rank(sum(orders.revenue), direction='desc')` is returned as `orders.rank_revenue_sum_desc`.
+```json
+{
+  "population": "orders",
+  "dimensions": ["customers.region", "products.name"],
+  "metrics": ["sum(orders.revenue)"],
+  "filters": ["rank(order_by=[desc(sum(orders.revenue)), asc(products.name)], partition_by=customers.region) <= 3"]
+}
+```
+
+With `rank(sum(orders.revenue), partition_by=customers.region, direction='desc') <= 3` instead, tied products share a rank and a region can return more than three rows. `ntile` still splits ties left after the written keys by the cell, so a cell's bucket never depends on the query plan.
+
+A row whose inner value (with `order_by=`, its first sort key) is NULL gets a NULL result from all four, takes no rank position or `ntile` bucket, and does not count in `percent_rank`'s denominator; the other rows rank as if it were absent, on every database. A `rank(...) <= N` filter therefore drops NULL-valued rows. A NULL in a later sort key only sorts, as the largest value — last for `asc`, first for `desc` — on every database. The [`OVER` form](#sql-window-functions-over) (`RANK() OVER (ORDER BY …)`) also takes several keys, but with SQL's meaning: a NULL first key takes a rank too, and `NTILE` ties fall as the database orders them.
+
+An unnamed rank metric's result key spells its direction as a bare value: `rank(sum(orders.revenue), direction='desc')` is returned as `orders.rank_revenue_sum_desc` (an `ntile` / `percent_rank` `asc` is left out). With `order_by=`, each later key follows with its direction: `rank(order_by=[desc(sum(orders.revenue)), asc(orders.status)])` is `orders.rank_revenue_sum_desc_status_asc`.
 
 **Choosing between the four:**
 
-- `rank(x, direction=...)` — ties share a rank, then the next rank is skipped (`1, 1, 3, 4`). Use for top-N or bottom-N rows.
+- `rank(x, direction=...)` — ties share a rank (unless a later `order_by=` key breaks them), then the next rank is skipped (`1, 1, 3, 4`). Use for top-N or bottom-N rows.
 - `dense_rank(x, direction=...)` — ties share a rank, no gaps after (`1, 1, 2, 3`). Use for "top N distinct values" / tier counting.
 - `percent_rank(x)` — relative position in `[0, 1]` (`(rank - 1) / (count - 1)`), lowest value `0`. Use for normalized rankings comparable across queries with different result-set sizes.
 - `ntile(x, n=N)` — bucket every cell into one of `N` equal-sized groups (`1` is the lowest bucket; required `n=` kwarg is a positive integer). Use for quartiles / deciles.
 
-Datasets and queries saved before `direction=` existed load with `direction='desc'` filled in on every `rank` / `dense_rank` call, keeping their meaning; their stored `ntile` / `percent_rank` results now order ascending.
+Datasets and queries saved before `direction=` existed load with `direction='desc'` filled in on every `rank` / `dense_rank` call without `order_by=`, keeping their meaning; their stored `ntile` / `percent_rank` results now order ascending.
 
 **Ranking within a partition (`partition_by=`):**
 

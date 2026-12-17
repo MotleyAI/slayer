@@ -27,7 +27,15 @@ from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optio
 import pyparsing as pp
 from pydantic import BaseModel, ConfigDict
 
-from slayer.core.direction import normalize_direction
+from slayer.core.direction import (
+    SORT_ITEMS,
+    bare_sort_item,
+    empty_order_by,
+    normalize_direction,
+    order_by_conflict,
+    rank_direction,
+    sort_item_outside_order_by,
+)
 from slayer.core.enums import (
     ALL_TRANSFORMS,
     AMBIGUOUS_WEEKDAY_NAMES,
@@ -36,6 +44,7 @@ from slayer.core.enums import (
     GRANULARITY_NAMES,
     PART_ONLY_WORDS,
     AGG_FUNCTION,
+    RANK_FAMILY_TRANSFORMS,
     SHADOWABLE_PART_CALLS,
     RESERVED_NAMES,
     WEEKDAY_CALLS,
@@ -53,6 +62,7 @@ from slayer.core.errors import (
     SlayerError,
     SlayerSqlParameterError,
     SlayerSqlSyntaxError,
+    TransformArgumentError,
     UnknownFunctionError,
     VariableError,
 )
@@ -2563,7 +2573,7 @@ def walk_parsed_refs(
     of a tree — scope-free name extraction for schema-drift / memory tagging.
 
     ``AggCall`` is yielded whole (args/kwargs/filter opaque); ``TransformCall``
-    descends ``input`` only; a ``Filtered`` term's condition only under ``conditions``;
+    descends its value (a rank's ``order_by=`` sort keys) only; a ``Filtered`` term's condition only under ``conditions``;
     every other composite descends its operands. A shared node is visited once.
     """
     yield from _walk_parsed_refs(parsed, conditions=conditions, seen=set())
@@ -2577,7 +2587,7 @@ def _walk_parsed_refs(parsed: Any, *, conditions: bool, seen: set) -> Iterator[R
         yield parsed
         return
     if isinstance(parsed, TransformCall):
-        children: List[Any] = [parsed.input]
+        children: List[Any] = [i.source if is_sort_item(i) else i for i in order_by_items(parsed)] or [parsed.input]
     elif isinstance(parsed, Filtered):
         children = [parsed.operand, parsed.condition] if conditions else [parsed.operand]
     elif isinstance(parsed, WindowCall):
@@ -2718,7 +2728,7 @@ class _OntoPath:
 
 
 #: A transform argument that binds references; its others are scalars.
-_TRANSFORM_REFERENCE_ARGUMENTS = frozenset({"partition_by"})
+_TRANSFORM_REFERENCE_ARGUMENTS = frozenset({"partition_by", "order_by"})
 #: A keyword whose value is a word, never a reference.
 _WORD_ARGUMENTS = frozenset({"direction"})
 
@@ -3010,6 +3020,10 @@ def _dispatch_call(  # NOSONAR(S3776) — the one call-dispatch ladder (builtin 
         return ScalarCall(name="date_part", args=(Literal(value=part.value), args[0]), written=func_name,
                           written_args=args)
 
+    # A sort item wraps any one value, a transform included; the binder judges where it stands.
+    if func_name.lower() in SORT_ITEMS and len(args) == 1 and not kwargs and not isinstance(
+            args[0], (NamedArg, StarSource)):
+        return AggCall(source=args[0], agg=func_name)
     # Unknown name with an aggregatable first arg → AggCall candidate, validated at binding.
     if args and isinstance(args[0], _AGG_SOURCE_KINDS) and not _contains_agg_or_transform(args[0]):
         return AggCall(source=args[0], agg=func_name, args=args[1:], kwargs=kwargs)
@@ -3236,6 +3250,62 @@ def _named_comparison(item: NamedArg, *, call: str) -> Cmp:
             f"which cannot take a list or '*'."
         )
     return Cmp(op="==", left=Ref(name=item.name), right=item.value, single_eq=True)
+
+
+class RankSortKeys(BaseModel):
+    """A rank-family call's sort keys as written: each value and its direction, the first the ranked value."""
+
+    model_config = ConfigDict(frozen=True)
+
+    values: Tuple[Any, ...]
+    descending: Tuple[bool, ...]
+
+
+def is_sort_item(node: Any) -> bool:
+    """``node`` is an ``asc(…)`` / ``desc(…)`` sort item."""
+    return isinstance(node, AggCall) and node.agg.lower() in SORT_ITEMS and not (
+        node.args or node.kwargs or node.filter is not None or node.distinct or node.order)
+
+
+def rank_sort_keys(*, op: str, value: Any, keywords: Sequence[Tuple[str, Any]]) -> RankSortKeys:
+    """A rank-family call's sort keys from its positional ``value`` (``None`` when absent) and keywords."""
+    direction = [v for k, v in keywords if k == "direction"]
+    order_by = [v for k, v in keywords if k == "order_by"]
+    if not order_by:
+        if value is None:
+            raise TransformArgumentError(summary=f"Transform {op!r} requires the value to transform first.")
+        literal = direction[0].value if direction and isinstance(direction[0], Literal) else None
+        resolved = rank_direction(op=op, given=bool(direction), value=literal)
+        return RankSortKeys(values=(value,), descending=(resolved == "desc",))
+    if direction or value is not None:
+        raise order_by_conflict(op=op, positional=value is not None, direction=bool(direction))
+    items = order_by[0] if isinstance(order_by[0], tuple) else (order_by[0],)
+    if not items:
+        raise empty_order_by(op=op)
+    for item in items:
+        if not is_sort_item(item):
+            raise bare_sort_item(op=op, written=canonical_metric_text(item))
+    return RankSortKeys(values=tuple(i.source for i in items), descending=tuple(i.agg.lower() == "desc" for i in items))
+
+
+def order_by_items(call: TransformCall) -> Tuple[Any, ...]:
+    """The ``order_by=`` items of a rank-family call, as written (empty when it has none)."""
+    if call.op not in RANK_FAMILY_TRANSFORMS:
+        return ()
+    named = [*((a.name, a.value) for a in (call.input, *call.args) if isinstance(a, NamedArg)), *call.kwargs]
+    found = [v for k, v in named if k.lower() == "order_by"]
+    if not found:
+        return ()
+    return found[0] if isinstance(found[0], tuple) else (found[0],)
+
+
+def refuse_stray_sort_items(tree: Any) -> None:
+    """Refuse an ``asc(…)`` / ``desc(…)`` anywhere but a rank-family ``order_by=`` item."""
+    nodes = list(walk_parsed(tree))
+    items = {id(i) for n in nodes if isinstance(n, TransformCall) for i in order_by_items(n) if is_sort_item(i)}
+    for node in nodes:
+        if isinstance(node, AggCall) and node.agg.lower() in SORT_ITEMS and id(node) not in items:
+            raise sort_item_outside_order_by(written=canonical_metric_text(node))
 
 
 # Position of the count argument of the date-offset calls.

@@ -5702,9 +5702,10 @@ class SQLGenerator:
 
     def _rank_family_window(
         self, *, fn: Expression, metric: Expression, partition_by: Iterable[Expression], descending: bool,
-        ties: Sequence[Expression] = (),
+        later: Sequence[Expression] = (), ties: Sequence[Expression] = (),
     ) -> Expression:
-        """``CASE WHEN v IS NULL THEN NULL ELSE fn OVER (PARTITION BY …, <v-is-null flag> ORDER BY v) END``: NULL rows rank NULL, outside the others' window."""
+        """``CASE WHEN v IS NULL THEN NULL ELSE fn OVER (PARTITION BY …, <v-is-null flag> ORDER BY v, <later>) END``: NULL
+        first-key rows rank NULL, outside the others' window; ``later`` are the later sort keys' order items."""
         null_flag = exp.Case(
             ifs=[exp.If(this=exp.Is(this=metric.copy(), expression=exp.Null()), true=exp.Literal.number(1))],
             default=exp.Literal.number(0),
@@ -5713,6 +5714,7 @@ class SQLGenerator:
             this=fn,
             partition_by=[*(c.copy() for c in partition_by), null_flag],
             order=exp.Order(expressions=[self._window_ordered(metric.copy(), descending=descending),
+                                         *(o.copy() for o in later),
                                          *(self._window_ordered(t.copy()) for t in ties)]),
         )
         return exp.Case(
@@ -5779,13 +5781,18 @@ class SQLGenerator:
                 f"got {type(key).__name__}",
             )
 
-        metric = render_value_key(
-            key=key.input,
-            ctx=self._alias_render_ctx(
-                slot_id_by_key=slot_id_by_key,
-                available_alias_by_slot_id=available_alias_by_slot_id,
-            ),
+        render_ctx = self._alias_render_ctx(
+            slot_id_by_key=slot_id_by_key, available_alias_by_slot_id=available_alias_by_slot_id,
         )
+        metric = render_value_key(key=key.input, ctx=render_ctx)
+        # A later sort key's NULL sorts as the largest value (Ossie's default placement).
+        later = [
+            item for o, desc in zip(key.order, key.descending[1:], strict=True)
+            for item in self._dialect.window_order_item(
+                render_value_key(key=o, ctx=render_ctx), descending=desc, nulls_first=desc, range_frame=False,
+                range_offset=False, label=key_display(o),
+            )
+        ]
 
         time_col: Optional[Expression] = None
         if key.time_key is not None:
@@ -5903,14 +5910,14 @@ class SQLGenerator:
             # ntile splits ties: ordered by the cell too, so a cell's tile never depends on the plan.
             return self._rank_family_window(
                 fn=exp.Ntile(this=exp.Literal.number(n)), metric=metric,
-                partition_by=partition_by, descending=False,
+                partition_by=partition_by, descending=key.descending[0], later=later,
                 ties=[exp.column(available_alias_by_slot_id[sid], quoted=True) for sid in planned_query.grain or ()
                       if sid in available_alias_by_slot_id and slots_by_id[sid].phase == Phase.ROW],
             )
         if op in _RANK_WINDOW_FNS:
             return self._rank_family_window(
                 fn=_RANK_WINDOW_FNS[op](), metric=metric, partition_by=partition_by,
-                descending=kwarg_map.get("direction") == "desc",
+                descending=key.descending[0], later=later,
             )
         # Total-dispatch backstop: the 7 window ops above exhaust the vocabulary
         # minus the desugared change/change_pct and the two dedicated emitters.

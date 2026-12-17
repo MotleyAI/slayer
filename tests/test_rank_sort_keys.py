@@ -17,7 +17,7 @@ from slayer.core.scope import DatasetScope
 from slayer.core.syntax import parse_expr
 from slayer.engine.binding import bind_expr
 from slayer.ir.source_bundle import ResolvedSourceBundle
-from slayer.sql.naming import name_of_key, name_of_parsed
+from slayer.sql.naming import derived_key, name_of_key, name_of_parsed
 
 from tests._dev1847_fixtures import (
     _SALES_ROWS_WIDE,
@@ -445,11 +445,13 @@ class TestRefusals:
     @pytest.mark.parametrize("fields", _POSITIONS)
     async def test_malformed_in_every_position(self, engine, fields):
         msg = await _refused(engine, sales_q(**fields))
-        assert "asc(" in msg and "desc(" in msg, msg
+        assert "asc(" in msg, msg
+        assert "desc(" in msg, msg
 
     async def test_malformed_saved_metric(self, saved_malformed_engine):
         msg = await _refused(saved_malformed_engine, sales_q(dimensions=["sales.region"], metrics=["sales.saved_rank"]))
-        assert "asc(" in msg and "desc(" in msg, msg
+        assert "asc(" in msg, msg
+        assert "desc(" in msg, msg
 
     @pytest.mark.parametrize("fields", _OUTSIDE)
     async def test_asc_and_desc_outside_order_by(self, engine, fields):
@@ -466,7 +468,8 @@ class TestRefusals:
         with pytest.raises(core_errors.TransformInputError) as ei:
             await engine.execute(query, dry_run=True)
         msg = str(ei.value)
-        assert "'rank'" in msg and "product" in msg, msg
+        assert "'rank'" in msg, msg
+        assert "product" in msg, msg
         assert "refines the query grain" in msg, msg
 
 
@@ -524,7 +527,8 @@ class TestEmission:
         [window] = rank_windows(sql, dialect=dialect, later=1)
         assert window.fn == fn
         assert window.descending is first_desc
-        assert window.null_flag and window.null_guarded, sql
+        assert window.null_flag, sql
+        assert window.null_guarded, sql
         assert window.partition_sql == [], sql
         [later] = window.later
         assert "city" in later.sql, sql
@@ -571,7 +575,7 @@ class TestNaming:
         qualified = (formula.replace("amount", "sales.amount").replace("city", "sales.city")
                      .replace("region", "sales.region"))
         resp = await engine.execute(sales_q(dimensions=REGION_CITY, metrics=[qualified]))
-        assert f"sales.{name}" in resp.columns, resp.columns
+        assert derived_key(prefix=("sales",), name=name) in resp.columns, resp.columns
 
 
 # --------------------------------------------------------------------------- #

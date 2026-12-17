@@ -10,8 +10,8 @@ from pydantic import BaseModel, Field
 
 from slayer.core import syntax
 from slayer.core.deprecation import deprecated_input, raise_moved
-from slayer.core.direction import rank_direction
-from slayer.core.enums import BUILTIN_AGGREGATIONS, normalize_aggregation_name
+from slayer.core.direction import RANK_ORDER_KWARGS, spells_direction
+from slayer.core.enums import BUILTIN_AGGREGATIONS, RANK_FAMILY_TRANSFORMS, normalize_aggregation_name
 
 
 class _AggregatedMeasureRef(BaseModel):
@@ -88,6 +88,27 @@ def _split(args: tuple[Any, ...], kwargs: tuple[tuple[str, Any], ...]) -> tuple[
     return positional, named
 
 
+def _transform_kwarg(key: str, item: Any) -> tuple[str, Any]:
+    if key != "partition_by":
+        return key, _value(item)
+    if isinstance(item, syntax.ArrayLit):
+        values = item.elements
+    else:
+        values = item if isinstance(item, tuple) else (item,)
+    return key, [_path(v) for v in values]
+
+
+def _rank_ordering(*, op: str, sort: syntax.RankSortKeys) -> dict[str, Any]:
+    """A rank's ordering kwargs in the 1.x shape: ``order_by`` texts for several keys, else a spelled ``direction``."""
+    if len(sort.values) > 1:
+        return {"order_by": [f"{'desc' if d else 'asc'}({syntax.canonical_metric_text(v)})"
+                             for v, d in zip(sort.values, sort.descending, strict=True)]}
+    desc = sort.descending[0]
+    if not spells_direction(op=op, descending=desc):
+        return {}
+    return {"direction": "desc" if desc else "asc"}
+
+
 class _Projection:
     def __init__(self, *, original: str, agg_names: frozenset[str], custom: frozenset[str]) -> None:
         self.original = original
@@ -116,22 +137,17 @@ class _Projection:
         )
 
     def transform(self, node: syntax.TransformCall) -> _TransformField:
-        positional, named = _split(node.args, node.kwargs)
-        kwargs: dict[str, Any] = {}
-        direction: Any = None
-        for key, value in named:
-            if key == "direction":
-                direction = value
-            elif key == "partition_by":
-                values = value if isinstance(value, (tuple, syntax.ArrayLit)) else (value,)
-                kwargs[key] = [_path(v) for v in (values.elements if isinstance(values, syntax.ArrayLit) else values)]
-            else:
-                kwargs[key] = _value(value)
-        literal = direction.value if isinstance(direction, syntax.Literal) else None
-        resolved = rank_direction(op=node.op, given=direction is not None, value=literal)
-        if resolved is not None:
-            kwargs["direction"] = resolved
-        return _TransformField(transform=node.op, inner=self.spec(node.input),
+        written = node.input if isinstance(node.input, syntax.NamedArg) else None
+        positional, named = _split((*((written,) if written else ()), *node.args), node.kwargs)
+        rank_family = node.op in RANK_FAMILY_TRANSFORMS
+        kwargs = dict(_transform_kwarg(key, item) for key, item in named
+                      if not (rank_family and key in RANK_ORDER_KWARGS))
+        if not rank_family:
+            return _TransformField(transform=node.op, inner=self.spec(node.input),
+                                   args=[_value(a) for a in positional], kwargs=kwargs)
+        sort = syntax.rank_sort_keys(op=node.op, value=None if written else node.input, keywords=named)
+        kwargs.update(_rank_ordering(op=node.op, sort=sort))
+        return _TransformField(transform=node.op, inner=self.spec(sort.values[0]),
                                args=[_value(a) for a in positional], kwargs=kwargs)
 
     def spec(self, node: Any) -> _FieldSpec:
@@ -205,6 +221,7 @@ def _parse_formula(
     """``formula`` read by the 2.0 parser, as the 1.x result shape."""
     custom = frozenset(extra_agg_names or ())
     tree = _expanded(formula, dict(named_measures or {}), ())
+    syntax.refuse_stray_sort_items(tree)
     return _Projection(original=formula, agg_names=BUILTIN_AGGREGATIONS | custom, custom=custom).spec(tree)
 
 
