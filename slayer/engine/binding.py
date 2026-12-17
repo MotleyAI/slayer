@@ -151,6 +151,7 @@ from slayer.core.syntax import (
     WINDOW_FUNCTION_ARITIES,
     WindowCall,
     unwindowable_function,
+    unwindowable_reason,
     aggregation_reading,
     canonical_metric_text,
     classify_arguments,
@@ -661,8 +662,7 @@ def _bind_window(
         )
     if refused is not None:
         raise WindowFunctionError(
-            summary=f"`{refused}` cannot run under OVER: a window applies a ranking or offset function "
-            f"(ROW_NUMBER, RANK, LAG, …) or an Ossie aggregation (SUM, COUNT, AVG, MIN, MAX, …).",
+            summary=f"{unwindowable_reason(refused)}.",
             location=f"`{canonical_metric_text(parsed.function)}`",
             suggestion="Use one of those functions, or a SLayer transform over a metric.",
         )

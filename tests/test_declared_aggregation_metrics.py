@@ -216,7 +216,8 @@ async def test_a_metric_calling_an_aggregation_its_dataset_does_not_declare_load
         mdt_warning = (await model_metrics(engine))["mdt"].load_warning
         assert_names_owner(dt_warning)
         assert_names_owner(mdt_warning)
-        assert dt_warning is not None and mdt_warning is not None
+        assert dt_warning is not None
+        assert mdt_warning is not None
         assert dt_warning in await mcp_text(engine.storage, "inspect", reference=f"{DS}.orders.dt",
                                             entity_type="metric", compact=False)
         assert mdt_warning in await mcp_text(engine.storage, "inspect", reference="mdt", entity_type="metric",

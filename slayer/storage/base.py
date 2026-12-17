@@ -161,6 +161,7 @@ from slayer.storage.document_mapping import (
 from slayer.storage.document_upgrade import (
     expression_key_conflicts, fresh_document_text, fresh_expression, upgraded_document, uses_earlier_expression_key,
 )
+from slayer.storage.declared_aggregations import refuse_undeclared_aggregations
 from slayer.storage.model_metric_rules import DocumentScope, check_model_metric, metric_cycle
 from slayer.storage.array_agg_documents import ARRAY_AGG_HOLD_VERSION, held_collect_write, held_collects
 from slayer.storage.label_copy import LABEL_COPY_VERSION, copied_document, label_copy_write
@@ -1569,6 +1570,7 @@ class StorageBackend(ABC):
             check_portable_fields(dataset, datasets=list(peers.values()), ds_type=datasource.type)
         await self._validate_mode_a_placeholders(dataset)
         check_field_agg(dataset)
+        refuse_undeclared_aggregations(dataset, stored=stored, peers=peers)
         check_metric_fractions(dataset=dataset, peers=peers)
         validate_derived_fields(dataset=dataset, peers=peers, unloaded=frozenset(e.name for e in unloaded),
                                 dialect=dialect)
@@ -2455,6 +2457,7 @@ class StorageBackend(ABC):
                 [*other_metrics, *(m for m in kept_metrics if m.name.casefold() not in current.chained)],
                 datasets=members),
             metric_graph=metric_graph([*other_metrics, *kept_metrics]),
+            datasets={d.name.casefold(): d for d in members},
         )
         written = [MetricSpec(s, slayer_only=check_model_metric(name=s["name"], text=MetricSpec(s, slayer_only=False).text,
                                                                 scope=scope)) for s in specs]

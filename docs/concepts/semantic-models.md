@@ -103,7 +103,7 @@ Its expression reads like a query:
 
 Saving a model-scoped metric through SLayer refuses an unqualified field, a source column, a dataset of another document, a dataset metric without `AGG`, a circular definition, and a name equal to a reserved word, a library function or a dataset of the datasource.
 
-Ossie does not define a metric that reads another model-scoped metric, or an aggregate that reads several datasets. SLayer evaluates both, and stores them in the document's `SLAYER` entry rather than in its core `metrics`.
+Ossie does not define a metric that reads another model-scoped metric, an aggregate that reads several datasets, or a call to a [custom aggregation](datasets.md#custom-aggregations) a dataset of the document declares, such as `doubled_total(orders.amount)`. SLayer evaluates all three, and stores them in the document's `SLAYER` entry rather than in its core `metrics`.
 
 `inspect(reference="revenue_per_customer", entity_type="metric")` shows a model-scoped metric's expression, description, `ai_context`, owning document and any load warning; `datasets_summary` lists a datasource's model-scoped metrics, and search finds them as `<data_source>.<metric>`.
 
@@ -143,7 +143,10 @@ Settings Ossie has no place for travel in a `nonportable_extensions` entry with 
 A valid document can hold entities SLayer cannot evaluate yet:
 
 - an expression SLayer's expression reader cannot parse, such as the subquery `(SELECT 1)`;
-- a model-scoped metric reading a field unqualified or outside an aggregate;
+- a model-scoped metric reading a field unqualified or outside an aggregate (a call to an aggregation a dataset of the
+  document declares is an aggregate);
+- a metric calling an aggregation a dataset of the document declares where the dataset owning the aggregated value
+  does not declare it, or declares it ambiguously by case, or a model-scoped metric applying one under `OVER`;
 - a model-scoped aggregate naming no dataset, such as `COUNT(*)`;
 - a dataset-scoped metric evaluating a source measure with `AGG(source.measure)` where its source is no measure
   relation SLayer evaluates ([engine compliance](../interfaces/engine-compliance.md));
