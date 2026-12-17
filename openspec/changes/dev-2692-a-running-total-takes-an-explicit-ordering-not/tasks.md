@@ -29,7 +29,7 @@
 - [x] 4.1 Replace Axiom 11.3 in `architecture/semantics.arc42.md` with the wording of design.md Decision 9, verbatim; verify `poetry run la-arch-check` passes
 - [x] 4.2 `slayer/memories/help_content/04_transforms.md`: replace "Every transform except the rank family … needs a time dimension" and "`partition_by=` is accepted on the rank family only; other transforms partition by the query's dimensions" with the order and series rules, and add the Pareto query; verify the help-content tests pass
 - [x] 4.3 `docs/concepts/expressions.md`: the Pareto question ("how many customers account for 80% of last year's revenue?") as a worked example with `cumsum(…, order_by=…, partition_by=[])`, beside the existing `SUM … OVER` example; update the transform table rows; `docs/concepts/time.md` and the MCP / GraphQL reference text where they say a transform needs a time dimension; verify by grepping `docs/` for "needs a time dimension"
-- [ ] 4.4 Draft the reply for GitHub #578 (the `order_by=` spelling with SQL order items, and the `OVER` form that works on released versions) and show it to the user; post only on the user's go-ahead
+- [x] 4.4 Draft the reply for GitHub #578 (the `order_by=` spelling with SQL order items, and the `OVER` form that works on released versions) and show it to the user; post only on the user's go-ahead
 
 ## 5. Gates
 
