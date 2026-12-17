@@ -22,7 +22,7 @@ from slayer.core import query as core_query
 from slayer.core.enums import TimeGranularity
 from slayer.core.models import DatasetRelationship, DatasetMetric, SlayerDataset
 from slayer.core.query import DatasetExtension, SlayerQuery, TimeDimension
-from slayer.core.query_scoped_metric import UNLISTED_ATTRIBUTES
+from slayer.core.query_scoped_metric import UNEXPORTED_ATTRIBUTES, UNLISTED_ATTRIBUTES
 from slayer.engine.stage_ordering import topologically_order_stages
 from slayer.ir import source_bundle
 from slayer.mcp.server import create_mcp_server
@@ -103,8 +103,10 @@ class TestSchema:
         assert ext["required"] == ["dataset"]
         metric = ext["properties"]["metrics"]["anyOf"][0]["items"]
         assert metric["title"] == "DatasetMetric"
-        assert set(metric["properties"]) == set(DatasetMetric.model_fields) - UNLISTED_ATTRIBUTES
-        assert ext["properties"]["relationships"]["anyOf"][0]["items"] == {"$ref": "#/$defs/DatasetRelationship"}
+        assert set(metric["properties"]) == set(DatasetMetric.model_fields) - UNLISTED_ATTRIBUTES - UNEXPORTED_ATTRIBUTES
+        relationship = ext["properties"]["relationships"]["anyOf"][0]["items"]
+        assert relationship["title"] == "DatasetRelationship"
+        assert set(relationship["properties"]) == set(DatasetRelationship.model_fields) - UNEXPORTED_ATTRIBUTES
 
     def test_source_spec_is_defined_in_core_and_reused_by_ir(self) -> None:
         spec = core_query.SourceSpec
