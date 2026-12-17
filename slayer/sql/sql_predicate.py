@@ -24,6 +24,8 @@ import sqlglot
 from pydantic import BaseModel, Field
 from sqlglot import exp
 from sqlglot.errors import SqlglotError
+from sqlglot.tokenizer_core import TokenType
+from sqlglot.tokens import Tokenizer
 
 from slayer.core.names import qualified_reference
 
@@ -93,8 +95,32 @@ def _bare_field_refs(expression: str) -> list[str]:
     try:
         parsed = sqlglot.parse_one(expression)
     except (SqlglotError, ValueError):
-        return []
+        return _token_refs(expression)
     return [qualified_reference(*(p.name for p in col.parts)) for col in parsed.find_all(exp.Column)]
+
+
+def _token_refs(expression: str) -> list[str]:
+    """The dotted names of ``expression``'s tokens, a call's head skipped: the references of SQL that generic SQL does
+    not parse (a dialect operator such as ``@>``)."""
+    try:
+        tokens = Tokenizer().tokenize(expression)
+    except SqlglotError:
+        return []
+    names = (TokenType.VAR, TokenType.IDENTIFIER)
+    refs: list[str] = []
+    i = 0
+    while i < len(tokens):
+        if tokens[i].token_type not in names:
+            i += 1
+            continue
+        parts = [tokens[i].text]
+        while i + 2 < len(tokens) and tokens[i + 1].token_type is TokenType.DOT and tokens[i + 2].token_type in names:
+            parts.append(tokens[i + 2].text)
+            i += 2
+        i += 1
+        if i >= len(tokens) or tokens[i].token_type is not TokenType.L_PAREN:
+            refs.append(qualified_reference(*parts))
+    return refs
 
 
 def parse_sql_predicate(expression: str) -> ParsedFilter:

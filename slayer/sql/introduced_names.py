@@ -34,48 +34,68 @@ def _introduced(statement: Expression) -> Iterator[Any]:
     for table_alias in statement.find_all(exp.TableAlias):
         yield table_alias.this
         yield from table_alias.columns
-    for scope in traverse_scope(statement):
-        yield from _references(scope)
+    outputs: dict[int, set[str]] = {}
+    for scope in traverse_scope(statement):  # inner scopes first
+        yield from _references(scope, outputs=outputs)
 
 
-def _references(scope: Scope) -> Iterator[Any]:
-    """The identifiers of ``scope`` naming an introduced name: a CTE read by name, a qualifier naming an alias, and a
-    column of a derived source or of the select's own aliases."""
+def _references(scope: Scope, *, outputs: dict[int, set[str]]) -> Iterator[Any]:
+    """The identifiers of ``scope`` naming an introduced name (a CTE read by name, a qualifier naming an alias, a
+    column of a derived source's or the select's own introduced outputs); records the scope's own outputs."""
     for table in scope.tables:
         if not table.args.get("db") and isinstance(_source(scope, table.name), Scope):
             yield table.this
-    own: set[str] = set(getattr(scope.expression, "named_selects", ()))
-    for column in _alias_reads(scope.expression, own=own):
-        yield column.this
-    derived = [s for s in scope.sources.values() if isinstance(s, Scope)]
-    for column in scope.columns:
-        yield from _column_references(column, scope=scope, own=own, derived=derived)
+    renamed: set[int] = set()
+    for read in scope.columns:
+        for identifier in _read_references(read, scope=scope, outputs=outputs):
+            if identifier is read.this:
+                renamed.add(id(read))
+            yield identifier
+    own = _aliased(scope.expression) | {
+        e.name for e in getattr(scope.expression, "selects", ()) if isinstance(e, exp.Column) and id(e) in renamed}
+    outputs[id(scope.expression)] = own
+    for read in _alias_reads(scope.expression, own=own):
+        yield read.this
 
 
-def _column_references(column: exp.Column, *, scope: Scope, own: set[str], derived: list[Scope]) -> Iterator[Any]:
-    """``column``'s identifiers that name an introduced name."""
-    qualifier = column.args.get("table")
+def _read_references(read: exp.Column, *, scope: Scope, outputs: dict[int, set[str]]) -> Iterator[Any]:
+    """``read``'s identifiers that name an introduced name; a read of a physical source keeps its name."""
+    qualifier = read.args.get("table")
     if qualifier is None:
-        if column.name in own or any(column.name in _selects(s) for s in derived):
-            yield column.this
+        if any(read.name in _outputs(s, outputs) for s in scope.sources.values() if isinstance(s, Scope)):
+            yield read.this
         return
-    if column.args.get("db"):
+    if read.args.get("db"):
         return
-    source = _source(scope, column.table)
+    source = _source(scope, read.table)
     if isinstance(source, Scope):
-        yield column.this
+        if read.name in _outputs(source, outputs):
+            yield read.this
         yield qualifier
-    elif isinstance(source, exp.Table) and source.alias:
-        yield qualifier
+    elif source is not None and not (isinstance(source, exp.Table) and not source.alias):
+        yield qualifier  # an alias SLayer gave a table or a table function
+
+
+def _outputs(scope: Scope, outputs: dict[int, set[str]]) -> set[str]:
+    """The introduced output names of a derived source (a set operation: its first branch's)."""
+    query = scope.expression
+    while isinstance(query, exp.SetOperation):
+        query = query.left
+    return outputs.get(id(query), _aliased(query))
 
 
 def _alias_reads(select: Any, *, own: set[str]) -> Iterator[exp.Column]:
-    """The unqualified ORDER BY and GROUP BY columns of ``select`` naming one of its own select aliases."""
+    """The unqualified ORDER BY and GROUP BY columns of ``select`` naming one of its own outputs."""
     for key in ("order", "group"):
         clause = select.args.get(key) if isinstance(select, exp.Select) else None
         if clause is not None:
             yield from (c for c in clause.find_all(exp.Column)
                         if not c.args.get("table") and c.name in own and c.find_ancestor(exp.Select) is select)
+
+
+def _aliased(query: Any) -> set[str]:
+    """The output names ``query`` gives with ``AS``."""
+    return {e.alias for e in getattr(query, "selects", ()) if isinstance(e, exp.Alias)}
 
 
 def _source(scope: Optional[Scope], name: str) -> Any:
@@ -85,7 +105,3 @@ def _source(scope: Optional[Scope], name: str) -> Any:
             return scope.sources[name]
         scope = scope.parent
     return None
-
-
-def _selects(scope: Scope) -> set[str]:
-    return set(getattr(scope.expression, "named_selects", ()))

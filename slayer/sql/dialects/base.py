@@ -3382,15 +3382,16 @@ class SqlDialect(BaseModel):
 _MixinBase = SqlDialect if TYPE_CHECKING else object
 
 
+#: The characters an introduced name holding one of is encoded for (``encode_alias``).
+_ENCODED_CHARS = frozenset('.%"')
+
+
 class DottedAliasManglingMixin(_MixinBase):
     """Shared ``.``-to-``___`` alias mangling for BigQuery / T-SQL.
 
     Mix in before ``SqlDialect`` so the base length pass runs first.
     """
 
-    dotted_alias_re: ClassVar[re.Pattern[str]]
-    alias_quote_open: ClassVar[str]
-    alias_quote_close: ClassVar[str]
 
     def fit_alias(self, name: str) -> str:
         """Fit against the post-mangle length; the result stays dotted."""
@@ -3407,11 +3408,10 @@ class DottedAliasManglingMixin(_MixinBase):
     ) -> tuple[Expression, frozenset[str]]:
         """Each name the statement introduces, and each reference to one, length-fitted then encoded; a physical
         table, and a column read from one, keep their names."""
-        q_open, q_close = self.alias_quote_open, self.alias_quote_close
         owner: dict[str, str] = {}
 
         def rename(name: str) -> Optional[str]:
-            if not self.dotted_alias_re.fullmatch(f"{q_open}{name}{q_close}"):
+            if not _ENCODED_CHARS.intersection(name):
                 return None
             emitted = encode_alias(name) if name in exempt else self.emit_alias(name)
             prior = owner.setdefault(emitted, name)

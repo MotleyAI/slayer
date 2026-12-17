@@ -1718,11 +1718,13 @@ def _merged_metrics(bound: List[_BoundMetric]) -> List[DeclaredMetric]:
 
 
 def _entry_reads(entries: List[EntryNames]) -> List[List[int]]:
-    """Per entry, the other entries whose names its text reads (a dotted name possibly a field: read too)."""
+    """Per entry, the other entries whose names its text reads (a dotted name possibly a field: read too); a name
+    spelling a reference its own entry reads names that reference, not the entry."""
     spellings = [_reference_spellings(e.text) for e in entries]
+    names = [tuple(n for n in e.segments if n not in {parts for parts, _ in spellings[j]}) for j, e in enumerate(entries)]
     return [
-        [j for j, other in enumerate(entries) if j != i and other.names and any(
-            _reads_name(parts, quoted=quoted, names=other.segments) for parts, quoted in spellings[i])]
+        [j for j in range(len(entries)) if j != i and names[j] and any(
+            _reads_name(parts, quoted=quoted, names=names[j]) for parts, quoted in spellings[i])]
         for i in range(len(entries))
     ]
 
@@ -1789,21 +1791,21 @@ def _entry_label(entry: EntryNames, *, query: SlayerQuery) -> str:
 
 
 def _bind_entry(
-    e: EntryNames, *, query: SlayerQuery, scope: DatasetScope, bundle: ResolvedSourceBundle, names: QueryNames,
-    aliases: Mapping[str, ParsedExpr], dims: Dict[int, Any], tds: Dict[int, "_BoundTimeDimension"],
+    e: EntryNames, *, item: Any, query: SlayerQuery, scope: DatasetScope, bundle: ResolvedSourceBundle,
+    names: QueryNames, aliases: Mapping[str, ParsedExpr], dims: Dict[int, Any], tds: Dict[int, "_BoundTimeDimension"],
     metrics: Dict[int, "_BoundMetric"],
 ) -> ValueKey:
-    """Entry ``e`` bound into its kind's table; the value it reads."""
+    """Entry ``e`` (the query's input ``item``) bound into its kind's table; the value it reads."""
     if e.kind == "dimension":
-        dims[e.index] = _declared_dimension(e.index, (query.dimensions or [])[e.index], query=query, scope=scope,
-                                            bundle=bundle, names=names, aliases=aliases)
+        dims[e.index] = _declared_dimension(e.index, item, query=query, scope=scope, bundle=bundle, names=names,
+                                            aliases=aliases)
         return dims[e.index][0].bound.value_key
     if e.kind == "time_dimension":
-        tds[e.index] = _bound_time_dimension(e.index, (query.time_dimensions or [])[e.index], query=query,
-                                             scope=scope, bundle=bundle, names=names, aliases=aliases)
+        tds[e.index] = _bound_time_dimension(e.index, item, query=query, scope=scope, bundle=bundle, names=names,
+                                             aliases=aliases)
         return tds[e.index].bound.value_key
-    metrics[e.index] = _bound_metric(e.index, (query.metrics or [])[e.index], query=query, scope=scope,
-                                     bundle=bundle, names=names, aliases=aliases)
+    metrics[e.index] = _bound_metric(e.index, item, query=query, scope=scope, bundle=bundle, names=names,
+                                     aliases=aliases)
     return metrics[e.index].declared.bound.value_key
 
 
@@ -1824,11 +1826,13 @@ def _declared_metrics_from_query(
     tds: Dict[int, _BoundTimeDimension] = {}
     metrics: Dict[int, _BoundMetric] = {}
     declarations: Dict[int, Tuple[EntryNames, str, Any]] = {}
+    inputs: Dict[str, List[Any]] = {"dimension": list(query.dimensions or ()), "metric": list(query.metrics or ()),
+                                     "time_dimension": list(query.time_dimensions or ())}
     for k in _binding_order(entries, _entry_reads(entries)):
         e = entries[k]
         aliases = cast(Mapping[str, ParsedExpr], naming.get((e.kind, e.index), {}))
-        value = _bind_entry(e, query=query, scope=scope, bundle=bundle, names=names, aliases=aliases, dims=dims,
-                            tds=tds, metrics=metrics)
+        value = _bind_entry(e, item=inputs[e.kind][e.index], query=query, scope=scope, bundle=bundle, names=names,
+                            aliases=aliases, dims=dims, tds=tds, metrics=metrics)
         label = _entry_label(e, query=query)
         names = names.with_entry(e.segments, entry=label, value=value)
         declarations[k] = (e, label, value)

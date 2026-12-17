@@ -11,18 +11,22 @@ import re
 import warnings
 from collections.abc import AsyncGenerator, Generator, Sequence
 from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 import pydantic
 import pytest
 import pytest_asyncio
+from sqlglot import exp
 
 from slayer.core.errors import NameCollisionError, OssieQueryError
-from slayer.core.models import DatasourceConfig
+from slayer.core.enums import DataType
+from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
 from slayer.core.query import QueryDimension, QueryMetric, SlayerQuery, TimeDimension
 from slayer.core.warnings import SlayerWarning
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
+from slayer.sql.dialects import get_dialect
 from slayer.sql.naming import fold_name
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._dev2217_fixtures import STRICT
@@ -430,3 +434,34 @@ async def test_an_encoding_dialect_keeps_physical_names(
     assert response.sql is not None
     assert [s for s in physical if s not in response.sql] == [], response.sql
     assert [s for s in encoded if s not in response.sql] == [], response.sql
+
+
+@pytest.mark.parametrize(("ds_type", "source", "physical"), [
+    ("mssql", "SELECT [Discount %] FROM [t%1]", "[Discount %]"),
+    ("bigquery", "SELECT `Discount %` FROM `t%1`", "`Discount %`"),
+])
+async def test_an_unqualified_column_of_source_sql_keeps_its_name(
+    tmp_path: Path, ds_type: str, source: str, physical: str,
+) -> None:
+    """A column the dataset's own SQL reads unqualified is a physical name, not an alias."""
+    storage = YAMLStorage(base_dir=str(tmp_path))
+    await storage.save_datasource(DatasourceConfig(name=DS, type=ds_type, host="h", database="p.ds"))
+    await storage.save_dataset(SlayerDataset(name="s", sql=source, data_source=DS, fields=[
+        DatasetField(name="d", expression=quoted("Discount %"), datatype=DataType.INTEGER)]), _validate=False)
+    engine = SlayerQueryEngine(storage=storage)
+    try:
+        response = await engine.execute({"population": "s", "dimensions": ["s.d"]}, dry_run=True)
+    finally:
+        await engine.aclose()
+    assert response.sql is not None
+    assert response.sql.count(physical) >= 2, response.sql
+    assert "Discount %25" not in response.sql, response.sql
+
+
+def test_a_read_qualified_by_an_unnest_alias_is_encoded() -> None:
+    """BigQuery's parser splits a dotted backticked qualifier, so the statement is built as SLayer builds it."""
+    q = partial(exp.to_identifier, quoted=True)
+    tree = (exp.select(exp.alias_(exp.Column(this=q("value"), table=q("u.e")), q("o.v"))).from_("t")
+            .join(exp.Unnest(expressions=[exp.column("arr", "t")], alias=exp.TableAlias(columns=[q("u.e")]))))
+    encoded, _ = get_dialect("bigquery").encode_names(tree)
+    assert encoded.sql(dialect="bigquery") == "SELECT `u___e`.`value` AS `o___v` FROM t, UNNEST(t.arr) AS `u___e`"

@@ -56,6 +56,7 @@ SQL_TOKENIZE_ALLOWED = {
     "importers/aggregates.py": "source-dialect measure SQL, counting ARRAY_AGG operands",
     "sql/render/parse.py": "dialect SQL being rendered",
     "sql/reserved_keywords.py": "dialect SQL being rendered",
+    "sql/sql_predicate.py": "SQL-mode predicates generic SQL does not parse (a dialect operator such as @>)",
     "sql/sql_template.py": "SQL templates with {name} placeholders",
 }
 #: Mode B re-tokenisers still to move onto the parse tree.
