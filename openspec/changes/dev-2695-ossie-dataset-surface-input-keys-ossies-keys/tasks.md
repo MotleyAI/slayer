@@ -29,6 +29,7 @@
 - [x] 3.5 Ingestion and drift (`live_schema/ingestion.py`, `live_schema/schema_drift.py`): composite unique keys; key dropped with a vanished member.
 - [x] 3.6 Rendering and catalogs: `inspect`, search, facade, Flight, GraphQL, SLayer SQL.
 - [x] 3.7 Edit paths: `edit_dataset` key arguments and member removal, the engine's dataset edits, source switches through `source`.
+- [x] 3.8 Save refuses a query-backed dataset's declared key that its backing query does not determine (decision 23); MCP `create_dataset(query=...)` passes every dataset argument through.
 
 ## 4. Surfaces
 

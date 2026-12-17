@@ -35,3 +35,19 @@ SHALL drop that key.
 - **WHEN** a dataset recording `[customer_id]` as enforced is saved with field `customer_id`
   reading another column, or a computed expression
 - **THEN** the stored dataset no longer records `[customer_id]` as enforced
+
+## ADDED Requirements
+
+### Requirement: A query-backed dataset's keys come from its backing query
+Saving a dataset backed by a backing query SHALL refuse a `primary_key` or `unique_keys` entry that is not one of
+the keys its backing query determines, naming the entry. The stored dataset SHALL carry the keys its backing query
+determines.
+
+#### Scenario: A key the backing query does not determine is refused
+- **WHEN** a dataset backed by a query grouped by `status` is saved with `primary_key: [amount_sum]`
+- **THEN** the save fails naming `[amount_sum]`
+
+#### Scenario: A key the backing query determines is kept
+- **WHEN** a dataset backed by a query grouped by `status` is saved with `primary_key: [status]`, or is loaded and
+  saved again
+- **THEN** the save succeeds and the stored dataset carries the keys its backing query determines

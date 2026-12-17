@@ -46,6 +46,7 @@ Facts the plan rests on (surveyed 2026-12-16):
 20. **Every SLayer call site and test is respelled to the Ossie keys; files testing the old spellings keep them as input dicts.** Weighed: a typed constructor declaring the old keywords as deprecated. Taken because the type checker refuses an undeclared keyword, and restating every field in a signature until 3.0 costs more than one respelling. `(user)`
 21. **Payload version 5** — rejected `(codex)`: decision 6; the freeze corpus holds no flag-carrying member and gains the two new keys.
 22. **A REST freshness contract for bodies carrying `version`** — rejected `(codex)`: "stored = carries `version`" is the DEV-1607 ruling.
+23. **A query-backed dataset's keys are the ones its backing query determines; a declared key it does not determine is refused at save.** Weighed: keeping declared keys beside the derived ones, and an MCP-only refusal. Taken because a declared key on a derived dataset is an unverified claim that determination and fan-out-safe aggregation would trust, and the save otherwise replaced it silently on every surface. `(user)`
 
 ## Risks / Trade-offs
 

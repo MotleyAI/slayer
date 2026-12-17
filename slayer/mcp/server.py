@@ -1169,6 +1169,10 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
                     variables=variables,
                     access_tags=access_tags,
                     warnings_out=notes,
+                    attributes=_build_dict(
+                        primary_key=primary_key, unique_keys=unique_keys, ai_context=ai_context,
+                        nonportable_extensions=nonportable_extensions, meta=meta, semantic_model=semantic_model,
+                    ),
                 )
             except _DB_FAILURES as e:
                 raise _db_tool_failure(e) from e

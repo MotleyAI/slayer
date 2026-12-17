@@ -546,6 +546,8 @@ This saves the query structure in `dataset.source_queries`, saves any defaults i
 
 `create_dataset_from_query` accepts a single `SlayerQuery` or a list of stages; for multi-stage queries, every non-final stage must have a `name` so it can be referenced. Stages form a DAG: any stage may use a *prior* named sibling as `population` or as `relationships.to`. Forward and self references are rejected.
 
+A query-backed dataset's keys are the ones its backing query determines (its grouped dimensions, for one); a save refuses a `primary_key` or `unique_keys` entry the backing query does not determine.
+
 ### Three ways to use a saved query
 
 Run the backing query directly by name — returns the final-stage result:

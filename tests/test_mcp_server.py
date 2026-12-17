@@ -1548,6 +1548,45 @@ class TestCreateModel:
         assert "amount" in (await _dry_run_sql(storage, "summary")).lower()
         assert persisted.fields, "MCP create_dataset(query=...) must populate fields"
 
+    async def test_create_from_query_keeps_keys_and_ossie_attributes(
+        self, mcp_server, storage: YAMLStorage
+    ) -> None:
+        await storage.save_datasource(DatasourceConfig(name="test", type="sqlite", database=":memory:"))
+        await storage.save_dataset(SlayerDataset(
+            name="orders", source="t", data_source="test",
+            fields=[DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
+                    DatasetField(name="status", expression="status", datatype=DataType.STRING)],
+        ))
+        extensions = [{"vendor_name": "ACME", "data": {"k": 1}}]
+        result = await _call(mcp_server, name="create_dataset", arguments={
+            "name": "summary",
+            "query": {"population": "orders", "dimensions": ["orders.status"], "metrics": ["sum(orders.amount)"]},
+            "primary_key": ["status"], "ai_context": "per status",
+            "nonportable_extensions": extensions, "meta": {"owner": "ops"},
+        })
+        assert "Error" not in result, result
+        persisted = await storage.get_dataset("summary")
+        assert persisted is not None
+        assert persisted.key_sets == [["status"]]
+        assert (persisted.ai_context, persisted.nonportable_extensions, persisted.meta) == (
+            "per status", extensions, {"owner": "ops"})
+
+    async def test_create_from_query_refuses_an_undetermined_key(self, mcp_server, storage: YAMLStorage) -> None:
+        await storage.save_datasource(DatasourceConfig(name="test", type="sqlite", database=":memory:"))
+        await storage.save_dataset(SlayerDataset(
+            name="orders", source="t", data_source="test",
+            fields=[DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
+                    DatasetField(name="status", expression="status", datatype=DataType.STRING)],
+        ))
+        result = await _call(mcp_server, name="create_dataset", arguments={
+            "name": "summary",
+            "query": {"population": "orders", "dimensions": ["orders.status"], "metrics": ["sum(orders.amount)"]},
+            "primary_key": ["amount_sum"],
+        })
+        assert "DatasetKeyError" in result, result
+        assert "amount_sum" in result, result
+        assert await storage.get_dataset("summary") is None
+
 
 class TestEditModel:
     """Tests for the edit_dataset MCP tool with upsert semantics."""

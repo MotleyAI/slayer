@@ -39,6 +39,7 @@ from slayer.core.enums import (
 )
 from slayer.core.ossie_conformance import parse_conformance, parse_result_binding
 from slayer.core.errors import (
+    DatasetKeyError,
     MeasureCatalogError,
     UnevaluableEntityError,
     QueryBackedMetricError,
@@ -550,6 +551,18 @@ def _check_view_metrics(dataset: SlayerDataset, *, fields: List[str]) -> None:
         if problem is not None:
             raise QueryBackedMetricError(dataset=dataset.name, metric=metric.name or metric.text, reason=problem,
                                          fields=fields)
+
+
+def _refuse_undetermined_keys(dataset: SlayerDataset, *, determined: List[List[str]]) -> None:
+    """A ``DatasetKeyError`` for a key of query-backed ``dataset`` that its backing query does not determine."""
+    keys = {frozenset(k) for k in determined}
+    given = [("primary_key", list(dataset.primary_key))] if dataset.primary_key else []
+    given += [(f"unique_keys[{i}]", list(k)) for i, k in enumerate(dataset.unique_keys)]
+    for label, members in given:
+        if frozenset(members) not in keys:
+            raise DatasetKeyError(dataset=dataset.name, key=label, members=members,
+                                  reason="its backing query does not determine it",
+                                  suggestion="declare only a key the backing query determines, or none")
 
 
 def _stored_rows(bundle: ResolvedSourceBundle) -> ResolvedSourceBundle:
@@ -4026,6 +4039,7 @@ class SlayerQueryEngine:
         save: bool = True,
         access_tags: Optional[List[str]] = None,
         warnings_out: Optional[List[SlayerWarning]] = None,
+        attributes: Optional[Dict[str, Any]] = None,
     ) -> SlayerDataset:
         """Synchronous wrapper for create_dataset_from_query()."""
 
@@ -4038,6 +4052,7 @@ class SlayerQueryEngine:
                 save=save,
                 access_tags=access_tags,
                 warnings_out=warnings_out,
+                attributes=attributes,
             )
         )
 
@@ -4140,20 +4155,23 @@ class SlayerQueryEngine:
         save: bool = True,
         access_tags: Optional[List[str]] = None,
         warnings_out: Optional[List[SlayerWarning]] = None,
+        attributes: Optional[Dict[str, Any]] = None,
     ) -> SlayerDataset:
-        """Create a query-backed dataset; cache fields come from a save-time dry-run, ``save=False`` skips persisting."""
+        """Create a query-backed dataset; cache fields come from a save-time dry-run, ``save=False`` skips persisting;
+        ``attributes``: further dataset attributes (keys, ``ai_context``, ``meta``, ...)."""
         raw = query if isinstance(query, list) else [query]
         with one_document():
             stages: List[SlayerQuery | SetQuery] = [query_list_entry(q) for q in raw]
         if not save:
             stages = await qualified_input(stages, storage=self.storage, data_source=None, deprecations_out=[])
-        dataset = SlayerDataset(
-            name=name,
-            description=description,
-            source_queries=stages,
-            query_variables=variables or {},
-            access_tags=access_tags or [],
-        )
+        dataset = SlayerDataset.model_validate({
+            **(attributes or {}),
+            "name": name,
+            "description": description,
+            "source_queries": stages,
+            "query_variables": variables or {},
+            "access_tags": access_tags or [],
+        })
         if save:
             return await self.save_dataset(dataset, warnings_out=warnings_out)
         return await self._validate_and_populate_cache(dataset)
@@ -4488,6 +4506,7 @@ class SlayerQueryEngine:
         dataset = await self._pin_populations(dataset=dataset, prefer_data_source=None)
         virtual = await self._expand_query_backed_dataset(dataset=dataset, notices_out=notices_out)
         _check_view_metrics(dataset, fields=[c.name for c in virtual.fields])
+        _refuse_undetermined_keys(dataset, determined=virtual.key_sets)
         return dataset.model_copy(update={
             "fields": list(virtual.fields),
             "primary_key": list(virtual.primary_key),
