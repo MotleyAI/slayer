@@ -82,7 +82,7 @@ async def engine() -> AsyncIterator[SlayerQueryEngine]:
 
     def _base_cols():
         return [
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="status", datatype=DataType.STRING),
             DatasetField(name="amount", datatype=DataType.FLOAT),
@@ -94,6 +94,7 @@ async def engine() -> AsyncIterator[SlayerQueryEngine]:
             name="orders_big",
             source="orders",
             data_source="prod",
+            primary_key=["id"],
             fields=[
                 *_base_cols(),
                 DatasetField(name="big_order", expression="amount > 5", datatype=DataType.BOOLEAN),
@@ -107,6 +108,7 @@ async def engine() -> AsyncIterator[SlayerQueryEngine]:
             name="orders_eu",
             source="orders",
             data_source="prod",
+            primary_key=["id"],
             fields=[
                 *_base_cols(),
                 DatasetField(
@@ -127,6 +129,7 @@ async def engine() -> AsyncIterator[SlayerQueryEngine]:
             name="orders_base",
             source="orders",
             data_source="prod",
+            primary_key=["id"],
             fields=_base_cols(),
             filters=["status = 'paid'"],
         )
@@ -137,6 +140,7 @@ async def engine() -> AsyncIterator[SlayerQueryEngine]:
             name="orders_win",
             source="orders",
             data_source="prod",
+            primary_key=["id"],
             fields=[
                 *_base_cols(),
                 DatasetField(
@@ -155,6 +159,7 @@ async def engine() -> AsyncIterator[SlayerQueryEngine]:
             name="orders_meas",
             source="orders",
             data_source="prod",
+            primary_key=["id"],
             fields=_base_cols(),
             metrics=[DatasetMetric(expression="sum(amount)", name="tot")],
             filters=["orders_meas.tot > 100"],

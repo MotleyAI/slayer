@@ -160,8 +160,8 @@ class TestPersistence:
 
     def test_rejects_an_unknown_kind(self) -> None:
         with pytest.raises(ValidationError):
-            SlayerDataset(
-                name="m", source="t", data_source="ds", source_kind="temp_table"
+            SlayerDataset.model_validate(
+                {"name": "m", "source": "t", "data_source": "ds", "source_kind": "temp_table"}
             )
 
 

@@ -122,12 +122,14 @@ class TestModelCollision:
         assert exc_info.value.existing_id == "orders"
         assert exc_info.value.data_source == "db"
         loaded = await storage.get_dataset("orders", data_source="db")
+        assert loaded is not None
         assert loaded.source_table() == "first"
 
     async def test_exact_resave_upserts(self, storage: YAMLStorage) -> None:
         await storage.save_dataset(_dataset("orders", table="first"))
         await storage.save_dataset(_dataset("orders", table="second"))
         loaded = await storage.get_dataset("orders", data_source="db")
+        assert loaded is not None
         assert loaded.source_table() == "second"
 
     async def test_same_name_in_other_datasource_ok(
@@ -206,6 +208,7 @@ class TestSqliteAllowsCaseVariants:
         await save_in_own_model(sqlite_storage, _dataset("Orders", table="upper"), model="upper")
         low = await sqlite_storage.get_dataset("orders", data_source="db")
         up = await sqlite_storage.get_dataset("Orders", data_source="db")
+        assert low is not None and up is not None
         assert low.source_table() == "lower"
         assert up.source_table() == "upper"
 
@@ -313,7 +316,7 @@ class TestMigrationPreChecks:
             for fname, ds in (("a.yaml", "DB"), ("b.yaml", "db")):
                 with open(os.path.join(models_dir, fname), "w") as f:
                     yaml.safe_dump(
-                        {"name": fname[:-5], "data_source": ds, "sql_table": "t"},
+                        {"name": fname[:-5], "data_source": ds, "source": "t"},
                         f,
                     )
             with pytest.raises(ValueError, match="differs only by case"):
@@ -326,11 +329,11 @@ class TestMigrationPreChecks:
             os.makedirs(os.path.join(models_dir, "db"))
             with open(os.path.join(models_dir, "db", "Orders.yaml"), "w") as f:
                 yaml.safe_dump(
-                    {"name": "Orders", "data_source": "db", "sql_table": "t"}, f,
+                    {"name": "Orders", "data_source": "db", "source": "t"}, f,
                 )
             with open(os.path.join(models_dir, "orders.yaml"), "w") as f:
                 yaml.safe_dump(
-                    {"name": "orders", "data_source": "db", "sql_table": "t"}, f,
+                    {"name": "orders", "data_source": "db", "source": "t"}, f,
                 )
             with pytest.raises(ValueError, match="differs only by case"):
                 YAMLStorage(base_dir=tmpdir)

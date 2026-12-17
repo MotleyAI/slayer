@@ -48,10 +48,10 @@ def _standalone(name: str, *relationships: DatasetRelationship) -> SlayerDataset
             "invoices": ["order_id", "customer_id", "status"]}[name]
     metrics = {"orders": [DatasetMetric(name="total_revenue", expression="sum(amount)")],
                "invoices": [DatasetMetric(name="invoice_count", expression="count(*)")]}.get(name, [])
-    fields = [DatasetField(name=key, datatype=DataType.STRING, primary_key=(i == 0)) for i, key in enumerate(keys)]
+    fields = [DatasetField(name=key, datatype=DataType.STRING) for key in keys]
     if name == "orders":
         fields.append(DatasetField(name="amount", datatype=DataType.INTEGER))
-    return SlayerDataset(name=name, source=name, data_source=DS, fields=fields, metrics=metrics,
+    return SlayerDataset(name=name, source=name, data_source=DS, primary_key=keys[:1], fields=fields, metrics=metrics,
                          relationships=list(relationships))
 
 

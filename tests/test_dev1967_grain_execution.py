@@ -35,7 +35,7 @@ def _by(resp, key: str, value: str) -> dict:
 
 
 def _flags(dataset: SlayerDataset) -> dict:
-    return {c.name: (c.primary_key, c.unique) for c in dataset.fields}
+    return {c.name: (c.name in dataset.primary_key, [c.name] in dataset.unique_keys) for c in dataset.fields}
 
 
 C_BY_ID = {

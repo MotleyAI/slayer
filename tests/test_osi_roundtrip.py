@@ -232,8 +232,9 @@ def _meta(meta: dict[str, Any] | None) -> dict[str, Any]:
 
 
 def _field_shape(dataset: SlayerDataset) -> dict[str, tuple]:
-    return {c.name: (c.expression, c.datatype, c.primary_key, c.unique, c.label, c.description, c.hidden, c.format,
-                     c.granularity, c.time_zone, c.allowed_aggregations, c.filter, _meta(c.meta))
+    return {c.name: (c.expression, c.datatype, c.name in dataset.primary_key, [c.name] in dataset.unique_keys,
+                     c.label, c.description, c.hidden, c.format, c.granularity, c.time_zone, c.allowed_aggregations,
+                     c.filter, _meta(c.meta))
             for c in dataset.fields}
 
 

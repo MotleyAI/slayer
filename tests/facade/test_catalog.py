@@ -29,12 +29,14 @@ def _dataset(
     hidden: bool = False,
     sql: str | None = None,
     description: str | None = None,
+    primary_key: list[str] | None = None,
 ) -> SlayerDataset:
     return SlayerDataset(
         name=name,
         data_source=data_source,
         source=sql or name,
         fields=fields or [],
+        primary_key=primary_key or [],
         metrics=metrics or [],
         aggregations=aggregations or [],
         relationships=relationships or [],
@@ -69,8 +71,9 @@ def test_empty_catalog_lists_no_schema(tmp_path: Path) -> None:
 def test_single_table_lists_its_fields_and_nothing_generated(tmp_path: Path) -> None:
     model = _dataset(
         name="orders",
+        primary_key=["id"],
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="revenue", datatype=DataType.FLOAT),
             DatasetField(name="status", datatype=DataType.STRING),
             DatasetField(name="ordered_at", datatype=DataType.DATETIME),
@@ -136,15 +139,17 @@ def test_a_related_datasets_fields_are_not_columns(tmp_path: Path) -> None:
     )
     customers = _dataset(
         name="customers",
+        primary_key=["id"],
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="region_id", datatype=DataType.INTEGER),
         ],
         relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
     )
     regions = _dataset(
         name="regions",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        primary_key=["id"],
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="name", datatype=DataType.STRING)],
     )
     with served(tmp_path, {"ds1": [orders, customers, regions]}) as catalog:

@@ -76,7 +76,7 @@ async def test_query_backed_model_reads_its_own_datasource(env, tmp_path: Path) 
     other = (await make_env(tmp_path / "other", datasource="aaa")).model_copy(update={"store": env.store})
     storage = YAMLStorage(base_dir=str(env.store))
     await storage.save_datasource(other.config)
-    await save(other, orders(sql_table=None, sql="SELECT * FROM orders WHERE amount > 1000", relationships=[]))
+    await save(other, orders(source="SELECT * FROM orders WHERE amount > 1000", relationships=[]))
     await storage.set_datasource_priority(["aaa", env.datasource])
     source = dataset((await export(env)).document, "monthly_revenue")["source"]
     assert "1000" not in source
@@ -88,7 +88,7 @@ async def test_unsaved_query_backed_model_expands_through_the_priority_list(env,
     other = (await make_env(tmp_path / "other", datasource="aaa")).model_copy(update={"store": env.store})
     storage = YAMLStorage(base_dir=str(env.store))
     await storage.save_datasource(other.config)
-    await save(other, orders(sql_table=None, sql="SELECT * FROM orders WHERE amount > 1000", relationships=[]))
+    await save(other, orders(source="SELECT * FROM orders WHERE amount > 1000", relationships=[]))
     await storage.set_datasource_priority(["aaa", env.datasource])
     engine = SlayerQueryEngine(storage=storage)
     try:

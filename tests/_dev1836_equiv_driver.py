@@ -119,7 +119,7 @@ def seed_sqlite(datasets: list[SlayerDataset], db_path: str, *, seed: int = 2024
                     if c.name in fk:
                         # repetition -> fan-out; plus an occasional orphan NULL.
                         row[c.name] = rng.choice(fk[c.name] + fk[c.name] + [None])
-                    elif c.primary_key or c.unique:
+                    elif c.name in m.primary_key or [c.name] in m.unique_keys:
                         row[c.name] = (i + 1) if c.datatype == DataType.INTEGER else f"{c.name[:3]}{i + 1}"
                     else:
                         row[c.name] = _rand_value(c.datatype, rng)

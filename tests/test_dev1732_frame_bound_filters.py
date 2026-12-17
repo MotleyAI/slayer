@@ -326,8 +326,9 @@ def _orders(**kw) -> SlayerDataset:
         name="orders",
         sql_table="orders",
         data_source="test",
+        primary_key=["id"],
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
             DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
             DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
@@ -345,8 +346,9 @@ def _customers(**kw) -> SlayerDataset:
         name="customers",
         sql_table="customers",
         data_source="test",
+        primary_key=["id"],
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="tier", expression="tier", datatype=DataType.STRING),
             DatasetField(name="region_id", expression="region_id", datatype=DataType.FLOAT),
             DatasetField(name="signup_at", expression="signup_at", datatype=DataType.DATETIME),

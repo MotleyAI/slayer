@@ -47,7 +47,7 @@ _YEAR_SUMS = {"2024-01-01": 300.0, "2025-01-01": 850.0}
 
 def _orders_fields(*, created_at_granularity=None) -> list[DatasetField]:
     return [
-        DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+        DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
         DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
         DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
         DatasetField(name="region", expression="region", datatype=DataType.STRING),
@@ -62,6 +62,7 @@ def _orders_dataset(*, gran=None, data_source="ds") -> SlayerDataset:
         name="orders", source="orders", data_source=data_source,
         default_time_dimension="created_at",
         fields=_orders_fields(created_at_granularity=gran),
+        primary_key=["id"],
     )
 
 
@@ -559,7 +560,7 @@ class TestMCPSurfaces:
                 DatasourceConfig(name="ds", type="sqlite", database=os.path.join(tmp, "db.sqlite")))
             server = create_mcp_server(storage=storage, _seed_help=False)
             await _call(server, name="create_dataset", arguments={
-                "name": "events", "data_source": "ds", "sql_table": "events",
+                "name": "events", "data_source": "ds", "source": "events",
                 "fields": [{"name": "created_at", "datatype": "time", "granularity": "month"}]})
             assert _col(await storage.get_dataset("events"), "created_at").granularity == TG.MONTH
 

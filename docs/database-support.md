@@ -398,7 +398,7 @@ Set `database: <catalog>/<schema>` (e.g. `memory/default`) on the datasource.
   `?http_scheme=http` or `?http_scheme=https` overrides. The HTTPS path is
   unit-tested only — the live suite runs without TLS.
 - **Cross-catalog joins.** Datasets on one Trino datasource may join tables from
-  different catalogs by catalog-qualifying `sql_table` (e.g. `postgresql.public.customers`).
+  different catalogs by catalog-qualifying the `source` (e.g. `postgresql.public.customers`).
 
 ### BigQuery caveats
 

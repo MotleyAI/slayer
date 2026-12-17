@@ -167,15 +167,15 @@ async def test_a_hand_placed_document_with_an_unsupported_kind_is_isolated(tmp_p
 # --------------------------------------------------------------------------- #
 # An edit keeps the shape of a dataset's source
 # --------------------------------------------------------------------------- #
-@pytest.mark.parametrize(("sql_table", "parts"), [
+@pytest.mark.parametrize(("source", "parts"), [
     ('sales."Order Items"', ["sales", "Order Items"]),
-    ("public.Orders", ["public", "Orders"]),
+    ('public."Orders"', ["public", "Orders"]),
 ])
-async def test_renaming_the_table_of_a_structured_source(postgresql_proc: Any, tmp_path: Path, sql_table: str,
+async def test_renaming_the_table_of_a_structured_source(postgresql_proc: Any, tmp_path: Path, source: str,
                                                          parts: list[str]) -> None:
     async with pg(postgresql_proc, tmp_path, text=sales(entry("o", table("public", "orders")))) as (storage, engine):
         dataset = await must_get(storage, "o")
-        await storage.save_dataset(dataset.model_copy(update={"source": sql_table}))
+        await storage.save_dataset(dataset.model_copy(update={"source": source}))
         assert stored_dataset("yaml", tmp_path, "o")["source"] == table(*parts)
         assert await ids(engine, "o") == ([3] if parts[0] == "sales" else [2])
 

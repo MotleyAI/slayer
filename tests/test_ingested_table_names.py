@@ -104,11 +104,11 @@ async def test_mixed_case_live_name(shop: tuple[DatasourceConfig, YAMLStorage]) 
     assert await _qty(storage, model.name) == [4]
 
 
-@pytest.mark.parametrize(("sql_table", "value"), [("ArtifactsCore", 3), ('"sales.v2".orders', 5)])
-async def test_stored_name_reads_its_table(shop: tuple[DatasourceConfig, YAMLStorage], sql_table: str,
+@pytest.mark.parametrize(("source", "value"), [('"ArtifactsCore"', 3), ('"sales.v2".orders', 5)])
+async def test_stored_name_reads_its_table(shop: tuple[DatasourceConfig, YAMLStorage], source: str,
                                            value: int) -> None:
     _, storage = shop
-    await storage.save_dataset(SlayerDataset(name="m", data_source=DS, source=sql_table,
+    await storage.save_dataset(SlayerDataset(name="m", data_source=DS, source=source,
                                          fields=[DatasetField(name="qty", datatype=DataType.INTEGER)]))
     assert await _qty(storage, "m") == [value]
     assert await _drift(storage) == []

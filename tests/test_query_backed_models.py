@@ -850,13 +850,16 @@ class TestJoinTargetIsQueryBacked:
                     name="beta",
                 ),
             )
-            assert "SUM(" in alpha.source_query().upper(), alpha.source_query()
-            assert "region" in alpha.source_query(), alpha.source_query()
-            assert "COUNT(" in beta.source_query().upper(), beta.source_query()
-            assert "status" in beta.source_query(), beta.source_query()
+            alpha_sql, beta_sql = alpha.source_query(), beta.source_query()
+            assert alpha_sql is not None
+            assert beta_sql is not None
+            assert "SUM(" in alpha_sql.upper(), alpha_sql
+            assert "region" in alpha_sql, alpha_sql
+            assert "COUNT(" in beta_sql.upper(), beta_sql
+            assert "status" in beta_sql, beta_sql
             # Neither expansion leaked the other's projection into its own.
-            assert "status" not in alpha.source_query(), alpha.source_query()
-            assert "region" not in beta.source_query(), beta.source_query()
+            assert "status" not in alpha_sql, alpha_sql
+            assert "region" not in beta_sql, beta_sql
         finally:
             tmp.cleanup()
 

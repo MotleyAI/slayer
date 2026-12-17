@@ -78,7 +78,7 @@ async def test_a_dataset_filter_wraps_the_measure_relation() -> None:
 
 async def test_a_dataset_without_a_primary_key_reads_the_measure_with_agg() -> None:
     base = native_orders()
-    keyless = base.model_copy(update={"fields": [f.model_copy(update={"primary_key": False}) for f in base.fields]})
+    keyless = base.model_copy(update={"primary_key": []})
     assert_reads_measure(await _sql({**BY_REGION, "metrics": ["orders.revenue", "cumsum(orders.revenue)"],
                                      "time_dimensions": MONTH}, datasets=(keyless,)))
 

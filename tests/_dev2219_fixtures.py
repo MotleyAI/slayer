@@ -103,8 +103,8 @@ def _seed(db_path: str, *, dialect: str) -> None:
             cur.executemany(f"INSERT INTO {table} VALUES ({marks})", data)
 
 
-def _fields(*spec: tuple[str, DataType], pk: str | None = "id") -> list[DatasetField]:
-    return [DatasetField(name=n, datatype=t, primary_key=n == pk) for n, t in spec]
+def _fields(*spec: tuple[str, DataType]) -> list[DatasetField]:
+    return [DatasetField(name=n, datatype=t) for n, t in spec]
 
 
 def rel(target: str, pairs: list[tuple[str, str]], **kw: Any) -> DatasetRelationship:
@@ -112,12 +112,13 @@ def rel(target: str, pairs: list[tuple[str, str]], **kw: Any) -> DatasetRelation
 
 
 def regions() -> SlayerDataset:
-    return SlayerDataset(name="regions", data_source=DS, source="regions", fields=_fields(("id", _INT), ("name", _TEXT)))
+    return SlayerDataset(name="regions", data_source=DS, source="regions", primary_key=["id"],
+                         fields=_fields(("id", _INT), ("name", _TEXT)))
 
 
 def customers(*, filters: list[str] | None = None, to_regions: bool = True) -> SlayerDataset:
     return SlayerDataset(
-        name="customers", data_source=DS, source="customers", filters=filters or [],
+        name="customers", data_source=DS, source="customers", filters=filters or [], primary_key=["id"],
         fields=_fields(("id", _INT), ("name", _TEXT), ("tier", _TEXT), ("region", _TEXT), ("region_id", _INT)),
         relationships=[rel("regions", [("region_id", "id")], cardinality=RelationshipCardinality.MANY_TO_ONE)]
         if to_regions else [],
@@ -137,7 +138,7 @@ def orders(*, filters: list[str] | None = None, customer_edge_name: str | None =
     if to_quotas:
         edges.append(rel("quotas", [("customer_id", "customer_id"), ("status", "status")]))
     return SlayerDataset(
-        name="orders", data_source=DS, source="orders", filters=filters or [],
+        name="orders", data_source=DS, source="orders", filters=filters or [], primary_key=["id"],
         default_time_dimension="ordered_at",
         fields=_fields(("id", _INT), ("customer_id", _INT), ("status", _TEXT), ("amount", _DOUBLE),
                        ("ordered_at", _TS), ("region_id", _INT)),
@@ -146,13 +147,13 @@ def orders(*, filters: list[str] | None = None, customer_edge_name: str | None =
 
 
 def calendar() -> SlayerDataset:
-    return SlayerDataset(name="calendar", data_source=DS, source="calendar",
-                         fields=_fields(("day", _TS), ("is_holiday", _INT), pk="day"))
+    return SlayerDataset(name="calendar", data_source=DS, source="calendar", primary_key=["day"],
+                         fields=_fields(("day", _TS), ("is_holiday", _INT)))
 
 
 def invoices() -> SlayerDataset:
     return SlayerDataset(
-        name="invoices", data_source=DS, source="invoices",
+        name="invoices", data_source=DS, source="invoices", primary_key=["id"],
         fields=_fields(("id", _INT), ("billing_customer_id", _INT), ("shipping_customer_id", _INT), ("total", _DOUBLE)),
         relationships=[
             rel("customers", [("billing_customer_id", "id")], name="billing"),
@@ -162,14 +163,14 @@ def invoices() -> SlayerDataset:
 
 
 def events() -> SlayerDataset:
-    return SlayerDataset(name="events", data_source=DS, source="events",
+    return SlayerDataset(name="events", data_source=DS, source="events", primary_key=["id"],
                          fields=_fields(("id", _INT), ("customer_id", _INT)),
                          relationships=[rel("customers", [("customer_id", "id")])])
 
 
 def quotas() -> SlayerDataset:
     return SlayerDataset(name="quotas", data_source=DS, source="quotas",
-                         fields=_fields(("customer_id", _INT), ("status", _TEXT), ("quota", _INT), pk=None))
+                         fields=_fields(("customer_id", _INT), ("status", _TEXT), ("quota", _INT)))
 
 
 def base_datasets() -> list[SlayerDataset]:

@@ -123,7 +123,7 @@ _NOT_FIELD = {"name": "not", "datatype": "String", "expression": "status"}
 def _mcp_save(server: Any) -> str:
     fields = [f.model_dump(mode="json", exclude_none=True) for f in orders_dataset().fields]
     result = asyncio.run(server.call_tool(name="create_dataset", arguments={
-        "name": "orders", "data_source": "shop", "sql_table": "orders", "fields": [*fields, _NOT_FIELD]}))
+        "name": "orders", "data_source": "shop", "source": "orders", "fields": [*fields, _NOT_FIELD]}))
     text = str(result)
     assert "Dataset 'orders' replaced." in text
     return text

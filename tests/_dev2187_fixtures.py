@@ -36,7 +36,7 @@ CUSTOMERS = TableSpec(
 
 def orders_fields() -> list[DatasetField]:
     return [
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        DatasetField(name="id", datatype=DataType.INTEGER),
         DatasetField(name="customer_id", datatype=DataType.INTEGER),
         DatasetField(name="status", datatype=DataType.STRING),
         DatasetField(name="note", datatype=DataType.STRING),
@@ -50,7 +50,7 @@ def orders_dataset(*, edge_name: Optional[str] = None) -> SlayerDataset:
     """``orders`` → ``customers`` (the edge optionally named), saved metric ``revenue``."""
     return SlayerDataset(
         name="orders", source="orders", data_source="test", default_time_dimension="created_at",
-        fields=orders_fields(),
+        fields=orders_fields(), primary_key=["id"],
         relationships=[DatasetRelationship(to="customers", name=edge_name, from_columns=["customer_id"], to_columns=["id"])],
         metrics=[DatasetMetric(name="revenue", expression="sum(amount)")],
     )

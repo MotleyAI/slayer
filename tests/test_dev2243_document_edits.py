@@ -423,7 +423,7 @@ async def test_reading_a_patched_document_yields_the_dataset_as_written(tmp_path
 async def test_create_dataset_with_a_semantic_model_adds_it_to_the_document(tmp_path: Path, kind: str) -> None:
     storage = make_storage(kind, tmp_path)
     await store_document(storage, SALES)
-    await mcp_text(storage, "create_dataset", name="returns", sql_table="returns", data_source=DS,
+    await mcp_text(storage, "create_dataset", name="returns", source="returns", data_source=DS,
                    fields=[{"name": "return_id", "datatype": "String"}, {"name": "amount", "datatype": "Float"}],
                    semantic_model="sales")
     assert "returns" in {d["name"] for d in (await doc_of(storage))["datasets"]}
@@ -435,7 +435,7 @@ async def test_create_dataset_with_a_semantic_model_adds_it_to_the_document(tmp_
 async def test_create_dataset_without_a_semantic_model_joins_the_datasource_model(tmp_path: Path, kind: str) -> None:
     storage = make_storage(kind, tmp_path)
     await store_document(storage, SALES)
-    await mcp_text(storage, "create_dataset", name="returns", sql_table="returns", data_source=DS,
+    await mcp_text(storage, "create_dataset", name="returns", source="returns", data_source=DS,
                    fields=[{"name": "return_id", "datatype": "String"}])
     assert await storage.semantic_model_owner("returns", data_source=DS) == DS
     assert dataset_file(kind, tmp_path, "returns")

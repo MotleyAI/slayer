@@ -90,7 +90,7 @@ def same_ignoring_deprecations(a: BaseModel, b: BaseModel) -> bool:
     """``a == b`` (same type) disregarding the pre-2.0 spellings and the stored form each was read from."""
     def private(model: BaseModel) -> dict[str, Any]:
         return {k: v for k, v in (model.__pydantic_private__ or {}).items()
-                if k not in ("_deprecated_inputs", "_read_as", "_stage_versions", "_given", "_owner")}
+                if k not in ("_deprecated_inputs", "_read_as", "_stage_versions", "_given", "_owner", "_reader", "_table")}
 
     return a.__dict__ == b.__dict__ and private(a) == private(b) and a.__pydantic_extra__ == b.__pydantic_extra__
 
@@ -486,22 +486,25 @@ def field_key_flags(data: dict[str, Any]) -> tuple[dict[str, Any], tuple[bool, b
 
 
 def taken_key_flags(data: dict[str, Any], fields: list[tuple[Any, tuple[bool, bool]]],
-                    spellings: Spellings) -> dict[str, Any]:
+                    spellings: Spellings, *, explicit: frozenset[str] | None = None) -> dict[str, Any]:
     """``data`` with its fields' deprecated key flags (``(name, (primary_key, unique))`` in field order) read as its
-    ``primary_key`` (the members in field order) and one-field ``unique_keys``; a flag beside its key is refused."""
+    ``primary_key`` (the members in field order) and one-field ``unique_keys``, before the unique keys another
+    deprecated spelling gave; a flag beside the key the input gives (``explicit``: those keys; default: ``data``'s) is
+    refused."""
+    given = explicit if explicit is not None else frozenset(k for k in ("primary_key", "unique_keys") if data.get(k))
     primary = [name for name, (pk, _) in fields if pk]
     singles = [[name] for name, (_, unique) in fields if unique]
     out = dict(data)
     if primary:
-        if data.get("primary_key"):
+        if "primary_key" in given:
             raise SpellingConflictError(old=f"{PRIMARY_KEY_FLAG[0]}", new="primary_key", spelling="deprecated spelling")
         spellings.note(*PRIMARY_KEY_FLAG)
         out["primary_key"] = primary
     if singles:
-        if data.get("unique_keys"):
+        if "unique_keys" in given:
             raise SpellingConflictError(old="unique", new="unique_keys", spelling="deprecated spelling")
         spellings.note(*UNIQUE_FLAG)
-        out["unique_keys"] = singles
+        out["unique_keys"] = [*singles, *(k for k in data.get("unique_keys") or [] if k not in singles)]
     return out
 
 

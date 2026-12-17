@@ -86,9 +86,10 @@ def _ds(name: str, pk: Optional[str], *cols: str, rels: tuple[DatasetRelationshi
         numeric: tuple[str, ...] = (), **extra: Any) -> SlayerDataset:
     def dtype(c: str) -> DataType:
         return DataType.DATE if c == "ordered_at" else DataType.FLOAT if c in numeric else DataType.STRING
-    fields = [*([DatasetField(name=pk, datatype=DataType.STRING, primary_key=True)] if pk else []),
+    fields = [*([DatasetField(name=pk, datatype=DataType.STRING)] if pk else []),
               *(DatasetField(name=c, datatype=dtype(c)) for c in cols)]
-    return SlayerDataset(name=name, source=name, data_source=DS, fields=fields, relationships=list(rels), **extra)
+    return SlayerDataset(name=name, source=name, data_source=DS, primary_key=[pk] if pk else [], fields=fields,
+                         relationships=list(rels), **extra)
 
 
 @contextlib.asynccontextmanager

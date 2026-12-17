@@ -120,7 +120,7 @@ CUSTOMERS = TableSpec(
 
 def _ev_fields() -> list[DatasetField]:
     return [
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        DatasetField(name="id", datatype=DataType.INTEGER),
         DatasetField(name="ts", datatype=DataType.DATETIME),
         DatasetField(name="d", datatype=DataType.DATE),
         DatasetField(name="shipped_at", datatype=DataType.DATETIME),
@@ -135,7 +135,7 @@ def _ev_fields() -> list[DatasetField]:
 def ev_dataset(*, name: str = "ev", table: str = "ev") -> SlayerDataset:
     return SlayerDataset(
         name=name, source=table, data_source="test", default_time_dimension="ts",
-        fields=_ev_fields(),
+        fields=_ev_fields(), primary_key=["id"],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
     )
 

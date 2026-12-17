@@ -107,8 +107,9 @@ def _refunds(*extra: tuple) -> TableSpec:
 def _dated(name: str, pk: str) -> SlayerDataset:
     return SlayerDataset(
         name=name, source=name, data_source=DS,
-        fields=[DatasetField(name=pk, datatype=DataType.STRING, primary_key=True),
+        fields=[DatasetField(name=pk, datatype=DataType.STRING),
                 DatasetField(name="day", datatype=DataType.DATE), DatasetField(name="amount", datatype=DataType.FLOAT)],
+        primary_key=[pk],
         relationships=[DatasetRelationship(to="days", from_columns=["day"], to_columns=["day"])],
     )
 

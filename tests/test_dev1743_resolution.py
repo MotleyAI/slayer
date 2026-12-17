@@ -324,17 +324,17 @@ class TestDeepDottedChainResolves:
     def _four_hop_datasets(self):
         d = lambda name, cols, joins=(): SlayerDataset(  # noqa: E731
             name=name, data_source="test", source=name,
-            fields=cols, relationships=list(joins),
+            fields=cols, primary_key=["id"], relationships=list(joins),
         )
-        leaf = d("dd", [DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        leaf = d("dd", [DatasetField(name="id", datatype=DataType.INTEGER),
                         DatasetField(name="v", datatype=DataType.STRING)])
-        cc = d("cc", [DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        cc = d("cc", [DatasetField(name="id", datatype=DataType.INTEGER),
                       DatasetField(name="dd_id", datatype=DataType.INTEGER)],
                [DatasetRelationship(to="dd", from_columns=["dd_id"], to_columns=["id"])])
-        bb = d("bb", [DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        bb = d("bb", [DatasetField(name="id", datatype=DataType.INTEGER),
                       DatasetField(name="cc_id", datatype=DataType.INTEGER)],
                [DatasetRelationship(to="cc", from_columns=["cc_id"], to_columns=["id"])])
-        aa = d("aa", [DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        aa = d("aa", [DatasetField(name="id", datatype=DataType.INTEGER),
                       DatasetField(name="bb_id", datatype=DataType.INTEGER)],
                [DatasetRelationship(to="bb", from_columns=["bb_id"], to_columns=["id"])])
         host = SlayerDataset(

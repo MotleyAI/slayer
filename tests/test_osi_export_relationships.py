@@ -58,11 +58,12 @@ async def test_a_named_mirror_exports_as_a_second_relationship(env) -> None:
 
 async def test_undetermined_cardinality_keys_containing_a_key_keep_the_declared_direction(env) -> None:
     """``customers.[id, segment]`` contains its primary key and ``orders.[customer_id, status]`` is an ``orders`` key."""
-    fields = [f.model_copy(update={"primary_key": f.name in ("customer_id", "status")}) for f in orders_fields()]
+    fields = [f.without_key_flags() for f in orders_fields()]
     unclassified = DatasetRelationship(to="customers", from_columns=["customer_id", "status"],
                                        to_columns=["id", "segment"])
     result = await export_datasets(env, customers(), orders(fields=fields, metrics=BASIC_METRICS,
-                                                            relationships=[unclassified]))
+                                                            relationships=[unclassified],
+                                                            primary_key=["customer_id", "status"]))
     assert [_shape(r) for r in relationships(result.document)] == [
         ("orders", "customers", ["customer_id", "status"], ["id", "segment"])]
 

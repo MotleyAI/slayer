@@ -46,7 +46,7 @@ def test_cube_becomes_table_backed_model():
     assert orders.source_table() == "public.orders"
     assert orders.data_source == DS
     assert orders.description == "Customer orders"
-    assert field_of(orders, "id").primary_key is True
+    assert field_of(orders, "id").name in orders.primary_key
     assert field_of(orders, "id").datatype == DataType.FLOAT
 
 

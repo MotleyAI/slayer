@@ -683,7 +683,7 @@ async def test_disambiguation_when_both_models_have_same_column_name(tmp_path) -
 
 
 _DEFAULT_C_FIELDS: list[DatasetField] = [
-    DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+    DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
     DatasetField(name="raw_c", expression="raw_c", datatype=DataType.FLOAT),
     DatasetField(name="x_derived", expression="raw_c * 2", datatype=DataType.FLOAT),
 ]
@@ -696,7 +696,7 @@ async def _save_a_b_c(
     ``x_derived = "raw_c * 2"`` over a base ``raw_c``)."""
     model_c = SlayerDataset(
         name="C", data_source="test", source='"C"',
-        fields=c_fields if c_fields is not None else _DEFAULT_C_FIELDS,
+        fields=c_fields if c_fields is not None else _DEFAULT_C_FIELDS, primary_key=["id"],
     )
     await storage.save_dataset(model_c)
     model_b = SlayerDataset(
@@ -809,7 +809,7 @@ async def test_multihop_time_dim_to_derived_target_column(tmp_path) -> None:
     path through ``_maybe_expand`` from regular dims; pin it."""
     engine, storage = _engine_with_storage(tmp_path)
     model_a = await _save_a_b_c(storage, c_fields=[
-        DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+        DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
         DatasetField(name="raw_ts", expression="raw_ts", datatype=DataType.DATETIME),
         # Derived passthrough — we just want it derived-shaped (sql != name).
         DatasetField(name="shifted_ts", expression="raw_ts + 0", datatype=DataType.DATETIME),
@@ -1042,7 +1042,7 @@ async def _save_orders_with_is_eu(
     test-specific fields / relationships / filters via the keyword args.
     """
     base_cols: list[DatasetField] = [
-        DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+        DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
         DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
     ]
     if include_amount:
@@ -1054,7 +1054,7 @@ async def _save_orders_with_is_eu(
     ))
     orders = SlayerDataset(
         name="orders", data_source="test", source="orders",
-        fields=base_cols + list(extra_fields or []),
+        fields=base_cols + list(extra_fields or []), primary_key=["id"],
         relationships=[
             DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"]),
             *(extra_relationships or []),

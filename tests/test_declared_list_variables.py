@@ -205,9 +205,11 @@ def test_hand_written_model_keeps_the_brace_literal_protection():
 
 
 def _sub(dataset: SlayerDataset, variables: dict) -> str:
-    return _substitute_dataset_sql_surfaces(
+    query = _substitute_dataset_sql_surfaces(
         dataset=dataset, variables=variables, dialect=SqliteDialect()
     ).source_query()
+    assert query is not None
+    return query
 
 
 def test_declared_scalar_renders_quoted_in_list():

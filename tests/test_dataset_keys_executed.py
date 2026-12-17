@@ -37,7 +37,8 @@ def dialect(request: pytest.FixtureRequest) -> str:
 
 
 def _no_fan_warnings(kinds: list[str]) -> None:
-    assert "associated" not in kinds and "broadcast" not in kinds, kinds
+    assert "associated" not in kinds, kinds
+    assert "broadcast" not in kinds, kinds
 
 
 async def test_a_composite_unique_key_proves_a_to_one_hop(dialect: str) -> None:

@@ -106,7 +106,7 @@ class TestReservedAggregationNames:
 
     def test_model_with_shadowing_aggregation_accepted(self) -> None:
         model = SlayerDataset.model_validate({
-            "name": "orders", "sql_table": "orders", "data_source": "test",
+            "name": "orders", "source": "orders", "data_source": "test",
             "fields": [{"name": "amount", "datatype": "Float"}],
             "aggregations": [{"name": "date_diff", "expression": "SUM({value})"}],
         })

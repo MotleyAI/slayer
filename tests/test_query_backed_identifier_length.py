@@ -42,7 +42,7 @@ GOLDEN_UNDER_LIMIT_PG = (
 
 def _long_field(name: str) -> list[DatasetField]:
     return [
-        DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+        DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
         DatasetField(name=name, expression="amount", datatype=DataType.FLOAT),
     ]
 
@@ -61,7 +61,7 @@ async def _expand(
             DatasourceConfig(name="ds", type=ds_type, database="db")
         )
         await storage.save_dataset(SlayerDataset(
-            name="orders", source="orders_t", data_source="ds", fields=fields,
+            name="orders", source="orders_t", data_source="ds", fields=fields, primary_key=["id"],
         ))
         engine = SlayerQueryEngine(storage=storage)
         stage = SlayerQuery(population="orders", dimensions=dimensions)
@@ -69,8 +69,9 @@ async def _expand(
         expanded = await engine._expand_query_backed_dataset(
             dataset=model, runtime_kwarg=None,
         )
-        assert expanded.source_query() is not None
-        return expanded, expanded.source_query()
+        sql = expanded.source_query()
+        assert sql is not None
+        return expanded, sql
     finally:
         tmp.cleanup()
 
@@ -126,7 +127,7 @@ class TestBackingSqlIsLengthFitted:
         expanded, sql = await _expand(
             ds_type="postgres",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
             ],
             dimensions=["orders.status"],
@@ -155,7 +156,7 @@ class TestOuterQueryThroughVirtualModel:
             )
             await storage.save_dataset(SlayerDataset(
                 name="orders", source="orders_t", data_source="ds",
-                fields=_long_field(LONGCOL),
+                fields=_long_field(LONGCOL), primary_key=["id"],
             ))
             stage = SlayerQuery(population="orders", dimensions=[f"orders.{LONGCOL}"])
             await storage.save_dataset(SlayerDataset(

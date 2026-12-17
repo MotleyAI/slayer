@@ -136,8 +136,9 @@ def _c(name: str) -> DatasetField:
     return DatasetField(name=name, datatype=DataType.INTEGER)
 
 
-def _items(*names: str, **keys: list) -> SlayerDataset:
-    return SlayerDataset(name="items", data_source="ds", source="items", fields=[_c(n) for n in names], **keys)
+def _items(*names: str, primary_key: list[str], unique_keys: list[list[str]] | None = None) -> SlayerDataset:
+    return SlayerDataset(name="items", data_source="ds", source="items", fields=[_c(n) for n in names],
+                         primary_key=primary_key, unique_keys=unique_keys or [])
 
 
 def test_solo_pk_column_declares_uniqueness() -> None:

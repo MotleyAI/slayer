@@ -441,8 +441,9 @@ CONFLICTS.update({f"{entity}_meta_{key}": (meta_conflict(entity, key), key, META
 def test_both_spellings_are_refused(case: str) -> None:
     """Spec scenario: Both spellings are refused."""
     raw, new, old = CONFLICTS[case]
+    given = copy.deepcopy(raw)
     with recorded(), pytest.raises(Exception) as ei:
-        SlayerDataset.model_validate(copy.deepcopy(raw))
+        SlayerDataset.model_validate(given)
     typed = [e for e in errors_in(ei.value) if isinstance(e, SpellingConflictError)]
     assert typed, ei.value
     message = str(typed[0])

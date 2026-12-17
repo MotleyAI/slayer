@@ -71,8 +71,8 @@ def _seed(db_path: str) -> None:
     })
 
 
-def _f(name: str, datatype: DataType, *, pk: bool = False) -> DatasetField:
-    return DatasetField(name=name, datatype=datatype, primary_key=pk)
+def _f(name: str, datatype: DataType) -> DatasetField:
+    return DatasetField(name=name, datatype=datatype)
 
 
 def _rel(to: str, cols: list[str], to_cols: list[str] | None = None) -> DatasetRelationship:
@@ -85,29 +85,29 @@ S, INT, F, T = DataType.STRING, DataType.INTEGER, DataType.FLOAT, DataType.DATET
 def datasets(*, orders_amount_sum_field: bool = False, orders_short_form_metrics: bool = False) -> list[SlayerDataset]:
     """The seed's datasets; ``orders_amount_sum_field`` declares the ``orders.amount_sum`` column as a field,
     ``orders_short_form_metrics`` metrics named like derived keys: ``amount_sum`` (a count) and ``_count`` (a sum)."""
-    orders_fields = [_f("id", INT, pk=True), _f("status", S), _f("amount", F), _f("quantity", INT), _f("ordered_at", T),
+    orders_fields = [_f("id", INT), _f("status", S), _f("amount", F), _f("quantity", INT), _f("ordered_at", T),
                      _f("shipped_at", T), _f("note_id", INT)]
     if orders_amount_sum_field:
         orders_fields.append(_f("amount_sum", F))
     return [
         SlayerDataset(name="orders", data_source="test", source="orders", default_time_dimension="ordered_at",
-                      fields=orders_fields, relationships=[_rel("notes", ["note_id"])],
+                      primary_key=["id"], fields=orders_fields, relationships=[_rel("notes", ["note_id"])],
                       metrics=[DatasetMetric(name="total_revenue", expression="sum(amount)"),
                                *([DatasetMetric(name="amount_sum", expression="count(*)"),
                                   DatasetMetric(name="_count", expression="sum(amount)")]
                                  if orders_short_form_metrics else [])]),
         SlayerDataset(name="notes", data_source="test", source="notes",
                       fields=[_f("note_id", INT), _f("body", S)]),
-        SlayerDataset(name="returns", data_source="test", source="returns",
-                      fields=[_f("id", INT, pk=True), _f("order_id", INT), _f("amount", F)],
+        SlayerDataset(name="returns", data_source="test", source="returns", primary_key=["id"],
+                      fields=[_f("id", INT), _f("order_id", INT), _f("amount", F)],
                       relationships=[_rel("orders", ["order_id"], ["id"])]),
-        SlayerDataset(name="part", data_source="test", source="part",
-                      fields=[_f("part_key", INT, pk=True), _f("manufacturer", S), _f("name", S)]),
-        SlayerDataset(name="partsupp", data_source="test", source="partsupp",
-                      fields=[_f("part_key", INT, pk=True), _f("supp_key", INT, pk=True), _f("supply_cost", F)],
+        SlayerDataset(name="part", data_source="test", source="part", primary_key=["part_key"],
+                      fields=[_f("part_key", INT), _f("manufacturer", S), _f("name", S)]),
+        SlayerDataset(name="partsupp", data_source="test", source="partsupp", primary_key=["part_key", "supp_key"],
+                      fields=[_f("part_key", INT), _f("supp_key", INT), _f("supply_cost", F)],
                       relationships=[_rel("part", ["part_key"])]),
-        SlayerDataset(name="lineitem", data_source="test", source="lineitem",
-                      fields=[_f("id", INT, pk=True), _f("order_id", INT), _f("part_key", INT), _f("supp_key", INT),
+        SlayerDataset(name="lineitem", data_source="test", source="lineitem", primary_key=["id"],
+                      fields=[_f("id", INT), _f("order_id", INT), _f("part_key", INT), _f("supp_key", INT),
                               _f("quantity", INT), _f("extended_price", F), _f("discount", F), _f("ship_mode", S)],
                       relationships=[_rel("orders", ["order_id"], ["id"]), _rel("part", ["part_key"]),
                                      _rel("partsupp", ["part_key", "supp_key"])],

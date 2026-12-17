@@ -176,7 +176,7 @@ class TestFacadeAgreement:
     async def test_every_aggregate_type_matches_engine(self) -> None:
         model = _facade_dataset()
         planned: dict[str, DataType] = {}
-        for col in (c for c in model.fields if not c.primary_key):  # the plan refuses aggregating a key
+        for col in (c for c in model.fields if c.name not in model.primary_key):  # the plan refuses aggregating a key
             assert col.datatype is not None
             custom = {"wsum"} if col.datatype in (DataType.BOOLEAN, DataType.INTEGER, DataType.FLOAT) else set()
             for agg in sorted(set(DEFAULT_AGGREGATIONS_BY_TYPE[col.datatype]) | custom):

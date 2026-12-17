@@ -189,7 +189,7 @@ class TestRowIdentity:
             assert ds is not None
             models = await engine.ingest(ds)
             sales = next(model for model in models if model.name == "sales")
-            assert next(col for col in sales.fields if col.name == "source_ref").unique
+            assert ["source_ref"] in sales.unique_keys
             sales.relationships = [DatasetRelationship(to="tags", from_columns=["tag_id"], to_columns=["tag_id"])]
             for model in models:
                 await engine.storage.save_dataset(model, _validate=False)

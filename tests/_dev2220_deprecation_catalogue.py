@@ -188,7 +188,7 @@ DATASET_KEYS: tuple[Case, ...] = (
     _dataset_case("joins", old=_respelled(orders_doc(), key="relationships", old="joins"), new=orders_doc()),
     _dataset_case("field.type",
                   old=_first_entry(orders_doc(), key="fields",
-                                   entry={"name": "order_id", "type": "Integer", "primary_key": True}),
+                                   entry={"name": "order_id", "type": "Integer"}),
                   new=orders_doc()),
     _dataset_case("metric.type", old=orders_doc(metrics=[{"name": "revenue", "expression": "sum(amount)", "type": "Float"}]),
                   new=orders_doc(metrics=[_METRIC])),
@@ -537,8 +537,8 @@ _EDIT = {"data_source": DS}
 _NEW_FIELD = [{"name": "big", "expression": "amount > 30", "datatype": "Boolean"}]
 _NEW_METRIC = [{"name": "n", "expression": "count(*)"}]
 _NEW_REL = [{"to": "customers", "from_columns": ["customer_id"], "to_columns": ["id"], "name": "buyer"}]
-_CREATE = {"name": "orders2", "sql_table": "orders", "data_source": DS, "fields": shop_orders()["fields"],
-           "metrics": shop_orders()["metrics"]}
+_CREATE = {"name": "orders2", "source": "orders", "data_source": DS, "fields": shop_orders()["fields"],
+           "primary_key": shop_orders()["primary_key"], "metrics": shop_orders()["metrics"]}
 
 
 def _edit(name: str, **arguments: Any) -> Case:

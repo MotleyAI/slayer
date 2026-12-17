@@ -126,7 +126,7 @@ def overwrite(kind: str, base: Path, *, file: str, text: str) -> None:
 async def test_a_released_payloads_field_flags_read_as_keys(tmp_path: Path, kind: str) -> None:
     """Spec scenario: A released payload's field flags read as keys."""
     legacy = SlayerDataset.model_validate({
-        "name": "orders", "data_source": DS, "sql_table": "orders", "relationships": [TO_CUSTOMERS], "fields": [
+        "name": "orders", "data_source": DS, "source": "orders", "relationships": [TO_CUSTOMERS], "fields": [
             {"name": "customer_id"}, {"name": "a", "expression": "customers.region"},
             {"name": "b", "expression": "customers.name"}]})
     await saved(kind, tmp_path, legacy)

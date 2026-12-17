@@ -58,7 +58,8 @@ def _migrated(location: str, entries: Any) -> Any:
         semantic = meta["osi_semantic_model"]
         assert "custom_extensions" not in semantic
         return semantic.get("nonportable_extensions")
-    assert OLD not in meta and NEW not in meta
+    assert OLD not in meta
+    assert NEW not in meta
     return _entity(model, location).nonportable_extensions
 
 

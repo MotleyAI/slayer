@@ -41,7 +41,7 @@ def _orders(**overrides) -> SlayerDataset:
         sql_table="orders",
         default_time_dimension="created_at",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="status", datatype=DataType.STRING),
             DatasetField(name="revenue", datatype=DataType.FLOAT),
@@ -50,6 +50,7 @@ def _orders(**overrides) -> SlayerDataset:
             DatasetField(name="updated_at", datatype=DataType.DATETIME),
             DatasetField(name="created_at", datatype=DataType.DATETIME),
         ],
+        primary_key=["id"],
         relationships=[
             DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"]),
         ],
@@ -64,9 +65,10 @@ def _customers(**overrides) -> SlayerDataset:
         data_source="test",
         sql_table="customers",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="score", datatype=DataType.FLOAT),
         ],
+        primary_key=["id"],
     )
     fields.update(overrides)
     return SlayerDataset.model_validate(fields)

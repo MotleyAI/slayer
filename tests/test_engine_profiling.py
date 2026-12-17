@@ -1003,7 +1003,7 @@ async def test_ensure_fresh_skips_hidden_and_primary_key(
 
     pk_col = model.get_field("id")
     assert pk_col is not None
-    assert pk_col.primary_key is True
+    assert pk_col.name in model.primary_key
 
     result = await _sample(dataset=model, field=pk_col, engine=engine, storage=storage)
     assert result == pk_col

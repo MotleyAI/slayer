@@ -236,7 +236,7 @@ async def test_query_backed_expansion_composes_without_a_statement_render(ds_typ
     _, sql = await _expand(
         ds_type=ds_type,
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
         ],
         dimensions=["orders.status"],

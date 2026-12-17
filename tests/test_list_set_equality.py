@@ -827,12 +827,12 @@ class TestAllowedAggregations:
 
     @pytest.mark.parametrize("allowed", [["count", "count_distinct"], ["count_distinct"], ["count"]])
     def test_count_and_distinct_count_save(self, allowed: list[str]) -> None:
-        SlayerDataset.model_validate({"name": "c", "sql_table": "c", "data_source": "test",
+        SlayerDataset.model_validate({"name": "c", "source": "c", "data_source": "test",
                                     "fields": [_list_field(allowed_aggregations=allowed)]})
 
     @pytest.mark.parametrize("allowed", [["sum"], ["count", "count_distinct", "min"], ["count_distinct_approx"]])
     def test_other_aggregations_fail_to_save(self, allowed: list[str]) -> None:
-        data = {"name": "c", "sql_table": "c", "data_source": "test",
+        data = {"name": "c", "source": "c", "data_source": "test",
                 "fields": [_list_field(allowed_aggregations=allowed)]}
         with pytest.raises(ValueError, match="skills"):
             SlayerDataset.model_validate(data)
@@ -840,7 +840,7 @@ class TestAllowedAggregations:
     async def test_round_trips_through_storage(self, tmp_path: Path) -> None:
         storage = YAMLStorage(base_dir=str(tmp_path))
         await storage.save_datasource(DatasourceConfig(name="test", type="duckdb", database=":memory:"))
-        model = SlayerDataset.model_validate({"name": "c", "sql_table": "c", "data_source": "test", "fields": [
+        model = SlayerDataset.model_validate({"name": "c", "source": "c", "data_source": "test", "fields": [
             _list_field(allowed_aggregations=["count", "count_distinct"])]})
         await storage.save_dataset(model)
         loaded = await storage.get_dataset("c", data_source="test")

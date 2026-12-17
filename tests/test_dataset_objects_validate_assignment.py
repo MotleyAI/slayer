@@ -126,7 +126,7 @@ class TestLinkedAttributes:
 
     @pytest.mark.parametrize("rename_first", [False, True])
     def test_the_final_state_decides_whatever_the_keyword_order(self, rename_first: bool) -> None:
-        dataset = SlayerDataset.model_validate({"name": "old", "sql_table": "t", "data_source": DS,
+        dataset = SlayerDataset.model_validate({"name": "old", "source": "t", "data_source": DS,
                                                 "fields": [{"name": "amount"}, {"name": "discount"}]})
         fields = [{"name": "amount"}, {"name": "discount"},
                   {"name": "net", "sql": "amount - discount"}, {"name": "copy", "sql": "net"}]
@@ -169,9 +169,9 @@ async def _stored(storage: StorageBackend, name: str) -> SlayerDataset:
 class TestEditSourceSwitch:
     async def test_the_source_switches_in_every_direction(self, tmp_path: Path) -> None:
         storage = await shop_engine_store(tmp_path)
-        people = {"name": "people", "sql_table": "customers", "data_source": DS,
-                  "fields": [{"name": "id", "datatype": "Integer", "primary_key": True},
-                             {"name": "region", "datatype": "String"}]}
+        people = {"name": "people", "source": "customers", "data_source": DS,
+                  "fields": [{"name": "id", "datatype": "Integer"},
+                             {"name": "region", "datatype": "String"}], "primary_key": ['id']}
         await storage.save_dataset(SlayerDataset.model_validate(people))
 
         reply = await _edit(storage, dataset_name="people", sql="SELECT * FROM customers")
@@ -198,9 +198,9 @@ class TestEditSourceSwitch:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         storage = await shop_engine_store(tmp_path)
-        people = {"name": "people", "sql_table": "customers", "data_source": DS,
-                  "fields": [{"name": "id", "datatype": "Integer", "primary_key": True},
-                             {"name": "region", "datatype": "String"}]}
+        people = {"name": "people", "source": "customers", "data_source": DS,
+                  "fields": [{"name": "id", "datatype": "Integer"},
+                             {"name": "region", "datatype": "String"}], "primary_key": ['id']}
         await storage.save_dataset(SlayerDataset.model_validate(people))
         refreshes: list[dict[str, Any]] = []
 
@@ -215,9 +215,9 @@ class TestEditSourceSwitch:
 
     async def test_a_switch_whose_call_removes_the_metrics_applies(self, tmp_path: Path) -> None:
         storage = await shop_engine_store(tmp_path)
-        people = {"name": "people", "sql_table": "customers", "data_source": DS,
-                  "fields": [{"name": "id", "datatype": "Integer", "primary_key": True},
-                             {"name": "region", "datatype": "String"}],
+        people = {"name": "people", "source": "customers", "data_source": DS,
+                  "fields": [{"name": "id", "datatype": "Integer"},
+                             {"name": "region", "datatype": "String"}], "primary_key": ['id'],
                   "metrics": [{"name": "headcount", "expression": "count(*)"}]}
         await storage.save_dataset(SlayerDataset.model_validate(people))
         stages = [{"population": "customers", "dimensions": ["customers.region"]}]

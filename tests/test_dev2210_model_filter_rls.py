@@ -36,19 +36,19 @@ JOIN_POLICY = SessionPolicy(ruleset=JoinFilterRuleset(
 
 
 def _id() -> DatasetField:
-    return DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)
+    return DatasetField(name="id", datatype=DataType.INTEGER)
 
 
 def _datasets() -> list[SlayerDataset]:
     return [
-        SlayerDataset(name="shipments", data_source="test", source="shipments", fields=[
+        SlayerDataset(name="shipments", data_source="test", source="shipments", primary_key=["id"], fields=[
             _id(), DatasetField(name="order_ref", datatype=DataType.INTEGER), DatasetField(name="carrier", datatype=DataType.STRING),
         ]),
-        SlayerDataset(name="ups_orders", data_source="test", source="orders", fields=[_id()],
+        SlayerDataset(name="ups_orders", data_source="test", source="orders", fields=[_id()], primary_key=["id"],
                     relationships=[DatasetRelationship(to="shipments", from_columns=["id"], to_columns=["order_ref"])],
                     filters=["shipments.carrier = 'ups'"]),
         SlayerDataset(name="returns", data_source="test", source="returns",
-                    fields=[_id(), DatasetField(name="order_id", datatype=DataType.INTEGER)],
+                    fields=[_id(), DatasetField(name="order_id", datatype=DataType.INTEGER)], primary_key=["id"],
                     relationships=[DatasetRelationship(to="ups_orders", from_columns=["order_id"], to_columns=["id"])]),
     ]
 

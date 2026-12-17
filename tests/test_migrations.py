@@ -333,7 +333,7 @@ def test_model_v1_to_v2_dimensions_only() -> None:
     assert m.version == mig.CURRENT_VERSIONS["SlayerModel"]
     assert [c.name for c in m.fields] == ["status", "id"]
     assert str(m.fields[0].datatype) == "String"
-    assert m.fields[1].primary_key is True
+    assert m.fields[1].name in m.primary_key
     assert m.metrics == []
 
 
@@ -353,7 +353,7 @@ def test_model_v1_to_v2_measures_only() -> None:
     assert m.version == mig.CURRENT_VERSIONS["SlayerModel"]
     assert [c.name for c in m.fields] == ["revenue", "high_value"]
     assert all(str(c.datatype) == "Float" for c in m.fields)
-    assert all(c.primary_key is False for c in m.fields)
+    assert all(c.name not in m.primary_key for c in m.fields)
     assert m.fields[1].filter == "amount > 100"
     assert m.fields[1].allowed_aggregations == ["sum"]
     assert m.metrics == []

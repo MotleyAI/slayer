@@ -10318,7 +10318,7 @@ class TestWindowedMeasureGuards:
         """Decision D-a / Codex C1+C2: every windowed guard raises in the PLANNER (``plan_query``) — before any SQL is rendered. Proves the guards are plan-time (a renderer-only guard would fail this by not raising here)."""
         created_at = DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME)
         base_cols = [
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
             created_at,
             DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT),
@@ -10328,7 +10328,7 @@ class TestWindowedMeasureGuards:
         def _plain() -> SlayerDataset:
             return SlayerDataset(
                 name="orders", source="public.orders", data_source="test",
-                fields=[c.model_copy() for c in base_cols],
+                fields=[c.model_copy() for c in base_cols], primary_key=["id"],
             )
 
         def _bundle(model: SlayerDataset, referenced=None) -> ResolvedSourceBundle:

@@ -444,12 +444,13 @@ def _chain_dataset(
     query test to exercise unbounded relationship-path resolution.
     """
     cols = [
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        DatasetField(name="id", datatype=DataType.INTEGER),
     ] + list(extra_cols or [])
     return SlayerDataset(
         name=name,
         data_source="prod",
         source=name,
+        primary_key=["id"],
         fields=cols,
         aggregations=[
             Aggregation(name=a, expression="AVG({value})")

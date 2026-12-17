@@ -366,8 +366,9 @@ def producer_window_name(i: int) -> str:
 
 def with_row_identity(dataset: SlayerDataset) -> SlayerDataset:
     """``dataset`` keyed by its per-query row number, which the relation door mints."""
-    row_id = DatasetField.model_construct(name=ROW_IDENTITY_FIELD, datatype=DataType.INTEGER, primary_key=True)
-    numbered = dataset.model_copy(update={"fields": [*dataset.fields, row_id]})
+    row_id = DatasetField.model_construct(name=ROW_IDENTITY_FIELD, datatype=DataType.INTEGER)
+    numbered = dataset.model_copy(update={"fields": [*dataset.fields, row_id],
+                                          "primary_key": [*dataset.primary_key, ROW_IDENTITY_FIELD]})
     return numbered.with_constructed_keys([*dataset.constructed_keys, [ROW_IDENTITY_FIELD]])
 
 
@@ -377,8 +378,9 @@ def is_row_identity(key: ValueKey) -> bool:
 
 def with_list_position(child: SlayerDataset) -> SlayerDataset:
     """List child ``child`` with each element's position in its list, which its positioned relation emits."""
-    position = DatasetField.model_construct(name=LIST_POSITION, datatype=DataType.INTEGER, primary_key=True)
-    return child.model_copy(update={"fields": [*child.fields, position]})
+    position = DatasetField.model_construct(name=LIST_POSITION, datatype=DataType.INTEGER)
+    return child.model_copy(update={"fields": [*child.fields, position],
+                                    "primary_key": [*child.primary_key, LIST_POSITION]})
 
 
 def identified_datasets(

@@ -152,7 +152,7 @@ class TestIngestion:
         async with _shop(tmp_path, ds) as eng:
             await _ingest(eng, ds)
             customers = await _stored(eng, "customers", data_source=SHOP)
-        assert [f.name for f in customers.fields if f.primary_key] == ["customer_id"]
+        assert [f.name for f in customers.fields if f.name in customers.primary_key] == ["customer_id"]
         assert customers.enforced_keys == []
 
     async def test_an_unconditional_unique_key_is_enforced(self, tmp_path: Path) -> None:
@@ -162,7 +162,7 @@ class TestIngestion:
         async with _shop(tmp_path, ds) as eng:
             await _ingest(eng, ds)
             people = await _stored(eng, "people", data_source=SHOP)
-        assert [f.name for f in people.fields if f.unique] == ["email"]
+        assert [f.name for f in people.fields if [f.name] in people.unique_keys] == ["email"]
         assert sorted(people.enforced_keys) == [["email"], ["id"]]
 
     async def test_sqlite_partial_and_expression_unique_indexes_are_not_enforced(self, tmp_path: Path) -> None:
@@ -256,7 +256,7 @@ class TestDrift:
             orders = await _stored(eng, "orders", data_source=DS)
             resp = await eng.execute(SlayerQuery.model_validate({"dimensions": [REGION], "metrics": [REVENUE]}))
         assert customers.enforced_keys == []
-        assert [f.name for f in customers.fields if f.primary_key] == ["customer_id"]
+        assert [f.name for f in customers.fields if f.name in customers.primary_key] == ["customer_id"]
         assert orders.relationships == datasets[1].relationships
         assert region_revenue(resp)["EAST"] == 350.0
 
@@ -330,7 +330,7 @@ class TestSaveValidation:
         """Spec: models/save-validation › A query-backed dataset cannot carry enforced keys."""
         async with engine("duckdb", CLEAN) as eng:
             await eng.storage.save_dataset(customers_dataset(enforced_keys=[["customer_id"]]))
-            backed = customers_dataset(name="customers_sql", sql_table=None, **backing, enforced_keys=[["customer_id"]])
+            backed = customers_dataset(name="customers_sql", **{"source": None, **backing}, enforced_keys=[["customer_id"]])
             with pytest.raises(Exception):  # noqa: B017, PT011 — any typed refusal
                 await eng.storage.save_dataset(backed)
             assert await eng.storage.get_dataset("customers_sql", data_source=DS) is None

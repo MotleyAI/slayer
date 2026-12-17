@@ -106,22 +106,22 @@ def test_modeljoin_cardinality_orthogonal_to_join_type() -> None:
 
 
 # ---------------------------------------------------------------------------
-# DatasetField.unique
+# DatasetField.unique (deprecated; exercised on a field alone)
 # ---------------------------------------------------------------------------
 
 
 def test_column_unique_defaults_false() -> None:
     c = DatasetField(name="id", datatype=DataType.INTEGER)
-    assert c.unique is False
+    assert c.unique is False  # pyright: ignore[reportDeprecated]
 
 
 def test_column_accepts_unique() -> None:
-    c = DatasetField(name="email", datatype=DataType.STRING, unique=True)
-    assert c.unique is True
+    c = DatasetField.model_validate({"name": "email", "datatype": "String", "unique": True})
+    assert c.unique is True  # pyright: ignore[reportDeprecated]
 
 
 def test_column_unique_is_not_serialized() -> None:
-    c = DatasetField(name="email", datatype=DataType.STRING, unique=True)
+    c = DatasetField.model_validate({"name": "email", "datatype": "String", "unique": True})
     assert "unique" not in c.model_dump()
 
 
@@ -137,7 +137,7 @@ def test_old_join_without_cardinality_validates() -> None:
 
 def test_old_column_without_unique_validates() -> None:
     c = DatasetField.model_validate({"name": "id", "datatype": "Integer"})
-    assert c.unique is False
+    assert c.unique is False  # pyright: ignore[reportDeprecated]
 
 
 def test_current_version_data_without_the_new_fields_needs_no_migration() -> None:
@@ -163,7 +163,7 @@ def test_current_version_data_without_the_new_fields_needs_no_migration() -> Non
     )
     assert m.version == current_version
     assert m.relationships[0].cardinality is None
-    assert m.fields[0].unique is False
+    assert [m.fields[0].name] not in m.unique_keys
 
 
 def test_pre_existing_v7_data_still_validates() -> None:
@@ -181,7 +181,7 @@ def test_pre_existing_v7_data_still_validates() -> None:
         }
     )
     assert m.relationships[0].cardinality is None
-    assert m.fields[0].unique is False
+    assert [m.fields[0].name] not in m.unique_keys
 
 
 # ---------------------------------------------------------------------------
@@ -217,7 +217,7 @@ async def test_yaml_roundtrip_preserves_cardinality_and_unique() -> None:
         assert loaded is not None
         assert loaded.relationships[0].cardinality is RelationshipCardinality.MANY_TO_ONE
         unique_col = next(c for c in loaded.fields if c.name == "email")
-        assert unique_col.unique is True
+        assert [unique_col.name] in loaded.unique_keys
 
 
 async def test_sqlite_roundtrip_preserves_cardinality_and_unique() -> None:
@@ -228,4 +228,4 @@ async def test_sqlite_roundtrip_preserves_cardinality_and_unique() -> None:
         assert loaded is not None
         assert loaded.relationships[0].cardinality is RelationshipCardinality.MANY_TO_ONE
         unique_col = next(c for c in loaded.fields if c.name == "email")
-        assert unique_col.unique is True
+        assert [unique_col.name] in loaded.unique_keys

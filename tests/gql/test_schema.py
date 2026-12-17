@@ -451,9 +451,9 @@ def test_builtins_with_a_parameter_are_offered(client: TestClient) -> None:
 
 def test_field_parameter_functions_need_a_field_to_take(tmp_path: Path) -> None:
     storage = build_shop(tmp_path)
-    _save_orders(storage, fields=[DatasetField(name="id", datatype=DataType.STRING, primary_key=True),
+    _save_orders(storage, fields=[DatasetField(name="id", datatype=DataType.STRING),
                                   DatasetField(name="status", datatype=DataType.STRING)],
-                 relationships=[], metrics=[])
+                 primary_key=["id"], relationships=[], metrics=[])
     functions = _functions(serving(create_app(storage=storage)), "orders")
     assert not {"weighted_avg", "corr", "covar_samp", "covar_pop"} & set(functions)
     assert functions["count"] == set()
@@ -644,8 +644,9 @@ def test_a_hop_is_to_one_by_a_unique_key_or_a_declared_cardinality(tmp_path: Pat
     storage = build_shop(tmp_path)
     customers = customers_dataset()
     asyncio.run(storage.save_dataset(customers.model_copy(update={"fields": [
-        *customers.fields, DatasetField(name="key", datatype=DataType.INTEGER, expression="id", unique=True),
-        DatasetField(name="ref", datatype=DataType.INTEGER, expression="id")]})))
+        *customers.fields, DatasetField(name="key", datatype=DataType.INTEGER, expression="id"),
+        DatasetField(name="ref", datatype=DataType.INTEGER, expression="id")],
+        "unique_keys": [*customers.unique_keys, ["key"]]})))
 
     def to_customers(name: str, *, column: str, cardinality: RelationshipCardinality | None = None) -> Any:
         return DatasetRelationship(name=name, to="customers", from_columns=["customer_id"], to_columns=[column],

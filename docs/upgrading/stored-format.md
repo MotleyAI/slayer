@@ -35,7 +35,7 @@ SQLite holds the same texts in its `documents` table. Datasource configs, the da
 embeddings keep their storage.
 
 Every Ossie construct is stored as Ossie defines it: `source` as a string or a structured `{kind: table, identifier}`,
-dataset-level `primary_key` and `unique_keys` (composite keys included), `nonportable_extensions` and `ai_context` at
+dataset-level `primary_key` and `unique_keys` (composite keys included; a key naming a field core cannot hold in the dataset's `SLAYER` entry), `nonportable_extensions` and `ai_context` at
 every level, `dimension.is_time`, every `expression.nonportable_dialects` entry, exact datatypes (`Decimal`, `Time`,
 `DateTimeTz`), a field's and metric's display label as `display_name` and its `hidden`, `group_labels` and other
 presentation attributes in `extended_metadata`, and names as written. SLayer-only content stays in each entity's

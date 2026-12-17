@@ -144,7 +144,7 @@ async def _ingest(ds: DatasourceConfig, *, sum_of: tuple[str, ...] = (), **scope
                                                         **scope)
             stored = [d for n in await storage.list_datasets(data_source=ds.name)
                       if (d := await storage.get_dataset(n, data_source=ds.name))]
-            datasets = {d.source_table(): d for d in stored if d.source_table()}
+            datasets = {src: d for d in stored if (src := d.source_table())}
             sums: dict[str, Any] = {}
             for table in sum_of:
                 name = datasets[table].name

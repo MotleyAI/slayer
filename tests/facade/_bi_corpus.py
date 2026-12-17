@@ -448,7 +448,7 @@ class ForeignKey(BaseModel):
 
 
 def primary_key(dataset: SlayerDataset) -> list[str]:
-    return [f.name for f in dataset.fields if f.primary_key]
+    return [f.name for f in dataset.fields if f.name in dataset.primary_key]
 
 
 def foreign_keys(datasets: dict[str, SlayerDataset]) -> list[ForeignKey]:

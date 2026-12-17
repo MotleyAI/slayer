@@ -335,11 +335,11 @@ async def test_a_rendered_export_keeps_an_ossie_entry(tmp_path: Path) -> None:
     env = await make_env(tmp_path)
     n = {"sql": "amount * 2", "nonportable_dialects": [dialect_entry(OSSIE, "amount * 3"),
                                                        dialect_entry("SNOWFLAKE", "amount * 4")]}
-    orders = slayer_dataset({"name": "orders", "data_source": env.datasource, "sql_table": "orders",
+    orders = slayer_dataset({"name": "orders", "data_source": env.datasource, "source": "orders",
                              "filters": ["amount > 0"], "fields": [
-                                 {"name": "o_orderkey", "primary_key": True, "datatype": "Integer"},
+                                 {"name": "o_orderkey", "datatype": "Integer"},
                                  {"name": "amount", "datatype": "Float"}, {"name": "n", "datatype": "Float",
-                                                                           "expression": n}]})
+                                                                           "expression": n}], "primary_key": ['o_orderkey']})
     result = await export_datasets(env, orders)
     exported = exported_field(exported_dataset(result.document, "orders"), "n")
     assert exported is not None

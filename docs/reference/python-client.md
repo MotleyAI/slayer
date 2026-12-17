@@ -95,7 +95,7 @@ datasets = client.list_datasets()
 dataset = client.get_dataset("orders")
 
 # Create a dataset
-client.create_dataset({"name": "orders", "sql_table": "public.orders", ...})
+client.create_dataset({"name": "orders", "source": "public.orders", "primary_key": ["id"], ...})
 
 # List datasources
 datasources = client.list_datasources()

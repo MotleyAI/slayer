@@ -568,7 +568,7 @@ async def test_the_spine_instant_is_trusted(backend: str) -> None:
 
 async def test_a_keyless_home_counts_each_row_once(backend: str) -> None:
     keyless = orders_dataset()
-    keyless = keyless.model_copy(update={"fields": [f.model_copy(update={"primary_key": False}) for f in keyless.fields]})
+    keyless = keyless.model_copy(update={"primary_key": []})
     async with engine(backend, DUP_C1, seed_datasets(orders=keyless)) as eng:
         resp = await run(eng, **REGION_REVENUE)
     got = region_revenue(resp)

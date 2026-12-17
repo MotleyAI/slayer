@@ -18,8 +18,8 @@ DS = "ds"
 def _dataset(name: str, *, fields: Sequence[str], relationships: Sequence[DatasetRelationship] = ()) -> SlayerDataset:
     return SlayerDataset(
         name=name, source=name.lower(), data_source=DS,
-        fields=[DatasetField(name=f, expression=f, datatype=DataType.STRING, primary_key=i == 0)
-                for i, f in enumerate(fields)],
+        fields=[DatasetField(name=f, expression=f, datatype=DataType.STRING) for f in fields],
+        primary_key=list(fields[:1]),
         relationships=list(relationships),
     )
 

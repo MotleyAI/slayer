@@ -354,6 +354,7 @@ class TestReportedRegression:
         )
         in_default = await storage.get_dataset("in_default", data_source="ds")
         reports = await storage.get_dataset("reports", data_source="ds")
+        assert in_default is not None and reports is not None
         assert in_default.source_table() == "in_default"
         assert reports.source_table() == "openfda_rest.reports"
         assert await _query_count(storage, "in_default") == 1
@@ -809,6 +810,7 @@ class TestSelfHeal:
             datasource=ds, storage=storage, schemas=["openfda_rest"]
         )
         healed = await storage.get_dataset("reports", data_source="ds")
+        assert healed is not None
         assert healed.source_table() == "openfda_rest.reports"
         # Hand-authored metadata survives the heal.
         assert healed.description == "hand table"
@@ -830,6 +832,7 @@ class TestSelfHeal:
             datasource=ds, storage=storage, schemas=["openfda_rest"]
         )
         kept = await storage.get_dataset("reports", data_source="ds")
+        assert kept is not None
         assert kept.source_table() == "prod.reports"
 
     async def test_qualifier_repair_alone_triggers_a_save(self, basic_db, tmp_path) -> None:
@@ -854,6 +857,7 @@ class TestSelfHeal:
             datasource=ds, storage=storage, schemas=["openfda_rest"]
         )
         healed = await storage.get_dataset("reports", data_source="ds")
+        assert healed is not None
         assert healed.source_table() == "openfda_rest.reports"        # saved
         assert any(getattr(a, "sql_table_change", None)
                    == "reports → openfda_rest.reports"
@@ -876,6 +880,7 @@ class TestSelfHeal:
             datasource=ds, storage=storage, schemas=["main"],   # verbatim → main.reports
         )
         healed = await storage.get_dataset("reports", data_source="ds")
+        assert healed is not None
         assert healed.source_table() == "reports"
         assert {c.name for c in healed.fields} == {"a"}         # still main's table
 
@@ -916,6 +921,7 @@ class TestCrossSchemaMergeGuard:
             datasource=ds, storage=storage, schemas=["s2"]
         )
         kept = await storage.get_dataset("reports", data_source="ds")
+        assert kept is not None
         assert kept.source_table() == "reports"
         assert {c.name for c in kept.fields} == {"a"}
         assert any("reports" in s.table_name for s in result.skipped)
@@ -947,6 +953,7 @@ class TestCrossSchemaMergeGuard:
             datasource=ds, storage=storage, schemas=["s2"]
         )
         kept = await storage.get_dataset("reports", data_source="ds")
+        assert kept is not None
         assert kept.source_table() == "reports"
         assert {c.name for c in kept.fields} == {"a"}
 

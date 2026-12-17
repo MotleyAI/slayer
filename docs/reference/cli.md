@@ -197,7 +197,7 @@ mistaken for one whose table was dropped.
 
 `__` is legal in a dataset name, so an object whose name contains it (dlt writes
 nested-JSON child tables like `reports__patient__drug`) is modelled under its
-**faithful** name — `reports__patient__drug`, with `sql_table` matching. A
+**faithful** name — `reports__patient__drug`, with its `source` matching. A
 re-ingest still matches a pre-existing stored dataset that was sanitized under the
 old rules (`reports_patient_drug`) to the same live object, so it is updated in
 place rather than duplicated (stored name wins).
@@ -237,9 +237,9 @@ load?") while keeping the agent-facing dataset list free of junk that costs toke
 in every session and invites an agent to aggregate or join it by mistake.
 
 Matching is case-insensitive and applies to the **live object name**
-(`sql_table`), not the dataset name, so an internal is still recognised when its
+(its table `source`), not the dataset name, so an internal is still recognised when its
 dataset name differs from the table it points at (e.g. an old-world sanitized name
-kept for re-ingest matching, or a schema-qualified `sql_table`).
+kept for re-ingest matching, or a schema-qualified `source`).
 
 | Rule | Matches | Tool |
 |------|---------|------|
@@ -320,11 +320,11 @@ Exit code is `0` for any report about the data, including `contradicts_hard` —
 | `confirms` | Detected value matches what was stored. |
 | `refines` | Differs from the stored value, but the data does not disprove it — "no duplicates observed" only *suggests* uniqueness. |
 | `contradicts_hard` | The data **disproves** the stored value: a side it claimed unique has duplicates. |
-| `skipped_unsupported` | Not profilable — a non-`sql_table` dataset (sql-mode / query-backed), a join key reading beyond its own dataset's source, or a windowed join key on a dataset with filters. |
+| `skipped_unsupported` | Not profilable — a dataset that is not table-backed (SQL-backed / query-backed), a join key reading beyond its own dataset's source, or a windowed join key on a dataset with filters. |
 | `no_evidence` | Profiled fine, but one side had no non-null key rows. An empty scan says nothing about arity, so nothing is detected or written. Worth re-running once data lands — unlike `skipped_unsupported`, which never becomes profilable. |
 | `scan_failed` | The scan itself raised; the message is in `note`. Contained per relationship, so one unreadable table costs one finding rather than the whole report — but the command still exits 1, since that relationship was not profiled. |
 
-Fields declared `unique` (or `primary_key`) that the data shows have duplicates are reported under `unique_contradictions`; detection never mutates `DatasetField.unique`.
+One-field keys (a primary key or a unique key) that the data shows have duplicates are reported under `unique_contradictions`; detection never changes a dataset's keys.
 
 Detection is a strong guess, not a guarantee: a duplicate disproves uniqueness with certainty, but its absence only suggests uniqueness.
 

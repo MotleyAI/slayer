@@ -756,9 +756,9 @@ def clickhouse_key_union_env(clickhouse_container):
     for fact, pk, value in (("facta", "a_id", "x"), ("factb", "b_id", "y")):
         run_sync(storage.save_dataset(SlayerDataset(
             name=fact, source=fact, data_source="testclickhouse",
-            fields=[DatasetField(name=pk, datatype=DataType.STRING, primary_key=True),
+            fields=[DatasetField(name=pk, datatype=DataType.STRING),
                     DatasetField(name="key_id", datatype=DataType.STRING),
-                    DatasetField(name=value, datatype=DataType.FLOAT)],
+                    DatasetField(name=value, datatype=DataType.FLOAT)], primary_key=[pk],
             relationships=[DatasetRelationship(to="kdim", from_columns=["key_id"], to_columns=["key_id"])],
         )))
     yield SlayerQueryEngine(storage=storage)
@@ -2801,8 +2801,9 @@ async def _system_named_report(ds: DatasourceConfig, **scope: Any) -> ingestion.
 def _ingested(report: ingestion.IngestionScanReport) -> set[tuple[str | None, str]]:
     out: set[tuple[str | None, str]] = set()
     for dataset in report.datasets:
-        assert dataset.source_table() is not None
-        location = sql_table_location(dataset.source_table(), dialect=get_dialect("clickhouse"))
+        table = dataset.source_table()
+        assert table is not None
+        location = sql_table_location(table, dialect=get_dialect("clickhouse"))
         out.add((None if location.schema_name is None else str(location.schema_name), str(location.name)))
     return out
 

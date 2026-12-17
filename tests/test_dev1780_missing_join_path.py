@@ -28,8 +28,8 @@ def _norm(s: str) -> str:
     return " ".join(s.split())
 
 
-def _pk() -> DatasetField:
-    return DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True)
+def _id() -> DatasetField:
+    return DatasetField(name="id", expression="id", datatype=DataType.FLOAT)
 
 
 def _d(name: str) -> DatasetField:
@@ -53,7 +53,7 @@ async def _save_chain(
     )
     await storage.save_dataset(SlayerDataset(
         name="Consumer", source='"Consumer"', data_source="test",
-        fields=[_pk(), _t("name"), _t("email"),
+        primary_key=["id"], fields=[_id(), _t("name"), _t("email"),
                  DatasetField(name="signup_at", expression="signup_at", datatype=DataType.DATETIME)],
     ))
     customer_joins = (
@@ -62,11 +62,11 @@ async def _save_chain(
     )
     await storage.save_dataset(SlayerDataset(
         name="Customer", source='"Customer"', data_source="test",
-        fields=[_pk(), _d("consumerId")], relationships=customer_joins,
+        primary_key=["id"], fields=[_id(), _d("consumerId")], relationships=customer_joins,
     ))
     await storage.save_dataset(SlayerDataset(
         name="Subscription", source='"Subscription"', data_source="test",
-        fields=[_pk(), _d("customerId")],
+        primary_key=["id"], fields=[_id(), _d("customerId")],
         relationships=[DatasetRelationship(to="Customer", from_columns=["customerId"], to_columns=["id"])],
     ))
     invoice_joins = [DatasetRelationship(to="Subscription", from_columns=["subscriptionId"], to_columns=["id"])]
@@ -74,7 +74,7 @@ async def _save_chain(
         invoice_joins.append(DatasetRelationship(to="Customer", from_columns=["customerId"], to_columns=["id"]))
     invoice = SlayerDataset(
         name="Invoice", source='"Invoice"', data_source="test",
-        fields=[_pk(), _d("subscriptionId"), _d("customerId"), _d("amount"), _t("status"),
+        primary_key=["id"], fields=[_id(), _d("subscriptionId"), _d("customerId"), _d("amount"), _t("status"),
                  DatasetField(name="issued_at", expression="issued_at", datatype=DataType.DATETIME)],
         relationships=invoice_joins,
     )
@@ -232,13 +232,13 @@ class TestDiagnosticsPreserved:
         # dataset-name token) and the revisit check still fires.
         await storage.save_dataset(SlayerDataset(
             name="B", source='"B"', data_source="test",
-            fields=[_pk(), _d("a_id"), _t("label")],
+            primary_key=["id"], fields=[_id(), _d("a_id"), _t("label")],
             relationships=[DatasetRelationship(to="A", from_columns=["a_id"], to_columns=["id"],
                              name="to_a")],
         ))
         await storage.save_dataset(SlayerDataset(
             name="A", source='"A"', data_source="test",
-            fields=[_pk(), _d("b_id"), _d("amount")],
+            primary_key=["id"], fields=[_id(), _d("b_id"), _d("amount")],
             relationships=[DatasetRelationship(to="B", from_columns=["b_id"], to_columns=["id"],
                              name="to_b")],
         ))

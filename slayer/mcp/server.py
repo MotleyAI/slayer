@@ -1499,9 +1499,6 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
                 changes.append(f"removed field '{name}'")
             for kind, key in dropped_keys(dataset, removed=removed_fields):
                 changes.append(f"dropped {kind} ({', '.join(key)})")
-            if removed_fields:
-                dataset.assign(**keys_without(dataset, removed=removed_fields),
-                               enforced_keys=[k for k in dataset.enforced_keys if not set(k) & removed_fields])
 
             for name in remove.get("metrics", []):
                 match = next((m for m in dataset.metrics if m.name == name), None)
@@ -1537,6 +1534,9 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
                 dataset.enforced_keys = [k for k in dataset.enforced_keys if sorted(k) not in dropped_enforced]
                 changes.append(f"removed enforced keys {dropped_enforced}")
                 dataset_level_change = True
+            if removed_fields:  # after every removal: a check of the result sees none still pending
+                dataset.assign(**keys_without(dataset, removed=removed_fields),
+                               enforced_keys=[k for k in dataset.enforced_keys if not set(k) & removed_fields])
 
         # --- Source switch: after the removals, so the switched dataset is checked without them ---
         if source is not None:

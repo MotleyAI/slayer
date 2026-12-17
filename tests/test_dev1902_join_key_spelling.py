@@ -10,7 +10,7 @@ import pytest
 
 from slayer.core.enums import DataType, RelationshipCardinality
 from slayer.core.errors import RelationshipKeyError
-from slayer.core.relationship_walker import edges_between, provably_to_one, unique_key_sets
+from slayer.core.relationship_walker import edges_between, provably_to_one
 from slayer.core.keys import FieldKey, Grain
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
 from slayer.core.query import QueryMetric, SlayerQuery
@@ -153,8 +153,8 @@ class TestProfilingSql:
 
 
 class TestJoinSafetyLogicalSpace:
-    def test_unique_key_sets_are_column_names(self):
-        assert unique_key_sets(customers_dataset()) == [["id"]]
+    def test_key_sets_are_field_names(self):
+        assert customers_dataset().key_sets == [["id"]]
 
     def test_renamed_target_pk_proves_to_one(self):
         orders, customers = orders_dataset(), customers_dataset()

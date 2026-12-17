@@ -70,7 +70,7 @@ _CHAIN_TABLES = [
 
 
 def _fields(*spec: tuple[str, DataType]) -> list[DatasetField]:
-    return [DatasetField(name=n, datatype=t, primary_key=(n == "id")) for n, t in spec]
+    return [DatasetField(name=n, datatype=t) for n, t in spec]
 
 
 def _to(target: str, field: str) -> DatasetRelationship:
@@ -84,20 +84,20 @@ def _chain_datasets(*, direct_customer: bool = False) -> list[SlayerDataset]:
         invoice_rels.append(_to("Customer", "customerId"))
     return [
         SlayerDataset(name="Consumer", source='"Consumer"', data_source="test",
-                      fields=_fields(("id", i), ("name", s), ("amount", f)),
+                      primary_key=["id"], fields=_fields(("id", i), ("name", s), ("amount", f)),
                       metrics=[DatasetMetric(name="aov", expression="sum(amount) / count(*)", datatype=DataType.FLOAT)]),
         SlayerDataset(name="Customer", source='"Customer"', data_source="test",
-                      fields=_fields(("id", i), ("consumerId", i), ("name", s)),
+                      primary_key=["id"], fields=_fields(("id", i), ("consumerId", i), ("name", s)),
                       relationships=[_to("Consumer", "consumerId")]),
         SlayerDataset(name="Subscription", source='"Subscription"', data_source="test",
-                      fields=_fields(("id", i), ("customerId", i)), relationships=[_to("Customer", "customerId")]),
+                      primary_key=["id"], fields=_fields(("id", i), ("customerId", i)), relationships=[_to("Customer", "customerId")]),
         SlayerDataset(name="Invoice", source='"Invoice"', data_source="test",
-                      fields=_fields(("id", i), ("subscriptionId", i), ("customerId", i), ("amount", f)),
+                      primary_key=["id"], fields=_fields(("id", i), ("subscriptionId", i), ("customerId", i), ("amount", f)),
                       relationships=invoice_rels),
         SlayerDataset(name="Payment", source='"Payment"', data_source="test",
-                      fields=_fields(("id", i), ("invoiceId", i), ("methodId", i)),
+                      primary_key=["id"], fields=_fields(("id", i), ("invoiceId", i), ("methodId", i)),
                       relationships=[_to("Invoice", "invoiceId"), _to("Method", "methodId")]),
-        SlayerDataset(name="Method", source='"Method"', data_source="test", fields=_fields(("id", i), ("kind", s))),
+        SlayerDataset(name="Method", source='"Method"', data_source="test", primary_key=["id"], fields=_fields(("id", i), ("kind", s))),
     ]
 
 
@@ -410,7 +410,7 @@ class TestUnrelatedDatasetKeys:
 # --------------------------------------------------------------------------- #
 def _dataset(name: str, *relationships: DatasetRelationship) -> SlayerDataset:
     return SlayerDataset(name=name, data_source="test", source=name, relationships=list(relationships),
-                         fields=_fields(("id", DataType.INTEGER), ("customer_id", DataType.INTEGER)))
+                         primary_key=["id"], fields=_fields(("id", DataType.INTEGER), ("customer_id", DataType.INTEGER)))
 
 
 def _inherited(relationship: DatasetRelationship, *, origin: str) -> DatasetRelationship:

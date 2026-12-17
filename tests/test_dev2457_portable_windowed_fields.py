@@ -65,7 +65,7 @@ def _twin() -> list[SlayerDataset]:
             _portable("rn_eu", RN, filter="region = 'EU'"),
         ]),
         _orders_like("big_orders", fields=[_portable("rn", RN)], filters=["amount >= 20"]),
-        _orders_like("sql_orders", fields=[_portable("rn", RN)], sql_table=None, sql="SELECT * FROM orders"),
+        _orders_like("sql_orders", fields=[_portable("rn", RN)], source="SELECT * FROM orders"),
         _orders_like("orders_s", fields=[_portable("rn", RN)], relationships=[_to("slots", "rn")]),
         _orders_like("orders_wt", relationships=[_to("slots_w", "slot")]),
         _orders_like("orders_ws", fields=[_portable("rn", RN)], relationships=[_to("slots_w", "rn")]),

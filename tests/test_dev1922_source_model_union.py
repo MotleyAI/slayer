@@ -42,7 +42,7 @@ EXTENSION_WITH_METRICS = {
 EXTENSION_WITH_FILTERS = {"source_name": "orders", "filters": ["subtotal > tax_paid * 5"]}
 INLINE_DATASET = {
     "name": "ad_hoc",
-    "sql_table": "things",
+    "source": "things",
     "data_source": "ds",
     "fields": [{"name": "x", "expression": "x", "datatype": "Float"}],
 }
@@ -151,7 +151,7 @@ class TestRejection:
     def test_source_name_plus_model_keys_is_an_extension_never_a_model(self) -> None:
         with pytest.raises(ValidationError) as ei:
             _query(population={
-                "source_name": "orders", "name": "x", "sql_table": "t", "data_source": "ds",
+                "source_name": "orders", "name": "x", "source": "t", "data_source": "ds",
             })
         err, _ = refusal(ei.value)
         assert err.key == "name"

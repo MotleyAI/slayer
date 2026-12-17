@@ -85,8 +85,9 @@ def test_a_key_naming_no_field_is_refused() -> None:
 
 
 def test_a_primary_key_naming_no_field_is_refused() -> None:
+    raw = body("id", "email", primary_key=["id", "phone"])
     with pytest.raises(ValueError) as caught:
-        SlayerDataset.model_validate(body("id", "email", primary_key=["id", "phone"]))
+        SlayerDataset.model_validate(raw)
     assert "phone" in key_refusal(caught.value)
 
 
@@ -100,8 +101,9 @@ def test_a_field_named_twice_is_refused() -> None:
 
 
 def test_an_empty_key_is_refused() -> None:
+    raw = body("id", "email", unique_keys=[["email"], []])
     with pytest.raises(ValueError) as caught:
-        SlayerDataset.model_validate(body("id", "email", unique_keys=[["email"], []]))
+        SlayerDataset.model_validate(raw)
     assert "unique" in key_refusal(caught.value).lower()
 
 
@@ -149,9 +151,8 @@ async def test_a_case_insensitive_member_is_saved_in_the_fields_spelling(tmp_pat
 @pytest.mark.parametrize("refused", [MISSING, REPEATED], ids=["missing-member", "repeated-member"])
 async def test_the_engine_save_refuses_and_stores_nothing(tmp_path: Path, refused: dict[str, Any]) -> None:
     storage = await store_with_datasource("yaml", tmp_path)
-    async with owned_query_engine(storage=storage) as engine:
-        with pytest.raises(ValueError) as caught:
-            await engine.save_dataset(SlayerDataset.model_validate(refused))
+    with pytest.raises(ValueError) as caught:  # refused as the save's dataset is built, before anything is written
+        SlayerDataset.model_validate(refused)
     key_refusal(caught.value)
     assert await storage.get_dataset("lines", data_source=DS) is None
 

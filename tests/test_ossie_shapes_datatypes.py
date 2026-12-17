@@ -69,8 +69,8 @@ async def outcome(engine: SlayerQueryEngine, query: dict[str, Any]) -> Any:
 
 def converted(field: dict[str, Any]) -> tuple[DatasetField, list[str]]:
     """``field`` as a fresh dataset's only extra field, and the deprecated ``old`` spellings reported."""
-    doc = {"name": "t", "sql_table": "t", "data_source": "d",
-           "fields": [{"name": "id", "datatype": "Integer", "primary_key": True}, field]}
+    doc = {"name": "t", "source": "t", "data_source": "d",
+           "fields": [{"name": "id", "datatype": "Integer"}, field], "primary_key": ['id']}
     with recorded() as caught:
         dataset = SlayerDataset.model_validate(doc)
     return dataset.fields[1], [payload_of(w).old for w in deprecations(caught)]
@@ -87,7 +87,7 @@ class TestValues:
 
     def test_a_list_type_shows_its_element(self) -> None:
         assert type_display(DataType.ARRAY, DataType.STRING) == "Array<String>"
-        dataset = SlayerDataset.model_validate({"name": "t", "sql_table": "t", "data_source": "d", "fields": [
+        dataset = SlayerDataset.model_validate({"name": "t", "source": "t", "data_source": "d", "fields": [
             {"name": "tags", "datatype": "Array", "element_type": "String"}]})
         assert "Array<String>" in render_field_text(dataset=dataset, field=dataset.fields[0])
 
@@ -118,11 +118,11 @@ class TestConversion:
         assert len([o for o in olds if old in o]) == 1
 
     def test_the_scenario_dataset_converts_with_one_deprecation_per_value(self) -> None:
-        doc = {"name": "t", "sql_table": "t", "data_source": "d", "fields": [
-            {"name": "id", "datatype": "Integer", "primary_key": True},
+        doc = {"name": "t", "source": "t", "data_source": "d", "fields": [
+            {"name": "id", "datatype": "Integer"},
             {"name": "price", "datatype": "DOUBLE", "db_type": "NUMERIC(18, 2)"},
             {"name": "at", "datatype": "TIMESTAMP", "db_type": "TIMESTAMPTZ"},
-            {"name": "ratio", "datatype": "DOUBLE"}],
+            {"name": "ratio", "datatype": "DOUBLE"}], "primary_key": ['id'],
             "metrics": [{"name": "latest", "expression": "max(at)", "datatype": "TIMESTAMP"}]}
         with recorded() as caught:
             dataset = SlayerDataset.model_validate(doc)
@@ -151,11 +151,11 @@ class TestKeptAsWritten:
     @pytest.mark.parametrize("backend", ["yaml", "sqlite"])
     async def test_ossie_types_survive_storage(self, backend: str, tmp_path: Path) -> None:
         storage = await shop_store(backend=backend, base=str(tmp_path))
-        dataset = SlayerDataset.model_validate({"name": "orders", "sql_table": "orders", "data_source": "shop",
-                                                "fields": [{"name": "order_id", "datatype": "Integer", "primary_key": True},
+        dataset = SlayerDataset.model_validate({"name": "orders", "source": "orders", "data_source": "shop",
+                                                "fields": [{"name": "order_id", "datatype": "Integer"},
                                                            {"name": "amount", "datatype": "Decimal"},
                                                            {"name": "ordered_at", "datatype": "DateTimeTz"},
-                                                           {"name": "status", "datatype": "Time"}]})
+                                                           {"name": "status", "datatype": "Time"}], "primary_key": ['order_id']})
         await storage.save_dataset(dataset)
         loaded = await storage.get_dataset("orders", data_source="shop")
         assert loaded is not None
@@ -165,9 +165,9 @@ class TestKeptAsWritten:
     async def test_ossie_types_survive_export(self, tmp_path: Path) -> None:
         env = await make_env(tmp_path, statements=["CREATE TABLE t (id INTEGER, amount DOUBLE, \"at\" TIMESTAMP, "
                                                    "tod VARCHAR)"])
-        dataset = SlayerDataset.model_validate({"name": "t", "sql_table": "t", "data_source": env.datasource, "fields": [
-            {"name": "id", "datatype": "Integer", "primary_key": True}, {"name": "amount", "datatype": "Decimal"},
-            {"name": "at", "datatype": "DateTimeTz"}, {"name": "tod", "datatype": "Time"}]})
+        dataset = SlayerDataset.model_validate({"name": "t", "source": "t", "data_source": env.datasource, "fields": [
+            {"name": "id", "datatype": "Integer"}, {"name": "amount", "datatype": "Decimal"},
+            {"name": "at", "datatype": "DateTimeTz"}, {"name": "tod", "datatype": "Time"}], "primary_key": ['id']})
         document = (await export_datasets(env, dataset)).document
         exported = osi_dataset(document, "t")
         assert [(osi_field(exported, n) or {}).get("datatype") for n in ("amount", "at", "tod")] == [
@@ -246,14 +246,15 @@ async def test_drift_reports_the_finer_live_type(tmp_path: Path) -> None:
         con.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, price DECIMAL(10, 2), \"at\" TIMESTAMPTZ)")
     finally:
         con.close()
-    stale = [DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+    stale = [DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
              DatasetField(name="price", expression="price", datatype=DataType.STRING),
              DatasetField(name="at", expression="at", datatype=DataType.STRING)]
     async with owned_query_engine(storage=YAMLStorage(base_dir=str(tmp_path / "store"))) as engine:
         await engine.storage.save_datasource(DatasourceConfig(name="d", type="duckdb", database=path))
-        await engine.storage.save_dataset(SlayerDataset(name="t", source="t", data_source="d", fields=stale))
+        await engine.storage.save_dataset(SlayerDataset(name="t", source="t", data_source="d", primary_key=["id"],
+                                                        fields=stale))
         await engine.storage.save_dataset(SlayerDataset(
-            name="q", source='SELECT id, price, "at" FROM t', data_source="d", fields=stale))
+            name="q", source='SELECT id, price, "at" FROM t', data_source="d", primary_key=["id"], fields=stale))
         entries = await engine.validate_datasets(data_source="d")
     found = {(d["dataset_name"], d["field"]): d["live_type"] for e in entries
              if (d := e.model_dump(mode="json")).get("finding") == "retype"}

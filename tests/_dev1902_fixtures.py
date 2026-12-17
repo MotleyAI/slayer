@@ -60,9 +60,9 @@ def regions_dataset() -> SlayerDataset:
 
 def customers_dataset(*, rename_pk: bool = True, pk_sql: str = "customer_pk") -> SlayerDataset:
     """``rename_pk=False`` spells the PK by its physical name (``customer_pk``)."""
-    pk = (DatasetField(name="id", expression=pk_sql, datatype=DataType.INTEGER, primary_key=True)
+    pk = (DatasetField(name="id", expression=pk_sql, datatype=DataType.INTEGER)
           if rename_pk else
-          DatasetField(name="customer_pk", datatype=DataType.INTEGER, primary_key=True))
+          DatasetField(name="customer_pk", datatype=DataType.INTEGER))
     return SlayerDataset(
         name="customers", data_source="test", source="customers",
         fields=[
@@ -73,6 +73,7 @@ def customers_dataset(*, rename_pk: bool = True, pk_sql: str = "customer_pk") ->
             DatasetField(name="credit", datatype=DataType.FLOAT),
         ],
         relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
+        primary_key=[pk.name],
     )
 
 

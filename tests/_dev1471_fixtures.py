@@ -37,7 +37,7 @@ def one_value(row: dict, *, exclude: Iterable[str] = ()) -> Any:
 
 def _orders_fields(extra: Iterable[DatasetField] = ()) -> list[DatasetField]:
     cols = [
-        DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+        DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
         DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
         DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
         DatasetField(name="region", expression="region", datatype=DataType.STRING),
@@ -61,6 +61,7 @@ def orders_dataset(
         data_source=data_source,
         default_time_dimension=default_time_dimension,
         fields=_orders_fields(extra_fields),
+        primary_key=["id"],
     )
 
 

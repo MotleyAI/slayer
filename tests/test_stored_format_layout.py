@@ -130,7 +130,7 @@ async def embedded(storage: StorageBackend) -> set[str]:
 async def test_a_standalone_dataset_is_a_dataset_document(tmp_path: Path) -> None:
     """Spec scenario: A standalone dataset is a dataset document."""
     storage = make_storage("yaml", tmp_path)
-    await mcp_text(storage, "create_dataset", name="orders", sql_table="orders", data_source=DS,
+    await mcp_text(storage, "create_dataset", name="orders", source="orders", data_source=DS,
                    fields=[{"name": "order_id", "datatype": "String"}, {"name": "amount", "datatype": "Float"}])
     path = folder(tmp_path) / "orders.dataset.yaml"
     assert path.is_file()
@@ -151,7 +151,7 @@ async def test_sqlite_holds_the_same_texts(tmp_path: Path) -> None:
     for kind in STORAGES:
         (tmp_path / kind).mkdir()
         storage = make_storage(kind, tmp_path / kind)
-        await mcp_text(storage, "create_dataset", name="orders", sql_table="orders", data_source=DS,
+        await mcp_text(storage, "create_dataset", name="orders", source="orders", data_source=DS,
                        fields=[{"name": "order_id", "datatype": "String"}])
         written[kind] = texts(kind, tmp_path / kind)
     assert written["sqlite"] == written["yaml"]
@@ -212,7 +212,7 @@ async def test_a_dataset_without_a_document_joins_the_datasource_model(tmp_path:
     """Spec scenario: A dataset without a document joins the datasource model."""
     storage = make_storage(kind, tmp_path)
     await store_document(storage, SALES)
-    await mcp_text(storage, "create_dataset", name="returns", sql_table="returns", data_source=DS,
+    await mcp_text(storage, "create_dataset", name="returns", source="returns", data_source=DS,
                    fields=[{"name": "return_id", "datatype": "String"}])
     assert await storage.semantic_model_owner("returns", data_source=DS) == DS
     assert await storage.get_semantic_model_text("sales", data_source=DS) == SALES
@@ -308,7 +308,7 @@ async def test_a_document_named_like_the_datasource_creates_its_datasource_model
     storage = make_storage(kind, tmp_path)
     await store_document(storage, document_text(name=DS, datasets=[dataset("customers", fields=[field("customer_id")])]))
     assert await storage.list_semantic_models(data_source=DS) == [(DS, DS)]
-    await mcp_text(storage, "create_dataset", name="orders", sql_table="orders", data_source=DS,
+    await mcp_text(storage, "create_dataset", name="orders", source="orders", data_source=DS,
                    fields=[{"name": "order_id", "datatype": "String"}])
     assert await storage.semantic_model_owner("orders", data_source=DS) == DS
     doc = model_documents(kind, tmp_path)[DS]

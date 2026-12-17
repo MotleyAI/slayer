@@ -101,7 +101,7 @@ def _order_columns() -> list[DatasetField]:
 
 def _orders_like(name: str, *, fields: Sequence[DatasetField] = (), relationships: Sequence[DatasetRelationship] = (),
                  **kw: Any) -> SlayerDataset:
-    kw.setdefault("sql_table", "orders")
+    kw.setdefault("source", "orders")
     return SlayerDataset(name=name, data_source="test", fields=[*_order_columns(), *fields],
                          relationships=list(relationships), **kw)
 
@@ -136,7 +136,7 @@ def _datasets() -> list[SlayerDataset]:
     return [
         orders, customers, slots, slots_w,
         _orders_like("big_orders", fields=[native("rn", RN)], filters=["amount >= 20"]),
-        _orders_like("sql_orders", fields=[native("rn", RN)], sql_table=None, sql="SELECT * FROM orders"),
+        _orders_like("sql_orders", fields=[native("rn", RN)], source="SELECT * FROM orders"),
         _orders_like("orders_s", fields=[
             native("rn", RN), native("by_label", "ROW_NUMBER() OVER (PARTITION BY slots.label ORDER BY orders_s.id)")],
                      relationships=[

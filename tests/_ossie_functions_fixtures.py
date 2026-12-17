@@ -56,8 +56,8 @@ _TYPES = {"INT": DataType.INTEGER, "DOUBLE": DataType.FLOAT, "TEXT": DataType.ST
 def fn_dataset(*, data_source: str = "test", aggregations: Iterable[Aggregation] = (),
                extra: Iterable[DatasetField] = ()) -> SlayerDataset:
     return SlayerDataset(
-        name="fn", source="fn", data_source=data_source, default_time_dimension="created_at",
-        fields=[*(DatasetField(name=c, datatype=_TYPES[k], primary_key=c == "id") for c, k in FN.columns), *extra],
+        name="fn", source="fn", data_source=data_source, default_time_dimension="created_at", primary_key=["id"],
+        fields=[*(DatasetField(name=c, datatype=_TYPES[k]) for c, k in FN.columns), *extra],
         aggregations=list(aggregations),
     )
 

@@ -76,7 +76,7 @@ def rest(engine: SlayerQueryEngine) -> AsyncClient:
 # --------------------------------------------------------------------------- #
 async def test_setting_metadata_through_mcp(tmp_path: Path) -> None:
     async with seeded(tmp_path) as engine:
-        await mcp_text(engine.storage, "create_dataset", name="orders", sql_table="orders", data_source=DS,
+        await mcp_text(engine.storage, "create_dataset", name="orders", source="orders", data_source=DS,
                        fields=PLAIN["fields"], metrics=PLAIN["metrics"])
         reply = await mcp_text(engine.storage, "edit_dataset", dataset_name="orders", data_source=DS,
                                fields=[{"name": "amount", "default_aggregation": "sum", "group_labels": ["Revenue"]}],
@@ -137,7 +137,7 @@ async def _create(surface: str, *, engine: SlayerQueryEngine, base: Path, spec: 
             resp = await client.post("/datasets", json=spec)
         assert resp.status_code == 200, resp.text
     elif surface == "mcp":
-        reply = await mcp_text(engine.storage, "create_dataset", name=spec["name"], sql_table=spec["sql_table"],
+        reply = await mcp_text(engine.storage, "create_dataset", name=spec["name"], source=spec["source"],
                                data_source=DS, fields=spec["fields"], metrics=spec["metrics"])
         assert "rror" not in reply, reply
     elif surface == "cli":

@@ -613,7 +613,7 @@ class TestWithinListDuplicateNames:
 
     def test_unnamed_model_measure_rejected(self) -> None:
         """A dataset metric must have a name."""
-        raw = {"name": "orders", "sql_table": "t", "data_source": "test",
+        raw = {"name": "orders", "source": "t", "data_source": "test",
                "fields": [{"name": "amount", "expression": "amount", "datatype": "Float"}],
                "metrics": [{"expression": "sum(amount)"}]}
         with pytest.raises(ValueError, match="must have a name"):

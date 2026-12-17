@@ -292,9 +292,9 @@ def _key_datasets() -> list[SlayerDataset]:
     def fact(name: str, pk: str, value: str) -> SlayerDataset:
         return SlayerDataset(
             name=name, source=name, data_source=DS,
-            fields=[DatasetField(name=pk, datatype=DataType.STRING, primary_key=True),
+            fields=[DatasetField(name=pk, datatype=DataType.STRING),
                     DatasetField(name="key_id", datatype=DataType.STRING),
-                    DatasetField(name=value, datatype=DataType.FLOAT)],
+                    DatasetField(name=value, datatype=DataType.FLOAT)], primary_key=[pk],
             relationships=[DatasetRelationship(to="kdim", from_columns=["key_id"], to_columns=["key_id"])],
         )
     kdim = SlayerDataset(

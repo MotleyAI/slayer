@@ -125,7 +125,7 @@ class TestAuditReportsBothOrientations:
         orders = _orders()
         orders.relationships[0].cardinality = None
         customers = _customers()
-        customers.fields[0].primary_key = False
+        customers.primary_key = []
         finding = _edge_finding(audit_relationship_safety(datasets=[orders, customers]))
         assert finding.forward_provably_to_one is False
         assert finding.reverse_provably_to_one is False

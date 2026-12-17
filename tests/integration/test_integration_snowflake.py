@@ -787,7 +787,7 @@ def test_a_declared_primary_key_is_not_enforced(sf_datasource, sf_transient_sche
     """Spec: models/fk-ingestion › A Snowflake primary key is not enforced."""
     models = run_sync(_ingest(sf_datasource, schema=sf_transient_schema))
     customers = next(m for m in models if m.name.lower() == "customers")
-    assert [f.name.lower() for f in customers.fields if f.primary_key] == ["id"]
+    assert [f.name.lower() for f in customers.fields if f.name in customers.primary_key] == ["id"]
     assert getattr(customers, "enforced_keys") == []
 
 

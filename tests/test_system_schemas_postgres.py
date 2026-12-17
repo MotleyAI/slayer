@@ -35,7 +35,8 @@ async def test_other_databases_system_names_are_user_schemas(pg_proc: Any) -> No
             client.close()
     ingested = set()
     for dataset in report.datasets:
-        assert dataset.source_table() is not None
-        location = sql_table_location(dataset.source_table(), dialect=get_dialect("postgres"))
+        table = dataset.source_table()
+        assert table is not None
+        location = sql_table_location(table, dialect=get_dialect("postgres"))
         ingested.add((location.schema_name, location.name))
     assert ingested == {(name, f"t_{name}") for name in _NAMED_LIKE_SYSTEM}

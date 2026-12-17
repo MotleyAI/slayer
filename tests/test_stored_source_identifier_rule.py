@@ -13,8 +13,7 @@ from typing import Any
 import pytest
 from sqlglot import exp
 
-from slayer.core.enums import DataType
-from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
+from slayer.core.models import DatasourceConfig, SlayerDataset
 from slayer.cube.converter import CubeToSlayerConverter
 from slayer.cube.models import CubeProject
 from slayer.engine.query_engine import SlayerQueryEngine

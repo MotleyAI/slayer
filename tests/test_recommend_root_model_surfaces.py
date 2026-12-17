@@ -30,13 +30,13 @@ from tests._mcp_results import text_blocks
 async def _seed(s: YAMLStorage) -> None:
     await s.save_datasource(DatasourceConfig(name="mydb", type="postgres", host="x"))
 
-    def col(n, t=DataType.STRING, pk=False):
-        return DatasetField(name=n, expression=n, datatype=t, primary_key=pk)
+    def col(n, t=DataType.STRING):
+        return DatasetField(name=n, expression=n, datatype=t)
 
     await s.save_dataset(SlayerDataset(
-        name="orders", data_source="mydb", source="orders",
+        name="orders", data_source="mydb", source="orders", primary_key=["id"],
         fields=[
-            col("id", DataType.INTEGER, pk=True), col("status"),
+            col("id", DataType.INTEGER), col("status"),
             DatasetField(name="customer_id", datatype=DataType.INTEGER, hidden=True),
             DatasetField(name="product_id", datatype=DataType.INTEGER, hidden=True),
         ],
@@ -46,17 +46,17 @@ async def _seed(s: YAMLStorage) -> None:
         ],
     ))
     await s.save_dataset(SlayerDataset(
-        name="customers", data_source="mydb", source="customers",
-        fields=[col("id", DataType.INTEGER, pk=True), col("name")],
+        name="customers", data_source="mydb", source="customers", primary_key=["id"],
+        fields=[col("id", DataType.INTEGER), col("name")],
     ))
     await s.save_dataset(SlayerDataset(
-        name="products", data_source="mydb", source="products",
-        fields=[col("id", DataType.INTEGER, pk=True), col("category")],
+        name="products", data_source="mydb", source="products", primary_key=["id"],
+        fields=[col("id", DataType.INTEGER), col("category")],
     ))
     # Disconnected dataset for the no-root rendering path.
     await s.save_dataset(SlayerDataset(
-        name="tickets", data_source="mydb", source="tickets",
-        fields=[col("id", DataType.INTEGER, pk=True), col("subject")],
+        name="tickets", data_source="mydb", source="tickets", primary_key=["id"],
+        fields=[col("id", DataType.INTEGER), col("subject")],
     ))
 
 

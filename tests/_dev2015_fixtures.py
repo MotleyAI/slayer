@@ -262,12 +262,12 @@ def cg_orders_dataset(*, order_date_granularity: Optional[str] = None) -> Slayer
     if order_date_granularity is not None:
         column["granularity"] = order_date_granularity
     return SlayerDataset.model_validate({
-        "name": "orders", "sql_table": "orders", "data_source": "test", "default_time_dimension": "order_date",
+        "name": "orders", "source": "orders", "data_source": "test", "default_time_dimension": "order_date",
         "fields": [
-            {"name": "id", "datatype": "Integer", "primary_key": True},
+            {"name": "id", "datatype": "Integer"},
             column,
             {"name": "amount", "datatype": "Float"},
-        ],
+        ], "primary_key": ['id'],
     })
 
 

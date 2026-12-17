@@ -142,7 +142,7 @@ def keyless(datasets: list[SlayerDataset], *, name: str) -> list[SlayerDataset]:
     """``datasets`` with ``name`` stripped of its primary key."""
     for ds in datasets:
         if ds.name == name:
-            ds.fields = [f.model_copy(update={"primary_key": False}) for f in ds.fields]
+            ds.primary_key = []
     return datasets
 
 

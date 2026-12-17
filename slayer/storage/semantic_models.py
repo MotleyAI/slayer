@@ -203,6 +203,15 @@ def given_dataset(raw: dict[str, Any], *, ds_type: str | None) -> SlayerDataset:
     return SlayerDataset.model_validate(values)
 
 
+def _table_read(built: SlayerDataset, *, dataset: OssieDataset, reader: str) -> str | None:
+    """The SLayer table name a table-backed ``built`` reads its document ``source`` as."""
+    if built.source_queries or built.source is None:
+        return None
+    sql_table, _ = core_source(built.source if built.source != _source(dataset, reader=reader)["source"]
+                               else dataset.source, reader=reader)
+    return sql_table
+
+
 def check_document_sources(doc: SemanticModelDocument, *, ds_type: str | None) -> None:
     """Refuse a dataset ``source`` of ``doc`` that is neither a name nor a query (``DatasetSourceError``)."""
     reader = dialect_for_ds_type(ds_type).sqlglot_name
@@ -270,7 +279,7 @@ def _metric(metric: Any, *, target: str, names: set[str]) -> DatasetMetric:
                          **metadata_attributes(metric))
 
 
-def _dataset(dataset: OssieDataset, *, data_source: str, target: str, reader: str, document: str,
+def _dataset(dataset: OssieDataset, *, data_source: str, target: str, reader: str, document: str | None,
              members: set[str], restored: list[Restored], ignored: list[Ignored]) -> SlayerDataset:
     notes: list[ExtensionNote] = []
     own: list[Ignored] = []
@@ -303,6 +312,7 @@ def _dataset(dataset: OssieDataset, *, data_source: str, target: str, reader: st
     values.update(loadable_keys(values, notes=notes))
     values["extension_notes"] = [*notes, *(i.note() for i in own)]
     built = SlayerDataset.model_validate(values).with_stage_versions(written)  # its loaded form, validated once
+    built.read_on(as_sql_dialect(reader), table=_table_read(built, dataset=dataset, reader=reader))
     ignored.extend(own)
     return _source_measures_warned(built, reader=reader)
 

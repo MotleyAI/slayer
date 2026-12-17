@@ -85,7 +85,7 @@ class TestMcp:
         return await mcp_text(storage, tool, **arguments)
 
     async def test_create_model_sets_tags(self, storage: StorageBackend) -> None:
-        out = await self.call(storage, "create_dataset", name="items", sql_table="items", data_source=DS,
+        out = await self.call(storage, "create_dataset", name="items", source="items", data_source=DS,
                               fields=[{"name": "id", "datatype": "number", "primary_key": True}], access_tags=["hr"])
         assert "Error" not in out, out
         assert (await must_get(storage, "items", DS)).access_tags == ["hr"]

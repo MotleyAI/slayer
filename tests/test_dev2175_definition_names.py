@@ -189,7 +189,7 @@ class TestRowDefinitionNames:
 
     @BACKEND
     async def test_a_valid_ossie_dataset_keeps_ossie_meaning(self, dialect: str) -> None:
-        doc = {"name": "lines", "sql_table": "lines", "data_source": "shop", "fields": [
+        doc = {"name": "lines", "source": "lines", "data_source": "shop", "fields": [
             fld("id", primary_key=True, datatype="Integer"),
             fld("amount", {"sql": "o_totalprice"}), fld("total", {"sql": "amount * 2"})]}
         async with engine_with(dialect=dialect, docs=[doc]) as (engine, _, _):

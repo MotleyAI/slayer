@@ -129,12 +129,12 @@ _CONSTRUCTION_ROUTES = {
     "extension-filter-oracle": _ext_column({"name": "oracle", "sql": "amount", "filter": "EXISTS (SELECT 1 FROM secrets)"}),
     "extension-sql-less-hidden-column": _ext_column({"name": "cost", "type": "DOUBLE"}),
     "inline-sql-table": {
-        "population": {"name": "s", "sql_table": "secrets", "data_source": DS,
+        "population": {"name": "s", "source": "secrets", "data_source": DS,
                          "columns": [{"name": "pw", "type": "TEXT"}]},
         "dimensions": ["pw"],
     },
     "inline-sql": {
-        "population": {"name": "s", "sql": "SELECT pw FROM secrets", "data_source": DS,
+        "population": {"name": "s", "source": "SELECT pw FROM secrets", "data_source": DS,
                          "columns": [{"name": "pw", "type": "TEXT"}]},
         "dimensions": ["pw"],
     },

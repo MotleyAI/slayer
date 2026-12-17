@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import ConfigDict
 
 from slayer.core.assignment import AtomicAssignment
 from slayer.core.enums import DataType
@@ -20,6 +20,14 @@ class OSIAIContextObject(AtomicAssignment):
     instructions: str | None = None
     synonyms: list[str] | None = None
     examples: list[str] | None = None
+
+    def __eq__(self, other: object) -> bool:
+        """Equal to another context of the same content, or to the mapping of its set keys."""
+        if isinstance(other, dict):
+            return self.model_dump(exclude_none=True) == other
+        return super().__eq__(other)
+
+    __hash__ = None  # type: ignore[assignment]
 
 
 # ai_context is either a plain string or the structured object above.

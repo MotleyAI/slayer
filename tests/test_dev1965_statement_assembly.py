@@ -312,13 +312,14 @@ class TestQueryBackedWrap:
                 dataset=SlayerDataset(name="qb", source_queries=[_qb_stage()], data_source="ds"),
                 runtime_kwarg=None,
             )
-        assert expanded.source_query() is not None
+        query = expanded.source_query()
+        assert query is not None
         fit = get_dialect(dialect).fit_alias
         assert {c.name: c.physical_name for c in expanded.fields} == {
             f"customers__{LONG}": fit(f"customers__{LONG}"), "amount_sum": "amount_sum",
         }
-        assert set(parse(expanded.source_query(), dialect).named_selects) == {c.physical_name for c in expanded.fields}
-        _assert_within_limit(expanded.source_query(), limit, dialect=dialect)
+        assert set(parse(query, dialect).named_selects) == {c.physical_name for c in expanded.fields}
+        _assert_within_limit(query, limit, dialect=dialect)
 
     async def test_duckdb_rows_are_keyed_by_column_names(self) -> None:
         def seed(db_path: str) -> None:

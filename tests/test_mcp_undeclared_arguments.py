@@ -98,7 +98,8 @@ async def test_an_unknown_argument_is_refused(tmp_path: Path) -> None:
             "fields": [{"name": "order_id", "datatype": "Integer"}], "primaryKey": ["order_id"],
         })
     assert refused, text
-    assert "primaryKey" in text and "create_dataset" in text, text
+    assert "primaryKey" in text, text
+    assert "create_dataset" in text, text
     assert await storage.get_dataset("orders_copy", data_source=DS) is None
 
 
@@ -132,5 +133,6 @@ async def test_a_converted_old_argument_is_not_refused(tmp_path: Path) -> None:
     assert json.loads(old[1])["changes"] == json.loads(new[1])["changes"], (old, new)
     old_dataset = await old_store.get_dataset("orders", data_source=DS)
     new_dataset = await new_store.get_dataset("orders", data_source=DS)
-    assert old_dataset is not None and new_dataset is not None
+    assert old_dataset is not None
+    assert new_dataset is not None
     assert old_dataset.fields == new_dataset.fields

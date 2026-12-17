@@ -160,8 +160,8 @@ def _added_field(dataset: SlayerDataset, *, keyed: set[str]) -> SlayerDataset:
 def _renamed_field(dataset: SlayerDataset, *, keyed: set[str]) -> SlayerDataset:
     """A field no key or relationship names, renamed."""
     used = keyed | {c for r in dataset.relationships for c in r.from_columns}
-    field = next((f for f in dataset.fields if not f.primary_key and not f.unique and f.name not in used
-                  and f.name != "zz_added"), None)
+    field = next((f for f in dataset.fields if f.name not in dataset.primary_key and [f.name] not in dataset.unique_keys
+                  and f.name not in used and f.name != "zz_added"), None)
     if field is None:
         return dataset
     renamed = DatasetField(name=f"{field.name}_renamed", expression=field.expression or field.name,
@@ -171,8 +171,8 @@ def _renamed_field(dataset: SlayerDataset, *, keyed: set[str]) -> SlayerDataset:
 
 def _keyed_new_field(dataset: SlayerDataset, *, keyed: set[str]) -> SlayerDataset:
     return dataset.model_copy(update={"fields": [
-        *dataset.fields, DatasetField(name="zz_key", expression=dataset.fields[0].name, unique=True),
-        DatasetField(name="zz_ref", expression=dataset.fields[0].name)]})
+        *dataset.fields, DatasetField(name="zz_key", expression=dataset.fields[0].name),
+        DatasetField(name="zz_ref", expression=dataset.fields[0].name)], "unique_keys": [*dataset.unique_keys, ["zz_key"]]})
 
 
 def _relationship_to_new_key(dataset: SlayerDataset, *, keyed: set[str]) -> SlayerDataset:

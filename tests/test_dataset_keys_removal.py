@@ -91,7 +91,8 @@ class TestDriftRemoval:
             stored = await _stored(eng, "people")
         assert entry.remove.fields == ["last_name"]
         text = json.dumps(entry.model_dump(mode="json"))
-        assert "first_name" in text and "unique" in text.lower(), text
+        assert "first_name" in text, text
+        assert "unique" in text.lower(), text
         assert not result.errors, result.errors
         assert [f.name for f in stored.fields] == ["id", "first_name", "city"]
         assert stored.unique_keys == []
@@ -110,6 +111,7 @@ class TestReplacementRefused:
             stored = await _stored(eng, "order_lines")
         assert resp.status_code in (400, 422), resp.text
         detail = json.dumps(resp.json()["detail"])
-        assert "line_no" in detail and "order_id" in detail, detail
+        assert "line_no" in detail, detail
+        assert "order_id" in detail, detail
         assert [f.name for f in stored.fields] == ["order_id", "line_no", "sku"]
         assert stored.primary_key == ["order_id", "line_no"]

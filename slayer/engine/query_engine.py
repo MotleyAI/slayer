@@ -3818,8 +3818,10 @@ class SlayerQueryEngine:
         # Keys are read in the form each side runs on this datasource; no other field is resolved.
         peers = list(by_name.values())
         src_keyed, tgt_keyed = [
-            await self._resolved(side.model_copy(update={"fields": [f for f in side.fields if f.name in keys],
-                                                         "metrics": []}), datasource=datasource_cfg, datasets=peers)
+            await self._resolved(side.model_copy(update={
+                "fields": [f for f in side.fields if f.name in keys], "metrics": [],
+                **keys_without(side, removed={f.name for f in side.fields if f.name not in keys})}),
+                datasource=datasource_cfg, datasets=peers)
             for side, keys in ((dataset, src_cols), (target, tgt_cols))
         ]
         note = _filtered_window_key_reason(sides=((src_keyed, src_cols), (tgt_keyed, tgt_cols)), dialect=sqlglot_name)

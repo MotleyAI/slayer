@@ -508,10 +508,12 @@ async def test_failed_save_datasource_after_warm_cache_serves_preserved_file(
 async def test_mutating_returned_model_does_not_poison_cache(storage: YAMLStorage) -> None:
     await storage.save_dataset(_dataset())
     first = await storage.get_dataset("m", data_source="ds")
-    first.sql_table = "MUTATED"
+    assert first is not None
+    first.source = "MUTATED"
     first.fields[0].expression = "MUTATED"  # nested object mutation — shallow copy would leak
     first.fields.clear()
     second = await storage.get_dataset("m", data_source="ds")
+    assert second is not None
     assert second.source_table() == "public.t"
     assert len(second.fields) == 1
     assert second.fields[0].expression == "lower(id)"

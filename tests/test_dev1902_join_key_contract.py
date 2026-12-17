@@ -57,7 +57,7 @@ def _orders(*fields: DatasetField, pairs: list[list[str]], target: str = "custom
 def _customers(*fields: DatasetField) -> SlayerDataset:
     return SlayerDataset(
         name="customers", data_source="test", source="customers",
-        fields=list(fields) or [DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
+        fields=list(fields) or [DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=["id"],
     )
 
 
@@ -152,8 +152,8 @@ class TestSourceSideAtConstruction:
     def test_model_validate_path_rejects_too(self):
         with pytest.raises(ValueError, match="key 'customer_id'"):
             SlayerDataset.model_validate({
-                "name": "orders", "data_source": "test", "sql_table": "orders",
-                "fields": [{"name": "id", "datatype": "Integer", "primary_key": True}],
+                "name": "orders", "data_source": "test", "source": "orders",
+                "fields": [{"name": "id", "datatype": "Integer"}], "primary_key": ['id'],
                 "relationships": [{"to": "customers",
                            "from_columns": ["customer_id"], "to_columns": ["id"]}],
             })
@@ -190,7 +190,7 @@ class TestTargetSide:
             storage = SQLiteStorage(db_path=os.path.join(d, "store.db"))
             await storage.save_datasource(DatasourceConfig(name="test", type="sqlite"))
             await storage.save_dataset(_customers(
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="code", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="UPPER(code_raw)")]))))
             engine = SlayerQueryEngine(storage=storage)
             orders = _orders(DatasetField(name="customer_code"), pairs=[["customer_code", "code"]])
@@ -254,7 +254,7 @@ class TestPhysicalJoinPairs:
             storage = YAMLStorage(base_dir=d)
             await storage.save_datasource(DatasourceConfig(name="test", type="sqlite"))
             await storage.save_dataset(_customers(
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="name")), _validate=False)
             await storage.save_dataset(_orders(
                 DatasetField(name="customer_id"), DatasetField(name="amount", datatype=DataType.FLOAT),
@@ -331,7 +331,7 @@ class TestDriftAndRefinement:
                 conn.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, qty INTEGER)")
                 conn.executemany("INSERT INTO items VALUES (?, ?)", [(1, 10), (2, 20)])
             doc = {
-                "name": "items", "sql_table": "items", "data_source": "live",
+                "name": "items", "source": "items", "data_source": "live",
                 "fields": [{"name": "quantity", "expression": '"qty"', "datatype": "Float"}],
             }
             ds = DatasourceConfig(name="live", type="sqlite", database=db_path)
@@ -350,7 +350,7 @@ class TestDriftAndRefinement:
             src_cols=["customer_id"], tgt_cols=["id"]) is None
 
     def test_detection_profiles_a_computed_target_key(self):
-        target = _customers(DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        target = _customers(DatasetField(name="id", datatype=DataType.INTEGER),
                             DatasetField(name="code", expression="UPPER(code_raw)"))
         orders = _orders(DatasetField(name="customer_code"), pairs=[["customer_code", "code"]])
         assert _detection_skip_reason(

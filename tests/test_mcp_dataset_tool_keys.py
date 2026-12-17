@@ -147,7 +147,8 @@ class TestEditDataset:
                                          primary_key=[]))
         dataset = await stored(storage, reply=json.dumps([first, second]))
         assert dataset.get("unique_keys") == [["first_name", "last_name"]], (first, dataset)
-        assert "primary_key" in dataset and not dataset["primary_key"], (second, dataset)
+        assert "primary_key" in dataset, (second, dataset)
+        assert not dataset["primary_key"], (second, dataset)
         assert any("unique_keys" in change for change in first.get("changes", [])), first
         assert any("primary_key" in change for change in second.get("changes", [])), second
 

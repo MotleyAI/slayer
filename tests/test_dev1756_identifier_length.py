@@ -749,13 +749,14 @@ class TestVirtualModelShorts:
     async def test_short_within_limit_and_matches_column_name(self, chain: tuple[_VirtualDatasetEngine, SlayerDataset]) -> None:
         engine, _ = chain
         vm = await engine._query_as_dataset(inner_query=_repro_query())
-        assert vm.source_query() is not None
-        emitted = {n for n, _ in _projection_aliases(_wrapper_select(vm.source_query()))}
+        vm_sql = vm.source_query()
+        assert vm_sql is not None
+        emitted = {n for n, _ in _projection_aliases(_wrapper_select(vm_sql))}
         for col in vm.fields:
             assert _nbytes(col.name) <= 63, col.name
             assert col.name in emitted, (
                 f"virtual-dataset field {col.name!r} is not an alias the wrapper "
-                f"emits\n{vm.source_query()}"
+                f"emits\n{vm_sql}"
             )
 
     async def test_long_siblings_get_distinct_shorts(self, chain: tuple[_VirtualDatasetEngine, SlayerDataset]) -> None:
@@ -770,17 +771,18 @@ class TestVirtualModelShorts:
         """The wrapper's ``AS <short>`` is quoted exactly when the downstream reference is."""
         engine, _ = chain
         vm = await engine._query_as_dataset(inner_query=_repro_query())
-        assert vm.source_query() is not None
+        vm_sql = vm.source_query()
+        assert vm_sql is not None
         gen = SQLGenerator(dialect="postgres")
-        select = _wrapper_select(vm.source_query())
-        assert select.expressions, vm.source_query()
+        select = _wrapper_select(vm_sql)
+        assert select.expressions, vm_sql
         by_short = {c.name: c for c in vm.fields}
         for proj in select.expressions:
             assert isinstance(proj, exp.Alias), f"{proj.sql()} is not an aliased projection"
             ident = proj.args.get("alias")
             assert isinstance(ident, exp.Identifier), f"{ident} is not an Identifier"
             short = ident.this
-            assert short in by_short, f"{short!r} is not a virtual-dataset field\n{vm.source_query()}"
+            assert short in by_short, f"{short!r} is not a virtual-dataset field\n{vm_sql}"
             # How the generator will emit a downstream reference to this field.
             short_sql = by_short[short].sql
             assert short_sql is not None
@@ -790,24 +792,25 @@ class TestVirtualModelShorts:
                 f"short {short!r} is emitted {'quoted' if ident.quoted else 'bare'} "
                 f"in the wrapper but referenced "
                 f"{'quoted' if ref.this.quoted else 'bare'} downstream — a "
-                f"case-folding backend resolves those to different columns\n{vm.source_query()}"
+                f"case-folding backend resolves those to different columns\n{vm_sql}"
             )
 
     async def test_mixed_case_short_is_quoted(self, chain: tuple[_VirtualDatasetEngine, SlayerDataset]) -> None:
         """The original defect: a mixed-case short emitted bare."""
         engine, _ = chain
         vm = await engine._query_as_dataset(inner_query=_repro_query())
-        assert vm.source_query() is not None
+        vm_sql = vm.source_query()
+        assert vm_sql is not None
         mixed = [
-            proj for proj in _wrapper_select(vm.source_query()).expressions
+            proj for proj in _wrapper_select(vm_sql).expressions
             if isinstance(proj, exp.Alias)
             and any(c.isupper() for c in proj.args["alias"].this)
         ]
-        assert mixed, f"fixture should produce mixed-case shorts\n{vm.source_query()}"
+        assert mixed, f"fixture should produce mixed-case shorts\n{vm_sql}"
         for proj in mixed:
             assert proj.args["alias"].quoted, (
                 f"mixed-case short {proj.args['alias'].this!r} must be quoted "
-                f"or Postgres folds it out from under the reference\n{vm.source_query()}"
+                f"or Postgres folds it out from under the reference\n{vm_sql}"
             )
 
     @pytest.mark.parametrize("dialect", [
@@ -841,24 +844,26 @@ class TestVirtualModelShorts:
         """Mirror image: an all-lowercase short must stay bare on upper-folding backends."""
         engine, _ = chain
         vm = await engine._query_as_dataset(inner_query=_repro_query())
-        assert vm.source_query() is not None
+        vm_sql = vm.source_query()
+        assert vm_sql is not None
         lower = [
-            proj for proj in _wrapper_select(vm.source_query()).expressions
+            proj for proj in _wrapper_select(vm_sql).expressions
             if isinstance(proj, exp.Alias)
             and not any(c.isupper() for c in proj.args["alias"].this)
         ]
-        assert lower, f"fixture should produce lowercase shorts\n{vm.source_query()}"
+        assert lower, f"fixture should produce lowercase shorts\n{vm_sql}"
         for proj in lower:
             assert not proj.args["alias"].quoted, (
-                f"lowercase short {proj.args['alias'].this!r} must stay bare\n{vm.source_query()}"
+                f"lowercase short {proj.args['alias'].this!r} must stay bare\n{vm_sql}"
             )
 
     async def test_inner_and_wrapper_agree_on_the_fitted_alias(self, chain: tuple[_VirtualDatasetEngine, SlayerDataset]) -> None:
         engine, _ = chain
         vm = await engine._query_as_dataset(inner_query=_repro_query())
-        assert vm.source_query() is not None
+        vm_sql = vm.source_query()
+        assert vm_sql is not None
         fitted = get_dialect("postgres").fit_alias(LONG_EMAIL)
-        select = _wrapper_select(vm.source_query())
+        select = _wrapper_select(vm_sql)
         sources = {
             proj.this.this.this
             for proj in select.expressions
@@ -866,8 +871,8 @@ class TestVirtualModelShorts:
             and isinstance(proj.this, exp.Column)
             and isinstance(proj.this.this, exp.Identifier)
         }
-        assert fitted in sources, f"wrapper does not reference the fitted alias\n{vm.source_query()}"
-        assert LONG_EMAIL not in vm.source_query()
+        assert fitted in sources, f"wrapper does not reference the fitted alias\n{vm_sql}"
+        assert LONG_EMAIL not in vm_sql
 
     async def test_case_colliding_result_names_are_refused(self, tmp_path) -> None:
         """``email`` and ``Email`` (grandfathered) as two result names: refused before SQL generation."""
@@ -911,7 +916,8 @@ class TestVirtualModelShorts:
             ],
         )
         vm = await engine._query_as_dataset(inner_query=query)
-        assert vm.source_query() is not None
+        vm_sql = vm.source_query()
+        assert vm_sql is not None
         names = [c.name for c in vm.fields]
         for name in names:
             assert _nbytes(name) <= 63, f"{name!r} is {_nbytes(name)} bytes"
@@ -920,8 +926,8 @@ class TestVirtualModelShorts:
         assert len(set(truncated)) == len(truncated), (
             f"two shorts collapse onto one 63-byte name: {names}"
         )
-        assert long_a not in vm.source_query(), vm.source_query()
-        assert long_b not in vm.source_query(), vm.source_query()
+        assert long_a not in vm_sql, vm_sql
+        assert long_b not in vm_sql, vm_sql
 
     async def test_nested_dag_two_levels_agree(self, chain: tuple[_VirtualDatasetEngine, SlayerDataset]) -> None:
         """Two stages: stage 2 references stage 1's virtual-dataset fields."""

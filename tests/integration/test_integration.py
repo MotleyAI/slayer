@@ -3218,7 +3218,7 @@ async def test_refresh_samples_populates_sampled(search_env: tuple[SlayerQueryEn
     assert customers is not None
     for model in (orders, customers):
         for col in model.fields:
-            if col.primary_key or col.hidden:
+            if col.name in model.primary_key or col.hidden:
                 continue
             assert col.sampled is not None, (
                 f"{model.name}.{col.name} sampled was not populated by refresh"
@@ -3302,7 +3302,7 @@ async def test_search_edit_model_filter_refreshes_sampled(search_env: tuple[Slay
     orders_after = await storage.get_dataset("orders", data_source="test_sqlite")
     assert orders_after is not None
     for col in orders_after.fields:
-        if col.primary_key or col.hidden:
+        if col.name in orders_after.primary_key or col.hidden:
             continue
         assert col.sampled is not None, (
             f"orders.{col.name} sampled was cleared without repopulation"

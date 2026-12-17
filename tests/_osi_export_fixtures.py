@@ -74,7 +74,7 @@ def orders(*, fields: list[DatasetField] | None = None, metrics: list[DatasetMet
            relationships: list[DatasetRelationship] | None = None, **extra: Any) -> SlayerDataset:
     """The ``orders`` table dataset; by default related many-to-one to ``customers``."""
     return SlayerDataset(
-        name=extra.pop("name", "orders"), source=extra.pop("sql_table", "orders"), data_source=DATASOURCE,
+        name=extra.pop("name", "orders"), source=extra.pop("source", "orders"), data_source=DATASOURCE,
         fields=orders_fields() if fields is None else fields,
         metrics=metrics or [],
         relationships=[to_customers()] if relationships is None else relationships,

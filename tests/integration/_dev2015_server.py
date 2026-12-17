@@ -60,7 +60,7 @@ def server_datasets(*, data_source: str) -> list[SlayerDataset]:
     return [
         *(_on(x, data_source=data_source) for x in spine_datasets()),
         _on(events_dataset(), data_source=data_source),
-        _on(cg_orders_dataset(), data_source=data_source, name="fy_orders", sql_table="fy_orders"),
+        _on(cg_orders_dataset(), data_source=data_source, name="fy_orders", source="fy_orders"),
     ]
 
 
@@ -68,7 +68,7 @@ def server_datasets_ts(*, data_source: str) -> list[SlayerDataset]:
     """``orders`` over the TIMESTAMP-axis ``orders_ts`` table, plus ``customers`` and ``returns``."""
     models = spine_datasets(date_type=DataType.DATETIME)
     return [
-        _on(x, data_source=data_source, **({"sql_table": "orders_ts"} if x.name == "orders" else {}))
+        _on(x, data_source=data_source, **({"source": "orders_ts"} if x.name == "orders" else {}))
         for x in models if x.name in {"customers", "orders", "returns"}
     ]
 

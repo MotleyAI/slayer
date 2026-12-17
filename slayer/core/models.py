@@ -873,7 +873,7 @@ def keys_without(dataset: "SlayerDataset", *, removed: AbstractSet[str]) -> dict
             "unique_keys": [list(k) for k in dataset.unique_keys if not set(k) & removed]}
 
 
-def _taken_key_flags(data: Any, spellings: Spellings) -> Any:
+def _taken_key_flags(data: Any, spellings: Spellings, *, explicit: frozenset[str]) -> Any:
     """A dataset's input with the deprecated key flags of its prebuilt fields read as its keys (``vocabulary``)."""
     if not isinstance(data, dict) or not isinstance(data.get("fields"), list):
         return data
@@ -883,7 +883,7 @@ def _taken_key_flags(data: Any, spellings: Spellings) -> Any:
         return data
     names = [(f.name if isinstance(f, DatasetField) else f.get("name") if isinstance(f, dict) else None,
               f.key_flags if isinstance(f, DatasetField) else (False, False)) for f in fields]
-    data = vocabulary.taken_key_flags(data, names, spellings)
+    data = vocabulary.taken_key_flags(data, names, spellings, explicit=explicit)
     taken = list(fields)
     for i, f in flagged:
         taken[i] = f.without_key_flags()
@@ -1602,6 +1602,7 @@ class SlayerDataset(DatasetPart):
         name = data.get("name") if is_dict else None
         table: str | None = None
         given = copy.deepcopy(data) if is_dict and vocabulary.carries_slayer_entry(data) else None
+        explicit = frozenset(k for k in ("primary_key", "unique_keys") if is_dict and data.get(k))
         with migrating_document(name, stored=is_dict and "version" in data):
             stored = in_stored_document()
             with converted_document(stored=stored) as (spellings, owned):
@@ -1614,7 +1615,7 @@ class SlayerDataset(DatasetPart):
                     table = table or vocabulary.held_table(data)
                     data = cls.known_keys(vocabulary.dataset(data, spellings), spellings,
                                           dataset=name if isinstance(name, str) else None)
-                    data = _taken_key_flags(data, spellings)
+                    data = _taken_key_flags(data, spellings, explicit=explicit)
                 dataset = handler(data)
                 if is_dict:
                     dataset._deprecated_inputs = spellings.report()
@@ -1735,6 +1736,8 @@ class SlayerDataset(DatasetPart):
     _table: str | None = PrivateAttr(default=None)
     # Runtime-only: the input as given when it carries a ``SLAYER`` entry, read at save as a document load reads it.
     _given: dict[str, Any] | None = PrivateAttr(default=None)
+    # Runtime-only: the dialect of the datasource a load read this dataset from; its default reading.
+    _reader: SqlDialect | None = PrivateAttr(default=None)
 
     @property
     def binding_error(self) -> VariableError | None:
@@ -1911,6 +1914,8 @@ class SlayerDataset(DatasetPart):
 
     def model_copy(self, *, update: Mapping[str, Any] | None = None, deep: bool = False) -> "SlayerDataset":
         out = super().model_copy(update=update, deep=deep)
+        if update and "source" in update:
+            out._table = None
         out._reown()
         return out
 
@@ -1952,13 +1957,23 @@ class SlayerDataset(DatasetPart):
         return [*([list(self.primary_key)] if self.primary_key else []), *(list(k) for k in self.unique_keys)]
 
     def _reads(self, dialect: SqlDialect | None) -> str | None:
+        dialect = dialect or self._reader
         return dialect.sqlglot_name if dialect is not None else None
 
+    def read_on(self, dialect: SqlDialect | None, *, table: str | None = None) -> "SlayerDataset":
+        """This dataset reading its ``source`` on ``dialect`` (its datasource's) when no other is named, its table
+        spelled ``table`` by SLayer's table-name rule."""
+        self._reader = dialect
+        if table is not None:
+            self._table = table
+        return self
+
     def source_table(self, dialect: SqlDialect | None = None) -> str | None:
-        """The table a table-backed dataset reads, as SLayer's table-name rule spells it on ``dialect``; ``None`` for a
-        query or stages."""
+        """The table a table-backed dataset reads, as SLayer's table-name rule spells it on ``dialect`` (default: its
+        datasource's, once loaded); ``None`` for a query or stages."""
         if self._table is not None:
             return self._table
+        dialect = dialect or self._reader
         if self.source is None or looks_like_query(self.source, read=self._reads(dialect)):
             return None
         fold = dialect.unquoted_identifier if dialect is not None else str.lower

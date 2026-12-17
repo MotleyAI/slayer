@@ -1808,8 +1808,8 @@ class TestPR213ReviewFixes:
 
 def _keyed_catalog(*key: str) -> FacadeCatalog:
     """One table ``t`` whose primary key is ``key``, then a plain column ``v``."""
-    fields = [DatasetField(name=c, datatype=DataType.INTEGER, primary_key=True) for c in key]
-    table = SlayerDataset(name="t", data_source="jaffle", source="t",
+    fields = [DatasetField(name=c, datatype=DataType.INTEGER) for c in key]
+    table = SlayerDataset(name="t", data_source="jaffle", source="t", primary_key=list(key),
                           fields=[*fields, DatasetField(name="v", datatype=DataType.STRING)])
     return build_catalog(datasets_by_datasource={"jaffle": [table]})
 

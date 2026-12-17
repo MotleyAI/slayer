@@ -69,36 +69,39 @@ def _seed_db(db_path: str) -> None:
         )
 
 
-def _col(name: str, *, pk: bool = False, dtype: DataType = DataType.INTEGER) -> DatasetField:
-    return DatasetField(name=name, expression=name, datatype=dtype, primary_key=pk)
+def _col(name: str, *, dtype: DataType = DataType.INTEGER) -> DatasetField:
+    return DatasetField(name=name, expression=name, datatype=dtype)
 
 
 def _datasets() -> list[SlayerDataset]:
-    def m(name, table, cols, joins=None):
+    def m(name, table, cols, joins=None, pk=()):
         return SlayerDataset(
-            name=name, source=table, data_source="ds", fields=cols, relationships=joins or []
+            name=name, source=table, data_source="ds", fields=cols, primary_key=list(pk), relationships=joins or []
         )
 
     return [
-        m("customers", "customers", [_col("id", pk=True), _col("region", dtype=DataType.STRING)]),
+        m("customers", "customers", [_col("id"), _col("region", dtype=DataType.STRING)], pk=["id"]),
         m(
             "orders",
             "orders",
-            [_col("id", pk=True), _col("customer_id")],
+            [_col("id"), _col("customer_id")],
             [DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
+            pk=["id"],
         ),
         m(
             "user_profiles",
             "user_profiles",
-            [_col("customer_id", pk=True), _col("bio", dtype=DataType.STRING)],
+            [_col("customer_id"), _col("bio", dtype=DataType.STRING)],
             [DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
+            pk=["customer_id"],
         ),
-        m("cart_lines", "cart_lines", [_col("id", pk=True), _col("cart_id")]),
+        m("cart_lines", "cart_lines", [_col("id"), _col("cart_id")], pk=["id"]),
         m(
             "carts",
             "carts",
-            [_col("id", pk=True)],
+            [_col("id")],
             [DatasetRelationship(to="cart_lines", from_columns=["id"], to_columns=["cart_id"])],
+            pk=["id"],
         ),
         m("right_m", "right_tbl", [_col("k"), _col("label", dtype=DataType.STRING)]),
         m(
@@ -107,7 +110,7 @@ def _datasets() -> list[SlayerDataset]:
             [_col("k")],
             [DatasetRelationship(to="right_m", from_columns=["k"], to_columns=["k"])],
         ),
-        m("empty_tgt", "empty_tgt", [_col("k", pk=True)]),
+        m("empty_tgt", "empty_tgt", [_col("k")], pk=["k"]),
         m(
             "empty_src",
             "empty_src",
@@ -277,13 +280,13 @@ class TestVerdicts:
     def test_computed_join_key_accepted_at_construction(self) -> None:
         # A computed key over the dataset's own source is a valid relationship key.
         columns = [
-            _col("id", pk=True),
+            _col("id"),
             DatasetField(name="ck", expression="customer_id + 0", datatype=DataType.INTEGER),
         ]
         joins = [DatasetRelationship(to="customers", from_columns=["ck"], to_columns=["id"])]
         model = SlayerDataset(
             name="orders_expr", source="orders", data_source="ds",
-            fields=columns, relationships=joins,
+            fields=columns, primary_key=["id"], relationships=joins,
         )
         assert model.relationships[0].column_pairs == [("ck", "id")]
 
@@ -296,7 +299,7 @@ class TestVerdicts:
             name="raw_orders",
             source="SELECT id, customer_id FROM orders",
             data_source="ds",
-            fields=[_col("id", pk=True), _col("customer_id")],
+            fields=[_col("id"), _col("customer_id")], primary_key=["id"],
             relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
         )
         await storage.save_dataset(raw)
@@ -318,9 +321,8 @@ class TestUniqueContradictions:
         engine, storage, _ = await _build_engine(workspace)
         # Declare orders.customer_id unique (wrong — it has duplicates).
         orders = await storage.get_dataset("orders", data_source="ds")
-        cc = next(c for c in orders.fields if c.name == "customer_id")
-        idx = orders.fields.index(cc)
-        orders.fields[idx] = cc.model_copy(update={"unique": True})
+        assert orders is not None
+        orders.unique_keys = [*orders.unique_keys, ["customer_id"]]
         await storage.save_dataset(orders)
 
         report = await engine.detect_relationship_cardinality(data_source="ds", dataset="orders")
@@ -329,7 +331,8 @@ class TestUniqueContradictions:
 
         # The declared flag is NOT mutated by detection.
         reloaded = await storage.get_dataset("orders", data_source="ds")
-        assert next(c for c in reloaded.fields if c.name == "customer_id").unique is True
+        assert reloaded is not None
+        assert ["customer_id"] in reloaded.unique_keys
 
     async def test_sole_pk_column_with_dups_is_reported(self, workspace: Path) -> None:
         """A field that IS the whole primary key does claim solo uniqueness."""
@@ -339,7 +342,7 @@ class TestUniqueContradictions:
             name="solo_pk_lines",
             source="cart_lines",
             data_source="ds",
-            fields=[_col("cart_id", pk=True), _col("id")],
+            fields=[_col("cart_id"), _col("id")], primary_key=["cart_id"],
             relationships=[DatasetRelationship(to="carts", from_columns=["cart_id"], to_columns=["id"])],
         )
         await storage.save_dataset(probe)
@@ -364,7 +367,7 @@ class TestUniqueContradictions:
             name="ck_child_solo",
             source="ck_child",
             data_source="ds",
-            fields=[_col("a", pk=True), _col("b", pk=True, dtype=DataType.STRING)],
+            fields=[_col("a"), _col("b", dtype=DataType.STRING)], primary_key=["a", "b"],
             relationships=[DatasetRelationship(to="customers", from_columns=["a"], to_columns=["id"])],
         )
         await storage.save_dataset(probe)

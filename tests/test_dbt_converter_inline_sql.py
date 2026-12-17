@@ -69,12 +69,13 @@ class TestSemanticOverRegularModel:
         result = DbtToSlayerConverter(project=project, data_source="db").convert()
         m = next(m for m in result.datasets if m.name == "claim_policy_bridge")
         assert m.source_table() is None
-        assert m.source_query() is not None
+        query = m.source_query()
+        assert query is not None
         # refs to sources become bare names
-        assert "from claim" in m.source_query()
-        assert "join policy" in m.source_query()
+        assert "from claim" in query
+        assert "join policy" in query
         # No Jinja leftovers
-        assert "{{" not in m.source_query()
+        assert "{{" not in query
 
     def test_inlines_transitive_regular_refs(self) -> None:
         # bridge refs 'claim' which is itself a regular model wrapping raw 'Claim' source
@@ -90,11 +91,12 @@ class TestSemanticOverRegularModel:
         )
         result = DbtToSlayerConverter(project=project, data_source="db", target_dialect="duckdb").convert()
         m = next(m for m in result.datasets if m.name == "bridge")
-        assert m.source_query() is not None
+        query = m.source_query()
+        assert query is not None
         # Caller alias ``c`` directly follows the inlined ``claim`` subquery;
         # the innermost ``Claim`` (source) is a bare table reference.
-        assert "from Claim" in m.source_query()
-        assert m.source_query().strip() == "select * from (select * from Claim) c"
+        assert "from Claim" in query
+        assert query.strip() == "select * from (select * from Claim) c"
 
 
 class TestEndToEndFromDisk:
@@ -126,6 +128,7 @@ class TestEndToEndFromDisk:
 
         m = next(m for m in result.datasets if m.name == "orders")
         assert m.source_table() is None
-        assert m.source_query() is not None
-        assert "config" not in m.source_query()
-        assert "raw.orders" in m.source_query()
+        query = m.source_query()
+        assert query is not None
+        assert "config" not in query
+        assert "raw.orders" in query

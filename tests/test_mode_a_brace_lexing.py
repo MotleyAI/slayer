@@ -45,7 +45,7 @@ def surface(kind: str, condition: str) -> tuple[SlayerDataset, str]:
     if kind == "filter":
         return codes(filters=[condition]), "count(codes.*)"
     if kind == "sql":
-        return codes(sql_table=None, sql=f"SELECT * FROM codes WHERE {condition}"), "count(codes.*)"
+        return codes(source=f"SELECT * FROM codes WHERE {condition}"), "count(codes.*)"
     return with_hit(condition), "sum(codes.hit)"
 
 
@@ -88,8 +88,8 @@ async def test_a_malformed_name_is_literal_sql(backend: str) -> None:
 
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_doubled_braces_are_literal_braces(backend: str) -> None:
-    dataset = codes(sql_table=None, sql="SELECT code_id, '{{tag}}' AS t FROM codes", fields=[
-        DatasetField(name="code_id", datatype=DataType.STRING, primary_key=True),
+    dataset = codes(source="SELECT code_id, '{{tag}}' AS t FROM codes", fields=[
+        DatasetField(name="code_id", datatype=DataType.STRING),
         DatasetField(name="t", datatype=DataType.STRING)])
     async with seed_engine(backend, datasets=[dataset], extra_tables=(CODES,)) as eng:
         resp = await eng.execute({"population": "codes", "dimensions": ["codes.t"]})
@@ -125,7 +125,7 @@ def test_a_malformed_name_binds_verbatim(dialect: Any) -> None:
 
 
 def test_inspection_reads_only_identifier_placeholders() -> None:
-    dataset = codes(filters=[_MIXED], sql_table=None, sql="SELECT * FROM codes WHERE code <> '{}' AND code_id = '{abc}'")
+    dataset = codes(filters=[_MIXED], source="SELECT * FROM codes WHERE code <> '{}' AND code_id = '{abc}'")
     assert extract_dataset_variables(dataset).required == ["abc", "n"]
     assert dataset_placeholder_names(dataset) == {"abc", "n"}
 

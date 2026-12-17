@@ -61,8 +61,8 @@ PAIRS = {"a": 4, "b": 2}
 
 def _dataset(name: str, columns: list[tuple[str, DataType]], *targets: str) -> SlayerDataset:
     return SlayerDataset(
-        name=name, data_source=DS, source=name,
-        fields=[DatasetField(name=n, datatype=t, primary_key=n == "id") for n, t in columns],
+        name=name, data_source=DS, source=name, primary_key=[n for n, _ in columns if n == "id"],
+        fields=[DatasetField(name=n, datatype=t) for n, t in columns],
         relationships=[DatasetRelationship(to=t, from_columns=[f"{t}_id"], to_columns=["id"],
                                            cardinality=RelationshipCardinality.MANY_TO_ONE) for t in targets],
     )

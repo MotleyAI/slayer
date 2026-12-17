@@ -1093,7 +1093,7 @@ class TestTrinoIngestion:
 
     def test_no_keys_or_joins_discovered(self, trino_ingest_ds) -> None:
         orders = _ingested(trino_ingest_ds, "orders")
-        assert [c.name for c in orders.fields if c.primary_key] == []
+        assert [c.name for c in orders.fields if c.name in orders.primary_key] == []
         assert orders.relationships == []
 
     async def test_reingest_is_idempotent(self, trino_ingest_ds, tmp_path) -> None:

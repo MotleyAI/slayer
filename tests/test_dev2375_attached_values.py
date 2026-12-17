@@ -129,7 +129,7 @@ INVOICES = [(1, "a1", "open", 2.0, 7), (2, "a1", "open", 3.0, 7), (3, "a1", "pai
             (6, "a3", "open", 4.0, 7), (7, "a3", "paid", 7.0, 7), (8, "a3", "paid", 3.0, 8),
             (9, "a4", "open", 8.0, 8)]
 INVOICES_DDL = "id INTEGER, account_id VARCHAR, state VARCHAR, fee DOUBLE, __regroup__0__max INTEGER"
-INVOICE_FIELDS = [DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+INVOICE_FIELDS = [DatasetField(name="id", datatype=DataType.INTEGER),
                   DatasetField(name="account_id", datatype=DataType.STRING),
                   DatasetField(name="state", datatype=DataType.STRING),
                   DatasetField(name="fee", datatype=DataType.FLOAT)]
@@ -151,7 +151,7 @@ def per_account(resp: SlayerResponse, value: str = "v") -> dict[Any, Any]:
 
 @contextlib.asynccontextmanager
 async def invoices_engine(dialect: str, *, fields: list[DatasetField]) -> AsyncGenerator[SlayerQueryEngine]:
-    dataset = SlayerDataset(name="invoices", source="invoices", data_source="test", fields=fields)
+    dataset = SlayerDataset(name="invoices", source="invoices", data_source="test", fields=fields, primary_key=["id"])
     async with seeded_exec_engine(dialect=dialect, seed=lambda p: seed_tables(p, {"invoices": (INVOICES_DDL, INVOICES)}),
                                   datasets=[dataset]) as (e, _):
         yield e

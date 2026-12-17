@@ -293,7 +293,7 @@ async def test_a_catalog_matches_the_current_database_by_the_name_it_denotes() -
 
 async def test_type_refinement_reads_a_quoted_schema_in_the_current_database() -> None:
     client = _SnowflakeDatabaseClient()
-    model = {"name": "t", "sql_table": 'slayer_ci."lower_schema".t', "data_source": DS,
+    model = {"name": "t", "source": 'slayer_ci."lower_schema".t', "data_source": DS,
              "fields": [{"name": "qty", "datatype": "Float"}]}
     assert await refine_dict_with_live_schema(model, client.datasource, client)
     (location,) = client.located

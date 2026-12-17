@@ -20,6 +20,7 @@ from referencing.jsonschema import DRAFT202012
 
 from slayer.core import slayer_extension as ext
 from slayer.core.enums import RelationshipCardinality
+from slayer.core.source_names import ossie_spelling
 from slayer.core.models import DatasetField, DatasetRelationship, DatasourceConfig, SlayerDataset
 from slayer.core.warnings import SlayerWarning
 from slayer.storage.base import StorageBackend
@@ -214,11 +215,13 @@ def legacy_rows(base: Path, *, table: str = "models") -> list[tuple[str, str]]:
 # --------------------------------------------------------------------------- #
 def table_dataset(name: str, *, data_source: str = DS, sql_table: str | None = None, fields: list[str] | None = None,
                   primary_key: list[str] | None = None, **extra: Any) -> SlayerDataset:
-    """A table-backed dataset whose fields read same-named columns."""
+    """A table-backed dataset whose fields read same-named columns, over the table SLayer's table-name rule reads
+    ``sql_table`` (default: ``name``) as."""
     names = fields or ["id"]
     pk = set(primary_key or [])
-    return SlayerDataset(name=name, data_source=data_source, source=sql_table or name,
-                         fields=[DatasetField(name=n, primary_key=n in pk) for n in names], **extra)
+    return SlayerDataset(name=name, data_source=data_source, source=ossie_spelling(sql_table or name, read=None),
+                         primary_key=[n for n in names if n in pk], fields=[DatasetField(name=n) for n in names],
+                         **extra)
 
 
 def link(to: str, *, from_columns: list[str], to_columns: list[str], name: str | None = None,

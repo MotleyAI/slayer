@@ -75,14 +75,16 @@ def _orders_dataset(
     metrics: list[DatasetMetric] | None = None,
     filters: list[str] | None = None,
     sql_table: str = "orders",
+    primary_key: list[str] | None = None,
 ) -> SlayerDataset:
     return SlayerDataset(
         name="orders",
         source=sql_table,
         data_source=data_source,
+        primary_key=primary_key or ([] if fields else ["id"]),
         fields=fields
         or [
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
             DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
@@ -302,8 +304,9 @@ class TestDiffSqlTableModel:
         """
         # Dataset: ``customer_id`` semantic name maps to physical ``customer_fk``.
         model = _orders_dataset(
+            primary_key=["id"],
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
                 DatasetField(name="customer_id", expression="customer_fk", datatype=DataType.FLOAT),
@@ -530,8 +533,9 @@ class TestCascadeRules:
         itself dropped. Walks transitively across chains of derived fields.
         """
         model = _orders_dataset(
+            primary_key=["id"],
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
                 DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
@@ -714,8 +718,9 @@ class TestCascadeRules:
         is cascade-dropped when ``customers.region`` is dropped.
         """
         orders = _orders_dataset(
+            primary_key=["id"],
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
                 DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
                 # derived cross-dataset ref
@@ -855,8 +860,9 @@ class TestCascadeRules:
     def test_rule_7_pk_drop_does_not_cascade(self) -> None:
         """PK drops don't cascade into derived fields / metrics / filters."""
         model = _orders_dataset(
+            primary_key=["id"],
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
                 DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
@@ -1178,6 +1184,7 @@ class TestValidateModelsSqliteProbe:
                 source="sensordata",
                 data_source="ds",
                 fields=fields,
+                primary_key=["id"],
                 metrics=metrics or [],
             )
         )
@@ -1191,7 +1198,7 @@ class TestValidateModelsSqliteProbe:
             values=[1, 0.5, 0.7, 0.9, 0.99],
             fields=[
                 DatasetField(
-                    name="id", expression="id", datatype=DataType.INTEGER, primary_key=True,
+                    name="id", expression="id", datatype=DataType.INTEGER,
                 ),
                 DatasetField(name="tempstabidx", expression="tempstabidx", datatype=DataType.INTEGER),
             ],
@@ -1212,7 +1219,7 @@ class TestValidateModelsSqliteProbe:
             values=[1, 2, "abc", "xyz"],
             fields=[
                 DatasetField(
-                    name="id", expression="id", datatype=DataType.INTEGER, primary_key=True,
+                    name="id", expression="id", datatype=DataType.INTEGER,
                 ),
                 DatasetField(name="tempstabidx", expression="tempstabidx", datatype=DataType.INTEGER),
             ],
@@ -1232,7 +1239,7 @@ class TestValidateModelsSqliteProbe:
             values=[1, 2, 3, 4, 5],
             fields=[
                 DatasetField(
-                    name="id", expression="id", datatype=DataType.INTEGER, primary_key=True,
+                    name="id", expression="id", datatype=DataType.INTEGER,
                 ),
                 DatasetField(name="tempstabidx", expression="tempstabidx", datatype=DataType.INTEGER),
             ],
@@ -1292,7 +1299,7 @@ class TestValidateModelsSqliteProbe:
             values=[1, 0.5, 0.7],
             fields=[
                 DatasetField(
-                    name="id", expression="id", datatype=DataType.INTEGER, primary_key=True,
+                    name="id", expression="id", datatype=DataType.INTEGER,
                 ),
                 DatasetField(name="tempstabidx", expression="tempstabidx", datatype=DataType.INTEGER),
             ],
@@ -1316,7 +1323,7 @@ class TestValidateModelsSqliteProbe:
             values=[1, 0.5, 0.7, 0.9],
             fields=[
                 DatasetField(
-                    name="id", expression="id", datatype=DataType.INTEGER, primary_key=True,
+                    name="id", expression="id", datatype=DataType.INTEGER,
                 ),
                 DatasetField(name="tempstabidx", expression="tempstabidx", datatype=DataType.INTEGER),
             ],
@@ -1339,7 +1346,7 @@ class TestValidateModelsSqliteProbe:
             values=[1, 0.5, 0.7, 0.9],
             fields=[
                 DatasetField(
-                    name="id", expression="id", datatype=DataType.INTEGER, primary_key=True,
+                    name="id", expression="id", datatype=DataType.INTEGER,
                 ),
                 DatasetField(name="tempstabidx", expression="tempstabidx", datatype=DataType.INTEGER),
                 DatasetField(name="doubled", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="tempstabidx * 2")]), datatype=DataType.INTEGER),

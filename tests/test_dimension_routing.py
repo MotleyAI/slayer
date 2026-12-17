@@ -23,7 +23,7 @@ from slayer.engine.population.dimension_routing import (
 
 
 def _pk() -> DatasetField:
-    return DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True)
+    return DatasetField(name="id", expression="id", datatype=DataType.FLOAT)
 
 
 def _d(name: str) -> DatasetField:
@@ -38,7 +38,8 @@ def _dataset(
     name: str, cols: list[DatasetField], relationships: list[DatasetRelationship] | None = None
 ) -> SlayerDataset:
     return SlayerDataset(
-        name=name, source=name, data_source="ds", fields=cols, relationships=relationships or []
+        name=name, source=name, data_source="ds", fields=cols, primary_key=["id"],
+        relationships=relationships or [],
     )
 
 

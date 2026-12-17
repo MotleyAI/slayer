@@ -23,9 +23,9 @@ def _orders_dataset(*, cardinality: RelationshipCardinality | None, email_unique
         data_source="ds",
         fields=[
             DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
-            DatasetField(name="email", expression="email", datatype=DataType.STRING, unique=email_unique),
+            DatasetField(name="email", expression="email", datatype=DataType.STRING),
             DatasetField(name="customer_id", expression="customer_id", datatype=DataType.INTEGER),
-        ], primary_key=['id'],
+        ], primary_key=['id'], unique_keys=[["email"]] if email_unique else [],
         relationships=[
             DatasetRelationship(
                 to="customers",
@@ -176,8 +176,9 @@ class TestEditModelRoundTrip:
             reloaded = await storage.get_dataset("orders", data_source="ds")
             join = next(j for j in reloaded.relationships if j.to == "customers")
             assert join.cardinality is RelationshipCardinality.MANY_TO_ONE
+            assert reloaded is not None
             email = next(c for c in reloaded.fields if c.name == "email")
-            assert email.unique is True
+            assert [email.name] in reloaded.unique_keys
 
 
 # ---------------------------------------------------------------------------
@@ -194,9 +195,11 @@ class TestNoEmbeddingChurn:
         assert render_dataset_text(dataset=carded) == render_dataset_text(dataset=plain)
 
     def test_unique_not_in_column_embedding_text(self) -> None:
-        dataset = _orders_dataset(cardinality=None, email_unique=False)
-        plain_col = DatasetField(name="email", expression="email", datatype=DataType.STRING, unique=False)
-        uniq_col = DatasetField(name="email", expression="email", datatype=DataType.STRING, unique=True)
-        assert render_field_text(dataset=dataset, field=uniq_col) == render_field_text(
-            dataset=dataset, field=plain_col
+        plain = _orders_dataset(cardinality=None, email_unique=False)
+        uniq = _orders_dataset(cardinality=None, email_unique=True)
+        plain_col, uniq_col = plain.get_field("email"), uniq.get_field("email")
+        assert plain_col is not None
+        assert uniq_col is not None
+        assert render_field_text(dataset=uniq, field=uniq_col) == render_field_text(
+            dataset=plain, field=plain_col
         )

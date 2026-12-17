@@ -5,12 +5,14 @@
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
      "fields": [
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
@@ -28,12 +30,11 @@
        "label": null,
        "meta": null,
        "name": "id",
-       "primary_key": false,
+       "nonportable_extensions": null,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
-       "time_zone": null,
-       "unique": false
+       "time_zone": null
       }
      ],
      "filters": [],
@@ -41,17 +42,20 @@
      "meta": null,
      "metrics": [],
      "name": "Customers",
+     "nonportable_extensions": null,
+     "primary_key": [],
      "query_variables": {},
      "relationships": [],
+     "source": "\"Customers\"",
      "source_kind": null,
      "source_queries": null,
-     "sql": null,
-     "sql_table": "Customers",
+     "unique_keys": [],
      "version": 35
     },
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
@@ -62,8 +66,11 @@
      "meta": null,
      "metrics": [],
      "name": "by_region",
+     "nonportable_extensions": null,
+     "primary_key": [],
      "query_variables": {},
      "relationships": [],
+     "source": null,
      "source_kind": null,
      "source_queries": [
       {
@@ -80,13 +87,13 @@
        "whole_periods_only": false
       }
      ],
-     "sql": null,
-     "sql_table": null,
+     "unique_keys": [],
      "version": 35
     },
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
@@ -97,23 +104,27 @@
      "meta": null,
      "metrics": [],
      "name": "crm_seed",
+     "nonportable_extensions": null,
+     "primary_key": [],
      "query_variables": {},
      "relationships": [],
+     "source": "crm_seed",
      "source_kind": null,
      "source_queries": null,
-     "sql": null,
-     "sql_table": "crm_seed",
+     "unique_keys": [],
      "version": 35
     },
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
      "fields": [
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
@@ -131,14 +142,14 @@
        "label": null,
        "meta": null,
        "name": "id",
-       "primary_key": true,
+       "nonportable_extensions": null,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
-       "time_zone": null,
-       "unique": false
+       "time_zone": null
       },
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
@@ -156,14 +167,14 @@
        "label": null,
        "meta": null,
        "name": "name",
-       "primary_key": false,
+       "nonportable_extensions": null,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
-       "time_zone": null,
-       "unique": false
+       "time_zone": null
       },
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
@@ -181,12 +192,11 @@
        "label": null,
        "meta": null,
        "name": "region",
-       "primary_key": false,
+       "nonportable_extensions": null,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
-       "time_zone": null,
-       "unique": false
+       "time_zone": null
       }
      ],
      "filters": [],
@@ -194,23 +204,29 @@
      "meta": null,
      "metrics": [],
      "name": "customers",
+     "nonportable_extensions": null,
+     "primary_key": [
+      "id"
+     ],
      "query_variables": {},
      "relationships": [],
+     "source": "customers",
      "source_kind": null,
      "source_queries": null,
-     "sql": null,
-     "sql_table": "customers",
+     "unique_keys": [],
      "version": 35
     },
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
      "fields": [
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
@@ -228,14 +244,14 @@
        "label": null,
        "meta": null,
        "name": "id",
-       "primary_key": true,
+       "nonportable_extensions": null,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
-       "time_zone": null,
-       "unique": false
+       "time_zone": null
       },
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
@@ -253,14 +269,14 @@
        "label": null,
        "meta": null,
        "name": "order_id",
-       "primary_key": false,
+       "nonportable_extensions": null,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
-       "time_zone": null,
-       "unique": false
+       "time_zone": null
       },
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
@@ -278,12 +294,11 @@
        "label": null,
        "meta": null,
        "name": "qty",
-       "primary_key": false,
+       "nonportable_extensions": null,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
-       "time_zone": null,
-       "unique": false
+       "time_zone": null
       }
      ],
      "filters": [],
@@ -291,6 +306,7 @@
      "meta": null,
      "metrics": [
       {
+       "ai_context": null,
        "datatype": null,
        "description": null,
        "desired_direction": null,
@@ -298,13 +314,19 @@
        "group_labels": null,
        "label": null,
        "meta": null,
-       "name": "order_revenue"
+       "name": "order_revenue",
+       "nonportable_extensions": null
       }
      ],
      "name": "items",
+     "nonportable_extensions": null,
+     "primary_key": [
+      "id"
+     ],
      "query_variables": {},
      "relationships": [
       {
+       "ai_context": null,
        "cardinality": null,
        "description": null,
        "from_columns": [
@@ -313,6 +335,7 @@
        "join_type": "left",
        "meta": null,
        "name": "buyer",
+       "nonportable_extensions": null,
        "to": "customers",
        "to_columns": [
         "id"
@@ -320,6 +343,7 @@
        "trusted": false
       },
       {
+       "ai_context": null,
        "cardinality": null,
        "description": null,
        "from_columns": [
@@ -328,6 +352,7 @@
        "join_type": "left",
        "meta": null,
        "name": null,
+       "nonportable_extensions": null,
        "to": "orders",
        "to_columns": [
         "id"
@@ -335,21 +360,23 @@
        "trusted": false
       }
      ],
+     "source": "items",
      "source_kind": null,
      "source_queries": null,
-     "sql": null,
-     "sql_table": "items",
+     "unique_keys": [],
      "version": 35
     },
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": "saved among every kind of peer",
      "enforced_keys": [],
      "fields": [
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
@@ -367,14 +394,14 @@
        "label": null,
        "meta": null,
        "name": "id",
-       "primary_key": true,
+       "nonportable_extensions": null,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
-       "time_zone": null,
-       "unique": false
+       "time_zone": null
       },
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
@@ -392,14 +419,14 @@
        "label": null,
        "meta": null,
        "name": "customer_id",
-       "primary_key": false,
+       "nonportable_extensions": null,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
-       "time_zone": null,
-       "unique": false
+       "time_zone": null
       },
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
@@ -417,12 +444,11 @@
        "label": null,
        "meta": null,
        "name": "amount",
-       "primary_key": false,
+       "nonportable_extensions": null,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
-       "time_zone": null,
-       "unique": false
+       "time_zone": null
       }
      ],
      "filters": [],
@@ -430,6 +456,7 @@
      "meta": null,
      "metrics": [
       {
+       "ai_context": null,
        "datatype": null,
        "description": null,
        "desired_direction": null,
@@ -437,9 +464,11 @@
        "group_labels": null,
        "label": null,
        "meta": null,
-       "name": "revenue"
+       "name": "revenue",
+       "nonportable_extensions": null
       },
       {
+       "ai_context": null,
        "datatype": null,
        "description": null,
        "desired_direction": null,
@@ -447,13 +476,19 @@
        "group_labels": null,
        "label": null,
        "meta": null,
-       "name": "double_revenue"
+       "name": "double_revenue",
+       "nonportable_extensions": null
       }
      ],
      "name": "orders",
+     "nonportable_extensions": null,
+     "primary_key": [
+      "id"
+     ],
      "query_variables": {},
      "relationships": [
       {
+       "ai_context": null,
        "cardinality": null,
        "description": null,
        "from_columns": [
@@ -462,6 +497,7 @@
        "join_type": "left",
        "meta": null,
        "name": null,
+       "nonportable_extensions": null,
        "to": "customers",
        "to_columns": [
         "id"
@@ -469,21 +505,23 @@
        "trusted": false
       }
      ],
+     "source": "orders",
      "source_kind": null,
      "source_queries": null,
-     "sql": null,
-     "sql_table": "orders",
+     "unique_keys": [],
      "version": 35
     },
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
      "fields": [
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
@@ -501,14 +539,14 @@
        "label": null,
        "meta": null,
        "name": "name",
-       "primary_key": true,
+       "nonportable_extensions": null,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
-       "time_zone": null,
-       "unique": false
+       "time_zone": null
       },
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "Date",
        "db_type": null,
@@ -526,14 +564,14 @@
        "label": null,
        "meta": null,
        "name": "opened_on",
-       "primary_key": false,
+       "nonportable_extensions": null,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
-       "time_zone": null,
-       "unique": false
+       "time_zone": null
       },
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "DateTime",
        "db_type": null,
@@ -551,14 +589,14 @@
        "label": null,
        "meta": null,
        "name": "opened_at",
-       "primary_key": false,
+       "nonportable_extensions": null,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
-       "time_zone": null,
-       "unique": false
+       "time_zone": null
       },
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
@@ -576,12 +614,11 @@
        "label": null,
        "meta": null,
        "name": "label",
-       "primary_key": false,
+       "nonportable_extensions": null,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
-       "time_zone": null,
-       "unique": false
+       "time_zone": null
       }
      ],
      "filters": [],
@@ -589,23 +626,29 @@
      "meta": null,
      "metrics": [],
      "name": "regions",
+     "nonportable_extensions": null,
+     "primary_key": [
+      "name"
+     ],
      "query_variables": {},
      "relationships": [],
+     "source": "regions",
      "source_kind": null,
      "source_queries": null,
-     "sql": null,
-     "sql_table": "regions",
+     "unique_keys": [],
      "version": 35
     },
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
      "fields": [
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
@@ -623,14 +666,14 @@
        "label": null,
        "meta": null,
        "name": "id",
-       "primary_key": true,
+       "nonportable_extensions": null,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
-       "time_zone": null,
-       "unique": false
+       "time_zone": null
       },
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
@@ -648,12 +691,11 @@
        "label": null,
        "meta": null,
        "name": "region",
-       "primary_key": false,
+       "nonportable_extensions": null,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
-       "time_zone": null,
-       "unique": false
+       "time_zone": null
       }
      ],
      "filters": [],
@@ -661,9 +703,14 @@
      "meta": null,
      "metrics": [],
      "name": "regions_link",
+     "nonportable_extensions": null,
+     "primary_key": [
+      "id"
+     ],
      "query_variables": {},
      "relationships": [
       {
+       "ai_context": null,
        "cardinality": null,
        "description": null,
        "from_columns": [
@@ -672,6 +719,7 @@
        "join_type": "left",
        "meta": null,
        "name": null,
+       "nonportable_extensions": null,
        "to": "regions",
        "to_columns": [
         "name"
@@ -679,10 +727,10 @@
        "trusted": false
       }
      ],
+     "source": "regions_link",
      "source_kind": null,
      "source_queries": null,
-     "sql": null,
-     "sql_table": "regions_link",
+     "unique_keys": [],
      "version": 35
     }
    ],
@@ -690,7 +738,7 @@
     [
      "dataset",
      "broken",
-     "StoredDocumentLoadError: shop.broken: 1 validation error for SlayerDataset\n  Value error, Dataset 'broken' must specify exactly one source: sql_table, sql, or source_queries (none specified). [type=value_error, input_value={'version': 35, 'name': '...elds': [{'name': 'id'}]}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/<version>/v/value_error"
+     "StoredDocumentLoadError: shop.broken: 1 validation error for SlayerDataset\n  Value error, Dataset 'broken' must specify exactly one source: source or source_queries (none specified). [type=value_error, input_value={'version': 35, 'name': '...elds': [{'name': 'id'}]}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/<version>/v/value_error"
     ]
    ],
    "ignored": [],
@@ -735,12 +783,14 @@
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
      "fields": [
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
@@ -758,12 +808,11 @@
        "label": null,
        "meta": null,
        "name": "id",
-       "primary_key": false,
+       "nonportable_extensions": null,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
-       "time_zone": null,
-       "unique": false
+       "time_zone": null
       }
      ],
      "filters": [],
@@ -771,17 +820,20 @@
      "meta": null,
      "metrics": [],
      "name": "Customers",
+     "nonportable_extensions": null,
+     "primary_key": [],
      "query_variables": {},
      "relationships": [],
+     "source": "\"Customers\"",
      "source_kind": null,
      "source_queries": null,
-     "sql": null,
-     "sql_table": "Customers",
+     "unique_keys": [],
      "version": 35
     },
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
@@ -792,8 +844,11 @@
      "meta": null,
      "metrics": [],
      "name": "by_region",
+     "nonportable_extensions": null,
+     "primary_key": [],
      "query_variables": {},
      "relationships": [],
+     "source": null,
      "source_kind": null,
      "source_queries": [
       {
@@ -810,13 +865,13 @@
        "whole_periods_only": false
       }
      ],
-     "sql": null,
-     "sql_table": null,
+     "unique_keys": [],
      "version": 35
     },
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
@@ -827,23 +882,27 @@
      "meta": null,
      "metrics": [],
      "name": "crm_seed",
+     "nonportable_extensions": null,
+     "primary_key": [],
      "query_variables": {},
      "relationships": [],
+     "source": "crm_seed",
      "source_kind": null,
      "source_queries": null,
-     "sql": null,
-     "sql_table": "crm_seed",
+     "unique_keys": [],
      "version": 35
     },
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
      "fields": [
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
@@ -861,14 +920,14 @@
        "label": null,
        "meta": null,
        "name": "id",
-       "primary_key": true,
+       "nonportable_extensions": null,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
-       "time_zone": null,
-       "unique": false
+       "time_zone": null
       },
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
@@ -886,14 +945,14 @@
        "label": null,
        "meta": null,
        "name": "name",
-       "primary_key": false,
+       "nonportable_extensions": null,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
-       "time_zone": null,
-       "unique": false
+       "time_zone": null
       },
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
@@ -911,12 +970,11 @@
        "label": null,
        "meta": null,
        "name": "region",
-       "primary_key": false,
+       "nonportable_extensions": null,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
-       "time_zone": null,
-       "unique": false
+       "time_zone": null
       }
      ],
      "filters": [],
@@ -924,23 +982,29 @@
      "meta": null,
      "metrics": [],
      "name": "customers",
+     "nonportable_extensions": null,
+     "primary_key": [
+      "id"
+     ],
      "query_variables": {},
      "relationships": [],
+     "source": "customers",
      "source_kind": null,
      "source_queries": null,
-     "sql": null,
-     "sql_table": "customers",
+     "unique_keys": [],
      "version": 35
     },
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
      "fields": [
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
@@ -958,14 +1022,14 @@
        "label": null,
        "meta": null,
        "name": "id",
-       "primary_key": true,
+       "nonportable_extensions": null,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
-       "time_zone": null,
-       "unique": false
+       "time_zone": null
       },
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
@@ -983,14 +1047,14 @@
        "label": null,
        "meta": null,
        "name": "order_id",
-       "primary_key": false,
+       "nonportable_extensions": null,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
-       "time_zone": null,
-       "unique": false
+       "time_zone": null
       },
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
@@ -1008,12 +1072,11 @@
        "label": null,
        "meta": null,
        "name": "qty",
-       "primary_key": false,
+       "nonportable_extensions": null,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
-       "time_zone": null,
-       "unique": false
+       "time_zone": null
       }
      ],
      "filters": [],
@@ -1021,6 +1084,7 @@
      "meta": null,
      "metrics": [
       {
+       "ai_context": null,
        "datatype": null,
        "description": null,
        "desired_direction": null,
@@ -1028,13 +1092,19 @@
        "group_labels": null,
        "label": null,
        "meta": null,
-       "name": "order_revenue"
+       "name": "order_revenue",
+       "nonportable_extensions": null
       }
      ],
      "name": "items",
+     "nonportable_extensions": null,
+     "primary_key": [
+      "id"
+     ],
      "query_variables": {},
      "relationships": [
       {
+       "ai_context": null,
        "cardinality": null,
        "description": null,
        "from_columns": [
@@ -1043,6 +1113,7 @@
        "join_type": "left",
        "meta": null,
        "name": "buyer",
+       "nonportable_extensions": null,
        "to": "customers",
        "to_columns": [
         "id"
@@ -1050,6 +1121,7 @@
        "trusted": false
       },
       {
+       "ai_context": null,
        "cardinality": null,
        "description": null,
        "from_columns": [
@@ -1058,6 +1130,7 @@
        "join_type": "left",
        "meta": null,
        "name": null,
+       "nonportable_extensions": null,
        "to": "orders",
        "to_columns": [
         "id"
@@ -1065,21 +1138,23 @@
        "trusted": false
       }
      ],
+     "source": "items",
      "source_kind": null,
      "source_queries": null,
-     "sql": null,
-     "sql_table": "items",
+     "unique_keys": [],
      "version": 35
     },
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": "saved among every kind of peer",
      "enforced_keys": [],
      "fields": [
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
@@ -1097,14 +1172,14 @@
        "label": null,
        "meta": null,
        "name": "id",
-       "primary_key": true,
+       "nonportable_extensions": null,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
-       "time_zone": null,
-       "unique": false
+       "time_zone": null
       },
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
@@ -1122,14 +1197,14 @@
        "label": null,
        "meta": null,
        "name": "customer_id",
-       "primary_key": false,
+       "nonportable_extensions": null,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
-       "time_zone": null,
-       "unique": false
+       "time_zone": null
       },
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
@@ -1147,12 +1222,11 @@
        "label": null,
        "meta": null,
        "name": "amount",
-       "primary_key": false,
+       "nonportable_extensions": null,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
-       "time_zone": null,
-       "unique": false
+       "time_zone": null
       }
      ],
      "filters": [],
@@ -1160,6 +1234,7 @@
      "meta": null,
      "metrics": [
       {
+       "ai_context": null,
        "datatype": null,
        "description": null,
        "desired_direction": null,
@@ -1167,9 +1242,11 @@
        "group_labels": null,
        "label": null,
        "meta": null,
-       "name": "revenue"
+       "name": "revenue",
+       "nonportable_extensions": null
       },
       {
+       "ai_context": null,
        "datatype": null,
        "description": null,
        "desired_direction": null,
@@ -1177,13 +1254,19 @@
        "group_labels": null,
        "label": null,
        "meta": null,
-       "name": "double_revenue"
+       "name": "double_revenue",
+       "nonportable_extensions": null
       }
      ],
      "name": "orders",
+     "nonportable_extensions": null,
+     "primary_key": [
+      "id"
+     ],
      "query_variables": {},
      "relationships": [
       {
+       "ai_context": null,
        "cardinality": null,
        "description": null,
        "from_columns": [
@@ -1192,6 +1275,7 @@
        "join_type": "left",
        "meta": null,
        "name": null,
+       "nonportable_extensions": null,
        "to": "customers",
        "to_columns": [
         "id"
@@ -1199,21 +1283,23 @@
        "trusted": false
       }
      ],
+     "source": "orders",
      "source_kind": null,
      "source_queries": null,
-     "sql": null,
-     "sql_table": "orders",
+     "unique_keys": [],
      "version": 35
     },
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
      "fields": [
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
@@ -1231,14 +1317,14 @@
        "label": null,
        "meta": null,
        "name": "name",
-       "primary_key": true,
+       "nonportable_extensions": null,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
-       "time_zone": null,
-       "unique": false
+       "time_zone": null
       },
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "Date",
        "db_type": null,
@@ -1256,14 +1342,14 @@
        "label": null,
        "meta": null,
        "name": "opened_on",
-       "primary_key": false,
+       "nonportable_extensions": null,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
-       "time_zone": null,
-       "unique": false
+       "time_zone": null
       },
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "DateTime",
        "db_type": null,
@@ -1281,14 +1367,14 @@
        "label": null,
        "meta": null,
        "name": "opened_at",
-       "primary_key": false,
+       "nonportable_extensions": null,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
-       "time_zone": null,
-       "unique": false
+       "time_zone": null
       },
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
@@ -1306,12 +1392,11 @@
        "label": null,
        "meta": null,
        "name": "label",
-       "primary_key": false,
+       "nonportable_extensions": null,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
-       "time_zone": null,
-       "unique": false
+       "time_zone": null
       }
      ],
      "filters": [],
@@ -1319,23 +1404,29 @@
      "meta": null,
      "metrics": [],
      "name": "regions",
+     "nonportable_extensions": null,
+     "primary_key": [
+      "name"
+     ],
      "query_variables": {},
      "relationships": [],
+     "source": "regions",
      "source_kind": null,
      "source_queries": null,
-     "sql": null,
-     "sql_table": "regions",
+     "unique_keys": [],
      "version": 35
     },
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
      "fields": [
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
@@ -1353,14 +1444,14 @@
        "label": null,
        "meta": null,
        "name": "id",
-       "primary_key": true,
+       "nonportable_extensions": null,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
-       "time_zone": null,
-       "unique": false
+       "time_zone": null
       },
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
@@ -1378,12 +1469,11 @@
        "label": null,
        "meta": null,
        "name": "region",
-       "primary_key": false,
+       "nonportable_extensions": null,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
-       "time_zone": null,
-       "unique": false
+       "time_zone": null
       }
      ],
      "filters": [],
@@ -1391,9 +1481,14 @@
      "meta": null,
      "metrics": [],
      "name": "regions_link",
+     "nonportable_extensions": null,
+     "primary_key": [
+      "id"
+     ],
      "query_variables": {},
      "relationships": [
       {
+       "ai_context": null,
        "cardinality": null,
        "description": null,
        "from_columns": [
@@ -1402,6 +1497,7 @@
        "join_type": "left",
        "meta": null,
        "name": null,
+       "nonportable_extensions": null,
        "to": "regions",
        "to_columns": [
         "name"
@@ -1409,10 +1505,10 @@
        "trusted": false
       }
      ],
+     "source": "regions_link",
      "source_kind": null,
      "source_queries": null,
-     "sql": null,
-     "sql_table": "regions_link",
+     "unique_keys": [],
      "version": 35
     }
    ],
@@ -1420,7 +1516,7 @@
     [
      "dataset",
      "broken",
-     "StoredDocumentLoadError: shop.broken: 1 validation error for SlayerDataset\n  Value error, Dataset 'broken' must specify exactly one source: sql_table, sql, or source_queries (none specified). [type=value_error, input_value={'fields': [{'name': 'id'...'broken', 'version': 35}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/<version>/v/value_error"
+     "StoredDocumentLoadError: shop.broken: 1 validation error for SlayerDataset\n  Value error, Dataset 'broken' must specify exactly one source: source or source_queries (none specified). [type=value_error, input_value={'fields': [{'name': 'id'...'broken', 'version': 35}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/<version>/v/value_error"
     ]
    ],
    "ignored": [],
@@ -1465,6 +1561,7 @@
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
@@ -1475,17 +1572,20 @@
      "meta": null,
      "metrics": [],
      "name": "bar",
+     "nonportable_extensions": null,
+     "primary_key": [],
      "query_variables": {},
      "relationships": [],
+     "source": "bar",
      "source_kind": null,
      "source_queries": null,
-     "sql": null,
-     "sql_table": "bar",
+     "unique_keys": [],
      "version": 35
     },
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
@@ -1496,23 +1596,27 @@
      "meta": null,
      "metrics": [],
      "name": "foo",
+     "nonportable_extensions": null,
+     "primary_key": [],
      "query_variables": {},
      "relationships": [],
+     "source": "foo",
      "source_kind": null,
      "source_queries": null,
-     "sql": null,
-     "sql_table": "foo",
+     "unique_keys": [],
      "version": 35
     },
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
      "fields": [
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
@@ -1530,12 +1634,11 @@
        "label": null,
        "meta": null,
        "name": "id",
-       "primary_key": false,
+       "nonportable_extensions": null,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
-       "time_zone": null,
-       "unique": false
+       "time_zone": null
       }
      ],
      "filters": [],
@@ -1543,12 +1646,14 @@
      "meta": null,
      "metrics": [],
      "name": "seed",
+     "nonportable_extensions": null,
+     "primary_key": [],
      "query_variables": {},
      "relationships": [],
+     "source": "seed",
      "source_kind": null,
      "source_queries": null,
-     "sql": null,
-     "sql_table": "seed",
+     "unique_keys": [],
      "version": 35
     }
    ],
@@ -1599,6 +1704,7 @@
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
@@ -1609,17 +1715,20 @@
      "meta": null,
      "metrics": [],
      "name": "bar",
+     "nonportable_extensions": null,
+     "primary_key": [],
      "query_variables": {},
      "relationships": [],
+     "source": "bar",
      "source_kind": null,
      "source_queries": null,
-     "sql": null,
-     "sql_table": "bar",
+     "unique_keys": [],
      "version": 35
     },
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
@@ -1630,23 +1739,27 @@
      "meta": null,
      "metrics": [],
      "name": "foo",
+     "nonportable_extensions": null,
+     "primary_key": [],
      "query_variables": {},
      "relationships": [],
+     "source": "foo",
      "source_kind": null,
      "source_queries": null,
-     "sql": null,
-     "sql_table": "foo",
+     "unique_keys": [],
      "version": 35
     },
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
      "fields": [
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
@@ -1664,12 +1777,11 @@
        "label": null,
        "meta": null,
        "name": "id",
-       "primary_key": false,
+       "nonportable_extensions": null,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
-       "time_zone": null,
-       "unique": false
+       "time_zone": null
       }
      ],
      "filters": [],
@@ -1677,12 +1789,14 @@
      "meta": null,
      "metrics": [],
      "name": "seed",
+     "nonportable_extensions": null,
+     "primary_key": [],
      "query_variables": {},
      "relationships": [],
+     "source": "seed",
      "source_kind": null,
      "source_queries": null,
-     "sql": null,
-     "sql_table": "seed",
+     "unique_keys": [],
      "version": 35
     }
    ],
@@ -1733,12 +1847,14 @@
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
      "fields": [
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
@@ -1756,12 +1872,11 @@
        "label": null,
        "meta": null,
        "name": "id",
-       "primary_key": false,
+       "nonportable_extensions": null,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
-       "time_zone": null,
-       "unique": false
+       "time_zone": null
       }
      ],
      "filters": [],
@@ -1769,12 +1884,14 @@
      "meta": null,
      "metrics": [],
      "name": "foo",
+     "nonportable_extensions": null,
+     "primary_key": [],
      "query_variables": {},
      "relationships": [],
+     "source": "foo",
      "source_kind": null,
      "source_queries": null,
-     "sql": null,
-     "sql_table": "foo",
+     "unique_keys": [],
      "version": 35
     }
    ],
@@ -1810,12 +1927,14 @@
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
      "fields": [
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
@@ -1833,12 +1952,11 @@
        "label": null,
        "meta": null,
        "name": "id",
-       "primary_key": false,
+       "nonportable_extensions": null,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
-       "time_zone": null,
-       "unique": false
+       "time_zone": null
       }
      ],
      "filters": [],
@@ -1846,12 +1964,14 @@
      "meta": null,
      "metrics": [],
      "name": "foo",
+     "nonportable_extensions": null,
+     "primary_key": [],
      "query_variables": {},
      "relationships": [],
+     "source": "foo",
      "source_kind": null,
      "source_queries": null,
-     "sql": null,
-     "sql_table": "foo",
+     "unique_keys": [],
      "version": 35
     }
    ],
@@ -1887,12 +2007,14 @@
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
      "fields": [
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
@@ -1910,12 +2032,11 @@
        "label": null,
        "meta": null,
        "name": "id",
-       "primary_key": false,
+       "nonportable_extensions": null,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
-       "time_zone": null,
-       "unique": false
+       "time_zone": null
       }
      ],
      "filters": [],
@@ -1923,17 +2044,20 @@
      "meta": null,
      "metrics": [],
      "name": "Foo",
+     "nonportable_extensions": null,
+     "primary_key": [],
      "query_variables": {},
      "relationships": [],
+     "source": "\"Foo\"",
      "source_kind": null,
      "source_queries": null,
-     "sql": null,
-     "sql_table": "Foo",
+     "unique_keys": [],
      "version": 35
     },
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
@@ -1944,23 +2068,27 @@
      "meta": null,
      "metrics": [],
      "name": "a_seed",
+     "nonportable_extensions": null,
+     "primary_key": [],
      "query_variables": {},
      "relationships": [],
+     "source": "a_seed",
      "source_kind": null,
      "source_queries": null,
-     "sql": null,
-     "sql_table": "a_seed",
+     "unique_keys": [],
      "version": 35
     },
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
      "fields": [
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
@@ -1978,12 +2106,11 @@
        "label": null,
        "meta": null,
        "name": "id",
-       "primary_key": false,
+       "nonportable_extensions": null,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
-       "time_zone": null,
-       "unique": false
+       "time_zone": null
       }
      ],
      "filters": [],
@@ -1991,12 +2118,14 @@
      "meta": null,
      "metrics": [],
      "name": "foo",
+     "nonportable_extensions": null,
+     "primary_key": [],
      "query_variables": {},
      "relationships": [],
+     "source": "foo",
      "source_kind": null,
      "source_queries": null,
-     "sql": null,
-     "sql_table": "foo",
+     "unique_keys": [],
      "version": 35
     }
    ],
@@ -2028,12 +2157,14 @@
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
      "fields": [
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
@@ -2051,12 +2182,11 @@
        "label": null,
        "meta": null,
        "name": "id",
-       "primary_key": false,
+       "nonportable_extensions": null,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
-       "time_zone": null,
-       "unique": false
+       "time_zone": null
       }
      ],
      "filters": [],
@@ -2064,17 +2194,20 @@
      "meta": null,
      "metrics": [],
      "name": "Foo",
+     "nonportable_extensions": null,
+     "primary_key": [],
      "query_variables": {},
      "relationships": [],
+     "source": "\"Foo\"",
      "source_kind": null,
      "source_queries": null,
-     "sql": null,
-     "sql_table": "Foo",
+     "unique_keys": [],
      "version": 35
     },
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
@@ -2085,23 +2218,27 @@
      "meta": null,
      "metrics": [],
      "name": "a_seed",
+     "nonportable_extensions": null,
+     "primary_key": [],
      "query_variables": {},
      "relationships": [],
+     "source": "a_seed",
      "source_kind": null,
      "source_queries": null,
-     "sql": null,
-     "sql_table": "a_seed",
+     "unique_keys": [],
      "version": 35
     },
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
      "fields": [
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
@@ -2119,12 +2256,11 @@
        "label": null,
        "meta": null,
        "name": "id",
-       "primary_key": false,
+       "nonportable_extensions": null,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
-       "time_zone": null,
-       "unique": false
+       "time_zone": null
       }
      ],
      "filters": [],
@@ -2132,12 +2268,14 @@
      "meta": null,
      "metrics": [],
      "name": "foo",
+     "nonportable_extensions": null,
+     "primary_key": [],
      "query_variables": {},
      "relationships": [],
+     "source": "foo",
      "source_kind": null,
      "source_queries": null,
-     "sql": null,
-     "sql_table": "foo",
+     "unique_keys": [],
      "version": 35
     }
    ],
@@ -2169,12 +2307,14 @@
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
      "fields": [
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
@@ -2192,12 +2332,11 @@
        "label": null,
        "meta": null,
        "name": "id",
-       "primary_key": false,
+       "nonportable_extensions": null,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
-       "time_zone": null,
-       "unique": false
+       "time_zone": null
       }
      ],
      "filters": [],
@@ -2205,17 +2344,20 @@
      "meta": null,
      "metrics": [],
      "name": "Foo",
+     "nonportable_extensions": null,
+     "primary_key": [],
      "query_variables": {},
      "relationships": [],
+     "source": "\"Foo\"",
      "source_kind": null,
      "source_queries": null,
-     "sql": null,
-     "sql_table": "Foo",
+     "unique_keys": [],
      "version": 35
     },
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
@@ -2226,23 +2368,27 @@
      "meta": null,
      "metrics": [],
      "name": "a_seed",
+     "nonportable_extensions": null,
+     "primary_key": [],
      "query_variables": {},
      "relationships": [],
+     "source": "a_seed",
      "source_kind": null,
      "source_queries": null,
-     "sql": null,
-     "sql_table": "a_seed",
+     "unique_keys": [],
      "version": 35
     },
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
      "fields": [
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
@@ -2260,14 +2406,14 @@
        "label": null,
        "meta": null,
        "name": "name",
-       "primary_key": true,
+       "nonportable_extensions": null,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
-       "time_zone": null,
-       "unique": false
+       "time_zone": null
       },
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "Date",
        "db_type": null,
@@ -2285,14 +2431,14 @@
        "label": null,
        "meta": null,
        "name": "opened_on",
-       "primary_key": false,
+       "nonportable_extensions": null,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
-       "time_zone": null,
-       "unique": false
+       "time_zone": null
       },
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "DateTime",
        "db_type": null,
@@ -2310,14 +2456,14 @@
        "label": null,
        "meta": null,
        "name": "opened_at",
-       "primary_key": false,
+       "nonportable_extensions": null,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
-       "time_zone": null,
-       "unique": false
+       "time_zone": null
       },
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
@@ -2335,12 +2481,11 @@
        "label": null,
        "meta": null,
        "name": "label",
-       "primary_key": false,
+       "nonportable_extensions": null,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
-       "time_zone": null,
-       "unique": false
+       "time_zone": null
       }
      ],
      "filters": [],
@@ -2348,12 +2493,16 @@
      "meta": null,
      "metrics": [],
      "name": "foo",
+     "nonportable_extensions": null,
+     "primary_key": [
+      "name"
+     ],
      "query_variables": {},
      "relationships": [],
+     "source": "regions",
      "source_kind": null,
      "source_queries": null,
-     "sql": null,
-     "sql_table": "regions",
+     "unique_keys": [],
      "version": 35
     }
    ],
@@ -2383,12 +2532,14 @@
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
      "fields": [
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
@@ -2406,12 +2557,11 @@
        "label": null,
        "meta": null,
        "name": "id",
-       "primary_key": false,
+       "nonportable_extensions": null,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
-       "time_zone": null,
-       "unique": false
+       "time_zone": null
       }
      ],
      "filters": [],
@@ -2419,17 +2569,20 @@
      "meta": null,
      "metrics": [],
      "name": "Foo",
+     "nonportable_extensions": null,
+     "primary_key": [],
      "query_variables": {},
      "relationships": [],
+     "source": "\"Foo\"",
      "source_kind": null,
      "source_queries": null,
-     "sql": null,
-     "sql_table": "Foo",
+     "unique_keys": [],
      "version": 35
     },
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
@@ -2440,23 +2593,27 @@
      "meta": null,
      "metrics": [],
      "name": "a_seed",
+     "nonportable_extensions": null,
+     "primary_key": [],
      "query_variables": {},
      "relationships": [],
+     "source": "a_seed",
      "source_kind": null,
      "source_queries": null,
-     "sql": null,
-     "sql_table": "a_seed",
+     "unique_keys": [],
      "version": 35
     },
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
      "fields": [
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
@@ -2474,14 +2631,14 @@
        "label": null,
        "meta": null,
        "name": "name",
-       "primary_key": true,
+       "nonportable_extensions": null,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
-       "time_zone": null,
-       "unique": false
+       "time_zone": null
       },
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "Date",
        "db_type": null,
@@ -2499,14 +2656,14 @@
        "label": null,
        "meta": null,
        "name": "opened_on",
-       "primary_key": false,
+       "nonportable_extensions": null,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
-       "time_zone": null,
-       "unique": false
+       "time_zone": null
       },
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "DateTime",
        "db_type": null,
@@ -2524,14 +2681,14 @@
        "label": null,
        "meta": null,
        "name": "opened_at",
-       "primary_key": false,
+       "nonportable_extensions": null,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
-       "time_zone": null,
-       "unique": false
+       "time_zone": null
       },
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
@@ -2549,12 +2706,11 @@
        "label": null,
        "meta": null,
        "name": "label",
-       "primary_key": false,
+       "nonportable_extensions": null,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
-       "time_zone": null,
-       "unique": false
+       "time_zone": null
       }
      ],
      "filters": [],
@@ -2562,12 +2718,16 @@
      "meta": null,
      "metrics": [],
      "name": "foo",
+     "nonportable_extensions": null,
+     "primary_key": [
+      "name"
+     ],
      "query_variables": {},
      "relationships": [],
+     "source": "regions",
      "source_kind": null,
      "source_queries": null,
-     "sql": null,
-     "sql_table": "regions",
+     "unique_keys": [],
      "version": 35
     }
    ],

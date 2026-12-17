@@ -140,8 +140,8 @@ def _long_alias_storage(postgresql_proc, tmp_path_factory):
 
         def m(name, cols, joins=()):
             return SlayerDataset(name=name, source=name, data_source="testpg",
-                               fields=cols, relationships=list(joins))
-        idc = lambda n: DatasetField(name=n, datatype=DataType.FLOAT, primary_key=(n == "id"))  # noqa: E731
+                               fields=cols, relationships=list(joins), primary_key=["id"])
+        idc = lambda n: DatasetField(name=n, datatype=DataType.FLOAT)  # noqa: E731
         models = [
             m("household_entity_record_north",
               [idc("id"), DatasetField(name="tag", datatype=DataType.STRING)]),

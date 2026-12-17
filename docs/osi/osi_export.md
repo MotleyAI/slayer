@@ -57,7 +57,7 @@ Each writes the stored [ontology or mapping](../concepts/ontologies.md) as its s
 | a query-backed dataset | a query `source` holding its generated SQL, with its variables at their defaults |
 | a field reading only its own dataset | a field whose expression reads the source's physical columns (other fields of the dataset expanded) |
 | a field with a `filter` | a field `CASE WHEN <filter> THEN <value> END`, masked in every position |
-| `primary_key`, `unique`, imported unique keys | `primary_key`, `unique_keys` |
+| `primary_key`, `unique_keys` | `primary_key`, `unique_keys`; a key over a field core cannot hold travels in the `SLAYER` entry |
 | a relationship | its own relationship in its declared direction, with `cardinality` (`OneToMany` or `OneToOne`; a many-to-one one carries none), also beside another relationship on the same keys |
 | a metric whose aggregates all read one dataset | a metric on that dataset |
 | a metric whose aggregates read different datasets | a model-scoped metric with `dataset.field` references, and `AGG(dataset.metric)` for each metric it uses |

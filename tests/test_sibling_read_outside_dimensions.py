@@ -228,7 +228,7 @@ async def _elsewhere(engine: SlayerQueryEngine, *, dataset: str, key: str) -> No
     await engine.storage.save_datasource(DatasourceConfig(name="other", type="sqlite", database=":memory:"))
     await engine.storage.save_dataset(SlayerDataset(
         name=dataset, data_source="other", source=dataset,
-        fields=[DatasetField(name=key, datatype=DataType.INTEGER, primary_key=True)]), _validate=False)
+        fields=[DatasetField(name=key, datatype=DataType.INTEGER)], primary_key=[key]), _validate=False)
 
 
 async def _customers_elsewhere(engine: SlayerQueryEngine) -> None:

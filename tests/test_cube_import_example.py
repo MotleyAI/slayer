@@ -200,13 +200,14 @@ async def test_required_bare_optional_blocked_in_sql(tmp_path):
     and the optional var lives inside one; all three tables are joined."""
     _, storage, _, _ = await _prepare(tmp_path)
     model = await _dataset(storage, "order_facts")
-    assert model.source_query() is not None
-    bare, blocked = extract_variable_refs(model.source_query())
+    query = model.source_query()
+    assert query is not None
+    bare, blocked = extract_variable_refs(query)
     assert "category" in bare
     assert "category" not in blocked
     assert "region" in blocked
     assert "region" not in bare
-    low = model.source_query().lower()
+    low = query.lower()
     assert "orders" in low
     assert "customers" in low
     assert "products" in low

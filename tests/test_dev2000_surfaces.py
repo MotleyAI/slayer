@@ -304,16 +304,16 @@ class TestFieldZoneSurfaces:
         storage = await scenario_store(str(tmp_path))
         server = create_mcp_server(storage=storage)
         await _call(server, name="create_dataset", arguments={
-            "name": "orders_tokyo", "sql_table": "orders", "data_source": DS,
-            "fields": [{"name": "id", "datatype": "Integer", "primary_key": True},
-                       {"name": "ordered_at", "datatype": "DateTime", "time_zone": TOKYO}]})
+            "name": "orders_tokyo", "source": "orders", "data_source": DS,
+            "fields": [{"name": "id", "datatype": "Integer"},
+                       {"name": "ordered_at", "datatype": "DateTime", "time_zone": TOKYO}], "primary_key": ['id']})
         created = await storage.get_dataset("orders_tokyo", data_source=DS)
         assert created is not None
         assert next(f for f in created.fields if f.name == "ordered_at").time_zone == TOKYO
         text = await _call(server, name="create_dataset", arguments={
-            "name": "orders_bad", "sql_table": "orders", "data_source": DS,
-            "fields": [{"name": "id", "datatype": "Integer", "primary_key": True},
-                       {"name": "ordered_at", "datatype": "DateTime", "time_zone": UNKNOWN}]})
+            "name": "orders_bad", "source": "orders", "data_source": DS,
+            "fields": [{"name": "id", "datatype": "Integer"},
+                       {"name": "ordered_at", "datatype": "DateTime", "time_zone": UNKNOWN}], "primary_key": ['id']})
         assert UNKNOWN in text
         assert await storage.get_dataset("orders_bad", data_source=DS) is None
 

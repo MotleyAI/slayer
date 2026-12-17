@@ -16,12 +16,14 @@ def _dataset(
     data_source: str = "ds1",
     fields: list[DatasetField] | None = None,
     relationships: list[DatasetRelationship] | None = None,
+    primary_key: list[str] | None = None,
 ) -> SlayerDataset:
     return SlayerDataset(
         name=name,
         data_source=data_source,
         source=name,
         fields=fields or [],
+        primary_key=primary_key or [],
         relationships=relationships or [],
     )
 
@@ -30,9 +32,10 @@ def _stores() -> SlayerDataset:
     return _dataset(
         name="stores",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING),
         ],
+        primary_key=["id"],
     )
 
 
@@ -40,9 +43,10 @@ def _orders(*relationships: DatasetRelationship) -> SlayerDataset:
     return _dataset(
         name="orders",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="store_id", datatype=DataType.INTEGER),
         ],
+        primary_key=["id"],
         relationships=list(relationships),
     )
 

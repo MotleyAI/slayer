@@ -1428,7 +1428,7 @@ class TestCreateModel:
     async def test_create(self, mcp_server, storage: YAMLStorage) -> None:
         result = await _call(mcp_server, name="create_dataset", arguments={
             "name": "orders",
-            "sql_table": "public.orders",
+            "source": "public.orders",
             "data_source": "test_ds",
             "metrics": [
                 {"name": "revenue", "sql": "amount"},
@@ -1442,7 +1442,7 @@ class TestCreateModel:
         """``allowed_aggregations`` lives on a DatasetField in v2, not a metric expression."""
         result = await _call(mcp_server, name="create_dataset", arguments={
             "name": "orders",
-            "sql_table": "public.orders",
+            "source": "public.orders",
             "data_source": "test_ds",
             "fields": [
                 {"name": "revenue", "expression": "amount", "datatype": "number",
@@ -1458,7 +1458,7 @@ class TestCreateModel:
         # dict-valued meta at the MCPServer schema boundary.
         result = await _call(mcp_server, name="create_dataset", arguments={
             "name": "orders",
-            "sql_table": "public.orders",
+            "source": "public.orders",
             "data_source": "test_ds",
             "fields": [
                 {"name": "revenue", "expression": "amount", "datatype": "number"},
@@ -1474,14 +1474,14 @@ class TestCreateModel:
 
     async def test_create_reports_replaced(self, mcp_server, storage: YAMLStorage) -> None:
         await storage.save_dataset(SlayerDataset(name="orders", source="t", data_source="test"))
-        result = await _call(mcp_server, name="create_dataset", arguments={"name": "orders", "sql_table": "t2", "data_source": "test"})
+        result = await _call(mcp_server, name="create_dataset", arguments={"name": "orders", "source": "t2", "data_source": "test"})
         assert "replaced" in result
 
     async def test_create_from_query_rejects_mixed_params(self, mcp_server) -> None:
         result = await _call(mcp_server, name="create_dataset", arguments={
             "name": "bad",
             "query": {"population": "orders", "metrics": ["count(orders.*)"]},
-            "sql_table": "public.orders",
+            "source": "public.orders",
         })
         assert "Error" in result
         assert "query" in result
@@ -1852,7 +1852,9 @@ class TestEditModel:
         })
         parsed = json.loads(result)
         assert parsed["success"] is True
-        assert (await storage.get_dataset("orders")).source_table() == "public.orders"
+        stored = await storage.get_dataset("orders")
+        assert stored is not None
+        assert stored.source_table() == "public.orders"
 
     async def test_set_hidden(self, mcp_server, storage: YAMLStorage) -> None:
         await storage.save_dataset(SlayerDataset(name="orders", source="t", data_source="test"))
@@ -2616,7 +2618,7 @@ class TestQueryAcceptsInlineSourceModel:
                 "query": {
                     "population": {
                         "name": "ad_hoc",
-                        "sql_table": "things",
+                        "source": "things",
                         "data_source": "test",
                         "fields": [
                             {"name": "x", "expression": "x", "datatype": "Float"},
@@ -3032,7 +3034,7 @@ class TestSaveTimeSqlValidationMcp:
         _seed_live_db(db)
         await _register_live_ds(storage, db)
         result = await _call(mcp_server, name="create_dataset", arguments={
-            "name": "good_dataset", "sql": "SELECT id FROM orders",
+            "name": "good_dataset", "source": "SELECT id FROM orders",
             "data_source": "livedb",
             "fields": [{"name": "id", "expression": "id", "datatype": "number"}],
         })
@@ -3046,7 +3048,7 @@ class TestSaveTimeSqlValidationMcp:
         _seed_live_db(db)
         await _register_live_ds(storage, db)
         result = await _call(mcp_server, name="create_dataset", arguments={
-            "name": "bad_dataset", "sql": "SELECT nope FROM ghosts",
+            "name": "bad_dataset", "source": "SELECT nope FROM ghosts",
             "data_source": "livedb",
             "fields": [{"name": "id", "expression": "id", "datatype": "number"}],
         })
@@ -3070,6 +3072,7 @@ class TestSaveTimeSqlValidationMcp:
         })
         assert "error" in result.lower()
         model = await storage.get_dataset("m", data_source="livedb")
+        assert model is not None
         assert model.source_query() == "SELECT id FROM orders"
 
     async def test_edit_sql_to_valid_succeeds(
@@ -3088,6 +3091,7 @@ class TestSaveTimeSqlValidationMcp:
         })
         assert '"success": true' in result
         model = await storage.get_dataset("m", data_source="livedb")
+        assert model is not None
         assert model.source_query() == "SELECT amount FROM orders"
 
 
@@ -3156,7 +3160,7 @@ class TestDatabaseFailuresAreToolErrors:
         )
 
     @pytest.mark.parametrize(("method", "arguments"), [
-        ("save_dataset", {"name": "m", "sql_table": "orders", "data_source": "down",
+        ("save_dataset", {"name": "m", "source": "orders", "data_source": "down",
                         "fields": [{"name": "id", "expression": "id", "datatype": "number"}]}),
         ("create_dataset_from_query", {"name": "m", "query": {"population": "orders", "metrics": ["count(orders.*)"]}}),
     ], ids=["table", "query"])
