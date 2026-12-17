@@ -1,243 +1,183 @@
 # Memories
 
-SLayer carries an agent-memory layer alongside the semantic layer. A
-**memory** is a free-form note that an agent has written about a part of
-the schema, optionally bundled with an example `SlayerQuery`. Memories
-are indexed by the **canonical entities** they reference (datasets,
-fields, named metrics, custom aggregations), so before issuing a new
-query an agent can call [`search`](search.md) and pull back every note
-or example previously saved against the entities in its draft (plus
-canonical entity matches via tantivy full-text — see the search docs).
+A memory is a note about your data, such as "order_total includes tax". It is linked to the datasets, fields or
+metrics it is about. SLayer keeps it, so the next session finds it.
 
-A memory has two flavours:
+Your agent saves a memory with the MCP `save_memory` tool when it learns something the datasets do not say. In later
+sessions, [`search`](search.md) returns the memories linked to the fields the agent is about to use, and `inspect` on
+a dataset lists them. You can save, read and delete memories too, from the CLI or the REST API.
 
-- **Learning** — a memory with no attached query. Surfaces in a dataset
-  `inspect` and as a `kind="memory"` hit in `search` with
-  `hit.query is None`.
-- **Query-bearing** — a memory whose `query` field carries a
-  `SlayerQuery`. Surfaces only via `search`, as a `kind="memory"` hit
-  with `hit.query is not None`. Not rendered in a dataset `inspect`.
-
-Both flavours land in the same flat `SearchResponse.results` list;
-callers split on `hit.query` rather than on separate
-buckets. The split is implicit at save time: pass an entity list to
-`save_memory` to record a learning; pass a `SlayerQuery` and the
-memory carries that query.
-
-SLayer also seeds its conceptual help as memories (`help.intro`, `help.datasets`, `help.workflow`, `help.aggregations`, `help.transforms`, `help.time`, `help.relationships`, `help.queries`), which `compact` never shortens in `inspect` (`descriptions_max_chars` still does).
-
-## The canonical entity form
-
-Every persisted entity is exactly one of:
-
-| Form | Example |
-|------|---------|
-| `<datasource>` | `mydb` |
-| `<datasource>.<dataset>` | `mydb.orders` |
-| `<datasource>.<dataset>.<leaf>` | `mydb.orders.amount` |
-
-Inputs that aren't already in this shape are normalised at save time:
-
-- **Aggregation suffixes are stripped.** `sum(orders.revenue)`,
-  `weighted_avg(orders.revenue, weight=orders.qty)`, and `corr(orders.revenue, other=orders.qty)` all
-  canonicalise to `<ds>.orders.revenue`. The aggregation itself is
-  not an independent entity.
-- **`count(orders.*)` collapses to its dataset.** It's "count of all rows
-  on this dataset," so the entity is the dataset (`count(*)` collapses to the population).
-- **Multi-hop dotted paths keep only the leaf.** A query referencing
-  `orders.customers.regions.name` produces `{mydb.orders,
-  <regions-ds>.regions.name}` — intermediate hops on the relationship path
-  are discarded.
-- **Named metrics and custom aggregations are opaque.** A learning
-  tagged against `mydb.orders.aov` does **not** also recurse into the
-  `aov` expression and tag every field it references.
-
-Equality is plain string equality on the canonical form, so two
-callers using `sum(orders.revenue)` and `mydb.orders.revenue` reach the same
-record.
-
-## The two write-side MCP tools
-
-Memory retrieval is part of [`search`](search.md) (one tool covers
-both memories and canonical entity discovery). This page covers only
-the write side.
-
-### `save_memory(learning, linked_entities, id?, description?)`
-
-Persist a memory. `linked_entities` accepts either form:
-
-- **List of entity strings** — each is resolved strictly; ambiguous
-  bare-field matches and unknown segments raise. `memory:<id>`
-  references to other memories are also valid (cross-memory linking).
-- **An inline `SlayerQuery` (dict)** — the entity extractor walks
-  `population`, `dimensions`, `time_dimensions`, `metrics`, and
-  `filters`; resolution warnings are non-fatal. The query is also
-  stored on the memory.
-
-`id` is optional. Omit it to let the allocator pick the next monotonic
-int-shaped id (`"1"`, `"2"`, ...). Supply a string for a stable
-user-controlled id (`"kb.policy.42"`) — useful for knowledge-base
-ingestion pipelines. Charset excludes `:`, `/`, `?`, `#`, whitespace,
-and ASCII control characters. Duplicate id → unconditional **upsert**,
-`created_at` preserved. In the default YAML storage, an id that differs
-only by letter case from an existing one (`X` vs `x`) raises
-`IdCollisionError` — ids are filenames there, and case variants collide
-on macOS / Windows.
-
-`description` is optional (≤ 500 chars). When set, `search(compact=True)`
-and `inspect(entity_type="dataset", compact=True)` surface this short preview instead of
-the full `learning` body — the token-saving counterpart of the verbose
-body. Empty / whitespace-only `description` is normalized to `None` at
-save time. When unset, compact rendering falls back to the first
-non-empty paragraph of `learning` (capped at 500 chars).
-
-Returns `memory_id` (a non-empty string), the canonical entities
-stored, and any non-fatal warnings.
-
-**Embedding side effect.** When the `advanced_search` extra is
-installed and `SLAYER_EMBEDDING_MODEL` resolves to a configured
-provider, `save_memory` also embeds the new memory inline so it
-participates in the embedding-similarity search channel right away.
-Embed failures are non-fatal and surface as warnings; the memory is
-still persisted. Without the extra installed, no embedding is created
-and search continues via the tantivy + BM25 channels.
-
-Learning form:
+Your agent saves a note about `orders.order_total`:
 
 ```json
 {
-  "learning": "orders.is_returned in {0,1,NULL}; treat NULL as not returned",
-  "linked_entities": ["orders.is_returned"]
+  "learning": "order_total includes tax. Subtract tax_paid for net revenue.",
+  "linked_entities": ["orders.order_total"]
 }
 ```
 
-Query-bearing form:
+A later search for that field returns the note next to the field itself:
+
+```text
+$ slayer search --entity orders.order_total --max-results 2
+
+Results (2):
+  M 1 (score=0.0164)
+    order_total includes tax. Subtract tax_paid for net revenue.
+  [field] jaffle_shop.orders.order_total (score=0.0164)
+    Final order amount including tax, in dollars.
+```
+
+## The parts of a memory
+
+- **Learning**: the note itself, in plain text or Markdown.
+- **Linked entities**: the datasets, fields and metrics the note is about. Search matches on these.
+- **Query**: an example query saved with the note. Optional.
+- **Description**: a one-line preview. Search shows it instead of the whole note. Optional.
+- **Id**: SLayer numbers memories `1`, `2`, `3`. You can choose a name instead, such as `sales.refunds`.
+
+## How an agent uses memories
+
+1. It plans a query and picks the fields.
+2. It calls `search` with those fields, or with its draft query.
+3. It reads the memories in the result, such as units, NULL meanings or business rules.
+4. It runs the query.
+5. When it learns something new, it calls `save_memory`, so the next session knows.
+
+## Examples
+
+The examples are `save_memory` arguments. They run on the bundled demo (`slayer datasources create demo --ingest`).
+
+### Save an example query
+
+Pass a query instead of a list. SLayer links the memory to every field the query reads and keeps the query.
 
 ```json
 {
-  "learning": "Total paid revenue",
+  "learning": "Completed revenue",
   "linked_entities": {
-    "population": "orders",
-    "metrics": ["sum(orders.amount)"],
-    "filters": ["orders.status = 'paid'"]
+    "metrics": ["sum(orders.order_total)"],
+    "filters": ["orders.status = 'completed'"]
   }
 }
 ```
 
-### `forget_memory(id)`
+This memory is linked to `jaffle_shop.orders`, `jaffle_shop.orders.order_total` and `jaffle_shop.orders.status`.
+Search returns it with its `query`.
 
-Delete by id. Accepts the canonical string id (`"1"`, `"kb.policy.42"`)
-or — for back-compat — a legacy int that is stringified decimally.
-Raises a friendly error if the id is invalid or the memory does not
-exist.
+### Name a memory and give it a preview
 
-**Cascade-on-delete.** Removing a memory also strips every
-`memory:<id>` reference to it from every other memory's `entities`
-list (exact-match only — `memory:42` never strips `memory:421`).
+Saving again with the same `id` replaces the memory. Search shows the `description` instead of the full note.
 
-## Recommended agent workflow
+```json
+{
+  "id": "sales.refunds",
+  "learning": "Refunded orders stay in orders with status 'refunded'.\n\nThey still count in order_total.",
+  "description": "Refunds are rows with status refunded",
+  "linked_entities": ["orders.status"]
+}
+```
 
-1. **Plan the query.** Decide the population and the fields / metrics you
-   intend to use.
-2. **Call `search` first.** Pass the entities you're considering (and/or
-   the draft query, and/or a free-text `question`). Walk
-   `response.results`: hits with `kind="memory"` are prior notes (a
-   `hit.query is not None` marks a saved example query); other kinds
-   surface canonical entities matched by the full-text / embedding
-   channels. Memory hits may flag pitfalls you'd otherwise hit (NULL
-   handling, units, deprecated fields, etc.).
-3. **Issue the actual query** via the `query` tool.
-4. **Save what you learn.** When you discover a non-obvious quirk
-   (encoding, NULL semantics, business rule), call `save_memory`
-   with the entities involved so the next agent benefits.
+### Link to another memory
 
-## `inspect` integration
+`memory:<id>` links one memory to another.
 
-A dataset `inspect` (`compact=False`) automatically renders a `Learnings` section listing
-every memory **whose `query` is `None`** and whose stored entity set
-overlaps the dataset's own entity set (the dataset itself, every field,
-every named metric, every custom aggregation). Query-bearing memories
-appear only via `search` (as `kind="memory"` hits with
-`hit.query is not None`). The section is auto-pruned when there are
-no matches — no header is emitted in that case.
+```json
+{
+  "learning": "See also the refunds note.",
+  "linked_entities": ["memory:sales.refunds", "orders"]
+}
+```
 
-## Surfaces
+### Forget a memory
 
-The memory write-side tools are also available outside MCP:
+`forget_memory` deletes a memory by its id. Links to it from other memories go too.
 
-- **REST**: `POST /memories`, `DELETE /memories/{id}`.
-- **CLI**: `slayer memory save --learning ... --entities ...`,
-  `slayer memory forget <id>`.
-- **Python client**: `SlayerClient.save_memory(...)`,
-  `forget_memory(...)` — all async; the local-mode client
-  (constructed with `storage=`) skips HTTP and goes through
-  `MemoryService` directly.
+```json
+{"id": "sales.refunds"}
+```
 
-For retrieval, see [`search`](search.md) (MCP `search`, REST `POST
-/search`, CLI `slayer search`, `SlayerClient.search`).
+### From the CLI
 
-## Storage layout
+```bash
+slayer memory save --learning "order_total includes tax." --entities orders.order_total
+slayer memory save --learning "Completed revenue" --query @completed_revenue.json
+slayer memory save --id sales.refunds --learning "..." --description "..." --entities orders.status
+slayer memory forget sales.refunds
+```
 
-YAML stores one Markdown file per memory at `memories/<id>.md` — YAML
-frontmatter for the structured fields (`description`, `entities`,
-`query`, `created_at`, `version`) and the Markdown body as the
-`learning`. The id is the filename (not repeated in the frontmatter).
-A legacy flat `memories.yaml` is migrated into per-file `.md` on first
-open (and then deleted). SQLite uses a `memories` table plus a
-`memory_entities` index table for the entity-overlap filter.
+## Reference
 
-IDs are non-empty strings. The auto-allocator walks
-`max(int-shaped id) + 1` over the existing corpus where "int-shaped"
-means pure-digit, no-leading-zero (`"42"` counts; `"001"` and
-`"42abc"` do not). User-supplied ids share the namespace; duplicates
-upsert (and preserve the original `created_at`). Ids of deleted
-memories may be reused by the allocator; `delete_memory` cascades to
-drop the matching embedding row AND strips every other memory's
-`memory:<id>` reference to it, so reuse never strands data.
+### Where to save and read memories
 
-### Cascade-on-delete
+| Interface | Save | Delete | Read |
+|-----------|------|--------|------|
+| MCP | `save_memory` | `forget_memory` | `search`, `inspect` |
+| REST | `POST /memories` | `DELETE /memories/{id}` | `POST /search`, `POST /inspect` |
+| CLI | `slayer memory save` | `slayer memory forget <id>` | `slayer search`, `slayer inspect` |
+| [Python client](../reference/python-client.md) | `save_memory` | `forget_memory` | `search`, `inspect` |
 
-When a `delete_dataset` / `delete_datasource` / `forget_memory` /
-`edit_dataset_remove` call removes a leaf, every dangling reference to
-it is stripped from every memory's `entities` list. The match
-predicate splits by ref kind:
+### `save_memory`
 
-- `<ds>.<dataset>[.<leaf>]` — exact match OR strict dotted-path
-  descendant (`mydb.orders` strips both `mydb.orders` and
-  `mydb.orders.amount`; `mydb.orders_archive` is **not** touched).
-- `memory:<id>` — exact-match only (`memory:42` does not strip
-  `memory:421` or `memory:42.y`).
+| Argument | CLI flag | What it does |
+|----------|----------|--------------|
+| `learning` | `--learning` | Required. The note. |
+| `linked_entities` | `--entities` or `--query` | Required. A list of names, or a query. A query is saved with the note. |
+| `id` | `--id` | A name for the memory. Default: the next number. An existing id is replaced. |
+| `description` | `--description` | A preview of at most 500 characters. Default: the note's first paragraph. |
 
-Memories with zero entities after the strip are kept — the learning
-text stands alone, and the memory still surfaces via the tantivy and
-embedding channels.
+On the CLI, `--entities` takes a comma-separated list, and `--query` takes JSON or `@file.json`.
 
-The embedded text for a memory is `learning` only (entity tags are
-excluded), so cascade-strip rewrites do **not** change the embedding
-content hash and the per-memory refresh hash-skips. Zero embedding
-calls per deleted entity.
+It returns the `memory_id`, the `resolved_entities` it stored, and any `warnings`.
 
-### Defense-in-depth cleanup at ingest
+### `forget_memory`
 
-`slayer ingest` / `--ingest-on-startup` runs a second cleanup pass
-over each datasource's memories: every reference is probed against
-storage, and ones that resolve to a definitive "not found" are
-stripped from the persisted `entities` list. Transient lookup failures
-keep the reference (a raise is treated as "ref intact"), so infra
-hiccups never drop data.
+| Argument | What it does |
+|----------|--------------|
+| `id` | The memory to delete. |
 
-Stale `Memory.query` (the optional inline query attached to
-example-queries memories) gets a warning rather than a rewrite — the
-query is left alone, and an agent reading the warning re-saves the
-memory to clean it.
+It returns the `deleted_id`.
 
-### Search-time semantics
+### Ids
 
-`search(entities=...)` is **lenient**: unresolved entities and memory
-references become warnings rather than raising. The surviving
-canonical set shows up in `resolved_input_entities`.
+An id is any non-empty text without `:`, `/`, `?`, `#` or spaces. Numbers such as `42` and names such as
+`kb.policy.42` share one list.
 
-Stale tags on persisted memories are filtered out at retrieval time
-(belt) before BM25 ranking, so they neither contribute to scoring nor
-surface in `matched_entities`. No write-back — the persisted entity
-list is unchanged.
+### The canonical entity form
+
+SLayer stores each linked name in its full form, starting with the datasource.
+
+| Form | Example |
+|------|---------|
+| `<datasource>` | `jaffle_shop` |
+| `<datasource>.<dataset>` | `jaffle_shop.orders` |
+| `<datasource>.<dataset>.<field or metric>` | `jaffle_shop.orders.order_total` |
+
+You can write names the short way. SLayer turns them into the full form when it saves:
+
+| You write | Stored as |
+|-----------|-----------|
+| `orders.order_total` | `jaffle_shop.orders.order_total` |
+| `status` | `jaffle_shop.orders.status`, if only one dataset has a `status` |
+| `sum(orders.order_total)` | `jaffle_shop.orders.order_total` |
+| `count(orders.*)` | `jaffle_shop.orders` |
+| `orders.stores.name` | `jaffle_shop.stores.name` |
+| `orders.total_revenue` | `jaffle_shop.orders.total_revenue`. A saved metric is not split into its fields. |
+
+In a list, a name SLayer cannot find, or that matches more than one field, is an error. In a query, it is a warning.
+
+## Worth knowing
+
+- **Deleting a datasource, dataset, metric or memory removes the links to it** from every memory. The note itself stays.
+- **A dataset's `inspect` lists its memories in a Learnings section**, but only memories without a query, and only
+  with `compact` off.
+- **Saving with an existing id replaces the memory.** It keeps its first creation time.
+- **SLayer ships its own help as memories**, such as `help.intro`. Your agent reads one with `inspect`, with entity
+  type `memory`.
+- **In a YAML store, each memory is a Markdown file** in the `memories/` folder. You can read what your agent saved.
+
+## See also
+
+- [Search](search.md): how `search` ranks memories, fields and datasets.
+- [MCP reference](../reference/mcp.md): every tool's arguments.
+- [Datasets](datasets.md): descriptions on datasets and fields. Memories add what they leave out.
