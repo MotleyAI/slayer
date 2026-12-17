@@ -325,37 +325,16 @@ A metric is a saved [expression](expressions.md), written like a [query metric](
 
 ### Aggregations
 
-An aggregation turns a field, or a row-level expression, into one value per group. These are built in:
-
-| Aggregation | Returns |
-|-------------|---------|
-| `count(sales.*)` | The number of rows. `*` works only with `count`. |
-| `count(x)` | The number of non-NULL values. |
-| `count_distinct(x)` | The number of distinct non-NULL values. |
-| `count_distinct_approx(x)` | An approximate distinct count. Exact where the database has no approximation. |
-| `sum(x)`, `avg(x)`, `min(x)`, `max(x)` | The sum, average, smallest and largest value. |
-| `sum_distinct(x)`, `avg_distinct(x)` | The sum and average of the distinct values. |
-| `median(x)` | The median. |
-| `percentile(x, p=0.95)` | The continuous percentile at fraction `p`. |
-| `percentile_disc(x, p=0.95)` | An observed value at fraction `p`. |
-| `percentile_approx(x, p=0.95)` | An approximate percentile. Exact where the database has no approximation. |
-| `weighted_avg(x, weight=w)` | The average of `x`, weighted by `w`. |
-| `stddev_samp(x)`, `stddev_pop(x)` | The sample and population standard deviation. |
-| `var_samp(x)`, `var_pop(x)` | The sample and population variance. |
-| `corr(x, other=y)` | The correlation of `x` and `y`. |
-| `covar_samp(x, other=y)`, `covar_pop(x, other=y)` | The sample and population covariance. |
-| `first(x, t)`, `last(x, t)` | The value in the earliest or latest row, ranked by `t`. |
-| `collect(x)` | The distinct values, sorted, as a list. See [list fields](filters.md#list-fields). |
-| `array_agg(x)`, `array_agg(x ORDER BY y)` | Every value as a list, NULLs kept. |
-
-`stddev`, `var` and `variance` read as the sample versions. Not every database has every aggregation; see
-[Database support](../database-support.md).
+An aggregation turns a field, or a row-level expression, into one value per group. The built-in aggregations (`sum`,
+`count`, `median`, `percentile` and the rest) are listed in [Expressions](expressions.md#aggregations). A dataset
+decides which of them each field accepts ([Aggregation eligibility](#aggregation-eligibility)) and can define its own
+([Custom aggregations](#custom-aggregations)).
 
 <a id="the-first-and-last-aggregations"></a>**`first` and `last`** return the value from the earliest or latest
 row of each group: `last(sales.order_total, sales.ordered_at)`. The second argument is the date or timestamp to rank
 by. Without it, SLayer ranks by the query's first date or timestamp dimension, then by its first time dimension, then
-by the dataset's `default_time_dimension`. A row whose ranking value is NULL is never picked. Over an aggregate, they
-rank that aggregate's cells; see [Expressions](expressions.md).
+by the dataset's `default_time_dimension`. A row whose ranking value is NULL is never picked. Over an aggregation,
+they rank its cells; see [Expressions](expressions.md#first-and-last-over-an-aggregate).
 
 #### Custom aggregations
 
