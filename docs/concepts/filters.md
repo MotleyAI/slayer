@@ -3,8 +3,8 @@
 A filter is a condition, such as `orders.status = 'completed'`. It chooses which rows a query counts, or which
 result rows it keeps.
 
-You put filters in a query's `filters`, through any interface. You get the same columns back, computed over fewer
-rows.
+Your agent puts filters in a query's `filters`. It gets the same columns back, computed over fewer rows. A filter
+that must apply to every query belongs on the [dataset](datasets.md#dataset-filters) instead.
 
 ```json
 {

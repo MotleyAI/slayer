@@ -6,11 +6,22 @@ paragraph, and only read further for detail.
 
 `docs/concepts/queries.md` and `docs/concepts/datasets.md` are the model pages. Match their shape and voice.
 
+## Who calls SLayer
+
+Most queries come from AI agents, through MCP. People set SLayer up: they connect databases, write datasets, and
+check what the agent gets back. Write for that split.
+
+- "You" is the person reading the page, who sets SLayer up and owns the agent.
+- Name the agent when it is the one acting: "Your agent sends a query through the MCP `query` tool."
+- List MCP first among the interfaces. REST, Python and the CLI come after.
+- Say what the agent gets and how it finds its way: descriptions, `search`, `inspect` and memories are what an agent
+  reads to choose the right dataset and field.
+
 ## Page shape
 
 1. **What it is.** The first paragraph defines the concept in plain words, in two or three short sentences.
-2. **Where you use it and what you get.** The second paragraph says it outright: "You run a query through any
-   interface, and you get rows back." Every concept page answers both questions before anything else.
+2. **Who uses it, where, and what they get.** The second paragraph says it outright: "Your agent sends a query through
+   MCP and gets rows back." Every concept page answers this before anything else.
 3. **One small example**, with its result when there is one.
 4. **The parts.** A short list naming the pieces of the concept, one line each.
 5. **Examples.** One per part or common task. A heading, at most two short sentences, the snippet.

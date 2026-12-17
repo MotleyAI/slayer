@@ -3,7 +3,8 @@
 Schema drift is a change in your database that your datasets do not know about. A column is dropped or renamed, a
 table goes away, or a column changes type. The datasets still name the old columns, so queries that read them fail.
 
-You check for drift with `slayer validate-datasets`, the MCP tool `validate_datasets` or the REST API. You get a
+You check for drift with `slayer validate-datasets`. Your agent can check too, with the MCP tool
+`validate_datasets`, and apps use the REST API. You get a
 report: the fields, metrics and datasets that no longer match the database, and what to remove to fix them. From the
 CLI you can then apply the fix.
 

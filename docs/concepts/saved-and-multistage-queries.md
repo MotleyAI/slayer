@@ -6,7 +6,8 @@ a dataset. Use it when one aggregation is not enough, such as an average of per-
 A saved query is a query stored as a dataset. You run it again by its name, and you can add filters or columns each
 time.
 
-You run both through any interface, the same way you run a single [query](queries.md), and you get rows back.
+Your agent sends a query list through the MCP `query` tool, like a single [query](queries.md), and gets rows back.
+You save the queries it should reuse, and it runs them by name.
 
 ```json
 [

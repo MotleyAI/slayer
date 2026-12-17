@@ -3,9 +3,9 @@
 A dataset tells SLayer about one table. It lists the columns you can query, the metrics worth saving, and how the
 table joins to other tables.
 
-Queries read datasets, never tables. Once your orders table is a dataset, a query can ask for revenue by customer name,
-and SLayer knows which columns to sum and which tables to join. You write a dataset once, as YAML, and every interface
-uses it.
+You write datasets, and your agent queries them. Queries read datasets, never tables. Once your orders table is a
+dataset, your agent can ask for revenue by customer name, and SLayer knows which columns to sum and which tables to
+join.
 
 ```yaml
 name: sales
@@ -31,6 +31,7 @@ With this dataset, a [query](queries.md) can ask for `sales.revenue` by `custome
 - **Metrics**: saved calculations, such as revenue. Queries use them by name.
 - **Relationships**: how this dataset joins to others. Queries follow them to read related fields.
 - **Filters**: conditions that always apply, such as leaving out test orders.
+- **Descriptions**: what the dataset, each field and each metric mean. Your agent reads them to pick the right ones.
 
 A field has no fixed role. One query groups by `status`, another counts distinct values of it.
 

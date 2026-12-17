@@ -3,8 +3,8 @@
 An expression is a formula written like SQL, such as `upper(status)`. You write expressions in two places: in
 queries and in datasets. What changes is how you write names, and which functions you can call.
 
-In a query, an expression is a metric, a dimension or a filter. In a dataset, it is a field, a saved metric or a
-filter. SLayer turns each one into SQL for your database and runs it.
+In a query, which your agent writes, an expression is a metric, a dimension or a filter. In a dataset, which you
+write, it is a field, a saved metric or a filter. SLayer turns each one into SQL for your database and runs it.
 
 In a query, every name starts with its dataset: `orders.status`. Inside a dataset, the dataset is understood, so
 you write `status`.

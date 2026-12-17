@@ -1,10 +1,10 @@
 # Queries
 
-A query asks SLayer for data. You say which numbers you want and how to group them. SLayer writes the SQL, runs it on
-your database and returns the rows.
+A query asks SLayer for data. It says which numbers to return and how to group them. SLayer writes the SQL, runs it
+on your database and returns the rows.
 
-You run a query through any interface: an agent uses the MCP `query` tool, an app calls the REST API or the Python
-client, and you can run one from the CLI. The query is the same JSON object everywhere, and you get the same rows back.
+Most queries come from AI agents. Your agent sends one through the MCP `query` tool whenever it needs data, and gets
+rows back. Apps send the same JSON through the REST API or the Python client, and you can run one from the CLI.
 
 ```json
 {

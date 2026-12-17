@@ -3,8 +3,9 @@
 A query can use fields and metrics from several datasets at once. You name them, and SLayer adds the joins. It
 follows the [relationships](datasets.md#relationships) between your datasets.
 
-You do this in any query, through any interface. You get one result: rows grouped by fields of any related dataset,
-with metrics from any related dataset. Each metric is counted on its own rows, so nothing is counted twice.
+Your agent does not need to know the joins. It names what it wants, and gets one result: rows grouped by fields of
+any related dataset, with metrics from any related dataset. Each metric is counted on its own rows, so nothing is
+counted twice.
 
 ```json
 {

@@ -3,8 +3,8 @@
 You write dates in SLayer as plain strings, such as `"2025-03"`, `"2025-Q1"` or `"last 6 months"`. SLayer turns them
 into the right SQL for your database. You use them to group rows by period and to pick the dates you want.
 
-To group by time, add a [time dimension](queries.md#time-dimensions) to a query: a date field and a period, such as
-`month`. To pick dates, give it a `date_range`, or write a filter. You get one row per period.
+Your agent groups by time with a [time dimension](queries.md#time-dimensions): a date field and a period, such as
+`month`. It picks dates with a `date_range` or a filter. It gets one row per period.
 
 ```json
 {

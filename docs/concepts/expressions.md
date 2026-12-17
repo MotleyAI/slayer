@@ -3,8 +3,8 @@
 An expression says how to compute a number, such as `sum(orders.order_total)`. It can add up a column, divide one
 total by another, or compare a month with the month before. SLayer turns it into SQL that runs in your database.
 
-You write an expression in a query's `metrics`, in a dataset's saved metrics and in filters on metrics. You get one
-value for each row of the result.
+Your agent writes expressions in a query's `metrics` and in filters on metrics. You write them in a dataset's saved
+metrics, so the agent can reuse them by name. Each expression gives one value for each row of the result.
 
 ```json
 {
