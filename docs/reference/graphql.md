@@ -145,7 +145,7 @@ The schema carries the descriptions from your models, so GraphiQL and other clie
 - A field's or metric's label and description are on its field. If it has both, the label comes first, then a blank
   line, then the description.
 - A relationship's description is on its relationship field.
-- A saved metric that needs a time dimension, such as `cumsum(revenue)`, ends its description with a note that it
+- A saved metric that needs a time dimension, such as `cumsum(revenue)` with no `order_by=`, ends its description with a note that it
   needs a selected time granularity. Selecting it without one fails that root field with `BAD_QUERY`, as `POST /query`
   refuses the same query.
 - A custom aggregation's description is on its function under `aggregate`.

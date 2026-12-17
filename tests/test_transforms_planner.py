@@ -9,7 +9,7 @@ Three slots:
    ``_ALLOWED_TRANSFORM_KWARGS``.
 
 2. **ProjectionPlanner auxiliary slots**: when a TransformKey carries
-   ``partition_keys`` or ``time_key``, those underlying ``ValueKey``s
+   ``partition_keys`` or ``order``, those underlying ``ValueKey``s
    must materialise as hidden slots so the generator (slice 7b.10) can
    render the PARTITION BY / ORDER BY against named SELECT projections
    rather than re-walking the dataset graph.
@@ -24,7 +24,7 @@ Out of scope (deferred to later stages):
 * Time-key auto-inference from ``main_time_dimension`` for transforms
   that need one — handled at SQL emission in slice 7b.10 / 7b.11.
 * TransformLayer shape extension to carry ``partition_keys`` /
-  ``time_key`` / ``args`` / ``kwargs``: the TransformKey on the slot
+  ``order`` / ``args`` / ``kwargs``: the TransformKey on the slot
   already carries this data; redundancy on TransformLayer is unneeded.
 * Aggregation-vs-transform overload for ``first`` / ``last``: parser
   registers both names as transforms today; the planner stage emits
@@ -316,24 +316,24 @@ class TestIterSlotDepsTransformAux:
         assert inner in deps
         assert region in deps
 
-    def test_iter_slot_deps_time_key(self) -> None:
-        # cumsum-like transform with an explicit time_key field.
+    def test_iter_slot_deps_order_key(self) -> None:
+        # cumsum-like transform with an explicit order key.
         inner = AggregateKey(source=FieldKey(path=(), leaf="amount"), agg="sum")
         ts = FieldKey(path=(), leaf="created_at")
-        tk = TransformKey(op="cumsum", input=inner, time_key=ts)
+        tk = TransformKey(op="cumsum", input=inner, order=(ts,))
         deps = list(_iter_slot_deps(tk))
         assert tk in deps
         assert inner in deps
         assert ts in deps
 
-    def test_iter_slot_deps_time_truncated_time_key(self) -> None:
-        # time_key can be a TimeTruncKey too — same dep yield rule.
+    def test_iter_slot_deps_time_truncated_order_key(self) -> None:
+        # An order key can be a TimeTruncKey too — same dep yield rule.
         inner = AggregateKey(source=FieldKey(path=(), leaf="amount"), agg="sum")
         tt = TimeTruncKey(
             source=FieldKey(path=(), leaf="created_at"),
             granularity=TimeGranularity.MONTH,
         )
-        tk = TransformKey(op="cumsum", input=inner, time_key=tt)
+        tk = TransformKey(op="cumsum", input=inner, order=(tt,))
         deps = list(_iter_slot_deps(tk))
         assert tk in deps
         assert tt in deps

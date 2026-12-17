@@ -334,9 +334,8 @@ class TestDirectionErrors:
         msg = _fails_like_its_comparison_twin(expression=formula, twin=twin)
         assert "keyword argument 'foo'" not in msg, msg
 
-    def test_non_parameter_name_outside_rank_family_lists_no_rank_keywords(self):
+    def test_non_parameter_name_outside_rank_family_lists_no_direction_keyword(self):
         msg = _fails_like_its_comparison_twin(expression="lag(sum(sales.amount), foo=1)", twin="lag(sum(sales.amount), (foo=1))")
-        assert "partition_by" not in msg, msg
         assert "direction" not in msg, msg
 
 

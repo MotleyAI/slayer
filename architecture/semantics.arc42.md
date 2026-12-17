@@ -216,11 +216,7 @@ principles every layer obeys.
       (`rank(region)`) is the degenerate query-grain identity — grain = the query
       dimensions, warned like `sum(sum(x))`.
     - **11.2 Timeless.** The rank family's own `partition_by=` partitions the operand's cells and each key must be determined by the operand grain (Axiom 5).
-    - **11.3 Time-ordered** (`cumsum`, `lag`, `lead`, `time_shift`, `change`, `change_pct`, `consecutive_periods`). The axis is the query's active time bucket and must be in
-      the operand grain; otherwise the transform fails with the `partition_by=` remedy.
-      Steps along the axis are calendar steps: a bucket absent from the series is a gap,
-      never a neighbour; `lag` / `lead` alone step over the domain's cells (11.6).
-      A frame bound selects which buckets are shown; `time_shift(E, k)` reads `E` evaluated with the frame moved by `k`, an axis-free constituent keeping its in-frame value. [enforced: test:tests/test_dev2429_moved_frame_shift.py]
+    - **11.3 Ordered** (`cumsum`, `lag`, `lead`, `time_shift`, `change`, `change_pct`, `consecutive_periods`). The **order** is the `order_by=` keys, each aggregate-valued or determined by the operand grain (Axiom 5), else the query's active time bucket, which must be in the operand grain; the operand grain's remaining members follow, ascending. A **series** is the cells agreeing on `partition_by=`, else on the grain members that are not order keys. An order of one time bucket with one cell per bucket in each series is **calendar**: a step is a calendar step, a bucket absent from the series a gap, never a neighbour, `cumsum`, `lag` and `lead` alone stepping over the domain's cells (11.6); a frame bound selects which buckets are shown, and `time_shift(E, k)` reads `E` evaluated with the frame moved by `k`, an axis-free constituent keeping its in-frame value. Any other order is the window of 11.7 over these keys and series: a step is a cell, and a calendar-stepped transform over one time bucket with several cells per bucket is refused. [enforced: test:tests/test_dev2429_moved_frame_shift.py] [enforced: test:tests/test_ordered_transforms.py]
     - **11.4 Position.** As a measure, filter or order key the result is broadcast onto
       the query grain (Axiom 10; a finer result is Axiom 6's implicit collapse); as an
       aggregation-source constituent or aggregation parameter it is an opaque dataset at its result grain (2.3);

@@ -495,7 +495,7 @@ EMPTY_LIST_AGGREGATIONS: frozenset[str] = frozenset({"collect"})
 # Named once so classifier, planner and renderer agree.
 RANKED_AGGREGATIONS = ("first", "last")
 
-# Transforms that require a time dimension for ORDER BY
+# The ordered transforms: along the query's time dimension unless they write ``order_by=``.
 TIME_TRANSFORMS = {
     "cumsum",
     "change",

@@ -11,7 +11,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Callable, Dict, FrozenSet, List, Optional, Tuple, cast
 
 from slayer.core.enums import BUILTIN_AGGREGATIONS, DataType, TimeGranularity, normalize_aggregation_name, TIME_TRANSFORMS
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from slayer.core.errors import (
     AmbiguousRelationshipPathError,
@@ -59,6 +59,10 @@ from slayer.core.keys import (
     source_anchor_path,
     substitute_value_keys,
     transform_operand_grain,
+    CALENDAR_STEPPED_TRANSFORMS,
+    CellOrder,
+    over_cells,
+    reversed_calendar_step,
     value_grain,
     walk_value_keys,
     window_kwarg_of,
@@ -130,6 +134,10 @@ from slayer.engine.elaborate_env import (
     check_transform_partition_keys_in_operand_grain,
     check_window_keys_in_operand_grain,
     check_time_transforms_resolved,
+    check_order_keys_in_operand_grain,
+    check_series_holds_cells,
+    check_calendar_series,
+    check_cell_shift_unit,
     check_ranking_key_determined,
     grain_display,
     coerce_text_numbers,
@@ -201,18 +209,75 @@ _TIME_NEEDING_TRANSFORM_OPS = TIME_TRANSFORMS
 
 
 def _attach_time_keys(key: ValueKey, *, td_key: TimeTruncKey) -> ValueKey:
-    """Set ``time_key=td_key`` on every time-needing TransformKey with a null one, and rank an unkeyed ``first`` /
+    """Order every ordered transform that writes no ``order_by=`` by ``td_key``, and rank an unkeyed ``first`` /
     ``last`` over an aggregate by it (identity-preserving)."""
     rebuilt = cast(ValueKey, key.map_children(lambda c: _attach_time_keys(c, td_key=td_key)))
     if (
         isinstance(rebuilt, TransformKey)
         and rebuilt.op in _TIME_NEEDING_TRANSFORM_OPS
-        and rebuilt.time_key is None
+        and not rebuilt.order
     ):
-        return rebuilt.model_copy(update={"time_key": td_key})
+        return rebuilt.model_copy(update={"order": (td_key,), "descending": (False,), "nulls_first": (False,)})
     if is_ranked_over_cells(rebuilt) and not rebuilt.args and window_kwarg_of(rebuilt) is None:
         return rebuilt.model_copy(update={"args": (td_key,)})
     return rebuilt
+
+
+class _OrderedTransforms(BaseModel):
+    """Settles each ordered transform to its calendar form, else to the measure-level windows over its order and
+    series (semantics Axiom 11.3)."""
+
+    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
+
+    query_grain: Grain
+    #: Each time dimension's bucket, by itself and by the field it buckets.
+    buckets: Dict[ValueKey, TimeTruncKey]
+    active_bucket: Optional[TimeTruncKey]
+    witness: Callable[[ValueKey, Grain], Optional[ValueKey]]
+    root: Optional[str]
+
+    def settle(self, key: ValueKey) -> ValueKey:
+        rebuilt = cast(ValueKey, key.map_children(self.settle))
+        if not isinstance(rebuilt, TransformKey) or rebuilt.op not in TIME_TRANSFORMS or not rebuilt.order:
+            return rebuilt
+        read = rebuilt.model_copy(update={
+            "order": tuple(self.buckets.get(o, o) for o in rebuilt.order),
+            "partition_keys": Grain.of(self.buckets.get(p, p) for p in rebuilt.partition_keys),
+        })
+        calendar = read.along(read.order[0])
+        is_bucket = len(read.order) == 1 and isinstance(calendar.axis, TimeTruncKey)
+        if is_bucket and read == calendar:
+            return read
+        operand = transform_operand_grain(read.input, query_grain=self.query_grain, active_bucket=self.active_bucket)
+        check_order_keys_in_operand_grain(transform=read, grain=operand, root=self.root, witness=self.witness)
+        series = read.partition_keys if read.partition_written else None
+        stepped = read.op in CALENDAR_STEPPED_TRANSFORMS
+        if is_bucket and calendar.axis in operand:
+            strays = [m for m in operand if series is not None and m != calendar.axis and m not in series]
+            if stepped:
+                check_calendar_series(transform=read, strays=strays)
+                return reversed_calendar_step(calendar) if read.descending[0] else calendar
+            if not strays and not read.descending[0] and not read.nulls_first[0]:
+                return calendar
+        else:
+            check_series_holds_cells(
+                transform=read, one_cell=series is None and not any(o in operand for o in read.order))
+        if read.op == "time_shift":
+            check_cell_shift_unit(unit=dict(read.kwargs).get("granularity"))
+        return over_cells(read, cells=self._cells(read, operand=operand, series=series))
+
+    def _cells(self, key: TransformKey, *, operand: Grain, series: Optional[Grain]) -> CellOrder:
+        """``key``'s series and total order: the operand grain's members outside both follow the written keys,
+        ascending, by name."""
+        written = set(key.order)
+        partition = series if series is not None else Grain.of(m for m in operand if m not in written)
+        implicit = sorted((m for m in operand if m not in written and m not in partition), key=key_display)
+        return CellOrder(
+            partition=tuple(sorted(partition, key=key_display)),
+            order=(*key.order, *implicit),
+            descending=(*key.descending, *(False for _ in implicit)),
+            nulls_first=(*key.nulls_first, *(False for _ in implicit)),
+        )
 
 
 def _iter_expr_children(node):
@@ -688,7 +753,29 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
         order_specs=order_specs,
     )
 
-    # Sugar lowering runs AFTER patching so the desugared time_shift inherits the patched time_key.
+    _dims, _tds, _ = partition_declared_metrics(
+        declared_metrics=declared_metrics, n_dims=n_dims, n_time_dimensions=n_tds,
+    )
+    _grain_keys = [dm.bound.value_key for dm in (*_dims, *_tds)]
+    _bucket_keys = [k for k in _grain_keys[len(_dims):] if isinstance(k, TimeTruncKey)]
+    _bucket_fields = Counter(k.source for k in _bucket_keys)
+    ordered = _OrderedTransforms(
+        query_grain=Grain.of(_grain_keys),
+        buckets={
+            **{k.source: k for k in _bucket_keys if _bucket_fields[k.source] == 1 and k.source not in _grain_keys},
+            **{k: k for k in _bucket_keys},
+        },
+        active_bucket=active_td_key, witness=query_grain_witness(scope=scope, bundle=bundle),
+        root=scope.population.name if scope.population is not None else None,
+    )
+    declared_metrics, bound_filters, order_specs = _map_bound_keys(
+        ordered.settle,
+        declared_metrics=declared_metrics,
+        bound_filters=bound_filters,
+        order_specs=order_specs,
+    )
+
+    # Sugar lowering runs AFTER patching so the desugared time_shift inherits the patched order.
     declared_metrics, bound_filters, order_specs = _map_bound_keys(
         lower_sugar_transforms,
         declared_metrics=declared_metrics,
@@ -1032,8 +1119,8 @@ def _follow_homed(key: ValueKey, *, homed: Dict[ValueKey, ValueKey]) -> ValueKey
         pks = Grain.of(homed.get(p, p) for p in rebuilt.partition_keys)
         if pks != rebuilt.partition_keys:
             rebuilt = rebuilt.model_copy(update={"partition_keys": pks})
-    if isinstance(rebuilt, TransformKey) and (tk := rebuilt.time_key) is not None and tk in homed:
-        rebuilt = rebuilt.model_copy(update={"time_key": homed[tk]})
+    if isinstance(rebuilt, TransformKey) and any(o in homed for o in rebuilt.order):
+        rebuilt = rebuilt.model_copy(update={"order": tuple(homed.get(o, o) for o in rebuilt.order)})
     return rebuilt
 
 

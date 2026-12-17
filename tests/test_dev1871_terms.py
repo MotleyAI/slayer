@@ -101,7 +101,7 @@ class TestConstructionInvariants:
         timeless = TransformKey(op="rank", input=_recipe())
         Transform(input=home, recipe=timeless)
         with_axis = TransformKey(
-            op="cumsum", input=_recipe(), time_key=FieldKey(leaf="ordered_at"),
+            op="cumsum", input=_recipe(), order=(FieldKey(leaf="ordered_at"),),
         )
         Transform(input=home, recipe=with_axis)
         axisless = TransformKey(op="cumsum", input=_recipe())

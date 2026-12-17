@@ -336,24 +336,24 @@ Functions apply window operations to metrics:
 
 | Function | Description | SQL Generated |
 |----------|-------------|---------------|
-| `cumsum(x)` | Running total over time | `SUM(x) OVER (PARTITION BY dims ORDER BY time)` |
-| `time_shift(x, n)` | Value N time buckets back/ahead (calendar-aware) | Self-join CTE with INTERVAL offset |
+| `cumsum(x)` | Running total over time, or along `order_by=` | `SUM(x) OVER (PARTITION BY series ORDER BY order)` |
+| `time_shift(x, n)` | Value N time buckets back/ahead (calendar-aware); N rows under an `order_by=` that is not one time dimension | Self-join CTE with INTERVAL offset; `LAG` / `LEAD` over rows |
 | `time_shift(x, offset, gran)` | Value from a different time bucket | Self-join CTE with INTERVAL offset |
-| `lag(x, n)` | Value N rows back (window function) | `LAG(x, n) OVER (PARTITION BY dims ORDER BY time)` |
-| `lead(x, n)` | Value N rows ahead (window function) | `LEAD(x, n) OVER (PARTITION BY dims ORDER BY time)` |
-| `change(x)` | Period-over-period difference (partition-safe, resets per group) | Desugars to `x - time_shift(x, -1)` |
+| `lag(x, n)` | Value N rows back (window function) | `LAG(x, n) OVER (PARTITION BY series ORDER BY order)` |
+| `lead(x, n)` | Value N rows ahead (window function) | `LEAD(x, n) OVER (PARTITION BY series ORDER BY order)` |
+| `change(x)` | Period-over-period difference (partition-safe, resets per group); against the previous row under an `order_by=` that is not one time dimension | Desugars to `x - time_shift(x, -1)` |
 | `change_pct(x)` | Period-over-period % change, e.g. month-over-month growth (partition-safe, resets per group; NULL when the prior period's value is 0 or missing) | Desugars to `CASE WHEN ts != 0 THEN (x - ts) / ts END` where `ts = time_shift(x, -1)` |
-| `consecutive_periods(predicate)` | Current trailing run length where predicate is true | Staged window CTEs with reset groups |
+| `consecutive_periods(predicate)` | Current trailing run length where predicate is true: calendar periods, or rows under an `order_by=` that is not one time dimension | Staged window CTEs with reset groups |
 | `rank(x, direction='asc'\|'desc'[, partition_by=...])` | Ranking by value in the required direction | `RANK() OVER ([PARTITION BY ...] ORDER BY x ASC\|DESC)` |
 | `percent_rank(x[, partition_by=...])` | Relative rank in [0, 1] (ascending) | `PERCENT_RANK() OVER ([PARTITION BY ...] ORDER BY x ASC)` |
 | `dense_rank(x, direction='asc'\|'desc'[, partition_by=...])` | Ranking with no gaps after ties, in the required direction | `DENSE_RANK() OVER ([PARTITION BY ...] ORDER BY x ASC\|DESC)` |
 | `ntile(x, n=N[, partition_by=...])` | Bucket the rows into N equal groups (ascending) | `NTILE(N) OVER ([PARTITION BY ...] ORDER BY x ASC)` |
 
-**Time dimension requirement:** All time-ordered transforms (`cumsum`, `time_shift`, `change`, `change_pct`, `lag`, `lead`, `consecutive_periods`) require an explicit `time_dimensions` entry in the query. With a single entry, it's used automatically. With 2+ time dimensions, specify the query's `main_time_dimension` to disambiguate, or the dataset's `default_time_dimension` is used if it's among the query's time dimensions. A downstream stage's own time dimension counts, so these transforms work over a re-bucketed stage column too. A stage has no dataset-level default, so set `main_time_dimension` when a stage has 2+ time dimensions. In every position, the operand grain must contain the time axis: by month, `time_shift(sum(orders.amount, partition_by=orders.region), -1)` is a `TimeAxisError` (add the time key: `partition_by=[orders.region, orders.ordered_at]`), and a nested `first` / `last` over an aggregate ranked by the time bucket (its default key) consumes it. The rank-family transforms (`rank`, `percent_rank`, `dense_rank`, `ntile`) do not need a time dimension.
+**Time dimension requirement:** The ordered transforms (`cumsum`, `time_shift`, `change`, `change_pct`, `lag`, `lead`, `consecutive_periods`) that write no `order_by=` (see [Order and series](#order-and-series-order_by-and-partition_by)) require an explicit `time_dimensions` entry in the query. With a single entry, it's used automatically. With 2+ time dimensions, specify the query's `main_time_dimension` to disambiguate, or the dataset's `default_time_dimension` is used if it's among the query's time dimensions. A downstream stage's own time dimension counts, so these transforms work over a re-bucketed stage column too. A stage has no dataset-level default, so set `main_time_dimension` when a stage has 2+ time dimensions. In every position, the operand grain must contain the time axis: by month, `time_shift(sum(orders.amount, partition_by=orders.region), -1)` is a `TimeAxisError` (add the time key: `partition_by=[orders.region, orders.ordered_at]`), and a nested `first` / `last` over an aggregate ranked by the time bucket (its default key) consumes it. The rank-family transforms (`rank`, `percent_rank`, `dense_rank`, `ntile`) do not need a time dimension.
 
 **Transforms read their operand's cells.** A transform evaluates over its operand's own cells — the cells its inner aggregates have at the operand grain (a dimension-anchor cell when it has no aggregate) — and its result attaches to the query's rows; a row outside those cells reads NULL. Another measure that adds rows never changes a transform's values: `lag` and `lead` step over the operand's present cells (a month with no rows is a gap, never a neighbour), and a rank-family transform ranks among those cells only. A NULL time bucket is adjacent to no bucket: it is a running total of its own and `lag` reads NULL there. Over the [time spine](time.md#time-spine) the cells are filled: every bucket in range for each of the operand's tuples. This holds inside an aggregation too, as its source or a parameter: `max(rank(sum(orders.amount, partition_by=orders.region)))` grouped by region and city ranks the regions, not the region–city rows.
 
-Time-ordered window transforms partition by **every** projected non-time
+Ordered transforms that write no `order_by=` or `partition_by=` partition by **every** projected non-time
 dimension — plain fields, joined and derived fields, and
 [computed (expression) dimensions](queries.md#grouping-by-an-expression-over-an-aggregate),
 aggregation-derived ones included. For example, `cumsum(sum(orders.revenue))` grouped
@@ -361,8 +361,8 @@ by `orders.status` computes one running total per status, not one running total
 across the whole result set; grouped by a computed `band`, one per
 `(…, band)` group. An attached `partition_by=` *metric* value never joins the
 partition (it is a value, not a grouping dimension). An explicit
-`partition_by=` is accepted only on the rank family; on other transforms it
-errors (their partition is fixed to the query's dimensions). To coarsen the
+`partition_by=` on the transform names its series instead
+([Order and series](#order-and-series-order_by-and-partition_by)). To coarsen the
 *metric* itself, put `partition_by=` on the aggregation
 ([above](#aggregate-at-a-coarser-grain-partition_by)).
 
@@ -423,6 +423,34 @@ Field expressions support nesting — window transforms can wrap self-join trans
 Use `show_sql=True` on the query to see what SQL is generated for complex expressions.
 
 **Mathematical identity:** `cumsum(change(x)) == x - x[0]` for all rows after the first.
+
+### Order and series (`order_by=` and `partition_by=`)
+
+The ordered transforms take `order_by=` — one SQL order item or a bracketed list, each `value [ASC|DESC] [NULLS FIRST|LAST]` — and `partition_by=` — one key or a list, `[]` for no key. Each key is an aggregate or a value the transform's operand grain determines (a query dimension, or a row-level expression of them). With `order_by=` the transform needs no time dimension.
+
+- The **order** is the written keys; the dimensions named in neither keyword follow as tie-breaks, ascending, so the order never depends on how the query lists its dimensions. NULL sorts as the largest value unless the item says `NULLS FIRST` or `NULLS LAST`; a text key sorts as the database sorts text.
+- A **series** is the rows agreeing on `partition_by=`. Without it, a series is the rows agreeing on the dimensions that are not order keys, so `cumsum(sum(sales.amount), order_by=sales.size)` grouped by store and size runs once per store. An order with no dimension among its keys needs `partition_by=`: each row would otherwise be its own series.
+
+"How many customers account for 80% of last year's revenue?" is a running total over a ranking (a Pareto analysis):
+
+```json
+{
+  "population": "orders",
+  "dimensions": ["orders.customer_id"],
+  "metrics": [
+    {"metric": "sum(orders.amount)", "alias": "revenue"},
+    {"metric": "cumsum(sum(orders.amount), order_by=sum(orders.amount) DESC, partition_by=[]) / sum(orders.amount, partition_by=[])", "alias": "running_share"}
+  ],
+  "filters": ["orders.created_at >= '2025-01-01' and orders.created_at < '2026-01-01'"],
+  "order": [{"field": "running_share", "direction": "asc"}]
+}
+```
+
+Each row carries the share of revenue its customer and every larger one account for; customers with equal revenue are ordered by `orders.customer_id`. The customers up to the first row whose `running_share` reaches 0.8 are the answer. The same running total as a [SQL window](#sql-window-functions-over) is `SUM(SUM(orders.amount)) OVER (ORDER BY SUM(orders.amount) DESC, orders.customer_id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)`.
+
+An order of one time dimension — written or not — with one row per bucket in each series is a **calendar** order: steps are calendar steps, as described above, `order_by=orders.ordered_at` reads exactly what writing nothing reads, and `DESC` reverses the steps. `order_by=` naming one of several time dimensions selects it for that transform, without `main_time_dimension`. Under **any other order a step is one row** of the series: `lag(x, n)` and `time_shift(x, -n)` read `n` rows back, `change` and `change_pct` compare with the previous row, `consecutive_periods` counts consecutive rows, and a value missing from a series is never a gap. `time_shift` takes no unit there, and a filter on an order key is an ordinary filter: the first row it keeps has no previous row.
+
+`change`, `change_pct`, `time_shift` and `consecutive_periods` ordered by one time dimension refuse a `partition_by=` that leaves several rows per bucket in a series (`change(sum(orders.amount), partition_by=[])` grouped by region and month): coarsen the inner aggregate's `partition_by=`, or add a second order key (`order_by=[orders.ordered_at, orders.region]`) to step by row. `cumsum`, `lag` and `lead` run over those rows, the remaining dimensions breaking ties. The rank family takes no `order_by=`, and `window=` on an aggregation stays a time window.
 
 ### Rank-family transforms
 

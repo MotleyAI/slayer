@@ -30,6 +30,7 @@ from pydantic import BaseModel, ConfigDict
 from slayer.core.direction import normalize_direction
 from slayer.core.enums import (
     ALL_TRANSFORMS,
+    TIME_TRANSFORMS,
     AMBIGUOUS_WEEKDAY_NAMES,
     BUILTIN_AGGREGATIONS,
     DATE_PART_ALIASES,
@@ -812,7 +813,6 @@ _PH_KWARG = (_PLACEHOLDER + EQ).set_parse_action(_reject_placeholder_kwarg)
 _VALUE_ARG = _STAR_ARG | _PATH_STAR_ARG | expr
 _DISTINCT_ARG = _on((pp.Suppress(_kw("distinct")) + _need(_VALUE_ARG, f"{_DISTINCT_ONLY}.")), lambda toks: _Distinct(value=toks[0]))
 _UNPACKING = _sym(r"\*\*", "'**'") + _fail("dictionary unpacking (**kwargs) is not supported in calls.")
-_ANY_ARG = _UNPACKING | _PH_KWARG | _KWARG | _DISTINCT_ARG | _VALUE_ARG
 _POSITIONAL_ARG = _UNPACKING | _PH_KWARG | _DISTINCT_ARG | _VALUE_ARG
 
 
@@ -844,6 +844,29 @@ _ORDER = _on(
     lambda toks: ("order", tuple(toks[0])),
 )
 
+
+
+def _order_by_value(toks: List[Any]) -> Any:
+    """An ``order_by=`` value: one order item, or a bracketed list of them (a one-item list is that item)."""
+    items = tuple(toks[0])
+    if not items:
+        raise _Problem("order_by= needs at least one order item.")
+    return items[0] if len(items) == 1 else items
+
+
+#: The keyword whose value is SQL order items.
+ORDER_BY_ARGUMENT = "order_by"
+
+
+def _names_order_by(toks: pp.ParseResults) -> bool:
+    return toks.as_list()[0].name.lower() == ORDER_BY_ARGUMENT
+
+
+_ORDER_BY_NAME = _BARE.copy().add_condition(_names_order_by)
+_ORDER_BY_LIST = LBRACK + pp.Group(pp.Optional(pp.DelimitedList(_ORDER_ITEM, allow_trailing_delim=True))) + RBRACK
+_ORDER_BY_KWARG = _on(
+    pp.Located(_ORDER_BY_NAME) + EQ + _on(_ORDER_BY_LIST | pp.Group(_ORDER_ITEM), _order_by_value), _named_arg)
+_ANY_ARG = _UNPACKING | _PH_KWARG | _ORDER_BY_KWARG | _KWARG | _DISTINCT_ARG | _VALUE_ARG
 _SCALAR_CALL = _PATH.copy().add_condition(_callee_is_scalar) + LPAR + _arg_list(_POSITIONAL_ARG, _POSITIONAL_ARG) + RPAR
 _OTHER_CALL = _PATH + LPAR + _arg_list(_ANY_ARG, _ANY_ARG) + pp.Optional(_ORDER) + RPAR
 _CALL = _SCALAR_CALL | _OTHER_CALL
@@ -890,6 +913,25 @@ def _resolve(node: Any) -> Any:
     return _dispatch_pending(node) if isinstance(node, _PendingCall) else node
 
 
+_ORDERED_ONLY = ("order_by= with ASC, DESC or NULLS FIRST|LAST is taken only by cumsum, lag, lead, time_shift, change, "
+                 "change_pct and consecutive_periods")
+
+
+def _unordered(arg: Any) -> Any:
+    """An ``order_by=`` argument of a call that takes no order items, as the plain values it names."""
+    if not isinstance(arg, NamedArg) or arg.name.lower() != ORDER_BY_ARGUMENT:
+        return arg
+    items = arg.value if isinstance(arg.value, tuple) else (arg.value,)
+    if any(item.descending or item.nulls != "last" for item in items):
+        raise _Problem(f"{_ORDERED_ONLY}.")
+    values = tuple(item.value for item in items)
+    node = arg.model_copy(update={"value": values if isinstance(arg.value, tuple) else values[0]})
+    if _STATE.refs is not None and id(arg) in _STATE.refs:
+        _, start, end = _STATE.refs[id(arg)]
+        _STATE.refs[id(node)] = (node, start, end)
+    return node
+
+
 def _record_call(call: _PendingCall) -> None:
     """Record the single-name ``call`` as written for ``call_spans``."""
     word = call.words[0]
@@ -907,6 +949,8 @@ def _dispatch_pending(call: _PendingCall) -> Any:
     words = call.words
     name = words[-1].name
     args, kwargs, distinct = _split_args(call.items, call=name)
+    if len(words) > 1 or name.lower() not in TIME_TRANSFORMS:
+        args = tuple(_unordered(a) for a in args)
     if call.order is not None and not _is_array_agg(words):
         raise _Problem(f"{_CALL_ORDER_ONLY}.")
     if distinct:
@@ -2718,7 +2762,7 @@ class _OntoPath:
 
 
 #: A transform argument that binds references; its others are scalars.
-_TRANSFORM_REFERENCE_ARGUMENTS = frozenset({"partition_by"})
+_TRANSFORM_REFERENCE_ARGUMENTS = frozenset({"partition_by", ORDER_BY_ARGUMENT})
 #: A keyword whose value is a word, never a reference.
 _WORD_ARGUMENTS = frozenset({"direction"})
 
@@ -3652,6 +3696,10 @@ def _canonical_kwarg(name: str, value: Any, *, bare_direction: bool, style: _Sty
 
 
 def _canonical_kwarg_text(value: Any, *, style: _Style) -> str:
+    if isinstance(value, OrderItem):
+        return _order_items_text((value,), style=style)
+    if isinstance(value, tuple) and value and all(isinstance(v, OrderItem) for v in value):
+        return f"[{_order_items_text(value, style=style)}]"
     if isinstance(value, tuple):
         return f"[{', '.join(_render(v, style=style) for v in value)}]"
     return _render(value, style=style)

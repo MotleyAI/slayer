@@ -63,7 +63,7 @@ from slayer.core.enums import (
 )
 from slayer.core.aggregation_eligibility import AggregationEligibility
 from slayer.core.direction import rank_direction, with_direction_kwarg
-from slayer.core.enums import RANK_FAMILY_TRANSFORMS, TRANSFORM_POSITIONAL_KWARGS
+from slayer.core.enums import RANK_FAMILY_TRANSFORMS, TIME_TRANSFORMS, TRANSFORM_POSITIONAL_KWARGS
 from slayer.core.granularity import CustomGranularity, Granularity, resolve_granularity, unknown_granularity_message
 from slayer.core.refs import EXPRESSION_SOURCE_KINDS, key_display
 from slayer.core.vocabulary import deprecated_spelling, renamed_arguments
@@ -139,6 +139,8 @@ from slayer.core.syntax import (
     DottedRef,
     Literal,
     NamedArg,
+    ORDER_BY_ARGUMENT,
+    OrderItem,
     ParsedExpr,
     Placeholder,
     Ref,
@@ -2869,8 +2871,9 @@ def _fold_to_scalar(parsed: ParsedExpr):
     return _NOT_SCALAR
 
 
-# Per-op kwarg whitelist. ``partition_by`` is handled separately (rank family
-# only); every other op takes just the kwargs listed here.
+# Per-op kwarg whitelist. ``partition_by`` (rank family, ordered transforms) and ``order_by`` (ordered transforms)
+# are handled separately; every other op takes just the kwargs listed here.
+_ORDER_KEYWORDS = frozenset({"partition_by", ORDER_BY_ARGUMENT})
 _TRANSFORM_KWARG_RULES: dict = {
     "cumsum": frozenset(),
     "change": frozenset(),
@@ -2927,6 +2930,11 @@ def _bind_transform(
     parameters = _transform_parameters(parsed.op)
     stray = next((a.name for a in parsed.args if isinstance(a, NamedArg)
                   and match_name(name=a.name, declared=parameters, quoted=False) is None), None)
+    if stray is not None and stray.lower() == ORDER_BY_ARGUMENT:
+        raise TransformArgumentError(
+            summary=f"Transform {parsed.op!r} does not accept keyword argument 'order_by'. Accepted: "
+            f"{sorted(parameters)}.",
+        )
     positional, keywords = classify_arguments((parsed.input, *parsed.args), parameters=parameters, call=parsed.op)
     if not positional:
         raise TransformArgumentError(summary=f"Transform {parsed.op!r} requires the value to transform first.")
@@ -2951,6 +2959,8 @@ def _stray_hint(op: str, stray: Optional[str]) -> str:
 def _transform_parameters(op: str) -> frozenset[str]:
     """The keyword names transform ``op`` takes."""
     names = _TRANSFORM_KWARG_RULES.get(op, frozenset()) | frozenset(TRANSFORM_POSITIONAL_KWARGS.get(op, ()))
+    if op in TIME_TRANSFORMS:
+        return names | _ORDER_KEYWORDS
     return names | {"partition_by", "direction"} if op in RANK_FAMILY_TRANSFORMS else names
 
 
@@ -2982,16 +2992,23 @@ def _bind_transform_params(
     allowed_kwargs = _TRANSFORM_KWARG_RULES.get(op, frozenset())
     seen_kwargs: set = set()
     rank_family = op in RANK_FAMILY_TRANSFORMS
+    ordered = op in TIME_TRANSFORMS
     advertised = with_direction_kwarg(
-        op=op, accepted=allowed_kwargs | {"partition_by"} if rank_family else allowed_kwargs,
+        op=op, accepted=allowed_kwargs | (_ORDER_KEYWORDS if ordered else {"partition_by"} if rank_family else set()),
     )
     direction_value: object = _NOT_SCALAR
+    order: Tuple[OrderItem, ...] = ()
+    partition_written = False
     for k, v in [*positional_pairs, *kwargs]:
-        if k == "partition_by" and rank_family:
+        if k == "partition_by" and (rank_family or ordered):
             partition_keys = _bind_partition_keys(
                 value=v, scope=scope.grain_scope, bundle=_grain_bundle(scope=scope, bundle=bundle),
                 names=names, metric_ctx=metric_ctx,
             )
+            partition_written = ordered
+            continue
+        if k == ORDER_BY_ARGUMENT and ordered:
+            order = v if isinstance(v, tuple) else (v,)
             continue
         if k == "direction" and rank_family:
             seen_kwargs.add(k)
@@ -3024,6 +3041,11 @@ def _bind_transform_params(
         args=(),
         kwargs=tuple(bound_kwargs),
         partition_keys=partition_keys,
+        partition_written=partition_written,
+        order=tuple(_bind(item.value, scope=scope, bundle=bundle, in_filter=False, names=names,
+                          metric_ctx=metric_ctx) for item in order),
+        descending=tuple(item.descending for item in order),
+        nulls_first=tuple(item.nulls == "first" for item in order),
     )
 
 

@@ -1033,6 +1033,18 @@ def test_a_metric_that_needs_a_time_dimension(tmp_path: Path) -> None:
     assert rest.status_code >= 400
 
 
+def test_a_metric_ordered_by_its_own_key_needs_no_time_dimension(tmp_path: Path) -> None:
+    storage = build_shop(tmp_path)
+    ordered = DatasetMetric(name="by_status", expression="cumsum(revenue, order_by=status)")
+    asyncio.run(storage.save_dataset(orders_dataset().model_copy(update={
+        "metrics": [*orders_dataset().metrics, ordered]})))
+    client = serving(create_app(storage=storage))
+    assert _metric_description(client, "by_status") is None
+    response = gql(client, "{ shop { orders { status by_status } } }")
+    assert "errors" not in response.json(), response.json()
+    assert response.json()["data"]["shop"]["orders"]
+
+
 def test_the_time_note_follows_the_description(tmp_path: Path) -> None:
     storage = build_shop(tmp_path)
     metrics = [*orders_dataset().metrics,

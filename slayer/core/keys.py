@@ -774,8 +774,9 @@ def reroot_aggregate_key(
 class TransformKey(_FrozenKey, frozen=True):
     """Identity for a transform slot (window / temporal operator over a value).
 
-    ``input`` is the operated-on value. ``partition_keys`` is order-independent;
-    ``time_key`` is the sort dimension for time-ordered transforms.
+    ``input`` is the operated-on value. ``partition_keys`` is order-independent, ``partition_written`` whether an
+    ordered transform wrote ``partition_by=``. ``order`` is an ordered transform's sort keys, each with its direction
+    and NULL placement (ascending and NULL largest when not given).
     """
 
     op: str
@@ -784,23 +785,49 @@ class TransformKey(_FrozenKey, frozen=True):
     # A ``time_shift`` unit resolves to its datasource definition when custom.
     kwargs: Tuple[Tuple[str, Scalar | CustomGranularity], ...] = ()
     partition_keys: "Grain" = Field(default_factory=lambda: Grain.EMPTY)
-    time_key: Optional["ValueKey"] = None
+    partition_written: bool = False
+    order: Tuple["ValueKey", ...] = ()
+    descending: Tuple[bool, ...] = ()
+    nulls_first: Tuple[bool, ...] = ()
 
     @field_validator("kwargs", mode="before")
     @classmethod
     def _canonicalize_kwargs(cls, v):
         return _sort_kwargs_tuple(v)
 
+    @model_validator(mode="after")
+    def _default_order_items(self) -> Self:
+        if len(self.descending) != len(self.order):
+            object.__setattr__(self, "descending", (False,) * len(self.order))
+        if len(self.nulls_first) != len(self.order):
+            object.__setattr__(self, "nulls_first", self.descending)
+        return self
+
     @property
     def phase(self) -> Phase:
         return Phase.POST
 
+    @property
+    def axis(self) -> Optional["ValueKey"]:
+        """The one key the transform is ordered by, else ``None``."""
+        return self.order[0] if len(self.order) == 1 else None
+
+    @property
+    def time_ordered(self) -> bool:
+        """Whether the order is what a transform writing no ``order_by=`` has: none, or one ascending time bucket."""
+        return not self.order or (
+            isinstance(self.axis, TimeTruncKey) and self.descending == self.nulls_first == (False,))
+
+    def along(self, axis: "ValueKey") -> "TransformKey":
+        """The transform ordered by ``axis`` alone, ascending, over its default series."""
+        return self.model_copy(update={
+            "order": (axis,), "descending": (False,), "nulls_first": (False,),
+            "partition_keys": Grain.EMPTY, "partition_written": False,
+        })
+
     def children(self) -> Tuple["ValueKey", ...]:
         # args/kwargs are scalar-only, never children.
-        embedded = [self.input, *self.partition_keys]
-        if self.time_key is not None:
-            embedded.append(self.time_key)
-        return tuple(embedded)
+        return (self.input, *self.partition_keys, *self.order)
 
     def map_children(
         self, fn: Callable[["ValueKey"], "ValueKey"],
@@ -809,32 +836,34 @@ class TransformKey(_FrozenKey, frozen=True):
         update = {
             "input": m(self.input),
             "partition_keys": Grain.of(m(p) for p in self.partition_keys),
-            "time_key": None if self.time_key is None else m(self.time_key),
+            "order": tuple(m(o) for o in self.order),
         }
         return self.model_copy(update=update) if m.changed else self
 
+    def _identity(self) -> Tuple[Any, ...]:
+        return (
+            self.op, self.input, _typed_args(self.args), _typed_kwargs(self.kwargs), self.partition_keys,
+            self.partition_written, self.order, self.descending, self.nulls_first,
+        )
+
+    def spelling(self) -> List[Tuple[str, Any]]:
+        """The fields a spelling of the key reads: one ascending sort key keeps its historical ``time_key`` field."""
+        return [
+            ("op", self.op), ("input", self.input), ("args", self.args), ("kwargs", self.kwargs),
+            ("partition_keys", self.partition_keys), ("time_key", self.axis),
+            ("order", () if len(self.order) == 1 else self.order),
+            ("descending", self.descending if any(self.descending) else ()),
+            ("nulls_first", () if self.nulls_first == self.descending else self.nulls_first),
+            ("partition_written", self.partition_written),
+        ]
+
     def __hash__(self) -> int:
-        return hash((
-            "TransformKey",
-            self.op,
-            self.input,
-            _typed_args(self.args),
-            _typed_kwargs(self.kwargs),
-            self.partition_keys,
-            self.time_key,
-        ))
+        return hash(("TransformKey", *self._identity()))
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, TransformKey):
             return NotImplemented
-        return (
-            self.op == other.op
-            and self.input == other.input
-            and _typed_args(self.args) == _typed_args(other.args)
-            and _typed_kwargs(self.kwargs) == _typed_kwargs(other.kwargs)
-            and self.partition_keys == other.partition_keys
-            and self.time_key == other.time_key
-        )
+        return self._identity() == other._identity()
 
 
 class ArithmeticKey(_FrozenKey, frozen=True):
@@ -1331,7 +1360,7 @@ VALUE_KEY_TYPES: Tuple[type, ...] = get_args(ValueKey)
 OPTIONAL_KEY_FIELDS = frozenset({"filter", "anchor"})
 #: Key fields spelled only when not their default, for the same reason: ``ARRAY_AGG``'s.
 DEFAULTED_KEY_FIELDS: Mapping[str, Any] = MappingProxyType({"distinct": False, "order": (), "descending": (),
-                                                            "nulls_first": ()})
+                                                            "nulls_first": (), "partition_written": False})
 
 
 def spelled_key_field(name: str, value: Any) -> bool:
@@ -1339,6 +1368,12 @@ def spelled_key_field(name: str, value: Any) -> bool:
     if name in OPTIONAL_KEY_FIELDS and value is None:
         return False
     return not (name in DEFAULTED_KEY_FIELDS and DEFAULTED_KEY_FIELDS[name] == value)
+
+
+def spelled_fields(obj: BaseModel) -> List[Tuple[str, Any]]:
+    """``(name, value)`` of each field that is part of ``obj``'s spelling, in spelling order."""
+    fields = obj.spelling() if isinstance(obj, TransformKey) else [(f, getattr(obj, f)) for f in type(obj).model_fields]
+    return [(f, v) for f, v in fields if spelled_key_field(f, v)]
 #: Key fields outside identity (never spelled into a name).
 NON_IDENTITY_KEY_FIELDS = frozenset({"builtin", "grain_defaulted"})
 
@@ -1707,7 +1742,7 @@ def compose_frame(
         return cast(_RerootableT, key.model_copy(update={
             "input": compose_frame(key.input, frame=frame, host_path=host_path),
             "partition_keys": Grain.of(_composed_grain(p, frame=frame, host_path=host_path) for p in key.partition_keys),
-            "time_key": None if key.time_key is None else _composed_grain(key.time_key, frame=frame, host_path=host_path),
+            "order": tuple(_composed_grain(o, frame=frame, host_path=host_path) for o in key.order),
         }))
     if isinstance(key, (FieldKey, FieldSqlKey, StarKey)):
         return _composed_grain(key, frame=frame, host_path=host_path)
@@ -2732,38 +2767,34 @@ def rewrite_rank_partition_keys(
     return rebuilt
 
 
+def _previous_value(key: TransformKey) -> TransformKey:
+    """The ``time_shift`` reading ``key``'s input one step back along ``key``'s order and series."""
+    return key.model_copy(update={"op": "time_shift", "args": (), "kwargs": (("periods", normalize_scalar(-1)),)})
+
+
+def change_over(inner: "ValueKey", previous: "ValueKey") -> ArithmeticKey:
+    """``inner - previous``."""
+    return ArithmeticKey(op="-", operands=(inner, previous))
+
+
+def change_pct_over(inner: "ValueKey", previous: "ValueKey") -> ArithmeticKey:
+    """``(inner - previous) / NULLIF(previous, 0)``; NULLIF guards a zero previous value."""
+    guarded_divisor = ScalarCallKey(name="nullif", args=(previous, normalize_scalar(0)))
+    return ArithmeticKey(op="/", operands=(change_over(inner, previous), guarded_divisor))
+
+
 def desugar_change(key: TransformKey) -> ArithmeticKey:
     """``change(x)`` → ``x - time_shift(x, periods=-1)``; inner ``x`` is identity-preserving so the registry interns it once."""
     assert key.op == "change", f"desugar_change expected op='change', got {key.op!r}."
-    inner = key.input
-    shifted = TransformKey(
-        op="time_shift",
-        input=inner,
-        kwargs=(("periods", normalize_scalar(-1)),),
-        partition_keys=key.partition_keys,
-        time_key=key.time_key,
-    )
-    return ArithmeticKey(op="-", operands=(inner, shifted))
+    return change_over(key.input, _previous_value(key))
 
 
 def desugar_change_pct(key: TransformKey) -> ArithmeticKey:
-    """``change_pct(x)`` → ``(x - time_shift(x,-1)) / NULLIF(time_shift(x,-1), 0)``; NULLIF guards a zero prior value."""
+    """``change_pct(x)`` → ``(x - time_shift(x,-1)) / NULLIF(time_shift(x,-1), 0)``."""
     assert key.op == "change_pct", (
         f"desugar_change_pct expected op='change_pct', got {key.op!r}."
     )
-    inner = key.input
-    shifted = TransformKey(
-        op="time_shift",
-        input=inner,
-        kwargs=(("periods", normalize_scalar(-1)),),
-        partition_keys=key.partition_keys,
-        time_key=key.time_key,
-    )
-    numerator = ArithmeticKey(op="-", operands=(inner, shifted))
-    guarded_divisor = ScalarCallKey(
-        name="nullif", args=(shifted, normalize_scalar(0)),
-    )
-    return ArithmeticKey(op="/", operands=(numerator, guarded_divisor))
+    return change_pct_over(key.input, _previous_value(key))
 
 
 def shift_offset_of(key: TransformKey) -> Tuple[int, Optional[Granularity]]:
@@ -2789,6 +2820,72 @@ def lower_sugar_transforms(key: ValueKey) -> ValueKey:
         if lowered.op == "change_pct":
             return desugar_change_pct(lowered)
     return lowered
+
+#: The ordered transforms a calendar order steps by calendar period; ``cumsum``, ``lag`` and ``lead`` step by cell.
+CALENDAR_STEPPED_TRANSFORMS = frozenset({"time_shift", "change", "change_pct", "consecutive_periods"})
+_RUNNING_FRAME = WindowFrameSpec(unit="rows", start=("unbounded preceding", None), end=("current row", None))
+
+
+class CellOrder(BaseModel, frozen=True):
+    """An ordered transform's series and total order over its operand's cells (semantics Axiom 11.3)."""
+
+    partition: Tuple["ValueKey", ...]
+    order: Tuple["ValueKey", ...]
+    descending: Tuple[bool, ...]
+    nulls_first: Tuple[bool, ...]
+
+    def window(self, function: str, *args: "ValueKey", running: bool = False) -> WindowKey:
+        return WindowKey(
+            function=function, args=args, partition=self.partition, order=self.order, descending=self.descending,
+            nulls_first=self.nulls_first, frame=_RUNNING_FRAME if running else None,
+        )
+
+    def offset(self, value: "ValueKey", cells: int) -> "ValueKey":
+        """``value`` ``cells`` cells away: back when negative."""
+        if cells == 0:
+            return value
+        return self.window("lag" if cells < 0 else "lead", value, LiteralKey(value=normalize_scalar(abs(cells))))
+
+    def streak(self, value: "ValueKey") -> "ValueKey":
+        """The run of consecutive cells ending at the current one in which ``value`` holds: the holding cells so far
+        less those up to the last cell where it does not."""
+        holds = value if is_boolean_shaped(value) else ArithmeticKey(
+            op="!=", operands=(value, LiteralKey(value=normalize_scalar(0))))
+        one, zero = LiteralKey(value=normalize_scalar(1)), LiteralKey(value=normalize_scalar(0))
+        held = self.window("sum", ScalarCallKey(name="iif", args=(holds, one, zero)), running=True)
+        broken_at = self.window("max", ScalarCallKey(name="iif", args=(holds, LiteralKey(value=None), held)),
+                                running=True)
+        run = ArithmeticKey(op="-", operands=(held, ScalarCallKey(name="coalesce", args=(broken_at, zero))))
+        return ScalarCallKey(name="iif", args=(holds, run, zero))
+
+
+def over_cells(key: TransformKey, *, cells: CellOrder) -> "ValueKey":
+    """Ordered transform ``key`` as the measure-level windows over ``cells`` (semantics Axioms 11.3, 11.7)."""
+    value = key.input
+    if key.op == "cumsum":
+        return cells.window("sum", value, running=True)
+    if key.op == "consecutive_periods":
+        return cells.streak(value)
+    if key.op == "change":
+        return change_over(value, cells.offset(value, -1))
+    if key.op == "change_pct":
+        return change_pct_over(value, cells.offset(value, -1))
+    periods = shift_offset_of(key)[0]
+    return cells.offset(value, {"lag": -periods, "lead": periods}.get(key.op, periods))
+
+
+def reversed_calendar_step(key: TransformKey) -> "ValueKey":
+    """Calendar-stepped ``key`` (ordered by its one time bucket, ascending) read along the descending bucket: the
+    previous cell is the next calendar bucket."""
+    if key.op == "consecutive_periods":
+        return key.model_copy(update={"descending": (True,), "nulls_first": (True,)})
+    if key.op == "time_shift":
+        periods, _unit = shift_offset_of(key)
+        return key.model_copy(update={"kwargs": tuple(sorted(
+            (k, normalize_scalar(-periods) if k == "periods" else v) for k, v in key.kwargs))})
+    following = _previous_value(key).model_copy(update={"kwargs": (("periods", normalize_scalar(1)),)})
+    return (change_over if key.op == "change" else change_pct_over)(key.input, following)
+
 
 def operand_aggregates(source: ValueKey) -> List[AggregateKey]:
     """The top-level attached aggregates of a re-aggregation source (the direct
@@ -2934,7 +3031,7 @@ class _NestedGrains(BaseModel):
             return node.map_children(operand)
         return node.model_copy(update={
             "input": operand(node.input),
-            "time_key": None if node.time_key is None else operand(node.time_key),
+            "order": tuple(operand(o) for o in node.order),
             "partition_keys": self._keys(node.partition_keys),
         })
 
@@ -3104,7 +3201,7 @@ def map_child_edges(key: ValueKey, fn: Callable[["ValueKey", EdgeRole], "ValueKe
             lambda c: fn(c, EdgeRole.COORDINATE))
         update = {
             "input": operand(key.input), "partition_keys": Grain.of(coordinates(c) for c in key.partition_keys),
-            "time_key": None if key.time_key is None else coordinates(key.time_key),
+            "order": tuple(coordinates(o) for o in key.order),
         }
         return key.model_copy(update=update) if operand.changed or coordinates.changed else key
     role = EdgeRole.COORDINATE if isinstance(key, AttachedKey) else EdgeRole.OPERAND

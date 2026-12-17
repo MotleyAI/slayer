@@ -34,7 +34,7 @@ from slayer.core.enums import DataType, RelationshipCardinality, JoinType
 from slayer.core.errors import (
     AmbiguousRelationshipPathError, UnresolvableDimensionRelationshipError,
 )
-from slayer.core.keys import EdgeRole, child_edges, map_child_edges, is_attached_source, present_rows, without_present_rows, AttachedKey, CastKey, TRANSFORM_KINDS, WINDOW_OP, WindowKey, is_transform, transform_operands, is_slot_composite, display_token, is_framed_path, is_ranked_over_cells, token_anchor, AggregateKey, SourceMeasureKey, AggregateSource, Grain, ArithmeticKey, FieldKey, FieldSqlKey, InKey, LiteralKey, Phase, PREDICATE_COMPARISON_OPS, StarKey, TimeTruncKey, TransformKey, ValueKey, field_leaf, effective_root_grain, constituent_grain, attached_parameter_grain, substitute_value_keys, substitute_consumer_keys, walk_value_keys, is_kernel_requiring, is_ranked, restricts_own_rows, input_masked, split_top_level_and, window_kwarg_of, is_row_attach_root, attached_inputs, value_grain, NULL_SAFE_COMPARISON_OPS, NON_IDENTITY_KEY_FIELDS, spelled_key_field, operand_aggregates, operand_constituents, parameter_row_leaves, source_anchor_path, source_row_leaves, shift_offset_of, value_type, VALUE_KEY_TYPES, unanchored_leaves, cell_read_keys, written_grained_aggregates, without_defaulted_keys, anchor_token, is_reaggregation_key, ScalarCallKey, is_query_window, reroot_value_key
+from slayer.core.keys import EdgeRole, child_edges, map_child_edges, is_attached_source, present_rows, without_present_rows, AttachedKey, CastKey, TRANSFORM_KINDS, WINDOW_OP, WindowKey, is_transform, transform_operands, is_slot_composite, display_token, is_framed_path, is_ranked_over_cells, token_anchor, AggregateKey, SourceMeasureKey, AggregateSource, Grain, ArithmeticKey, FieldKey, FieldSqlKey, InKey, LiteralKey, Phase, PREDICATE_COMPARISON_OPS, StarKey, TimeTruncKey, TransformKey, ValueKey, field_leaf, effective_root_grain, constituent_grain, attached_parameter_grain, substitute_value_keys, substitute_consumer_keys, walk_value_keys, is_kernel_requiring, is_ranked, restricts_own_rows, input_masked, split_top_level_and, window_kwarg_of, is_row_attach_root, attached_inputs, value_grain, NULL_SAFE_COMPARISON_OPS, NON_IDENTITY_KEY_FIELDS, spelled_fields, operand_aggregates, operand_constituents, parameter_row_leaves, source_anchor_path, source_row_leaves, shift_offset_of, value_type, VALUE_KEY_TYPES, unanchored_leaves, cell_read_keys, written_grained_aggregates, without_defaulted_keys, anchor_token, is_reaggregation_key, ScalarCallKey, is_query_window, reroot_value_key
 from slayer.core.names import spelled_name
 from slayer.core.relationship_search import routes
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
@@ -298,8 +298,7 @@ def _stable_text(obj: Any) -> str:
     """A process-independent spelling of a key (sets sorted, never hash order)."""
     if isinstance(obj, BaseModel):
         fields = ",".join(
-            _stable_text(getattr(obj, f)) for f in type(obj).model_fields
-            if f not in NON_IDENTITY_KEY_FIELDS and spelled_key_field(f, getattr(obj, f))
+            _stable_text(value) for f, value in spelled_fields(obj) if f not in NON_IDENTITY_KEY_FIELDS
         )
         return f"{legacy_class_name(type(obj))}({fields})"
     if isinstance(obj, (set, frozenset)):
@@ -1279,7 +1278,7 @@ class _ShiftedFrame(BaseModel):
 
     def moved(self, key: TransformKey, *, date_axis: bool) -> MovedFrame:
         """These filters with the frame on ``key``'s axis moved by its shift."""
-        axis = key.time_key
+        axis = key.axis
         assert isinstance(axis, TimeTruncKey)
         upper = self.spine_upper
         on_axis = [upper] if upper is not None and is_frame_bound(key=upper.value_key, time_fields={axis.source}) else []
@@ -1352,9 +1351,9 @@ def _plan_shifted_attaches(
     out: List[RegroupAttachPlan] = []
     for slot in shift_slots:
         key = slot.key
-        assert isinstance(key, TransformKey) and isinstance(key.time_key, TimeTruncKey)
+        assert isinstance(key, TransformKey) and isinstance(key.axis, TimeTruncKey)
         carried = carried_placeholders(
-            key.input, axis=key.time_key, to_original=to_original,
+            key.input, axis=key.axis, to_original=to_original,
             dim_keys=dim_keys, td_keys=td_keys, active_bucket=prebound.main_time_key,
         )
         answer = substitute_value_keys(key.input, {
@@ -1362,11 +1361,11 @@ def _plan_shifted_attaches(
         })
         pks, window_td, own_grain = _shifted_producer_grain(
             answer=answer, resolved=substitute_value_keys(key.input, to_original),
-            axis=key.time_key, grain=grain, dim_keys=dim_keys,
+            axis=key.axis, grain=grain, dim_keys=dim_keys,
             td_keys=td_keys, active_bucket=prebound.main_time_key,
         )
         aliases, alias_hint = _shifted_answer_aliases(answer=answer, public_alias=public_alias)
-        frame = shifted_frame.moved(key, date_axis=axis_typing.value_type(key.time_key.source) is DataType.DATE)
+        frame = shifted_frame.moved(key, date_axis=axis_typing.value_type(key.axis.source) is DataType.DATE)
         producer_prebound, ordered_pks, canonical_of = _regroup_producer_prebound(
             pks=sorted(pks, key=lambda k: consumer_order.get(k, len(consumer_order))),
             aggs=[answer],
@@ -2431,7 +2430,7 @@ class _HomeRooting(NamedTuple):
         if isinstance(k, TransformKey):
             return k.model_copy(update={
                 "input": self.interior(k.input), "partition_keys": Grain.of(self.grain(p) for p in k.partition_keys),
-                "time_key": None if k.time_key is None else self.grain(k.time_key),
+                "order": tuple(self.grain(o) for o in k.order),
             })
         if is_transform(k):
             # Its row-level keys are grain members.

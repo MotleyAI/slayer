@@ -185,17 +185,17 @@ class TestPrependCompositeKinds:
                 op="cumsum",
                 input=AggregateKey(source=FieldKey(path=(), leaf="spend"), agg="sum"),
                 partition_keys=Grain.of({FieldKey(path=(), leaf="tier")}),
-                time_key=TimeTruncKey(
+                order=(TimeTruncKey(
                     source=FieldKey(path=(), leaf="signup_at"), granularity=TimeGranularity.MONTH,
-                ),
+                ),),
             ),
             host_path=HOST,
         )
         assert isinstance(out.input, AggregateKey)
-        assert isinstance(out.time_key, TimeTruncKey)
+        assert isinstance(out.axis, TimeTruncKey)
         assert out.input.source == FieldKey(path=("customers",), leaf="spend")
         assert out.partition_keys == Grain.of({FieldKey(path=("customers",), leaf="tier")})
-        assert out.time_key.source == FieldKey(path=("customers",), leaf="signup_at")
+        assert out.axis.source == FieldKey(path=("customers",), leaf="signup_at")
 
     def test_arithmetic_scalarcall_time_point_in(self) -> None:
         out = K.prepend_value_key(

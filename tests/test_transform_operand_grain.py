@@ -721,7 +721,7 @@ def _rank(operand: ValueKey) -> TransformKey:
     (ArithmeticKey(op="*", operands=(SUM_BY_REGION, CITY)), [REGION, CITY], None, [REGION, CITY]),
     (AggregateKey(source=SUM, agg="max", partition_keys=Grain.of([REGION])), [REGION, CITY], None, [REGION]),
     (ArithmeticKey(op="/", operands=(SUM_WINDOWED, SUM_FINER)), [REGION], BUCKET, [REGION, CITY, BUCKET]),
-    (ArithmeticKey(op="/", operands=(TransformKey(op="cumsum", input=SUM, time_key=BUCKET), SUM_BY_REGION)),
+    (ArithmeticKey(op="/", operands=(TransformKey(op="cumsum", input=SUM, order=(BUCKET,)), SUM_BY_REGION)),
      [REGION], BUCKET, [REGION, BUCKET]),
     (ArithmeticKey(op="/", operands=(SUM, SUM_SCALAR)), [REGION], BUCKET, [REGION, BUCKET]),
     (REGION, [REGION, CITY], None, [REGION, CITY]),

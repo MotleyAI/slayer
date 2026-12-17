@@ -158,7 +158,7 @@ class TestCompositeKinds:
         )
         assert out.kwargs == (("p", Decimal("0.5")),)
 
-    def test_transform_input_partition_and_time_keys(self) -> None:
+    def test_transform_input_partition_and_order_keys(self) -> None:
         out = reroot_value_key(
             TransformKey(
                 op="cumsum",
@@ -166,18 +166,18 @@ class TestCompositeKinds:
                     source=FieldKey(path=("customers",), leaf="spend"), agg="sum",
                 ),
                 partition_keys=Grain.of({FieldKey(path=("customers",), leaf="tier")}),
-                time_key=TimeTruncKey(
+                order=(TimeTruncKey(
                     source=FieldKey(path=("customers",), leaf="signup_at"),
                     granularity=TimeGranularity.MONTH,
-                ),
+                ),),
             ),
             target_path=TARGET,
         )
         assert isinstance(out.input, AggregateKey)
-        assert isinstance(out.time_key, TimeTruncKey)
+        assert isinstance(out.axis, TimeTruncKey)
         assert out.input.source == FieldKey(path=(), leaf="spend")
         assert out.partition_keys == Grain.of({FieldKey(path=(), leaf="tier")})
-        assert out.time_key.source == FieldKey(path=(), leaf="signup_at")
+        assert out.axis.source == FieldKey(path=(), leaf="signup_at")
 
     def test_transform_scalar_args_are_type_prohibited_from_holding_keys(self) -> None:
         """``TransformKey.args``/``kwargs`` are ``Tuple[Scalar, ...]`` where

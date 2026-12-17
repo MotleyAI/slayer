@@ -33,10 +33,12 @@ from slayer.core.field_expression import portable_text
 from slayer.core.models import RESERVED_NAME_PREFIX, DatasetField, SlayerDataset, builtin_semantics
 from slayer.core.query import extract_variable_refs, mode_a_texts
 from slayer.core.syntax import (
+    ORDER_BY_ARGUMENT,
     AggCall,
     Literal as SyntaxLiteral,
     Ref,
     TransformCall,
+    call_keywords,
     canonical_metric_text,
     metric_text_at_path,
     parse_expr,
@@ -156,13 +158,14 @@ def _metric(*, name: str, expression: str, returned: dict[str, ReturnedType], de
 
 
 def _needs_time(dataset: SlayerDataset, *, name: str, seen: frozenset[str] = frozenset()) -> bool:
-    """Whether the saved metric ``name`` applies a time-ordered transform, itself or through a saved metric it
-    reads."""
+    """Whether the saved metric ``name`` applies an ordered transform with no ``order_by=``, itself or through a
+    saved metric it reads."""
     metric = next((m for m in dataset.metrics if m.name == name), None)
     if metric is None or name in seen:
         return False
     for node in walk_parsed(parse_expr(metric.text)):
-        if isinstance(node, TransformCall) and node.op in TIME_TRANSFORMS:
+        if isinstance(node, TransformCall) and node.op in TIME_TRANSFORMS and all(
+                keyword != ORDER_BY_ARGUMENT for keyword, _ in call_keywords(node)):
             return True
         if isinstance(node, Ref) and _needs_time(dataset, name=node.name, seen=seen | {name}):
             return True

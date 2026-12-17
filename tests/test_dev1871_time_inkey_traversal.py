@@ -41,7 +41,7 @@ class TestInKeyTimeTraversal:
         membership = out.args[0]
         assert isinstance(membership, InKey)
         assert isinstance(membership.field, TransformKey)
-        assert membership.field.time_key == _TD
+        assert membership.field.order == (_TD,)
 
     def test_checker_detects_the_unresolved_op(self) -> None:
         roots = [_in_scalar_call()]

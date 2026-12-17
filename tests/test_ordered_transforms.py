@@ -225,6 +225,20 @@ class TestCalendarOrder:
             ("North", "2024-01"): -10, ("North", "2024-02"): -10, ("North", "2024-03"): None,
             ("South", "2024-01"): -10, ("South", "2024-02"): None, ("West", "2024-02"): None}
 
+    async def test_a_descending_time_key_reverses_the_calendar_streak(
+        self, customer_engine: SlayerQueryEngine,
+    ) -> None:
+        resp = await customer_engine.execute(orders_query(
+            expression="consecutive_periods(sum(orders.amount) > 100, order_by=orders.order_date DESC)"))
+        got = {month_of(r["orders.order_date"]): int(r["v"]) for r in resp.data}
+        assert got == dict(zip(C1_MONTHS, [3, 2, 1, 4, 3, 2, 1, 2, 1]))
+
+    async def test_a_descending_time_key_reverses_the_shift(self, monthly_engine: SlayerQueryEngine) -> None:
+        resp = await monthly_engine.execute(monthly_query(
+            f"time_shift({M_AMOUNT}, -1, order_by=monthly.ordered_at DESC)", f"time_shift({M_AMOUNT}, 1)"))
+        assert by_region_month(resp) == by_region_month(resp, "v1")
+        assert by_region_month(resp)[("North", "2024-01")] == 20
+
     async def test_order_by_selects_among_several_time_dimensions(self, engine: SlayerQueryEngine) -> None:
         named = await engine.execute(ships_query("change(sum(ships.rev), order_by=ships.shipped_at)"))
         main = await engine.execute(ships_query("change(sum(ships.rev))", main_time_dimension="ships.shipped_at"))
