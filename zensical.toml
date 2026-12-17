@@ -74,7 +74,7 @@ nav = [
     { "Filters" = "concepts/filters.md" },
     { "Cross-Dataset Queries" = "concepts/cross-dataset-queries.md" },
     { "Saved & Multistage Queries" = "concepts/saved-and-multistage-queries.md" },
-    { "SQL vs DSL" = "concepts/references.md" },
+    { "SQL and query expressions" = "concepts/references.md" },
   ]},
   { "Agent context" = [
     { "Memories" = "concepts/memories.md" },

@@ -41,7 +41,7 @@ The examples add to the `sales` dataset above and run on the bundled demo. To tr
 
 ### A computed field
 
-A field's `expression` is SQL over the table's columns.
+A field's `expression` computes a value from the table's columns.
 
 ```yaml
 fields:
@@ -198,7 +198,8 @@ table. A dotted name is a field, such as `sales.is_large` or `customers.name`; S
 An expression cannot aggregate; that is what metrics are for. It can use window functions, such as
 `ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY ordered_at)`.
 
-SLayer translates the SQL for each database. To give one database its own SQL, use the object form:
+It uses SLayer's [portable functions](references.md#the-portable-function-library), so the same text works on every
+database. To give one database its own SQL, use the object form:
 
 ```yaml
 fields:

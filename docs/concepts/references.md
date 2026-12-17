@@ -1,20 +1,45 @@
-# Reference semantics
+# SQL and query expressions
 
-SLayer reads expressions in two languages. Queries and saved metrics use the **DSL**: SQL-like syntax with a fixed
-function library that returns the same values on every database. Some parts of a dataset definition hold **SQL**
-in the database's own dialect instead, which can call any function the database has. This page says where each
-language is written and how references are spelled, and it lists the DSL's syntax and functions.
+An expression is a formula written like SQL, such as `upper(status)`. You write expressions in two places: in
+queries and in datasets. What changes is how you write names, and which functions you can call.
+
+In a query, an expression is a metric, a dimension or a filter. In a dataset, it is a field, a saved metric or a
+filter. SLayer turns each one into SQL for your database and runs it.
+
+In a query, every name starts with its dataset: `orders.status`. Inside a dataset, the dataset is understood, so
+you write `status`.
 
 ```json
 {
-  "population": "orders",
   "dimensions": [{"field": "upper(orders.status)", "alias": "status"}],
   "metrics": ["sum(orders.order_total)"]
 }
 ```
 
-`orders.status` is a reference to a field. `upper` is a function from the library. `sum(orders.order_total)` is an
-aggregation.
+| status | orders.order_total_sum |
+|--------|------------------------|
+| CANCELLED | 92078.95 |
+| COMPLETED | 2725433.72 |
+| REFUNDED | 212185.13 |
+
+The same expression as a field of the `orders` dataset:
+
+```yaml
+fields:
+  - {name: status_upper, expression: "upper(status)"}
+```
+
+Queries, saved metrics and fields call the [portable functions](#the-portable-function-library). They give the same
+result on every database. A dataset's `filters`, a field's `filter` and a field written for one database take your
+database's own SQL instead.
+
+## The parts
+
+- **Names**: `orders.status` in a query, `status` inside a dataset.
+- **Operators**: `+`, `=`, `AND`, `LIKE`, `CASE`, `CAST` and the other SQL forms.
+- **Aggregations**: `sum(orders.order_total)`, `count(orders.*)`. [Expressions](expressions.md) lists them.
+- **Portable functions**: math, text, dates, lists, regular expressions and JSON.
+- **Database SQL**: any function your database has, in the places a dataset allows it.
 
 ## Examples
 
@@ -22,25 +47,21 @@ Every example runs on the bundled demo (`slayer datasources create demo --ingest
 
 ### Follow a relationship
 
-A reference starts with a dataset name. Each further segment follows a relationship, and the last segment is the
-field.
+A name can go through related datasets. Each step after the first is a relationship.
 
 ```json
 {
-  "population": "orders",
   "dimensions": ["stores.regions.name"],
   "metrics": ["count(orders.*)"]
 }
 ```
 
-### Name the relationship when there are two
+### Pick one of two relationships
 
-`loyalty_accounts` has two relationships to `customers`: `customer` and `referrer`. The path names the one to
-follow.
+`loyalty_accounts` joins `customers` twice, as `customer` and as `referrer`. Name the one you want.
 
 ```json
 {
-  "population": "loyalty_accounts",
   "dimensions": ["loyalty_accounts.referrer.name"],
   "metrics": ["count(loyalty_accounts.*)"]
 }
@@ -50,7 +71,6 @@ follow.
 
 ```json
 {
-  "population": "customers",
   "dimensions": [{"field": "split_part(customers.name, ' ', 1)", "alias": "first_name"}],
   "metrics": ["count(customers.*)"],
   "filters": ["lower(customers.name) like 'a%'", "length(customers.name) > 12"]
@@ -59,11 +79,10 @@ follow.
 
 ### Work with dates
 
-`date_part` extracts a calendar part, `date_diff` counts units between two dates, and `date_add` moves a date.
+`date_part` reads a part of a date, `date_diff` counts the days between two dates, and `date_add` moves a date.
 
 ```json
 {
-  "population": "orders",
   "dimensions": [{"field": "date_part('day_of_week', orders.ordered_at)", "alias": "weekday"}],
   "metrics": [
     {"metric": "avg(date_diff('day', stores.opened_at, orders.ordered_at))", "alias": "store_age_days"}
@@ -72,91 +91,85 @@ follow.
 }
 ```
 
-### Use the database's own SQL in a dataset
+### Use your database's own SQL in a dataset
 
-`dayname` is a DuckDB function that the library does not have, so it goes in a dialect entry. The field's `filter`
-and the dataset's `filters` are SQL too. The metric's `expression` is DSL.
+`dayname` is a DuckDB function, not a portable one. The `weekday` field uses it in an entry for DuckDB, and the
+dataset's `filters` use it directly. The names are the table's columns.
 
 ```yaml
 name: completed_orders
-sql_table: orders
 data_source: jaffle_shop
+sql_table: orders
 fields:
-  - {name: id, datatype: String, primary_key: true}
+  - {name: id, primary_key: true}
   - {name: order_total, datatype: Decimal}
   - name: weekday
-    datatype: String
     expression:
       nonportable_dialects:
         - {dialect: DUCKDB, expression: "dayname(ordered_at)"}
-  - {name: large_total, datatype: Decimal, expression: order_total, filter: "order_total > 20"}
 filters:
   - "status = 'completed'"
+  - "dayname(ordered_at) <> 'Sunday'"
 metrics:
-  - {name: avg_total, expression: "sum(order_total) / count(*)"}
+  - {name: revenue, expression: "sum(order_total)"}
 ```
 
-Create it with `slayer datasets create completed_orders.yaml`. A query then reads it like any other dataset:
+Save it with `slayer datasets create completed_orders.yaml`. Queries read it like any other dataset:
 
 ```json
 {
-  "population": "completed_orders",
   "dimensions": ["completed_orders.weekday"],
-  "metrics": ["sum(completed_orders.large_total)", "completed_orders.avg_total"]
+  "metrics": ["completed_orders.revenue"]
 }
 ```
 
 ## Reference
 
-### Where each language is written
+### Where each kind is written
 
-<a id="the-two-mode-table"></a>An expression is DSL or SQL according to the place it is written in.
+<a id="the-two-mode-table"></a>
 
-| Language | Where it is written | What it accepts |
-|----------|---------------------|-----------------|
-| DSL | A query's `dimensions`, `time_dimensions`, `metrics`, `filters`, `order` and `main_time_dimension`. A saved metric's `expression`. A field's `expression`, when it is a string or the `sql` key. | References, the operators and functions on this page, and [aggregations and transforms](expressions.md). A function outside the library is an error. |
-| SQL | A field's dialect entry (`nonportable_dialects`). A field's `filter`. A dataset's `filters`. | Any row-level SQL expression of the database. SLayer's transforms and saved metrics are not available there. |
+| Where | Functions | A bare name is |
+|-------|-----------|----------------|
+| A query's `metrics`, `dimensions`, `time_dimensions`, `filters`, `order` and `main_time_dimension` | Portable | An alias in the query, or a model-scoped metric. |
+| A saved metric's `expression` | Portable | A field or metric of the dataset. |
+| A field's `expression` | Portable | A column of the table. |
+| A field's entry for one database, in `nonportable_dialects` | Your database's | A column of the table. |
+| A field's `filter`, a dataset's `filters` | Your database's | A column of the table. |
 
-Both languages take `{variable}` placeholders; see [Variables](filters.md#variables) and
-[Variables in dataset SQL](datasets.md#variables-in-dataset-sql). A field is row-level in both languages: it cannot
-aggregate.
+A field, a field's `filter` and a dataset's `filters` work on one row, so they cannot aggregate. Database SQL cannot
+use SLayer's transforms or saved metrics. Both kinds take `{variable}` placeholders: see
+[Variables](filters.md#variables) and [Variables in dataset SQL](datasets.md#variables-in-dataset-sql).
 
-### Identifier resolution
+### Names
 
-<a id="dsl-mode-queries-datasetmetricexpression"></a>In a query, a reference names its dataset first.
+<a id="dsl-mode-queries-datasetmetricexpression"></a>In a query, a name starts with a dataset.
 
-| Reference | What it reads |
-|-----------|---------------|
-| `orders.status` | A field of a dataset. |
-| `orders.total_revenue` | A saved metric of a dataset. |
-| `orders.*` | The dataset's rows, in `count(orders.*)`. |
-| `stores.regions.name` | A field reached through relationships. Each segment after the first is a relationship name, or the name of the dataset the relationship leads to. |
-| `revenue` | A bare name is the alias of an entry in the same query, or a [model-scoped metric](semantic-models.md#model-scoped-metrics). |
-| `per_store.revenue` | A column of an earlier stage of a [query list](saved-and-multistage-queries.md#query-lists). |
+| Name | What it reads |
+|------|---------------|
+| `orders.status` | A field. |
+| `orders.total_revenue` | A saved metric. |
+| `orders.*` | The rows, as in `count(orders.*)`. |
+| `stores.regions.name` | A field through relationships. Each step is a relationship name or the dataset it leads to. |
+| `revenue` | The alias of another entry in the query, or a [model-scoped metric](semantic-models.md#model-scoped-metrics). |
+| `per_store.revenue` | A column of an earlier query in a [query list](saved-and-multistage-queries.md#query-lists). |
 | `time_spine.timestamp` | The built-in [time spine](time.md#time-spine). |
 
-Inside a dataset definition the dataset is implied:
+Inside a dataset, a name with a dot reads a field. It can be a related dataset's field, such as `customers.name`, or
+the dataset's own, such as `orders.status`. In a saved metric, it can also read a related dataset's metric.
 
-| Where | A bare name reads | A path reads |
-|-------|-------------------|--------------|
-| A saved metric's `expression` | A field or metric of the dataset. | A field or metric of a related dataset (`customers.name`). |
-| A field's `expression` and `filter`, a dataset's `filters` | A column of the source table. | A field: `orders.status` of the dataset itself, or `customers.name` of a related dataset. |
+- **Names match in any case.** When two names differ only in case, spell the one you want exactly.
+- **Double quotes make a name, single quotes make a string**: `sum("order total")`, `'O''Brien'`.
+- **Only dots separate steps.** `__` is an ordinary part of a name. Names that start with `__slayer_` are reserved.
+- **A relationship works in [both directions](datasets.md#bidirectional-traversal).**
+- **An aggregation reads the dataset it names.** See [Cross-dataset metrics](cross-dataset-queries.md#cross-dataset-metrics).
 
-- **Names match in any case.** When two declared names differ only in case, spell the name exactly.
-- **Double quotes make an identifier**, single quotes a string: `sum("order total")`, `'O''Brien'`.
-- **Dots are the only path separator.** `__` is an ordinary part of a name. Names that start with `__slayer_` are
-  reserved.
-- **A relationship can be followed in [either direction](datasets.md#bidirectional-traversal).**
-- **An aggregation reads the dataset it names**, whatever the population. See
-  [Cross-dataset metrics](cross-dataset-queries.md#cross-dataset-metrics).
-- **A result column is named after the reference as written,** with each name spelled as declared and each hop by
-  its relationship name. `stores.regions.name` and `orders.stores.regions.name` are still two columns. `sum(orders.order_total)` returns as `orders.order_total_sum`. An
-  `alias` replaces the name.
+A result column is named after what you wrote: `sum(orders.order_total)` returns as `orders.order_total_sum`. An
+`alias` replaces the name.
 
 ### Aggregation syntax
 
-An aggregation is written as a function call. The same call works in every place that takes an aggregation.
-[Expressions](expressions.md) lists the aggregations and explains their arguments.
+An aggregation is a function call. It is written the same way wherever an aggregation is allowed.
 
 | Form | Example |
 |------|---------|
@@ -171,12 +184,19 @@ An aggregation is written as a function call. The same call works in every place
 | Row condition | `sum(orders.order_total) FILTER (WHERE orders.status = 'completed')` |
 | Distinct count | `count(distinct orders.customer_id)`, the same as `count_distinct(orders.customer_id)` |
 
-Aggregation names match in any case. Other spellings work too: `countD` and `countDistinct` for `count_distinct`,
-`approx_count_distinct` for `count_distinct_approx`, `approx_percentile` and `approx_quantile` for
-`percentile_approx`. A dataset's own aggregation is called the same way.
+[Expressions](expressions.md) lists the aggregations and their arguments. A dataset's own aggregations are called
+the same way.
 
-Inside an aggregation or a transform, `name = value` is an argument when the call has a parameter of that name.
-Otherwise it is a comparison: `sum(orders.status = 'completed')` counts the completed orders.
+Aggregation names match in any case. These spellings work too:
+
+| Spelling | Means |
+|----------|-------|
+| `countD`, `countDistinct` | `count_distinct` |
+| `approx_count_distinct` | `count_distinct_approx` |
+| `approx_percentile`, `approx_quantile` | `percentile_approx` |
+
+Inside a call, `name = value` is an argument when the call has a parameter called `name`. Otherwise it is a
+comparison: `sum(orders.status = 'completed')` counts the completed orders.
 
 ### Operators and SQL forms
 
@@ -194,109 +214,110 @@ Keywords match in any case.
 | SQL call forms | `EXTRACT(part FROM ts)`, `POSITION(a IN b)`, `SUBSTRING(x FROM a FOR b)` |
 | Literals | `'text'`, numbers, `TRUE`, `FALSE`, `NULL`, `DATE '2025-01-31'`, `TIMESTAMP '2025-01-31 10:00:00'`, `TIME '10:30:00'`, `INTERVAL '7 days'`, the list `['a', 'b']` |
 | Clock keywords | `CURRENT_DATE`, `CURRENT_TIMESTAMP`, `CURRENT_TIME` |
-| Clauses after a call | `FILTER (WHERE …)` after an aggregation, `OVER (…)` for a [SQL window function](expressions.md#sql-window-functions-over) |
+| After a call | `FILTER (WHERE …)` after an aggregation, `OVER (…)` for a [SQL window function](expressions.md#sql-window-functions-over) |
 | Comments | `--` to the end of the line, `/* … */` |
 
-[Filters](filters.md#comparison-operators) describes the comparison operators. [Expressions](expressions.md)
-describes arithmetic and `CASE`.
+[Filters](filters.md#comparison-operators) explains the comparisons, and [Expressions](expressions.md) explains
+arithmetic and `CASE`.
 
-<a id="text-beside-a-number"></a>In a comparison or in arithmetic, a text value beside a number is read as a
-number: `'12' > 5` compares numerically. A number function or an aggregation over text still needs a `TRY_CAST`.
+<a id="text-beside-a-number"></a>In a comparison or in arithmetic, text beside a number is read as a number: `'12' > 5` compares numerically. A number
+function or an aggregation over text still needs a `TRY_CAST`.
 
 ### Casts
 
-`CAST(x AS type)` and `x::type` convert a value. `TRY_CAST(x AS type)` returns NULL where `CAST` would fail. The type
-is written as in SQL, with its parameters.
+`CAST(x AS type)` and `x::type` convert a value. `TRY_CAST(x AS type)` returns NULL where `CAST` would fail. Write the
+type as in SQL.
 
 | Target type | Result |
 |-------------|--------|
-| `INT`, `BIGINT` and other integer types | A fraction rounds half away from zero: `CAST(2.5 AS INT)` is `3`. |
+| `INT`, `BIGINT` and other integer types | Halves round away from zero: `CAST(2.5 AS INT)` is `3`. |
 | `DECIMAL(p, s)`, `NUMERIC(p, s)` | Rounded to `s` decimal places. Without parameters, `s` is 0. |
 | `DOUBLE`, `REAL` and other floating-point types | A number. |
 | `TEXT`, `VARCHAR(n)` and other character types | Text. `VARCHAR(n)` keeps the first `n` characters. |
 | `BOOLEAN` | A number is true when it is not zero. |
-| `DATE`, `TIMESTAMP`, `TIME` | A date, a timestamp, a [time of day](#time-of-day). |
+| `DATE`, `TIMESTAMP`, `TIME` | A date, a timestamp, or a [time of day](#time-of-day). |
 | `T[]` | A list of `T`, on databases that have lists. Not with `TRY_CAST`. |
 
-`TRY_CAST` needs a recent server on some databases; see [Database support](../database-support.md).
+`TRY_CAST` needs a recent server on some databases. See [Database support](../database-support.md).
 
 ### The portable function library
 
-<a id="scalar-functions-and-dialect-semantics"></a>Function names match in any case. A function returns the same
-value on every database that runs it. The [support table](../database-support.md#portable-library-support) shows
-which database runs which function.
+<a id="scalar-functions-and-dialect-semantics"></a>A portable function returns the same value on every database that
+runs it. Names match in any case. The [support table](../database-support.md#portable-library-support) shows which
+database runs which function.
 
-**NULL handling and conditionals**
+#### NULLs and conditions
 
-| Function | What it returns |
-|----------|-----------------|
+| Function | Returns |
+|----------|---------|
 | `coalesce(a, b, …)` | The first argument that is not NULL. |
 | `ifnull(a, b)` | `a`, or `b` when `a` is NULL. |
 | `nullif(a, b)` | NULL when `a` equals `b`, otherwise `a`. |
 | `zeroifnull(x)` | `x`, or 0 when `x` is NULL. |
 | `nullifzero(x)` | `x`, or NULL when `x` is 0. |
 | `iif(condition, a, b)` | `a` when the condition is true, otherwise `b`. |
-| `greatest(a, b, …)`, `least(a, b, …)` | The largest and the smallest argument. NULL when any argument is NULL. |
+| `greatest(a, b, …)`, `least(a, b, …)` | The largest or smallest argument. NULL when any argument is NULL. |
 
-**Math**
+#### Math
 
-| Function | What it returns |
-|----------|-----------------|
-| `abs(x)`, `sign(x)` | Absolute value, and -1, 0 or 1. |
-| `round(x[, d])` | `x` rounded to `d` decimal places, default 0. A tie rounds away from zero. A negative `d` rounds left of the point. |
+| Function | Returns |
+|----------|---------|
+| `abs(x)`, `sign(x)` | The absolute value, and -1, 0 or 1. |
+| `round(x[, d])` | `x` rounded to `d` decimal places, default 0. Halves round away from zero. A negative `d` rounds left of the point. |
 | `trunc(x[, d])` | `x` cut toward zero to `d` decimal places, default 0. |
-| `floor(x)`, `ceil(x)`, `ceiling(x)` | `x` rounded down or up to a whole number. `ceiling` is `ceil`. |
-| `mod(a, b)` | Remainder, with the sign of `a`. The same as `a % b`. |
-| `div(a, b)` | Quotient, cut toward zero. |
-| `sqrt(x)`, `cbrt(x)` | Square root and cube root. |
+| `floor(x)`, `ceil(x)`, `ceiling(x)` | `x` rounded down or up to a whole number. |
+| `mod(a, b)` | The remainder, with the sign of `a`. The same as `a % b`. |
+| `div(a, b)` | The quotient, cut toward zero. |
+| `sqrt(x)`, `cbrt(x)` | The square root and the cube root. |
 | `pow(x, n)`, `power(x, n)` | `x` to the power `n`. |
 | `exp(x)` | `e` to the power `x`. |
-| `ln(x)`, `log10(x)`, `log2(x)` | Natural, base-10 and base-2 logarithm. |
-| `log(b, x)` | Logarithm of `x` to the base `b`. `log(x)` is base 10. |
+| `ln(x)`, `log10(x)`, `log2(x)` | The natural, base-10 and base-2 logarithm. |
+| `log(b, x)` | The logarithm of `x` to the base `b`. `log(x)` is base 10. |
 | `pi()` | π. |
 | `sin(x)`, `cos(x)`, `tan(x)`, `asin(x)`, `acos(x)`, `atan(x)`, `atan2(y, x)` | Trigonometry, in radians. |
 | `radians(x)`, `degrees(x)` | Degrees to radians, and radians to degrees. |
 
-**Text**
+#### Text
 
-| Function | What it returns |
-|----------|-----------------|
+| Function | Returns |
+|----------|---------|
 | `lower(s)`, `upper(s)` | `s` in lower or upper case. |
-| `trim(s)`, `ltrim(s)`, `rtrim(s)` | `s` without the spaces at both ends, at the start, or at the end. |
-| `length(s)` | Number of characters. |
+| `trim(s)`, `ltrim(s)`, `rtrim(s)` | `s` without spaces at both ends, at the start, or at the end. |
+| `length(s)` | The number of characters. |
 | `concat(a, b, …)` | The arguments joined. NULL when any argument is NULL. |
-| `concat_ws(sep, a, b, …)` | The arguments joined with `sep` between them. NULL arguments are skipped. |
+| `concat_ws(sep, a, b, …)` | The arguments joined with `sep` between them. NULLs are skipped. |
 | `substr(s, start[, n])`, `substring(s, start[, n])` | `n` characters from position `start`, counted from 1. Without `n`, the rest of `s`. |
 | `left(s, n)`, `right(s, n)` | The first or last `n` characters. A negative `n` drops characters from the other end. |
-| `instr(s, sub)`, `strpos(s, sub)` | Position of `sub` in `s`, counted from 1. 0 when it is absent. |
+| `instr(s, sub)`, `strpos(s, sub)` | The position of `sub` in `s`, counted from 1. 0 when it is absent. |
 | `replace(s, from, to)` | `s` with every `from` replaced by `to`. |
 | `starts_with(s, x)`, `ends_with(s, x)`, `contains(s, x)` | Whether `s` starts with, ends with or contains `x`. |
 | `lpad(s, n[, fill])`, `rpad(s, n[, fill])` | `s` padded on the left or right to `n` characters, with spaces by default. A longer `s` is cut to `n`. |
 | `reverse(s)`, `repeat(s, n)` | `s` reversed, and `s` repeated `n` times. |
-| `split_part(s, sep, i)` | Piece number `i` of `s` split at `sep`. A negative `i` counts from the end. |
+| `split_part(s, sep, i)` | Piece `i` of `s`, split at `sep`. A negative `i` counts from the end. |
 | `chr(n)`, `ascii(s)` | The character with code point `n`, and the code point of the first character of `s`. |
 | `like(s, pattern)`, `ilike(s, pattern)` | The `LIKE` and `ILIKE` operators as functions. |
 
 #### Regular expressions
 
-| Function | What it returns |
-|----------|-----------------|
-| `regexp_like(s, p[, 'i'])` | Whether `s` has a match of `p`. `s ~ p` is the same, `s ~* p` ignores case, and `!~` and `!~*` negate. |
+| Function | Returns |
+|----------|---------|
+| `regexp_like(s, p[, 'i'])` | Whether `s` has a match of `p`. The same as `s ~ p`. |
 | `regexp_extract(s, p[, group])` | The first match, or its numbered group. NULL when nothing matches. |
 | `regexp_replace(s, p, replacement[, 'i'])` | `s` with every match replaced. `\1` to `\9` in the replacement insert a group. |
-| `regexp_count(s, p[, 'i'])` | Number of matches. |
+| `regexp_count(s, p[, 'i'])` | The number of matches. |
 
-A pattern is a string literal or a `{variable}`. It can use literal characters, `.`, `[…]`, `*`, `+`, `?`, `{m,n}`,
-`^`, `$`, `|`, groups, and `\d`, `\w`, `\s` with their negations. Lookaround, backreferences, lazy quantifiers and
-`\b` are not accepted. Matching is case-sensitive without `'i'`.
+`'i'` and `~*` ignore case. `!~` and `!~*` are the negations. A pattern is a string literal or a `{variable}`.
+
+A pattern can use literal characters, `.`, `[…]`, `*`, `+`, `?`, `{m,n}`, `^`, `$`, `|`, groups, and `\d`, `\w`,
+`\s` with their negations. Lookaround, backreferences, lazy quantifiers and `\b` are not accepted.
 
 #### JSON
 
-| Form | What it returns |
-|------|-----------------|
-| `json_value(x, '$.a[0].b')` | One scalar from JSON text or a JSON column, as text. NULL when the path is missing or holds an object, an array or a JSON null. |
+| Form | Returns |
+|------|---------|
+| `json_value(x, '$.a[0].b')` | One value from JSON text or a JSON column, as text. NULL when the path is missing or holds an object, an array or a JSON null. |
 | `json_value(x, '$.a' RETURNING type)` | The same, converted to `INT`, `DOUBLE`, `BOOLEAN`, `DATE`, `TIMESTAMP` or `TEXT`. |
-| `x -> 'a' ->> 'b'`, `x ->> '$.a.b'` | The same read as text, with arrows. A chain ends with `->>`. |
+| `x -> 'a' ->> 'b'`, `x ->> '$.a.b'` | The same, as text, with arrows. A chain ends with `->>`. |
 | `json_extract(x, path)`, `json_extract_scalar(x, path)` | Other spellings of `json_value`. |
 | `json_extract_path_text(x, 'a', 'b')`, `jsonb_extract_path_text` | The text at a path given as separate keys, not a `$` path. |
 
@@ -304,19 +325,20 @@ A path is `$` followed by `.key`, `."quoted key"` and `[n]` steps.
 
 #### Lists
 
-| Function | What it returns |
-|----------|-----------------|
-| `contains(list, x)` | Whether `x` is an element. Also written `x in list` or `x = ANY(list)`; `x not in list` is the negation. |
-| `contains_any(list, ['a', 'b'])` | Whether at least one value is an element. |
+| Function | Returns |
+|----------|---------|
+| `contains(list, x)` | Whether `x` is an element. Also `x in list` and `x = ANY(list)`. |
+| `contains_any(list, ['a', 'b'])` | Whether at least one of the values is an element. |
 | `contains_all(list, ['a', 'b'])` | Whether every value is an element. |
-| `length(list)` | Number of distinct elements. |
+| `length(list)` | The number of distinct elements. |
 
-`array_contains` is a spelling of `contains`. `cardinality` and `array_length` are spellings of `length`. See
-[List fields](filters.md#list-fields) for everything else a list can do.
+`x not in list` negates `contains`. `array_contains` is another spelling of `contains`, and `cardinality` and
+`array_length` of `length`. [List fields](filters.md#list-fields) shows everything else a list can do.
 
 #### Ossie spellings
 
-Ossie's names for library functions work too, with the same result.
+[Ossie](https://github.com/apache/ossie) is an open format for semantic models. Its names for these functions work
+too, with the same result.
 
 | Spelling | Means |
 |----------|-------|
@@ -332,86 +354,109 @@ Ossie's names for library functions work too, with the same result.
 | `DATEADD(unit, n, ts)` | `date_add(ts, n, unit)` |
 | `TIMESTAMP_NTZ '…'` | `TIMESTAMP '…'` |
 
-`TO_DATE` and `TO_TIMESTAMP` read ISO text. A format argument is accepted only when the text is a string literal, and only as an ISO format: `'YYYY-MM-DD'`, or for `TO_TIMESTAMP` also `'YYYY-MM-DD HH24:MI:SS'`.
+`TO_DATE` and `TO_TIMESTAMP` read ISO text. They take a format only when the text is a string literal, and only an
+ISO format: `'YYYY-MM-DD'`, or `'YYYY-MM-DD HH24:MI:SS'` for `TO_TIMESTAMP`.
 
 ### Date and time functions
 
 | Function | Returns | What it does |
 |----------|---------|--------------|
-| `date_part(part, ts)` | INT (`epoch`: a number) | Extracts a calendar part. |
+| `date_part(part, ts)` | INT, or a number for `epoch` | Reads one part of a date. |
 | `date_diff(unit, start, end)` | INT | Counts the unit boundaries from `start` to `end`. Negative when `end` is earlier. |
-| `date_add(ts, n, unit)` | DATE or TIMESTAMP | Moves `ts` by `n` units. `n` can be negative. A day past the end of a month becomes its last day. |
-| `date_trunc(unit, ts)` | DATE or TIMESTAMP | The start of the time bucket. `unit` is any granularity, [custom ones](time.md#custom-granularities) included. |
+| `date_add(ts, n, unit)` | DATE or TIMESTAMP | Moves `ts` by `n` units. A day past the end of a month becomes its last day. |
+| `date_trunc(unit, ts)` | DATE or TIMESTAMP | The start of the period. `unit` can be any granularity, including [custom ones](time.md#custom-granularities). |
 | `current_date()` | DATE | Today. |
 | `now()` | TIMESTAMP | The current timestamp. |
 | `current_time()` | Time | The current [time of day](#time-of-day). |
 
-A part or unit is a string, in any case. Units of `date_diff` and `date_add`: `second`, `minute`, `hour`, `day`,
-`week`, `week_sunday`, `month`, `quarter`, `year`. Parts of `date_part`:
+A part or a unit is a string, in any case. `date_diff` and `date_add` take `second`, `minute`, `hour`, `day`, `week`,
+`week_sunday`, `month`, `quarter` and `year`.
+
+The parts of `date_part`:
 
 | Part | Value |
 |------|-------|
 | `year`, `quarter`, `month`, `day`, `hour`, `minute`, `second` | The calendar part. |
-| `week` | ISO week number. Pair it with `iso_year`, not `year`. |
+| `week` | The ISO week number. Pair it with `iso_year`, not `year`. |
 | `iso_year` | The year the ISO week belongs to. |
 | `day_of_week` | Monday = 1 … Sunday = 7. |
 | `dow` | Sunday = 0 … Saturday = 6. |
-| `day_of_year` | Day number in the year, from 1. |
+| `day_of_year` | The day number in the year, from 1. |
 | `millisecond` | 0 … 999. |
 | `epoch` | Seconds since 1970-01-01, with the fraction. |
 
-Other spellings of `date_part`:
+Other spellings:
 
-- `extract(part from ts)`, and the part as a bare word: `date_part(MONTH, ts)`.
-- A function for each part: `year(ts)`, `quarter(ts)`, `month(ts)`, `week(ts)`, `day(ts)`, `hour(ts)`, `minute(ts)`,
-  `second(ts)`, `dow(ts)` (unless the dataset declares an aggregation named `dow`).
-- These aliases, as a part and as a function: `isodow` for `day_of_week`, `doy` and `dayofyear` for `day_of_year`,
-  `isoyear` for `iso_year`, `isoweek`, `iso_week` and `weekofyear` for `week`, `dayofmonth` and `day_of_month` for
-  `day`.
-- `dayofweek` means `day_of_week`, as a part only. `weekday` is not accepted as a part, because databases number
-  it differently.
+| Spelling | Means |
+|----------|-------|
+| `extract(part from ts)` | `date_part(part, ts)`. |
+| `date_part(MONTH, ts)` | The part can be a bare word. |
+| `year(ts)`, `quarter(ts)`, `month(ts)`, `week(ts)`, `day(ts)`, `hour(ts)`, `minute(ts)`, `second(ts)`, `dow(ts)` | `date_part` of that part. |
+| `isodow` | `day_of_week`, as a part or a function. |
+| `doy`, `dayofyear` | `day_of_year`, as a part or a function. |
+| `isoyear` | `iso_year`, as a part or a function. |
+| `isoweek`, `iso_week`, `weekofyear` | `week`, as a part or a function. |
+| `dayofmonth`, `day_of_month` | `day`, as a part or a function. |
+| `dayofweek` | `day_of_week`, as a part only. |
+| `ts + INTERVAL '7 days'`, `ts - interval(1, 'week')` | `date_add`. An interval has one unit. |
 
-`ts + INTERVAL '7 days'` and `ts - interval(1, 'week')` are spellings of `date_add`. An interval has one unit.
+`weekday` is not a part, because databases number it differently.
 
-A date argument must be typed as a date or a timestamp: for example a field with that `datatype`, a `DATE` or
-`TIMESTAMP` literal, or a cast. A text field is not accepted. An ISO string there is a date (`'2024-01-31'`) or a
-timestamp (`'2024-01-31 10:00'`). Elsewhere, a string compared with a date is a
-[time point](time.md#time-points), such as `'last month'`.
+A date argument must have a date type: a field typed as a date or a timestamp, a `DATE` or `TIMESTAMP` literal, or a
+cast. A text field is not accepted. A string there must be an ISO date, `'2024-01-31'`, or timestamp,
+`'2024-01-31 10:00'`.
+
+Elsewhere, a string compared with a date is a [time point](time.md#time-points), such as `'last month'`.
+
+#### The clock
+
+Without a query `time_zone`, `now()`, `current_date()` and `current_time()` read the database's clock. With one, they
+read SLayer's clock in that zone. Relative time points such as `'last month'` always read SLayer's clock.
+
+A query that uses `now()` or `current_time()` is never [cached](query-cache.md). A query that uses `current_date()`
+is cached only when it has a `time_zone`.
 
 #### Time of day
 
-A time of day is a clock time with no date and no time zone. A field with the datatype `Time` holds one, and so do
+A time of day is a clock time, with no date and no time zone. A `Time` field holds one, and so do
 `TIME '10:30:00'`, `current_time()` and `CAST(x AS TIME)`.
 
-- It can be grouped, ordered and aggregated with `count`, `min`, `max`, `first`, `last` and `collect`.
+- You can group by it, sort by it, and aggregate it with `count`, `min`, `max`, `first`, `last` and `collect`.
 - It compares with another time of day, or with a string: `shifts.starts_at >= '09:00'`.
-- `date_part` reads its `hour`, `minute` and `second`. It casts to text as `HH:MM:SS`.
-- It takes no arithmetic, no other date function, no granularity and no `date_range`. It does not compare with a
-  date or a timestamp, and a query's `time_zone` does not convert it.
+- `date_part` reads its `hour`, `minute` and `second`. As text it is `HH:MM:SS`, and JSON results hold `"10:30:00"`.
+- It takes no arithmetic, no other date function, no granularity and no `date_range`.
+- It does not compare with a date or a timestamp, and a query's `time_zone` does not change it.
 
-In JSON, a result holds it as `"10:30:00"`. [Database support](../database-support.md#time-of-day) has the notes
-for each database.
+[Database support](../database-support.md#time-of-day) has the notes for each database.
 
 ### String matching
 
-`=`, `<`, `IN` and `LIKE` follow the collation of the database column, so their case sensitivity depends on the
-database. In a query, SQLite's `LIKE` is case-sensitive; in dataset SQL it keeps SQLite's own case-insensitive `LIKE`. `ILIKE` and the regex `'i'` flag ignore case. `starts_with`,
-`ends_with`, `contains`, `instr`, `replace` and `split_part` always match exactly, case included.
+`=`, `<`, `IN` and `LIKE` follow the database column's collation, so whether they ignore case depends on the
+database. `ILIKE` and the regex `'i'` flag always ignore case. `starts_with`, `ends_with`, `contains`, `instr`,
+`replace` and `split_part` always match exactly, case included.
 
-In a `LIKE` or `ILIKE` pattern, `%` matches any text and `_` one character. A backslash before `%`, `_` or `\`
-makes it literal.
+On SQLite, `LIKE` in a query is case-sensitive. In dataset SQL it keeps SQLite's own case-insensitive `LIKE`.
+
+In a `LIKE` or `ILIKE` pattern, `%` matches any text and `_` one character. A backslash before `%`, `_` or `\` makes
+it literal.
 
 ## Worth knowing
 
-- **NULL spreads through `concat`, `||`, `greatest` and `least`.** One NULL argument makes the result NULL. Wrap the
-  argument in `coalesce`, or use `concat_ws`, which skips NULLs.
-- **A field value outside a function's domain gives NULL, not an error**: `ln` of 0, `sqrt` of a negative number,
-  `div` by 0. `/` by zero is NULL too. A function call with a literal outside its domain, such as `ln(0)`, is rejected.
+- **One NULL makes `concat`, `||`, `greatest` and `least` NULL.** Wrap the argument in `coalesce`, or use
+  `concat_ws`, which skips NULLs.
+- **A value a function cannot take gives NULL, not an error.** `ln` of 0, `sqrt` of a negative number, and `div` or
+  `/` by 0 are NULL. Written as a literal, such as `ln(0)`, it is refused.
 - **`date_diff` counts boundaries, not elapsed time.** From January 31 to February 1 is 1 month. `week` counts the
   Mondays crossed, and `week_sunday` the Sundays.
-- <a id="null-inside-an-in-list"></a>**`NULL` is not accepted in an `in` list.** Test it separately:
+- <a id="null-inside-an-in-list"></a>**`NULL` is not allowed in an `in` list.** Test it on its own:
   `orders.status not in ('refunded', 'cancelled') and orders.status is not null`.
-- **Without a query `time_zone`, `now()`, `current_date()` and `current_time()` read the database's clock;** with
-  one, they read SLayer's clock in that zone. Relative time points such as `'last month'` always read SLayer's clock.
-  A query that uses `now()` or `current_time()` is never [cached](query-cache.md), and neither is one that uses
-  `current_date()` without a `time_zone`.
+- **Clock functions follow the query's `time_zone`.** Without one, they read the database's clock. See
+  [The clock](#the-clock).
+
+## See also
+
+- [Queries](queries.md) and [Datasets](datasets.md): where you write expressions.
+- [Expressions](expressions.md): aggregations, transforms and arithmetic in metrics.
+- [Filters](filters.md) and [Time](time.md): conditions and dates.
+- [Database support](../database-support.md#portable-library-support): which database runs which function.
+- [SQL vs DSL](../examples/02_sql_vs_dsl/sql_vs_dsl.md): a worked example of the two kinds.
