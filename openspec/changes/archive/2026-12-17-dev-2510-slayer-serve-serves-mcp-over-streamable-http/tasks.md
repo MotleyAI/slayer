@@ -31,4 +31,4 @@
 
 ## 4. Gates
 
-- [ ] 4.1 Tests in the local scope (`la-affected-tests --base main` + the files above) pass; `poetry run ruff check slayer/ tests/`; `poetry run basedpyright` (no new errors vs baseline); `poetry run la-arch-check`; `openspec validate dev-2510-slayer-serve-serves-mcp-over-streamable-http --strict`
+- [x] 4.1 Tests in the local scope (`la-affected-tests --base main` + the files above) pass; `poetry run ruff check slayer/ tests/`; `poetry run basedpyright` (no new errors vs baseline); `poetry run la-arch-check`; `openspec validate dev-2510-slayer-serve-serves-mcp-over-streamable-http --strict`
