@@ -851,6 +851,18 @@ carve_outs:
   - {name: _model_metric_payload, file: slayer/inspect/collection_render.py, reason: "Ossie's semantic model (the document)"}
   - {name: _model_metrics_markdown, file: slayer/inspect/collection_render.py, reason: "Ossie's semantic model (the document)"}
   - {name: model_metrics, file: slayer/inspect/collection_render.py, reason: "Ossie's semantic model (the document)"}
+  - {name: ModelSummary, file: slayer/inspect/collection_render.py, reason: "Ossie's semantic model (the document)"}
+  - {name: _models_markdown, file: slayer/inspect/collection_render.py, reason: "Ossie's semantic model (the document)"}
+  - {name: _models_payload, file: slayer/inspect/collection_render.py, reason: "Ossie's semantic model (the document)"}
+  - {name: model_summaries, file: slayer/inspect/collection_render.py, reason: "Ossie's semantic model (the document)"}
+  - {name: models, file: slayer/inspect/collection_render.py, reason: "Ossie's semantic model (the document)"}
+  - {name: semantic_models, file: slayer/inspect/collection_render.py, reason: "Ossie's semantic model (the document)"}
+  - {name: ModelContext, file: slayer/inspect/dataset_render.py, reason: "Ossie's semantic model (the document)"}
+  - {name: model_context, file: slayer/inspect/dataset_render.py, reason: "Ossie's semantic model (the document)"}
+  - {name: model_context_line, file: slayer/inspect/dataset_render.py, reason: "Ossie's semantic model (the document)"}
+  - {name: model_context_payload, file: slayer/inspect/dataset_render.py, reason: "Ossie's semantic model (the document)"}
+  - {name: _model_context, file: slayer/inspect/service.py, reason: "Ossie's semantic model (the document)"}
+  - {name: model_context, file: slayer/inspect/service.py, reason: "Ossie's semantic model (the document)"}
   - {name: _inspect_model_scoped, file: slayer/inspect/service.py, reason: "Ossie's semantic model (the document)"}
   - {name: _inspect_semantic_model, file: slayer/inspect/service.py, reason: "Ossie's semantic model (the document)"}
   - {name: _source_measure_type, file: slayer/inspect/service.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}

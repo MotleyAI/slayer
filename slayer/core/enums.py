@@ -97,6 +97,8 @@ _KINDS: dict[DataType, TypeKind] = {
 #: The values of each engine kind.
 NUMERIC_DATATYPES: frozenset[DataType] = frozenset(t for t in DataType if t.is_numeric)
 TEMPORAL_DATATYPES: frozenset[DataType] = frozenset(t for t in DataType if t.is_temporal)
+#: The types whose fields have the time role by Ossie's default.
+TIME_ROLE_DATATYPES: frozenset[DataType] = TEMPORAL_DATATYPES | {DataType.TIME}
 
 
 def canonical_datatype(datatype: DataType) -> DataType:

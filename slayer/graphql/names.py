@@ -17,7 +17,6 @@ from slayer.core.aggregation_eligibility import (
     offered_aggregations,
     parameter_fields,
 )
-from slayer.core.enums import TEMPORAL_DATATYPES
 from slayer.core.errors import SlayerError
 from slayer.core.granularity import CustomGranularity
 from slayer.core.models import SlayerDataset
@@ -333,9 +332,9 @@ def parameter_collisions(
 
 
 def time_fields(dataset: SlayerDataset, *, left_out: set[tuple[str, str]]) -> list[str]:
-    """The exposed fields that are time objects: a date or a timestamp."""
+    """The exposed fields that are time objects: a date or a timestamp with the time role."""
     return [f.name for f in dataset.fields
-            if not f.hidden and f.datatype in TEMPORAL_DATATYPES and ("field", f.name) not in left_out]
+            if not f.hidden and f.axis_candidate and ("field", f.name) not in left_out]
 
 
 def namespace_type_name(namespace: str) -> str:

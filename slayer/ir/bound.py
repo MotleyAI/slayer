@@ -56,6 +56,8 @@ class BoundTimeDimension(BaseModel):
 
     bound: BoundExpr
     field_type: Optional[DataType] = None
+    #: Whether the field has the time role (``DatasetField.time_role``).
+    time_role: bool = False
     bucketed_leaves: Tuple[Tuple[str, Granularity], ...] = ()
     #: ``(leaf, zone)`` per bucketed leaf whose buckets are in a time zone.
     bucketed_zones: Tuple[Tuple[str, str], ...] = ()
