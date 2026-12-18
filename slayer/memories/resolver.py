@@ -33,6 +33,7 @@ from collections.abc import Iterable
 
 from pydantic import BaseModel, ConfigDict
 
+from slayer.core.keys import display_token
 from slayer.core.errors import (
     AmbiguousRelationshipPathError,
     AmbiguousDatasetError,
@@ -206,7 +207,7 @@ def _walk_relationship_path(
     assert miss is not None
     via = walk_terminal(root=starting_dataset, path=path[:miss.index], datasets_by_name=datasets_by_name)
     raise EntityResolutionError(
-        f"'{miss.token}' is not a relationship target on dataset "
+        f"'{display_token(miss.token)}' is not a relationship target on dataset "
         f"'{via[0].name if via is not None else starting_dataset.name}'."
     )
 

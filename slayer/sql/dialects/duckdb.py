@@ -28,7 +28,7 @@ from slayer.core.enums import DataType
 from slayer.sql.dialects.base import (
     QUOTIENT_GUARD_DIGITS,
     ArrayAggOrder,
-    LIST_ELEMENT,
+    fresh_name,
     PORTABLE_LIBRARY,
     LocalDatabase,
     NativeFn,
@@ -84,7 +84,7 @@ _NON_SCALAR_JSON = ("OBJECT", "ARRAY", "NULL")
 
 def _compact(values: Expression) -> Expression:
     """``[e FOR e IN values IF e IS NOT NULL]``: DuckDB 2 rejects the ``->`` lambda, 1.1–1.2 lack ``lambda e:``."""
-    element = exp.column(LIST_ELEMENT)
+    element = exp.column(fresh_name("e", values))
     return exp.Array(expressions=[exp.Comprehension(
         this=element, expression=element.copy(), iterator=values.copy(), condition=is_not_null(element.copy()),
     )])

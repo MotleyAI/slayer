@@ -29,7 +29,7 @@ from slayer.core.syntax import (
     WindowCall, parse_expr, unknown_calls_reason, unwindowable_function, unwindowable_reason, walk_parsed,
 )
 from slayer.core import slayer_extension as ext
-from slayer.core.models import DatasetField, DatasetMetric, ExtensionNote, SlayerDataset, name_problem
+from slayer.core.models import DatasetField, DatasetMetric, ExtensionNote, SlayerDataset
 from slayer.core.ossie_validity import (
     MISSING, Memo, columns, foreign_qualifiers, is_agg_call, parse_slayer_reading, reads_source_measure,
 )
@@ -69,27 +69,11 @@ _OSSIE_TYPES = {t.value: t for t in DataType if t is not DataType.ARRAY}
 DEFERRED_WINDOW = "uses a window function (OVER), which Ossie defers in a model-scoped metric"
 
 
-def holder_text(dataset: str) -> str:
-    """How an ignored entity's message names the dataset holding it."""
-    return f" of dataset {dataset!r}"
-
-
 class Ignored(BaseModel):
-    """A stored entity SLayer cannot reference yet, loaded inert."""
+    """A stored dataset document the load leaves out."""
 
-    kind: str
     name: str
     reason: str
-    #: The dataset holding it (a field, metric or relationship); ``None`` for a dataset.
-    dataset: str | None = None
-
-    def note(self) -> ExtensionNote:
-        return ExtensionNote(kind=self.kind, entity=self.name, message=self.message())
-
-    def message(self) -> str:
-        where = holder_text(self.dataset) if self.dataset is not None else ""
-        return (f"{self.kind} {self.name!r}{where} is not loaded: {self.reason}; SLayer cannot reference this name "
-                f"yet, so it is kept as written")
 
 
 class Decomposition(BaseModel):
@@ -102,8 +86,6 @@ class Decomposition(BaseModel):
     notes: list[ExtensionNote] = []
     #: Case-folded metrics warned only for reading an unevaluable entity through another.
     chained: set[str] = set()
-    #: Entities whose names SLayer cannot reference yet, loaded inert.
-    ignored: list[Ignored] = []
     #: Datasets that fail to load, each with its error; the rest of the document loads.
     failed: list[tuple[str, Any]] = []
     #: The stored form is older, upgraded in memory (``slayer storage upgrade`` persists it).
@@ -198,7 +180,7 @@ def given_dataset(raw: dict[str, Any], *, ds_type: str | None) -> SlayerDataset:
     built = _dataset(ossie, data_source=str(raw.get("data_source") or ""), target=ossie_token(ds_type),
                      reader=dialect.sqlglot_name, document=raw.get("semantic_model"), members={name.casefold()},
                      declared=tuple(sorted(_entry_aggregations(ossie, reader=dialect.sqlglot_name))),
-                     restored=[], ignored=[])
+                     restored=[])
     if built.extension_notes:
         raise GivenEntryError(dataset=name, reason="does not verify against the entity: " + "; ".join(
             n.message for n in built.extension_notes))
@@ -226,15 +208,6 @@ def check_document_sources(doc: SemanticModelDocument, *, ds_type: str | None) -
     reader = dialect_for_ds_type(ds_type).sqlglot_name
     for dataset in doc.datasets:
         _source(dataset, reader=reader)
-
-
-def _built(build: Any, *, kind: str, name: str, dataset: str | None, ignored: list[Ignored]) -> Any:
-    """``build()``; ``None`` (``name`` recorded in ``ignored``) when its name is one SLayer cannot reference."""
-    problem = name_problem(kind, name)
-    if problem is not None:
-        ignored.append(Ignored(kind=kind, name=name, reason=problem, dataset=dataset))
-        return None
-    return build()
 
 
 def _field(field: Any, *, target: str, notes: list[ExtensionNote], dataset: str) -> DatasetField:
@@ -289,23 +262,15 @@ def _metric(metric: Any, *, target: str, names: set[str], aggregations: Sequence
 
 
 def _dataset(dataset: OssieDataset, *, data_source: str, target: str, reader: str, document: str | None,
-             members: set[str], declared: tuple[str, ...], restored: list[Restored],
-             ignored: list[Ignored]) -> SlayerDataset:
+             members: set[str], declared: tuple[str, ...], restored: list[Restored]) -> SlayerDataset:
     notes: list[ExtensionNote] = []
-    own: list[Ignored] = []
-    built_fields = [_built(lambda f=f: _field(f, target=target, notes=notes, dataset=dataset.name),
-                           kind="field", name=f.name, dataset=dataset.name, ignored=own)
-                    for f in dataset.fields or []]
-    fields = [f for f in built_fields if f is not None]
+    fields = [_field(f, target=target, notes=notes, dataset=dataset.name) for f in dataset.fields or []]
     dataset_notes: list[ExtensionNote] = []
     dataset_entry = read_entry(dataset.nonportable_extensions, kind="dataset", entity=dataset.name,
                                ossie=source_digest(dataset.source, reader=reader), label=f"dataset {dataset.name!r}",
                                notes=dataset_notes)
     metrics = []
     for raw in dataset.metrics or []:
-        if name_problem("metric", raw.name) is not None:
-            _built(lambda: None, kind="metric", name=raw.name, dataset=dataset.name, ignored=own)
-            continue
         label = f"metric {raw.name!r} of {dataset.name!r}"
         entry = read_entry(raw.nonportable_extensions, kind="metric", entity=raw.name,
                            ossie=entry_digest(raw.expression), label=label, notes=notes)
@@ -323,10 +288,9 @@ def _dataset(dataset: OssieDataset, *, data_source: str, target: str, reader: st
     values, written = dataset_values(core, dataset_entry, notes=notes, target=target, reader=reader)
     values.update(ossie_attributes(values.get("meta"), dataset))
     values.update(loadable_keys(values, notes=notes))
-    values["extension_notes"] = [*notes, *(i.note() for i in own)]
+    values["extension_notes"] = notes
     built = SlayerDataset.model_validate(values).with_stage_versions(written)  # its loaded form, validated once
     built.read_on(as_sql_dialect(reader), table=_table_read(built, dataset=dataset, reader=reader))
-    ignored.extend(own)
     return _source_measures_warned(built, reader=reader)
 
 
@@ -344,17 +308,12 @@ def _source_measures_warned(dataset: SlayerDataset, *, reader: str) -> SlayerDat
         m.model_copy(update={"load_warning": warning}) if id(m) in readers else m for m in dataset.metrics]})
 
 
-def _declared_relationships(datasets: dict[str, SlayerDataset], doc: SemanticModelDocument, *,
-                            ignored: list[Ignored]) -> None:
+def _declared_relationships(datasets: dict[str, SlayerDataset], doc: SemanticModelDocument) -> None:
     """Attach each core relationship of ``doc`` to the dataset its ``SLAYER`` entry (else its ``from``) names."""
     for rel in doc.relationships or []:
         holder = datasets.get(rel.from_dataset)
         if holder is None or rel.to not in datasets:
-            continue  # it touches a dataset loaded inert
-        if name_problem("relationship", rel.name) is not None:
-            _built(lambda: None, kind="relationship", name=rel.name, dataset=rel.from_dataset, ignored=ignored)
-            holder.extension_notes.append(ignored[-1].note())
-            continue
+            continue  # it touches a dataset that failed to load
         owner, declared = restored_relationship(rel, datasets=datasets, notes=holder.extension_notes)
         datasets[owner].relationships.append(declared.model_copy(update=ossie_attributes(declared.meta, rel)))
 
@@ -383,40 +342,32 @@ class _Consulted(set[str]):
 
 
 #: A dataset built from its Ossie entry, by the entry's content and the context it reads: the membership questions it
-#: asked, and its dataset (``None``: ignored), restorations and ignored entities.
+#: asked, and its dataset and restorations.
 _BUILT = Memo(8192)
 
 
-def _working(found: tuple[SlayerDataset | None, tuple[Restored, ...], tuple[Ignored, ...]], *,
-             restored: list[Restored], ignored: list[Ignored]) -> SlayerDataset | None:
+def _working(found: tuple[SlayerDataset, tuple[Restored, ...]], *, restored: list[Restored]) -> SlayerDataset:
     """A built dataset as the model's later steps may change it: its lists and restorations its own."""
-    built, own_restored, own_ignored = found
+    built, own_restored = found
     restored.extend(r.model_copy() for r in own_restored)
-    ignored.extend(own_ignored)
-    if built is None:
-        return None
     return built.model_copy(update={"metrics": list(built.metrics), "relationships": list(built.relationships),
                                     "extension_notes": list(built.extension_notes)})
 
 
 def _built_dataset(d: OssieDataset, *, key: str, data_source: str, target: str, reader: str, document: str,
-                   members: set[str], declared: tuple[str, ...], restored: list[Restored],
-                   ignored: list[Ignored]) -> SlayerDataset | None:
+                   members: set[str], declared: tuple[str, ...], restored: list[Restored]) -> SlayerDataset:
     """:func:`_dataset` of entry ``d`` (content ``key``), kept while the context it read is unchanged."""
     memo_key = (key, data_source, target, reader, document, declared)
     found = _BUILT.get(memo_key)
     if found is not MISSING and all((name in members) == held for name, held in found[0].items()):
-        return _working(found[1], restored=restored, ignored=ignored)
+        return _working(found[1], restored=restored)
     consulted = _Consulted(members)
     own_restored: list[Restored] = []
-    own_ignored: list[Ignored] = []
-    built = _built(lambda: _dataset(d, data_source=data_source, target=target, reader=reader, document=document,
-                                    members=consulted, declared=declared, restored=own_restored,
-                                    ignored=own_ignored),
-                   kind="dataset", name=d.name, dataset=None, ignored=own_ignored)
-    held = (built, tuple(own_restored), tuple(own_ignored))
+    built = _dataset(d, data_source=data_source, target=target, reader=reader, document=document,
+                     members=consulted, declared=declared, restored=own_restored)
+    held = (built, tuple(own_restored))
     _BUILT.put(memo_key, (dict(consulted.asked), held))
-    return _working(held, restored=restored, ignored=ignored)
+    return _working(held, restored=restored)
 
 
 @functools.lru_cache(maxsize=256)
@@ -443,7 +394,7 @@ def _checked(data: Any, *, name: str) -> tuple[SemanticModelDocument, list[str]]
 
 
 def _built_datasets(doc: SemanticModelDocument, *, keys: list[str], data_source: str, target: str, reader: str,
-                    restored: list[Restored], ignored: list[Ignored],
+                    restored: list[Restored],
                     ) -> tuple[dict[str, SlayerDataset], list[tuple[str, Any]]]:
     """``doc``'s loadable datasets by name, and each unloadable one's name and error."""
     members = {d.name.casefold() for d in doc.datasets}
@@ -452,14 +403,11 @@ def _built_datasets(doc: SemanticModelDocument, *, keys: list[str], data_source:
     failed: list[tuple[str, Any]] = []
     for d, key in zip(doc.datasets, keys):
         try:
-            found = _built_dataset(d, key=key, data_source=data_source, target=target, reader=reader,
-                                   document=doc.name, members=members, declared=declared, restored=restored,
-                                   ignored=ignored)
+            datasets[d.name] = _built_dataset(d, key=key, data_source=data_source, target=target, reader=reader,
+                                              document=doc.name, members=members, declared=declared,
+                                              restored=restored)
         except Exception as exc:  # noqa: BLE001 — one unloadable dataset never hides its model's others
             failed.append((d.name, exc))
-            continue
-        if found is not None:
-            datasets[d.name] = found
     return datasets, failed
 
 
@@ -520,12 +468,11 @@ def _decomposition_of(data: Any, *, name: str, data_source: str, ds_type: str | 
     upgraded = upgraded_document(data, reader=reader)
     doc, keys = _checked(upgraded, name=name)
     restored: list[Restored] = []
-    ignored: list[Ignored] = []
     datasets, failed = _built_datasets(doc, keys=keys, data_source=data_source, target=target, reader=reader,
-                                       restored=restored, ignored=ignored)
+                                       restored=restored)
     settle_restored(datasets, restored=restored)
     relocate_metrics(datasets, restored=restored)
-    _declared_relationships(datasets, doc, ignored=ignored)
+    _declared_relationships(datasets, doc)
     notes: list[ExtensionNote] = []
     entry = read_entry(doc.nonportable_extensions, kind="semantic_model", entity=doc.name, ossie=doc.name,
                        label=f"semantic model {doc.name!r}", notes=notes)
@@ -562,7 +509,7 @@ def _decomposition_of(data: Any, *, name: str, data_source: str, ds_type: str | 
     _analyse(metrics, ossie={m.name for m in metrics[:documented]} - restored_names, datasets=list(datasets.values()))
     chained = warn_unevaluable_dependents(metrics, datasets=list(datasets.values()))
     return Decomposition(name=doc.name, data_source=data_source, datasets=list(datasets.values()), metrics=metrics,
-                         notes=notes, chained=chained, ignored=ignored, failed=failed, upgraded=upgraded is not data)
+                         notes=notes, chained=chained, failed=failed, upgraded=upgraded is not data)
 
 
 def _analyse(metrics: list[ModelScopedMetric], *, ossie: set[str], datasets: list[SlayerDataset]) -> None:
@@ -889,8 +836,6 @@ def build_index(*, data_source: str, documents: Sequence[tuple[str, str | dict[s
         for ds in doc.datasets:
             _admit_dataset(index, ds, gone=set(index.quarantined))
     _admit_metrics(index, decomposed)
-    for doc in decomposed:
-        index.ignored.extend(doc.ignored)
     return index
 
 

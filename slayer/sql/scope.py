@@ -17,6 +17,8 @@ from slayer.core.enums import DataType
 from slayer.core.errors import ModeASqlParseError, UnknownReferenceError, UnreachableDefinitionError
 from slayer.core.relationship_walker import dataset_field, dataset_field_element, dataset_field_type, resolved_terminal
 from slayer.core.keys import (
+    display_token,
+    KeyPath,
     ArithmeticKey,
     AttachedKey,
     ArrayLiteralKey,
@@ -39,7 +41,9 @@ from slayer.sql.field_expansion import (
     ExpansionSinks,
     expand_derived_refs_ast,
 )
-from slayer.sql.zoned_reads import STORED, VALUE, Context, ReadSite, apply_reads, mark_read, read_column, zone_setting
+from slayer.sql.zoned_reads import (
+    STORED, VALUE, Context, ReadSite, apply_reads, is_list_position, mark_read, read_column, zone_setting,
+)
 from slayer.ir.planned import AttachedType
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.sql.dialects import SQLGLOT_NAMES
@@ -85,9 +89,9 @@ class _OrderedPathSet:
     """Insertion-ordered set of relationship paths; the order is the join emission order."""
 
     def __init__(self) -> None:
-        self._d: "dict[Tuple[str, ...], None]" = {}
+        self._d: "dict[KeyPath, None]" = {}
 
-    def add(self, path: Tuple[str, ...]) -> None:
+    def add(self, path: KeyPath) -> None:
         self._d.setdefault(path, None)
 
     def __contains__(self, path: object) -> bool:
@@ -99,7 +103,7 @@ class _OrderedPathSet:
     def __len__(self) -> int:
         return len(self._d)
 
-    def as_list(self) -> List[Tuple[str, ...]]:
+    def as_list(self) -> List[KeyPath]:
         return list(self._d)
 
 
@@ -131,7 +135,7 @@ class ScopeFrame(BaseModel):
     attached_types: Dict[str, AttachedType] = Field(default_factory=dict)
     context: Context = VALUE
     #: Semi-join tree-node path → its dataset name; not a root relationship path.
-    node_datasets: Dict[Tuple[str, ...], str] = Field(default_factory=dict)
+    node_datasets: Dict[KeyPath, str] = Field(default_factory=dict)
 
     def resolve(self, ref: Ref, *, consumer: "ScopeFrame | None" = None) -> exp.Expression:
         """Anchor ``ref``, registering crossed relationship paths; for a ``consumer``, return a materialised alias.
@@ -139,7 +143,7 @@ class ScopeFrame(BaseModel):
         template = self._anchor(ref)
         return self._close(template, consumer=consumer)
 
-    def register_path_prefixes(self, path: Tuple[str, ...]) -> None:
+    def register_path_prefixes(self, path: KeyPath) -> None:
         """Register every relationship-path prefix of ``path`` into this scope."""
         for i in range(1, len(path) + 1):
             self.relationship_paths.add(path[:i])
@@ -150,7 +154,7 @@ class ScopeFrame(BaseModel):
         *,
         consumer: "ScopeFrame | None" = None,
         location: Optional[str] = None,
-        owner_path: Tuple[str, ...] = (),
+        owner_path: KeyPath = (),
     ) -> exp.Expression:
         """Enter a Mode-A boolean predicate (a field or dataset filter); see :meth:`_enter`."""
         return self._enter(
@@ -164,7 +168,7 @@ class ScopeFrame(BaseModel):
         *,
         consumer: "ScopeFrame | None" = None,
         location: Optional[str] = None,
-        owner_path: Tuple[str, ...] = (),
+        owner_path: KeyPath = (),
     ) -> exp.Expression:
         """Enter a Mode-A scalar expression (``DatasetField.sql``); see :meth:`_enter`."""
         return self._enter(
@@ -179,7 +183,7 @@ class ScopeFrame(BaseModel):
         grammar: _Grammar,
         consumer: "ScopeFrame | None",
         location: Optional[str],
-        owner_path: Tuple[str, ...] = (),
+        owner_path: KeyPath = (),
     ) -> exp.Expression:
         """Parse ``sql`` under ``grammar``, expand its derived refs (registering crossed paths), then close it.
         No qualification pass against ``root_relation``: it would corrupt the opaque CTE/subquery refs expansion skips.
@@ -218,7 +222,7 @@ class ScopeFrame(BaseModel):
         return self._close(expanded if expanded is not None else raw_ast, consumer=consumer)
 
     def _expand(
-        self, sql: str, *, dataset: SlayerDataset, alias_path: str, owner_path: Tuple[str, ...], context: Context,
+        self, sql: str, *, dataset: SlayerDataset, alias_path: str, owner_path: KeyPath, context: Context,
     ) -> Optional[Expression]:
         """``sql`` expanded at ``alias_path``, its column reads in ``context``; ``None`` when it reads as written."""
         return self._read(expand_derived_refs_ast(
@@ -273,7 +277,7 @@ class ScopeFrame(BaseModel):
         """The bundle's dataset collection, for the shared bidirectional walker."""
         return self.bundle.datasets_by_name
 
-    def _alias_resolver(self) -> Callable[[Tuple[str, ...]], str]:
+    def _alias_resolver(self) -> Callable[[KeyPath], str]:
         """Maps a root-relative relationship path to the JOIN alias the generator emits."""
         return lambda path: self.allocator.alias_for(
             root=self.root_relation, path=path,
@@ -319,7 +323,7 @@ class ScopeFrame(BaseModel):
             declared = self._plain_field(ref)
             if declared is None:
                 raise UnknownReferenceError(
-                    name=".".join((*ref.path, ref.leaf)),
+                    name=".".join((*map(display_token, ref.path), ref.leaf)),
                     scope_kind="ScopeFrame",
                     scope_summary=f"scope rooted at dataset {self.root_dataset.name!r}",
                     suggestion="A plain field reference must name a field its relationship path's terminal dataset declares.",
@@ -375,6 +379,8 @@ class ScopeFrame(BaseModel):
                 and self.dialect.time_zone is None
             read = self._read(expanded)
             assert read is not None
+            if is_list_position(col):
+                return self.dialect.read_list_position(read)
             return self.dialect.read_column(read, zoned=instant)
         if isinstance(ref, SqlFragmentKey):
             # Bound parameter expression: each ref anchors here, substituted into the template.
@@ -456,7 +462,7 @@ class ScopeFrame(BaseModel):
     def _parse(self, sql: str) -> exp.Expression:
         return parse_expression(sql=sql, target_dialect=self.dialect)
 
-    def may_inline(self, crossed_paths: List[Tuple[str, ...]]) -> bool:  # NOSONAR(S1172) — crossed_paths is the documented v1 API seam; the Stage-N inlining optimisation reads it, hardcoded False until then.
+    def may_inline(self, crossed_paths: List[KeyPath]) -> bool:  # NOSONAR(S1172) — crossed_paths is the documented v1 API seam; the Stage-N inlining optimisation reads it, hardcoded False until then.
         """Whether a crossing value may inline into the consumer instead of materialising; ``False`` for now."""
         return False
 

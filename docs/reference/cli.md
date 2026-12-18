@@ -203,8 +203,7 @@ old rules (`reports_patient_drug`) to the same live object, so it is updated in
 place rather than duplicated (stored name wins).
 
 Objects that cannot be modelled at all — a name containing `.`, `:`, `/` or `\`,
-one using the reserved `__slayer_` prefix, a cross-schema collision on the same
-raw name, or one that fails introspection — are listed under `Skipped` and the
+a cross-schema collision on the same raw name, or one that fails introspection — are listed under `Skipped` and the
 rest of the ingest proceeds. Use `--exclude <name>` to accept a skip permanently.
 
 #### Recognised internals

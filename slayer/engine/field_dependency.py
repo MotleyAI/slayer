@@ -22,6 +22,7 @@ import warnings
 from collections.abc import Iterable, Iterator, Sequence, Set as AbstractSet
 
 
+from slayer.core.keys import display_token, KeyPath
 from slayer.core.errors import (
     AggArgumentError,
     AggregationFilterError,
@@ -47,7 +48,7 @@ from slayer.core.source_measures import (
 from slayer.core.relationship_search import unreachable_target
 from slayer.core.relationship_walker import OrientedRelationship, provably_to_one, walk, walk_miss, walk_terminal
 from slayer.core.models import (
-    SOURCE_MEASURE_READER_PREFIX, DatasetField, DatasetMetric, SlayerDataset, is_source_qualifier, read_by_reader,
+    DatasetField, DatasetMetric, SlayerDataset, is_source_qualifier,
 )
 from slayer.core.deprecation import outside_stacklevel
 from slayer.core.enums import normalize_aggregation_name
@@ -347,7 +348,7 @@ def _hop_path(*, quals, host: SlayerDataset) -> tuple[str, ...]:
 
 
 def _classify_hop_path(
-    *, host: SlayerDataset, path: tuple[str, ...], reachable: dict[str, SlayerDataset],
+    *, host: SlayerDataset, path: KeyPath, reachable: dict[str, SlayerDataset],
 ) -> tuple[str, str] | None:
     """Classify a reference's hop ``path`` from ``host``: ``("fanning", token)`` on
     the first fanning hop (beats any later hop), ``("unproven", token)`` on the first
@@ -366,9 +367,9 @@ def _classify_hop_path(
         if target is None:
             return None
         if provably_fans(edge=edge, target_dataset=target):
-            return ("fanning", token)
+            return ("fanning", display_token(token))
         if unproven is None and not provably_to_one(edge=edge, target_dataset=target):
-            unproven = token
+            unproven = display_token(token)
     return ("unproven", unproven) if unproven is not None else None
 
 
@@ -501,7 +502,7 @@ def check_definition_ambiguity(
 
 
 def _ref_break(
-    *, host: SlayerDataset, path: tuple[str, ...], before: dict[str, SlayerDataset], after: dict[str, SlayerDataset],
+    *, host: SlayerDataset, path: KeyPath, before: dict[str, SlayerDataset], after: dict[str, SlayerDataset],
 ) -> str | None:
     """How a reference path that resolved under ``before`` breaks under ``after``, else ``None``."""
     try:
@@ -519,7 +520,7 @@ def _ref_break(
     except CircularRelationshipPathError:
         return None
     assert miss is not None
-    return (f"is no longer resolvable: the hop {miss.token!r} no longer exists; reconnect it, "
+    return (f"is no longer resolvable: the hop {display_token(miss.token)!r} no longer exists; reconnect it, "
             f"or spell the path through the remaining relationships (by edge name where a pair has several)")
 
 
@@ -837,15 +838,15 @@ def field_reads_measure(
 ) -> str | None:
     """The source measure ``field``'s value or its ``filter`` reads, if any; a measure reader reads its measure only
     inside ``AGG``."""
-    if field.name.startswith(SOURCE_MEASURE_READER_PREFIX):
+    role = field.role
+    if role is not None and role.kind == "measure":
         return None
     if field.filter is not None:
         found = filter_reads_measure(field.filter, host=host, measures=measures, dialect=dialect)
         if found is not None:
             return found
-    written = read_by_reader(field.name)
-    if written is not None:
-        return _measure_in([written[0]], measures)
+    if role is not None and role.kind == "source" and role.column is not None:
+        return _measure_in([role.column], measures)
     if field.is_physical_reader:
         return _measure_in([field.physical_name], measures)
     return _measure_in([name for _, name, source in value_reads(field, host=host, reachable={}, dialect=dialect)
