@@ -462,8 +462,8 @@ class TestActiveBucketInvariant:
             grain = [dm.bound.value_key for dm in prebound.grain_declared_metrics]
             assert all(k.phase == Phase.ROW for k in grain), grain
             assert prebound.main_time_key in grain
-            axes = [k.time_key for dm in prebound.declared_metrics for k in walk_value_keys(dm.bound.value_key)
-                    if isinstance(k, TransformKey) and k.time_key is not None]
+            axes = [o for dm in prebound.declared_metrics for k in walk_value_keys(dm.bound.value_key)
+                    if isinstance(k, TransformKey) for o in k.order]
             axes_seen = axes_seen or bool(axes)
             assert all(axis in grain for axis in axes), (axes, grain)
         assert axes_seen

@@ -54,6 +54,7 @@ from slayer.core.errors import (
     TimeDimensionFieldError,
     TimeLiteralError,
     TimeSpineError,
+    TransformArgumentError,
     TransformInputError,
     UnanalyzableDependencyError,
     UnknownGranularityError,
@@ -880,7 +881,7 @@ def _add_transform_terms(
     for tk in transforms:
         if tk in terms or not isinstance(tk.input, AggregateKey):
             continue
-        if tk.op in TIME_TRANSFORMS and tk.time_key is None:
+        if tk.op in TIME_TRANSFORMS and not tk.order:
             continue
         inner = terms.get(tk.input)
         if isinstance(inner, Aggregate):
@@ -1035,8 +1036,8 @@ def _time_ordered(
 ) -> Optional[Tuple[str, str, ValueKey, ValueKey]]:
     """``(kind, op, operand, time key)`` of a time-ordered term: a time-ordered transform, a ``first`` / ``last``
     over an aggregate ranked by a time bucket, or a windowed aggregation over an aggregate (along the active bucket)."""
-    if isinstance(k, TransformKey) and k.op in TIME_TRANSFORMS and k.time_key is not None:
-        return "transform", k.op, k.input, k.time_key
+    if isinstance(k, TransformKey) and k.op in TIME_TRANSFORMS and k.axis is not None:
+        return "transform", k.op, k.input, k.axis
     if not is_reaggregation_key(k):
         return None
     if window_kwarg_of(k) is not None:
@@ -1068,6 +1069,7 @@ def check_temporal_axis(
 
 
 _AXIS_REMEDY = "Add a single time_dimensions entry, or set main_time_dimension to select among multiple time dimensions."
+_ORDER_REMEDY = " Or give the transform its own order with order_by=."
 
 
 def with_bucket_remedy(suggestion: str, remedy: Optional[str]) -> str:
@@ -2433,7 +2435,7 @@ def _time_search_children(key: ValueKey) -> List[ValueKey]:
                 v, (AggregateKey, TransformKey, WindowKey, ArithmeticKey, ScalarCallKey, CastKey))],
         ]
     if isinstance(key, TransformKey):
-        return [key.input]
+        return [key.input, *key.order]
     if isinstance(key, WindowKey):
         return list(key.children())
     if isinstance(key, ArithmeticKey):
@@ -2460,7 +2462,7 @@ def _find_unresolved_time_needing_op(key: ValueKey) -> Optional[Tuple[str, str]]
     if (
         isinstance(key, TransformKey)
         and key.op in TIME_TRANSFORMS
-        and key.time_key is None
+        and not key.order
     ):
         return "transform", key.op
     if is_ranked_over_cells(key) and not key.args and window_kwarg_of(key) is None:
@@ -2491,7 +2493,7 @@ def check_time_transforms_resolved(*, roots, remedy: Optional[str] = None) -> No
             raise TimeAxisError(
                 summary=f"The {kind} requires an unambiguous time dimension.",
                 location=f"{kind} {name!r}",
-                suggestion=with_bucket_remedy(_AXIS_REMEDY, remedy),
+                suggestion=with_bucket_remedy(_AXIS_REMEDY + (_ORDER_REMEDY if kind == "transform" else ""), remedy),
             )
 
 
@@ -2650,6 +2652,61 @@ def _check_window_operands(k: WindowKey, *, grain: Grain, root: Optional[str], w
             f"aggregate-valued nor determined by the window's operand grain.",
             suggestion=f"Add `{shown}` as a dimension, or aggregate it.",
         )
+
+
+def check_order_keys_in_operand_grain(
+    *, transform: TransformKey, grain: Grain, root: Optional[str], witness: GrainWitness,
+) -> None:
+    """Each row-level order and partition key of an ordered transform is determined by its operand grain (semantics
+    Axiom 11.3)."""
+    for c in (*transform.order, *transform.partition_keys):
+        if c.phase is not Phase.ROW or isinstance(c, (LiteralKey, StarKey)) or witness(c, grain) is None:
+            continue
+        shown = _window_operand_display(c, root=root)
+        raise WindowFunctionError(
+            summary=f"The transform `{key_display(transform)}` reads `{shown}` per cell, but it is neither "
+            f"aggregate-valued nor determined by the transform's operand grain.",
+            suggestion=f"Add `{shown}` as a dimension, or aggregate it.",
+        )
+
+
+def check_series_holds_cells(*, transform: TransformKey, one_cell: bool) -> None:
+    """An ordered transform's default series holds more than its own cell: an order key is an operand grain member."""
+    if not one_cell:
+        return
+    raise TransformArgumentError(
+        summary=f"`{key_display(transform)}` is ordered by no member of its operand grain, so each of its series "
+        f"holds one cell.",
+        location=f"transform {transform.op!r}",
+        suggestion="Name the series with partition_by=, e.g. partition_by=[] for one series over the whole result.",
+    )
+
+
+def check_calendar_series(*, transform: TransformKey, strays: Sequence[ValueKey]) -> None:
+    """A calendar-stepped transform's series hold one cell per time bucket: ``strays`` are the operand grain members
+    its ``partition_by=`` leaves out."""
+    if not strays:
+        return
+    members = ", ".join(sorted(dotted_key_display(m) for m in strays))
+    raise TransformArgumentError(
+        summary=f"{transform.op}() steps by calendar period, but its partition_by= leaves out {members}, so a "
+        f"series holds several cells per time bucket.",
+        location=f"transform {transform.op!r}",
+        suggestion="Coarsen the inner aggregate's partition_by= so each bucket holds one cell, or add a second "
+        "order_by= key to state the order of the cells.",
+    )
+
+
+def check_cell_shift_unit(*, unit: object) -> None:
+    """``time_shift`` over cells takes no unit: only a calendar order steps by one."""
+    if unit is None:
+        return
+    raise TransformArgumentError(
+        summary=f"time_shift() takes no unit ('{unit}') under an order that is not one time dimension: it shifts "
+        f"by cells.",
+        location="transform 'time_shift'",
+        suggestion="Drop the unit, or order the transform by one time dimension.",
+    )
 
 
 def _window_operand_display(c: ValueKey, *, root: Optional[str]) -> str:

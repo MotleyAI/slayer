@@ -1713,7 +1713,7 @@ class TestArithmeticArity:
 
 
 class TestContainsAggregateTransformDependencies:
-    """``partition_keys`` and ``time_key`` are expression dependencies of a
+    """``partition_keys`` and ``order`` are expression dependencies of a
     transform just as ``input`` is — an aggregate in either one still lands in
     the emitted SQL."""
     def test_aggregate_in_partition_keys(self) -> None:
@@ -1725,10 +1725,10 @@ class TestContainsAggregateTransformDependencies:
         )
         assert contains_aggregate(key) is True
 
-    def test_aggregate_in_time_key(self) -> None:
+    def test_aggregate_in_order_key(self) -> None:
         agg = AggregateKey(source=FieldKey(leaf="created_at"), agg="max")
         key = TransformKey(
-            op="cumsum", input=FieldKey(leaf="amount"), time_key=agg,
+            op="cumsum", input=FieldKey(leaf="amount"), order=(agg,),
         )
         assert contains_aggregate(key) is True
 
@@ -1737,7 +1737,7 @@ class TestContainsAggregateTransformDependencies:
             op="rank",
             input=FieldKey(leaf="amount"),
             partition_keys=Grain.of({FieldKey(leaf="label")}),
-            time_key=FieldKey(leaf="created_at"),
+            order=(FieldKey(leaf="created_at"),),
         )
         assert contains_aggregate(key) is False
 

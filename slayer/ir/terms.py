@@ -135,10 +135,10 @@ class Transform(_Term, frozen=True):
 
     @model_validator(mode="after")
     def _require_time_axis(self) -> "Transform":
-        if self.recipe.op in slayer.core.enums.TIME_TRANSFORMS and self.recipe.time_key is None:
+        if self.recipe.op in slayer.core.enums.TIME_TRANSFORMS and not self.recipe.order:
             raise ValueError(
                 f"Transform {self.recipe.op!r} requires a time axis "
-                f"(recipe.time_key is unset).",
+                f"(recipe.order is empty).",
             )
         return self
 

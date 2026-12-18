@@ -232,13 +232,13 @@ class TestTransformKey:
         assert a == b
         assert hash(a) == hash(b)
 
-    def test_time_key_distinguishes(self):
+    def test_order_key_distinguishes(self):
         agg = AggregateKey(source=FieldKey(path=(), leaf="rev"), agg="sum")
         a = TransformKey(op="time_shift", input=agg)
         b = TransformKey(
             op="time_shift",
             input=agg,
-            time_key=FieldKey(path=(), leaf="ts"),
+            order=(FieldKey(path=(), leaf="ts"),),
         )
         assert a != b
 

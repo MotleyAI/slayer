@@ -836,7 +836,7 @@ def _grain_references(key: ValueKey) -> Iterator[FieldKey | FieldSqlKey]:
         for p in key.partition_keys or ():
             yield from _grain_references(p)
     elif isinstance(key, TransformKey):
-        for p in (*key.partition_keys, *((key.time_key,) if key.time_key is not None else ())):
+        for p in (*key.partition_keys, *key.order):
             yield from _grain_references(p)
     else:
         for c in key.children():

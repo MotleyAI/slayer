@@ -139,13 +139,13 @@ class TestTraversal:
     def test_projected_leaf_exempt(self):
         _check("cumsum(sales.weight)", projected=frozenset({FieldKey(path=(), leaf="weight")}))
 
-    def test_partition_and_time_keys_are_not_leaves(self):
+    def test_partition_and_order_keys_are_not_leaves(self):
         key = _key("cumsum(sum(revenue))")
         assert isinstance(key, TransformKey)
         keyed = key.model_copy(update={
             "partition_keys": Grain.of([FieldKey(path=(), leaf="store")]),
-            "time_key": TimeTruncKey(
-                source=FieldKey(path=(), leaf="ordered_at"), granularity=TimeGranularity.MONTH),
+            "order": (TimeTruncKey(
+                source=FieldKey(path=(), leaf="ordered_at"), granularity=TimeGranularity.MONTH),),
         })
         check_transform_inputs(roots=[keyed], projected_grain_keys=frozenset())
 

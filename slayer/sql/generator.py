@@ -5789,13 +5789,13 @@ class SQLGenerator:
         )
 
         time_col: Optional[Expression] = None
-        if key.time_key is not None:
-            tk_sid = slot_id_by_key.get(key.time_key)
+        if key.axis is not None:
+            tk_sid = slot_id_by_key.get(key.axis)
             if tk_sid is None or tk_sid not in available_alias_by_slot_id:
                 raise RuntimeError(
                     f"transform time_key not materialised: "
                     f"slot id={slot.id!r}, op={key.op!r}, "
-                    f"time_key={key.time_key!r}.",
+                    f"time_key={key.axis!r}.",
                 )
             time_col = exp.column(
                 available_alias_by_slot_id[tk_sid], quoted=True,
@@ -5818,7 +5818,7 @@ class SQLGenerator:
                 partition_members.append((available_alias_by_slot_id[pk_sid], pk))
         elif key.op not in RANK_FAMILY_TRANSFORMS:
             for sid in self._transform_grain_slot_ids(
-                planned_query=planned_query, slots_by_id=slots_by_id, axis=key.time_key,
+                planned_query=planned_query, slots_by_id=slots_by_id, axis=key.axis,
             ):
                 alias = available_alias_by_slot_id.get(sid)
                 if alias is not None:
@@ -6072,7 +6072,7 @@ class SQLGenerator:
                 f"expected time_shift TransformKey, got "
                 f"{type(key).__name__} (op={getattr(key, 'op', None)!r})",
             )
-        time_key = key.time_key
+        time_key = key.axis
         if not isinstance(time_key, TimeTruncKey):
             raise ValueError(
                 f"time_shift requires a TimeTruncKey time_key; got "
@@ -6167,7 +6167,7 @@ class SQLGenerator:
                 f"{type(key).__name__} (op={getattr(key, 'op', None)!r})",
             )
         inner_key = key.input
-        time_key = key.time_key
+        time_key = key.axis
         if not isinstance(time_key, TimeTruncKey):
             raise ValueError(
                 f"consecutive_periods requires a TimeTruncKey time_key; "
@@ -6205,7 +6205,7 @@ class SQLGenerator:
 
         partition_aliases: list[str] = []
         for sid in self._transform_grain_slot_ids(
-            planned_query=planned_query, slots_by_id=slots_by_id, axis=key.time_key,
+            planned_query=planned_query, slots_by_id=slots_by_id, axis=key.axis,
         ):
             alias = available_alias_by_slot_id.get(sid)
             if alias is not None:
@@ -6228,12 +6228,13 @@ class SQLGenerator:
             kind="ROWS",
             start="UNBOUNDED", start_side="PRECEDING", end="CURRENT ROW",
         )
+        reverse = key.descending == (True,)
 
         def _window(*, this: Expression, partitions: List[str], **extra) -> exp.Window:
             args: Dict[str, Any] = {
                 "this": this,
                 "order": exp.Order(expressions=[
-                    self._window_ordered(exp.column(time_alias, quoted=True)),
+                    self._window_ordered(exp.column(time_alias, quoted=True), descending=reverse),
                 ]),
                 **extra,
             }
@@ -6255,7 +6256,8 @@ class SQLGenerator:
                 partitions=partitions, spec=running_frame.copy(),
             )
 
-        # Previous present bucket of the series; a run continues only onto its calendar successor.
+        # Previous present bucket of the series in the transform's direction; a run continues only onto its
+        # calendar neighbour.
         cp_prev_cte_name = cte_allocator.allocate_cte(f"cp_prev_{slot_alias}")
         ctes.append(CteEntry(
             name=cp_prev_cte_name,
@@ -6270,7 +6272,7 @@ class SQLGenerator:
         ))
         time_type = self._bucket_type(time_key)
         predecessor, predecessor_type = self._calendar_offset_bucket(
-            bucket_expr=exp.column(time_alias, quoted=True), bucket_type=time_type, periods=-1,
+            bucket_expr=exp.column(time_alias, quoted=True), bucket_type=time_type, periods=1 if reverse else -1,
             shift_granularity=time_key.granularity,
             bucket_granularity=time_key.granularity,
         )

@@ -78,7 +78,9 @@ _LEGACY_KEY_SPELLINGS: dict[type, tuple[str, _LegacyFields]] = {
             (n, str(v) if isinstance(v, CustomGranularity) else v) for n, v in k.kwargs
         )),
         ("partition_keys", lambda k: k.partition_keys.keys),
-        ("time_key", attrgetter("time_key")),
+        ("time_key", attrgetter("axis")),
+        *((name, lambda k, name=name: dict(k.spelling())[name])
+          for name in ("order", "descending", "nulls_first", "partition_written")),
     )),
     ArithmeticKey: ("ArithmeticKey", (
         ("op", attrgetter("op")), ("operands", attrgetter("operands")),
@@ -198,9 +200,14 @@ def _aggregate_display(key: AggregateKey) -> str:
 def _transform_display(key: TransformKey) -> str:
     args = [key_display(key.input), *(_scalar_display(a) for a in key.args)]
     args.extend(f"{k}={_scalar_display(v)}" for k, v in key.kwargs)
-    if key.partition_keys:
+    if not key.time_ordered:
+        items = [f"{key_display(o)}{' DESC' if d else ''} NULLS {'FIRST' if n else 'LAST'}"
+                 for o, d, n in zip(key.order, key.descending, key.nulls_first, strict=True)]
+        args.append(f"order_by={items[0] if len(items) == 1 else '[' + ', '.join(items) + ']'}")
+    if key.partition_keys or key.partition_written:
         args.append(f"partition_by={_grain_display_list(key.partition_keys)}")
     return _call_display(key.op, args)
+
 
 
 def _frame_display(frame: WindowFrameSpec) -> str:

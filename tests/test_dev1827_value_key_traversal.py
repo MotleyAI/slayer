@@ -42,7 +42,7 @@ TS = FieldKey(path=(), leaf="created_at")
 JOINED = FieldKey(path=("customers",), leaf="balance")
 TT = TimeTruncKey(source=TS, granularity=TimeGranularity.MONTH)
 AGG = AggregateKey(source=AMOUNT, agg="sum")
-CHANGE_TR = TransformKey(op="change", input=AGG, time_key=TT)
+CHANGE_TR = TransformKey(op="change", input=AGG, order=(TT,))
 RANK_TR = TransformKey(op="rank", input=AGG, partition_keys=Grain.of({CITY}))
 
 AGG_FULL = AggregateKey(
@@ -59,7 +59,7 @@ TR_FULL = TransformKey(
     args=(Decimal("1"),),
     kwargs=(("k", "v"),),
     partition_keys=Grain.of({CITY}),
-    time_key=TT,
+    order=(TT,),
 )
 AR = ArithmeticKey(op="+", operands=(AMOUNT, LiteralKey(value=Decimal("1"))))
 SC = ScalarCallKey(name="coalesce", args=(CITY, "fallback"))
@@ -192,7 +192,7 @@ class TestChildrenPerKind:
     def test_transform_children_field_order(self) -> None:
         assert TR_FULL.children() == (AGG, CITY, TT)
 
-    def test_transform_without_time_key_or_partitions(self) -> None:
+    def test_transform_without_order_or_partitions(self) -> None:
         assert TransformKey(op="cumsum", input=AGG).children() == (AGG,)
 
     def test_arithmetic_children_are_the_operands(self) -> None:
@@ -279,7 +279,7 @@ class TestMapChildrenContract:
         tr = TransformKey(op="cumsum", input=AGG)
         out = tr.map_children(lambda c: c.model_copy())
         assert out.partition_keys == Grain.EMPTY
-        assert out.time_key is None
+        assert out.order == ()
 
 
 # ---------------------------------------------------------------------------
@@ -492,11 +492,11 @@ class TestLowerSugarTraversal:
         assert isinstance(out, TransformKey)
         assert all(isinstance(p, ArithmeticKey) for p in out.partition_keys)
 
-    def test_change_in_transform_time_key_is_lowered(self) -> None:
-        key = TransformKey(op="cumsum", input=AGG, time_key=CHANGE_TR)
+    def test_change_in_transform_order_key_is_lowered(self) -> None:
+        key = TransformKey(op="cumsum", input=AGG, order=(CHANGE_TR,))
         out = lower_sugar_transforms(key)
         assert isinstance(out, TransformKey)
-        assert isinstance(out.time_key, ArithmeticKey)
+        assert isinstance(out.axis, ArithmeticKey)
 
     def test_identity_preserved_when_nothing_lowers(self) -> None:
         tree = ArithmeticKey(op="+", operands=(AGG, CITY))
@@ -513,7 +513,7 @@ class TestLowerSugarTraversal:
             TransformKey(
                 op="cumsum", input=AGG, partition_keys=Grain.of({RANK_TR}),
             ),
-            TransformKey(op="cumsum", input=AGG, time_key=RANK_TR),
+            TransformKey(op="cumsum", input=AGG, order=(RANK_TR,)),
         ):
             assert lower_sugar_transforms(tree) is tree
 

@@ -63,7 +63,7 @@ from slayer.core.enums import (
 )
 from slayer.core.aggregation_eligibility import AggregationEligibility
 from slayer.core.direction import rank_direction, with_direction_kwarg
-from slayer.core.enums import RANK_FAMILY_TRANSFORMS, TRANSFORM_POSITIONAL_KWARGS
+from slayer.core.enums import RANK_FAMILY_TRANSFORMS, TIME_TRANSFORMS, TRANSFORM_POSITIONAL_KWARGS
 from slayer.core.granularity import CustomGranularity, Granularity, resolve_granularity, unknown_granularity_message
 from slayer.core.refs import EXPRESSION_SOURCE_KINDS, key_display
 from slayer.core.vocabulary import deprecated_spelling, renamed_arguments
@@ -140,6 +140,8 @@ from slayer.core.syntax import (
     DottedRef,
     Literal,
     NamedArg,
+    ORDER_BY_ARGUMENT,
+    OrderItem,
     ParsedExpr,
     Placeholder,
     Ref,
@@ -2887,8 +2889,9 @@ def _fold_to_scalar(parsed: ParsedExpr):
     return _NOT_SCALAR
 
 
-# Per-op kwarg whitelist. ``partition_by`` is handled separately (rank family
-# only); every other op takes just the kwargs listed here.
+# Per-op kwarg whitelist. ``partition_by`` (rank family, ordered transforms) and ``order_by`` (ordered transforms)
+# are handled separately; every other op takes just the kwargs listed here.
+_ORDER_KEYWORDS = frozenset({"partition_by", ORDER_BY_ARGUMENT})
 _TRANSFORM_KWARG_RULES: dict = {
     "cumsum": frozenset(),
     "change": frozenset(),
@@ -2945,6 +2948,11 @@ def _bind_transform(
     parameters = _transform_parameters(parsed.op)
     stray = next((a.name for a in parsed.args if isinstance(a, NamedArg)
                   and match_name(name=a.name, declared=parameters, quoted=False) is None), None)
+    if stray is not None and stray.lower() == ORDER_BY_ARGUMENT:
+        raise TransformArgumentError(
+            summary=f"Transform {parsed.op!r} does not accept keyword argument 'order_by'. Accepted: "
+            f"{sorted(parameters)}.",
+        )
     positional, keywords = classify_arguments((parsed.input, *parsed.args), parameters=parameters, call=parsed.op)
     if not positional:
         raise TransformArgumentError(summary=f"Transform {parsed.op!r} requires the value to transform first.")
@@ -2969,6 +2977,8 @@ def _stray_hint(op: str, stray: Optional[str]) -> str:
 def _transform_parameters(op: str) -> frozenset[str]:
     """The keyword names transform ``op`` takes."""
     names = _TRANSFORM_KWARG_RULES.get(op, frozenset()) | frozenset(TRANSFORM_POSITIONAL_KWARGS.get(op, ()))
+    if op in TIME_TRANSFORMS:
+        return names | _ORDER_KEYWORDS
     return names | {"partition_by", "direction"} if op in RANK_FAMILY_TRANSFORMS else names
 
 
@@ -2983,6 +2993,34 @@ def _bind_transform_input(
         parsed, scope=scope, bundle=bundle, in_filter=False,
         names=names, metric_ctx=metric_ctx,
     )
+
+
+def _advertised_kwargs(*, op: str, allowed: frozenset[str]) -> frozenset[str]:
+    """The keywords a refusal names as accepted by ``op``."""
+    accepted = allowed
+    if op in TIME_TRANSFORMS:
+        accepted = allowed | _ORDER_KEYWORDS
+    elif op in RANK_FAMILY_TRANSFORMS:
+        accepted = allowed | {"partition_by"}
+    return with_direction_kwarg(op=op, accepted=accepted)
+
+
+def _scalar_kwarg(*, op: str, name: str, value: ParsedExpr, allowed: frozenset[str], stray: Optional[str]) -> object:
+    """The scalar ``op``'s keyword ``name`` carries, refusing an unknown keyword or a non-literal."""
+    if name not in allowed:
+        raise TransformArgumentError(
+            summary=f"Transform {op!r} does not accept keyword "
+            f"argument {name!r}. Accepted: {sorted(_advertised_kwargs(op=op, allowed=allowed))}.",
+            suggestion=comparison_hint(name),
+        )
+    scalar = _fold_to_scalar(value)
+    if scalar is _NOT_SCALAR:
+        raise TransformArgumentError(
+            summary=f"Transform {op!r} keyword {name!r} must be a "
+            f"scalar literal; got expression of kind "
+            f"{type(value).__name__}.{_stray_hint(op, stray)}"
+        )
+    return scalar
 
 
 def _bind_transform_params(
@@ -3000,36 +3038,27 @@ def _bind_transform_params(
     allowed_kwargs = _TRANSFORM_KWARG_RULES.get(op, frozenset())
     seen_kwargs: set = set()
     rank_family = op in RANK_FAMILY_TRANSFORMS
-    advertised = with_direction_kwarg(
-        op=op, accepted=allowed_kwargs | {"partition_by"} if rank_family else allowed_kwargs,
-    )
+    ordered = op in TIME_TRANSFORMS
     direction_value: object = _NOT_SCALAR
+    order: Tuple[OrderItem, ...] = ()
+    partition_written = False
     for k, v in [*positional_pairs, *kwargs]:
-        if k == "partition_by" and rank_family:
+        if k == "partition_by" and (rank_family or ordered):
             partition_keys = _bind_partition_keys(
                 value=v, scope=scope.grain_scope, bundle=_grain_bundle(scope=scope, bundle=bundle),
                 names=names, metric_ctx=metric_ctx,
             )
+            partition_written = ordered
+            continue
+        if k == ORDER_BY_ARGUMENT and ordered:
+            order = v if isinstance(v, tuple) else (v,)
             continue
         if k == "direction" and rank_family:
             seen_kwargs.add(k)
             direction_value = _fold_to_scalar(v)
             continue
-        if k not in allowed_kwargs:
-            raise TransformArgumentError(
-                summary=f"Transform {op!r} does not accept keyword "
-                f"argument {k!r}. Accepted: {sorted(advertised)}.",
-                suggestion=comparison_hint(k),
-            )
+        bound_kwargs.append((k, _scalar_kwarg(op=op, name=k, value=v, allowed=allowed_kwargs, stray=stray)))
         seen_kwargs.add(k)
-        scalar = _fold_to_scalar(v)
-        if scalar is _NOT_SCALAR:
-            raise TransformArgumentError(
-                summary=f"Transform {op!r} keyword {k!r} must be a "
-                f"scalar literal; got expression of kind "
-                f"{type(v).__name__}.{_stray_hint(op, stray)}"
-            )
-        bound_kwargs.append((k, scalar))
     direction = rank_direction(op=op, given="direction" in seen_kwargs, value=direction_value)
     if direction is not None:
         bound_kwargs.append(("direction", direction))
@@ -3042,6 +3071,11 @@ def _bind_transform_params(
         args=(),
         kwargs=tuple(bound_kwargs),
         partition_keys=partition_keys,
+        partition_written=partition_written,
+        order=tuple(_bind(item.value, scope=scope, bundle=bundle, in_filter=False, names=names,
+                          metric_ctx=metric_ctx) for item in order),
+        descending=tuple(item.descending for item in order),
+        nulls_first=tuple(item.nulls == "first" for item in order),
     )
 
 

@@ -74,6 +74,12 @@ from tests._dev2018_fixtures import (
     server_statements as logical_type_statements,
     with_granularities as logical_type_granularities,
 )
+from tests._ordered_transforms_fixtures import (
+    assert_cell_streak,
+    assert_pareto_running_total,
+    server_datasets as ordered_datasets,
+    server_statements as ordered_statements,
+)
 from tests.integration._consecutive_periods_calendar import (
     CALENDAR_CASES,
     assert_calendar_streak,
@@ -2901,6 +2907,41 @@ def test_json_column_cells_are_the_servers_json_text(clickhouse_container) -> No
         )
     finally:
         _drop_module_db(clickhouse_container, db_name)
+
+
+# ---------------------------------------------------------------------------
+# Ordered transforms under a general order (spec: queries/transforms › A general order runs on every database)
+# ---------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def _clickhouse_ordered_storage(clickhouse_container, tmp_path_factory):
+    db_name = _create_module_db(clickhouse_container)
+    try:
+        with disposable_engine(_ds_url_for_db(clickhouse_container, db_name)) as engine:
+            with engine.begin() as conn:
+                for stmt in ordered_statements("clickhouse"):
+                    conn.execute(sa.text(stmt))
+        storage = YAMLStorage(base_dir=str(tmp_path_factory.mktemp("clickhouse_ordered")))
+        run_sync(storage.save_datasource(_ds_config(clickhouse_container, db_name)))
+        for model in ordered_datasets(data_source="testclickhouse"):
+            run_sync(storage.save_dataset(model))
+        yield storage
+    finally:
+        _drop_module_db(clickhouse_container, db_name)
+
+
+@pytest.fixture
+def clickhouse_ordered(_clickhouse_ordered_storage) -> SlayerQueryEngine:
+    return SlayerQueryEngine(storage=_clickhouse_ordered_storage)
+
+
+@pytest.mark.integration
+class TestClickHouseOrderedTransforms:
+    async def test_a_streak_counts_consecutive_cells(self, clickhouse_ordered: SlayerQueryEngine) -> None:
+        await assert_cell_streak(clickhouse_ordered)
+
+    async def test_the_pareto_running_total(self, clickhouse_ordered: SlayerQueryEngine) -> None:
+        await assert_pareto_running_total(clickhouse_ordered)
 
 
 # ---------------------------------------------------------------------------

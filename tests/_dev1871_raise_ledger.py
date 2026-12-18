@@ -615,6 +615,25 @@ ROWS: Tuple[LedgerRow, ...] = (
          message="The window `…` reads `…` per cell, but it is neither aggregate-valued nor determined by the "
          "window's operand grain." + SUGGEST + "Add `…` as a dimension, or aggregate it.",
          category="checker", family="windows", user=True, owner="checker"),
+    _row(module=_EE, function="check_order_keys_in_operand_grain", exc="WindowFunctionError",
+         message="The transform `…` reads `…` per cell, but it is neither aggregate-valued nor determined by the "
+         "transform's operand grain." + SUGGEST + "Add `…` as a dimension, or aggregate it.",
+         category="checker", family="ordered-transforms", user=True, owner="checker"),
+    _row(module=_EE, function="check_series_holds_cells", exc="TransformArgumentError",
+         message="`…` is ordered by no member of its operand grain, so each of its series holds one cell." + AT
+         + "transform …" + SUGGEST + "Name the series with partition_by=, e.g. partition_by=[] for one series over "
+         "the whole result.",
+         category="checker", family="ordered-transforms", user=True, owner="checker"),
+    _row(module=_EE, function="check_calendar_series", exc="TransformArgumentError",
+         message="…() steps by calendar period, but its partition_by= leaves out …, so a series holds several cells "
+         "per time bucket." + AT + "transform …" + SUGGEST + "Coarsen the inner aggregate's partition_by= so each "
+         "bucket holds one cell, or add a second order_by= key to state the order of the cells.",
+         category="checker", family="ordered-transforms", user=True, owner="checker"),
+    _row(module=_EE, function="check_cell_shift_unit", exc="TransformArgumentError",
+         message="time_shift() takes no unit ('…') under an order that is not one time dimension: it shifts by "
+         "cells." + AT + "transform 'time_shift'" + SUGGEST + "Drop the unit, or order the transform by one time "
+         "dimension.",
+         category="checker", family="ordered-transforms", user=True, owner="checker"),
     _row(module=_EE, function="check_keyless_window_anchor", exc="WindowFunctionError",
          message="The window `…` runs over the rows of …, which has no primary key, read from another dataset's "
          "rows: its values cannot be matched back to those rows." + SUGGEST + "Declare a primary key on …, or "

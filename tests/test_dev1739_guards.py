@@ -131,14 +131,13 @@ _NON_RANK_EXPRESSIONS = {
 class TestDriveByNonRankTransform:
     @pytest.mark.parametrize("formula", list(_NON_RANK_EXPRESSIONS.values()),
                              ids=list(_NON_RANK_EXPRESSIONS))
-    async def test_partition_by_rejected_on_non_rank_transforms(self, formula: str) -> None:
+    async def test_partition_by_accepted_on_ordered_transforms(self, formula: str) -> None:
         q = _q(
             dimensions=["orders.region"],
             time_dimensions=month_td(),
             metrics=[QueryMetric(metric=formula)],
         )
-        with pytest.raises(ValueError, match=r"partition_by"):
-            await gen(q)
+        assert "SELECT" in (await gen(q)).upper()
 
     async def test_partition_by_still_accepted_on_rank(self) -> None:
         sql = await gen(_q(

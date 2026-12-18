@@ -56,6 +56,7 @@ from slayer.core.keys import (
 from slayer.core.models import DatasetField, JoinedColumns, SlayerDataset, aggregation_definition
 from slayer.core.names import match_name, qualified_reference
 from slayer.core.syntax import (
+    ORDER_BY_ARGUMENT,
     SUBQUERY_NODES,
     AggCall,
     AggOf,
@@ -662,9 +663,13 @@ def _transform_tree(key: TransformKey) -> NameTransform:
     direction = kwargs.pop("direction", None)
     order = TRANSFORM_POSITIONAL_KWARGS.get(key.op, ())
     positionals = [*map(_value_tree, key.args), *(_value_tree(kwargs.pop(k)) for k in order if k in kwargs)]
+    named = [(k, _value_tree(v)) for k, v in kwargs.items()]
+    if not key.time_ordered:
+        named.append((ORDER_BY_ARGUMENT, NameExpression(parts=tuple(
+            p for o, desc, first in zip(key.order, key.descending, key.nulls_first, strict=True)
+            for p in _order_item_parts(key_tree(o), descending=desc, nulls_first=first)))))
     return NameTransform(
-        op=key.op, input=key_tree(key.input), positionals=tuple(positionals),
-        named=tuple((k, _value_tree(v)) for k, v in kwargs.items()),
+        op=key.op, input=key_tree(key.input), positionals=tuple(positionals), named=tuple(named),
         partition=tuple(key_tree(k) for k in key.partition_keys),
         direction=None if direction is None else normalize_direction(direction) or _scalar_text(direction),
     )
@@ -867,6 +872,12 @@ def _parsed_transform(call: TransformCall, *, agg_params: AggParams) -> NameTran
             positionals.append(parsed_tree(item, agg_params=agg_params))
         elif keyword == "partition_by":
             partition = _value_list(item.value, agg_params=agg_params)
+        elif keyword == ORDER_BY_ARGUMENT:
+            order = item.value if isinstance(item.value, tuple) else (item.value,)
+            named.append((item.name, NameExpression(parts=tuple(
+                p for o in order for p in _order_item_parts(
+                    parsed_tree(o.value, agg_params=agg_params), descending=o.descending,
+                    nulls_first=o.nulls == "first")))))
         elif keyword == "direction" and isinstance(item.value, SyntaxLiteral):
             direction = normalize_direction(item.value.value) or _literal_text(item.value)
         else:

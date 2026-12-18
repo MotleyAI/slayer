@@ -148,9 +148,8 @@ class ProductSides:
 
     def _walk_transform(self, node: TransformKey, *, inputs: bool) -> Iterator[Tuple[ValueKey, str]]:
         yield from self._walk(node.input, inputs=inputs)
-        for k in (*node.partition_keys, node.time_key):
-            if k is not None:
-                yield from self._walk(k, inputs=False)
+        for k in (*node.partition_keys, *node.order):
+            yield from self._walk(k, inputs=False)
 
     def mixed_sides(self, conjunct: ValueKey) -> Optional[frozenset[str]]:
         """The unrelated datasets a row-level conjunct reads when it also reads anything else, else ``None``."""

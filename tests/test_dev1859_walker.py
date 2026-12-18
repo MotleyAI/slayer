@@ -50,11 +50,11 @@ class TestSharedRowLeafWalker:
         key = TransformKey(op="rank", input=AGG, partition_keys=Grain.of([STORE]))
         assert _walk(key) is None
 
-    def test_time_key_is_not_a_row_leaf(self):
+    def test_order_key_is_not_a_row_leaf(self):
         key = TransformKey(
             op="rank", input=AGG,
-            time_key=TimeTruncKey(source=FieldKey(leaf="ordered_at"),
-                                  granularity=TimeGranularity.MONTH))
+            order=(TimeTruncKey(source=FieldKey(leaf="ordered_at"),
+                                granularity=TimeGranularity.MONTH),))
         assert _walk(key) is None
 
     def test_composite_returns_first_unexempt_leaf(self):
