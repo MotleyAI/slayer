@@ -126,9 +126,7 @@ def _bundle1900() -> ResolvedSourceBundle:
 
 class TestDateRangeMaskAccounting:
     """A fanning date-range population filter rides a host-rooted producer's EXISTS
-    and drops from the producer's masks; ``n_date_range_masks`` must count only the
-    SURVIVING date-range masks, so an ordinary mask is never misread as a frame
-    bound (readers: sql.generator lowering, _plan_src_row_filters)."""
+    and drops from the producer's masks."""
 
     def _producer_plan(self):
         q = cust_q(
@@ -145,10 +143,6 @@ class TestDateRangeMaskAccounting:
     def test_pushed_date_range_leaves_no_producer_frame_bound(self):
         pp = self._producer_plan()
         assert pp.semi_join_filters, "the fanning date-range must ride the EXISTS"
-        assert pp.n_date_range_masks == 0, "no date-range mask survives the push"
-        # the surviving local tier mask must sit OUTSIDE the frame-bound prefix.
-        frame_bound_ids = {m.slot_id for m in pp.masks[:pp.n_date_range_masks]}
-        assert frame_bound_ids == set()
         assert len(pp.masks) == 1
 
 

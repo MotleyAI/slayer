@@ -35,12 +35,11 @@ _MIRROR = {"<": ">", "<=": ">=", ">": "<", ">=": "<="}
 
 
 class MovedFrame(BaseModel):
-    """A shifted evaluation's filters: the frame bounds (moved axis bounds, then the kept date ranges) first."""
+    """A shifted evaluation's filters: the moved axis bounds, then every other filter."""
 
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
     filters: List[BoundFilter]
-    n_frame: int
 
 
 def _instant(value: object) -> Tuple[datetime, bool]:
@@ -134,14 +133,13 @@ def _without_axis_bounds(
 
 
 class _AxisFrame(BaseModel):
-    """Filters split into ``axis``'s frame bounds (``(instant, is_date)``) and the rest, date ranges leading."""
+    """Filters split into ``axis``'s frame bounds (``(instant, is_date)``) and the rest."""
 
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
     lowers: List[Tuple[datetime, bool]]
     uppers: List[Tuple[datetime, bool]]
     kept: List[BoundFilter]
-    n_kept_range: int
 
     def framed(self, *, field: ValueKey, start: Optional[datetime], end: Optional[datetime]) -> MovedFrame:
         moved: List[BoundFilter] = []
@@ -151,32 +149,27 @@ class _AxisFrame(BaseModel):
         if end is not None:
             moved.append(bound_filter_from_key(ArithmeticKey(
                 op="<", operands=(field, _literal(end, is_date=min(self.uppers)[1])))))
-        return MovedFrame(filters=[*moved, *self.kept], n_frame=len(moved) + self.n_kept_range)
+        return MovedFrame(filters=[*moved, *self.kept])
 
 
-def _axis_frame(
-    filters: Sequence[BoundFilter], *, n_date_range: int, field: ValueKey, date_axis: bool,
-) -> _AxisFrame:
+def _axis_frame(filters: Sequence[BoundFilter], *, field: ValueKey, date_axis: bool) -> _AxisFrame:
     lowers: List[Tuple[datetime, bool]] = []
     uppers: List[Tuple[datetime, bool]] = []
     kept: List[BoundFilter] = []
-    n_kept_range = 0
-    for i, bf in enumerate(filters):
+    for bf in filters:
         rest = _without_axis_bounds(bf, field=field, date_axis=date_axis, lowers=lowers, uppers=uppers)
         if rest is not None:
             kept.append(rest)
-            n_kept_range += i < n_date_range
-    return _AxisFrame(lowers=lowers, uppers=uppers, kept=kept, n_kept_range=n_kept_range)
+    return _AxisFrame(lowers=lowers, uppers=uppers, kept=kept)
 
 
 def moved_frame(
-    *, filters: Sequence[BoundFilter], n_date_range: int, axis: TimeTruncKey, date_axis: bool, periods: int,
-    unit: Granularity,
+    *, filters: Sequence[BoundFilter], axis: TimeTruncKey, date_axis: bool, periods: int, unit: Granularity,
 ) -> MovedFrame:
     """The frame bounds on ``axis``'s column (a DATE column iff ``date_axis``) moved to whole source buckets of the
-    visible buckets; every other filter is kept, date-range filters still leading."""
+    visible buckets; every other filter is kept."""
     field, bucket = axis.source, axis.granularity
-    frame = _axis_frame(filters, n_date_range=n_date_range, field=field, date_axis=date_axis)
+    frame = _axis_frame(filters, field=field, date_axis=date_axis)
     start = None if not frame.lowers else _moved_start(
         max(frame.lowers)[0], bucket=bucket, unit=unit, periods=periods)
     end = None if not frame.uppers else _moved_end(min(frame.uppers)[0], bucket=bucket, unit=unit, periods=periods)
@@ -184,13 +177,12 @@ def moved_frame(
 
 
 def windowed_frame(
-    *, filters: Sequence[BoundFilter], n_date_range: int, axis: TimeTruncKey, date_axis: bool,
-    window_parts: Sequence[Tuple[int, str]],
+    *, filters: Sequence[BoundFilter], axis: TimeTruncKey, date_axis: bool, window_parts: Sequence[Tuple[int, str]],
 ) -> MovedFrame:
     """The frame bounds on ``axis``'s column with the lower one moved back over the window to a whole bucket, so every
     visible bucket's trailing interval keeps its rows; the upper bound and every other filter are kept."""
     field, bucket = axis.source, axis.granularity
-    frame = _axis_frame(filters, n_date_range=n_date_range, field=field, date_axis=date_axis)
+    frame = _axis_frame(filters, field=field, date_axis=date_axis)
     start: Optional[datetime] = None
     if frame.lowers:
         try:
