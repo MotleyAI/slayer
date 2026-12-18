@@ -6,7 +6,8 @@ Run from the repo root (stdlib only, so the gate jobs need no Poetry environment
   they run only if the PR was just opened, or any of them never finished on the PR, last finished with a failure, or
   had the PR's OpenSpec change archived since. Other events always run.
 - ``... tiers --workflow <file> --python <v> --full-job ... --fast-job ... --py314-job ...``: which of ci.yml's tiers
-  run (``full``, ``fast``, ``fast-unit``, ``fast-integration``, ``py314``), ``recorded``, ``key`` and ``key-py314``.
+  run (``full``, ``fast``, ``light``, ``fast-unit``, ``fast-integration``, ``py314``), ``recorded``, ``record-light``,
+  ``key`` and ``key-py314``. The light tier's modules come from ``DOCS_READERS`` and ``VERSION_READERS``.
 - ``... key --tier <name> --python <v>``: ``run`` unless the checked-out tree's key is recorded, and the ``key``.
 - ``... deps [--also <path> ...]``: ``run`` if the PR changes dependencies.
 
@@ -52,6 +53,70 @@ DB_SPECIFIC = frozenset(
 ESCALATION_SHARE = 0.25
 DURATIONS_PATH = "tests/shard_durations.json"
 DEPENDENCY_PATHS = ("poetry.lock", ".github/actions/poetry-env")
+
+DOCS, VERSION, OPENSPEC = "docs", "version", "openspec"
+DOCS_CONFIG = "zensical.toml"
+#: Test modules that read tracked paths under docs/ or zensical.toml; tests/_docs_readers.py fails any other.
+DOCS_READERS: tuple[str, ...] = (
+    "tests/facade/test_bi_corpora.py",
+    "tests/gql/test_demo.py",
+    "tests/integration/test_notebooks.py",
+    "tests/test_contributing_guide.py",
+    "tests/test_cube_import_example.py",
+    "tests/test_demo_determinism.py",
+    "tests/test_dev2169_dialect_library_support.py",
+    "tests/test_dev2172_value_codec.py",
+    "tests/test_dev2220_compliance_page.py",
+    "tests/test_dev2243_export.py",
+    "tests/test_dev2243_import.py",
+    "tests/test_dialect_driver_facts.py",
+    "tests/test_doc_examples.py",
+    "tests/test_docs_dev_1560.py",
+    "tests/test_docs_duckdb_install.py",
+    "tests/test_docs_engine_close.py",
+    "tests/test_docs_guards.py",
+    "tests/test_duckdb_transient_classifier.py",
+    "tests/test_functional_emission.py",
+    "tests/test_mcp_server_runtime.py",
+    "tests/test_metricflow_setup.py",
+    "tests/test_osi_roundtrip.py",
+    "tests/test_osi_schema.py",
+    "tests/test_slayer_sql_round_trip.py",
+)
+#: Test modules that name the package version; a test in tests/test_expensive_ci_gate.py fails any other.
+VERSION_READERS: tuple[str, ...] = (
+    "tests/dialects/test_duckdb.py",
+    "tests/facade/test_probe_queries.py",
+    "tests/test_architecture_wiring.py",
+    "tests/test_ci_workflows.py",
+    "tests/test_cli_version.py",
+    "tests/test_comparison_matrix.py",
+    "tests/test_contributing_guide.py",
+    "tests/test_datasource_snowflake.py",
+    "tests/test_dev2220_deprecation_catalogue.py",
+    "tests/test_dialect_driver_facts.py",
+    "tests/test_docs_duckdb_install.py",
+    "tests/test_duckdb_dependency_pin.py",
+    "tests/test_expensive_ci_gate.py",
+    "tests/test_law_database_door.py",
+    "tests/test_law_dataset_key_twins.py",
+    "tests/test_law_ingest_door.py",
+    "tests/test_law_removal_tripwire.py",
+    "tests/test_law_resource_ownership.py",
+    "tests/test_law_search_checks_off_loop.py",
+    "tests/test_law_unawaited_coroutines.py",
+    "tests/test_mcp_dependency_pin.py",
+    "tests/test_mcp_server_runtime.py",
+    "tests/test_nightly_tier.py",
+    "tests/test_ossie_vocabulary_moved_modules.py",
+    "tests/test_ossie_vocabulary_type_checker.py",
+    "tests/test_otel_controls.py",
+    "tests/test_otel_guards.py",
+    "tests/test_release_gate.py",
+    "tests/test_sqlalchemy_async_dependency.py",
+    "tests/test_usage_reporting_features.py",
+    "tests/test_usage_reporting_vocabulary.py",
+)
 
 Json = dict[str, Any]
 PriorRun = tuple[str, list[Json]]  # (head SHA, the run's jobs)
@@ -207,7 +272,7 @@ def tier_state(jobs: dict[str, Json], expected: Sequence[str], optional: Sequenc
 
 
 class Tiers(NamedTuple):
-    """The tier decision: ``tier`` is ``none``, ``full`` or ``fast``; the fast sets are empty unless fast."""
+    """The tier decision: ``tier`` is ``none``, ``full``, ``fast`` or ``light``; the module sets are empty otherwise."""
 
     tier: str
     reason: str
@@ -215,6 +280,7 @@ class Tiers(NamedTuple):
     integration: tuple[str, ...] = ()
     py314: bool = False
     recorded: bool = False
+    record_light: bool = False
 
 
 def _labels(event: Json) -> set[str]:
@@ -282,6 +348,9 @@ def decide_tiers(
     fast_modules: Callable[[], Sequence[str] | None],
     durations: dict[str, float],
     deps_changed: Callable[[], bool | None],
+    light_change: Callable[[], frozenset[str] | None],
+    base_recorded: Callable[[], bool | None],
+    ignored: Sequence[str] = (),
 ) -> Tiers:
     """Which tier runs on this event, first matching rule wins."""
     recorded = key_recorded()
@@ -295,6 +364,15 @@ def decide_tiers(
         reason = "could not look up this tree's record"
     elif pull_request and FULL_CI_LABEL in _labels(event):
         reason = f"the pull request carries the {FULL_CI_LABEL} label"
+    elif pull_request and (kinds := light_change()):
+        modules = light_set(kinds, ignored=ignored)
+        return Tiers(
+            tier="light",
+            reason=f"the pull request changes only light paths ({', '.join(sorted(kinds))})",
+            unit=tuple(modules),
+            integration=tuple(integration_subset(modules)),
+            record_light=base_recorded() is True,
+        )
     else:
         reason = _full_reason(
             event_name=event_name, event=event, full_jobs=full_jobs, fast_jobs=fast_jobs, py314_jobs=py314_jobs,
@@ -364,6 +442,15 @@ def _is_test_module(path: str) -> bool:
     return path.startswith("tests/") and path.rsplit("/", 1)[-1].startswith("test_") and path.endswith(".py")
 
 
+def ignored_at(commit: str) -> list[str] | None:
+    """The pytest ``--ignore`` paths of ``commit``'s pyproject.toml; None if it does not parse."""
+    pyproject = _git("show", f"{commit}:pyproject.toml")
+    try:
+        return pytest_ignores(pyproject) if pyproject is not None else []
+    except ValueError:
+        return None
+
+
 def fast_set(*, commit: str) -> list[str] | None:
     """Test modules ``commit`` adds or changes against its first parent, runnable in the fast tier; None if unknown.
 
@@ -373,10 +460,8 @@ def fast_set(*, commit: str) -> list[str] | None:
     if changed is None:
         return None
     paths = [path for path in changed.split("\0") if path]
-    pyproject = _git("show", f"{commit}:pyproject.toml")
-    try:
-        ignored = pytest_ignores(pyproject) if pyproject is not None else []
-    except ValueError:
+    ignored = ignored_at(commit)
+    if ignored is None:
         return None
     modules = {
         path for path in paths if _is_test_module(path) and path not in DB_SPECIFIC and not _under(path, ignored)
@@ -390,6 +475,52 @@ def _without_version(pyproject: str) -> Json:
     doc = tomllib.loads(pyproject)
     doc.get("project", {}).pop("version", None)
     return doc
+
+
+def _version_only(*, commit: str) -> bool:
+    """Whether ``commit``'s pyproject.toml differs from its first parent's in nothing but ``[project].version``."""
+    before, after = _git("show", f"{commit}^1:pyproject.toml"), _git("show", f"{commit}:pyproject.toml")
+    if before is None or after is None:
+        return False
+    try:
+        return _without_version(before) == _without_version(after)
+    except ValueError:
+        return False
+
+
+def _light_kind(path: str, *, commit: str) -> str | None:
+    if path == DOCS_CONFIG or _under(path, [DOCS]):
+        return DOCS
+    if _under(path, [OPENSPEC]):
+        return OPENSPEC
+    if path == "pyproject.toml" and _version_only(commit=commit):
+        return VERSION
+    return None
+
+
+def light_change(*, commit: str) -> frozenset[str] | None:
+    """The kinds of light path ``commit`` changes against its first parent; None if it changes any other path."""
+    changed = _git("diff", "-z", "--no-renames", "--name-only", f"{commit}^1", commit)
+    if changed is None:
+        return None
+    kinds = set()
+    for path in filter(None, changed.split("\0")):
+        kind = _light_kind(path, commit=commit)
+        if kind is None:
+            return None
+        kinds.add(kind)
+    return frozenset(kinds) or None
+
+
+def light_set(kinds: Iterable[str], *, ignored: Sequence[str] = ()) -> list[str]:
+    """The readers of what a light change changed, plus the contract test."""
+    kinds = set(kinds)
+    modules = {CONTRACT_TEST}
+    if DOCS in kinds:
+        modules.update(DOCS_READERS)
+    if VERSION in kinds:
+        modules.update(VERSION_READERS)
+    return sorted(module for module in modules if module not in DB_SPECIFIC and not _under(module, ignored))
 
 
 def deps_changed(*, event_name: str, commit: str, also: Sequence[str] = ()) -> bool | None:
@@ -551,17 +682,24 @@ def _tiers_command(argv: list[str]) -> int:
         fast_modules=lambda: fast_set(commit=head),
         durations=_read_durations(),
         deps_changed=lambda: deps_changed(event_name=ctx.event_name, commit=head),
+        light_change=lambda: light_change(commit=head),
+        base_recorded=lambda: ctx.is_recorded(tree_key(commit=f"{head}^1", tier=FULL_TIER, python=args.python)),
+        ignored=ignored_at(head) or [],
     )
     print(f"Tier {tiers.tier}{' + Python 3.14' if tiers.py314 else ''}: {tiers.reason}")
-    if tiers.tier == "fast":
-        print(f"Fast set: {' '.join(tiers.unit)}")
+    if tiers.tier in ("fast", "light"):
+        print(f"{tiers.tier.capitalize()} set: {' '.join(tiers.unit)}")
+    if tiers.tier == "light":
+        print(f"Records the full-tier key after a pass: {str(tiers.record_light).lower()}")
     _write_outputs({
         "full": str(tiers.tier == "full").lower(),
         "fast": str(tiers.tier == "fast").lower(),
+        "light": str(tiers.tier == "light").lower(),
         "fast-unit": " ".join(tiers.unit),
         "fast-integration": " ".join(tiers.integration),
         "py314": str(tiers.py314).lower(),
         "recorded": str(tiers.recorded).lower(),
+        "record-light": str(tiers.record_light).lower(),
         "key": key or "",
         "key-py314": key_py314 or "",
     })

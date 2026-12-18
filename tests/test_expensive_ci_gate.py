@@ -1760,9 +1760,13 @@ def failing_for(key: str, get: Callable[[str], dict[str, Any]]) -> Callable[[str
     return wrapped
 
 
+#: The light repo's pyproject: its pytest ignore leaves the listed tests/perf reader out.
+LIGHT_PYPROJECT = PYPROJECT + '[tool.pytest.ini_options]\naddopts = "--ignore=tests/perf"\n'
+
+
 @pytest.fixture
 def light_repo(repo: GitRepo, readers: None, durations_file: Path) -> GitRepo:
-    repo.commit("base", files={"pyproject.toml": PYPROJECT, "docs/old.md": "old\n"})
+    repo.commit("base", files={"pyproject.toml": LIGHT_PYPROJECT, "docs/old.md": "old\n"})
     repo.git("checkout", "-q", "-b", "feature")
     return repo
 
@@ -1791,7 +1795,7 @@ def test_the_tier_command_on_a_docs_only_pull_request(
 
 
 def test_the_tier_command_on_a_version_bump(light_repo: GitRepo, monkeypatch: pytest.MonkeyPatch) -> None:
-    head = light_repo.commit("bump", files={"pyproject.toml": BUMPED})
+    head = light_repo.commit("bump", files={"pyproject.toml": LIGHT_PYPROJECT.replace("1.0.0", "1.0.1")})
     light_repo.pr_merge()
     out = run_command(
         light_repo, monkeypatch, tiers_argv(), event_name="pull_request",

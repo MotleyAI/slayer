@@ -98,6 +98,8 @@ def notebook_path(request, _jaffle_datasets_template):
     # ensure_jaffle_shop() call reuses them instead of re-ingesting.
     if JAFFLE_MODELS_DIR.exists():
         shutil.rmtree(JAFFLE_MODELS_DIR)
+    if request.param == LIGHTNING_TALK_NOTEBOOK and LIGHTNING_TALK_STORE.exists():
+        shutil.rmtree(LIGHTNING_TALK_STORE)
     rel = str(request.param.relative_to(EXAMPLES_DIR))
     if rel not in _INGEST_DEMO_NOTEBOOKS:
         shutil.copytree(_jaffle_datasets_template, JAFFLE_MODELS_DIR)

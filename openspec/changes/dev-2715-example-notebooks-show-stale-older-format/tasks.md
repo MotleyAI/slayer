@@ -33,27 +33,27 @@
 
 ## 2. The light tier
 
-- [ ] 2.1 `scripts/expensive_ci_gate.py`: the light-change classifier, the `light` tier in `decide_tiers`, the
+- [x] 2.1 `scripts/expensive_ci_gate.py`: the light-change classifier, the `light` tier in `decide_tiers`, the
   light set, the base-record lookup, the new outputs, the module docstring. Verify: tasks 1.1 to 1.4 pass.
-- [ ] 2.2 `tests/_docs_readers.py` and its entry in `tests/conftest.py`'s `pytest_plugins`. Verify: task 1.7
+- [x] 2.2 `tests/_docs_readers.py` and its entry in `tests/conftest.py`'s `pytest_plugins`. Verify: task 1.7
   passes.
-- [ ] 2.3 Fill `DOCS_READERS`: run the unit suite's docs-touching modules and the in-process integration suite
+- [x] 2.3 Fill `DOCS_READERS`: run the unit suite's docs-touching modules and the in-process integration suite
   with the plugin on, and list every module it reports. Verify: task 1.5 passes and the plugin reports nothing.
-- [ ] 2.4 Fill `VERSION_READERS` from the scan. Verify: tasks 1.5 and 1.6 pass.
-- [ ] 2.5 `.github/workflows/ci.yml`: the `tiers` outputs, the `fast-tier` condition, `tree-tested`,
+- [x] 2.4 Fill `VERSION_READERS` from the scan. Verify: tasks 1.5 and 1.6 pass.
+- [x] 2.5 `.github/workflows/ci.yml`: the `tiers` outputs, the `fast-tier` condition, `tree-tested`,
   `record-tested-tree`. Verify: task 1.8 passes.
-- [ ] 2.6 `.github/workflows/README.md`: Invariants, the `ci.yml` row, Tier rules, Merge gate, the key section,
+- [x] 2.6 `.github/workflows/README.md`: Invariants, the `ci.yml` row, Tier rules, Merge gate, the key section,
   and the guard's limit (a read made only inside a child process is not seen). Verify: it matches `ci.yml` and the
   gate.
 
 ## 3. Example stores
 
-- [ ] 3.1 `git rm` the ten YAMLs and the `.gitignore` under `docs/examples/09_lightning_talk/slayer_datasets/`;
+- [x] 3.1 `git rm` the ten YAMLs and the `.gitignore` under `docs/examples/09_lightning_talk/slayer_datasets/`;
   ignore the directory in the root `.gitignore`; fix `setup_talk.py`'s docstring. Verify: `git ls-files` lists
   nothing under that directory and `git status` stays clean after running the notebook.
-- [ ] 3.2 `tests/integration/test_notebooks.py` removes that whole directory before the lightning-talk notebook.
+- [x] 3.2 `tests/integration/test_notebooks.py` removes that whole directory before the lightning-talk notebook.
   Verify: task 1.9 passes.
-- [ ] 3.3 Run `slayer storage upgrade --storage examples/bigquery/slayer_data` (with `--datasource-type
+- [x] 3.3 Run `slayer storage upgrade --storage examples/bigquery/slayer_data` (with `--datasource-type
   thelook=bigquery` if the command asks for it) and commit the result; read the diff for lost hand-written
   content. Verify: loading the store emits no `SlayerStoredUpgradeNeededWarning`.
 

@@ -1,0 +1,54 @@
+version: 0.3.0.dev0
+dataset:
+  name: orders
+  source: bigquery-public-data.thelook_ecommerce.orders
+  fields:
+  - name: order_id
+    expression:
+      sql: order_id
+    datatype: Integer
+  - name: user_id
+    expression:
+      sql: user_id
+    datatype: Integer
+  - name: status
+    expression:
+      sql: status
+    datatype: String
+  - name: gender
+    expression:
+      sql: gender
+    datatype: String
+  - name: created_at
+    expression:
+      sql: created_at
+    datatype: DateTime
+  - name: shipped_at
+    expression:
+      sql: shipped_at
+    datatype: DateTime
+  - name: delivered_at
+    expression:
+      sql: delivered_at
+    datatype: DateTime
+  - name: num_of_item
+    expression:
+      sql: num_of_item
+    datatype: Integer
+  primary_key:
+  - order_id
+  nonportable_extensions:
+  - vendor_name: SLAYER
+    data:
+      version: 4
+      entity: orders
+      fingerprint: 215e5ce1066fbc5c34a55b52f97459512470d9c97d17032db6b6de5b94348f2c
+      kind: dataset
+      default_time_dimension: created_at
+      relationships:
+      - to: users
+        from_columns:
+        - user_id
+        to_columns:
+        - id
+        trusted: true
