@@ -79,3 +79,19 @@ On a Spark datasource every construct SLayer emits SHALL return the same value w
 
 - **WHEN** the dimension `length(skills)` reads a NULL list on Spark 3.5 and on Spark 4
 - **THEN** it is NULL on both
+
+### Requirement: Spark divides and rounds as every Tier-1 dialect does
+
+On Spark, `/`, `round` and `trunc` SHALL follow `Division and rounding follow Ossie's numeric semantics` as every Tier-1 dialect does, on Spark 3.5 and on Spark 4, a non-literal digits argument included, although Spark's own `round` accepts only a constant digit count and Spark has no numeric `trunc`. Databricks SHALL render the same SQL.
+
+#### Scenario: The numeric-semantics cases on Spark
+- **WHEN** the library matrix's division and rounding cases run on a live Spark 3.5 server and a live Spark 4 server
+- **THEN** every case returns its oracle value
+
+#### Scenario: A digits argument read from a column
+- **WHEN** the dimension `round(f, k - 1)` reads a DOUBLE `f` holding `2.5` and an INT `k` holding `1` on Spark 3.5 and on Spark 4
+- **THEN** it yields `3` on both and neither query fails
+
+#### Scenario: trunc to digits
+- **WHEN** the dimension `trunc(d, 2)` reads a DECIMAL `d` holding `1.239` and `-1.239` on Spark
+- **THEN** it yields `1.23` and `-1.23`

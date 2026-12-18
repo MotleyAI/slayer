@@ -17,15 +17,19 @@ workflow entry, the compliance page, the Tier-1 docs table and the specs' Tier-1
 - Spark and Databricks translate the whole portable library, including the regex and JSON functions
   and `TRY_CAST`.
 - Spark and Databricks run list fields, the list functions, array literals and casts, grouping by a
-  list, and `collect`.
+  list, `collect`, and `ARRAY_AGG` with SQL's meaning (NULL elements kept, which Spark's own
+  `array_agg` drops).
+- Decimals are exact on Spark and Databricks, a rounded quotient included; `/`, `round` and `trunc`
+  follow the Tier-1 numeric semantics, a digits argument read from a column included.
 - `median` and `percentile` are exact on Spark and Databricks. `percentile_disc` returns an observed
   value of any ordered type. `percentile_approx` uses the database's approximate percentile.
 - `MEDIAN` and `PERCENTILE_CONT` under `OVER` run on Spark and Databricks.
 - Time buckets, date parts, `date_diff`, `date_add` and integer sequences return the values every
   Tier-1 database returns.
 - Spark holds a time of day as canonical text. Databricks keeps refusing it.
-- Zone conversion renders on Spark, and a Spark `TIMESTAMP` column ingests as an instant. Databricks
-  keeps refusing a conversion.
+- Zone conversion renders on Spark, and a Spark `TIMESTAMP` column ingests as an instant; a stored
+  field keeps its stored type, as the frozen stored format requires, and still converts as an
+  instant. Databricks keeps refusing a conversion.
 - Spark enforces the statement timeout.
 - Spark's SQL is valid with ANSI mode on or off, on Spark 3.5 and on Spark 4. SLayer sets no session
   option other than the statement timeout and never reads Spark's version.
@@ -44,7 +48,9 @@ None.
 ### Modified Capabilities
 
 - `queries/scalar-functions`: Spark and Databricks translate the whole portable library; Spark's SQL
-  holds under both ANSI settings.
+  holds under both ANSI settings; Spark divides and rounds as every Tier-1 dialect does.
+- `aggregations/array-agg`: `ARRAY_AGG` runs on Spark and Databricks.
+- `queries/exact-decimals`: decimals are exact on Spark and Databricks.
 - `models/list-columns`: Spark and Databricks leave the databases that reject list constructs.
 - `aggregations/collect`: `collect` runs on Spark and Databricks.
 - `queries/list-functions`: the list functions have their one meaning on Spark.
@@ -63,10 +69,13 @@ None.
 - `tests/integration/test_integration_spark.py` and about 15 shared fixture modules that gain Spark
   seeding.
 - `tests/test_dev2169_dialect_library_support.py`, `tests/dialects/test_time_of_day_emission.py`,
-  `tests/golden/dev1934_dialect_hooks.json`: aligned with the new behaviour (approved).
+  `tests/golden/dev1934_dialect_hooks.json`, `tests/_array_agg_fixtures.py` (`REFUSING_DATABASES`):
+  aligned with the new behaviour (approved).
+- `tests/_exact_decimal_fixtures.py`, `tests/_array_agg_fixtures.py`: gain Spark seeding.
 - `.github/workflows/integration-spark.yml`, `.github/workflows/README.md`.
 - `docs/database-support.md`, `docs/configuration/datasources.md`, `docs/concepts/time.md`,
   `docs/upgrading/2.0.md`.
-- Existing Spark users: a `TIMESTAMP` column re-ingests as `DateTimeTz`; `median` and `percentile`
+- Existing Spark users: a `TIMESTAMP` column re-ingests as `DateTimeTz` (a stored field keeps
+  `DateTime` until then, and needs no storage upgrade); `median` and `percentile`
   change from approximate to exact; day and sub-day buckets change from NULL to their value.
 - No architecture model or arc42 edit. No new dependency.

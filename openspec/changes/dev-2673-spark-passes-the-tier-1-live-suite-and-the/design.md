@@ -65,6 +65,26 @@ Probed through the Thrift server with `beeline` on `apache/spark` 3.5.3, 3.5.10,
 | `information_schema` | absent | absent | absent |
 | `avg` / `sum` of `DECIMAL(12,2)` | `decimal(16,6)` / `decimal(22,2)` | same | same |
 
+Probed after the merge of main, on 3.5.10 and 4.3.0 only (4.0.5 and 4.1.4 not re-run):
+
+| Fact | 3.5.10 | 4.3.0 |
+|---|---|---|
+| `array_agg(x)` / `collect_list(x)` | drop NULL inputs | same |
+| `transform(collect_list(struct(x)), s -> s.x)` | keeps NULL elements and duplicates | same |
+| `transform(collect_set(struct(x)), s -> s.x)` | one NULL element | same |
+| `collect_list(…)` over no rows, or a group `FILTER` leaves empty | `[]` (a `size(…) = 0` guard gives NULL) | same |
+| `array_sort(arr, (l, r) -> …)` comparator over structs | orders by any keys, directions and NULL placement | same |
+| `7 / 2` | `3.5` | same |
+| `round` of a DECIMAL or DOUBLE tie, `round(x, -1)` | away from zero; negative digits work | same |
+| `round(x, k - 1)`, a non-constant digit count | refused (`NON_FOLDABLE_INPUT`) | same |
+| `round(2.5D, 400)`, `round(2.5D, -400)`, `round(1.25E307, 2)` | `2.5`, `0.0`, `1.25E307` | same |
+| `trunc(decimal, 2)` | refused: `trunc` takes a date | same |
+| `CAST(0.29D AS DECIMAL(38,9))`, a half-digit cast | `0.290000000`; half away from zero | same |
+| `DECIMAL(38,9) / DECIMAL(38,9)` | `decimal(38,6)`: scale cut to 6 | same |
+| `DECIMAL(38,9) * DECIMAL(38,9)` overflowing | NULL | error |
+| `1.5` beside a decimal | `decimal(2,1)`, the product a decimal | same |
+| `DECIMAL(12,2) % 3` | exact (`1.50`) | same |
+
 ## Goals / Non-Goals
 
 **Goals:** see proposal.md, What Changes.
@@ -80,6 +100,7 @@ Probed through the Thrift server with `beeline` on `apache/spark` 3.5.3, 3.5.10,
 - A `TIME` column in a catalog that can store one: none of the probed servers can.
 - `json_value` reading a Spark 4 `VARIANT` column natively.
 - A per-pull-request workflow.
+- Retyping a stored Spark field at load (decision 8): the stored format is frozen until Ossie 0.4.0.
 
 ## Decisions
 
@@ -102,7 +123,15 @@ Probed through the Thrift server with `beeline` on `apache/spark` 3.5.3, 3.5.10,
 7. **Time of day is canonical text on Spark.** No version stores or returns `TIME`; SQLite is the
    precedent. `(default)`
 8. **A Spark `TIMESTAMP` is an instant (`DateTimeTz`); SLayer's naive timestamps are `TIMESTAMP_NTZ`.**
-   The BigQuery precedent and system P12. `(default)`
+   The BigQuery precedent and system P12. `(default)` A stored field keeps its stored type: no
+   load-time retype and no SlayerModel version bump. Main's `models/stored-format` › The
+   format-freeze corpus loads with no migration requires a document stored in the 2.4 format to
+   load with its meaning until Ossie 0.4.0, and a retype of only 2.3-and-older stores would type one
+   field by store history. A stored `DateTime` field over `TIMESTAMP` still converts as an instant
+   (the dialect's `holds_instant` reads its `db_type`), and drift does not flag it (`DateTime` and
+   `DateTimeTz` share the temporal bucket). Alternatives: retype legacy stores only (inconsistent);
+   a new payload version that retypes (changes an accepted document's meaning, which the freeze
+   forbids). `(user)`
 9. **The statement timeout is the Thrift server's session setting, sent through the client's
    per-connection statement path.** Probed working on both lines. `(default)`, mechanism corrected by
    finding C5.
@@ -120,6 +149,28 @@ Probed through the Thrift server with `beeline` on `apache/spark` 3.5.3, 3.5.10,
 15. **Spark-specific behaviour is specified by ADDED requirements, and a MODIFIED requirement keeps its
     Tier-1 title,** so DEV-2676 can edit the Tier-1 lists without colliding with this change. `(default)`
 
+Decisions taken after merging main (DEV-2499, DEV-2664, DEV-2697 and DEV-2452 landed there):
+
+16. **`ARRAY_AGG` runs on the Spark family with SQL's meaning.** Spark's own `array_agg` drops NULLs,
+    so each input is wrapped in a struct (`collect_list`, `collect_set` for `DISTINCT`), a list
+    with no element is NULL, and an `ORDER BY` is a comparator `array_sort`. `tests/_array_agg_fixtures.py`
+    `REFUSING_DATABASES` loses Spark and Databricks. Alternative: keep refusing, with the reason
+    corrected to "drops NULL elements", against the brief (the engine can). `(user)`
+17. **Exact decimals on Spark**, live-tested by the shared decimal scenarios. Spark's division cuts a
+    wide quotient's scale to 6, so the family renders a rounded quotient with operands typed so its
+    scale reaches `n + 10` whenever the digits fit 38; past 38 Spark cuts fractional digits, as
+    `queries/exact-decimals` already documents for Trino and SQL Server. No session option
+    (decision 5). `(default)`, envelope narrowed by finding C8
+18. **A non-constant `round` digit count, and numeric `trunc`, are emulated** on the family, as
+    MySQL and Snowflake emulate a tie-safe round, since Spark's `round` takes only a constant and
+    `trunc` takes only a date. `(default)`
+19. **A decimal overflow keeps the server's behaviour** (NULL on 3.5, an error on 4.x), per decision
+    5, and the docs' Spark caveats name it. `(default)`
+20. **The repeated-order-key fix (DEV-2677) gets no Spark live test here:** it runs live only on SQL
+    Server and in the Ossie gate, whose Spark provider is DEV-2676. `(default)`
+21. **The Spark suite's deprecated key spellings are respelled** (`source`, a dataset `primary_key`,
+    `filters`), as main did in every other suite. `(default)`
+
 Codex findings on the plan, all folded:
 
 - **C1** A two-version matrix can pass with every test skipped. The suite uses `skip_unavailable`
@@ -128,7 +179,8 @@ Codex findings on the plan, all folded:
 - **C2** Text time of day covers every path: literals, casts, parts, comparisons, `min` / `max` /
   `first` / `last`, result cells and reading a stored time-text column. `(codex)`
 - **C3** Zone conversion includes reflection: `TIMESTAMP` classified as an instant at ingestion, a
-  stored `DateTime` field retyped at load, naive values seeded and read as `TIMESTAMP_NTZ`. `(codex)`
+  stored `DateTime` field over `TIMESTAMP` converted as an instant (no longer retyped at load,
+  decision 8), naive values seeded and read as `TIMESTAMP_NTZ`. `(codex)`
 - **C4** The family class holds grammar only. Spark's system-schema rule, name comparison, time of
   day, zone conversion and timeout stay on `SparkDialect`; Databricks' `information_schema` rule stays
   on `DatabricksDialect`. A unit test pins Databricks' reflection settings and refusals. `(codex)`
@@ -139,6 +191,31 @@ Codex findings on the plan, all folded:
   correlated `explode` subquery is an internal error on 3.5. `(codex)`
 - **C7** Spark's reserved keywords are found by the live probe and committed to the static keyword
   set and its test; nothing is read from a connection at run time. `(codex)`
+
+Codex findings on the post-merge revision:
+
+- **C8** A quotient carried to `n + 10` digits cannot fit every operand precision within 38 digits.
+  The requirement holds where the digits fit, Spark cuts past 38 as Trino and SQL Server do, and
+  the docs say so; the live group asserts every `Decimal` cell arrives as a decimal. `(codex)`
+- **C9** `ARRAY_AGG` on Spark needs cases beyond the shared group: DATE, DECIMAL and TIMESTAMP
+  elements, an `ORDER BY` over a DATE key, `length` / `contains` over the result, and the result as
+  a later stage's list column. `(codex)`
+- **C10** The `round` emulation reuses the base tie-safe round (`exact_tie_round`) as MySQL and
+  Snowflake do; the matrix's ±400-digit and near-DOUBLE-max cases are its acceptance. `(codex)`
+- **C11** Removing the stored retype restores main's `instant_field_migration.py` exactly, keeping
+  BigQuery's v31 typing; the base `instant_fields_since` hook is this change's own and goes.
+  `(codex)`
+- **C12** A stored `DateTime` field over `TIMESTAMP` is also tested under a zoned filter, by
+  `validate-datasets` (no finding) and by re-ingest (retyped `DateTimeTz`, as ingestion re-types an
+  instant column today). `(codex)`
+- **C13** The deprecated-key respelling is mechanical, so it has no fail-first test. `(codex)`
+- Rejected (codex): the `ARRAY_AGG` MODIFIED delta "omits" the list-input, wire, `OVER`,
+  model-defined and strict-conformance rules. Those are separate requirements of
+  `aggregations/array-agg`, which the delta leaves untouched; the modified requirement is copied in
+  full.
+- Rejected (codex): `length(ARRAY_AGG(status))` should be 4. Main's spec makes the list functions
+  read a list's non-NULL element set (`queries/list-functions`), so 2 is right, and Spark returns 2
+  (probed).
 
 ## Risks / Trade-offs
 

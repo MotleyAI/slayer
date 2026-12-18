@@ -36,15 +36,15 @@ Zone conversion SHALL render on SQLite, DuckDB, Postgres, MySQL, ClickHouse, SQL
 
 ### Requirement: A Spark TIMESTAMP column is an instant
 
-Ingestion, drift validation and a statement's column-type probe SHALL type a Spark `TIMESTAMP` or `TIMESTAMP_LTZ` column as `DateTimeTz` and a `TIMESTAMP_NTZ` column as `DateTime`. A stored `DateTime` field whose `db_type` is `TIMESTAMP` or `TIMESTAMP_LTZ` on a Spark datasource SHALL load as `DateTimeTz`. A naive timestamp SLayer itself produces on Spark — a literal, a cast, a bucket, a spine value, a converted read — SHALL be a `TIMESTAMP_NTZ`. Databricks SHALL type these columns as it did before this change.
+Ingestion, drift validation and a statement's column-type probe SHALL type a Spark `TIMESTAMP` or `TIMESTAMP_LTZ` column as `DateTimeTz` and a `TIMESTAMP_NTZ` column as `DateTime`. A stored field SHALL keep its stored type (`models/stored-format` › The format-freeze corpus loads with no migration); a stored `DateTime` field whose `db_type` is `TIMESTAMP` or `TIMESTAMP_LTZ` on a Spark datasource SHALL hold instants, converted as an instant under a zone, and SHALL NOT be drift. A naive timestamp SLayer itself produces on Spark — a literal, a cast, a bucket, a spine value, a converted read — SHALL be a `TIMESTAMP_NTZ`. Databricks SHALL type these columns as it did before this change.
 
 #### Scenario: Ingested types
 - **WHEN** a Spark table with a `TIMESTAMP` column `paid_at` and a `TIMESTAMP_NTZ` column `ordered_at` is ingested
 - **THEN** `paid_at` is `DateTimeTz` and `ordered_at` is `DateTime`
 
-#### Scenario: A stored field loads as an instant
-- **WHEN** a dataset stored before this change types `paid_at` as `DateTime` with `db_type: TIMESTAMP` on a Spark datasource, and it is loaded
-- **THEN** the loaded field is `DateTimeTz`, and the stored document is unchanged
+#### Scenario: A stored field keeps its type and converts as an instant
+- **WHEN** a dataset stored before this change, in the current format and in a 2.3 store, types `paid_at` as `DateTime` with `db_type: TIMESTAMP` on a Spark datasource, and a query with `time_zone: America/New_York` buckets it by day
+- **THEN** the loaded field is `DateTime` in both stores, the stored document is unchanged, the read is converted as an instant, and drift validation reports no finding for it
 
 #### Scenario: A query without a zone is unchanged
 - **WHEN** a query with no `time_zone` groups by `paid_at` on Spark
