@@ -26,37 +26,37 @@ All in `tests/test_ci_workflows.py` unless named. They read the workflow YAML; n
 
 ## 2. Workflows
 
-- [ ] 2.1 `ci.yml`: add `needs: tiers` and the guard to `lint`, `type-check` and `bigquery-gate`; leave the
+- [x] 2.1 `ci.yml`: add `needs: tiers` and the guard to `lint`, `type-check` and `bigquery-gate`; leave the
       triggers, `bigquery-example`, `tiers` and `tree-tested` as they are. Verify 1.1–1.3 pass.
-- [ ] 2.2 `ci.yml`: remove the `sqlglot-latest` job and its comment; bring the comments that describe the push run
+- [x] 2.2 `ci.yml`: remove the `sqlglot-latest` job and its comment; bring the comments that describe the push run
       in line (the `tiers` comment, `record-tested-tree`, `tree-tested`, the BigQuery gate). Verify 1.4 passes.
-- [ ] 2.3 `nightly.yml`: add the `sqlglot-latest` job with the steps it has in `ci.yml` today, `needs: changes` and
+- [x] 2.3 `nightly.yml`: add the `sqlglot-latest` job with the steps it has in `ci.yml` today, `needs: changes` and
       the schedule / dispatch / paths condition; add the `gate sqlglot-latest …` line and the output to `changes`;
       update the header comment. Verify 1.5–1.7 pass.
-- [ ] 2.4 Check `tests/test_dev2394_agg_shapes.py` and `tests/_dev2394_fixtures.py`: their mentions of "the
+- [x] 2.4 Check `tests/test_dev2394_agg_shapes.py` and `tests/_dev2394_fixtures.py`: their mentions of "the
       sqlglot-latest CI job" stay true (the job keeps its name); change nothing unless one names `ci.yml`.
 
 ## 3. README (`.github/workflows/README.md`)
 
-- [ ] 3.1 Add a section "What a push to `main` runs": the rule (recorded → only `tiers` and `tree-tested`;
+- [x] 3.1 Add a section "What a push to `main` runs": the rule (recorded → only `tiers` and `tree-tested`;
       unrecorded → full tier, `lint`, `type-check`, BigQuery), the three ways a tree arrives unrecorded, and that
       the guard fails open when `tiers` fails. Verify by reading it against `ci.yml`.
-- [ ] 3.2 "What runs when": the `ci.yml` row (jobs without `sqlglot-latest`; gating names the push guard) and the
+- [x] 3.2 "What runs when": the `ci.yml` row (jobs without `sqlglot-latest`; gating names the push guard) and the
       `nightly.yml` row (adds `sqlglot-latest`, path-gated on PRs). Verify
       `test_the_ci_description_names_every_workflow` passes.
-- [ ] 3.3 Invariants and exceptions: "No work twice on one tree" covers the non-tier jobs on `main`; the fork-PR
+- [x] 3.3 Invariants and exceptions: "No work twice on one tree" covers the non-tier jobs on `main`; the fork-PR
       exception says its tree runs the full tier, `lint`, `type-check` and BigQuery again on `main`.
-- [ ] 3.4 Merge gate: `lint` needs `tiers` and is skipped on a PR only by cancellation. Tested-tree key: an
+- [x] 3.4 Merge gate: `lint` needs `tiers` and is skipped on a PR only by cancellation. Tested-tree key: an
       up-to-date merge has the same tree and runs only `tiers` and `tree-tested`. Tier rules: rule 2's wording
       matches the push run.
-- [ ] 3.5 Traps: venv caches are saved from `main` only, and a recorded merge saves none; after a lock change PR
+- [x] 3.5 Traps: venv caches are saved from `main` only, and a recorded merge saves none; after a lock change PR
       jobs miss the cache until the next scheduled run on `main` (design.md decision 7).
 
 ## 4. Gates
 
-- [ ] 4.1 Run `tests/test_ci_workflows.py`, `tests/test_expensive_ci_gate.py`, `tests/test_ossie_schema_drift.py`
+- [x] 4.1 Run `tests/test_ci_workflows.py`, `tests/test_expensive_ci_gate.py`, `tests/test_ossie_schema_drift.py`
       and whatever else `la-affected-tests --base main` prints; verify all pass.
-- [ ] 4.2 Run `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` and `poetry run la-arch-check`;
+- [x] 4.2 Run `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` and `poetry run la-arch-check`;
       verify no new finding.
 - [ ] 4.3 After the push, check this PR's own runs: `lint`, `type-check` and `bigquery-gate` start after `tiers`
       and run; `sqlglot-latest` runs in the `Nightly tier` workflow (the PR changes `nightly.yml`) and is absent
