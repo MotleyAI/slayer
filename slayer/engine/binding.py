@@ -62,7 +62,7 @@ from slayer.core.enums import (
     normalize_aggregation_name,
 )
 from slayer.core.aggregation_eligibility import AggregationEligibility
-from slayer.core.direction import rank_direction, with_direction_kwarg
+from slayer.core.direction import RANK_ORDER_KWARGS, SORT_ITEMS, sort_item_outside_order_by, with_direction_kwarg
 from slayer.core.enums import RANK_FAMILY_TRANSFORMS, TRANSFORM_POSITIONAL_KWARGS
 from slayer.core.granularity import CustomGranularity, Granularity, resolve_granularity, unknown_granularity_message
 from slayer.core.refs import EXPRESSION_SOURCE_KINDS, key_display
@@ -154,6 +154,8 @@ from slayer.core.syntax import (
     aggregation_reading,
     canonical_metric_text,
     classify_arguments,
+    RankSortKeys,
+    rank_sort_keys,
     comparison_hint,
     dotted_quoting,
     drop_root_qualifier,
@@ -492,7 +494,8 @@ def _provenance_fields(key: ValueKey) -> Iterator[FieldKey | FieldSqlKey]:
         if normalize_aggregation_name(key.agg) in OBSERVED_VALUE_AGGREGATIONS:
             yield from _provenance_fields(key.source)
     elif isinstance(key, TransformKey):
-        yield from _provenance_fields(key.input)
+        for o in key.operands:
+            yield from _provenance_fields(o)
     else:
         for c in key.children():
             yield from _provenance_fields(c)
@@ -2184,6 +2187,8 @@ def _bind_agg_call(
 ) -> AggregateKey | TransformKey | TimeTruncKey:
     """Bind an ``AggCall``, its interior read from its own frame (semantics Axiom 2.6), never routed through the
     query's population."""
+    if parsed.agg.lower() in SORT_ITEMS:
+        raise sort_item_outside_order_by(written=canonical_metric_text(parsed))
     frame = _aggregation_frame(parsed, scope=scope, bundle=bundle, metric_ctx=metric_ctx)
     if frame is None:
         return _bind_agg_call_in(
@@ -2961,16 +2966,21 @@ def _bind_transform(
     stray = next((a.name for a in parsed.args if isinstance(a, NamedArg)
                   and match_name(name=a.name, declared=parameters, quoted=False) is None), None)
     positional, keywords = classify_arguments((parsed.input, *parsed.args), parameters=parameters, call=parsed.op)
-    if not positional:
-        raise TransformArgumentError(summary=f"Transform {parsed.op!r} requires the value to transform first.")
-    inp = _bind_transform_input(
-        positional[0], scope=scope, bundle=bundle, names=names,
-        metric_ctx=metric_ctx,
-    )
-    return _bind_transform_params(
-        op=parsed.op, inp=inp, args=positional[1:], kwargs=(*parsed.kwargs, *keywords),
+    kwargs = (*parsed.kwargs, *keywords)
+    if parsed.op not in RANK_FAMILY_TRANSFORMS:
+        if not positional:
+            raise TransformArgumentError(summary=f"Transform {parsed.op!r} requires the value to transform first.")
+        sort = RankSortKeys(values=positional[:1], descending=())
+    else:
+        sort = rank_sort_keys(op=parsed.op, value=positional[0] if positional else None, keywords=kwargs)
+        kwargs = tuple((k, v) for k, v in kwargs if k not in RANK_ORDER_KWARGS)
+    first, *later = (_bind_transform_input(v, scope=scope, bundle=bundle, names=names, metric_ctx=metric_ctx)
+                     for v in sort.values)
+    key = _bind_transform_params(
+        op=parsed.op, inp=first, args=positional[1:], kwargs=kwargs,
         scope=scope, bundle=bundle, names=names, metric_ctx=metric_ctx, stray=stray,
     )
+    return key.model_copy(update={"order": tuple(later), "descending": sort.descending}) if sort.descending else key
 
 
 def _stray_hint(op: str, stray: Optional[str]) -> str:
@@ -2984,7 +2994,7 @@ def _stray_hint(op: str, stray: Optional[str]) -> str:
 def _transform_parameters(op: str) -> frozenset[str]:
     """The keyword names transform ``op`` takes."""
     names = _TRANSFORM_KWARG_RULES.get(op, frozenset()) | frozenset(TRANSFORM_POSITIONAL_KWARGS.get(op, ()))
-    return names | {"partition_by", "direction"} if op in RANK_FAMILY_TRANSFORMS else names
+    return names | {"partition_by", *RANK_ORDER_KWARGS} if op in RANK_FAMILY_TRANSFORMS else names
 
 
 def _bind_transform_input(
@@ -3018,17 +3028,12 @@ def _bind_transform_params(
     advertised = with_direction_kwarg(
         op=op, accepted=allowed_kwargs | {"partition_by"} if rank_family else allowed_kwargs,
     )
-    direction_value: object = _NOT_SCALAR
     for k, v in [*positional_pairs, *kwargs]:
         if k == "partition_by" and rank_family:
             partition_keys = _bind_partition_keys(
                 value=v, scope=scope.grain_scope, bundle=_grain_bundle(scope=scope, bundle=bundle),
                 names=names, metric_ctx=metric_ctx,
             )
-            continue
-        if k == "direction" and rank_family:
-            seen_kwargs.add(k)
-            direction_value = _fold_to_scalar(v)
             continue
         if k not in allowed_kwargs:
             raise TransformArgumentError(
@@ -3045,9 +3050,6 @@ def _bind_transform_params(
                 f"{type(v).__name__}.{_stray_hint(op, stray)}"
             )
         bound_kwargs.append((k, scalar))
-    direction = rank_direction(op=op, given="direction" in seen_kwargs, value=direction_value)
-    if direction is not None:
-        bound_kwargs.append(("direction", direction))
     bound_kwargs = _apply_transform_kwarg_defaults(
         op=op, kwargs=bound_kwargs, seen=seen_kwargs,
     )

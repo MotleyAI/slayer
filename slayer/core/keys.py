@@ -823,12 +823,15 @@ def reroot_aggregate_key(
 class TransformKey(_FrozenKey, frozen=True):
     """Identity for a transform slot (window / temporal operator over a value).
 
-    ``input`` is the operated-on value. ``partition_keys`` is order-independent;
+    ``input`` is the operated-on value (a rank's first sort key), ``order`` a rank's later sort keys and
+    ``descending`` one flag per sort key (both empty off the rank family). ``partition_keys`` is order-independent;
     ``time_key`` is the sort dimension for time-ordered transforms.
     """
 
     op: str
     input: "ValueKey"
+    order: Tuple["ValueKey", ...] = ()
+    descending: Tuple[bool, ...] = ()
     args: Tuple[Scalar, ...] = ()
     # A ``time_shift`` unit resolves to its datasource definition when custom.
     kwargs: Tuple[Tuple[str, Scalar | CustomGranularity], ...] = ()
@@ -844,9 +847,14 @@ class TransformKey(_FrozenKey, frozen=True):
     def phase(self) -> Phase:
         return Phase.POST
 
+    @property
+    def operands(self) -> Tuple["ValueKey", ...]:
+        """Every value the transform reads in its cells: the input, then a rank's later sort keys."""
+        return (self.input, *self.order)
+
     def children(self) -> Tuple["ValueKey", ...]:
         # args/kwargs are scalar-only, never children.
-        embedded = [self.input, *self.partition_keys]
+        embedded = [*self.operands, *self.partition_keys]
         if self.time_key is not None:
             embedded.append(self.time_key)
         return tuple(embedded)
@@ -857,6 +865,7 @@ class TransformKey(_FrozenKey, frozen=True):
         m = _ChildMapper(fn)
         update = {
             "input": m(self.input),
+            "order": tuple(m(o) for o in self.order),
             "partition_keys": Grain.of(m(p) for p in self.partition_keys),
             "time_key": None if self.time_key is None else m(self.time_key),
         }
@@ -867,6 +876,8 @@ class TransformKey(_FrozenKey, frozen=True):
             "TransformKey",
             self.op,
             self.input,
+            self.order,
+            self.descending,
             _typed_args(self.args),
             _typed_kwargs(self.kwargs),
             self.partition_keys,
@@ -879,6 +890,8 @@ class TransformKey(_FrozenKey, frozen=True):
         return (
             self.op == other.op
             and self.input == other.input
+            and self.order == other.order
+            and self.descending == other.descending
             and _typed_args(self.args) == _typed_args(other.args)
             and _typed_kwargs(self.kwargs) == _typed_kwargs(other.kwargs)
             and self.partition_keys == other.partition_keys
@@ -1031,7 +1044,7 @@ def reads_query_window(key: "ValueKey") -> bool:
 
 def transform_operands(key: "TransformKey | WindowKey") -> Tuple["ValueKey", ...]:
     """The values a transform reads in its cells: a transform's input, a window's arguments, filter and keys."""
-    return (key.input,) if isinstance(key, TransformKey) else key.children()
+    return key.operands if isinstance(key, TransformKey) else key.children()
 
 
 def cell_read_keys(key: object) -> Tuple["ValueKey", ...]:
@@ -1532,12 +1545,23 @@ def transform_operand_grain(
 ) -> Grain:
     """A transform input's operand grain (Axioms 11.1, 11.5), recursive.
     Without an aggregate over rows, row leaves sit at the query grain."""
-    if any(isinstance(k, AggregateKey) and not is_reaggregation_key(k) for k in walk_value_keys(input)):
-        return _operand_grain(input, query_grain=query_grain, active_bucket=active_bucket, leaf_grain=None)
-    grain = _operand_grain(input, query_grain=query_grain, active_bucket=active_bucket, leaf_grain=query_grain)
+    return operands_grain((input,), query_grain=query_grain, active_bucket=active_bucket)
+
+
+def operands_grain(
+    operands: Sequence[ValueKey], *, query_grain: Grain, active_bucket: Optional[ValueKey],
+) -> Grain:
+    """The operand grain of values read together (a rank's sort keys): the union over each, judged as one input."""
+    keys = [k for o in operands for k in walk_value_keys(o)]
+    over_rows = any(isinstance(k, AggregateKey) and not is_reaggregation_key(k) for k in keys)
+    grain = Grain.EMPTY
+    for o in operands:
+        grain = grain | _operand_grain(o, query_grain=query_grain, active_bucket=active_bucket,
+                                       leaf_grain=None if over_rows else query_grain)
+    if over_rows:
+        return grain
     # Literal-only: nothing grained, so the query-grain identity (Axiom 11.1).
-    grained = any(isinstance(k, (TransformKey, FieldKey, FieldSqlKey, TimeTruncKey)) or is_transform(k)
-                  for k in walk_value_keys(input))
+    grained = any(isinstance(k, (TransformKey, FieldKey, FieldSqlKey, TimeTruncKey)) or is_transform(k) for k in keys)
     return query_grain if grain.is_empty and not grained else grain
 
 
@@ -1554,7 +1578,7 @@ def window_operand_grain(key: "WindowKey", *, query_grain: Grain, active_bucket:
 def _transform_grain(key: "TransformKey | WindowKey", *, query_grain: Grain, active_bucket: Optional[ValueKey]) -> Grain:
     """A transform's operand grain: its input's, or a measure-level window's operands'."""
     if isinstance(key, TransformKey):
-        return transform_operand_grain(key.input, query_grain=query_grain, active_bucket=active_bucket)
+        return operands_grain(key.operands, query_grain=query_grain, active_bucket=active_bucket)
     return window_operand_grain(key, query_grain=query_grain, active_bucket=active_bucket)
 
 
@@ -1573,7 +1597,7 @@ def _operand_grain(
             return grain | {active_bucket}
         return grain
     if isinstance(k, TransformKey):
-        return transform_operand_grain(k.input, query_grain=query_grain, active_bucket=active_bucket)
+        return operands_grain(k.operands, query_grain=query_grain, active_bucket=active_bucket)
     if isinstance(k, WindowKey) and is_transform(k):
         return window_operand_grain(k, query_grain=query_grain, active_bucket=active_bucket)
     if is_row_leaf(k):
@@ -1755,6 +1779,7 @@ def compose_frame(
     if isinstance(key, TransformKey):
         return cast(_RerootableT, key.model_copy(update={
             "input": compose_frame(key.input, frame=frame, host_path=host_path),
+            "order": tuple(compose_frame(o, frame=frame, host_path=host_path) for o in key.order),
             "partition_keys": Grain.of(_composed_grain(p, frame=frame, host_path=host_path) for p in key.partition_keys),
             "time_key": None if key.time_key is None else _composed_grain(key.time_key, frame=frame, host_path=host_path),
         }))
@@ -3084,6 +3109,7 @@ class _NestedGrains(BaseModel):
             return node.map_children(operand)
         return node.model_copy(update={
             "input": operand(node.input),
+            "order": tuple(operand(o) for o in node.order),
             "time_key": None if node.time_key is None else operand(node.time_key),
             "partition_keys": self._keys(node.partition_keys),
         })
@@ -3253,7 +3279,8 @@ def map_child_edges(key: ValueKey, fn: Callable[["ValueKey", EdgeRole], "ValueKe
         operand, coordinates = _ChildMapper(lambda c: fn(c, EdgeRole.OPERAND)), _ChildMapper(
             lambda c: fn(c, EdgeRole.COORDINATE))
         update = {
-            "input": operand(key.input), "partition_keys": Grain.of(coordinates(c) for c in key.partition_keys),
+            "input": operand(key.input), "order": tuple(operand(o) for o in key.order),
+            "partition_keys": Grain.of(coordinates(c) for c in key.partition_keys),
             "time_key": None if key.time_key is None else coordinates(key.time_key),
         }
         return key.model_copy(update=update) if operand.changed or coordinates.changed else key

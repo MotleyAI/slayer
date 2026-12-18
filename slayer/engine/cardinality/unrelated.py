@@ -149,7 +149,8 @@ class ProductSides:
                 yield from self._walk(child, inputs=True)
 
     def _walk_transform(self, node: TransformKey, *, inputs: bool) -> Iterator[Tuple[ValueKey, str]]:
-        yield from self._walk(node.input, inputs=inputs)
+        for o in node.operands:
+            yield from self._walk(o, inputs=inputs)
         for k in (*node.partition_keys, node.time_key):
             if k is not None:
                 yield from self._walk(k, inputs=False)
