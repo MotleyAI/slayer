@@ -214,7 +214,8 @@ A field or metric of a valid document whose expression SLayer cannot evaluate ye
 - a model-scoped metric reading a field unqualified or outside an aggregate, an aggregate being a built-in aggregate call, `AGG(d.m)`, or a call to an aggregation a dataset of the document declares, recognised by its written name (compared without case); a call named like a library function is that aggregation only where the dataset owning its value declares it, and the library function elsewhere;
 - a dataset-scoped or model-scoped metric calling an aggregation that a dataset of the document declares, where the dataset owning the aggregated value does not declare it, or declares it only ambiguously by case. Its reason names the aggregation and that dataset;
 - a model-scoped metric applying an aggregation a dataset of the document declares under `OVER`. Its reason is the one a query reading it gives;
-- an expression whose runnable form SLayer's expression reader cannot parse (for example parentheses nested past the reader's depth limit);
+- a dataset-scoped or model-scoped metric whose runnable form calls a function SLayer does not know: neither built in, nor a library function, nor an aggregation a dataset of the document declares, at any depth of the expression. The runnable form is the text the load runs: its portable `sql`, a target-native entry, its load translation, or the text a `SLAYER` entry restores or holds. Its reason SHALL be `calls <name>, which SLayer does not know`, naming each such function as written, the reason the load translation gives a candidate it skips for the same call. For a model-scoped metric this reason SHALL take precedence over reading a field outside an aggregate. No such warning SHALL be given for a call whose aggregated value reads a dataset outside the document, whose declarations the load cannot see;
+- an expression whose runnable form SLayer's expression reader cannot parse (for example parentheses nested past the reader's depth limit). A call the reader refuses as an unknown function takes the reason above instead;
 - a dataset-scoped metric that evaluates a measure of its dataset's source with `AGG(source.measure)`, where the dataset's engine or source is not a supported measure relation (`compatibility/measure-relation-sources`). Its reason names the engine or the unsupported source form. Ossie requires a consumer to reject `AGG` on a column that is not a measure, and never to replace it with an ordinary aggregate;
 - a dataset-scoped metric whose only runnable form is a non-portable entry qualifying a name by another dataset or by a name the document does not declare (Ossie makes such an entry a warning, not an error);
 - an expression with no form it runs on the datasource and no candidate left after the load translation's skips (written only in dialects SLayer cannot read, such as `DAX` or `MDX`, or only in entries whose translation is skipped). Its warning SHALL name each dialect the expression carries, the datasource's dialect and why each candidate was skipped;
@@ -295,6 +296,34 @@ A window function SHALL NOT make an entity one SLayer cannot evaluate: a windowe
 #### Scenario: Saving a dataset metric calling an aggregation its dataset does not declare is refused
 - **WHEN** dataset `customers` declares `doubled_total` and `orders` declares none, and the dataset metric `dt` with expression `doubled_total(amount)` is added to `orders`, once through a dataset tool and once through the storage API's dataset save
 - **THEN** each save fails with the typed error naming `dt`, `doubled_total` and `orders`, and the stored document is unchanged
+
+#### Scenario: A metric calling a function SLayer does not know loads not evaluable
+- **WHEN** a document on a SQLite or a DuckDB datasource, over the shop seed, where no dataset declares `foo` or `bar`, has dataset `orders` hold the dataset metrics `unk` (`foo(amount)`), `upper_unk` (`FOO(amount)`), `nested_unk` (`SUM(foo(amount))`), `empty_unk` (`foo()`) and `two_unk` (`foo(amount) + bar(amount)`), beside the model-scoped metric `munk` (`foo(orders.amount)`)
+- **THEN** the document loads; `inspect` shows the warning `calls foo, which SLayer does not know` on `orders.unk`, `orders.nested_unk`, `orders.empty_unk` and `munk`, `calls FOO, which SLayer does not know` on `orders.upper_unk`, and `calls foo, bar, which SLayer does not know` on `orders.two_unk`; `slayer import-osi` reports each as not evaluable; a query reading any of them fails with a typed error naming that metric and its reason; and a query of `sum(orders.amount)` returns 650
+
+#### Scenario: The reason is the load translation's
+- **WHEN** a document's dataset metric `tr` has no `sql` and only the entry `{dialect: ANSI_SQL, expression: "foo(amount)"}`, beside the dataset metric `unk` with `sql` `foo(amount)`
+- **THEN** `inspect` shows on `orders.tr` a warning naming the skipped candidate with the reason `calls foo, which SLayer does not know`, and on `orders.unk` exactly that reason
+
+#### Scenario: The text the load runs is the one judged
+- **WHEN** a document on a SQLite or a DuckDB datasource, over the shop seed, has the dataset metric `p` with `sql` `SUM(amount)` and the entry `{dialect: SNOWFLAKE, expression: "foo(amount)"}`, the dataset metric `n` with no `sql` and only the entry `{dialect: <the datasource's dialect>, expression: "foo(amount)"}`, and the model-scoped metrics `held` (`foo(orders.amount)`, held only in the document's `SLAYER` entry) and `restored` (core text `SUM(orders.amount)`, whose matching `SLAYER` entry restores `foo(orders.amount)`)
+- **THEN** `p` loads with no warning and a query reading it returns 650; `n` loads with a warning naming its entry and the reason `calls foo, which SLayer does not know`; and `held` and `restored` load with the warning `calls foo, which SLayer does not know`
+
+#### Scenario: A metric over another model's dataset gets no unknown-function warning
+- **WHEN** dataset `orders` of a document relates, through a `SLAYER` relationship, to dataset `ext` of another document that declares the aggregation `foo`, and holds the dataset metric `x` (`foo(ext.amount)`)
+- **THEN** `orders.x` loads with no warning naming `foo`
+
+#### Scenario: Saving a metric calling a function SLayer does not know is refused
+- **WHEN** the dataset metric `unk` with expression `foo(amount)` is added to dataset `orders`, where no dataset declares `foo`, once through a dataset tool and once through the storage API's dataset save
+- **THEN** each save fails with the typed error naming `unk` and the reason `calls foo, which SLayer does not know`, and the stored document is unchanged
+
+#### Scenario: An unrelated edit keeps a metric calling a function SLayer does not know
+- **WHEN** a dataset tool edits the description of field `orders.order_id` in a document whose dataset metric `orders.unk` is `foo(amount)` and no dataset declares `foo`
+- **THEN** the save succeeds, and the document text keeps `unk` unchanged
+
+#### Scenario: A whole-document save keeps a metric calling a function SLayer does not know
+- **WHEN** a document whose dataset metric `orders.unk` is `foo(amount)` and whose model-scoped metric `munk` is `foo(orders.amount)` is saved as whole-document text
+- **THEN** the save succeeds, and the document loads with the warning `calls foo, which SLayer does not know` on `orders.unk` and `munk`
 
 ### Requirement: Dataset and model-scoped metric names are unique per datasource
 Within one datasource, dataset names SHALL be unique across all documents and standalone datasets together, and model-scoped metric names SHALL be unique across all documents; a model-scoped metric name SHALL NOT equal a dataset name. Names SHALL compare as `queries/identifier-case` specifies. A save that would introduce a duplicate SHALL be refused with a typed error naming both owners. When stored files collide, the colliding entity SHALL be unloadable in every owner, and so SHALL every entity of the same document that depends on it (a relationship to or from it, a metric reading it), each with a diagnostic naming the cause; every other entity SHALL load. Nothing SHALL silently win a collision.
