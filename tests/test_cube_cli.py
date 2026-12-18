@@ -72,7 +72,9 @@ def test_a_fresh_import_with_a_cross_dataset_view_field_reloads_quietly(tmp_path
         warnings.simplefilter("always")
         view = run_sync(YAMLStorage(base_dir=str(storage_dir)).get_dataset("orders_overview", data_source="cube_ds"))
     assert view is not None
-    assert view.get_field("customers_region").expression == "customers.region"
+    region = view.get_field("customers_region")
+    assert region is not None
+    assert region.expression == "customers.region"
     noisy = [str(w.message) for w in caught
              if issubclass(w.category, (DeprecatedInputFutureWarning, SlayerStoredUpgradeNeededWarning))]
     assert noisy == []

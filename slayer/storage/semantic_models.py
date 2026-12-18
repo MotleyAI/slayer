@@ -506,11 +506,11 @@ def _decomposed_data(data: Any, *, name: str, data_source: str, ds_type: str | N
     """``data`` decomposed; ``stored``: read as a stored document, whose older spellings convert silently."""
     with migrating_document(name, stored=stored):
         return _decomposition_of(data, name=name, data_source=data_source, ds_type=ds_type,
-                                           granularities=granularities)
+                                 granularities=granularities)
 
 
 def _decomposition_of(data: Any, *, name: str, data_source: str, ds_type: str | None,
-                                granularities: tuple[str, ...]) -> Decomposition:
+                      granularities: tuple[str, ...]) -> Decomposition:
     defined = {granularity_key(g.name): g for g in map(CustomGranularity.model_validate_json, granularities)}
     conflicts = expression_key_conflicts(data)
     if conflicts:
