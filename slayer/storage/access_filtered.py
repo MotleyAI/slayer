@@ -602,6 +602,16 @@ class AccessFilteredStorage(StorageBackend):
         dataset = (await self._view()).datasets.get(target) if target is not None else None
         return dataset.model_copy(deep=True) if dataset is not None else None
 
+    async def load_datasets(self, *, data_source: str | None = None, exclude: str | None = None) -> Loaded[SlayerDataset]:
+        if self._bypass:
+            return await self._inner.load_datasets(data_source=data_source, exclude=exclude)
+        return await super().load_datasets(data_source=data_source, exclude=exclude)
+
+    async def _peers(self, *, data_source: str | None, exclude: str | None = None) -> Loaded[SlayerDataset]:
+        if self._bypass:
+            return await self._inner._peers(data_source=data_source, exclude=exclude)
+        return await super()._peers(data_source=data_source, exclude=exclude)
+
     async def _load_raw_dataset_dict(self, *, name: str, data_source: str) -> dict | None:
         if self._bypass:
             return await self._inner._load_raw_dataset_dict(name=name, data_source=data_source)

@@ -14,10 +14,11 @@ import pytest
 
 from slayer.embeddings.models import Embedding
 from slayer.help import builtin_catalog
+from slayer.memories.help_rows import without_help_rows
 from slayer.storage.base import StorageBackend
 from tests._cli_inprocess import run_cli_in_process
 from tests._deprecated_input_helpers import recorded
-from tests._help_fixtures import mcp_call, stub_embeddings, tail, topic
+from tests._help_fixtures import mcp_call, stub_embeddings, tail, topic, warehouse
 from tests._read_only_storage_fixtures import changed, seed_store, snapshot, store_path, store_root, writable
 from tests._storage_upgrade_cli import upgrade
 
@@ -138,3 +139,11 @@ class TestRenamedTopics:
             assert await upgraded.get_memory_row(memory_id) is None, memory_id
             assert await upgraded.get_embedding(canonical_id=f"memory:{memory_id}",
                                                 embedding_model_name=MODEL) is None, memory_id
+
+
+async def test_the_view_keeps_documents_that_fail_to_load(tmp_path: Path) -> None:
+    storage = await warehouse(tmp_path)
+    await storage.create_semantic_model(data_source="warehouse", name="sales", datasets=["orders"])
+    (tmp_path / "semantic_models" / "warehouse" / "orders.dataset.yaml").write_text("name: orders\nfields: [unclosed\n")
+    _, failed = await without_help_rows(storage).load_datasets(data_source="warehouse")
+    assert [(e.kind, e.name) for e in failed] == [("semantic_model", "sales")]
