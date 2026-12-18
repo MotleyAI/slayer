@@ -19,33 +19,30 @@ nav = [
   { "Home" = "index.md" },
   { "Get started" = [
     "getting-started/index.md",
-    { "MCP (AI Agents)" = "getting-started/mcp.md" },
-    { "CLI (Terminal)" = "getting-started/cli.md" },
-    { "REST API (Any Language)" = "getting-started/rest-api.md" },
-    { "Python SDK" = "getting-started/python.md" },
-    { "SQL Interfaces (BI Tools)" = "getting-started/sql-interfaces.md" },
+    { "MCP (AI agents)" = "getting-started/mcp.md" },
+    { "CLI (terminal)" = "getting-started/cli.md" },
+    { "REST API (any language)" = "getting-started/rest-api.md" },
+    { "Python" = "getting-started/python.md" },
+    { "SQL interfaces (BI tools)" = "getting-started/sql-interfaces.md" },
   ]},
   { "Connect your data" = [
     { "Datasources" = "configuration/datasources.md" },
-    { "Database Support" = "database-support.md" },
-    { "Storage Backends" = "configuration/storage.md" },
-    { "Flight SQL" = "interfaces/flight-sql.md" },
-    { "SQL API" = "interfaces/pg-facade.md" },
+    { "Database support" = "database-support.md" },
   ]},
   { "Model your data" = [
     { "Datasets" = "concepts/datasets.md" },
-    { "Semantic Models" = "concepts/semantic-models.md" },
-    { "Ontologies and Mappings" = "concepts/ontologies.md" },
-    { "Auto-Ingestion" = "concepts/ingestion.md" },
-    { "Schema Drift" = "concepts/schema-drift.md" },
+    { "Semantic models" = "concepts/semantic-models.md" },
+    { "Ontologies and mappings" = "concepts/ontologies.md" },
+    { "Ingestion" = "concepts/ingestion.md" },
+    { "Schema drift" = "concepts/schema-drift.md" },
   ]},
   { "Query your data" = [
     { "Queries" = "concepts/queries.md" },
     { "Expressions" = "concepts/expressions.md" },
     { "Time" = "concepts/time.md" },
     { "Filters" = "concepts/filters.md" },
-    { "Cross-Dataset Queries" = "concepts/cross-dataset-queries.md" },
-    { "Saved & Multistage Queries" = "concepts/saved-and-multistage-queries.md" },
+    { "Cross-dataset queries" = "concepts/cross-dataset-queries.md" },
+    { "Saved and multistage queries" = "concepts/saved-and-multistage-queries.md" },
     { "SQL and query expressions" = "concepts/references.md" },
   ]},
   { "Agent context" = [
@@ -60,17 +57,20 @@ nav = [
     { "Export to Ossie" = "osi/osi_export.md" },
   ]},
   { "Operate" = [
+    { "Storage" = "configuration/storage.md" },
     { "OpenTelemetry" = "reference/opentelemetry.md" },
-    { "Usage Reporting" = "reference/usage-reporting.md" },
-    { "Upgrading to 2.0" = "upgrading/2.0.md" },
-    { "Upgrading to the Ossie Stored Format" = "upgrading/stored-format.md" },
-    { "Upgrading the SQL interfaces" = "upgrading/sql-interfaces.md" },
+    { "Usage reporting" = "reference/usage-reporting.md" },
+    { "Upgrading" = [
+      { "To 2.0" = "upgrading/2.0.md" },
+      { "To the Ossie stored format" = "upgrading/stored-format.md" },
+      { "The SQL interfaces" = "upgrading/sql-interfaces.md" },
+    ]},
   ]},
   { "Build with Python" = [
-    { "Python Client" = "reference/python-client.md" },
-    { "Row-Level Security" = "concepts/row-level-security.md" },
-    { "Query Cache" = "concepts/query-cache.md" },
-    { "SQL Clients" = "configuration/sql-clients.md" },
+    { "Python client" = "reference/python-client.md" },
+    { "Row-level security" = "concepts/row-level-security.md" },
+    { "Query cache" = "concepts/query-cache.md" },
+    { "SQL clients" = "configuration/sql-clients.md" },
     { "Storage in Python" = "configuration/storage-in-python.md" },
   ]},
   { "Tutorials" = [
@@ -79,11 +79,11 @@ nav = [
       "examples/02_sql_vs_dsl/sql_vs_dsl.md",
       { "Notebook" = "examples/02_sql_vs_dsl/sql_vs_dsl_nb.ipynb" },
     ]},
-    { "Auto-Ingestion" = [
+    { "Auto-ingestion" = [
       "examples/03_auto_ingest/auto_ingest.md",
       { "Notebook" = "examples/03_auto_ingest/auto_ingest_nb.ipynb" },
     ]},
-    { "Time Dimensions" = [
+    { "Time dimensions" = [
       "examples/04_time/time.md",
       { "Notebook" = "examples/04_time/time_nb.ipynb" },
     ]},
@@ -91,11 +91,11 @@ nav = [
       "examples/05_relationships/relationships.md",
       { "Notebook" = "examples/05_relationships/relationships_nb.ipynb" },
     ]},
-    { "Joined Metrics" = [
+    { "Joined metrics" = [
       "examples/05_joined_metrics/joined_metrics.md",
       { "Notebook" = "examples/05_joined_metrics/joined_metrics_nb.ipynb" },
     ]},
-    { "Multistage Queries" = [
+    { "Multistage queries" = [
       "examples/06_multistage_queries/multistage_queries.md",
       { "Notebook" = "examples/06_multistage_queries/multistage_queries_nb.ipynb" },
     ]},
@@ -103,18 +103,18 @@ nav = [
       "examples/07_aggregations/aggregations.md",
       { "Notebook" = "examples/07_aggregations/aggregations_nb.ipynb" },
     ]},
-    { "MCP Introspection" = "examples/08_mcp_introspect/mcp_introspect_nb.ipynb" },
-    { "Lightning Talk" = [
+    { "MCP introspection" = "examples/08_mcp_introspect/mcp_introspect_nb.ipynb" },
+    { "Lightning talk" = [
       "examples/09_lightning_talk/lightning_talk.md",
       { "Notebook" = "examples/09_lightning_talk/lightning_talk_nb.ipynb" },
     ]},
-    { "Row-Level Security" = [
+    { "Row-level security" = [
       { "Notebook" = "examples/10_row_level_security/row_level_security_nb.ipynb" },
     ]},
-    { "Query Cache" = [
+    { "Query cache" = [
       { "Notebook" = "examples/12_query_cache/query_cache_nb.ipynb" },
     ]},
-    { "Variable Substitution" = [
+    { "Variable substitution" = [
       "examples/14_variable_substitution/variable_substitution.md",
       { "Notebook" = "examples/14_variable_substitution/variable_substitution_nb.ipynb" },
     ]},
@@ -123,11 +123,11 @@ nav = [
       { "Notebook (Python)" = "examples/15_duckdb/duckdb_python_nb.ipynb" },
       { "Notebook (CLI)" = "examples/15_duckdb/duckdb_cli_nb.ipynb" },
     ]},
-    { "List Fields" = [
+    { "List fields" = [
       "examples/16_list_fields/list_fields.md",
       { "Notebook" = "examples/16_list_fields/list_fields_nb.ipynb" },
     ]},
-    { "Schema Drift" = "examples/schema-drift.md" },
+    { "Schema drift" = "examples/schema-drift.md" },
     { "Import from dbt" = [
       "examples/11_dbt_metricflow/dbt_metricflow.md",
       { "Notebook" = "examples/11_dbt_metricflow/dbt_metricflow_nb.ipynb" },
@@ -143,15 +143,17 @@ nav = [
     ]},
   ]},
   { "Reference" = [
-    { "MCP Server" = "reference/mcp.md" },
+    { "MCP server" = "reference/mcp.md" },
     { "REST API" = "reference/rest-api.md" },
     { "GraphQL API" = "reference/graphql.md" },
     { "CLI" = "reference/cli.md" },
-    { "Glossary" = "concepts/terminology.md" },
-    { "Ossie Layer 3" = "interfaces/ossie-layer-3.md" },
+    { "SQL API" = "interfaces/pg-facade.md" },
+    { "Flight SQL" = "interfaces/flight-sql.md" },
     { "SLayer SQL" = "interfaces/slayer-sql.md" },
+    { "Ossie Layer 3" = "interfaces/ossie-layer-3.md" },
     { "Ossie compliance" = "interfaces/ossie-compliance.md" },
     { "Engine compliance" = "interfaces/engine-compliance.md" },
+    { "Glossary" = "concepts/terminology.md" },
   ]},
   { "Contributing" = "development.md" },
 ]
