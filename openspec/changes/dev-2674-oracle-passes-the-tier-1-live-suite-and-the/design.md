@@ -23,7 +23,7 @@ change; no new package; every touched spec is an existing capability.
 - The Tier-1 set named once in specs (`compatibility/ossie-compliance`) and once in tests (`tests/_ossie_gate.py`).
 
 **Non-Goals:**
-- Lists, list functions and `collect` on Oracle (stay refused; see Decisions).
+- Lists, list functions, `collect` and `ARRAY_AGG` on Oracle (stay refused; see Decisions).
 - Live testing of releases before 18c, or of 19c itself (no free image); they connect as before.
 - DEV-2654 and DEV-2620: fixed in their own PRs into `main`, merged into this branch from `main`.
 - Per-release gate runs for SQL Server (its 2025 run keeps covering the regex rows only).
@@ -43,7 +43,8 @@ change; no new package; every touched spec is an existing capability.
 3. **Booleans native from 23ai, 1/0 before.** (default) A boolean value before 23ai is a `CASE` yielding 1/0,
    decoded by its planned type; a `Boolean` field over a `NUMBER` column is read as `col = 1`. A split is needed
    either way: 23ai `BOOLEAN` columns exist only there.
-4. **Lists, list functions and `collect` stay refused at plan time.** (user) The engine cannot key a collection
+4. **Lists, list functions, `collect` and `ARRAY_AGG` stay refused at plan time.** (user; `ARRAY_AGG` added after
+   merging `main`, whose `aggregations/array-agg` already names Oracle among the databases refusing it) The engine cannot key a collection
    (ORA-22848), cannot compare a `VARRAY`, and `COLLECT` needs a named type (`SYS.ODCI*LIST`: no timestamps,
    4,000-byte strings, 32,767 elements). Alternative: lists over collection columns with a serialised key
    (rejected: Oracle-only holes in grouping, ordering and comparison).
@@ -104,12 +105,13 @@ change; no new package; every touched spec is an existing capability.
     through the synchronous path and its client-side cancel; `_statement_timeout_async` needs no Oracle branch.
     (codex: made explicit, tested on both paths.) On 18c the server stops the statement but never acknowledges the
     cancel, so the existing unacknowledged-cancel path aborts the transport and discards the connection.
-11. **Result typing: one Oracle type map** for ingestion, the column-type probe and decoding. (codex)
+11. **Result typing: one Oracle type map** for ingestion, the column-type probe and decoding. (codex; revised after
+    merging `main`, default)
 
     | Oracle type | SLayer type | Fetched as |
     |---|---|---|
-    | `NUMBER(p, 0)`, `p` ≤ 18 | `Integer` | int |
-    | `NUMBER(p, s)`, `s` > 0; `NUMBER` | `Decimal` | `Decimal` (per-connection output type handler; process-wide `oracledb` defaults untouched) |
+    | `NUMBER(p, 0)` | `Integer` | int |
+    | `NUMBER(p, s)`, `s` > 0; `NUMBER` | `Decimal` | `Decimal`; a whole-valued `Decimal` cell fetched as `int` is turned into a `Decimal` by Oracle's `decimal_cells` |
     | `BINARY_FLOAT`, `BINARY_DOUBLE`, `FLOAT` | `Float` | float |
     | `VARCHAR2`, `NVARCHAR2`, `CHAR`, `NCHAR`, `CLOB`, `NCLOB` | `String` | str |
     | `DATE`, `TIMESTAMP(p)` | `DateTime` | datetime |
@@ -119,8 +121,11 @@ change; no new package; every touched spec is an existing capability.
     | `BOOLEAN` (23ai) | `Boolean` | bool |
     | collection types, `RAW`, `BLOB`, `XMLTYPE`, `JSON` | `Opaque` | — |
 
-    The exact `NUMBER` precision bound for `Integer` follows the existing integer typing of other dialects; the
-    table pins the shape, the tests pin the edges.
+    Fetching uses the output type handler SQLAlchemy's oracledb dialect already installs per connection
+    (`coerce_to_decimal`: scale > 0 as `Decimal`, scale 0 as `int`, an unconstrained `NUMBER` by its text). SLayer
+    installs no handler of its own: one would replace SQLAlchemy's and lose its LOB and ambiguous-`NUMBER` handling.
+    `Integer` covers every scale-0 `NUMBER`, as ingestion already types every scale-0 exact numeric; no precision
+    bound.
 12. **Reserved words.** (default) Oracle's reserved words that fail as unquoted aliases join the one reserved-keyword
     set (sql §3.8), found by the reserved-alias probe, which gains Oracle.
 13. **One Tier-1 set, in specs and tests.** (default, structural) Specs: `compatibility/ossie-compliance` names the
@@ -128,10 +133,25 @@ change; no new package; every touched spec is an existing capability.
     zone conversion, percentiles, time bounds — the last had omitted Trino). Capability-specific subset lists stay
     explicit (dotted schemas gain Oracle; list and `collect` refusal lists already name it). Tests: every
     hard-coded Tier-1 copy imports `tests/_ossie_gate.py` `TIER1`.
-14. **The Ossie gate runs every suite on all three Oracle releases**, each release its own database for cells,
-    counts and claims. (user, after codex flagged the earlier split: 23ai's native-`BOOLEAN` emission changes most
-    boolean-touching SQL, so a "release-dependent rows" subset cannot be drawn cleanly.) Alternative: the SQL Server
-    2025 precedent of a row subset (rejected for Oracle).
+14. **The Ossie gate runs every suite on all three Oracle releases**, against one `oracle` entry in `TIER1` with one
+    declared state per cell; a release whose result differs from it fails the gate, and the page shows one Oracle
+    row naming the three releases. (user, after codex flagged the earlier split: 23ai's native-`BOOLEAN` emission
+    changes most boolean-touching SQL, so a "release-dependent rows" subset cannot be drawn cleanly.) Alternatives:
+    the SQL Server 2025 precedent of a row subset (rejected for Oracle); each release its own gate database for
+    cells, counts and claims (the earlier form of this decision; rejected by the user after merging `main`: main's
+    gate keys compile states, dry runs and page counts on `TIER1` dialect entries, and forbids any wide-table,
+    query-case or exact-aggregates gap on a Tier-1 database, so per-release declarations could only differ on Layer 1
+    cells, where the plan gives every pre-21c construct an exact equivalent).
+    - Every wide-table, query-case and exact-aggregates cell is declared pass on Oracle (main's "the pinned release
+      has no wide-table or query-case gap"); Oracle takes no gap there. (default)
+    - Release selection: `SLAYER_GATE_ORACLE_RELEASE` (`18`, `21` or `23`; any other value fails the run) picks the
+      image Oracle's `server_provider` branch starts, 23ai when unset; the `ossie-compliance.yml` matrix carries one
+      `oracle` entry per release, each setting it. (codex)
+    - Boolean normalisation is release-aware: the provider reports the release it started, and an integer `0` / `1`
+      reads as a boolean on Oracle only before 23ai (`INT_BOOLEANS` keyed by engine and release). (codex)
+    - Rejected (codex): "one declaration cannot hold 18c's `GROUPS` / `EXCLUDE` refusal". The Ossie corpus holds no
+      `GROUPS` or `EXCLUDE` frame; those scenarios run in the live suite, and a release differing from the
+      declaration fails the gate.
 15. **Live suite mirrors Trino's checklist**, through the shared `check_*` modules, each gaining an `oracle` entry;
     plus Oracle's own time-of-day, statement-timeout and 18c version-gate classes. The shared list checks gain a
     refusal mode, and Oracle asserts every list construct's plan-time refusal live instead of running the working
@@ -139,6 +159,29 @@ change; no new package; every touched spec is an existing capability.
     workflow runs one job per image with `SLAYER_REQUIRE_LIVE_ENV=1`, nightly and by hand, never per pull request.
 16. **DEV-2654 and DEV-2620 land on `main` first**, each from its own worktree and PR; this branch merges them through
     `main`. (user)
+
+Decisions 17–21 follow from requirements `main` added after the plan was first written; each Oracle fact was probed
+live on 18c XE and 23ai Free.
+
+17. **Floating-point ties round away from zero** (`queries/scalar-functions`, "Division and rounding follow Ossie's
+    numeric semantics"). (default) Oracle's `ROUND` of a `BINARY_DOUBLE` rounds a tie to even
+    (`ROUND(TO_BINARY_DOUBLE(2.5))` is `2`), so Oracle overrides `build_round` for floating input. The base
+    `exact_tie_round` form does not run on Oracle: its `1.7976931348623157E308` literal and `POWER(10, n)` are
+    `NUMBER`-typed and overflow (ORA-01426); Oracle's form uses `BINARY_DOUBLE` literals (`…D`). `NUMBER` ties
+    already round away from zero.
+18. **Names holding `"`.** (default) Main allows any non-empty name, and result aliases are spelled as references,
+    so an emitted identifier can hold `"`; Oracle accepts no `"` inside a quoted identifier (ORA-01741) and accepts
+    `.`. Oracle overrides `encode_names` to encode `"` only, as BigQuery and SQL Server encode what they cannot hold
+    (`DottedAliasManglingMixin`); the gate's odd-names fixture covers it.
+19. **Exact decimals** (`queries/exact-decimals`). (default) `NUMBER` is an exact decimal, so the base hooks apply:
+    the fixed cast renders `NUMBER(38, 9)` and the rounded quotient is carried in `NUMBER`. Oracle cuts fractional
+    digits from a result past its decimal precision without an error (a 42-digit sum came back cut to 38 digits),
+    so it joins the documented Trino / SQL Server sentence.
+20. **ISO day of week.** (default) `DAYOFWEEK` (Monday 1, Sunday 7) is `TRUNC(d) - TRUNC(d, 'IW') + 1`, independent
+    of `NLS_TERRITORY`; `TO_CHAR(d, 'D')` is not. `greatest` / `least` are native: Oracle already returns NULL when
+    any argument is NULL, as main's rewritten requirement now demands.
+21. **Fixture seeding before 23ai.** (default) Multi-row `VALUES` fails on 18c (ORA-00903), so the gate fixtures and
+    `_exact_decimal_fixtures` seed Oracle with `INSERT ALL … SELECT 1 FROM dual`.
 
 ## Risks / Trade-offs
 
