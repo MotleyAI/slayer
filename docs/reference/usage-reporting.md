@@ -60,7 +60,7 @@ The first rule that matches wins:
 |-------|------|--------|
 | 1 | `DO_NOT_TRACK` is `1`, `true`, `yes` or `on` | Off. |
 | 2 | `SLAYER_USAGE_REPORTING` is `on` or `off` | On or off. |
-| 3 | `CI` is set, SLayer is an editable install, or the config directory cannot be written | Off. |
+| 3 | `CI` is set, SLayer is installed in editable mode from a source checkout, or the config directory cannot be written | Off. |
 | 4 | You ran `slayer usage-reporting enable` or `disable` | On or off, until you change it. |
 | 5 | None of the above | On. |
 
@@ -79,8 +79,8 @@ The `slayer usage-reporting` commands are not counted themselves.
 
 ## The notice
 
-The first time reporting is on, SLayer prints a one-line notice. It goes to stderr, never stdout, so stdio MCP stays
-clean. It is printed again only when the report format gets a new version.
+The first time reporting is on, SLayer prints a one-line notice. It goes to stderr, never stdout, so it never breaks
+an MCP client that talks to SLayer over stdio. It is printed again only when the report format gets a new version.
 
 ## Report fields
 
@@ -106,8 +106,8 @@ clean. It is printed again only when the report format gets a new version.
 | CLI | The command, such as `cli:query`. |
 | MCP | The tool name, such as `mcp:query`. |
 | REST | The route template, such as `rest:/datasets/{name}`. A GraphQL request counts as `/graphql`, or as `/graphql:introspection` when it reads only the schema. |
-| Flight SQL | Each query, and each probe. |
-| PostgreSQL wire | Each statement, and each probe. |
+| Flight SQL | Each query, and each probe: a connection check or catalog read from a client or BI tool. |
+| PostgreSQL wire | Each statement, and each probe: a connection check or catalog read from a client or BI tool. |
 
 An error kind is a word from a fixed list, such as `value_error`, `schema_drift` or `http_4xx`.
 
@@ -136,17 +136,16 @@ Zed, Cline, Goose and Continue. Any other client is `other`.
 
 ## How and when it is sent
 
-- Each process keeps its counts in memory. When it ends, it writes them to a local file. Nothing goes over the network
-  then.
-- A report is sent at most once every 24 hours, merging all the local files. The first one goes out a day after first
-  use at the earliest.
-- SLayer sends only while it runs anyway: when a `slayer` process starts, or a running server records an action. There
-  is no background heartbeat.
-- The send runs in a background thread. At exit, SLayer waits for it about one second at most.
+- When a `slayer` command ends, it saves its counts to a local file. It sends nothing then.
+- SLayer sends at most one report every 24 hours, with all the counts not sent yet. The first one goes out a day
+  after first use at the earliest.
+- SLayer sends only while you run it: when a `slayer` command starts, or when a running server counts an action. An
+  idle server sends nothing.
+- A send does not hold up a command. At exit, SLayer waits for it about one second at most.
 - Unsent data stays on disk for a later try, up to about 100 files or 1 MB.
 - A failure in usage reporting is ignored. It never changes a command's output or exit code.
 
-A server stopped with SIGTERM or SIGINT counts as a normal, successful run.
+A server that is stopped, such as with Ctrl-C or `docker stop`, counts as a successful run.
 
 ## Files on your machine
 
@@ -162,15 +161,15 @@ The files live in the platform config directory, not in SLayer's dataset storage
 |------|---------------|
 | `usage-reporting.json` | The on/off setting, the install ID, the first-query date, and when the notice and the last report went out. |
 | `usage-reporting-spool/` | Counts not sent yet. |
-| Two lock files | They stop two `slayer` processes from writing at the same time. |
+| Two lock files | They keep the files above intact when several `slayer` commands run at once. |
 
 ## Where reports go
 
-Each report goes to the PostHog EU capture API, `https://eu.i.posthog.com/i/v0/e/`, as one `slayer_usage` event. The
-install ID is the PostHog person, so all of an install's reports can be deleted together.
+Each report goes to PostHog, hosted in the EU, at `https://eu.i.posthog.com/i/v0/e/`. Reports are stored by install
+ID, so all of an install's reports can be deleted together.
 
-Your IP address is not in the report. PostHog receives it from the network connection, but our project is set to
-discard it, and every event turns GeoIP lookup off.
+Your IP address is not in the report. PostHog receives it from the network connection, as any server does. We have
+set PostHog to discard it, and each report tells PostHog not to look up a location from it.
 
 `SLAYER_USAGE_REPORTING_ENDPOINT` sends reports to another URL.
 
@@ -179,8 +178,8 @@ discard it, and every event turns GeoIP lookup off.
 - **Controller**: Motley AI, the maintainer of SLayer.
 - **Purpose**: to learn how SLayer is used, so we can decide what to build next.
 - **Processor**: PostHog, hosted in the EU, under a data processing agreement.
-- **Retention**: reports are deleted within 12 months. An install ID is used for at most 11 months. A weekly job
-  deletes it, with all its reports, once its first report is 11 months and one week old.
+- **Retention**: reports are deleted within 12 months. An install ID is used for at most 11 months. After that it is
+  deleted, with all its reports.
 - **Aggregates**: totals without install IDs are kept but not published. Any future summary hides every figure that
   covers fewer than 10 installs.
 - **Your rights**: `slayer usage-reporting status` prints your install ID. Email privacy@motley.ai with it, and its

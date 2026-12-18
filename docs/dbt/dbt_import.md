@@ -200,7 +200,7 @@ and `sources`.
 
 ## Regular dbt Models (Hidden Import)
 
-By default, only models wrapped by a semantic model become datasets. With `--include-hidden-datasets`, every other
+By default, only models that have a semantic model become datasets. With `--include-hidden-datasets`, every other
 dbt model also becomes a dataset, read from its table in the database.
 
 These datasets are hidden. They are left out of listings, so your agent sees only the curated ones. It can still
@@ -211,8 +211,9 @@ slayer import-dbt ./my_dbt_project --datasource my_warehouse --include-hidden-da
 ```
 
 - The datasource must connect, because SLayer reads each table's columns.
-- Install the `dbt` extra, `pip install 'motley-slayer[dbt]'`, so SLayer can read dbt's manifest. It gives each
-  model's schema and the descriptions of the model and its columns.
+- Install the `dbt` extra: `pip install 'motley-slayer[dbt]'`. SLayer needs it to find these models, unless the
+  project already has `target/manifest.json`.
+- Each hidden dataset gets its model's schema, and the descriptions of the model and its columns, from dbt.
 - A model whose table cannot be read is skipped with a warning.
 - To show a hidden dataset, set `hidden: false` with the MCP `edit_dataset` tool.
 

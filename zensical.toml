@@ -29,7 +29,6 @@ nav = [
     { "Datasources" = "configuration/datasources.md" },
     { "Database Support" = "database-support.md" },
     { "Storage Backends" = "configuration/storage.md" },
-    { "SQL Clients" = "configuration/sql-clients.md" },
     { "Flight SQL" = "interfaces/flight-sql.md" },
     { "SQL API" = "interfaces/pg-facade.md" },
   ]},
@@ -38,34 +37,7 @@ nav = [
     { "Semantic Models" = "concepts/semantic-models.md" },
     { "Ontologies and Mappings" = "concepts/ontologies.md" },
     { "Auto-Ingestion" = "concepts/ingestion.md" },
-    { "Schema Drift" = [
-      "concepts/schema-drift.md",
-      { "Worked example" = "examples/schema-drift.md" },
-    ]},
-    { "dbt" = [
-      { "SLayer vs dbt" = "dbt/slayer_vs_dbt.md" },
-      { "Importing dbt definitions" = "dbt/dbt_import.md" },
-      { "Tutorial" = [
-        "examples/11_dbt_metricflow/dbt_metricflow.md",
-        { "Notebook" = "examples/11_dbt_metricflow/dbt_metricflow_nb.ipynb" },
-      ]},
-    ]},
-    { "Cube" = [
-      { "Importing Cube definitions" = "cube/cube_import.md" },
-      { "Tutorial" = [
-        "examples/17_cube_import/cube_import.md",
-        { "Notebook" = "examples/17_cube_import/cube_import_nb.ipynb" },
-      ]},
-    ]},
-    { "OSI" = [
-      { "Importing Ossie documents" = "osi/osi_import.md" },
-      { "Exporting to OSI" = "osi/osi_export.md" },
-      { "Tutorial" = [
-        "examples/13_osi_import/osi_import.md",
-        { "Notebook (library)" = "examples/13_osi_import/osi_import_nb.ipynb" },
-        { "Notebook (agent: CLI + MCP)" = "examples/13_osi_import/osi_import_agent_nb.ipynb" },
-      ]},
-    ]},
+    { "Schema Drift" = "concepts/schema-drift.md" },
   ]},
   { "Query your data" = [
     { "Queries" = "concepts/queries.md" },
@@ -80,14 +52,26 @@ nav = [
     { "Memories" = "concepts/memories.md" },
     { "Search" = "concepts/search.md" },
   ]},
+  { "Import and export" = [
+    { "Import from dbt" = "dbt/dbt_import.md" },
+    { "SLayer vs dbt" = "dbt/slayer_vs_dbt.md" },
+    { "Import from Cube" = "cube/cube_import.md" },
+    { "Import from Ossie" = "osi/osi_import.md" },
+    { "Export to Ossie" = "osi/osi_export.md" },
+  ]},
   { "Operate" = [
-    { "Row-Level Security" = "concepts/row-level-security.md" },
-    { "Query Cache" = "concepts/query-cache.md" },
     { "OpenTelemetry" = "reference/opentelemetry.md" },
     { "Usage Reporting" = "reference/usage-reporting.md" },
     { "Upgrading to 2.0" = "upgrading/2.0.md" },
     { "Upgrading to the Ossie Stored Format" = "upgrading/stored-format.md" },
     { "Upgrading the SQL interfaces" = "upgrading/sql-interfaces.md" },
+  ]},
+  { "Build with Python" = [
+    { "Python Client" = "reference/python-client.md" },
+    { "Row-Level Security" = "concepts/row-level-security.md" },
+    { "Query Cache" = "concepts/query-cache.md" },
+    { "SQL Clients" = "configuration/sql-clients.md" },
+    { "Storage in Python" = "configuration/storage-in-python.md" },
   ]},
   { "Tutorials" = [
     { "Make it dynamic" = "examples/01_dynamic/dynamic.md" },
@@ -143,12 +127,25 @@ nav = [
       "examples/16_list_fields/list_fields.md",
       { "Notebook" = "examples/16_list_fields/list_fields_nb.ipynb" },
     ]},
+    { "Schema Drift" = "examples/schema-drift.md" },
+    { "Import from dbt" = [
+      "examples/11_dbt_metricflow/dbt_metricflow.md",
+      { "Notebook" = "examples/11_dbt_metricflow/dbt_metricflow_nb.ipynb" },
+    ]},
+    { "Import from Cube" = [
+      "examples/17_cube_import/cube_import.md",
+      { "Notebook" = "examples/17_cube_import/cube_import_nb.ipynb" },
+    ]},
+    { "Import from Ossie" = [
+      "examples/13_osi_import/osi_import.md",
+      { "Notebook (library)" = "examples/13_osi_import/osi_import_nb.ipynb" },
+      { "Notebook (agent: CLI + MCP)" = "examples/13_osi_import/osi_import_agent_nb.ipynb" },
+    ]},
   ]},
   { "Reference" = [
     { "MCP Server" = "reference/mcp.md" },
     { "REST API" = "reference/rest-api.md" },
     { "GraphQL API" = "reference/graphql.md" },
-    { "Python Client" = "reference/python-client.md" },
     { "CLI" = "reference/cli.md" },
     { "Glossary" = "concepts/terminology.md" },
     { "Ossie Layer 3" = "interfaces/ossie-layer-3.md" },

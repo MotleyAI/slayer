@@ -169,8 +169,8 @@ A refused query gets the first code in this table that applies.
 | 17 | `E_AMBIGUOUS_PATH` | Two paths lead to the same dataset, or several datasets could be the start. |
 | 18 | `E_UNSUPPORTED_QUERY` | SLayer cannot run an accepted query, such as a window the database cannot run. |
 
-The `json` result binding adds one more: `E_NAME_COLLISION`, when two columns get the same name. SLayer checks it only
-after the codes above.
+The `json` result binding adds one more: `E_NAME_COLLISION`, when two columns get the same name. You get it only when
+no code above applies.
 
 The error names what fails to reach what. REST answers with status 400 and
 `{"detail": {"code", "message", "dimension", "filter", "metric", "anchor", ...}}`. MCP and the CLI print the message.

@@ -1,10 +1,14 @@
 # SQL Clients
 
+!!! info "Build with Python"
+    This page is for Python apps that embed SLayer. A server you start with the `slayer` command uses the default
+    client.
+
 A SQL client is the part of SLayer that talks to your database. It runs the SQL that SLayer writes, and it reads
 table details such as columns and keys. SLayer uses one client per datasource.
 
-Most users never need this page: the default client connects with the datasource's own credentials. If you embed
-SLayer in a Python app, you can pass your own client instead. Every database call SLayer makes then goes through your
+The default client connects with the datasource's own credentials. If you embed SLayer in a Python app, you can pass
+your own client instead. Every database call SLayer makes then goes through your
 code, so you can send statements through your own gateway, or log and audit them.
 
 This client prints each statement, then runs it with the default client:
@@ -154,8 +158,8 @@ Checks for details your database lacks are reported as not applicable.
 
 ## Worth knowing
 
-- **The engine owns its clients.** It builds one per datasource, calls it concurrently from one event loop, and
-  closes it.
+- **The engine owns its clients.** It builds one per datasource and closes it. Your client must handle several calls
+  at once on one event loop.
 - **A client must keep working after `aclose()`.** Synchronous SLayer calls run `aclose()` when they finish.
 - **The factory is per engine**, so it can carry the calling user's identity. It gets each datasource's config, so it
   can route per datasource.

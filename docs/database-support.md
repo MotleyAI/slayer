@@ -36,10 +36,11 @@ shows the connection settings for each type.
 
 ### What a tier means
 
-- **Tier 1**: tested against a live database in CI. A regression there fails the build. Each one has a runnable
-  example under `examples/` in the repository.
-- **Tier 2**: the SQL SLayer writes is covered by unit tests. Oracle, Presto, Spark and MotherDuck also have a
-  connection test against a live server. MariaDB writes MySQL's SQL.
+- **Tier 1: fully supported.** Every feature in these docs works, except those listed under
+  [Feature support](#feature-support). We test SLayer on a real instance of each of these databases.
+- **Tier 2: supported, less tested.** SLayer writes the database's own SQL, but we test fewer features on a real
+  instance. Queries should work. If one fails, please
+  [open an issue](https://github.com/MotleyAI/slayer/issues).
 
 ## Feature support
 
@@ -56,15 +57,15 @@ Most features work on every database. These do not:
 | A filter on a related dataset that can match a missing row, such as `customers.tier = 'gold' or orders.status = 'ok'` | Postgres, SQLite, DuckDB, MySQL 8.0.14 or later | ClickHouse, BigQuery, older MySQL |
 | A [read-only connection](#read-only-connections) | SQLite, DuckDB, Postgres, MySQL, MariaDB, ClickHouse, Oracle, MotherDuck | Every other database |
 
-MotherDuck writes DuckDB's SQL, so it supports what DuckDB supports.
+MotherDuck runs DuckDB's SQL, so it supports what DuckDB supports.
 
 ## Read-only connections
 
-SLayer only reads your data. Its SQL client sends only statements it knows are reads. See
+SLayer only reads your data. It sends a statement only when it knows the statement is a read. See
 [SQL clients](configuration/sql-clients.md#the-contract).
 
-On many databases, the connection itself is read-only too, so the database refuses any write. An engine you pass to a
-client keeps its own settings.
+On many databases, the connection itself is read-only too, so the database refuses any write. If you pass your own
+SQLAlchemy engine in Python, SLayer does not change its connections. Make them read-only yourself.
 
 | Database | Read-only | How |
 |----------|-----------|-----|
@@ -83,8 +84,8 @@ SLayer refuses a SQLite or DuckDB file that does not exist. It does not create o
 
 ## Portable library support
 
-Each database runs a [portable library function](concepts/references.md) only where SLayer translates it. Elsewhere the
-query fails before it runs. To run it anyway, give the field its own SQL for that database.
+A [portable library function](concepts/references.md) works on the databases marked ✓. Elsewhere the query fails
+before it runs. To run it anyway, give the field its own SQL for that database.
 
 | Function | Postgres | DuckDB | SQLite | MySQL | MariaDB | ClickHouse | SQL Server | Trino | Presto | Snowflake | BigQuery | Redshift | Databricks | Spark | Oracle |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -154,7 +155,7 @@ A [time of day](concepts/references.md#time-of-day) works on every Tier 1 databa
 These aggregations work on every database: `sum`, `avg`, `min`, `max`, `count`, `count_distinct`, `sum_distinct`,
 `avg_distinct`, `count_distinct_approx`, `first`, `last` and `weighted_avg`.
 
-The statistical ones need each database's own SQL. On the Tier 1 databases:
+The statistical ones depend on the database. On the Tier 1 databases:
 
 | Database | `median`, `percentile` | `stddev_*`, `var_*` | `corr`, `covar_*` | `collect` |
 |----------|------------------------|---------------------|-------------------|-----------|
@@ -249,15 +250,16 @@ short form.
 - `try_cast`, comparing text with a number, and `json_value` on bad JSON return NULL from Postgres 16. On an older
   server, one bad row fails the query.
 - `regexp_count` needs Postgres 15.
-- Before Postgres 16, some queries fail on a `json`, `xml` or geometric column, because SLayer must sort its values.
+- Before Postgres 16, some queries fail on a column whose type cannot be sorted: `json`, `xml` or a geometric type.
 - With the `asyncpg` driver, a `NUMERIC` result column is typed `Float`.
 
 ### MySQL and MariaDB
 
 - The regex functions, `~` and `try_cast` to a number need MySQL 8.0. `json_value` needs 8.0.21.
-- If SLayer cannot read the server version, it sends the SQL and lets the server decide.
+- If SLayer cannot read the server version, it does not refuse these functions. An older server then fails the query
+  with its own error.
 - A server with `sql_mode=NO_BACKSLASH_ESCAPES` cannot take string values that contain a backslash.
-- MariaDB writes MySQL's SQL, but refuses the regex functions, `try_cast` to a number and `json_value`.
+- MariaDB works as MySQL does, without the regex functions, `try_cast` to a number and `json_value`.
 
 ### SQL Server
 
@@ -274,7 +276,7 @@ short form.
   `stddev_*`, `var_*`, `corr`, `covar_*`, `ln`, `log`, `log10`, `log2`, `exp`, `sqrt`, `pow` and the portable library.
 - These functions return NULL for a NULL input and for an input out of range, such as `ln(0)`.
 - The async driver cannot take these functions, so use `sqlite://`, not `sqlite+aiosqlite://`.
-- SQL from `dry_run` can use these functions. It then runs only on a connection where SLayer added them.
+- SQL from `dry_run` can call these functions. That SQL runs through SLayer, but not in another SQLite tool.
 - SQLite has no table or column comments, so [ingestion](concepts/ingestion.md#comments-and-descriptions) imports no
   descriptions.
 
@@ -290,8 +292,8 @@ short form.
 
 ### Snowflake
 
-- To read column types, SLayer runs the query with `LIMIT 0`. Snowflake still compiles it, which uses a little
-  warehouse compute.
+- Reading a query's column types uses a little warehouse compute. SLayer runs the query with `LIMIT 0`, and
+  Snowflake still compiles it.
 - Unquoted names are case-insensitive. A mixed-case name such as `"Revenue"` must match the stored case exactly.
 - Snowflake exposes foreign keys, so ingestion finds relationships.
 - Ingestion reads the item type of an untyped `ARRAY` column from a sample, with one query per column.
@@ -302,7 +304,8 @@ short form.
 
 - Set the datasource's `database` to `<catalog>/<schema>`, such as `memory/default`.
 - Trino exposes no foreign keys, so ingestion finds no relationships. Table and column comments are imported.
-- SLayer sends the statement timeout as the `query_max_run_time` session property of the query alone.
+- A statement timeout sets Trino's `query_max_run_time` for that query alone. Your own value of it applies again
+  afterwards.
 - `timestamp with time zone` reads as `DateTimeTz`. Truncation follows the session's time zone.
 - SLayer connects over HTTPS when the URL has credentials. `?http_scheme=http` or `?http_scheme=https` overrides it.
 - A dataset can read a table in another catalog: `sql_table: postgresql.public.customers`.
@@ -313,8 +316,8 @@ short form.
 - Ingestion imports table and column descriptions, and the BigQuery dataset's description into an empty datasource
   description.
 - In a field's own SQL for BigQuery, quote each part of a table path: `` `project`.`dataset`.`table` ``.
-- SLayer's own timestamps are `DATETIME` values in UTC. A `TIMESTAMP` column reads as its UTC time, unless the query
-  has a `time_zone`.
+- `now()`, timestamp literals, casts to a timestamp and the date functions return `DATETIME` values in UTC. A
+  `TIMESTAMP` column reads as its UTC time, unless the query has a `time_zone`.
 - BigQuery stores a NULL list as `[]`. So `length` returns 0 and `IS NULL` is false.
 - A dataset whose source is `SELECT * FROM GRAPH_EXPAND('<graph>')` can use BigQuery's graph measures. See
   [engine compliance](interfaces/engine-compliance.md).
@@ -322,18 +325,21 @@ short form.
 
 ### MotherDuck
 
-- MotherDuck connects through its Postgres endpoint and writes DuckDB's SQL.
-- It is Tier 2 because that SQL is tested on DuckDB 1.x, while the endpoint runs DuckDB 2.
-- The endpoint does not enforce a statement timeout, so SLayer cancels a slow statement itself.
+- SLayer connects through MotherDuck's Postgres endpoint, so it needs the `postgres` extra, not a DuckDB driver.
+- MotherDuck supports what DuckDB supports, but we test fewer features on MotherDuck itself.
+- A statement timeout works.
 
 ### Redshift, Databricks, Spark and Oracle
 
-- They translate only `like`, `ilike`, `trim`, `ltrim`, `rtrim`, `replace`, `strpos`, `instr`, `greatest` and `least`
-  from the portable library.
+- Of the portable library, only `like`, `ilike`, `trim`, `ltrim`, `rtrim`, `replace`, `strpos`, `instr`, `greatest`
+  and `least` work on them.
 - Redshift connects only through a `connection_string`. The others also take typed fields. See
   [Datasources](configuration/datasources.md#tier-2-connections).
 
 ## Adding a new dialect
+
+This section is for contributors. A database that is not on this page needs a new dialect in SLayer's source code,
+sent as a pull request.
 
 1. Subclass `SqlDialect` in `slayer/sql/dialects/base.py`. Set `sqlglot_name` and `ds_type_aliases`.
 2. Import the subclass in `slayer/sql/dialects/__init__.py`.

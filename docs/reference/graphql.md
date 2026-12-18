@@ -363,7 +363,7 @@ REST, MCP and SLayer SQL still read a left-out name. Saving the dataset through 
 
 | `_meta` field | What it holds |
 |---------------|---------------|
-| `schemaHash` | The SHA-256 of the printed schema. It changes when the schema changes. |
+| `schemaHash` | A value that changes when the schema changes. Compare it to know when to read the schema again. |
 | `adjusted` | Each adjusted name, with its original. |
 | `skipped` | Each left-out name. `kind` is what it is, such as `dataset` or `field`. `detail` explains, or is `null`. |
 
@@ -381,8 +381,8 @@ REST, MCP and SLayer SQL still read a left-out name. Saving the dataset through 
 
 ### Schema updates
 
-The schema follows your datasets, with no restart. After you save, change or delete a dataset, the next request
-starts a rebuild. Requests are answered with the previous schema until the rebuild finishes.
+The schema follows your datasets, with no restart. The first request after you save, change or delete a dataset
+still gets the previous schema. Later requests get the new one once it is ready.
 
 A dataset that fails to load or build is left out and listed in `_meta`. The rest of the schema still works.
 
@@ -447,7 +447,7 @@ you start the server.
 | `SLAYER_GRAPHQL_MAX_LIST_VALUES` | `1000` | Values in one list operand, or in one list in `variables`. |
 | `SLAYER_GRAPHQL_MAX_WHERE_CONDITIONS` | `100` | Conditions in one `where`. |
 | `SLAYER_GRAPHQL_REBUILD_BACKOFF_SECONDS` | `10` | Seconds before a failed schema build is tried again. |
-| `SLAYER_GRAPHQL_INTROSPECTION_CACHE_BYTES` | `67108864` | Bytes of introspection answers kept in memory. |
+| `SLAYER_GRAPHQL_INTROSPECTION_CACHE_BYTES` | `67108864` | Bytes of memory for answering a repeated introspection request without running it again. |
 | `SLAYER_GRAPHQL_INTROSPECTION` | `on` | `off` refuses introspection and `_meta`. |
 
 When fields without `limit` share a request, they split the rows that `SLAYER_GRAPHQL_MAX_ROWS` leaves. A field cut
@@ -463,7 +463,7 @@ Use [`POST /query`](rest-api.md) for these:
 - `dry_run` and `explain`.
 - [Transforms](../concepts/expressions.md#transform-functions) and filter text. Save a transform as a metric to use it.
 - The count of one field's non-null values. Save it as a metric to use it.
-- The strict [Ossie Layer 3 binding](../interfaces/ossie-layer-3.md).
+- Strict [Ossie Layer 3](../interfaces/ossie-layer-3.md) mode.
 
 ## Security
 

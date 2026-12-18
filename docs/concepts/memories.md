@@ -140,8 +140,8 @@ It returns the `deleted_id`.
 
 ### Ids
 
-An id is any non-empty text without `:`, `/`, `?`, `#` or spaces. Numbers such as `42` and names such as
-`kb.policy.42` share one list.
+An id is any non-empty text without `:`, `/`, `?`, `#` or spaces. A number such as `42` and a name such as
+`kb.policy.42` work the same way. Saving with the id `42` replaces memory `42`.
 
 ### The canonical entity form
 

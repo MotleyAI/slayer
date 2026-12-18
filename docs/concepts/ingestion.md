@@ -144,8 +144,8 @@ gives `referrer`. In the demo, `loyalty_accounts` has `customer_id` and `referre
 {"dimensions": ["loyalty_accounts.referrer.name"], "metrics": ["count(loyalty_accounts.*)"]}
 ```
 
-Two paths that reach the same table through different datasets each get their own join. A query can use
-`customers.regions.name` and `warehouses.regions.name` side by side.
+A query can reach one table through two different datasets and use both paths side by side, such as
+`customers.regions.name` and `warehouses.regions.name`. Each path gets its own join.
 
 <a id="schema-scope"></a>
 
@@ -245,7 +245,7 @@ To stop seeing a skip, pass `--exclude <name>`. A name with `__` is fine: `repor
 
 ## SQLite affinity probing
 
-On SQLite, a column declared `INTEGER` can still hold decimals or text. Ingestion reads up to 100,001 rows of each such
+On SQLite, a column declared `INTEGER` can still hold decimals or text. Ingestion checks up to 100,000 rows of each such
 column and types the field `Float` or `String` when the values do not fit.
 
 A later run widens a stored `Integer` field the same way, and prints `Updated: <dataset> (widened: <column>)`. Other
@@ -262,7 +262,7 @@ slayer mcp --ingest-on-startup
 
 Setting `SLAYER_INGEST_ON_STARTUP` to `1`, `true` or `yes` does the same.
 
-- `slayer serve` ingests before it opens the port.
+- `slayer serve` ingests first, then starts to answer requests.
 - `slayer mcp` ingests in the background. Tool calls wait until it is done.
 - A datasource that fails is reported, and the server starts anyway.
 - Drift is reported, never applied.
@@ -353,7 +353,8 @@ Where the type loses detail, the field also keeps the database's own type in `db
 - **Views get no relationships.** They have no keys to read.
 - **Sample values are not read during ingestion.** They load on the first `inspect` of a field, or with
   `slayer datasources refresh-samples`. See [Search](search.md#sample-value-cache).
-- **Search embeddings refresh after each run,** when the `advanced_search` extra and an API key are set up.
+- **New and changed datasets can be found by meaning after each run,** when
+  [embeddings](search.md#embeddings) are set up.
 
 ## See also
 

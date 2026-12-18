@@ -1,5 +1,8 @@
 # Row-Level Security (Forced Filter)
 
+!!! info "Build with Python"
+    This page is for Python apps that embed SLayer. A server you start with the `slayer` command cannot apply a policy.
+
 Row-level security limits every query to one tenant's rows. You write a policy, such as "only rows of store 42", and
 give it to the engine. SLayer then adds that filter to every table each query reads.
 
@@ -121,7 +124,8 @@ JoinFilterRule(
 
 ### See the SQL that runs
 
-`sql_sync` returns the SQL without running it. Each table is replaced by a filtered copy under the same name.
+`sql_sync` returns the SQL without running it. In the SQL, each table is read through its filter and keeps its
+name.
 
 ```python
 client.sql_sync({"metrics": ["count(orders.*)"]})
@@ -152,7 +156,8 @@ from slayer.engine.query_engine import SlayerQueryEngine
 engine = SlayerQueryEngine(storage=storage, policy=policy)
 ```
 
-To serve an agent, call this engine or client from your own tool code. The policy works only in-process.
+To serve an agent, call this engine or client from your own tool code. The policy works only inside your own Python
+process. It cannot be sent to a SLayer server.
 
 ## Reference
 
@@ -214,5 +219,5 @@ anchor appears only at one end, never in the middle. Names are database table an
 ## See also
 
 - [Python client](../reference/python-client.md): building a client and running queries.
-- [Access-filtered storage](../configuration/storage.md#access-filtered-storage): hides whole datasets from a caller.
+- [Access-filtered storage](../configuration/storage-in-python.md#access-filtered-storage): hides whole datasets from a caller.
 - [Row-level security notebook](../examples/10_row_level_security/row_level_security_nb.ipynb).

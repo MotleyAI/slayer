@@ -40,9 +40,9 @@ dataset, field, metric and memory. Each entry links to the page that explains it
 | Path | A dotted name that follows relationships, such as `stores.regions.name`. | [Cross-dataset queries](cross-dataset-queries.md) |
 | Period | The span of time one row covers, such as one month. | [Time](time.md) |
 | Population | The dataset you count. Each result row is a group of its rows. | [Queries](queries.md#population) |
-| Portable function | A function SLayer writes correctly for every database, such as `date_diff`. | [SQL and query expressions](references.md) |
+| Portable function | A function that gives the same result on every database that supports it, such as `date_diff`. | [SQL and query expressions](references.md) |
 | Query | A request for data. SLayer writes the SQL, runs it and returns the rows. | [Queries](queries.md) |
-| Query cache | A store in memory that returns a query's earlier result without reading the database. | [Query cache](query-cache.md) |
+| Query cache | Returns a repeated query's result without reading the database again. | [Query cache](query-cache.md) |
 | Query extension | Metrics or relationships added to a dataset for one query only. | [Queries](queries.md#query-extensions) |
 | Query list | Several queries run as one. A later query reads the rows of an earlier one. | [Saved and multistage queries](saved-and-multistage-queries.md#query-lists) |
 | Refinement | Filters, columns or a sort you add to a saved query when you run it. | [Saved and multistage queries](saved-and-multistage-queries.md) |

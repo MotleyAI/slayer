@@ -222,7 +222,7 @@ query but not change datasets or memories. See [Read-only storage](../configurat
 | `--storage` | `SLAYER_STORAGE` | Where datasets and memories are stored: a folder, or a `.db` / `.sqlite` file. |
 | `--ingest-on-startup` | `SLAYER_INGEST_ON_STARTUP=1` | Creates or updates the datasets of every datasource at startup. |
 | `--read-only-storage` | `SLAYER_READ_ONLY_STORAGE=1` | Offers only the read-only tools and writes nothing. |
-| `--always-load-query` | `SLAYER_MCP_ALWAYS_LOAD_QUERY=1` | Tells Claude Code to keep the `query` tool loaded, never deferred behind tool search. |
+| `--always-load-query` | `SLAYER_MCP_ALWAYS_LOAD_QUERY=1` | Makes Claude Code always show your agent the `query` tool. Without it, the agent may have to search for the tool first. |
 | `--demo` | | Creates the bundled Jaffle Shop demo before starting. |
 | `--debug` | | Shows the full traceback when the command fails. |
 | | `SLAYER_NOW` | Fixes "now" for relative dates such as `last 3 months`. See [Time](../concepts/time.md#relative-tokens). |
@@ -444,8 +444,8 @@ SLayer ships its help as memories. Your agent reads them with `inspect`, such as
 - **Without a `limit`, `query` returns 20 rows.** A warning says when there are more.
 - **`markdown` rounds big numbers**, such as `248K`. Use `json` or `csv` for exact values.
 - **A read-only server lists only the read-only tools.** A call to any other tool fails as an unknown tool.
-- **Bound to `127.0.0.1`, `/mcp` checks the `Host` header.** It refuses any host but a loopback address, with HTTP
-  421. On `0.0.0.0`, the default, it does not check.
+- **Bound to `127.0.0.1`, `/mcp` answers only requests addressed to a loopback host.** Any other `Host` header gets
+  HTTP 421, so a proxy in front of it must keep a loopback `Host`. On `0.0.0.0`, the default, every host is accepted.
 - **The server tells your agent to answer each question with one query.** One query can join datasets, rank and
   compare periods.
 

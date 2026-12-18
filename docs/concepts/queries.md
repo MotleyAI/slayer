@@ -272,14 +272,14 @@ The warnings you are most likely to see:
 |--------|-------------------|
 | `associated` | A metric could not be split by a dimension. Its rows overlap and do not add up. |
 | `unrelated_dataset` | No relationship links a metric's dataset to the others, so its value repeats on every row. |
-| `semi_join_pushed` | A filter on a related dataset kept rows that have a match. For information only. |
+| `semi_join_pushed` | A filter on a related dataset kept the rows with at least one match. Each still counts once. |
 | `normalization` | SLayer rewrote a loosely written part of the query. |
 | `deprecated_input` | An old spelling was converted. It names the new one. |
 | `truncated` | MCP or GraphQL returned only the first rows. It says how to get more. |
 | `time_zone_undeclared` | A timestamp has no known time zone, so it was read as stored. |
 | `whole_periods_non_nesting` | `whole_periods_only` was used with periods that do not fit inside each other, such as weeks and months. |
 | `whole_list` | A [list field](filters.md#list-fields) was grouped or counted as a whole. |
-| `statement_timeout_skipped` | The query ran without its time limit. |
+| `statement_timeout_skipped` | The database did not accept SLayer's time limit, so a slow query is not stopped. It names the reason. |
 
 ## Worth knowing
 

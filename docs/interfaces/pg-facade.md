@@ -262,7 +262,7 @@ query them by name. A [model-scoped metric](../concepts/semantic-models.md#model
 
 ### Types
 
-A column's type is known before the statement runs.
+A tool gets each column's type before the statement runs.
 
 | SLayer type | Postgres type |
 |-------------|---------------|

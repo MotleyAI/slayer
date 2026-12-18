@@ -152,7 +152,8 @@ Each item below is listed in the report. The rest of the cube still converts unl
 - **Presentation and security**: `hierarchies`, `drill_members`, folders, dimension `links` and `order`, and
   `access_policy`.
 - **Members SLayer has no equivalent for**: `geo` and `sub_query` dimensions, and custom `granularities`.
-- **Tesseract features**: `switch` dimensions, `number_agg` measures and `case` measures are skipped.
+- **Features that need Cube's Tesseract engine**: `switch` dimensions, `number_agg` measures and `case` measures are
+  skipped.
 - **Joins** whose `ON` is not equality between columns are dropped.
 - **Jinja templates** (`{{ }}` or `{% %}`): the file or member is skipped.
 - **Dynamic JavaScript**, such as a helper call, a spread or a computed key: the member is skipped.

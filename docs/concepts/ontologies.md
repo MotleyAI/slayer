@@ -234,7 +234,7 @@ from disk, use [`slayer import-osi`](../osi/osi_import.md).
 | Interface | What it offers |
 |-----------|----------------|
 | MCP | `create_ontology`, `edit_ontology`, `delete_ontology`, `create_ontology_mapping`, `edit_ontology_mapping` and `delete_ontology_mapping`. See [MCP](../reference/mcp.md). |
-| MCP `inspect` | `entity_type` `ontology` shows the concepts and their fields. `ontology_mapping` shows whether a mapping resolves. With `compact` off, both add the stored text. |
+| MCP `inspect` | `entity_type` `ontology` shows the concepts and their fields. `ontology_mapping` shows whether a mapping still matches its ontology and datasets. With `compact` off, both add the stored text. |
 | MCP `search` | `concept:<Concept>` or `concept:<Ontology>.<Concept>` in `entities` finds mapped fields and datasets. |
 | MCP `validate_datasets` | Reports `ontology` findings. See [Checks](#checks). |
 | Any query | `"ontology": "<name>"` makes it a concept query. |
@@ -310,7 +310,7 @@ The expression's type must fit the concept: any number for `Decimal`, a date or 
 | `Order.*` | Each order once. `count(Order.*)` counts distinct orders. |
 | `Order.total` | A relationship to a value, read like a field. |
 | `Order.placed_by.name` | A hop to the customer, then that customer's name. |
-| `Customer.Order.id` | A relationship walked backwards: the orders of each customer. |
+| `Customer.Order.id` | A relationship followed backwards: the orders of each customer. |
 | A flag relationship | `true` for the things it holds for. |
 
 A query only sees concepts, never datasets. Unaliased columns are named as in any query: `Order._count`,
@@ -333,9 +333,9 @@ breaks the Ossie schema or does not match what it names. Other checks only repor
 
 ## Worth knowing
 
-- **Changes never break a stored mapping.** Deleting an ontology, a dataset or a field that a mapping uses is refused.
-  Changes from the database, such as [schema drift](schema-drift.md), apply and leave the mapping unresolved until
-  you save it again.
+- **Your changes never break a stored mapping.** Deleting an ontology, a dataset or a field that a mapping uses is
+  refused. Changes from the database, such as [schema drift](schema-drift.md), still apply, with a warning. `inspect`
+  then shows the mapping as unresolved and lists each problem, until you fix it.
 - **Duplicate rows are one thing.** A concept counts distinct identifiers, so two rows with the same order id are one
   order.
 - **A missing link reads NULL.** An order with no store has a NULL `Order.sold_at.name`.

@@ -181,7 +181,7 @@ Upper and lower case are the same.
 A `<unit>` is any [granularity](#granularities), built-in or custom. After a number, the plural `s` is optional:
 `last 3 month` works, `last months` does not.
 
-"Now" is the clock of the machine that runs SLayer, read once per query. To pin it, set the environment variable
+"Now" is the clock of the machine that runs SLayer. Every relative token in one query uses the same now. To pin it, set the environment variable
 `SLAYER_NOW` to a date (`2025-07-15`) or a date and time without a zone (`2025-07-15T12:00:00`).
 
 ### Comparisons with a period
@@ -252,7 +252,8 @@ already closes a period stays where it is.
 
 ### Time spine
 
-`time_spine` is a built-in dataset with one field, `timestamp`. Every datasource has one. It has no table.
+`time_spine` is a built-in dataset with one field, `timestamp`. Every datasource has one. You do not need a table
+for it.
 
 - Each dataset joins the spine through one date field: its `default_time_dimension`, or else its only date or
   timestamp field. `slayer inspect <datasource>.time_spine --type dataset` lists them.

@@ -189,7 +189,7 @@ A stage is a [query](queries.md#query-fields) or a [set query](#set-queries).
   field name such as `per_customer.revenue`.
 - A stage cannot read itself or the last stage. Stages cannot read each other in a loop.
 - The stages before the last can come in any order.
-- A stage the last one does not need is left out of the SQL. It must still be a valid query.
+- A stage the last one does not need is not run. It must still be a valid query.
 
 A later stage reads a stage's columns by these names. `s` is the stage's name.
 
@@ -222,7 +222,7 @@ Columns are matched by position. The result takes the column names of the first 
 | `source_queries` | list | The saved query list. A single query is a list of one. |
 | `query_variables` | object | Default values for the `{placeholders}` in `source_queries`. |
 
-SLayer works out the dataset's fields from the last stage when you save it.
+SLayer fills in the dataset's fields when you save it, one for each column of the last stage.
 
 ### Where you can run them
 

@@ -17,7 +17,7 @@ an error naming the database.
 | Oracle (26ai Free 23.26.4) | analytic views | `AV_AGGREGATE` | refused: fails condition 4 |
 | Databricks | Unity Catalog metric views | `MEASURE(m)` | refused: fails condition 4 (from its documentation) |
 
-The verdicts come from SLayer's probes in December 2026.
+We tested each database on the version shown, in December 2026. The Databricks verdict comes from its documentation.
 
 ## The four conditions
 
@@ -41,8 +41,8 @@ On a BigQuery datasource, a dataset whose source is exactly this form can use `A
 SELECT * FROM GRAPH_EXPAND('<graph>'[, start_node => '<label>'][, flatten_results => TRUE])
 ```
 
-SLayer reads which columns are measures, and every column's type, from `BQ.SHOW_GRAPH_EXPAND_SCHEMA`. It reads them
-once per graph, start node and flatten setting, and keeps them as long as it keeps live column types.
+You list no measures and no types. SLayer reads both from BigQuery's `BQ.SHOW_GRAPH_EXPAND_SCHEMA` the first time a
+query reads the graph. After you change a graph, restart SLayer so it reads the graph again.
 
 All four conditions hold:
 
@@ -68,8 +68,8 @@ Worth knowing:
 - **BigQuery does not enforce `KEY` uniqueness.** A graph with a repeated key breaks condition 1, and SLayer does not
   check for it.
 - **Measures need an on-demand or Enterprise edition reservation.**
-- **SLayer turns off BigQuery's result cache** for every statement that reads `GRAPH_EXPAND`. A change to a graph does
-  not clear that cache.
+- **A query over a graph never comes from BigQuery's result cache.** That cache does not notice a change to a graph,
+  so SLayer turns it off for these statements. Each such query runs in full, as an uncached query.
 
 ## Snowflake: semantic views
 
@@ -97,7 +97,7 @@ joins without an error, giving 300, not 220.
 ## Databricks: metric views
 
 Databricks documents that metric views "cannot be directly joined with other tables at query time". That fails
-condition 4. Databricks is Tier 2, so this verdict comes from its documentation, not a live probe.
+condition 4. We did not test Databricks on a real instance, so this verdict comes from its documentation.
 
 ## See also
 

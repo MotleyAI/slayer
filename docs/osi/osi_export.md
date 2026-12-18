@@ -52,7 +52,7 @@ datasets:
 
 When the datasource holds a single [semantic model](../concepts/semantic-models.md) and nothing SLayer-only changes
 its meaning, you get that model's stored text unchanged, comments included. Otherwise SLayer merges all the
-datasource's models into one document and records which model each dataset came from.
+datasource's models into one document. Its `SLAYER` entry lets an import split it back into the same models.
 
 ## Examples
 
@@ -97,8 +97,8 @@ slayer export-osi --mapping flights_mapping --datasource flights --out flights.m
 
 ### Check a round trip
 
-`slayer ossie-roundtrip` imports a document into scratch storage and exports it again. Your own storage is not
-touched.
+`slayer ossie-roundtrip` shows what SLayer keeps of a document: it imports the file and exports it again. Your own
+storage is not touched.
 
 ```bash
 slayer ossie-roundtrip shop.osi.yaml returned.osi.yaml

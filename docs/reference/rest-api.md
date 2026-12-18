@@ -203,7 +203,7 @@ The body is a [query](../concepts/queries.md#query-fields), with these extra key
 
 | URL parameter | What it does |
 |---------------|--------------|
-| `conformance` | `ossie-l3` reads the body under the strict [Ossie Layer 3 binding](../interfaces/ossie-layer-3.md). |
+| `conformance` | `ossie-l3` runs the query in strict [Ossie Layer 3](../interfaces/ossie-layer-3.md) mode. |
 | `result_binding` | `sql` returns rows by position in `rows`. Only with `conformance=ossie-l3`. |
 
 ### `POST /query` response

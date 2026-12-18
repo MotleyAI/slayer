@@ -282,7 +282,8 @@ A model has one of two layouts:
 A model SLayer creates is split. A model saved from your text keeps its layout. Switch with `layout`, on create or
 edit. See also [Storage](../configuration/storage.md#yamlstorage-default).
 
-A model whose files are broken fails to load on its own. A dataset file that no model lists is ignored, with a warning.
+A model with a broken file does not load. Your other models still load, and a warning names the broken one. A
+dataset file that no model lists is ignored, with a warning.
 
 ### SLAYER entries
 
@@ -323,7 +324,7 @@ A change that would break a model-scoped metric is refused. This covers deleting
 such as a dataset, a field or a dataset metric. The error lists each metric that would break. Fix or remove it first.
 Changes that follow the database, such as ingestion, apply anyway and warn.
 
-Through an [access-filtered store](../configuration/storage.md#access-filtered-storage), a hidden dataset's
+Through an [access-filtered store](../configuration/storage-in-python.md#access-filtered-storage), a hidden dataset's
 model-scoped metrics are hidden too. A change that would touch hidden content is refused.
 
 ## Worth knowing

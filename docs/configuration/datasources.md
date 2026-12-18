@@ -145,7 +145,7 @@ Every example in these docs runs on it.
 
 - It has ten datasets, such as `orders`, `customers`, `stores` and `products`, with descriptions and saved metrics.
 - It is a DuckDB file in your store, with two years of orders.
-- Every build has the same rows. Only the dates differ: they move with the day you build it.
+- You get the same rows as these docs show. Only the dates differ: they move with the day you build it.
 - `--years 4` builds more history. `--demo` on `slayer mcp` and `slayer serve` builds the demo when the server starts.
 
 ## Reference
@@ -185,7 +185,7 @@ A datasource needs a `name`, and a `type` or a `connection_string`.
 | `auth_mechanism` | string | Spark: `nosasl`, `plain` (default) or `ldap`. |
 | `connect_timeout` | number | Tier 2: seconds a connection may take to open. Default 30. |
 | `postgres_schema` | string | An older schema name the [Postgres endpoint](../interfaces/pg-facade.md) still accepts for this datasource. |
-| `version` | int | The format version. SLayer writes it. |
+| `version` | int | The format version. SLayer sets it, so you can leave it out. |
 
 ### Database drivers
 

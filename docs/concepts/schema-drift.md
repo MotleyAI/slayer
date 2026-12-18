@@ -174,7 +174,7 @@ An enforced key that the database no longer enforces is removed too. Its relatio
 | `tool: delete_dataset` | A whole dataset to remove. | Yes. |
 | `finding: retype` | A field's column has a new type. `remedy` says how to fix it. | No. |
 | `finding: untyped` | A [semantic-model](semantic-models.md) field has no `datatype`. | Yes, it writes the type in. |
-| `finding: narrowed_access` | The dataset reads datasets with [access tags](../configuration/storage.md#access-filtered-storage) its own tags do not cover. | No. |
+| `finding: narrowed_access` | The dataset reads datasets with [access tags](../configuration/storage-in-python.md#access-filtered-storage) its own tags do not cover. | No. |
 | `finding: ontology` | A check against an [ontology](ontologies.md). | No. |
 
 When a dataset gets both kinds of delete, only the `delete_dataset` entry is listed.
@@ -203,7 +203,8 @@ the type from the database when a query runs. The report lists each such field w
 ## Worth knowing
 
 - **A changed type is never deleted.** Set the field's `datatype` yourself, or re-ingest when the remedy says so.
-- **No verdict is not a delete.** If SLayer cannot connect or cannot read a table, it lists nothing for that dataset.
+- **A table SLayer cannot read is never listed as gone.** If SLayer cannot connect or cannot read a table, it lists
+  nothing for that dataset.
 - **A failed query names drift only if the query reads it.** Drift elsewhere leaves the database's own error.
 - **On SQLite, a date field over a text column is not drift.** SQLite stores dates as text.
 - **The report exits with 0 even when it finds drift.** Use `--format json` and read `drift` in scripts.

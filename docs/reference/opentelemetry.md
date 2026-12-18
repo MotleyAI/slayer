@@ -134,17 +134,19 @@ Captured SQL and stack traces can be long. `OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT`, 
 
 ## With `opentelemetry-instrument`
 
-If you already run services under `opentelemetry-instrument`, keep it and also set `SLAYER_OTEL=on`. SLayer then
-sends traces and metrics through the providers that `opentelemetry-instrument` created.
+If you already run services under `opentelemetry-instrument`, keep it and also set `SLAYER_OTEL=on`. SLayer's traces
+and metrics then go to the same backend as the rest, with the settings of `opentelemetry-instrument`.
 
 ```bash
 SLAYER_OTEL=on opentelemetry-instrument slayer serve
 ```
 
 In this mode, SLayer does not export logs itself. If you turn on log export in `opentelemetry-instrument`, it sends
-every log record in full, with its values. `opentelemetry-instrument` also controls the flush at exit. If the backend is
-down, `slayer query` can wait about 13 seconds before it exits. A small `OTEL_EXPORTER_OTLP_TIMEOUT`, such as `1`,
-shortens this.
+every log record in full, with its values.
+
+`opentelemetry-instrument` also decides how long a command waits for the backend at exit. If the backend is down,
+`slayer query` can wait about 13 seconds before it exits. A small `OTEL_EXPORTER_OTLP_TIMEOUT`, such as `1`, shortens
+this.
 
 ## In your own Python application
 
@@ -280,10 +282,10 @@ Database durations use buckets from 1 ms to 10 s. Request and query durations go
 ## Worth knowing
 
 - **OTel never changes results.** Commands print the same output and exit the same way with OTel on or off.
-- **No export runs during a request.** Background threads send the data. Turned on, it adds a few percent to a query
-  on a local database, and nothing you can see on a remote warehouse.
-- **A short command can lose its last batch.** At exit, SLayer waits at most 1 second for the backend.
-- **A down backend never breaks SLayer.** The exporter prints its errors to stderr, and your commands still work.
+- **Sending does not hold up a request.** SLayer sends the data in the background. Turned on, it adds a few percent
+  to a query on a local database, and nothing you can see on a remote warehouse.
+- **A short command can lose its last data.** At exit, SLayer waits at most 1 second for the backend.
+- **A down backend never breaks SLayer.** You see the export errors on stderr, and your commands still work.
 - **The endpoint is a base URL.** If it ends with `/v1/traces`, remove that part. SLayer adds it.
 
 ## See also

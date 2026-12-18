@@ -202,8 +202,8 @@ and [Exporting](../osi/osi_export.md).
 
 ## SLayer's SQLite functions on your own connection
 
-SLayer adds functions such as `median` to every SQLite connection it opens. To use them on a connection you open
-yourself, register them:
+SLayer's SQL for SQLite uses functions of its own, such as `median`. To run the output of `sql_sync` on a connection
+you open yourself, register them first:
 
 ```python
 import sqlite3
@@ -214,11 +214,9 @@ connection = sqlite3.connect("shop.db")
 register_sqlite_udfs(connection)
 ```
 
-You need this to run SLayer's SQL for SQLite, such as the output of `sql_sync`, outside SLayer.
-
 ## The query engine
 
-The client wraps a query engine. Use the engine itself for the tasks the client does not cover.
+Use the query engine for the tasks the client does not cover. It runs queries the same way as a client in local mode.
 
 ```python
 from slayer.engine.query_engine import SlayerQueryEngine
@@ -245,8 +243,8 @@ Storage methods are async. In sync code, wrap them with `run_sync` from `slayer.
 `create_app` and `create_mcp_server` take `ingest_on_startup=True`, as the CLI does. `create_app` also takes
 `graphiql=True` to serve the GraphiQL page.
 
-Call `engine.close()` when you are done with an engine over an in-memory SQLite datasource. It frees the engine's own
-connection.
+Call `engine.close()` when you are done with an engine over an in-memory SQLite datasource. It frees the memory that
+database holds, and its tables are gone. Without the call, the memory stays in use until Python collects the engine.
 
 ## Reference
 

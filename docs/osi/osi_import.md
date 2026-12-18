@@ -73,8 +73,7 @@ refused, but the other files are still stored.
 | An ontology with embedded `ontology_mappings` | Stores each entry as its own mapping. |
 | A merged export from [`slayer export-osi`](osi_export.md) | Splits it back into the semantic models it came from. |
 
-Within one import, SLayer stores ontologies first and mappings last. So a mapping can use an ontology or a model
-from the same import.
+A mapping can use an ontology or a model from the same import, whatever the order of the files.
 
 ## Examples
 
@@ -160,14 +159,14 @@ Each report line names its document and entity.
 | `moved_metric` | A metric from a SLayer 1.x import is now a model-scoped metric. |
 | `unexpressed` | A field of a replaced 1.x dataset is not in the new document. Its settings were not carried over. |
 | `not_checked` | A mapping's expression has an unknown type, so it was not checked against its concept. |
-| `validity_warning` | A warning from the Ossie validator. |
+| `validity_warning` | A warning on a valid document, such as an expression in a dialect SLayer does not check. |
 | `not_imported` | A dataset document that no imported model points to. |
 
 ## Worth knowing
 
 - **A field without a `datatype` gets its type from the database** before the first query that reads it.
-- **Import does not check that SLayer can run each entity.** Such an entity is stored and reported as
-  `not_evaluable`.
+- **Import does not refuse an entity SLayer cannot run yet.** It is stored and reported as `not_evaluable`. It fails
+  only when a query reads it.
 - **Re-importing a document from SLayer 1.x replaces its datasets.** Its model-level metrics become model-scoped
   metrics, queried by bare name, such as `revenue_per_customer`. Dataset names stay the same.
 - **Your agent sees the document's `ai_context`.** It shows in `inspect` and `search`, next to descriptions.

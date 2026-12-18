@@ -1,13 +1,14 @@
 # Query Cache
 
+!!! info "Build with Python"
+    This page is for Python apps that embed SLayer. MCP, REST, the CLI, the SQL interfaces and `SlayerClient`
+    do not use the cache.
+
 The query cache keeps the result of a query in memory. When the same query runs again, SLayer returns the kept result
 and does not touch the database.
 
 You turn it on in Python, on a query engine you build yourself. It helps when your code sends the same query again and
 again, such as a dashboard that reloads or an agent tool that repeats a question. You get the same response, faster.
-
-The cache works only on a query engine in your own Python code. MCP, REST, the CLI, the SQL interfaces and
-`SlayerClient` do not use it.
 
 ```python
 from slayer.engine.cache import CacheConfig
@@ -37,7 +38,7 @@ engine.cache_size                                 # 1
   checks changed.
 - **Eviction** drops one entry, or all of them.
 
-Variables are filled into the SQL before the key is made, so different values are different entries.
+Variable values are part of the SQL, so different values are different entries.
 
 ## Examples
 
@@ -147,7 +148,8 @@ key.
 | `COUNT(*)` | New and deleted rows. |
 | `MAX(updated_at) \|\| '\|' \|\| COUNT(*)` | Both. |
 
-SLayer runs the expression as you wrote it. It does not wrap it in `MAX`.
+Write an expression that returns one value, such as `MAX(updated_at)`. SLayer runs it as you wrote it. It does not
+wrap it in `MAX`.
 
 ## Worth knowing
 
@@ -157,7 +159,8 @@ SLayer runs the expression as you wrote it. It does not wrap it in `MAX`.
 - **Refresh keys act only when you call `refresh()`.** The TTL is checked on every read.
 - **A relative date range becomes fixed dates in the SQL.** When `"last 6 months"` moves to a new month, the query
   gets a new entry.
-- **After you change a datasource's connection or priority, call `clear_cache()`.**
+- **After you change a datasource's connection or priority, call `clear_cache()`.** Otherwise `refresh()` keeps running
+  older entries on the old connection.
 
 ## See also
 

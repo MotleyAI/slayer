@@ -17,6 +17,15 @@ check what the agent gets back. Write for that split.
 - Say what the agent gets and how it finds its way: descriptions, `search`, `inspect` and memories are what an agent
   reads to choose the right dataset and field.
 
+## Two kinds of reader
+
+- People who run SLayer: they connect a database, write datasets and point an agent at it.
+- People who build SLayer into a Python app: they pass their own client, policy, cache or storage.
+
+A page that only works from Python goes in the "Build with Python" nav section, and opens with the
+`!!! info "Build with Python"` note that says who it is for. Never file such a page under a section the first kind of
+reader uses. Do not make an "Advanced" section: sort by reader, not by difficulty.
+
 ## Page shape
 
 1. **What it is.** The first paragraph defines the concept in plain words, in two or three short sentences.
@@ -45,6 +54,24 @@ the model pages.
 - The quickstart includes one edit to a dataset, so the reader sees that they define terms and the agent uses them.
 - Use the same demo query on every intro page.
 - No internals, no class names, no feature lists, no arguments against other tools.
+
+## The reader's point of view
+
+Every sentence answers one question: what does this mean for the reader and their use case? Say what they can rely
+on, what they must do, or what they will see. How we build, test or implement it is our business, not theirs.
+
+| Instead of | Write |
+|------------|-------|
+| Tier 1: tested against a live database in CI. A regression there fails the build. | Tier 1: fully supported. We test SLayer on a real instance of each of these databases. |
+| The embeddings are hash-skipped on restart. | A restart costs nothing when no dataset changed. |
+| The planner interns each metric into a slot. | (Delete. The reader gets nothing from it.) |
+
+- Lead with the effect on the reader. Add how we achieve it only when it builds trust, in one short clause.
+- Never mention our CI, builds, test suites, regressions, code structure or class internals.
+- A mechanism earns a place only when the reader must act on it or will see its effect: a limit, a cost, a wait, a
+  different result.
+- If a true sentence has no consequence for the reader, delete it.
+- Use the reader's words, not ours. Write "works on every database", not "dialect-portable".
 
 ## Density
 

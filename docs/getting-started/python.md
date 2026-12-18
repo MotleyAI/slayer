@@ -46,3 +46,7 @@ for row in result.data:
 | Call a running server instead | [Two modes](../reference/python-client.md#two-modes) |
 | See every client method | [Python client](../reference/python-client.md) |
 | Ingest, run SLayer SQL or serve from your process | [The query engine](../reference/python-client.md#the-query-engine) |
+| Limit each tenant to its own rows | [Row-level security](../concepts/row-level-security.md) |
+| Reuse the result of a repeated query | [Query cache](../concepts/query-cache.md) |
+| Send database calls through your own code | [SQL clients](../configuration/sql-clients.md) |
+| Keep the store in your own system | [Storage in Python](../configuration/storage-in-python.md) |

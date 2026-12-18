@@ -153,8 +153,8 @@ The entries of the `filters` list are joined with `and`.
 
 ### Field vs metric filters
 
-SLayer sorts each condition into one of three kinds. It first splits a condition at each `and` outside parentheses.
-The order of the filters does not matter.
+Each condition is one of three kinds, and SLayer applies each kind at the right step. One string can mix kinds: each
+part joined by `and` outside parentheses is sorted on its own. The order of the filters does not matter.
 
 | Kind | Example | What it does |
 |------|---------|--------------|

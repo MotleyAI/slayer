@@ -130,6 +130,7 @@ This query returns revenue for each month, and the change from the month before.
 | Call SLayer from an app | [REST API](reference/rest-api.md), [Python client](reference/python-client.md), [GraphQL](reference/graphql.md) |
 | Connect a BI tool | [SQL API](interfaces/pg-facade.md), [Flight SQL](interfaces/flight-sql.md) |
 | Work from the terminal | [CLI](reference/cli.md) |
+| Give each customer only their own rows | [Row-level security](concepts/row-level-security.md) |
 | Help your agent find the right field | [Search](concepts/search.md), [Memories](concepts/memories.md) |
 | Describe your data in business terms | [Ontologies](concepts/ontologies.md) |
 | Bring definitions from dbt or Cube | [SLayer vs dbt](dbt/slayer_vs_dbt.md), [dbt import](dbt/dbt_import.md), [Cube import](cube/cube_import.md) |

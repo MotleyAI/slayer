@@ -140,7 +140,8 @@ reads datasets from one datasource.
 | Unbound | Running a statement with a `?` left unbound is refused. |
 | Safety | A value is always a literal. It never changes the statement. |
 
-The server keeps no state per handle. A handle works for any number of calls.
+A handle carries its statement, so it never expires. It works for any number of calls, even after the server
+restarts.
 
 ### Conformance
 
@@ -177,7 +178,7 @@ returns each table's Arrow schema when asked with `include_schema`.
 
 ### Types
 
-A statement's schema is known before it runs.
+A client gets a statement's schema before the statement runs.
 
 | SLayer type | Arrow type | Type name |
 |-------------|------------|-----------|

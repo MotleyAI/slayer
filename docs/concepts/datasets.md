@@ -159,7 +159,7 @@ also needs `data_source`, unless its source is a saved query.
 | `default_time_dimension` | string | The date field that `first`, `last` and the [time spine](time.md#time-spine) use. Default: the only date field. |
 | `description` | string | What one row is. |
 | `hidden` | bool | Leaves the dataset out of listings. It can still be queried. |
-| `access_tags` | list of strings | Who can see it, through an [access-filtered store](../configuration/storage.md#access-filtered-storage). |
+| `access_tags` | list of strings | Who can see it, through an [access-filtered store](../configuration/storage-in-python.md#access-filtered-storage). |
 | `source_kind` | string | `table`, `view` or `materialized_view`. Set by ingestion. |
 | `enforced_keys` | list of lists | Keys the database enforces as unique. Set by ingestion. See [Trusted relationships](#trusted-relationships). |
 | `meta` | object | Any JSON you want to keep with it. |
@@ -188,7 +188,7 @@ Datasets are stored inside [semantic models](semantic-models.md).
 | `default_aggregation`, `default_time_granularity` | string | Hints for tools that build queries. |
 | `group_labels` | list | Folders for tools that list fields. |
 | `db_type` | string | The database's own type. Set by ingestion. |
-| `sampled`, `sampled_values`, `distinct_count` | | Sample values. SLayer writes them. |
+| `sampled`, `sampled_values`, `distinct_count` | | Sample values, which your agent sees in `inspect` and `search`. SLayer writes them. |
 | `meta` | object | Any JSON you want to keep with it. |
 
 ### Field expressions
@@ -307,7 +307,7 @@ how queries use them.
 | `cardinality` | string | `many_to_one`, `one_to_one`, `one_to_many` or `many_to_many`. See [below](#relationship-cardinality). |
 | `join_type` | string | `left` (default) or `inner`. |
 | `name` | string | A name to use in paths, when two relationships join the same pair. |
-| `trusted` | bool | Skips a safety step. See [Trusted relationships](#trusted-relationships). |
+| `trusted` | bool | Makes joins faster when you know the keys are unique. See [Trusted relationships](#trusted-relationships). |
 | `description`, `meta` | | A description, and any JSON you want to keep with it. |
 
 <a id="bidirectional-traversal"></a>Declare each relationship once. Queries can follow it from either side.
@@ -322,9 +322,11 @@ only when the key on the far side is a primary key or a unique field. To measure
 
 ### Trusted relationships
 
-SLayer removes duplicate rows on the far side of a join, in case the data breaks the declared cardinality. Set
-`trusted: true` when you know it cannot: queries skip that step and run faster. Keys that the database enforces as
-unique are trusted already.
+By default, a join never double counts, even when the data breaks the declared cardinality. That safety costs time
+on every query. Set `trusted: true` when you know the keys are unique: queries run faster, but duplicate keys would
+then give wrong numbers.
+
+Keys that the database enforces as unique are trusted already.
 
 ### Dataset filters
 

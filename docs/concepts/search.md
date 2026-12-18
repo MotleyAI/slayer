@@ -149,23 +149,24 @@ slayer search --query '{"dimensions": ["stores.name"], "metrics": ["sum(orders.o
 <a id="sample-value-cache"></a>Each field can keep a sample of its values. For text fields, that is up to 50 of the
 most common values. For numbers and dates, it is the lowest and highest value.
 
-Search indexes the samples and shows them in a full hit. That is how a question that names a value finds its field.
+A question that names a value finds its field, because search reads the samples too. A full hit shows them. A field
+with no samples yet cannot be found by a value.
 
-SLayer fills samples lazily, never at ingest. They appear the first time a field is inspected in full, or when you run
+SLayer does not read samples at ingestion. They appear the first time a field is inspected in full, or when you run
 `slayer datasources refresh-samples`. Editing a dataset refreshes them too.
 
 ## How ranking works
 
-Search ranks hits in up to three ways, then merges the lists:
+Search ranks hits in up to three ways, then merges the lists into one. A hit found in more than one way gets a
+higher score.
 
 - **By name.** Memories tagged with the entities you pass, ranked by the names they share.
-- **By words.** A full-text match of the question. Words are stemmed, so "shipped" finds "shipping".
-- **By meaning.** Embeddings of the question, compared with embeddings of each entry. This one is
-  [optional](#embeddings).
+- **By words.** The words of the question, matched against each entry's text. Common word endings do not matter, so
+  "shipped" finds "shipping".
+- **By meaning.** Entries that say the same as the question in other words. This one is [optional](#embeddings).
 
-The lists are merged by [reciprocal rank fusion](https://en.wikipedia.org/wiki/Reciprocal_rank_fusion). A hit's
-`score` is its merged score, so compare scores only within one response. Memories and entities are ranked side by
-side, which is why the list mixes them.
+A hit's `score` only puts the hits of one response in order, so do not compare scores between responses. Memories
+and entities are ranked side by side, which is why the list mixes them.
 
 ## Advanced search
 
@@ -177,7 +178,8 @@ Embeddings let a question match by meaning, not just by words. They need the ext
 
 - `SLAYER_EMBEDDING_MODEL` picks the model, as `provider/model`. The default is `openai/text-embedding-3-small`.
 - The provider's own key variable holds the key, such as `OPENAI_API_KEY`.
-- SLayer stores embeddings and updates them when you ingest a datasource, edit a dataset or save a memory.
+- SLayer keeps embeddings up to date when you ingest a datasource, edit a dataset or save a memory. It sends only
+  changed entries to the model, so a run with no changes makes no API calls.
 - After you change the model, run `slayer ingest` again to embed everything with the new one.
 
 Without the extra or the key, search ranks by name and words only. It logs a note on the server.
@@ -268,7 +270,7 @@ A name that SLayer cannot find is dropped with a warning. The search runs on the
 |-------|---------------|
 | `kind` | `memory`, `datasource`, `dataset`, `field`, `metric` or `aggregation`. |
 | `id` | The memory's id, or the entity's full name. |
-| `score` | The merged rank score. Higher is better. |
+| `score` | The hit's rank score. Higher is better. Compare it only within one response. |
 | `description` | A one-line preview. |
 | `text` | The full entry when `compact` is `false`. Otherwise empty. |
 | `matched_entities` | For a memory, the names it was found by. |
