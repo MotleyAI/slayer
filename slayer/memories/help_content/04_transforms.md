@@ -16,8 +16,8 @@ work in metrics, filters and order, and nest in either order
 | `consecutive_periods(p)` | length of the current trailing run where the predicate `p` holds |
 | `rank(x, direction=...)` | rank, ties share a rank, gaps after ties |
 | `dense_rank(x, direction=...)` | rank without gaps |
-| `percent_rank(x)` | relative rank in [0, 1], lowest value 0 |
-| `ntile(x, n=N)` | bucket 1..N, bucket 1 holds the lowest values |
+| `percent_rank(x[, direction=...])` | relative rank in [0, 1], lowest value 0 unless `direction='desc'` |
+| `ntile(x, n=N[, direction=...])` | bucket 1..N, bucket 1 holds the lowest values unless `direction='desc'` |
 
 ## Time axis
 
@@ -40,10 +40,12 @@ non-NULL and non-zero); a false or missing bucket resets the run to 0.
 
 ## Ranking
 
-`rank` and `dense_rank` require `direction='desc'` (highest is 1) or `'asc'`.
-`partition_by=` ranks within groups; its keys are any values the ranked cells determine. A NULL value
-ranks NULL, so a rank filter drops it. Top N per group is a filter:
-`rank(sum(orders.amount), partition_by=stores.region, direction='desc') <= 3`. Ossie's SQL windows
+`rank` and `dense_rank` require `direction='desc'` (highest is 1) or `'asc'`; `ntile` and `percent_rank` default to
+`'asc'`. To break ties, pass sort keys instead of the value: `order_by=[desc(sum(orders.amount)), asc(stores.name)]`,
+each item `asc(…)` or `desc(…)` (aggregate, dimension or expression); never both a value and `order_by=`.
+`partition_by=` ranks within groups; its keys are any values the ranked cells determine. A NULL value (the first sort
+key) ranks NULL, so a rank filter drops it; a NULL later key sorts as the largest value. Top N per group is a filter:
+`rank(order_by=[desc(sum(orders.amount)), asc(stores.name)], partition_by=stores.region) <= 3`. Ossie's SQL windows
 also work: `RANK() OVER (PARTITION BY stores.region ORDER BY SUM(orders.amount) DESC)` ranks cells, and a window
 with no aggregate inside (`ROW_NUMBER() OVER (PARTITION BY orders.region ORDER BY orders.ordered_at)`) is a column of
 its dataset computed over the rows the query's field filters keep, as SQL's `WHERE` applies before its windows; a filter

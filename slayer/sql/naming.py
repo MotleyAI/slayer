@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, PrivateAttr
 from sqlglot import exp
 from sqlglot.expressions.core import Expression
 
-from slayer.core.direction import normalize_direction
+from slayer.core.direction import normalize_direction, spells_direction
 from slayer.core.time_spine import TIME_SPINE_DATASET
 from slayer.core.enums import (
     BUILTIN_AGGREGATION_PARAM_ORDER,
@@ -87,6 +87,7 @@ from slayer.core.syntax import (
 )
 from slayer.core.relationship_walker import walk_terminal
 from slayer.core.syntax import Literal as SyntaxLiteral
+from slayer.core.syntax import RankSortKeys, is_sort_item, order_by_items
 from slayer.sql._identifier_fit import fit_identifier
 from slayer.sql.dialects import SQLGLOT_NAMES, SqlDialect, get_dialect
 from slayer.sql.dialects.base import LIST_POSITION
@@ -478,6 +479,8 @@ class NameTransform(BaseModel):
     named: Tuple[Tuple[str, "NameNode"], ...] = ()
     partition: Tuple["NameNode", ...] = ()
     direction: Optional[str] = None
+    #: A rank's later sort keys, each with its direction.
+    later: Tuple[Tuple["NameNode", str], ...] = ()
 
 
 class NameBucket(BaseModel):
@@ -562,7 +565,7 @@ def _compose(node: NameNode) -> str:  # NOSONAR(S3776) — explicit dispatch ove
         parts = [node.op, name_of(node.input), *_params(node.positionals, node.named)]
         if node.partition:
             parts += _partition(node.partition)
-        return _joined([*parts, node.direction or ""])
+        return _joined([*parts, node.direction or "", *(p for v, d in node.later for p in (name_of(v), d))])
     if isinstance(node, NameBucket):
         return _joined([name_of(node.source), node.granularity])
     if isinstance(node, NameExpression):
@@ -659,15 +662,25 @@ def _aggregate_tree(key: AggregateKey) -> NameAggregate:
 
 def _transform_tree(key: TransformKey) -> NameTransform:
     kwargs = dict(key.kwargs)
-    direction = kwargs.pop("direction", None)
     order = TRANSFORM_POSITIONAL_KWARGS.get(key.op, ())
     positionals = [*map(_value_tree, key.args), *(_value_tree(kwargs.pop(k)) for k in order if k in kwargs)]
+    first = key.descending[:1]
     return NameTransform(
         op=key.op, input=key_tree(key.input), positionals=tuple(positionals),
         named=tuple((k, _value_tree(v)) for k, v in kwargs.items()),
         partition=tuple(key_tree(k) for k in key.partition_keys),
-        direction=None if direction is None else normalize_direction(direction) or _scalar_text(direction),
+        direction=_spelled_direction(key.op, descending=first[0]) if first else None,
+        later=tuple((key_tree(o), _direction_word(d)) for o, d in zip(key.order, key.descending[1:], strict=True)),
     )
+
+
+def _direction_word(descending: bool) -> str:
+    return "desc" if descending else "asc"
+
+
+def _spelled_direction(op: str, *, descending: bool) -> Optional[str]:
+    """A rank's first-key direction in its name: left out for an ``ntile`` / ``percent_rank`` ``asc``."""
+    return _direction_word(descending) if spells_direction(op=op, descending=descending) else None
 
 
 def _order_item_parts(value: NameNode, *, descending: bool, nulls_first: bool) -> List[str | NameNode]:
@@ -856,11 +869,13 @@ def _parsed_aggregate(call: AggCall, *, agg_params: AggParams) -> NameAggregate:
 
 
 def _parsed_transform(call: TransformCall, *, agg_params: AggParams) -> NameTransform:
+    op = call.op.lower()
+    sort = _written_sort_keys(call)
     positionals: List[NameNode] = []
     named: List[Tuple[str, NameNode]] = []
     partition: Tuple[NameNode, ...] = ()
     direction: Optional[str] = None
-    items = [*call.args, *(NamedArg(name=k, value=v) for k, v in call.kwargs)]
+    items = [*((call.input,) if sort is not None else ()), *call.args, *(NamedArg(name=k, value=v) for k, v in call.kwargs)]
     for item in items:
         keyword = item.name.lower() if isinstance(item, NamedArg) else None
         if not isinstance(item, NamedArg):
@@ -868,11 +883,27 @@ def _parsed_transform(call: TransformCall, *, agg_params: AggParams) -> NameTran
         elif keyword == "partition_by":
             partition = _value_list(item.value, agg_params=agg_params)
         elif keyword == "direction" and isinstance(item.value, SyntaxLiteral):
-            direction = normalize_direction(item.value.value) or _literal_text(item.value)
-        else:
+            normalized = normalize_direction(item.value.value)
+            direction = _literal_text(item.value) if normalized is None else _spelled_direction(
+                op, descending=normalized == "desc")
+        elif keyword != "order_by" or sort is None:
             named.append((item.name, _param_tree(item.value, agg_params=agg_params)))
-    return NameTransform(op=call.op.lower(), input=parsed_tree(call.input, agg_params=agg_params),
-                         positionals=tuple(positionals), named=tuple(named), partition=partition, direction=direction)
+    if sort is None:
+        return NameTransform(op=op, input=parsed_tree(call.input, agg_params=agg_params), positionals=tuple(positionals),
+                             named=tuple(named), partition=partition, direction=direction)
+    direction = _spelled_direction(op, descending=sort.descending[0])
+    later = tuple((parsed_tree(v, agg_params=agg_params), _direction_word(d))
+                  for v, d in zip(sort.values[1:], sort.descending[1:], strict=True))
+    return NameTransform(op=op, input=parsed_tree(sort.values[0], agg_params=agg_params), positionals=tuple(positionals),
+                         named=tuple(named), partition=partition, direction=direction, later=later)
+
+
+def _written_sort_keys(call: TransformCall) -> Optional[RankSortKeys]:
+    """A rank-family call's written ``order_by=`` sort keys; ``None`` for any other call, or a malformed one."""
+    items = order_by_items(call)
+    if not items or not all(is_sort_item(i) for i in items):
+        return None
+    return RankSortKeys(values=tuple(i.source for i in items), descending=tuple(i.agg.lower() == "desc" for i in items))
 
 
 def _joined_expression(op: str, operands: Iterable[NameNode]) -> NameExpression:
