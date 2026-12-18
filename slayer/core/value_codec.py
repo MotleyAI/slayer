@@ -304,6 +304,8 @@ _TYPED_READERS = ("date", "time", "timestamp", "timestamptz", "decimal")
 
 
 def _parameter(position: int, value: object) -> object:
+    if isinstance(value, float) and not math.isfinite(value):
+        raise errors.SlayerSqlParameterError(reason=f"parameter {position}: {value!r} is no JSON number")
     if value is None or isinstance(value, (bool, int, float, str)):
         return value
     if not isinstance(value, dict) or set(value) != _TYPED_KEYS:
@@ -335,7 +337,9 @@ def write_parameters(values: object) -> list[Any]:
     if not isinstance(values, (list, tuple)):
         raise errors.SlayerSqlParameterError(reason="parameters are a sequence of positional values")
     out: list[Any] = []
-    for value in values:
+    for position, value in enumerate(values, start=1):
+        if isinstance(value, dt.time) and _zoned(value):
+            raise errors.SlayerSqlParameterError(reason=f"parameter {position}: a time takes no zone offset")
         if isinstance(value, dt.datetime):
             out.append({"type": "timestamptz" if _zoned(value) else "timestamp", "value": value.isoformat()})
         elif isinstance(value, dt.date):

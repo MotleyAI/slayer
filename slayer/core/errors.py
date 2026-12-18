@@ -2439,13 +2439,15 @@ def decode_error(body: dict[str, Any]) -> SlayerError:
     """The SLayer error ``body`` names (``encode_error``'s form), without re-running its constructor; a
     ``SlayerError`` when SLayer has no class of that name."""
     name, detail = body.get("error"), str(body.get("detail", ""))
-    cls = next((c for c in _error_classes(SlayerError)
-                if c.__name__ == name and c.__module__.startswith("slayer.")), SlayerError)
+    cls = next((c for c in _error_classes(SlayerError) if isinstance(name, str) and c.__name__ == name
+                and not name.startswith("_") and c.__module__.startswith("slayer.")), SlayerError)
     if cls is SlayerError:
         return SlayerError(detail)
     error = cls.__new__(cls)
     Exception.__init__(error, detail)
-    error.__dict__.update(body.get("attributes") or {})
+    attributes = body.get("attributes")
+    if isinstance(attributes, dict):
+        error.__dict__.update({k: v for k, v in attributes.items() if isinstance(k, str) and not k.startswith("_")})
     return error
 
 

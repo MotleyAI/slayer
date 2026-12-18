@@ -111,3 +111,17 @@ def test_what_the_writer_writes_the_reader_reads_back() -> None:
     back = read(write(values))
     assert back == values
     assert [type(v) for v in back] == [type(v) for v in values]
+
+
+@pytest.mark.parametrize("given", [float("nan"), float("inf"), float("-inf")], ids=["nan", "infinity", "-infinity"])
+def test_a_non_finite_number_is_refused(given: float) -> None:
+    with pytest.raises(SlayerError) as raised:
+        read([given])
+    assert "parameter 1" in str(raised.value).lower(), raised.value
+
+
+def test_the_writer_refuses_a_zoned_time() -> None:
+    values = [1, datetime.time(10, 0, tzinfo=PLUS_TWO)]
+    with pytest.raises(SlayerError) as raised:
+        write(values)
+    assert "parameter 2" in str(raised.value).lower(), raised.value

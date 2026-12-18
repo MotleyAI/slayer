@@ -1151,11 +1151,23 @@ async def _statements_agree(ctx: Ctx, *, old: str, new: str) -> Observed:
     return Observed(warnings=list(converted.warnings or []))
 
 
+async def _conformance_agrees(ctx: Ctx, *, old: str) -> Observed:
+    """A statement under the deprecated conformance spelling ``old`` answers as under ``ossie``."""
+    statement = "SELECT AGG(revenue) AS r FROM orders"
+    expected = await ctx.env.vocab.execute_slayer_sql(statement, conformance="ossie")
+    converted = await ctx.env.vocab.execute_slayer_sql(statement, conformance=old)
+    assert converted.data == expected.data
+    return Observed(warnings=list(converted.warnings or []))
+
+
 SLAYER_SQL: tuple[Case, ...] = (
     Case(id="SLayer SQL:TO MEASURE AS", pinned=("slayer/lang/lower.py", "TO MEASURE AS"), surface="SLayer SQL",
          kind="deprecated_input", surfaced=True, check=partial(
              _statements_agree, old="SELECT AGG(s) AS s FROM (SELECT SUM(amount) TO MEASURE AS s FROM orders) AS t",
              new="SELECT AGG(s) AS s FROM (SELECT METRIC(SUM(amount)) AS s FROM orders) AS t")),
+    Case(id="SLayer SQL:conformance ossie-l2", pinned=("slayer/core/ossie_conformance.py", "conformance"),
+         surface="SLayer SQL", kind="deprecated_input", surfaced=True,
+         check=partial(_conformance_agrees, old="ossie-l2")),
 )
 
 

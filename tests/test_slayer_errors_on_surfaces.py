@@ -148,6 +148,18 @@ def test_only_slayers_own_classes_are_looked_up() -> None:
     assert type(back) is SlayerError
 
 
+def test_a_private_class_decodes_as_a_slayer_error() -> None:
+    back = decode({"detail": "it failed", "error": "_ConstructError", "attributes": {}})
+    assert type(back) is SlayerError
+
+
+@pytest.mark.parametrize("attributes", [["x"], "x", 3], ids=["list", "text", "number"])
+def test_malformed_attributes_still_decode_the_class(attributes: Any) -> None:
+    back = decode({"detail": "it failed", "error": "MeasureTypeError", "attributes": attributes})
+    assert type(back) is MeasureTypeError
+    assert str(back) == "it failed"
+
+
 # --------------------------------------------------------------------------- #
 # REST
 # --------------------------------------------------------------------------- #

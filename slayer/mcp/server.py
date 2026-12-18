@@ -911,7 +911,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             ),
         )] = None,
         parameters: Annotated[list[Any] | None, Field(
-            description='`sql` only: its $1, $2, … values in order: JSON scalars or {"type", "value"} (memory:help.sql).',
+            description='`sql` only: its $1, $2, … values: JSON scalars or {"type", "value"}.',
         )] = None,
         data_source: Annotated[str | None, Field(description="The datasource names resolve in.")] = None,
         refine: Annotated[QueryRefinement | None, Field(
