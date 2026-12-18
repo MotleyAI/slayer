@@ -52,30 +52,30 @@ INSERT INTO orders VALUES (1, 10.0, 1, 1);
 def _base_datasets(ds: str) -> list[SlayerDataset]:
     return [
         SlayerDataset(
-            name="customers", sql_table="customers", data_source=ds,
+            name="customers", source="customers", data_source=ds,
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="region", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         ),
         SlayerDataset(
-            name="products", sql_table="products", data_source=ds,
+            name="products", source="products", data_source=ds,
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="name", datatype=DataType.STRING),
                 DatasetField(name="price", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         ),
         SlayerDataset(
-            name="orders", sql_table="orders", data_source=ds,
+            name="orders", source="orders", data_source=ds,
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="amount", datatype=DataType.FLOAT),
                 DatasetField(name="customer_id", datatype=DataType.INTEGER),
                 DatasetField(name="product_id", datatype=DataType.INTEGER),
                 # Derived, so never drift; executing it fails for a non-drift reason.
-                DatasetField(name="bad", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="no_such_fn(id)")]), datatype=DataType.FLOAT),
-            ],
+                DatasetField(name="bad", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="no_such_fn(id)")]), datatype=DataType.FLOAT),
+            ], primary_key=['id'],
             relationships=[
                 DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"]),
                 DatasetRelationship(to="products", from_columns=["product_id"], to_columns=["id"]),
@@ -86,12 +86,12 @@ def _base_datasets(ds: str) -> list[SlayerDataset]:
 
 def _sql_dataset(*, name: str, sql: str, ds: str = "ds") -> SlayerDataset:
     return SlayerDataset(
-        name=name, sql=sql, data_source=ds,
+        name=name, source=sql, data_source=ds,
         fields=[
             # A 0-row SQLite trial reports every column as TEXT.
-            DatasetField(name="id", datatype=DataType.STRING, primary_key=True),
-            DatasetField(name="bad", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="no_such_fn(id)")]), datatype=DataType.FLOAT),
-        ],
+            DatasetField(name="id", datatype=DataType.STRING),
+            DatasetField(name="bad", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="no_such_fn(id)")]), datatype=DataType.FLOAT),
+        ], primary_key=['id'],
     )
 
 
@@ -362,12 +362,12 @@ class TestScopedInspection:
         )
         models = [
             SlayerDataset(
-                name=f"t{i}", sql_table=f"t{i}", data_source="ds",
+                name=f"t{i}", source=f"t{i}", data_source="ds",
                 fields=[
-                    DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                    DatasetField(name="id", datatype=DataType.INTEGER),
                     DatasetField(name="v", datatype=DataType.FLOAT),
-                    DatasetField(name="bad", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="no_such_fn(v)")]), datatype=DataType.FLOAT),
-                ],
+                    DatasetField(name="bad", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="no_such_fn(v)")]), datatype=DataType.FLOAT),
+                ], primary_key=['id'],
             )
             for i in range(10)
         ]
@@ -406,19 +406,19 @@ class TestScopedInspection:
     ) -> None:
         orders = await env.engine.storage.get_dataset("orders", data_source="ds")
         assert orders is not None
-        await env.save(orders.model_copy(update={"sql_table": "main.orders"}))
+        await env.save(orders.model_copy(update={"source": "main.orders"}))
         await _fails_unwrapped(env.engine, _UNRELATED_FAILURE)
         assert "orders" in spies.introspected()
 
     async def test_a_read_view_resolves_like_full_validation(self, env: _Env) -> None:
         env.live("CREATE VIEW v_orders AS SELECT id, amount FROM orders")
         await env.save(SlayerDataset(
-            name="orders_view", sql_table="v_orders", data_source="ds",
+            name="orders_view", source="v_orders", data_source="ds",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="amount", datatype=DataType.FLOAT),
-                DatasetField(name="bad", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="no_such_fn(id)")]), datatype=DataType.FLOAT),
-            ],
+                DatasetField(name="bad", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="no_such_fn(id)")]), datatype=DataType.FLOAT),
+            ], primary_key=['id'],
         ))
         await _fails_unwrapped(
             env.engine, {"population": "orders_view", "metrics": [{"metric": "sum(orders_view.bad)"}]},
@@ -501,7 +501,7 @@ class TestSnapshotReuse:
         env.live("CREATE TABLE orders_v2 AS SELECT * FROM orders")
         orders = await env.engine.storage.get_dataset("orders", data_source="ds")
         assert orders is not None
-        await env.save(orders.model_copy(update={"sql_table": "orders_v2"}))
+        await env.save(orders.model_copy(update={"source": "orders_v2"}))
         await _fails_unwrapped(env.engine, _UNRELATED_FAILURE)
         assert spies.listing.call_count == 2
         env.clock.now += _TTL_S / 2 + 1
@@ -546,7 +546,7 @@ class TestSnapshotReuse:
         env.live("CREATE TABLE orders_v2 AS SELECT * FROM orders")
         orders = await env.engine.storage.get_dataset("orders", data_source="ds")
         assert orders is not None
-        await env.save(orders.model_copy(update={"sql_table": "orders_v2"}))
+        await env.save(orders.model_copy(update={"source": "orders_v2"}))
         await _fails_unwrapped(env.engine, _UNRELATED_FAILURE)
         assert spies.listing.call_count == 2
 
@@ -574,8 +574,8 @@ class TestSnapshotReuse:
 
         def _orders(schema: str) -> SlayerDataset:
             return SlayerDataset(
-                name="orders", sql_table=f"{schema}.orders", data_source="ds",
-                fields=[DatasetField(name="id", datatype=DataType.STRING, primary_key=True)],
+                name="orders", source=f"{schema}.orders", data_source="ds",
+                fields=[DatasetField(name="id", datatype=DataType.STRING)], primary_key=['id'],
             )
 
         snapshot = schema_drift.DriftSnapshot(created_at=0.0)
@@ -607,8 +607,8 @@ class TestSnapshotReuse:
             conn.executescript("CREATE TABLE seed (id INTEGER);")
         ds = DatasourceConfig(name="ds", type="sqlite", database=db_path)
         model = SlayerDataset(
-            name="orders", sql_table="a.orders", data_source="ds",
-            fields=[DatasetField(name="id", datatype=DataType.STRING, primary_key=True)],
+            name="orders", source="a.orders", data_source="ds",
+            fields=[DatasetField(name="id", datatype=DataType.STRING)], primary_key=['id'],
         )
         async with _client(ds) as client:
             with patch.object(
@@ -650,8 +650,8 @@ class TestResolvedDatasource:
                 DatasourceConfig(name=other, type="sqlite", database=path),
             )
             await env.save(SlayerDataset(
-                name=f"{other}_t", sql_table=f"{other}_t", data_source=other,
-                fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
+                name=f"{other}_t", source=f"{other}_t", data_source=other,
+                fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'],
             ))
         spies.listing.reset_mock()
         render = SlayerQueryEngine._plan_and_render
@@ -813,28 +813,28 @@ _READ_SET_CORPUS = [
 def _long_chain_datasets(ds: str) -> list[SlayerDataset]:
     return [
         SlayerDataset(
-            name=f"{_LONG}Invoice", sql_table="invoices", data_source=ds,
+            name=f"{_LONG}Invoice", source="invoices", data_source=ds,
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="status", datatype=DataType.STRING),
                 DatasetField(name="customer_id", datatype=DataType.INTEGER),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to=f"{_LONG}Customer", from_columns=["customer_id"], to_columns=["id"])],
         ),
         SlayerDataset(
-            name=f"{_LONG}Customer", sql_table="customers", data_source=ds,
+            name=f"{_LONG}Customer", source="customers", data_source=ds,
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="consumer_id", datatype=DataType.INTEGER),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to=f"{_LONG}Consumer", from_columns=["consumer_id"], to_columns=["id"])],
         ),
         SlayerDataset(
-            name=f"{_LONG}Consumer", sql_table="consumers", data_source=ds,
+            name=f"{_LONG}Consumer", source="consumers", data_source=ds,
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="lifetime_value", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         ),
     ]
 

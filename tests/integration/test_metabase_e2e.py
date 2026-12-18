@@ -17,6 +17,7 @@ import datetime as dt
 import logging
 import math
 import time
+from decimal import Decimal
 from typing import Any
 
 import pytest
@@ -1206,13 +1207,13 @@ async def test_timestamp_round_trip_both_formats(metabase_e2e_env: MetabaseE2EEn
         conn2.close()
 
 
-async def test_boolean_double_int_round_trip_both_formats(metabase_e2e_env: MetabaseE2EEnv) -> None:
+async def test_numeric_int_round_trip_both_formats(metabase_e2e_env: MetabaseE2EEnv) -> None:
     host, port = metabase_e2e_env.pg_primary
     conn = await _asyncpg_connect(host, port, password=metabase_e2e_env.pg_primary_password)
     try:
-        # DOUBLE
+        # DECIMAL (numeric on the wire)
         d = await conn.fetchval("SELECT order_total FROM orders LIMIT 1")
-        assert isinstance(d, float)
+        assert isinstance(d, Decimal)
         # INT (count is INT)
         i = await conn.fetchval("SELECT COUNT(*) FROM orders")
         assert isinstance(i, int)
@@ -1220,7 +1221,7 @@ async def test_boolean_double_int_round_trip_both_formats(metabase_e2e_env: Meta
         # (tests/pg_facade/test_protocol.py) — bare boolean literals in
         # projection aren't supported through the translator end-to-end
         # today and a dedicated boolean column doesn't exist in the demo
-        # schema. The asyncpg DOUBLE/INT round-trip above is the load-
+        # schema. The asyncpg NUMERIC/INT round-trip above is the load-
         # bearing wire-encoder check this test pins.
     finally:
         await conn.close()
@@ -1235,7 +1236,7 @@ async def test_boolean_double_int_round_trip_both_formats(metabase_e2e_env: Meta
         cur.execute("SELECT order_total FROM orders LIMIT 1")
         r1 = cur.fetchone()
         assert r1 is not None
-        assert isinstance(r1[0], float)
+        assert isinstance(r1[0], Decimal)
         cur.execute("SELECT COUNT(*) FROM orders")
         r2 = cur.fetchone()
         assert r2 is not None

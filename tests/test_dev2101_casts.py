@@ -52,7 +52,7 @@ class TestCastExecution:
             resp = await engine.execute(q(dimensions=["orders.id", {"field": expr, "alias": "x"}]))
             assert by_key(resp, "id", "x")[3] == "3"
         elif position == "filter":
-            resp = await engine.execute(q(dimensions=["orders.id"], filter=[f"{expr} = '4'"]))
+            resp = await engine.execute(q(dimensions=["orders.id"], filters=[f"{expr} = '4'"]))
             assert [int(r["orders.id"]) for r in resp.data] == [5]
         else:
             resp = await engine.execute(q(dimensions=["orders.id"], distinct_dimension_values=False,
@@ -87,18 +87,18 @@ class TestTryCastExecution:
         assert _ints(by_key(resp, "id", "x")) == TRY_CODE
 
     async def test_prefix_is_not_truncated(self, engine: SlayerQueryEngine) -> None:
-        resp = await engine.execute(q(dimensions=["orders.id"], filter=["TRY_CAST(orders.code AS INT) IS NULL"]))
+        resp = await engine.execute(q(dimensions=["orders.id"], filters=["TRY_CAST(orders.code AS INT) IS NULL"]))
         assert {int(r["orders.id"]) for r in resp.data} == {2, 3, 5}
 
     async def test_try_cast_order_target(self, engine: SlayerQueryEngine) -> None:
         resp = await engine.execute(q(dimensions=["orders.id"], distinct_dimension_values=False,
-                                      filter=["TRY_CAST(orders.code AS INT) IS NOT NULL"],
+                                      filters=["TRY_CAST(orders.code AS INT) IS NOT NULL"],
                                       order=[{"field": "TRY_CAST(orders.code AS INT)", "direction": "desc"}]))
         assert [int(r["orders.id"]) for r in resp.data] == [1, 4]
 
     async def test_try_cast_in_measure_and_filter(self, engine: SlayerQueryEngine) -> None:
         resp = await engine.execute(q(metrics=[m("sum(TRY_CAST(orders.code AS INT))")],
-                                      filter=["TRY_CAST(orders.code AS INT) > 0"]))
+                                      filters=["TRY_CAST(orders.code AS INT) > 0"]))
         assert num(single(resp)) == 19
 
     @pytest.mark.parametrize(("text", "expected"), [
@@ -161,7 +161,7 @@ class TestCastEmission:
     @pytest.mark.parametrize("dialect", TIER1)
     async def test_cast_emits_everywhere(self, dialect: str) -> None:
         await emit(q(dimensions=["orders.id", {"field": "CAST(orders.quantity AS TEXT)", "alias": "x"}],
-                     metrics=[m("sum(orders.amount::int)")], filter=["CAST(orders.amount AS DECIMAL(10,2)) > 1"]),
+                     metrics=[m("sum(orders.amount::int)")], filters=["CAST(orders.amount AS DECIMAL(10,2)) > 1"]),
                    dialect=dialect)
 
     async def test_unknown_target_type_renders(self) -> None:

@@ -18,7 +18,7 @@ from tests._stored_upgrade_fixtures import BACKENDS, DS, raw_store, stored_bytes
 
 DT, TZ = DataType.DATETIME, DataType.DATETIME_TZ
 #: The dataset version in force before a Spark ``TIMESTAMP`` was an instant, and one older still.
-STORED_VERSIONS = (33, 30)
+STORED_VERSIONS = (36, 30)
 
 
 def _catalog_type(ds_type: str, type_name: str) -> DataType:

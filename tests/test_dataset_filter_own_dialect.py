@@ -10,6 +10,7 @@ from slayer.core.errors import DatasetFilterCycleError
 from slayer.core.models import DatasetField, SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.engine.field_dependency import check_dataset_filters
+from slayer.sql.dialects import dialect_for_ds_type
 from slayer.sql.window_detect import holds_window
 from tests._engine_helpers import _engine_generate
 
@@ -32,8 +33,9 @@ def test_text_that_does_not_tokenize_holds_no_window() -> None:
     assert holds_window(ESCAPED) is False
 
 
-@pytest.mark.parametrize("dialect", ["SPARK", "MYSQL"])
-def test_the_filter_check_reads_the_datasource_dialect(dialect: str) -> None:
+@pytest.mark.parametrize("ds_type", ["spark", "mysql"])
+def test_the_filter_check_reads_the_datasource_dialect(ds_type: str) -> None:
+    dialect = dialect_for_ds_type(ds_type)
     check_dataset_filters(dataset=_esc(ESCAPED), reachable={}, dialect=dialect)
     with pytest.raises(DatasetFilterCycleError):
         check_dataset_filters(dataset=_esc("row_number() OVER (ORDER BY id) = 1"), reachable={}, dialect=dialect)

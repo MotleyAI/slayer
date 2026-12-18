@@ -118,16 +118,17 @@ def jaffle_statements() -> list[str]:
 
 
 def _fields(*pairs: tuple[str, DataType]) -> list[DatasetField]:
-    return [DatasetField(name=name, datatype=datatype, primary_key=name == "id") for name, datatype in pairs]
+    return [DatasetField(name=name, datatype=datatype) for name, datatype in pairs]
 
 
 def jaffle_datasets(*, data_source: str = JAFFLE) -> list[SlayerDataset]:
     """``orders`` (saved metric ``aov``) reaching ``customers`` and ``stores`` to-one."""
     orders = SlayerDataset(
-        name="orders", data_source=data_source, sql_table="orders",
+        name="orders", data_source=data_source, source="orders",
         fields=_fields(("id", DataType.INTEGER), ("customer_id", DataType.INTEGER), ("store_id", DataType.INTEGER),
                        ("revenue", DataType.FLOAT), ("status", DataType.STRING), ("ordered_at", DataType.DATETIME),
                        ("delivered_at", DataType.DATE), ("is_paid", DataType.BOOLEAN)),
+        primary_key=["id"],
         metrics=[DatasetMetric(name="aov", expression="sum(revenue) / count(*)", datatype=DataType.FLOAT)],
         relationships=[
             DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"]),
@@ -135,13 +136,15 @@ def jaffle_datasets(*, data_source: str = JAFFLE) -> list[SlayerDataset]:
         ],
     )
     customers = SlayerDataset(
-        name="customers", data_source=data_source, sql_table="customers",
+        name="customers", data_source=data_source, source="customers",
         fields=_fields(("id", DataType.INTEGER), ("region", DataType.STRING), ("name", DataType.STRING),
-                       ("email", DataType.STRING)))
+                       ("email", DataType.STRING)),
+        primary_key=["id"])
     stores = SlayerDataset(
-        name="stores", data_source=data_source, sql_table="stores",
+        name="stores", data_source=data_source, source="stores",
         fields=_fields(("id", DataType.INTEGER), ("name", DataType.STRING), ("tax_rate", DataType.FLOAT),
-                       ("opened_at", DataType.DATETIME)))
+                       ("opened_at", DataType.DATETIME)),
+        primary_key=["id"])
     return [orders, customers, stores]
 
 

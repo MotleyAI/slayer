@@ -356,9 +356,9 @@ def _universe(*relationships: DatasetRelationship) -> dict[str, SlayerDataset]:
 def _notes() -> SlayerDataset:
     """Reaches ``customers`` only across two unnamed parallel edges."""
     return SlayerDataset.model_validate({
-        "name": "notes", "sql_table": "notes", "data_source": "test",
-        "fields": [{"name": "id", "datatype": "Integer", "primary_key": True},
-                   {"name": "customer_id", "datatype": "Integer"}, {"name": "author_id", "datatype": "Integer"}],
+        "name": "notes", "source": "notes", "data_source": "test",
+        "fields": [{"name": "id", "datatype": "Integer"},
+                   {"name": "customer_id", "datatype": "Integer"}, {"name": "author_id", "datatype": "Integer"}], "primary_key": ['id'],
         "relationships": [
             {"to": "customers", "from_columns": ["customer_id"], "to_columns": ["id"]},
             {"to": "customers", "from_columns": ["author_id"], "to_columns": ["id"]},

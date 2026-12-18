@@ -28,9 +28,10 @@ from slayer.core.enums import DataType, RelationshipCardinality
 from slayer.core.models import DatasetField, DatasetMetric, DatasetRelationship, DatasourceConfig, SlayerDataset
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from tests._dev1737_fixtures import TableSpec, seed_backend
-from tests._dev2243_fixtures import CORPUS, make_storage, store_document
+from tests._dev2243_fixtures import make_storage, store_document
 from tests._dev2277_fixtures import BACKENDS, DS, MANAGERS, ORDERS, RETURNS, STORES, by, returns_dataset
 from tests._engine_helpers import owned_query_engine, seeded_exec_engine
+from tests._ossie_gate import corpus_root
 
 __all__ = ["BACKENDS", "DS"]
 
@@ -56,8 +57,8 @@ def tables(customers: list[tuple]) -> list[TableSpec]:
             MANAGERS]
 
 
-def _field(name: str, datatype: DataType = DataType.STRING, *, pk: bool = False) -> DatasetField:
-    return DatasetField(name=name, datatype=datatype, primary_key=pk)
+def _field(name: str, datatype: DataType = DataType.STRING) -> DatasetField:
+    return DatasetField(name=name, datatype=datatype)
 
 
 def to_customers(*, trusted: bool = False, cardinality: Optional[RelationshipCardinality] = (
@@ -73,8 +74,9 @@ def to_customers(*, trusted: bool = False, cardinality: Optional[RelationshipCar
 def customers_dataset(*, keyed: bool = True, enforced_keys: Optional[list[list[str]]] = None,
                       **extra: Any) -> SlayerDataset:
     data: dict[str, Any] = {
-        "name": "customers", "sql_table": "customers", "data_source": DS,
-        "fields": [_field("customer_id", pk=keyed), _field("region"), _field("manager_id"), _field("tier"),
+        "name": "customers", "source": "customers", "data_source": DS,
+        "primary_key": ["customer_id"] if keyed else [],
+        "fields": [_field("customer_id"), _field("region"), _field("manager_id"), _field("tier"),
                    _field("weight", DataType.FLOAT), *extra.pop("fields", [])],
         **extra,
     }
@@ -87,8 +89,8 @@ def orders_dataset(*, relationship: Optional[DatasetRelationship] = None, truste
                    relationships: Optional[list[DatasetRelationship]] = None, **extra: Any) -> SlayerDataset:
     """``relationships`` replaces the default ``to_customers`` edge (``relationship``) entirely."""
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source=DS,
-        fields=[_field("order_id", pk=True), _field("customer_id"), _field("seller_id"), _field("store_id"),
+        name="orders", source="orders", data_source=DS, primary_key=["order_id"],
+        fields=[_field("order_id"), _field("customer_id"), _field("seller_id"), _field("store_id"),
                 _field("manager_id"), _field("amount", DataType.FLOAT), _field("status"),
                 _field("ordered_at", DataType.DATE), *extra.pop("fields", [])],
         relationships=(relationships if relationships is not None
@@ -130,7 +132,7 @@ def joins_customers_inline(resp: SlayerResponse) -> bool:
 # --------------------------------------------------------------------------- #
 # The oracle's retail fixture with C1 duplicated and the customers primary key dropped from the DDL
 # --------------------------------------------------------------------------- #
-RETAIL = CORPUS / "compliance" / "wide_table" / "retail"
+RETAIL = corpus_root() / "compliance" / "wide_table" / "retail"
 RETAIL_DS = "wide_table"
 
 

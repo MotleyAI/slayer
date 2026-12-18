@@ -103,7 +103,7 @@ error suggesting an alias.
 
 ### Requirement: Raw-formula references resolve to the derived column
 
-A `filter` or `order` entry referencing an unnamed formula measure by its raw
+A `filters` or `order` entry referencing an unnamed formula measure by its raw
 formula text SHALL resolve to that measure's result column.
 
 #### Scenario: Order by raw formula text
@@ -227,8 +227,11 @@ exactly as that part is named as a column of its own, at every depth. Compositio
   collapsed to `_`, leading/trailing `_` stripped, a leading digit guarded with `e_`, and no `__`.
 
 Names SHALL carry the declared spelling of every name (`queries/identifier-case`). A stage's output field names, as
-SLayer reads them without compiling the stage, SHALL equal the names its compiled schema gives, routes included,
-wherever the stage's datasets are known.
+SLayer reads them without compiling the stage — listing a query-backed dataset's or a SQL subquery's columns,
+qualifying a later stage's references, converting legacy references, inferring a population — SHALL equal the names
+its compiled schema gives, routes included, whatever case the stage's references are written in, also for a stage
+over another stage of its query list (read as that stage's compiled schema defines it), wherever the stage's datasets
+are known.
 
 #### Scenario: One name whichever shape reaches it
 
@@ -273,6 +276,35 @@ wherever the stage's datasets are known.
   one reading `customers.regions.population` through an edge named `hr`
 - **THEN** the field names SLayer reads for it without compiling equal its compiled stage schema's names, the routed
   one spelled `customers__hr__population_sum`
+
+#### Scenario: Static names follow the declared spelling
+
+- **WHEN** a query-backed dataset's last stage on `ORDERS` has the dimensions `ORDERS.STATUS`, `orders.status` and
+  `orders.CUSTOMERS.NAME`, buckets `orders.CREATED_AT` at `month` and `orders.created_at` at `year`, and measures
+  `orders.REVENUE`, `orders.CUSTOMERS.AOV` and `sum(orders.AMOUNT)`, where `orders` declares the field `status`, the
+  saved metric `revenue` and an edge to `customers` declaring `name` and the saved metric `aov`
+- **THEN** the field names SLayer reads for it without compiling, and the columns the SLayer SQL catalog lists for it,
+  are its compiled names `status`, `customers__name`, `created_at__month`, `created_at__year`, `revenue`,
+  `customers__aov` and `amount_sum`
+
+#### Scenario: A quoted reference keeps its exact spelling
+
+- **WHEN** a stage on `orders` writes the dimension `orders."status"` and `orders` declares `status`
+- **THEN** its output field is named `status` statically and compiled alike
+
+#### Scenario: A stage over a stage reads that stage's compiled names
+
+- **WHEN** a query list's stage `s1` on `orders` groups by `orders.STATUS` and measures `sum(orders.amount)` as `rev`,
+  and its next stage on `s1` groups by `s1.STATUS` and measures `max(s1.REV)`
+- **THEN** every static reading of the next stage — the SLayer SQL catalog's columns, the names a later stage's bare
+  references are qualified against, the names legacy references convert against — names its outputs `status` and
+  `rev_max`, as its compiled schema does
+
+#### Scenario: A set query reads its first input's compiled names
+
+- **WHEN** a query-backed dataset's last stage is a set query whose first input is itself a set query over a stage
+  grouping by `orders.STATUS`
+- **THEN** the columns SLayer reads for it without compiling are named `status`, as compiled
 
 ### Requirement: Derived names fold once, at the end
 
@@ -371,3 +403,34 @@ An aggregate entry SHALL run whatever fields its datasets have, including a fiel
 #### Scenario: The derived name of an aliased aggregate is no name of the query
 - **WHEN** `orders` has no field `amount_sum`, and a query with `population: "orders"` measures `sum(orders.amount)` aliased `total` and filters `amount_sum > 15`, or orders by `amount_sum`
 - **THEN** it fails as an unknown reference naming `amount_sum`
+
+### Requirement: Declared names enter a derived name as written
+Inside a derived name, a declared name (a dataset, relationship, field or metric) and a query alias SHALL be carried exactly as written: never sanitised, never guarded for a leading digit, and never altered by the collapsing of `_` runs. This SHALL take precedence over the sanitising that › One namer derives every name, at every depth applies to an expression's text, which SHALL keep applying to operators, literals and function names. A derived name SHALL be composed in full, folded once when it exceeds 48 characters (› Derived names fold once, at the end), and only then spelled as a reference segment: bare when the result is a regular identifier, else double-quoted with a double quote inside it written twice. Derived names over regular names SHALL equal their names before this change. Two entries whose composed names differ SHALL never share an emitted name.
+
+#### Scenario: An aggregate over a non-regular field
+- **WHEN** unaliased metrics `sum("My Orders"."Order Total")` and `sum("My Orders"."Order_Total")` are queried
+- **THEN** their result keys are `"My Orders"."Order Total_sum"` and `"My Orders".Order_Total_sum`, and no error is raised
+
+#### Scenario: A leading digit is not guarded
+- **WHEN** an unaliased metric `max(orders."1st")` is queried
+- **THEN** its result key is `orders."1st_max"`
+
+#### Scenario: A formula over non-regular names
+- **WHEN** an unaliased metric `sum(o."Net Amt") / sum(o."x.y")` is queried
+- **THEN** its result key is `o."Net Amt_sum_x.y_sum"`
+
+#### Scenario: A name with a quote inside
+- **WHEN** an unaliased metric `count(orders."say ""hi""")` is queried
+- **THEN** its result key is `orders."say ""hi""_count"`
+
+#### Scenario: Literals keep their sanitising
+- **WHEN** an unaliased metric `time_shift(sum(mart."MRR EoP"), -1, 'year')` is queried
+- **THEN** its result key is `mart."time_shift_MRR EoP_sum_1_year"`
+
+#### Scenario: A long name folds before it is quoted
+- **WHEN** an unaliased metric over the field `Größe in cm` composes a name longer than 48 characters
+- **THEN** its key's derived segment is the 28-character head, the 8 hex digits and the 8-character tail of the composed name, double-quoted as one segment, and carries exactly one hash
+
+#### Scenario: Regular derived names are unchanged
+- **WHEN** an unaliased metric `sum(mart.logo_churn) / sum(mart.logo_bop)` is queried
+- **THEN** its result key is `mart.logo_churn_sum_logo_bop_sum`

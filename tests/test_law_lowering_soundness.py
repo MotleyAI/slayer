@@ -74,7 +74,7 @@ class TestAssocInline:
             kwargs["time_dimensions"] = month_td()
         resp = await engine.execute(q(
             **kwargs,
-            filter=["customers.tier = 'gold'"],
+            filters=["customers.tier = 'gold'"],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="m")],
         ))
         month_col = f", {_MONTH_EXPR[dialect]}" if with_month else ""

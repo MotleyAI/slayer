@@ -108,13 +108,13 @@ SHIFTED_CUMSUM_MONTH_END = {
 
 def daily_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="daily", data_source="test", sql_table="daily",
+        name="daily", data_source="test", source="daily",
         default_time_dimension="ordered_at",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="revenue", datatype=DataType.FLOAT),
             DatasetField(name="ordered_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
     )
 
 

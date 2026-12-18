@@ -210,7 +210,7 @@ EXPECTED_KEYS = {
 
 
 def _keys(datasets: dict[str, SlayerDataset]) -> dict[str, set[str]]:
-    return {name: {c.name for c in m.fields if c.primary_key} for name, m in datasets.items()}
+    return {name: {c.name for c in m.fields if c.name in m.primary_key} for name, m in datasets.items()}
 
 
 def _strip_relationships_and_edit(storage: YAMLStorage) -> None:
@@ -327,7 +327,7 @@ class TestDemoMoneyIsExact:
     def test_enrichment_fills_only_an_empty_db_type(self) -> None:
         model = SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source=jaffle_shop.DEMO_NAME,
             fields=[
                 DatasetField(name="order_total", datatype=DataType.FLOAT),
@@ -422,14 +422,14 @@ class TestDemoSetupHealsModels:
     def test_a_demo_model_that_is_not_stored_fails_setup(
         self, jaffle_generator, storage: YAMLStorage, store_dir, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        save_model_impl = storage._save_dataset_impl
+        write = storage._write_document_dataset
 
-        async def refuse_tweets(model: SlayerDataset):
-            if model.name == "tweets":
+        async def refuse_tweets(**kwargs):
+            if kwargs["name"] == "tweets":
                 raise RuntimeError("disk full")
-            return await save_model_impl(model)
+            return await write(**kwargs)
 
-        monkeypatch.setattr(storage, "_save_dataset_impl", refuse_tweets)
+        monkeypatch.setattr(storage, "_write_document_dataset", refuse_tweets)
         with pytest.raises(SlayerError, match=r"tweets.*disk full"):
             _setup(storage, store_dir)
 
@@ -438,8 +438,7 @@ class TestDemoSetupHealsModels:
         for model in _stored_datasets(storage).values():
             model.relationships = []
             model.enforced_keys = []  # a legacy store records none
-            for column in model.fields:
-                column.primary_key = False
+            model.primary_key = []
             run_sync(storage.save_dataset(model))
         _setup(storage, store_dir)
         models = _stored_datasets(storage)

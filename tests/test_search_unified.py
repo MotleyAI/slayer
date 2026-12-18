@@ -508,7 +508,7 @@ def _make_rest_client(tmp_path):
         )
         await storage.save_dataset(SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="warehouse",
             fields=[DatasetField(name="amount_paid", datatype=DataType.FLOAT)],
         ))
@@ -655,7 +655,7 @@ def _seed_cli_storage(tmp_path) -> str:
         )
         await storage.save_dataset(SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="warehouse",
             fields=[DatasetField(name="amount_paid", datatype=DataType.FLOAT)],
         ))

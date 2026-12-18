@@ -44,8 +44,8 @@ def view(store: AccessStore, *tags: str, bypass: bool = False) -> AccessFiltered
 def _unloadable_reader(expression: str) -> SlayerDataset:
     """``reader``, related to the unloadable dataset, with a field ``sql``."""
     return SlayerDataset(
-        name="reader", sql_table="pub_items", data_source=DS,
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name="leak", datatype=DataType.INTEGER, expression=expression)],
+        name="reader", source="pub_items", data_source=DS,
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER), DatasetField(name="leak", datatype=DataType.INTEGER, expression=expression)], primary_key=['id'],
         relationships=[DatasetRelationship(to=UNLOADABLE, from_columns=["id"], to_columns=["id"], cardinality=RelationshipCardinality.ONE_TO_ONE)],
     )
 
@@ -236,8 +236,8 @@ class TestModelsReadBy:
 
 def _linked(name: str, *, to: str, fields: list[DatasetField]) -> SlayerDataset:
     return SlayerDataset(
-        name=name, sql_table=name, data_source=DS,
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), *fields],
+        name=name, source=name, data_source=DS,
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER), *fields], primary_key=['id'],
         relationships=[DatasetRelationship(to=to, from_columns=["id"], to_columns=["id"],
                                            cardinality=RelationshipCardinality.ONE_TO_ONE)],
     )
@@ -245,9 +245,9 @@ def _linked(name: str, *, to: str, fields: list[DatasetField]) -> SlayerDataset:
 
 @pytest.mark.parametrize("leaf", ['"TOTAL"', "TOTAL", "Total"])
 def test_a_derived_field_reached_in_another_spelling_reads_what_it_reads(leaf: str) -> None:
-    hr = SlayerDataset(name="hr", sql_table="hr", data_source=DS,
-                       fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                               DatasetField(name="salary", datatype=DataType.INTEGER)])
+    hr = SlayerDataset(name="hr", source="hr", data_source=DS,
+                       fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                               DatasetField(name="salary", datatype=DataType.INTEGER)], primary_key=['id'])
     mid = _linked("mid", to="hr", fields=[DatasetField(name="total", datatype=DataType.INTEGER, expression="hr.salary")])
     reader = _linked("reader", to="mid", fields=[DatasetField(name="leak", datatype=DataType.INTEGER,
                                                               expression=f"mid.{leaf}")])
@@ -255,9 +255,9 @@ def test_a_derived_field_reached_in_another_spelling_reads_what_it_reads(leaf: s
 
 
 def test_a_leaf_reaching_several_case_variants_reads_what_each_reads() -> None:
-    hr = SlayerDataset(name="hr", sql_table="hr", data_source=DS,
-                       fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                               DatasetField(name="salary", datatype=DataType.INTEGER)])
+    hr = SlayerDataset(name="hr", source="hr", data_source=DS,
+                       fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                               DatasetField(name="salary", datatype=DataType.INTEGER)], primary_key=['id'])
     mid = _linked("mid", to="hr", fields=[DatasetField(name="total", datatype=DataType.INTEGER, expression="id"),
                                           DatasetField(name="Total", datatype=DataType.INTEGER,
                                                        expression="hr.salary")])

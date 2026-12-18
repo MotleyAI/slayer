@@ -60,7 +60,7 @@ async def test_a_product_query_factorises_into_the_reduced_query_and_the_other_a
     async with seed_engine(backend) as eng:
         product = await run(eng, dimensions=[R, P], **common)
         reduced = await run(eng, dimensions=[R], **common)
-        other = await run(eng, dimensions=[P], filter=FILTERS[filters] or None)
+        other = await run(eng, dimensions=[P], filters=FILTERS[filters] or None)
     priorities = sorted(r[P] for r in other.data)
     expected: list[tuple[tuple, Optional[float]]] = sorted(
         (((*k[:1], p, *k[1:]), v) for k, v in _cells(reduced, [R], spine=spine) for p in priorities), key=repr)

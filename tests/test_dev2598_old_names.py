@@ -15,7 +15,7 @@ import pytest
 from slayer.core.models import SlayerDataset
 from slayer.core.query import SlayerQuery, query_stages
 from slayer.core.warnings import SlayerWarning
-from slayer.engine.extensions import stage_output_names
+from slayer.engine.population.stage_reading import stage_names
 from slayer.engine.legacy_references import StageRenames, old_metric_alias, renamed_text
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from slayer.memories.models import Memory
@@ -153,7 +153,7 @@ async def test_saving_rewrites_an_old_name(engine: SlayerQueryEngine) -> None:
     stored = await engine.storage.get_dataset("saved_old")
     assert stored is not None
     [stage] = query_stages(stored.source_queries)
-    assert stage.filter == [f"{NEW} > 205"]
+    assert stage.filters == [f"{NEW} > 205"]
     assert [o.field for o in stage.order or []] == [NEW]
     assert len(structured_naming(out, NEW)) == 1, out
     assert len(future_naming(caught, NEW)) == 1
@@ -163,7 +163,7 @@ async def test_saving_rewrites_an_old_name(engine: SlayerQueryEngine) -> None:
 # Stored documents
 # --------------------------------------------------------------------------- #
 def test_versions_bumped() -> None:
-    assert {e: CURRENT_VERSIONS[e] for e in PRE} == {"SlayerModel": 34, "SlayerQuery": 21, "Memory": 16}
+    assert all(CURRENT_VERSIONS[e] >= v + 1 for e, v in PRE.items())
 
 
 def _stored_query(**body: Any) -> dict[str, Any]:
@@ -173,7 +173,7 @@ def _stored_query(**body: Any) -> dict[str, Any]:
 def test_stored_query_is_migrated_silently() -> None:
     with recorded() as caught:
         query = SlayerQuery.model_validate(_stored_query(**_filtered(OLD)))
-    assert query.filter == [f"{NEW} > 205"]
+    assert query.filters == [f"{NEW} > 205"]
     assert [o.field for o in query.order or []] == [NEW]
     assert [str(w.message) for w in caught if issubclass(w.category, FutureWarning)] == []
 
@@ -214,7 +214,7 @@ def test_stored_memory_is_migrated_silently() -> None:
     with recorded() as caught:
         memory = Memory.model_validate(doc)
     assert memory.query is not None
-    assert memory.query.filter == [f"{NEW} > 205"]
+    assert memory.query.filters == [f"{NEW} > 205"]
     assert [str(w.message) for w in caught if issubclass(w.category, FutureWarning)] == []
 
 
@@ -244,8 +244,8 @@ _MID_NEW = {**_MID_OLD, "metrics": [f"max(s1.{NEW})"]}
 
 def _mid_names() -> tuple[str, str]:
     """The middle stage's name over its stored text and its current name (over its rewritten text); they differ."""
-    old_mid = stage_output_names(SlayerQuery.model_validate(_MID_OLD))[-1]
-    new_mid = stage_output_names(SlayerQuery.model_validate(_MID_NEW))[-1]
+    old_mid, new_mid = (stage_names(SlayerQuery.model_validate(s), among=(), datasets={}, data_source="test").outputs[-1]
+                        for s in (_MID_OLD, _MID_NEW))
     assert old_mid != new_mid
     return old_mid, new_mid
 

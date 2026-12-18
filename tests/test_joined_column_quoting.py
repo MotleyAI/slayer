@@ -31,8 +31,8 @@ DIALECTS = ["postgres", "snowflake"]
 DS = "pg"
 
 
-def _field(name: str, datatype: DataType = DataType.TEXT, *, pk: bool = False) -> DatasetField:
-    return DatasetField(name=name, datatype=datatype, primary_key=pk)
+def _field(name: str, datatype: DataType = DataType.TEXT) -> DatasetField:
+    return DatasetField(name=name, datatype=datatype)
 
 
 def _datasets(
@@ -44,18 +44,18 @@ def _datasets(
     def n(name: str) -> str:
         return name.lower() if lower else name
 
-    orders = SlayerDataset(name="orders", sql_table="orders", data_source=DS, fields=[
-        _field("id", DataType.INT, pk=True), _field(n("orderNumber")), _field(n("accountId"), DataType.INT),
+    orders = SlayerDataset(name="orders", source="orders", data_source=DS, primary_key=["id"], fields=[
+        _field("id", DataType.INT), _field(n("orderNumber")), _field(n("accountId"), DataType.INT),
         _field("amount", DataType.DOUBLE), _field(n("createdAt"), DataType.TIMESTAMP),
     ], relationships=[DatasetRelationship(to=accounts_name, from_columns=[n("accountId")], to_columns=["id"],
                                           trusted=trusted)])
-    accounts = SlayerDataset(name=accounts_name, sql_table=accounts_table, data_source=DS, fields=[
-        _field("id", DataType.INT, pk=True), _field(n("extRef")), _field(n("signedUpAt"), DataType.TIMESTAMP),
+    accounts = SlayerDataset(name=accounts_name, source=accounts_table, data_source=DS, primary_key=["id"], fields=[
+        _field("id", DataType.INT), _field(n("extRef")), _field(n("signedUpAt"), DataType.TIMESTAMP),
         _field(n("regionId"), DataType.INT), _field(n("displayName")),
     ], relationships=[DatasetRelationship(to=regions_name, from_columns=[n("regionId")], to_columns=["id"],
                                           trusted=trusted)])
-    regions = SlayerDataset(name=regions_name, sql_table="regions", data_source=DS, fields=[
-        _field("id", DataType.INT, pk=True), _field(n("regionName")), _field(n("displayName")),
+    regions = SlayerDataset(name=regions_name, source="regions", data_source=DS, primary_key=["id"], fields=[
+        _field("id", DataType.INT), _field(n("regionName")), _field(n("displayName")),
     ])
     return [orders, accounts, regions]
 
@@ -242,8 +242,8 @@ class TestTwoHop:
             "relationships": [*orders.relationships, DatasetRelationship(
                 to="accounts__regions", from_columns=["dimId"], to_columns=["id"], trusted=trusted)],
         })
-        direct = SlayerDataset(name="accounts__regions", sql_table="region_dim", data_source=DS, fields=[
-            _field("id", DataType.INT, pk=True), _field("regionCode"),
+        direct = SlayerDataset(name="accounts__regions", source="region_dim", data_source=DS, primary_key=["id"], fields=[
+            _field("id", DataType.INT), _field("regionCode"),
         ])
         sql = await _sql({"population": "orders",
                           "dimensions": ["accounts.regions.regionName", "accounts__regions.regionCode"],
@@ -427,7 +427,7 @@ class TestPostgresExecution:
     ], ids=["filtered", "grouped"])
     async def test_rows(self, query: dict[str, Any], expected: set[tuple[Any, ...]], trusted: bool,
                         pg_proc: Any, tmp_path: Any) -> None:
-        datasets = _datasets(trusted=trusted, accounts_table="accountRecords")
+        datasets = _datasets(trusted=trusted, accounts_table='"accountRecords"')
         with pg_database(pg_proc, statements=PG_DDL, name=DS) as ds:
             async with pg_query_engine(ds, base_dir=str(tmp_path), datasets=datasets) as engine:
                 resp = await engine.execute(SlayerQuery.model_validate(query))

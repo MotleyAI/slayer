@@ -27,6 +27,7 @@ from slayer.core.errors import ServerVersionError
 from slayer.core.regex_pattern import RegexPattern, RegexReplacement, parse_regex
 from slayer.sql.dialects.base import (
     AngleFn,
+    DecimalArithmeticOp,
     NativeFn,
     LIST_ELEMENT,
     LIST_POSITION,
@@ -264,8 +265,21 @@ _CH_ADD_FUNCTIONS = {
 }
 
 
+def _same_scale(value: Expression, other: Expression) -> Expression:
+    """``value`` with the larger of its and ``other``'s decimal scales: ``value + other * 0``."""
+    return exp.Paren(this=exp.Add(this=value.copy(), expression=exp.Mul(this=other.copy(), expression=lit(0))))
+
+
+def _decimal_type_text(value: Decimal) -> str:
+    """The narrowest ``DECIMAL(p, s)`` holding ``value`` exactly."""
+    _sign, digits, exponent = value.as_tuple()
+    scale = max(-int(exponent), 0)
+    return f"DECIMAL({max(len(digits), scale, 1)}, {scale})"
+
+
 class ClickhouseDialect(SqlDialect):
     enforces_unique_keys: ClassVar[bool] = False
+    round_keeps_scale: ClassVar[bool] = True
     sqlglot_name: str = "clickhouse"
     array_cast_types: ClassVar[bool] = True
     unsigned_cast_types: ClassVar[frozenset[DType]] = frozenset({
@@ -487,12 +501,13 @@ class ClickhouseDialect(SqlDialect):
         """A comparison yields UInt8; its own boolean results (``TRUE``, a predicate) are Bool."""
         return exp.Cast(this=super().number_to_boolean(value), to=exp.DataType(this=exp.DataType.Type.BOOLEAN))
 
-    def build_round(self, value: Expression, digits: Expression) -> Optional[Expression]:
-        """A number literal is exact, though ClickHouse reads it as a Float64 whose ties ``round`` breaks to even."""
+    def build_round(self, value: Expression, digits: Expression, *, floating: bool) -> Optional[Expression]:
+        """``round`` breaks a Float64 tie to even: a DOUBLE takes the exact-tie form; a number literal is exact,
+        though ClickHouse reads it as a Float64."""
         known = literal_int(digits)
         text = number_literal_text(value)
-        if known is None or known < 0 or text is None:
-            return None
+        if text is None or known is None or known < 0:
+            return self.exact_tie_round(value, digits) if floating else None
         if max(Decimal(text).adjusted() + 1, 0) + known + 1 > _DECIMAL128_DIGITS:  # no room for the guard digit
             return None
         return self.round_half_away(value, known)
@@ -509,6 +524,27 @@ class ClickhouseDialect(SqlDialect):
         else:
             exact = anon(_to_decimal(width), lit(text), lit(digits + 1))
         return exp.Round(this=exact, decimals=lit(digits))
+
+    def exact_decimal_literal(self, literal: Expression, value: Decimal) -> Expression:
+        """A bare fractional literal is a Float64: the decimal is read from its text."""
+        return self.build_cast(lit(format(value, "f")), exp.DataType.build(_decimal_type_text(value)))
+
+    def build_decimal_arithmetic(self, op: DecimalArithmeticOp, operands: Sequence[Expression]) -> Optional[Expression]:
+        """A product is widened to Decimal256 (its scale kept), else it wraps silently; a remainder takes operands of
+        one scale (``14.34 % 3`` is 0 otherwise)."""
+        if op == "*" and len(operands) > 1:
+            product: Expression = exp.Cast(this=lit("1"), to=exp.DataType.build(f"Decimal({_DECIMAL256_DIGITS}, 0)"))
+            for operand in operands:
+                product = exp.Mul(this=product, expression=exp.Paren(this=operand))
+            return product
+        if op == "%" and len(operands) == 2:
+            left, right = (exp.Paren(this=o) for o in operands)
+            return exp.Mod(this=_same_scale(left, right), expression=_same_scale(right, left))
+        return None
+
+    def quotient_dividend_type(self, scale: int) -> exp.DataType:
+        """The widest decimal: a decimal divisor's scale multiplies the dividend first."""
+        return self.decimal_type(_DECIMAL256_DIGITS, scale)
 
     def cast_type_supported(self, data_type: exp.DataType) -> bool:
         """No zoned time-of-day type; a ``DECIMAL`` rounds through a guard digit past its precision, which
@@ -554,9 +590,9 @@ class ClickhouseDialect(SqlDialect):
     def text_repeat(self, value: Expression, count: Expression) -> Expression:
         return anon("repeat", value, count)
 
-    def build_extremum(self, fn: ExtremumFn, args: tuple[Expression, ...]) -> Expression:
-        """``greatest`` / ``least`` propagate NULL before 24.12."""
-        return self.coalesced_extremum(fn, args, spelling="lower")
+    def extremum_call(self, fn: ExtremumFn, args: tuple[Expression, ...]) -> Expression:
+        """Lower-case ``greatest`` / ``least``; their NULL handling changed at 24.12, so the CASE guard stays."""
+        return anon(fn, *args)
 
     def build_regexp_like(self, value: Expression, pattern: RegexPattern, case_insensitive: bool) -> Expression:
         return anon("match", value, self.regex_text(pattern, case_insensitive=case_insensitive))

@@ -18,6 +18,7 @@ from slayer.core.refs import key_display
 from slayer.core.scope import DatasetScope, StageSchema, root_spelling
 from slayer.engine.bind_inputs import bind_query_inputs
 from slayer.engine.field_dependency import check_dataset_filters
+from slayer.engine.key_metadata import bundle_dialect
 from slayer.engine.elaborate_env import (
     build_environment,
     check_combined_partition_keys,
@@ -45,7 +46,6 @@ from slayer.ir.prebound import (
 )
 from slayer.ir.source_bundle import ResolvedSourceBundle, resolve_scope
 from slayer.ir.terms import AggregateHomes
-from slayer.sql.dialects import ossie_token
 
 
 def elaborate_query(
@@ -66,7 +66,7 @@ def elaborate_query(
         datasets = bundle.datasets_by_name
         with unobserved():
             for dataset in datasets_read_closure(query, host=scope.population, datasets=list(datasets.values())):
-                check_dataset_filters(dataset=dataset, reachable=datasets, dialect=ossie_token(bundle.datasource_type))
+                check_dataset_filters(dataset=dataset, reachable=datasets, dialect=bundle_dialect(bundle))
     sides = ProductSides(host=scope.population, bundle=bundle) if scope.population is not None else None
     prebound, filter_typings, homes = _typed_filters(prebound, bundle=bundle, scope=scope, sides=sides)
     if sides is not None:
@@ -110,7 +110,7 @@ def typing_bind(
 ) -> Tuple[PreboundQuery, AggregateHomes]:
     """``query``'s dimensions and metrics bound and their aggregates homed, its filters and order left out and nothing
     checked: what an inferred stage's row plan reads."""
-    bare = query.model_copy(update={"filter": None, "order": None})
+    bare = query.model_copy(update={"filters": None, "order": None})
     prebound = bind_query_inputs(query=bare, bundle=bundle, scope=resolve_scope(bundle=bundle), checks=False)
     prebound = database_windows(prebound, bundle=bundle)
     return prebound, resolve_homes(prebound, bundle=bundle, scope=resolve_scope(bundle=bundle))

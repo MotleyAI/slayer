@@ -53,7 +53,7 @@ def _r(**kw):
 
 class TestTheIssueFilter:
     async def test_keeps_rows_above_their_region_average(self, exec_engine) -> None:
-        got = table(await run(exec_engine, dimensions=[REGION], metrics=[N, S, GRAND], filter=[ABOVE_REGION_AVG]))
+        got = table(await run(exec_engine, dimensions=[REGION], metrics=[N, S, GRAND], filters=[ABOVE_REGION_AVG]))
         assert got == [_r(orders__region="North", n=2, s=70.0, grand=70.0)]
 
     async def test_equals_the_computed_dimension_route(self, exec_engine) -> None:
@@ -65,14 +65,14 @@ class TestTheIssueFilter:
     async def test_computed_dimension_route_grand_total_reads_kept_rows(self, exec_engine) -> None:
         got = table(await run(
             exec_engine, dimensions=[REGION, workaround(ABOVE_REGION_AVG)], metrics=[N, S, GRAND],
-            filter=[WORKAROUND_FILTER],
+            filters=[WORKAROUND_FILTER],
         ))
         assert got == [_r(orders__region="North", above=1, n=2, s=70.0, grand=70.0)]
 
     async def test_ungrained_constituent_is_grained_by_the_query_dimensions(self, exec_engine) -> None:
         kw: Dict[str, Any] = dict(dimensions=[REGION], metrics=[N, S, GRAND])
-        ungrained = table(await run(exec_engine, filter=[ABOVE_UNGRAINED_AVG], **kw))
-        grained = table(await run(exec_engine, filter=[ABOVE_REGION_AVG], **kw))
+        ungrained = table(await run(exec_engine, filters=[ABOVE_UNGRAINED_AVG], **kw))
+        grained = table(await run(exec_engine, filters=[ABOVE_REGION_AVG], **kw))
         assert ungrained == grained == [_r(orders__region="North", n=2, s=70.0, grand=70.0)]
 
 
@@ -132,7 +132,7 @@ class TestFinerGrainedAggregateAlone:
     async def test_computed_dimension_own_aggregate_types_as_field(self, exec_engine) -> None:
         got = table(await run(
             exec_engine, dimensions=[REGION, {"field": BAND35, "alias": "band"}], metrics=[S, GRAND],
-            filter=["sum(orders.amount, partition_by=orders.city) > 35"],
+            filters=["sum(orders.amount, partition_by=orders.city) > 35"],
         ))
         assert {(r["orders.region"], r["band"]): r["s"] for r in got} == {
             ("North", 1): 40.0, ("South", 1): 50.0, (None, 1): 60.0,
@@ -189,7 +189,7 @@ class TestMeasurePrecedence:
     async def test_measure_legal_partitioned_filter_keeps_grand_total(self, exec_engine) -> None:
         got = table(await run(
             exec_engine, dimensions=[REGION, "orders.city"], metrics=[S, GRAND],
-            filter=["sum(orders.amount, partition_by=orders.city) > 45"],
+            filters=["sum(orders.amount, partition_by=orders.city) > 45"],
         ))
         assert {(r["orders.region"], r["orders.city"]): r["s"] for r in got} == {
             ("South", "CityC"): 50.0, (None, "CityD"): 60.0,
@@ -197,7 +197,7 @@ class TestMeasurePrecedence:
         assert column(got, "grand") == {210.0}
 
     async def test_plain_aggregate_filter_keeps_grand_total(self, exec_engine) -> None:
-        got = table(await run(exec_engine, dimensions=[REGION], metrics=[S, GRAND], filter=["sum(orders.amount) > 55"]))
+        got = table(await run(exec_engine, dimensions=[REGION], metrics=[S, GRAND], filters=["sum(orders.amount) > 55"]))
         assert {r["orders.region"]: r["s"] for r in got} == {"North": 100.0, None: 60.0}
         assert column(got, "grand") == {210.0}
 
@@ -218,8 +218,8 @@ class TestMeasurePositionsReadTheKeptRows:
 
     async def test_order_key_on_the_constituent(self, exec_engine) -> None:
         kw: Dict[str, Any] = dict(dimensions=[REGION], metrics=[S], order=[{"field": self.PART_AVG, "direction": "asc"}])
-        got = await run(exec_engine, filter=[self.AT_LEAST_REGION_AVG], **kw)
-        oracle = await run(exec_engine, filter=["orders.id IN (3, 4, 5, 6, 7)"], **kw)
+        got = await run(exec_engine, filters=[self.AT_LEAST_REGION_AVG], **kw)
+        oracle = await run(exec_engine, filters=["orders.id IN (3, 4, 5, 6, 7)"], **kw)
         assert [r["orders.region"] for r in got.data] == [r["orders.region"] for r in oracle.data] == [
             "South", "North", None,
         ]
@@ -229,7 +229,7 @@ class TestMeasurePositionsReadTheKeptRows:
         kw: Dict[str, Any] = dict(
             dimensions=[REGION], metrics=[S], order=[{"field": "orders.customers.spend", "direction": "asc"}],
         )
-        got = await run(exec_engine, filter=["orders.amount >= avg(orders.amount, partition_by=orders.customer_id)"],
+        got = await run(exec_engine, filters=["orders.amount >= avg(orders.amount, partition_by=orders.customer_id)"],
                         **kw)
         assert [r["orders.region"] for r in got.data] == ["South", None, "North"]
 
@@ -239,8 +239,8 @@ class TestStratification:
         # Over all rows North's count is 4, so 40*4 and 30*4 pass; over the rows ABOVE_REGION_AVG keeps it is 2.
         second = "orders.amount * count(orders.id, partition_by=orders.region) > 100"
         kw: Dict[str, Any] = dict(dimensions=[REGION], metrics=[N, S, GRAND])
-        forward = table(await run(exec_engine, filter=[ABOVE_REGION_AVG, second], **kw))
-        backward = table(await run(exec_engine, filter=[second, ABOVE_REGION_AVG], **kw))
+        forward = table(await run(exec_engine, filters=[ABOVE_REGION_AVG, second], **kw))
+        backward = table(await run(exec_engine, filters=[second, ABOVE_REGION_AVG], **kw))
         assert forward == backward == [_r(orders__region="North", n=2, s=70.0, grand=70.0)]
 
     async def test_one_conjunct_with_constituents_at_two_grains(self, exec_engine) -> None:
@@ -263,7 +263,7 @@ class TestStratification:
         filters = ["orders.status = 'ok'", "orders.amount * 2 > sum(orders.amount, partition_by=orders.region)"]
         if order == "status-last":
             filters.reverse()
-        got = table(await run(exec_engine, dimensions=[REGION], metrics=[N, S, GRAND], filter=filters))
+        got = table(await run(exec_engine, dimensions=[REGION], metrics=[N, S, GRAND], filters=filters))
         assert {r["orders.region"]: (r["n"], r["s"]) for r in got} == {"South": (1, 25.0), None: (1, 60.0)}
         assert column(got, "grand") == {85.0}
 
@@ -271,7 +271,7 @@ class TestStratification:
         band = "CASE WHEN sum(orders.amount, partition_by=orders.region) > 40 THEN 'hi' ELSE 'lo' END"
         got = table(await run(
             exec_engine, dimensions=[REGION, {"field": band, "alias": "band"}], metrics=[N, S],
-            filter=["orders.status = 'ok'", "orders.amount * 2 > sum(orders.amount, partition_by=orders.region)"],
+            filters=["orders.status = 'ok'", "orders.amount * 2 > sum(orders.amount, partition_by=orders.region)"],
         ))
         assert {(r["orders.region"], r["band"]): r["s"] for r in got} == {("South", "lo"): 25.0, (None, "hi"): 60.0}
 
@@ -279,13 +279,13 @@ class TestStratification:
         got = table(await run(
             exec_engine, dimensions=[REGION, "orders.city"],
             metrics=[PART, QueryMetric(metric="sum(orders.customers.spend, partition_by=[])", alias="cm")],
-            filter=["orders.channel = 'app'"],
+            filters=["orders.channel = 'app'"],
         ))
         assert {r["orders.region"]: r["part"] for r in got} == {"North": 20.0, "South": 25.0}
         assert column(got, "cm") == {150.0}
         windowed = table(await run(
             exec_engine, dimensions=[REGION], time_dimensions=month_td(), metrics=[WIN],
-            filter=["orders.channel = 'app'"],
+            filters=["orders.channel = 'app'"],
         ))
         assert {(r["orders.region"], r["orders.ordered_at"]): r["w"] for r in windowed} == {
             ("North", "2024-01"): 20.0, ("South", "2024-03"): 25.0,
@@ -326,11 +326,11 @@ class TestMeasureFiltersPreserveValues:
     ])
     async def test_surviving_cells_keep_their_values(self, exec_engine, kw, measure_filter) -> None:
         unfiltered = table(await run(exec_engine, **kw))
-        filtered = table(await run(exec_engine, filter=[measure_filter], **kw))
+        filtered = table(await run(exec_engine, filters=[measure_filter], **kw))
         assert filtered
         assert len(filtered) < len(unfiltered)
         assert all(row in unfiltered for row in filtered)
 
     async def test_plain_dimension_filter_masks_rows(self, exec_engine) -> None:
-        got = table(await run(exec_engine, dimensions=[REGION], metrics=[S, GRAND], filter=["orders.region <> 'North'"]))
+        got = table(await run(exec_engine, dimensions=[REGION], metrics=[S, GRAND], filters=["orders.region <> 'North'"]))
         assert got == [_r(orders__region="South", s=50.0, grand=50.0)]

@@ -41,7 +41,7 @@ from tests._trusted import trusting_all
 def _orders_dataset(with_amount: bool = False) -> SlayerDataset:
     """Orders joined to customers; ``with_amount`` adds amount/created_at."""
     columns = [
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        DatasetField(name="id", datatype=DataType.INTEGER),
         DatasetField(name="status", datatype=DataType.STRING),
     ]
     if with_amount:
@@ -52,9 +52,9 @@ def _orders_dataset(with_amount: bool = False) -> SlayerDataset:
     columns.append(DatasetField(name="customer_id", datatype=DataType.INTEGER))
     return SlayerDataset(
         name="orders",
-        sql_table="orders",
+        source="orders",
         data_source="prod",
-        fields=columns,
+        fields=columns, primary_key=['id'],
         relationships=[DatasetRelationship(
             to="customers",
             from_columns=["customer_id"], to_columns=["id"],
@@ -115,10 +115,10 @@ async def engine_with_seeded_data() -> AsyncIterator[SlayerQueryEngine]:
         datasets=[
             SlayerDataset(
                 name="customers",
-                sql_table="customers",
+                source="customers",
                 data_source="prod",
                 fields=[
-                    DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                    DatasetField(name="id", datatype=DataType.INTEGER),
                     DatasetField(name="region", datatype=DataType.STRING),
                     DatasetField(name="amount", datatype=DataType.FLOAT),
                     DatasetField(name="signup_at", datatype=DataType.DATETIME),
@@ -127,7 +127,7 @@ async def engine_with_seeded_data() -> AsyncIterator[SlayerQueryEngine]:
                         expression="signup_at",
                         datatype=DataType.DATETIME,
                     ),
-                ],
+                ], primary_key=['id'],
             ),
             _orders_dataset(with_amount=True),
         ],
@@ -226,15 +226,15 @@ async def test_cross_model_first_last_uses_target_default_time_dimension() -> No
         datasets=[
             SlayerDataset(
                 name="customers",
-                sql_table="customers",
+                source="customers",
                 data_source="prod",
                 default_time_dimension="signup_at",  # ← the fallback target
                 fields=[
-                    DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                    DatasetField(name="id", datatype=DataType.INTEGER),
                     DatasetField(name="region", datatype=DataType.STRING),
                     DatasetField(name="amount", datatype=DataType.FLOAT),
                     DatasetField(name="signup_at", datatype=DataType.DATETIME),
-                ],
+                ], primary_key=['id'],
             ),
             _orders_dataset(with_amount=True),
         ],
@@ -263,23 +263,23 @@ async def test_cross_model_first_last_with_no_time_at_all_raises() -> None:
         datasets=[
             SlayerDataset(
                 name="customers",
-                sql_table="customers",
+                source="customers",
                 data_source="prod",
                 fields=[
-                    DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                    DatasetField(name="id", datatype=DataType.INTEGER),
                     DatasetField(name="region", datatype=DataType.STRING),
                     DatasetField(name="amount", datatype=DataType.FLOAT),
-                ],
+                ], primary_key=['id'],
             ),
             SlayerDataset(
                 name="orders",
-                sql_table="orders",
+                source="orders",
                 data_source="prod",
                 fields=[
-                    DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                    DatasetField(name="id", datatype=DataType.INTEGER),
                     DatasetField(name="customer_id", datatype=DataType.INTEGER),
                     DatasetField(name="amount", datatype=DataType.FLOAT),
-                ],
+                ], primary_key=['id'],
                 relationships=[DatasetRelationship(
                     to="customers",
                     from_columns=["customer_id"], to_columns=["id"],
@@ -336,17 +336,17 @@ async def test_cross_model_last_with_target_filter_ranks_filtered_rows() -> None
         datasets=[
             SlayerDataset(
                 name="customers",
-                sql_table="customers",
+                source="customers",
                 data_source="prod",
                 default_time_dimension="signup_at",
                 filters=["deleted_at IS NULL"],
                 fields=[
-                    DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                    DatasetField(name="id", datatype=DataType.INTEGER),
                     DatasetField(name="region", datatype=DataType.STRING),
                     DatasetField(name="amount", datatype=DataType.FLOAT),
                     DatasetField(name="signup_at", datatype=DataType.DATETIME),
                     DatasetField(name="deleted_at", datatype=DataType.DATETIME),
-                ],
+                ], primary_key=['id'],
             ),
             _orders_dataset(),
         ],
@@ -391,11 +391,11 @@ async def test_cross_model_last_over_column_filter_masks_the_newest_row() -> Non
         datasets=[
             SlayerDataset(
                 name="customers",
-                sql_table="customers",
+                source="customers",
                 data_source="prod",
                 default_time_dimension="signup_at",
                 fields=[
-                    DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                    DatasetField(name="id", datatype=DataType.INTEGER),
                     DatasetField(name="region", datatype=DataType.STRING),
                     DatasetField(name="amount", datatype=DataType.FLOAT),
                     DatasetField(name="signup_at", datatype=DataType.DATETIME),
@@ -406,7 +406,7 @@ async def test_cross_model_last_over_column_filter_masks_the_newest_row() -> Non
                         filter="status = 'active'",
                         datatype=DataType.FLOAT,
                     ),
-                ],
+                ], primary_key=['id'],
             ),
             _orders_dataset(),
         ],
@@ -447,29 +447,29 @@ async def test_local_last_over_derived_complex_time_col_qualifies_under_join() -
         datasets=[
             SlayerDataset(
                 name="customers",
-                sql_table="customers",
+                source="customers",
                 data_source="prod",
                 fields=[
-                    DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                    DatasetField(name="id", datatype=DataType.INTEGER),
                     DatasetField(name="region", datatype=DataType.STRING),
                     DatasetField(name="created_at", datatype=DataType.DATETIME),
-                ],
+                ], primary_key=['id'],
             ),
             SlayerDataset(
                 name="orders",
-                sql_table="orders",
+                source="orders",
                 data_source="prod",
                 fields=[
-                    DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                    DatasetField(name="id", datatype=DataType.INTEGER),
                     DatasetField(name="amount", datatype=DataType.FLOAT),
                     DatasetField(name="created_at", datatype=DataType.DATETIME),
                     DatasetField(name="customer_id", datatype=DataType.INTEGER),
                     DatasetField(
                         name="created_day",
-                        expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="date(created_at)")]),
+                        expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="date(created_at)")]),
                         datatype=DataType.DATETIME,
                     ),
-                ],
+                ], primary_key=['id'],
                 relationships=[DatasetRelationship(
                     to="customers",
                     from_columns=["customer_id"], to_columns=["id"],
@@ -493,33 +493,33 @@ async def test_local_last_over_derived_complex_time_col_qualifies_under_join() -
 
 def _u_regions() -> SlayerDataset:
     return SlayerDataset(
-        name="regions", sql_table="regions", data_source="prod",
+        name="regions", source="regions", data_source="prod",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING),
             DatasetField(name="opened_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
     )
 
 
 def _u_customers() -> SlayerDataset:
     return SlayerDataset(
-        name="customers", sql_table="customers", data_source="prod",
+        name="customers", source="customers", data_source="prod",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="region", datatype=DataType.STRING),
             DatasetField(name="region_id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT),
             DatasetField(name="signup_at", datatype=DataType.DATETIME),
             DatasetField(name="signup_at_alias", expression="signup_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
     )
 
 
 def _u_orders(extra: list[DatasetField] | None = None) -> SlayerDataset:
     cols = [
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        DatasetField(name="id", datatype=DataType.INTEGER),
         DatasetField(name="status", datatype=DataType.STRING),
         DatasetField(name="amount", datatype=DataType.FLOAT),
         DatasetField(name="created_at", datatype=DataType.DATETIME),
@@ -527,8 +527,8 @@ def _u_orders(extra: list[DatasetField] | None = None) -> SlayerDataset:
     ]
     cols += extra or []
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source="prod",
-        fields=cols,
+        name="orders", source="orders", data_source="prod",
+        fields=cols, primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
     )
 

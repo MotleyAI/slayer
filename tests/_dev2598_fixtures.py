@@ -45,9 +45,9 @@ REGIONS_ROWS = [(1, "north", 100), (2, "south", 200)]
 
 def orders_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="orders", data_source="test", sql_table="orders", default_time_dimension="created_at",
+        name="orders", data_source="test", source="orders", default_time_dimension="created_at",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="region", datatype=DataType.STRING),
             DatasetField(name="city", datatype=DataType.STRING),
@@ -55,7 +55,7 @@ def orders_dataset() -> SlayerDataset:
             DatasetField(name="amount", datatype=DataType.FLOAT),
             DatasetField(name="created_at", datatype=DataType.DATETIME),
             DatasetField(name="shipped_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
         metrics=[
             DatasetMetric(name="rev", expression="sum(amount)"),
             DatasetMetric(name="grp", expression="status"),
@@ -70,12 +70,12 @@ def orders_dataset() -> SlayerDataset:
 
 def customers_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="customers", data_source="test", sql_table="customers",
+        name="customers", data_source="test", source="customers",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING),
             DatasetField(name="region_id", datatype=DataType.INTEGER),
-        ],
+        ], primary_key=['id'],
         metrics=[DatasetMetric(name="ncust", expression="count(*)")],
         relationships=[DatasetRelationship(to="regions", name="hr", from_columns=["region_id"], to_columns=["id"],
                                            cardinality=M2O)],
@@ -84,12 +84,12 @@ def customers_dataset() -> SlayerDataset:
 
 def regions_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="regions", data_source="test", sql_table="regions",
+        name="regions", data_source="test", source="regions",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING),
             DatasetField(name="population", datatype=DataType.INTEGER),
-        ],
+        ], primary_key=['id'],
     )
 
 

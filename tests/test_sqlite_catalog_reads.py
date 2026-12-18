@@ -187,11 +187,11 @@ def _datasets(datasets: list[SlayerDataset]) -> dict[str, SlayerDataset]:
 
 
 def _pk(dataset: SlayerDataset) -> list[str]:
-    return [c.name for c in dataset.fields if c.primary_key]
+    return [c.name for c in dataset.fields if c.name in dataset.primary_key]
 
 
 def _unique(dataset: SlayerDataset) -> set[str]:
-    return {c.name for c in dataset.fields if c.unique}
+    return {c.name for c in dataset.fields if [c.name] in dataset.unique_keys}
 
 
 def _relationships(dataset: SlayerDataset) -> dict[str, tuple[list[list[str]], RelationshipCardinality | None]]:

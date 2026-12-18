@@ -98,11 +98,11 @@ async def pg_client(_pg_datasource) -> AsyncIterator[SlayerSQLClient]:
 @pytest.fixture
 async def pg_env(_pg_datasource, tmp_path) -> AsyncIterator[SlayerQueryEngine]:
     model = SlayerDataset(
-        name="orders", sql_table="orders", data_source="testpg",
+        name="orders", source="orders", data_source="testpg",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
     async with pg_query_engine(_pg_datasource, base_dir=str(tmp_path), datasets=[model]) as engine:
         yield engine
@@ -128,7 +128,7 @@ class TestPostgresVerbatimExecution:
         orders = await pg_env.storage.get_dataset("orders")
         assert orders is not None
         await pg_env.storage.save_dataset(orders.model_copy(update={"name": "orders_rx", "fields": [
-            *orders.fields, DatasetField(name="rx", expression=ExpressionObject(dialects=[DialectEntry(
+            *orders.fields, DatasetField(name="rx", expression=ExpressionObject(nonportable_dialects=[DialectEntry(
                 dialect="POSTGRES", expression=f"REGEXP_REPLACE(status, '{_REGEX_LITERAL}', 'X')")]), datatype=DataType.STRING),
         ]}))
         query = SlayerQuery(

@@ -79,7 +79,7 @@ def _stage_flags(stage: SlayerQuery) -> set[str]:
     present = {
         "inline_source": bool(stage.extensions),
         "time_dimensions": bool(stage.time_dimensions),
-        "filters": bool(stage.filter),
+        "filters": bool(stage.filters),
         "computed_dimensions": any(d.is_computed for d in stage.dimensions or []),
         "to_many_handling": stage.to_many_handling is not None,
     }

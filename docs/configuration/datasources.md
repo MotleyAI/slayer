@@ -67,7 +67,7 @@ These databases are verified by integration tests and runnable Docker examples. 
 
 A `connection_string` naming no driver (`postgresql://`, `mysql://`) uses the type's default driver (psycopg for Postgres, pymysql for MySQL/MariaDB); name one explicitly to use another.
 SLayer runs every statement and metadata read on the driver your `connection_string` names, and the extras install only the default driver, so install any other (psycopg2, asyncpg, aiomysql) yourself.
-On BigQuery the dataset in `bigquery://project/dataset` is the default schema, so a bare `sql_table` resolves there however many datasets the project holds.
+On BigQuery the dataset in `bigquery://project/dataset` is the default schema, so a bare table `source` resolves there however many datasets the project holds.
 
 `duckdb` has no install extra because `duckdb` and `duckdb-engine` are core
 dependencies — the bundled demo datasource and the SQL API both need

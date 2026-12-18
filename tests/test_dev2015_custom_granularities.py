@@ -73,7 +73,7 @@ async def _grouped(engine, *, granularity: str, field: str = "ts", dataset: str 
     resp = await engine.execute(SlayerQuery.model_validate({
         "population": dataset, "metrics": [m(f"sum({dataset}.amount)", "s")],
         "time_dimensions": [{"field": f"{dataset}.{field}", "granularity": granularity}],
-        "filter": [f"{dataset}.series = '{series}'"] if series else [],
+        "filters": [f"{dataset}.series = '{series}'"] if series else [],
     }))
     return _series(resp, column=field, width=width)
 
@@ -201,7 +201,7 @@ class TestEveryPosition:
     async def test_filter(self, engine) -> None:
         resp = await engine.execute(SlayerQuery.model_validate({
             "population": "orders", "metrics": [m("sum(orders.amount)", "s")],
-            "filter": ["date_trunc('fiscal_year', orders.order_date) = '2024-04-01'"],
+            "filters": ["date_trunc('fiscal_year', orders.order_date) = '2024-04-01'"],
         }))
         assert float(value(resp.data[0], "s")) == 50.0
 
@@ -246,7 +246,7 @@ class TestEveryPosition:
     @MODULE_LOOP
     async def test_relative_token_against_a_text_column(self, engine) -> None:
         query = SlayerQuery.model_validate({
-            "population": "events", "metrics": [m("sum(events.amount)", "s")], "filter": ["events.series = 'this fiscal_year'"],
+            "population": "events", "metrics": [m("sum(events.amount)", "s")], "filters": ["events.series = 'this fiscal_year'"],
         })
         with pytest.raises(DateOperandTypeError) as exc:
             await engine.execute(query, dry_run=True)
@@ -373,10 +373,10 @@ class TestNesting:
     ])
     async def test_boundary_containment(self, private_engine, stored, requested, ok) -> None:
         model = SlayerDataset.model_validate({
-            "name": "hand", "sql_table": "events", "data_source": "test",
-            "fields": [{"name": "id", "datatype": "Integer", "primary_key": True},
+            "name": "hand", "source": "events", "data_source": "test",
+            "fields": [{"name": "id", "datatype": "Integer"},
                         {"name": "ts", "datatype": "DateTime", "granularity": stored},
-                        {"name": "amount", "datatype": "Float"}],
+                        {"name": "amount", "datatype": "Float"}], "primary_key": ['id'],
         })
         await _save(private_engine, model)
         query = SlayerQuery.model_validate({

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from slayer.core.enums import DataType
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
+from slayer.core.source_names import ossie_spelling
 
 
 def edge_graph(
@@ -15,11 +16,11 @@ def edge_graph(
         joins[source].append(DatasetRelationship(to=target, from_columns=["x_id"], to_columns=["id"], name=name))
     return {
         n: SlayerDataset(
-            name=n, data_source="ds", sql_table=n,
+            name=n, data_source="ds", source=ossie_spelling(n, read=None),
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="x_id", datatype=DataType.INTEGER),
-            ],
+            ], primary_key=['id'],
             relationships=joins[n],
         )
         for n in sorted(nodes)

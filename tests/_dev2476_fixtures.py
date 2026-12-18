@@ -25,19 +25,20 @@ from slayer.core.query import SetQuery, SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.storage.sqlite_conn import transaction
 from slayer.storage.base import StorageBackend
-from tests._dev2243_fixtures import CORPUS, make_storage
+from tests._dev2243_fixtures import make_storage
 from tests._dev2474_fixtures import (
     FLIGHTS, FLIGHTS_DS, FLIGHTS_MAPPING, FLIGHTS_MODEL, SAP, SAP_DS, SAP_MAPPING, SAP_MODEL, component, concept,
-    dump, edited, example, mapping_text, ontology_text, rel,
+    dump, edited, example, mapping_text, ontology_text, owned, rel,
 )
 from tests._dev2475_fixtures import _TABLES as FLIGHT_TABLES
 from tests._dev2475_fixtures import flights_model
 from tests._engine_helpers import owned_query_engine
+from tests._ossie_gate import corpus_root
 
 BACKENDS = ("sqlite", "duckdb")
 #: Files vendored beside the managed corpus: the People example and upstream's formula-parser fixtures.
-FORMULA_FIXTURES = CORPUS.parent / "ossie_formula"
-PEOPLE_EXAMPLE = FORMULA_FIXTURES / "ossie" / "examples"
+FORMULA_FIXTURES = Path(__file__).parent / "fixtures" / "ossie_formula"
+PEOPLE_EXAMPLE = corpus_root() / "examples"
 Tables = dict[str, list[tuple[str, str]]]
 Rows = dict[str, list[tuple[Any, ...]]]
 
@@ -196,7 +197,7 @@ def named_like_the_concepts() -> Documents:
 def flights_with(concept_name: str, *relationships: dict[str, Any]) -> str:
     """The flights ontology with ``relationships`` added to ``concept_name``."""
     def change(document: dict[str, Any]) -> None:
-        component(document, concept_name)["relationships"] += list(relationships)
+        component(document, concept_name)["relationships"] += [owned(concept_name, r) for r in relationships]
     return edited(example("flights.ontology.yaml"), change)
 
 

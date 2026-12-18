@@ -83,26 +83,26 @@ async def _setup(workspace: Path) -> tuple[SlayerQueryEngine, str]:
     await storage.save_dataset(
         SlayerDataset(
             name="customers",
-            sql_table="customers",
+            source="customers",
             data_source="ds",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="region", expression="region", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         )
     )
     await storage.save_dataset(
         SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="ds",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
                 DatasetField(
                     name="customer_id", expression="customer_id", datatype=DataType.FLOAT
                 ),
-            ],
+            ], primary_key=['id'],
             relationships=[
                 DatasetRelationship(
                     to="customers",
@@ -152,12 +152,12 @@ class TestSchemaDriftErrorWrap:
         engine, _ = await _setup(workspace)
         broken_model = SlayerDataset(
             name="broken",
-            sql="SELECT id, NO_SUCH_FUNCTION(amount) AS amount FROM orders",
+            source="SELECT id, NO_SUCH_FUNCTION(amount) AS amount FROM orders",
             data_source="ds",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         await engine.storage.save_dataset(broken_model)
 
@@ -180,12 +180,12 @@ class TestSchemaDriftErrorWrap:
         await engine.storage.save_dataset(
             SlayerDataset(
                 name="broken",
-                sql="SELECT id, NO_SUCH_FUNCTION(amount) AS amount FROM orders",
+                source="SELECT id, NO_SUCH_FUNCTION(amount) AS amount FROM orders",
                 data_source="ds",
                 fields=[
-                    DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                    DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                     DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-                ],
+                ], primary_key=['id'],
             )
         )
         entries = await engine.validate_datasets(data_source="ds")
@@ -203,11 +203,11 @@ class TestSchemaDriftErrorWrap:
         await engine.storage.save_dataset(
             SlayerDataset(
                 name="broken",
-                sql="SELECT NO_SUCH_FUNCTION(1) AS x",
+                source="SELECT NO_SUCH_FUNCTION(1) AS x",
                 data_source="ds",
                 fields=[
-                    DatasetField(name="x", expression="x", datatype=DataType.FLOAT, primary_key=True),
-                ],
+                    DatasetField(name="x", expression="x", datatype=DataType.FLOAT),
+                ], primary_key=['x'],
             )
         )
         entries = await engine.validate_datasets(data_source="ds")
@@ -224,12 +224,12 @@ class TestSchemaDriftErrorWrap:
         await engine.storage.save_dataset(
             SlayerDataset(
                 name="orders_view",
-                sql="SELECT id, amount FROM orders",
+                source="SELECT id, amount FROM orders",
                 data_source="ds",
                 fields=[
-                    DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                    DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                     DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-                ],
+                ], primary_key=['id'],
             )
         )
         with transaction(db_path) as conn:
@@ -254,15 +254,15 @@ class TestSchemaDriftErrorWrap:
         await engine.storage.save_dataset(
             SlayerDataset(
                 name="orders_by_batch",
-                sql=(
+                source=(
                     "SELECT o.id, o.amount FROM orders AS o "
                     "JOIN customers AS c USING (batch_tag)"
                 ),
                 data_source="ds",
                 fields=[
-                    DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                    DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                     DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-                ],
+                ], primary_key=['id'],
             )
         )
         with transaction(db_path) as conn:
@@ -285,15 +285,15 @@ class TestSchemaDriftErrorWrap:
         await engine.storage.save_dataset(
             SlayerDataset(
                 name="orders_cte",
-                sql=(
+                source=(
                     "WITH src AS (SELECT * FROM orders) "
                     "SELECT src.id, src.amount FROM src"
                 ),
                 data_source="ds",
                 fields=[
-                    DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                    DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                     DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-                ],
+                ], primary_key=['id'],
             )
         )
         with transaction(db_path) as conn:
@@ -314,12 +314,12 @@ class TestSchemaDriftErrorWrap:
         await engine.storage.save_dataset(
             SlayerDataset(
                 name="orders_view",
-                sql="SELECT id, amount FROM orders",
+                source="SELECT id, amount FROM orders",
                 data_source="ds",
                 fields=[
-                    DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                    DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                     DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-                ],
+                ], primary_key=['id'],
             )
         )
         with transaction(db_path) as conn:
@@ -426,7 +426,7 @@ class TestIntrospectionUnavailable:
         with tempfile.TemporaryDirectory() as tmpdir:
             ds = self._ds_with_one_table(tmpdir)
             model = SlayerDataset(
-                name="t", sql_table="t", data_source="live",
+                name="t", source="t", data_source="live",
                 fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER)],
             )
             async with _client(ds) as client:

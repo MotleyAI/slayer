@@ -173,22 +173,22 @@ class TestEngineDatasourceForwarding:
                 DatasourceConfig(name=ds, type="sqlite", database=":memory:"),
             )
         regions = SlayerDataset(
-            name="regions", data_source="dsa", sql_table="regions",
-            fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                     DatasetField(name="name", datatype=DataType.STRING)],
+            name="regions", data_source="dsa", source="regions",
+            fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                     DatasetField(name="name", datatype=DataType.STRING)], primary_key=['id'],
         )
         cust_a = SlayerDataset(
-            name="customers", data_source="dsa", sql_table="customers",
-            fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            name="customers", data_source="dsa", source="customers",
+            fields=[DatasetField(name="id", datatype=DataType.INTEGER),
                      DatasetField(name="region_id", datatype=DataType.INTEGER),
-                     DatasetField(name="name", datatype=DataType.STRING)],
+                     DatasetField(name="name", datatype=DataType.STRING)], primary_key=['id'],
             relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"],
                              cardinality=RelationshipCardinality.MANY_TO_ONE)],
         )
         cust_b = SlayerDataset(  # name collides with dsa.customers
-            name="customers", data_source="dsb", sql_table="customers",
-            fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                     DatasetField(name="name", datatype=DataType.STRING)],
+            name="customers", data_source="dsb", source="customers",
+            fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                     DatasetField(name="name", datatype=DataType.STRING)], primary_key=['id'],
         )
         for model in (regions, cust_a, cust_b):
             await storage.save_dataset(model, _validate=False)

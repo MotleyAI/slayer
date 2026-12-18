@@ -304,10 +304,10 @@ class TestTransparentCompositeLevels:
         """The same term carries the same stage with and without ``change(x)``
         projected (interning parity)."""
         without = _plan(metrics=[QueryMetric(metric="sum(orders.amount)", alias="a")],
-                        filter=["last(change(sum(orders.amount))) < 0"])
+                        filters=["last(change(sum(orders.amount))) < 0"])
         with_proj = _plan(metrics=[QueryMetric(metric="sum(orders.amount)", alias="a"),
                                     QueryMetric(metric="change(sum(orders.amount))", alias="ch")],
-                          filter=["last(change(sum(orders.amount))) < 0"])
+                          filters=["last(change(sum(orders.amount))) < 0"])
         a = {s.key: s.stage for s in _all_slots(without)}
         b = {s.key: s.stage for s in _all_slots(with_proj)}
         shared = set(a) & set(b)
@@ -360,7 +360,7 @@ class TestNeedsColumn:
         """A metric mask over a hidden ``lag(change(x))`` marks ``lag`` (mask
         dep) and its ``time_shift`` (read by a later level) as columns."""
         pq = _plan(metrics=[QueryMetric(metric="sum(orders.amount)", alias="a")],
-                   filter=["lag(change(sum(orders.amount))) < 0"])
+                   filters=["lag(change(sum(orders.amount))) < 0"])
         [lag] = [s for s in _transform_slots(pq) if _op(s) == "lag"]
         [ts] = [s for s in _transform_slots(pq) if _op(s) == "time_shift"]
         assert lag.needs_field is True

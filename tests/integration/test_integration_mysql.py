@@ -73,6 +73,7 @@ from slayer.core.models import (
     SlayerDataset,
 )
 from slayer.core.query import OrderItem, QueryDimension, QueryMetric, SlayerQuery, TimeDimension
+from slayer.core.source_names import ossie_spelling
 from slayer.live_schema import ingestion
 from slayer.live_schema.schema_drift import WholeDatasetDelete, validate_datasource
 from slayer.live_schema.schema_scope import IngestScope, resolve_ingest_scope
@@ -131,6 +132,7 @@ from tests.integration._consecutive_periods_calendar import (
     streak_dataset,
 )
 from tests.integration._one_request import PATHS, assert_one_request_each, run_three
+from tests._exact_decimal_fixtures import big_dataset, check_decimal_scenarios, decimal_statements
 
 pytest.importorskip("testcontainers.mysql")
 
@@ -306,26 +308,26 @@ def _mysql_env_storage(mysql_container, tmp_path_factory):
 
         orders_model = SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="testmysql",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
                 DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
                 DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
                 DatasetField(name="total", expression="amount", datatype=DataType.FLOAT),
                 DatasetField(name="avg_amount", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         customers_model = SlayerDataset(
             name="customers",
-            sql_table="customers",
+            source="customers",
             data_source="testmysql",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="name", expression="name", datatype=DataType.STRING),
                 DatasetField(name="region", expression="region", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         )
         run_sync(storage.save_dataset(orders_model))
         run_sync(storage.save_dataset(customers_model))
@@ -358,7 +360,7 @@ class TestMySQLQueries:
         orders = await mysql_env.storage.get_dataset("orders")
         assert orders is not None
         await mysql_env.storage.save_dataset(orders.model_copy(update={"name": "orders_rx", "fields": [
-            *orders.fields, DatasetField(name="rx", expression=ExpressionObject(dialects=[DialectEntry(dialect="MYSQL", expression="CASE WHEN status LIKE '%pend%' OR status = '(?i)(?:too complicated|too complex)' THEN 1 ELSE 0 END")]), datatype=DataType.FLOAT),
+            *orders.fields, DatasetField(name="rx", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="MYSQL", expression="CASE WHEN status LIKE '%pend%' OR status = '(?i)(?:too complicated|too complex)' THEN 1 ELSE 0 END")]), datatype=DataType.FLOAT),
         ]}))
         query = SlayerQuery(
             population="orders_rx",
@@ -396,7 +398,7 @@ class TestMySQLQueries:
         query = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["orders.status == 'completed'"],
+            "filters": ["orders.status == 'completed'"],
         })
         result = await mysql_env.execute(query=query)
         assert result.data[0]["orders._count"] == 3
@@ -405,7 +407,7 @@ class TestMySQLQueries:
         query = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["orders.total > 100"],
+            "filters": ["orders.total > 100"],
         })
         result = await mysql_env.execute(query=query)
         assert result.data[0]["orders._count"] == 3
@@ -418,7 +420,7 @@ class TestMySQLQueries:
         acceptance = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["trunc(orders.total) >= 100"],
+            "filters": ["trunc(orders.total) >= 100"],
         })
         result = await mysql_env.execute(query=acceptance)
         assert result.data[0]["orders._count"] > 0
@@ -428,7 +430,7 @@ class TestMySQLQueries:
         truncates = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["trunc(orders.total / 40.0) == 2"],
+            "filters": ["trunc(orders.total / 40.0) == 2"],
         })
         result = await mysql_env.execute(query=truncates)
         assert result.data[0]["orders._count"] == 1, result.sql
@@ -493,7 +495,7 @@ class TestMySQLQueries:
         query = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["orders.status == 'completed' or orders.status == 'pending'"],
+            "filters": ["orders.status == 'completed' or orders.status == 'pending'"],
         })
         result = await mysql_env.execute(query=query)
         assert result.data[0]["orders._count"] == 5
@@ -644,25 +646,25 @@ def mysql_cross_dataset_env(mysql_container):
     storage = YAMLStorage(base_dir=tmpdir)
     run_sync(storage.save_datasource(_ds_config(mysql_container, db_name)))
     run_sync(storage.save_dataset(SlayerDataset(
-        name="orders", sql_table="orders", data_source="testmysql",
+        name="orders", source="orders", data_source="testmysql",
         default_time_dimension="created_at",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
             DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
             DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             DatasetField(name="total", expression="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
     )))
     run_sync(storage.save_dataset(SlayerDataset(
-        name="customers", sql_table="customers", data_source="testmysql",
+        name="customers", source="customers", data_source="testmysql",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="name", expression="name", datatype=DataType.STRING),
             DatasetField(name="avg_score", expression="score", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )))
     yield SlayerQueryEngine(storage=storage)
     _drop_module_db(mysql_container, db_name)
@@ -806,15 +808,15 @@ class TestRollupIngestionMySQL:
     def test_orders_uses_sql_table_with_joins(self, mysql_ingest_env: tuple[list[SlayerDataset], DatasourceConfig, None]) -> None:
         models, _, _ = mysql_ingest_env
         orders = next(m for m in models if m.name == "orders")
-        assert orders.sql_table is not None
-        assert orders.sql is None
+        assert orders.source_table() is not None
+        assert orders.source_query() is None
         assert len(orders.relationships) > 0
 
     def test_regions_has_no_rollup(self, mysql_ingest_env: tuple[list[SlayerDataset], DatasourceConfig, None]) -> None:
         models, _, _ = mysql_ingest_env
         regions = next(m for m in models if m.name == "regions")
-        assert regions.sql_table is not None
-        assert regions.sql is None
+        assert regions.source_table() is not None
+        assert regions.source_query() is None
 
     async def test_rollup_query_group_by_customer(self, mysql_ingest_env: tuple[list[SlayerDataset], DatasourceConfig, None]) -> None:
         models, ds, _ = mysql_ingest_env
@@ -1251,12 +1253,12 @@ def mysql_log10_env(mysql_container):
     storage = YAMLStorage(base_dir=tmpdir)
     run_sync(storage.save_datasource(_ds_config(mysql_container, db_name)))
     run_sync(storage.save_dataset(SlayerDataset(
-        name="orders", sql_table="orders", data_source="testmysql",
+        name="orders", source="orders", data_source="testmysql",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-            DatasetField(name="log_amount", expression=ExpressionObject(dialects=[DialectEntry(dialect="MYSQL", expression="log10(amount)")]), datatype=DataType.FLOAT),
-        ],
+            DatasetField(name="log_amount", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="MYSQL", expression="log10(amount)")]), datatype=DataType.FLOAT),
+        ], primary_key=['id'],
     )))
     yield SlayerQueryEngine(storage=storage)
     _drop_module_db(mysql_container, db_name)
@@ -1330,18 +1332,18 @@ def planets_mysql_env(mysql_container):
     run_sync(storage.save_dataset(
         SlayerDataset(
             name="planets",
-            sql_table="planets",
+            source="planets",
             data_source="testmysql",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="name", expression="name", datatype=DataType.STRING),
                 DatasetField(name="mass", expression="mass", datatype=DataType.FLOAT),
                 DatasetField(
                     name="rn",
-                    expression=ExpressionObject(dialects=[DialectEntry(dialect="MYSQL", expression="row_number() over (order by mass desc)")]),
+                    expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="MYSQL", expression="row_number() over (order by mass desc)")]),
                     datatype=DataType.FLOAT,
                 ),
-            ],
+            ], primary_key=['id'],
         )
     ))
     yield SlayerQueryEngine(storage=storage)
@@ -1355,7 +1357,7 @@ async def test_filter_on_windowed_column_mysql(planets_mysql_env) -> None:
     query = SlayerQuery(
         population="planets",
         dimensions=["planets.name"],
-        filter=["planets.rn <= 3"],
+        filters=["planets.rn <= 3"],
     )
     result = await engine.execute(query)
     assert {r["planets.name"] for r in result.data} == {"Jupiter", "Saturn", "Neptune"}
@@ -1396,30 +1398,30 @@ def mysql_derived_chain_env(mysql_container):
         SlayerDataset(
             name="b_tbl",
             data_source="testmysql",
-            sql_table="b_tbl",
+            source="b_tbl",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="foo_raw", expression="foo_raw", datatype=DataType.FLOAT),
                 DatasetField(name="foo_normalized", expression="foo_raw / 100.0", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
     ))
     run_sync(storage.save_dataset(
         SlayerDataset(
             name="a_tbl",
             data_source="testmysql",
-            sql_table="a_tbl",
+            source="a_tbl",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="bar", expression="bar", datatype=DataType.FLOAT),
                 DatasetField(name="b_id", expression="b_id", datatype=DataType.FLOAT),
                 DatasetField(name="raw_a", expression="raw_a", datatype=DataType.FLOAT),
                 DatasetField(
                     name="ratio_using_derived",
-                    expression=ExpressionObject(dialects=[DialectEntry(dialect="MYSQL", expression="a_tbl.bar / b_tbl.foo_normalized")]),
+                    expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="MYSQL", expression="a_tbl.bar / b_tbl.foo_normalized")]),
                     datatype=DataType.FLOAT,
                 ),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="b_tbl", from_columns=["b_id"], to_columns=["id"])],
         )
     ))
@@ -1488,15 +1490,15 @@ def _mysql_esc_storage(mysql_container, tmp_path_factory):
         run_sync(storage.save_datasource(_ds_config(mysql_container, db_name)))
         run_sync(storage.save_dataset(SlayerDataset(
             name="esc",
-            sql_table="esc",
+            source="esc",
             data_source="testmysql",
             # Mode-A dataset filter with a {var} placeholder (escape="sql").
             filters=["status = '{v}'"],
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )))
         yield storage
     finally:
@@ -1632,9 +1634,9 @@ def _mysql_epoch_storage(mysql_container, tmp_path_factory):
             conn.close()
         storage = YAMLStorage(base_dir=str(tmp_path_factory.mktemp("mysql_epoch")))
         run_sync(storage.save_datasource(_ds_config(mysql_container, db_name)))
-        run_sync(storage.save_dataset(SlayerDataset(name="ep", sql_table="ep", data_source="testmysql", fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name="ts", datatype=DataType.DATETIME)])))
+        run_sync(storage.save_dataset(SlayerDataset(name="ep", source="ep", data_source="testmysql", fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER),
+            DatasetField(name="ts", datatype=DataType.DATETIME)], primary_key=['id'])))
         yield storage
     finally:
         _drop_module_db(mysql_container, db_name)
@@ -1830,7 +1832,7 @@ class TestMySQLPortableLibrary:
     async def test_comparisons_follow_the_column_collation(self, _mysql_dev2120_storage) -> None:
         engine = SlayerQueryEngine(storage=_mysql_dev2120_storage)
         for filt, expected in (("lib.word = 'ada'", {3, 4}), ("lib.word IN ('paid')", {1, 2}), ("lib.word LIKE 'ada%'", {3, 4})):
-            resp = await engine.execute(lib_query(filter=[filt]))
+            resp = await engine.execute(lib_query(filters=[filt]))
             assert {int(r["lib.id"]) for r in resp.data} == expected, (filt, resp.sql)
 
 
@@ -2337,10 +2339,10 @@ def shifts_env(request: pytest.FixtureRequest) -> Iterator[SlayerQueryEngine]:
     storage = YAMLStorage(base_dir=tempfile.mkdtemp())
     run_sync(storage.save_datasource(datasource))
     for table in ("shifts", "long_shifts"):
-        run_sync(storage.save_dataset(SlayerDataset(name=table, sql_table=table, data_source="testmysql", fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        run_sync(storage.save_dataset(SlayerDataset(name=table, source=table, data_source="testmysql", fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="starts_at", datatype=DataType.TIME),
-            DatasetField(name="label", datatype=DataType.STRING)])))
+            DatasetField(name="label", datatype=DataType.STRING)], primary_key=['id'])))
     yield SlayerQueryEngine(storage=storage)
     _drop_module_db(container, db_name)
 
@@ -2350,7 +2352,7 @@ def _shift_query(**fields: Any) -> SlayerQuery:
 
 
 async def _shift_value(engine: SlayerQueryEngine, expression: str) -> Any:
-    resp = await engine.execute(_shift_query(dimensions=[{"field": expression, "alias": "v"}], filter=["shifts.id = 1"]))
+    resp = await engine.execute(_shift_query(dimensions=[{"field": expression, "alias": "v"}], filters=["shifts.id = 1"]))
     assert len(resp.data) == 1, resp.sql
     return resp.data[0]["v"]
 
@@ -2361,7 +2363,7 @@ class TestTimeOfDay:
         rows = await shifts_env.execute(_shift_query(dimensions=["shifts.id", "shifts.starts_at"]))
         ends = await shifts_env.execute(_shift_query(metrics=[{"metric": "min(shifts.starts_at)", "alias": "lo"},
                                                               {"metric": "max(shifts.starts_at)", "alias": "hi"}]))
-        late = await shifts_env.execute(_shift_query(dimensions=["shifts.id"], filter=["shifts.starts_at >= '12:00'"]))
+        late = await shifts_env.execute(_shift_query(dimensions=["shifts.id"], filters=["shifts.starts_at >= '12:00'"]))
         got = {int(r["shifts.id"]): r["shifts.starts_at"] for r in rows.data}
         assert got == {1: time(9, 30), 2: time(17, 0, 0, 250000), 3: None}
         assert all(v is None or type(v) is time for v in got.values()), got
@@ -2400,7 +2402,7 @@ class TestTimeOfDay:
     async def test_a_stored_duration_fails_the_query(self, shifts_env: SlayerQueryEngine, row: int, stored: str) -> None:
         query = SlayerQuery.model_validate({
             "population": "long_shifts", "dimensions": ["long_shifts.starts_at"],
-            "filter": [f"long_shifts.id = {row}"]})
+            "filters": [f"long_shifts.id = {row}"]})
         with pytest.raises(core_errors.SlayerError) as info:
             await shifts_env.execute(query)
         assert "long_shifts.starts_at" in str(info.value)
@@ -2519,7 +2521,7 @@ class TestMySQLSystemSchemas:
         finally:
             await client.aclose()
             client.close()
-        assert [d.sql_table for d in report.datasets] == ["SYS.t_upper"]
+        assert [d.source_table() for d in report.datasets] == ["SYS.t_upper"]
 
     @pytest.mark.parametrize("requested", ["INFORMATION_SCHEMA", "PERFORMANCE_SCHEMA"])
     async def test_a_system_schema_is_skipped_in_any_case(
@@ -2551,7 +2553,7 @@ def mysql_ci_container():
 
 
 def _shop_orders(sql_table: str, *, name: str = "orders") -> SlayerDataset:
-    return SlayerDataset(name=name, sql_table=sql_table, data_source="testmysql", fields=[
+    return SlayerDataset(name=name, source=ossie_spelling(sql_table, read="mysql"), data_source="testmysql", fields=[
         DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
         DatasetField(name="amount", expression="amount", datatype=DataType.INTEGER),
     ])
@@ -2615,7 +2617,7 @@ class TestMySQLCaseInsensitiveNames:
         finally:
             await client.aclose()
             client.close()
-        assert [d.sql_table for d in report.datasets] == ["shop.orders"]
+        assert [d.source_table() for d in report.datasets] == ["shop.orders"]
         assert "shop" not in report.other_schemas
         assert await _mysql_validate(ci_shop, [_shop_orders("shop.orders")]) == []
 
@@ -2639,7 +2641,7 @@ class TestMySQLCaseInsensitiveNames:
         assert await storage.list_datasets(data_source=ci_shop.name) == ["orders"]
         stored = await storage.get_dataset("orders", data_source=ci_shop.name)
         assert stored is not None
-        assert stored.sql_table == "Shop.orders"
+        assert stored.source_table() == "Shop.orders"
         assert result.skipped == []
 
     @pytest.mark.parametrize("requested", ["SYS", "MYSQL"])
@@ -2678,3 +2680,29 @@ def test_json_column_cells_are_the_servers_json_text(mysql_container) -> None:
         )
     finally:
         _drop_module_db(mysql_container, db_name)
+
+
+# ---------------------------------------------------------------------------
+# Exact decimals (spec: queries/exact-decimals)
+# ---------------------------------------------------------------------------
+@pytest.fixture
+def mysql_decimals_env(mysql_container):
+    db_name = _create_module_db(mysql_container)
+    conn = _admin_connect(mysql_container, dbname=db_name)
+    try:
+        with conn.cursor() as cur:
+            for statement in decimal_statements("mysql"):
+                cur.execute(statement)
+        conn.commit()
+    finally:
+        conn.close()
+    storage = YAMLStorage(base_dir=tempfile.mkdtemp())
+    run_sync(storage.save_datasource(_ds_config(mysql_container, db_name)))
+    run_sync(storage.save_dataset(big_dataset(data_source="testmysql")))
+    yield SlayerQueryEngine(storage=storage)
+    _drop_module_db(mysql_container, db_name)
+
+
+@pytest.mark.integration
+async def test_decimals_are_exact_mysql(mysql_decimals_env: SlayerQueryEngine) -> None:
+    await check_decimal_scenarios(mysql_decimals_env, dialect="mysql")

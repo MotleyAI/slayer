@@ -85,6 +85,7 @@ from slayer.core.models import (
     SlayerDataset,
 )
 from slayer.core.query import OrderItem, QueryDimension, QueryMetric, SlayerQuery, TimeDimension
+from slayer.core.source_names import ossie_spelling
 from slayer.live_schema import ingestion
 from slayer.live_schema.schema_drift import WholeDatasetDelete, validate_datasource
 from slayer.live_schema.schema_scope import resolve_ingest_scope
@@ -133,7 +134,11 @@ from tests._dev2120_fixtures import (
     lib_dataset,
     server_table_statements as dev2120_table_statements,
 )
+from tests._dev2217_fixtures import DS as WIDE_TABLE_DS
+from tests._dev2677_fixtures import SCENARIOS, Shape, ordered_rows, retail_engine, run_shape
+from tests._ossie_gate_fixtures import Placement, seed_statements as gate_seed_statements, fixture_tables
 from tests._dev2457_fixtures import server_statements as window_statements, window_datasets
+from tests._exact_decimal_fixtures import big_dataset, check_decimal_scenarios, decimal_statements
 from tests._dev2457_matrix import CASE_IDS as WINDOW_CASE_IDS, CASES as WINDOW_CASES, WindowCase, check_case
 from tests.integration._consecutive_periods_calendar import (
     CALENDAR_CASES,
@@ -327,26 +332,26 @@ def _sqlserver_env_storage(sqlserver_container, tmp_path_factory):
 
         orders_model = SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="testmssql",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
                 DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
                 DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
                 DatasetField(name="total", expression="amount", datatype=DataType.FLOAT),
                 DatasetField(name="avg_amount", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         customers_model = SlayerDataset(
             name="customers",
-            sql_table="customers",
+            source="customers",
             data_source="testmssql",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="name", expression="name", datatype=DataType.STRING),
                 DatasetField(name="region", expression="region", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         )
         run_sync(storage.save_dataset(orders_model))
         run_sync(storage.save_dataset(customers_model))
@@ -375,7 +380,7 @@ class TestSQLServerQueries:
         orders = await sqlserver_env.storage.get_dataset("orders")
         assert orders is not None
         await sqlserver_env.storage.save_dataset(orders.model_copy(update={"name": "orders_rx", "fields": [
-            *orders.fields, DatasetField(name="rx", expression=ExpressionObject(dialects=[DialectEntry(dialect="TSQL", expression="CASE WHEN status LIKE '%pend%' OR status = '(?i)(?:too complicated|too complex)' THEN 1 ELSE 0 END")]), datatype=DataType.FLOAT),
+            *orders.fields, DatasetField(name="rx", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="TSQL", expression="CASE WHEN status LIKE '%pend%' OR status = '(?i)(?:too complicated|too complex)' THEN 1 ELSE 0 END")]), datatype=DataType.FLOAT),
         ]}))
         query = SlayerQuery(
             population="orders_rx",
@@ -413,7 +418,7 @@ class TestSQLServerQueries:
         query = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["orders.status == 'completed'"],
+            "filters": ["orders.status == 'completed'"],
         })
         result = await sqlserver_env.execute(query=query)
         assert result.data[0]["orders._count"] == 3
@@ -422,7 +427,7 @@ class TestSQLServerQueries:
         query = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["orders.total > 100"],
+            "filters": ["orders.total > 100"],
         })
         result = await sqlserver_env.execute(query=query)
         assert result.data[0]["orders._count"] == 3
@@ -486,7 +491,7 @@ class TestSQLServerQueries:
         query = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["orders.status == 'completed' or orders.status == 'pending'"],
+            "filters": ["orders.status == 'completed' or orders.status == 'pending'"],
         })
         result = await sqlserver_env.execute(query=query)
         assert result.data[0]["orders._count"] == 5
@@ -633,25 +638,25 @@ def sqlserver_cross_dataset_env(sqlserver_container):
     storage = YAMLStorage(base_dir=tmpdir)
     run_sync(storage.save_datasource(_ds_config(sqlserver_container, db_name)))
     run_sync(storage.save_dataset(SlayerDataset(
-        name="orders", sql_table="orders", data_source="testmssql",
+        name="orders", source="orders", data_source="testmssql",
         default_time_dimension="created_at",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
             DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
             DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             DatasetField(name="total", expression="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
     )))
     run_sync(storage.save_dataset(SlayerDataset(
-        name="customers", sql_table="customers", data_source="testmssql",
+        name="customers", source="customers", data_source="testmssql",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="name", expression="name", datatype=DataType.STRING),
             DatasetField(name="avg_score", expression="score", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )))
     yield SlayerQueryEngine(storage=storage)
     _drop_module_db(sqlserver_container, db_name)
@@ -800,15 +805,15 @@ class TestRollupIngestionSQLServer:
     def test_orders_uses_sql_table_with_joins(self, sqlserver_ingest_env: tuple[list[SlayerDataset], DatasourceConfig, None]) -> None:
         models, _, _ = sqlserver_ingest_env
         orders = next(m for m in models if m.name == "orders")
-        assert orders.sql_table is not None
-        assert orders.sql is None
+        assert orders.source_table() is not None
+        assert orders.source_query() is None
         assert len(orders.relationships) > 0
 
     def test_regions_has_no_rollup(self, sqlserver_ingest_env: tuple[list[SlayerDataset], DatasourceConfig, None]) -> None:
         models, _, _ = sqlserver_ingest_env
         regions = next(m for m in models if m.name == "regions")
-        assert regions.sql_table is not None
-        assert regions.sql is None
+        assert regions.source_table() is not None
+        assert regions.source_query() is None
 
     async def test_rollup_query_group_by_customer(self, sqlserver_ingest_env: tuple[list[SlayerDataset], DatasourceConfig, None]) -> None:
         models, ds, _ = sqlserver_ingest_env
@@ -1236,12 +1241,12 @@ def sqlserver_log10_env(sqlserver_container):
     storage = YAMLStorage(base_dir=tmpdir)
     run_sync(storage.save_datasource(_ds_config(sqlserver_container, db_name)))
     run_sync(storage.save_dataset(SlayerDataset(
-        name="orders", sql_table="orders", data_source="testmssql",
+        name="orders", source="orders", data_source="testmssql",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-            DatasetField(name="log_amount", expression=ExpressionObject(dialects=[DialectEntry(dialect="TSQL", expression="log10(amount)")]), datatype=DataType.FLOAT),
-        ],
+            DatasetField(name="log_amount", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="TSQL", expression="log10(amount)")]), datatype=DataType.FLOAT),
+        ], primary_key=['id'],
     )))
     yield SlayerQueryEngine(storage=storage)
     _drop_module_db(sqlserver_container, db_name)
@@ -1357,18 +1362,18 @@ def planets_sqlserver_env(sqlserver_container):
     run_sync(storage.save_dataset(
         SlayerDataset(
             name="planets",
-            sql_table="planets",
+            source="planets",
             data_source="testmssql",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="name", expression="name", datatype=DataType.STRING),
                 DatasetField(name="mass", expression="mass", datatype=DataType.FLOAT),
                 DatasetField(
                     name="rn",
-                    expression=ExpressionObject(dialects=[DialectEntry(dialect="TSQL", expression="row_number() over (order by mass desc)")]),
+                    expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="TSQL", expression="row_number() over (order by mass desc)")]),
                     datatype=DataType.FLOAT,
                 ),
-            ],
+            ], primary_key=['id'],
         )
     ))
     yield SlayerQueryEngine(storage=storage)
@@ -1382,7 +1387,7 @@ async def test_filter_on_windowed_column_sqlserver(planets_sqlserver_env) -> Non
     query = SlayerQuery(
         population="planets",
         dimensions=["planets.name"],
-        filter=["planets.rn <= 3"],
+        filters=["planets.rn <= 3"],
     )
     result = await engine.execute(query)
     assert {r["planets.name"] for r in result.data} == {"Jupiter", "Saturn", "Neptune"}
@@ -1421,30 +1426,30 @@ def sqlserver_derived_chain_env(sqlserver_container):
         SlayerDataset(
             name="b_tbl",
             data_source="testmssql",
-            sql_table="b_tbl",
+            source="b_tbl",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="foo_raw", expression="foo_raw", datatype=DataType.FLOAT),
-                DatasetField(name="foo_normalized", expression=ExpressionObject(dialects=[DialectEntry(dialect="TSQL", expression="foo_raw / 100.0")]), datatype=DataType.FLOAT),
-            ],
+                DatasetField(name="foo_normalized", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="TSQL", expression="foo_raw / 100.0")]), datatype=DataType.FLOAT),
+            ], primary_key=['id'],
         )
     ))
     run_sync(storage.save_dataset(
         SlayerDataset(
             name="a_tbl",
             data_source="testmssql",
-            sql_table="a_tbl",
+            source="a_tbl",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="bar", expression="bar", datatype=DataType.FLOAT),
                 DatasetField(name="b_id", expression="b_id", datatype=DataType.FLOAT),
                 DatasetField(name="raw_a", expression="raw_a", datatype=DataType.FLOAT),
                 DatasetField(
                     name="ratio_using_derived",
-                    expression=ExpressionObject(dialects=[DialectEntry(dialect="TSQL", expression="a_tbl.bar / b_tbl.foo_normalized")]),
+                    expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="TSQL", expression="a_tbl.bar / b_tbl.foo_normalized")]),
                     datatype=DataType.FLOAT,
                 ),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="b_tbl", from_columns=["b_id"], to_columns=["id"])],
         )
     ))
@@ -1538,7 +1543,7 @@ class TestSQLServerDateFunctions:
 async def test_two_arg_substring_executes(sqlserver_env: SlayerQueryEngine, fn: str) -> None:
     result = await sqlserver_env.execute(query=SlayerQuery.model_validate({
         "population": "orders", "metrics": [{"metric": "count(orders.*)", "alias": "n"}],
-        "filter": [f"{fn}(orders.status, 2) == 'ending'"],
+        "filters": [f"{fn}(orders.status, 2) == 'ending'"],
     }))
     assert result.data[0]["n"] == 2
 
@@ -1549,7 +1554,7 @@ async def test_two_arg_substring_keeps_trailing_spaces(sqlserver_env: SlayerQuer
     # T-SQL '=' pads trailing spaces, so a trailing 'x' makes them count.
     async def count(filters: list[str]) -> int:
         result = await sqlserver_env.execute(query=SlayerQuery.model_validate({
-            "population": "orders", "metrics": [{"metric": "count(orders.*)", "alias": "n"}], "filter": filters,
+            "population": "orders", "metrics": [{"metric": "count(orders.*)", "alias": "n"}], "filters": filters,
         }))
         return result.data[0]["n"]
 
@@ -1561,7 +1566,7 @@ async def test_two_arg_substring_keeps_trailing_spaces(sqlserver_env: SlayerQuer
 async def test_length_counts_trailing_spaces(sqlserver_env: SlayerQueryEngine) -> None:
     result = await sqlserver_env.execute(query=SlayerQuery.model_validate({
         "population": "orders", "metrics": [{"metric": "count(orders.*)", "alias": "n"}],
-        "filter": ["length(concat(orders.status, '  ')) != length(orders.status) + 2"],
+        "filters": ["length(concat(orders.status, '  ')) != length(orders.status) + 2"],
     }))
     assert result.data[0]["n"] == 0
 
@@ -1570,7 +1575,7 @@ async def test_length_counts_trailing_spaces(sqlserver_env: SlayerQueryEngine) -
 async def test_length_of_a_number(sqlserver_env: SlayerQueryEngine) -> None:
     async def count(filters: list[str]) -> int:
         result = await sqlserver_env.execute(query=SlayerQuery.model_validate({
-            "population": "orders", "metrics": [{"metric": "count(orders.*)", "alias": "n"}], "filter": filters,
+            "population": "orders", "metrics": [{"metric": "count(orders.*)", "alias": "n"}], "filters": filters,
         }))
         return result.data[0]["n"]
 
@@ -1703,7 +1708,7 @@ class TestSQLServerBooleanAggregation:
     async def test_post_aggregation_filters(self, _sqlserver_boolean_storage, having: str) -> None:
         engine = SlayerQueryEngine(storage=_sqlserver_boolean_storage)
         resp = await engine.execute(orders_q(
-            dimensions=["orders.region"], metrics=[bool_metric("sum(orders.flag)")], filter=["orders.amount > 5 or orders.amount is None", having],
+            dimensions=["orders.region"], metrics=[bool_metric("sum(orders.flag)")], filters=["orders.amount > 5 or orders.amount is None", having],
         ))
         assert by_dim(resp, "region") == {"east": 2}
 
@@ -1881,10 +1886,10 @@ def _jdocs_storage(container, tmp_path_factory, *, label: str):
                                  {"id": rid, "payload": payload, "txt": txt})
         storage = YAMLStorage(base_dir=str(tmp_path_factory.mktemp(f"sqlserver_jdocs_{label}")))
         run_sync(storage.save_datasource(_ds_config(container, db_name)))
-        run_sync(storage.save_dataset(SlayerDataset(name="jdocs", sql_table="jdocs", data_source="testmssql", fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name="payload", datatype=DataType.STRING),
+        run_sync(storage.save_dataset(SlayerDataset(name="jdocs", source="jdocs", data_source="testmssql", fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER), DatasetField(name="payload", datatype=DataType.STRING),
             DatasetField(name="txt", datatype=DataType.STRING),
-        ])))
+        ], primary_key=['id'])))
         yield storage
     finally:
         _drop_module_db(container, db_name)
@@ -1898,8 +1903,8 @@ def _jdocs(request, tmp_path_factory):
 
 def _jq(*dims: Any, ids: Optional[list[int]] = None, **body: Any) -> SlayerQuery:
     filters = [f"jdocs.id IN ({', '.join(map(str, ids))})"] if ids else []
-    filters += body.pop("filter", [])
-    return SlayerQuery.model_validate({"population": "jdocs", "dimensions": list(dims), "filter": filters, **body})
+    filters += body.pop("filters", [])
+    return SlayerQuery.model_validate({"population": "jdocs", "dimensions": list(dims), "filters": filters, **body})
 
 
 def _per_id(resp, name: str = "v") -> dict[int, Any]:
@@ -1931,7 +1936,7 @@ class TestSQLServerLongJsonScalars:
 
     async def test_grouped_having_ordered(self, _jdocs) -> None:
         query = _jq(_v("json_value(jdocs.payload, '$.a')"), ids=_SHORT_IDS, metrics=[{"metric": "count(jdocs.*)", "alias": "n"}],
-                    filter=["n >= 1"], order=[{"field": "v"}])
+                    filters=["n >= 1"], order=[{"field": "v"}])
         resp = await SlayerQueryEngine(storage=_jdocs).execute(query)
         assert {r["v"]: int(r["n"]) for r in resp.data} == {"short": 1, None: len(_SHORT_IDS) - 1}, resp.sql
 
@@ -1999,7 +2004,7 @@ async def test_money_columns_are_exact(sqlserver_container, tmp_path) -> None:
         await storage.save_dataset(ledger.model_copy(update={"fields": [
             *ledger.fields,
             DatasetField(name="doubled", expression="amount * 2", datatype=DataType.FLOAT, db_type="money"),
-            DatasetField(name="small_doubled", expression=ExpressionObject(dialects=[DialectEntry(dialect="TSQL", expression="small * 2")]), datatype=DataType.FLOAT, db_type="smallmoney"),
+            DatasetField(name="small_doubled", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="TSQL", expression="small * 2")]), datatype=DataType.FLOAT, db_type="smallmoney"),
         ]}))
         engine = SlayerQueryEngine(storage=storage)
         sums = SlayerQuery.model_validate({"population": "ledger", "metrics": ["sum(ledger.amount)", "sum(ledger.small)"]})
@@ -2228,7 +2233,7 @@ def _collated_db(sqlserver_container, *, collation: str, schema: str,
 
 
 def _collated_orders(sql_table: str) -> SlayerDataset:
-    return SlayerDataset(name="orders", sql_table=sql_table, data_source="testmssql", fields=[
+    return SlayerDataset(name="orders", source=ossie_spelling(sql_table, read="tsql"), data_source="testmssql", fields=[
         DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
         DatasetField(name="amount", expression="amount", datatype=DataType.INTEGER),
     ])
@@ -2289,3 +2294,48 @@ class TestSQLServerCollatedNames:
                 datasource_schema=None))
         assert [str(ref.location.name) for ref in scope.schemas if ref.location is not None] == ["dbo"]
         assert scope.skipped == []
+
+
+@pytest.fixture(scope="module")
+def retail_ds(sqlserver_container) -> Iterator[DatasourceConfig]:
+    """Upstream's ``retail`` wide-table data in a module database."""
+    db_name = _create_module_db(sqlserver_container)
+    try:
+        with disposable_engine(_db_url(sqlserver_container, db_name), isolation_level="AUTOCOMMIT") as engine:
+            with engine.connect() as conn:
+                for statement in gate_seed_statements(Placement(engine="tsql"), fixture_tables("retail")):
+                    conn.execute(sa.text(statement))
+        yield _ds_config(sqlserver_container, db_name).model_copy(update={"name": WIDE_TABLE_DS})
+    finally:
+        _drop_module_db(sqlserver_container, db_name)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("shape", SCENARIOS, ids=lambda s: s.name)
+async def test_a_value_named_twice_in_an_order_answers(retail_ds, tmp_path, shape: Shape) -> None:
+    """Spec: queries/result-order › A value named more than once in an order sorts by its first entry."""
+    async with retail_engine(tmp_path, retail_ds) as engine:
+        response = await run_shape(engine, shape)
+    assert ordered_rows(response, shape.keys) == shape.rows
+
+
+# ---------------------------------------------------------------------------
+# Exact decimals (spec: queries/exact-decimals)
+# ---------------------------------------------------------------------------
+@pytest.fixture
+def sqlserver_decimals_env(sqlserver_container):
+    db_name = _create_module_db(sqlserver_container)
+    with disposable_engine(_db_url(sqlserver_container, db_name)) as engine:
+        with engine.begin() as conn:
+            for statement in decimal_statements("tsql"):
+                conn.execute(sa.text(statement))
+    storage = YAMLStorage(base_dir=tempfile.mkdtemp())
+    run_sync(storage.save_datasource(_ds_config(sqlserver_container, db_name)))
+    run_sync(storage.save_dataset(big_dataset(data_source="testmssql")))
+    yield SlayerQueryEngine(storage=storage)
+    _drop_module_db(sqlserver_container, db_name)
+
+
+@pytest.mark.integration
+async def test_decimals_are_exact_sqlserver(sqlserver_decimals_env: SlayerQueryEngine) -> None:
+    await check_decimal_scenarios(sqlserver_decimals_env, dialect="tsql")

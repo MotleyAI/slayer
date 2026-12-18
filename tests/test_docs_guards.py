@@ -165,7 +165,8 @@ NAV_SECTIONS: dict[str, set[str]] = {
     "Agent context": {"concepts/memories.md", "concepts/search.md"},
     "Operate": {
         "concepts/row-level-security.md", "concepts/query-cache.md", "reference/opentelemetry.md",
-        "reference/usage-reporting.md", "upgrading/2.0.md", "upgrading/sql-interfaces.md",
+        "reference/usage-reporting.md", "upgrading/2.0.md", "upgrading/stored-format.md",
+        "upgrading/sql-interfaces.md",
     },
     "Tutorials": {
         "examples/01_dynamic/dynamic.md",
@@ -191,7 +192,7 @@ NAV_SECTIONS: dict[str, set[str]] = {
         "reference/mcp.md", "reference/rest-api.md", "reference/graphql.md", "reference/python-client.md",
         "reference/cli.md",
         "concepts/terminology.md", "interfaces/ossie-layer-3.md", "interfaces/slayer-sql.md",
-        "interfaces/ossie-compliance.md",
+        "interfaces/ossie-compliance.md", "interfaces/engine-compliance.md",
     },
     "Contributing": {"development.md"},
 }
@@ -621,7 +622,7 @@ def test_stage_lists_and_refinements() -> None:
 
 def test_datasets_keep_only_metric_expressions() -> None:
     dataset = {
-        "name": "orders", "sql_table": "orders", "data_source": "db",
+        "name": "orders", "source": "orders", "data_source": "db",
         "filters": ["deleted_at IS NULL"],
         "fields": [{"name": "net", "expression": "amount - tax", "filter": "status = 'paid'", "datatype": "Float"}],
         "metrics": [{"name": "aov", "expression": "sum(amount) / count(*)"}],

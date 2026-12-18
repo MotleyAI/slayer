@@ -56,12 +56,12 @@ def mixed_numbers_statements(*, dialect: str, prefix: str = "") -> list[str]:
 
 
 def mixed_numbers_dataset(*, data_source: str, explicit_sql: bool = False) -> SlayerDataset:
-    columns = [DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+    columns = [DatasetField(name="id", datatype=DataType.INTEGER),
                DatasetField(name="scores", datatype=DataType.ARRAY, element_type=DataType.INTEGER),
                DatasetField(name="prices", datatype=DataType.ARRAY, element_type=DataType.FLOAT)]
     if explicit_sql:
         columns = [c.model_copy(update={"expression": c.name}) for c in columns]
-    return SlayerDataset(name="mixed", sql_table="mixed", data_source=data_source, fields=columns)
+    return SlayerDataset(name="mixed", source="mixed", data_source=data_source, fields=columns, primary_key=['id'])
 
 
 async def check_mixed_numbers(engine: SlayerQueryEngine) -> None:
@@ -69,7 +69,7 @@ async def check_mixed_numbers(engine: SlayerQueryEngine) -> None:
     failures: list[str] = []
     for flt in MIXED_FILTERS:
         resp = await engine.execute(SlayerQuery.model_validate(
-            {"population": "mixed", "dimensions": ["mixed.id"], "filter": [flt]}))
+            {"population": "mixed", "dimensions": ["mixed.id"], "filters": [flt]}))
         kept = {int(r["mixed.id"]) for r in resp.data}
         if kept != {1}:
             failures.append(f"{flt}: kept {sorted(kept)}\nSQL:\n{resp.sql}")

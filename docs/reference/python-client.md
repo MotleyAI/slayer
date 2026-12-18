@@ -61,7 +61,7 @@ Pass `client_factory=` to run every database access through your own client — 
 
 Each also takes `variables=` — runtime values for `{placeholders}`, overriding saved defaults.
 
-`query`, `sql` and `explain` (and their sync twins) take `conformance="ossie-l3"` to run the strict [Ossie Layer 3 binding](../interfaces/ossie-layer-3.md); a refusal raises `OssieQueryError`, in remote mode too.
+`query`, `sql` and `explain` (and their sync twins) take `conformance="ossie-l3"` to run the strict [Ossie Layer 3 binding](../interfaces/ossie-layer-3.md), and `result_binding="sql"` beside it for the SQL result binding; a refusal raises `OssieQueryError`, in remote mode too.
 
 ```python
 # Multi-stage DAG
@@ -79,7 +79,7 @@ client.query_sync("rev_by_status", variables={"status": "refunded"})
 client.query_sync({
     "population": "orders",
     "dimensions": ["orders.status", "orders.order_total"],
-    "filter": ["orders.order_total > 100"],
+    "filters": ["orders.order_total > 100"],
     "limit": 100,
     "distinct_dimension_values": False,
 })
@@ -95,7 +95,7 @@ datasets = client.list_datasets()
 dataset = client.get_dataset("orders")
 
 # Create a dataset
-client.create_dataset({"name": "orders", "sql_table": "public.orders", ...})
+client.create_dataset({"name": "orders", "source": "public.orders", "primary_key": ["id"], ...})
 
 # List datasources
 datasources = client.list_datasources()
@@ -114,7 +114,10 @@ text = await client.get_semantic_model("sales", data_source="mydb")  # the store
 
 # From an Ossie document (YAML/JSON text or a dict; name defaults to its own), or by moving standalone datasets in
 await client.create_semantic_model(data_source="mydb", content=open("sales.yaml").read())
-await client.create_semantic_model(data_source="mydb", name="sales", datasets=["orders", "customers"])
+await client.create_semantic_model(data_source="mydb", name="sales", datasets=["orders", "customers"], layout="flat")
+await client.edit_semantic_model("sales", data_source="mydb", layout="split",
+                                 metrics=[{"name": "aov", "expression": "SUM(orders.amount) / COUNT(orders.id)",
+                                           "label": "Average order value", "desired_direction": "higher_is_better"}])
 
 await client.replace_semantic_model("sales", data_source="mydb", content=new_text)
 await client.delete_semantic_model("sales", data_source="mydb")  # deletes its datasets too; False when absent

@@ -23,15 +23,17 @@ from slayer.storage.migrations import CURRENT_VERSIONS
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._dataset_access_fixtures import make_storage, mcp_text, must_get
 from tests._storage_upgrade_cli import store_path, upgrade
-from tests._stored_upgrade_fixtures import DS as SHOP, customers_v10, orders_v10, raw_doc, raw_store
+from tests._stored_upgrade_fixtures import (
+    DS as SHOP, assert_current, customers_v10, orders_v10, raw_doc, raw_ossie, raw_store,
+)
 
 DS = "tagds"
 SECRET_TAG = "zz-secret-tag"
 
 
 def _dataset(name: str = "items", **extra) -> SlayerDataset:
-    return SlayerDataset(name=name, sql_table="items", data_source=DS,
-                       fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)], **extra)
+    return SlayerDataset(name=name, source="items", data_source=DS,
+                       fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'], **extra)
 
 
 @pytest.fixture(params=["yaml", "sqlite"])
@@ -75,7 +77,7 @@ async def test_v14_model_loads_untagged_and_upgrades_later(backend: str) -> None
         assert (await must_get(storage, "orders", SHOP)).access_tags == []
         assert (await raw_doc(storage, "orders"))["version"] == 14
         assert (await asyncio.to_thread(upgrade, store_path(storage))).code == 0
-        assert (await raw_doc(storage, "orders"))["version"] == CURRENT_VERSIONS["SlayerModel"]
+        assert_current(await raw_ossie(storage, "orders"))
 
 
 class TestMcp:
@@ -83,7 +85,7 @@ class TestMcp:
         return await mcp_text(storage, tool, **arguments)
 
     async def test_create_model_sets_tags(self, storage: StorageBackend) -> None:
-        out = await self.call(storage, "create_dataset", name="items", sql_table="items", data_source=DS,
+        out = await self.call(storage, "create_dataset", name="items", source="items", data_source=DS,
                               fields=[{"name": "id", "datatype": "number", "primary_key": True}], access_tags=["hr"])
         assert "Error" not in out, out
         assert (await must_get(storage, "items", DS)).access_tags == ["hr"]

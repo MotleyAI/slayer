@@ -1,0 +1,11 @@
+version: 4
+name: lake
+type: athena
+username: corpus-key-id
+password: corpus-placeholder
+schema_name: analytics
+transaction_pooler: false
+region: eu-west-1
+s3_staging_dir: s3://corpus-results/athena/
+workgroup: primary
+granularities: []

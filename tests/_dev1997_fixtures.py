@@ -105,8 +105,8 @@ async def assert_same_as_oracle(
     engine: SlayerQueryEngine, *, predicate: str, kept: Sequence[int], extra: Sequence[str] = (), **kw: Any,
 ) -> Rows:
     """``predicate`` as a filter (beside ``extra``) returns exactly what the row oracle for ``kept`` returns."""
-    got = table(await run(engine, filter=[*extra, predicate], **kw))
-    want = table(await run(engine, filter=[*extra, id_in(kept)], **kw))
+    got = table(await run(engine, filters=[*extra, predicate], **kw))
+    want = table(await run(engine, filters=[*extra, id_in(kept)], **kw))
     assert got == want
     return got
 
@@ -114,9 +114,9 @@ async def assert_same_as_oracle(
 async def assert_same_as_workaround(engine: SlayerQueryEngine, *, predicate: str, **kw: Any) -> Rows:
     """``predicate`` as a filter equals its computed-dimension route filtered to 1, for every measure."""
     dims = list(kw.pop("dimensions", []))
-    got = table(await run(engine, dimensions=dims, filter=[predicate], **kw))
+    got = table(await run(engine, dimensions=dims, filters=[predicate], **kw))
     via = table(
-        await run(engine, dimensions=[*dims, workaround(predicate)], filter=[WORKAROUND_FILTER], **kw),
+        await run(engine, dimensions=[*dims, workaround(predicate)], filters=[WORKAROUND_FILTER], **kw),
         drop=("above",),
     )
     assert got == via

@@ -159,7 +159,7 @@ def _dim(case_id: str, name: str, expr: str, *, mentions: str | None = None) -> 
 
 
 def _flt(case_id: str, name: str, expr: str, *, mentions: str | None = None) -> LibCase:
-    return LibCase(case_id=case_id, name=name, build=lambda: lib_query(filter=[expr]), mentions=mentions or name)
+    return LibCase(case_id=case_id, name=name, build=lambda: lib_query(filters=[expr]), mentions=mentions or name)
 
 
 def _lib(**body: Any) -> SlayerQuery:
@@ -173,7 +173,7 @@ def _with_saved_metric() -> list[SlayerDataset]:
 
 def _stages() -> list[SlayerQuery]:
     return [SlayerQuery.model_validate({"name": "s1", "population": "lib", "dimensions": ["lib.id", "lib.num_txt"]}),
-            SlayerQuery.model_validate({"population": "s1", "dimensions": ["s1.id"], "filter": ["s1.num_txt > 100"]})]
+            SlayerQuery.model_validate({"population": "s1", "dimensions": ["s1.id"], "filters": ["s1.num_txt > 100"]})]
 
 
 FUNCTION_CASES = [
@@ -330,7 +330,7 @@ async def test_refusal_outranks_an_invalid_argument(ds_type: str, expr: str, nam
 
 class TestTier2Like:
     async def test_databricks_like_keeps_the_escape(self) -> None:
-        sql = await emit_lib(lib_query(filter=["lib.code LIKE 'a\\_%'"]), dialect="databricks")
+        sql = await emit_lib(lib_query(filters=["lib.code LIKE 'a\\_%'"]), dialect="databricks")
         escape = next(sqlglot.parse_one(sql, read="databricks").find_all(exp.Escape))
         assert isinstance(escape.this, exp.Like), sql
         assert (escape.this.expression.name, escape.expression.name) == ("a\\_%", "\\"), sql
@@ -347,12 +347,12 @@ class TestPresto:
     @pytest.mark.parametrize("expr", ["regexp_like(lib.notes, 'paid.*late')", "regexp_like(lib.code, '^ab$')",
                                       "regexp_like(lib.word, '^paid$', 'i')"])
     async def test_patterns_match_trino(self, expr: str) -> None:
-        presto = await emit_lib(lib_query(filter=[expr]), dialect="presto")
-        trino = await emit_lib(lib_query(filter=[expr]), dialect="trino")
+        presto = await emit_lib(lib_query(filters=[expr]), dialect="presto")
+        trino = await emit_lib(lib_query(filters=[expr]), dialect="trino")
         assert _strings(presto, read="presto") == _strings(trino, read="trino"), presto
 
     async def test_dot_matches_newline(self) -> None:
-        sql = await emit_lib(lib_query(filter=["regexp_like(lib.notes, 'paid.*late')"]), dialect="presto")
+        sql = await emit_lib(lib_query(filters=["regexp_like(lib.notes, 'paid.*late')"]), dialect="presto")
         assert any("(?s)" in s for s in _strings(sql, read="presto")), sql
 
     @pytest.mark.parametrize("expr", ["regexp_like(lib.notes, 'paid.*late')", "regexp_extract(lib.notes, 'paid(.*)late', 1)"])
@@ -361,7 +361,7 @@ class TestPresto:
         assert any(s.startswith("(?s)") for s in _strings(sql, read="presto")), sql
 
     async def test_end_anchor_is_absolute(self) -> None:
-        sql = await emit_lib(lib_query(filter=["regexp_like(lib.code, '^ab$')"]), dialect="presto")
+        sql = await emit_lib(lib_query(filters=["regexp_like(lib.code, '^ab$')"]), dialect="presto")
         assert "(?s)^ab\\z" in _strings(sql, read="presto"), sql
 
     @pytest.mark.parametrize(("expr", "function"), [
@@ -511,11 +511,11 @@ class ListCase(BaseModel):
 
 LIST_CASES = [
     ListCase(case_id="contains", mentions="contains",
-             build=lambda: _contractors(dimensions=["contractors.id"], filter=["contains(contractors.skills, 'go')"])),
+             build=lambda: _contractors(dimensions=["contractors.id"], filters=["contains(contractors.skills, 'go')"])),
     ListCase(case_id="contains_any-literal", mentions="contains_any",
-             build=lambda: _contractors(dimensions=["contractors.id"], filter=["contains_any(contractors.skills, ['go', 'sql'])"])),
+             build=lambda: _contractors(dimensions=["contractors.id"], filters=["contains_any(contractors.skills, ['go', 'sql'])"])),
     ListCase(case_id="contains_all-list-column", mentions="contains_all",
-             build=lambda: _contractors(dimensions=["contractors.id"], filter=["contains_all(contractors.skills, contractors.required)"])),
+             build=lambda: _contractors(dimensions=["contractors.id"], filters=["contains_all(contractors.skills, contractors.required)"])),
     ListCase(case_id="length", mentions="length",
              build=lambda: _contractors(dimensions=["contractors.id", {"field": "length(contractors.skills)", "alias": "v"}])),
     ListCase(case_id="array-literal", mentions="length",
@@ -524,14 +524,14 @@ LIST_CASES = [
     ListCase(case_id="list-child", mentions="skills",
              build=lambda: _contractors(metrics=[{"metric": "count(contractors.skills.*)", "alias": "n"}])),
     ListCase(case_id="child-filter", mentions="skills",
-             build=lambda: _contractors(metrics=[_count()], filter=["contractors.skills.value = 'go'"])),
+             build=lambda: _contractors(metrics=[_count()], filters=["contractors.skills.value = 'go'"])),
     ListCase(case_id="nested-hop", mentions="skills",
              build=lambda: SlayerQuery.model_validate({"population": "assignments", "dimensions": ["assignments.id"],
-                                                       "filter": ["contractors.skills.value = 'sql'"]})),
+                                                       "filters": ["contractors.skills.value = 'sql'"]})),
     ListCase(case_id="stage", mentions="contains",
              build=lambda: [
                  SlayerQuery.model_validate({"name": "s1", "population": "contractors", "dimensions": ["contractors.id"],
-                                             "filter": ["contains(contractors.skills, 'go')"]}),
+                                             "filters": ["contains(contractors.skills, 'go')"]}),
                  SlayerQuery.model_validate({"population": "s1", "metrics": [{"metric": "count(s1.*)", "alias": "n"}]}),
              ]),
     ListCase(case_id="collect", mentions="collect",

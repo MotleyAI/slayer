@@ -1,0 +1,6 @@
+version: 6
+name: lake
+type: duckdb
+database: lake.duckdb
+transaction_pooler: false
+granularities: []

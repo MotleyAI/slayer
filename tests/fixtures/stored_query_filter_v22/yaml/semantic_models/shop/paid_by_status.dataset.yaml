@@ -1,0 +1,30 @@
+version: 0.3.0.dev0
+dataset:
+  name: paid_by_status
+  source: paid_by_status
+  nonportable_extensions:
+  - vendor_name: SLAYER
+    data:
+      version: 4
+      entity: paid_by_status
+      fingerprint: 22a9e790f257e102dbb5237d97f7ede4d3d0fdfe7f331a2e137a5b8f4c3f39cc
+      kind: dataset
+      source:
+        source_queries:
+        - version: 22
+          population: orders
+          metrics:
+          - metric: sum(orders.amount)
+            alias: total
+          dimensions:
+          - orders.status
+          filter:
+          - orders.status = 'paid'
+        query_variables: {}
+      hidden: false
+      access_tags: []
+      aggregations: []
+      fields: []
+      metrics: []
+      relationships: []
+      enforced_keys: []

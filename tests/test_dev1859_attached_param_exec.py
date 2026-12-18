@@ -337,7 +337,7 @@ class TestFilterAndOrderPositions:
             dimensions=["sales.region"],
             metrics=[QueryMetric(metric="sum(sales.amount)", alias="tot")]))
         pruned = await sales_engine.execute(sales_q(
-            dimensions=["sales.region"], filter=[f"{self._FILT} > 10000"],
+            dimensions=["sales.region"], filters=[f"{self._FILT} > 10000"],
             metrics=[QueryMetric(metric="sum(sales.amount)", alias="tot")]))
         kept = {k[0] for k in region_key(pruned)}
         assert kept == {"South", "East"}  # 19600, 32400 > 10000

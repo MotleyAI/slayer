@@ -126,6 +126,7 @@ from tests._list_mixed_numbers import check_mixed_numbers, mixed_numbers_dataset
 from tests._reserved_alias_probe import keyword_universe, sa_statement_fails, unquoted_alias_failures
 from tests.integration import _dev2458_matrix as dev2458
 from tests.integration._one_request import PATHS, assert_one_request_each, run_three
+from tests._exact_decimal_fixtures import big_dataset, check_decimal_scenarios, decimal_statements
 
 pytest.importorskip("testcontainers.clickhouse")
 pytest.importorskip("clickhouse_sqlalchemy")
@@ -285,26 +286,26 @@ def _clickhouse_env_storage(clickhouse_container, tmp_path_factory):
         run_sync(storage.save_datasource(_ds_config(clickhouse_container, db_name)))
         run_sync(storage.save_dataset(SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="testclickhouse",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
                 DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
                 DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
                 DatasetField(name="total", expression="amount", datatype=DataType.FLOAT),
                 DatasetField(name="avg_amount", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )))
         run_sync(storage.save_dataset(SlayerDataset(
             name="customers",
-            sql_table="customers",
+            source="customers",
             data_source="testclickhouse",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="name", expression="name", datatype=DataType.STRING),
                 DatasetField(name="region", expression="region", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         )))
         run_sync(storage.save_dataset(streak_dataset("testclickhouse")))
         yield storage
@@ -364,7 +365,7 @@ class TestClickHouseQueries:
         lowered = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["lower(orders.status) = 'completed'"],
+            "filters": ["lower(orders.status) = 'completed'"],
         })
         result = await clickhouse_env.execute(query=lowered)
         assert result.data[0]["orders._count"] > 0
@@ -373,7 +374,7 @@ class TestClickHouseQueries:
         subs = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["substr(orders.status, 1, 4) = 'comp'"],
+            "filters": ["substr(orders.status, 1, 4) = 'comp'"],
         })
         result = await clickhouse_env.execute(query=subs)
         assert result.data[0]["orders._count"] > 0
@@ -391,7 +392,7 @@ class TestClickHouseQueries:
         acceptance = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["trunc(orders.total) >= 100"],
+            "filters": ["trunc(orders.total) >= 100"],
         })
         result = await clickhouse_env.execute(query=acceptance)
         assert result.data[0]["orders._count"] > 0
@@ -401,7 +402,7 @@ class TestClickHouseQueries:
         truncates = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["trunc(orders.total / 40.0) == 2"],
+            "filters": ["trunc(orders.total / 40.0) == 2"],
         })
         result = await clickhouse_env.execute(query=truncates)
         assert result.data[0]["orders._count"] == 1, result.sql
@@ -428,7 +429,7 @@ class TestClickHouseQueries:
         query = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["orders.status == 'completed'"],
+            "filters": ["orders.status == 'completed'"],
         })
         result = await clickhouse_env.execute(query=query)
         assert result.data[0]["orders._count"] == 3
@@ -437,7 +438,7 @@ class TestClickHouseQueries:
         query = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["orders.total > 100"],
+            "filters": ["orders.total > 100"],
         })
         result = await clickhouse_env.execute(query=query)
         assert result.data[0]["orders._count"] == 3
@@ -500,7 +501,7 @@ class TestClickHouseQueries:
         query = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["orders.status == 'completed' or orders.status == 'pending'"],
+            "filters": ["orders.status == 'completed' or orders.status == 'pending'"],
         })
         result = await clickhouse_env.execute(query=query)
         assert result.data[0]["orders._count"] == 5
@@ -648,25 +649,25 @@ def clickhouse_cross_dataset_env(clickhouse_container):
     storage = YAMLStorage(base_dir=tmpdir)
     run_sync(storage.save_datasource(_ds_config(clickhouse_container, db_name)))
     run_sync(storage.save_dataset(SlayerDataset(
-        name="orders", sql_table="orders", data_source="testclickhouse",
+        name="orders", source="orders", data_source="testclickhouse",
         default_time_dimension="created_at",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
             DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
             DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             DatasetField(name="total", expression="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
     )))
     run_sync(storage.save_dataset(SlayerDataset(
-        name="customers", sql_table="customers", data_source="testclickhouse",
+        name="customers", source="customers", data_source="testclickhouse",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="name", expression="name", datatype=DataType.STRING),
             DatasetField(name="avg_score", expression="score", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )))
     yield SlayerQueryEngine(storage=storage)
     _drop_module_db(clickhouse_container, db_name)
@@ -747,18 +748,18 @@ def clickhouse_key_union_env(clickhouse_container):
     storage = YAMLStorage(base_dir=tempfile.mkdtemp())
     run_sync(storage.save_datasource(_ds_config(clickhouse_container, db_name)))
     run_sync(storage.save_dataset(SlayerDataset(
-        name="kdim", sql_table="kdim", data_source="testclickhouse",
-        fields=[DatasetField(name="key_id", datatype=DataType.STRING, primary_key=True),
+        name="kdim", source="kdim", data_source="testclickhouse",
+        fields=[DatasetField(name="key_id", datatype=DataType.STRING),
                 DatasetField(name="k_dec", datatype=DataType.DECIMAL),
                 DatasetField(name="k_ts", datatype=DataType.DATETIME),
-                DatasetField(name="k_txt", datatype=DataType.STRING)],
+                DatasetField(name="k_txt", datatype=DataType.STRING)], primary_key=['key_id'],
     )))
     for fact, pk, value in (("facta", "a_id", "x"), ("factb", "b_id", "y")):
         run_sync(storage.save_dataset(SlayerDataset(
-            name=fact, sql_table=fact, data_source="testclickhouse",
-            fields=[DatasetField(name=pk, datatype=DataType.STRING, primary_key=True),
+            name=fact, source=fact, data_source="testclickhouse",
+            fields=[DatasetField(name=pk, datatype=DataType.STRING),
                     DatasetField(name="key_id", datatype=DataType.STRING),
-                    DatasetField(name=value, datatype=DataType.FLOAT)],
+                    DatasetField(name=value, datatype=DataType.FLOAT)], primary_key=[pk],
             relationships=[DatasetRelationship(to="kdim", from_columns=["key_id"], to_columns=["key_id"])],
         )))
     yield SlayerQueryEngine(storage=storage)
@@ -1034,12 +1035,12 @@ def clickhouse_log10_env(clickhouse_container):
     storage = YAMLStorage(base_dir=tmpdir)
     run_sync(storage.save_datasource(_ds_config(clickhouse_container, db_name)))
     run_sync(storage.save_dataset(SlayerDataset(
-        name="orders", sql_table="orders", data_source="testclickhouse",
+        name="orders", source="orders", data_source="testclickhouse",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-            DatasetField(name="log_amount", expression=ExpressionObject(dialects=[DialectEntry(dialect="CLICKHOUSE", expression="log10(amount)")]), datatype=DataType.FLOAT),
-        ],
+            DatasetField(name="log_amount", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="CLICKHOUSE", expression="log10(amount)")]), datatype=DataType.FLOAT),
+        ], primary_key=['id'],
     )))
     yield SlayerQueryEngine(storage=storage)
     _drop_module_db(clickhouse_container, db_name)
@@ -1105,18 +1106,18 @@ def planets_clickhouse_env(clickhouse_container):
     run_sync(storage.save_dataset(
         SlayerDataset(
             name="planets",
-            sql_table="planets",
+            source="planets",
             data_source="testclickhouse",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="name", expression="name", datatype=DataType.STRING),
                 DatasetField(name="mass", expression="mass", datatype=DataType.FLOAT),
                 DatasetField(
                     name="rn",
-                    expression=ExpressionObject(dialects=[DialectEntry(dialect="CLICKHOUSE", expression="row_number() over (order by mass desc)")]),
+                    expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="CLICKHOUSE", expression="row_number() over (order by mass desc)")]),
                     datatype=DataType.FLOAT,
                 ),
-            ],
+            ], primary_key=['id'],
         )
     ))
     yield SlayerQueryEngine(storage=storage)
@@ -1130,7 +1131,7 @@ async def test_filter_on_windowed_column_clickhouse(planets_clickhouse_env) -> N
     query = SlayerQuery(
         population="planets",
         dimensions=["planets.name"],
-        filter=["planets.rn <= 3"],
+        filters=["planets.rn <= 3"],
     )
     result = await engine.execute(query)
     assert {r["planets.name"] for r in result.data} == {"Jupiter", "Saturn", "Neptune"}
@@ -1166,30 +1167,30 @@ def clickhouse_derived_chain_env(clickhouse_container):
         SlayerDataset(
             name="b_tbl",
             data_source="testclickhouse",
-            sql_table="b_tbl",
+            source="b_tbl",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="foo_raw", expression="foo_raw", datatype=DataType.FLOAT),
                 DatasetField(name="foo_normalized", expression="foo_raw / 100.0", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
     ))
     run_sync(storage.save_dataset(
         SlayerDataset(
             name="a_tbl",
             data_source="testclickhouse",
-            sql_table="a_tbl",
+            source="a_tbl",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="bar", expression="bar", datatype=DataType.FLOAT),
                 DatasetField(name="b_id", expression="b_id", datatype=DataType.FLOAT),
                 DatasetField(name="raw_a", expression="raw_a", datatype=DataType.FLOAT),
                 DatasetField(
                     name="ratio_using_derived",
-                    expression=ExpressionObject(dialects=[DialectEntry(dialect="CLICKHOUSE", expression="a_tbl.bar / b_tbl.foo_normalized")]),
+                    expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="CLICKHOUSE", expression="a_tbl.bar / b_tbl.foo_normalized")]),
                     datatype=DataType.FLOAT,
                 ),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="b_tbl", from_columns=["b_id"], to_columns=["id"])],
         )
     ))
@@ -1324,14 +1325,14 @@ def _clickhouse_esc_storage(clickhouse_container, tmp_path_factory):
         run_sync(storage.save_datasource(_ds_config(clickhouse_container, db_name)))
         run_sync(storage.save_dataset(SlayerDataset(
             name="esc",
-            sql_table="esc",
+            source="esc",
             data_source="testclickhouse",
             filters=["status = '{v}'"],
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )))
         yield storage
     finally:
@@ -1484,9 +1485,9 @@ def _clickhouse_nanos_storage(clickhouse_container, tmp_path_factory):
         storage = YAMLStorage(base_dir=str(tmp_path_factory.mktemp("clickhouse_nanos")))
         run_sync(storage.save_datasource(datasource))
         run_sync(storage.save_dataset(SlayerDataset(
-            name="nanos", sql_table="nanos", data_source=datasource.name,
-            fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                    DatasetField(name="at", datatype=DataType.DATETIME)],
+            name="nanos", source="nanos", data_source=datasource.name,
+            fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                    DatasetField(name="at", datatype=DataType.DATETIME)], primary_key=['id'],
         )))
         yield storage
     finally:
@@ -1699,27 +1700,27 @@ def _seed_rls_db(container, *, distributed: bool) -> str:
 
 def _rls_datasets() -> list[SlayerDataset]:
     def _ids(name: str, key: str | None = None) -> SlayerDataset:
-        columns = [DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)]
+        columns = [DatasetField(name="id", datatype=DataType.INTEGER)]
         if key:
             columns.append(DatasetField(name=key, datatype=DataType.INTEGER))
-        return SlayerDataset(name=name, sql_table=name, data_source="rls_ch", fields=columns)
+        return SlayerDataset(name=name, source=name, data_source="rls_ch", fields=columns, primary_key=['id'])
 
     return [
         _ids("customers"), _ids("orders", "customer_id"), _ids("line_items", "order_id"),
         _ids("customers_dist"), _ids("orders_dist", "customer_id"), _ids("line_items_dist", "order_id"),
-        SlayerDataset(name="sj_customers", sql_table="sj_customers", data_source="rls_ch", fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        SlayerDataset(name="sj_customers", source="sj_customers", data_source="rls_ch", fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="org", datatype=DataType.STRING),
             DatasetField(name="spend", datatype=DataType.FLOAT),
-        ]),
+        ], primary_key=['id']),
         SlayerDataset(
-            name="sj_orders", sql_table="sj_orders", data_source="rls_ch",
+            name="sj_orders", source="sj_orders", data_source="rls_ch",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="customer_id", datatype=DataType.INTEGER),
                 DatasetField(name="channel", datatype=DataType.STRING),
                 DatasetField(name="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="sj_customers", from_columns=["customer_id"], to_columns=["id"])],
         ),
     ]
@@ -1807,7 +1808,7 @@ _SHARD_ROWS = {
 _SEMI_JOIN_QUERY = SlayerQuery.model_validate({
     "population": "sj_orders", "dimensions": ["sj_customers.org"],
     "metrics": [{"metric": "sum(sj_orders.amount)", "alias": "m"}, {"metric": "sum(sj_customers.spend)", "alias": "cm"}],
-    "filter": ["sj_orders.channel = 'app'"],
+    "filters": ["sj_orders.channel = 'app'"],
 })
 _SEMI_JOIN_ROWS = [{"sj_customers.org": "A", "m": 5.0, "cm": 100.0}]
 
@@ -2480,7 +2481,7 @@ class TestClickHouseTimeZones:
     async def test_a_filter_literal_is_zoned(self, clickhouse_tz_env: SlayerQueryEngine) -> None:
         resp = await clickhouse_tz_env.execute(SlayerQuery.model_validate({
             "population": "orders", "time_zone": TZ_NY, "dimensions": ["orders.id"],
-            "filter": ["orders.ordered_at in '2024-12-31'"],
+            "filters": ["orders.ordered_at in '2024-12-31'"],
         }))
         assert {int(r["orders.id"]) for r in resp.data} == {1}, resp.sql
         assert resp.sql is not None
@@ -2519,7 +2520,7 @@ class TestClickHouseTimeZones:
         resp = await clickhouse_tz_env.execute(SlayerQuery.model_validate({
             "population": "orders", "time_zone": TZ_NY,
             "dimensions": ["orders.id", {"field": "greatest(orders.ordered_at, orders.local_slot)", "alias": "v"}],
-            "filter": ["orders.ordered_at < orders.local_slot"],
+            "filters": ["orders.ordered_at < orders.local_slot"],
         }))
         got = {int(r["orders.id"]): _wall(r["v"]) for r in resp.data}
         slots = {i: datetime.fromisoformat(TZ_ROWS[i][2]) for i in TZ_ROWS}
@@ -2542,7 +2543,7 @@ class TestClickHouseTimeZones:
                     "'2024-11-03 06:30:00')"))
         resp = await clickhouse_tz_env.execute(SlayerQuery.model_validate({
             "population": "orders", "time_zone": TZ_NY, "dimensions": ["orders.id"],
-            "filter": ["orders.ordered_at = orders.local_slot"],
+            "filters": ["orders.ordered_at = orders.local_slot"],
         }))
         assert len({int(r["orders.id"]) for r in resp.data} & {5, 6}) == 1, resp.sql
 
@@ -2580,10 +2581,10 @@ def _shifts_engine(datasource: DatasourceConfig) -> SlayerQueryEngine:
     storage = YAMLStorage(base_dir=tempfile.mkdtemp(prefix="tod_ch_"))
     run_sync(storage.save_datasource(datasource))
     for name in ("shifts", "long_shifts"):
-        run_sync(storage.save_dataset(SlayerDataset(name=name, sql_table=name, data_source=datasource.name, fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        run_sync(storage.save_dataset(SlayerDataset(name=name, source=name, data_source=datasource.name, fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="starts_at", datatype=DataType.TIME),
-            DatasetField(name="label", datatype=DataType.STRING)]), _validate=False))
+            DatasetField(name="label", datatype=DataType.STRING)], primary_key=['id']), _validate=False))
     return SlayerQueryEngine(storage=storage)
 
 
@@ -2614,7 +2615,7 @@ class TestVersionedTimeOfDay:
     @pytest.mark.parametrize("expression", _TIME_CONSTRUCTS)
     async def test_a_construct_runs_from_25_6_and_is_refused_below(self, clickhouse_shifts, expression: str) -> None:
         version, container, db_name = clickhouse_shifts
-        query = _shift_query(dimensions=[{"field": expression, "alias": "v"}], filter=["shifts.id = 1"])
+        query = _shift_query(dimensions=[{"field": expression, "alias": "v"}], filters=["shifts.id = 1"])
         with _user_datasource(container, db_name, settings="readonly = 0") as ds:
             engine = _shifts_engine(ds)
             if version == "25.4":
@@ -2646,7 +2647,7 @@ class TestVersionedTimeOfDay:
                 "field": "date_part('hour', shifts.starts_at)", "alias": "h"}]))
             ends = await engine.execute(_shift_query(metrics=[{"metric": "min(shifts.starts_at)", "alias": "lo"},
                                                                {"metric": "max(shifts.starts_at)", "alias": "hi"}]))
-            late = await engine.execute(_shift_query(dimensions=["shifts.id"], filter=["shifts.starts_at >= '12:00'"]))
+            late = await engine.execute(_shift_query(dimensions=["shifts.id"], filters=["shifts.starts_at >= '12:00'"]))
         assert {int(r["shifts.id"]): (r["shifts.starts_at"], int(r["h"])) for r in rows.data} == {
             1: (time(9, 30), 9), 2: (time(17, 0), 17)}
         assert ends.data == [{"lo": time(9, 30), "hi": time(17, 0)}], ends.sql
@@ -2658,7 +2659,7 @@ class TestVersionedTimeOfDay:
         _from_25_6(version)
         with _user_datasource(container, db_name, settings="readonly = 0") as ds:
             resp = await _shifts_engine(ds).execute(_shift_query(
-                dimensions=[{"field": f"TRY_CAST('{text}' AS TIME)", "alias": "v"}], filter=["shifts.id = 1"]))
+                dimensions=[{"field": f"TRY_CAST('{text}' AS TIME)", "alias": "v"}], filters=["shifts.id = 1"]))
         assert resp.data == [{"v": None}], resp.sql
 
     async def test_a_stored_duration_fails_the_query(self, clickhouse_shifts) -> None:
@@ -2801,8 +2802,9 @@ async def _system_named_report(ds: DatasourceConfig, **scope: Any) -> ingestion.
 def _ingested(report: ingestion.IngestionScanReport) -> set[tuple[str | None, str]]:
     out: set[tuple[str | None, str]] = set()
     for dataset in report.datasets:
-        assert dataset.sql_table is not None
-        location = sql_table_location(dataset.sql_table, dialect=get_dialect("clickhouse"))
+        table = dataset.source_table()
+        assert table is not None
+        location = sql_table_location(table, dialect=get_dialect("clickhouse"))
         out.add((None if location.schema_name is None else str(location.schema_name), str(location.name)))
     return out
 
@@ -2874,7 +2876,7 @@ class TestClickHouseExactNames:
 
     async def test_a_case_differing_spelling_is_drift(self, case_named_ds: DatasourceConfig) -> None:
         """Spec: models/schema-drift › A case-differing spelling on a database comparing names exactly is drift."""
-        model = SlayerDataset(name="orders", sql_table="shop.orders", data_source=case_named_ds.name, fields=[
+        model = SlayerDataset(name="orders", source="shop.orders", data_source=case_named_ds.name, fields=[
             DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="amount", expression="amount", datatype=DataType.INTEGER),
         ])
@@ -2899,3 +2901,25 @@ def test_json_column_cells_are_the_servers_json_text(clickhouse_container) -> No
         )
     finally:
         _drop_module_db(clickhouse_container, db_name)
+
+
+# ---------------------------------------------------------------------------
+# Exact decimals (spec: queries/exact-decimals)
+# ---------------------------------------------------------------------------
+@pytest.fixture
+def clickhouse_decimals_env(clickhouse_container):
+    db_name = _create_module_db(clickhouse_container)
+    with disposable_engine(_ds_url_for_db(clickhouse_container, db_name)) as engine:
+        with engine.begin() as conn:
+            for statement in decimal_statements("clickhouse"):
+                conn.execute(sa.text(statement))
+    storage = YAMLStorage(base_dir=tempfile.mkdtemp())
+    run_sync(storage.save_datasource(_ds_config(clickhouse_container, db_name)))
+    run_sync(storage.save_dataset(big_dataset(data_source="testclickhouse")))
+    yield SlayerQueryEngine(storage=storage)
+    _drop_module_db(clickhouse_container, db_name)
+
+
+@pytest.mark.integration
+async def test_decimals_are_exact_clickhouse(clickhouse_decimals_env: SlayerQueryEngine) -> None:
+    await check_decimal_scenarios(clickhouse_decimals_env, dialect="clickhouse")

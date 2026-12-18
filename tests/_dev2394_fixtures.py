@@ -52,7 +52,7 @@ def validity_errors(doc: dict[str, Any]) -> list[str]:
 def _field(name: str, sql: str, dialect: str | None = None) -> dict[str, Any]:
     if dialect is None:
         return {"name": name, "expression": {"sql": sql}}
-    return {"name": name, "expression": {"dialects": [{"dialect": dialect, "expression": sql}]}}
+    return {"name": name, "expression": {"nonportable_dialects": [{"dialect": dialect, "expression": sql}]}}
 
 
 def renamed_model() -> dict[str, Any]:

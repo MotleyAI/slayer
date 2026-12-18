@@ -27,13 +27,13 @@ async def _generate(dialect: str, query: SlayerQuery, dataset: SlayerDataset) ->
 def _dataset() -> SlayerDataset:
     return SlayerDataset(
         name="orders",
-        sql_table="public.orders",
+        source="public.orders",
         data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", expression="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
 
 

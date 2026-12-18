@@ -61,8 +61,8 @@ class TestUnknownFunction:
 
     def test_construction_time_custom_filter_deferred(self) -> None:
         query = SlayerQuery.model_validate(
-            {"population": "orders", "metrics": ["count(*)"], "filter": ["my_agg(amount) > 0"]})
-        assert query.filter == ["my_agg(amount) > 0"]
+            {"population": "orders", "metrics": ["count(*)"], "filters": ["my_agg(amount) > 0"]})
+        assert query.filters == ["my_agg(amount) > 0"]
 
 
 class TestCountDistinctParse:
@@ -124,7 +124,7 @@ class TestCountDistinctExecuted:
 
     async def test_mode_a_distinct_unchanged(self) -> None:
         orders = orders_dataset()
-        orders.fields.append(DatasetField(name="n_customers", expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="COUNT(DISTINCT customer_id)")]), datatype=DataType.INTEGER))
+        orders.fields.append(DatasetField(name="n_customers", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="COUNT(DISTINCT customer_id)")]), datatype=DataType.INTEGER))
         sql = await _engine_generate(
             query=SlayerQuery.model_validate({"population": "orders", "metrics": ["max(n_customers)"]}),
             dataset=orders, extra_datasets=[customers_dataset(), order_items_dataset(), products_dataset()],

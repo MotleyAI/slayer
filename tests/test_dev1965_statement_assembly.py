@@ -176,7 +176,7 @@ class TestOuterOrderBy:
 class TestPostFilter:
     @pytest.mark.parametrize("dialect", TIER1)
     async def test_post_filter_is_the_where_of_the_final_select(self, dialect: str) -> None:
-        sql = await gen(cumsum_chain(filter=["cumsum(sum(orders.amount)) > 50"]), dialect=dialect)
+        sql = await gen(cumsum_chain(filters=["cumsum(sum(orders.amount)) > 50"]), dialect=dialect)
         assert "_filtered" not in sql, sql
         top = assert_single_top_level_with(sql, dialect)
         final = outer_derived(top)
@@ -193,7 +193,7 @@ class TestPostFilter:
     @pytest.mark.parametrize("dialect", ["sqlite", "duckdb"])
     async def test_post_filter_keeps_the_transform_inputs(self, dialect: str) -> None:
         async with exec_engine(dialect) as engine:
-            resp = await engine.execute(cumsum_chain(filter=["cumsum(sum(orders.amount)) > 50"]))
+            resp = await engine.execute(cumsum_chain(filters=["cumsum(sum(orders.amount)) > 50"]))
         got = {month_key(r["orders.created_at"]): float(r["running"]) for r in resp.data}
         assert got == {m: v for m, v in CUMSUM_BY_MONTH.items() if v > 50}
 
@@ -223,7 +223,7 @@ class TestPostFilter:
     _OR_MIX = ["cumsum(sum(orders.amount)) > 250 or cumsum(sum(orders.amount)) < 50", "cumsum(sum(orders.amount)) < 260"]
 
     async def test_post_conjuncts_keep_their_grouping(self) -> None:
-        sql = await gen(cumsum_chain(filter=self._OR_MIX), dialect="postgres")
+        sql = await gen(cumsum_chain(filters=self._OR_MIX), dialect="postgres")
         where = where_of(outer_derived(parse(sql, "postgres")))
         assert where is not None, sql
         _assert_grouped_conjuncts(where, expected=2)
@@ -231,7 +231,7 @@ class TestPostFilter:
     @pytest.mark.parametrize("dialect", ["sqlite", "duckdb"])
     async def test_post_conjunct_rows(self, dialect: str) -> None:
         async with exec_engine(dialect) as engine:
-            resp = await engine.execute(cumsum_chain(filter=self._OR_MIX))
+            resp = await engine.execute(cumsum_chain(filters=self._OR_MIX))
         assert [month_key(r["orders.created_at"]) for r in resp.data] == ["2024-01"]
 
 
@@ -279,11 +279,11 @@ def _qb_datasets(data_source: str) -> list[SlayerDataset]:
     orders.data_source = data_source
     orders.relationships = [DatasetRelationship(to="customers", from_columns=["id"], to_columns=["id"])]
     customers = SlayerDataset(
-        name="customers", sql_table="customers", data_source=data_source,
+        name="customers", source="customers", data_source=data_source,
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name=LONG, expression="tier", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
     return [orders, customers]
 
@@ -312,13 +312,14 @@ class TestQueryBackedWrap:
                 dataset=SlayerDataset(name="qb", source_queries=[_qb_stage()], data_source="ds"),
                 runtime_kwarg=None,
             )
-        assert expanded.sql is not None
+        query = expanded.source_query()
+        assert query is not None
         fit = get_dialect(dialect).fit_alias
         assert {c.name: c.physical_name for c in expanded.fields} == {
             f"customers__{LONG}": fit(f"customers__{LONG}"), "amount_sum": "amount_sum",
         }
-        assert set(parse(expanded.sql, dialect).named_selects) == {c.physical_name for c in expanded.fields}
-        _assert_within_limit(expanded.sql, limit, dialect=dialect)
+        assert set(parse(query, dialect).named_selects) == {c.physical_name for c in expanded.fields}
+        _assert_within_limit(query, limit, dialect=dialect)
 
     async def test_duckdb_rows_are_keyed_by_column_names(self) -> None:
         def seed(db_path: str) -> None:

@@ -81,7 +81,7 @@ A trailing window has to read rows from *before* the earliest bucket you asked f
 ```
 ```json
 {"time_dimensions": [{"field": "orders.created_at", "granularity": "month"}],
- "filter": ["orders.created_at in '2025'"]}
+ "filters": ["orders.created_at in '2025'"]}
 ```
 
 A bound is a *frame* bound when it bounds a **time dimension's own expression** (a field or any temporal row-level expression) by a time point — `<`, `<=`, `>`, `>=`, a period `=` / `in`, a `date_range`, or `date_trunc('<unit>', expr)` against a point. Everything else restricts the window's input like any row filter:
@@ -99,7 +99,7 @@ With `whole_periods_only: true`, every frame bound on a time dimension's express
 
 ## Time spine
 
-Every datasource has a built-in, never-stored dataset `time_spine` with one field, `timestamp`; each dataset's **axis** — its `default_time_dimension`, else its only DATE / TIMESTAMP field — joins it many-to-one, so a time dimension on `time_spine.timestamp` returns every bucket in range, gaps included, with each fact attributed through its own axis:
+Every datasource has a built-in, never-stored dataset `time_spine` with one field, `timestamp`; each dataset's **axis** — its `default_time_dimension`, else its only DATE / TIMESTAMP field with the [time role](datasets.md#the-time-role) — joins it many-to-one, so a time dimension on `time_spine.timestamp` returns every bucket in range, gaps included, with each fact attributed through its own axis:
 
 ```json
 {"dimensions": ["customers.region"],

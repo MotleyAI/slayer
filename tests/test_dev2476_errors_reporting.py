@@ -395,7 +395,7 @@ async def test_the_python_client_reports_rule_readings(tmp_path: Path) -> None:
 # Inspect
 # --------------------------------------------------------------------------- #
 def graph_entry(payload: dict[str, Any], concept_name: str, relationship: str | None = None) -> dict[str, Any]:
-    [entry] = [c for c in payload["concept_graph"] if c["concept"] == concept_name]
+    [entry] = [c for c in payload["concept_graph"] if c["name"] == concept_name]
     if relationship is None:
         return entry
     [found] = [r for r in entry["relationships"] if r["name"] == relationship]

@@ -72,8 +72,8 @@ Z = TableSpec(name="z", columns=[("id", "INT"), ("x_id", "INT"), ("v", "TEXT"), 
 CYCLE_TABLES = [X, Y, Z]
 
 
-def _field(name: str, datatype: DataType, *, pk: bool = False) -> DatasetField:
-    return DatasetField(name=name, datatype=datatype, primary_key=pk)
+def _field(name: str, datatype: DataType) -> DatasetField:
+    return DatasetField(name=name, datatype=datatype)
 
 
 def rel(to: str, frm: str, to_col: str, *, name: Optional[str] = None,
@@ -83,8 +83,8 @@ def rel(to: str, frm: str, to_col: str, *, name: Optional[str] = None,
 
 def customers_dataset(**extra: Any) -> SlayerDataset:
     return SlayerDataset(
-        name="customers", sql_table="customers", data_source=DS,
-        fields=[_field("customer_id", DataType.STRING, pk=True), _field("region", DataType.STRING),
+        name="customers", source="customers", data_source=DS, primary_key=["customer_id"],
+        fields=[_field("customer_id", DataType.STRING), _field("region", DataType.STRING),
                 _field("manager_id", DataType.STRING), *extra.pop("fields", [])],
         **extra,
     )
@@ -100,8 +100,8 @@ def orders_dataset(*, buyer: bool = False, seller: bool = False, stores: bool = 
     if managers:
         rels.append(rel("managers", "manager_id", "manager_id"))
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source=DS,
-        fields=[_field("order_id", DataType.STRING, pk=True), _field("customer_id", DataType.STRING),
+        name="orders", source="orders", data_source=DS, primary_key=["order_id"],
+        fields=[_field("order_id", DataType.STRING), _field("customer_id", DataType.STRING),
                 _field("seller_id", DataType.STRING), _field("store_id", DataType.STRING),
                 _field("manager_id", DataType.STRING), _field("amount", DataType.FLOAT),
                 _field("status", DataType.STRING), *extra.pop("fields", [])],
@@ -113,8 +113,8 @@ def orders_dataset(*, buyer: bool = False, seller: bool = False, stores: bool = 
 
 def returns_dataset(**extra: Any) -> SlayerDataset:
     return SlayerDataset(
-        name="returns", sql_table="returns", data_source=DS,
-        fields=[_field("return_id", DataType.STRING, pk=True), _field("customer_id", DataType.STRING),
+        name="returns", source="returns", data_source=DS, primary_key=["return_id"],
+        fields=[_field("return_id", DataType.STRING), _field("customer_id", DataType.STRING),
                 _field("amount", DataType.FLOAT)],
         relationships=[rel("customers", "customer_id", "customer_id")],
         **extra,
@@ -123,16 +123,16 @@ def returns_dataset(**extra: Any) -> SlayerDataset:
 
 def stores_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="stores", sql_table="stores", data_source=DS,
-        fields=[_field("store_id", DataType.STRING, pk=True), _field("customer_id", DataType.STRING)],
+        name="stores", source="stores", data_source=DS, primary_key=["store_id"],
+        fields=[_field("store_id", DataType.STRING), _field("customer_id", DataType.STRING)],
         relationships=[rel("customers", "customer_id", "customer_id")],
     )
 
 
 def managers_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="managers", sql_table="managers", data_source=DS,
-        fields=[_field("manager_id", DataType.STRING, pk=True), _field("name", DataType.STRING)],
+        name="managers", source="managers", data_source=DS, primary_key=["manager_id"],
+        fields=[_field("manager_id", DataType.STRING), _field("name", DataType.STRING)],
         relationships=[rel("customers", "manager_id", "manager_id", cardinality=RelationshipCardinality.ONE_TO_MANY)],
     )
 
@@ -154,10 +154,11 @@ def seed_datasets(*, buyer: bool = False, seller: bool = False, stores: bool = F
 
 
 def _cycle_dataset(name: str, to: str, fk: str, *, amount: bool) -> SlayerDataset:
-    fields = [_field("id", DataType.INTEGER, pk=True), _field(fk, DataType.INTEGER), _field("v", DataType.STRING)]
+    fields = [_field("id", DataType.INTEGER), _field(fk, DataType.INTEGER), _field("v", DataType.STRING)]
     if amount:
         fields.append(_field("amount", DataType.FLOAT))
-    return SlayerDataset(name=name, sql_table=name, data_source=DS, fields=fields, relationships=[rel(to, fk, "id")])
+    return SlayerDataset(name=name, source=name, data_source=DS, primary_key=["id"], fields=fields,
+                         relationships=[rel(to, fk, "id")])
 
 
 def cycle_datasets() -> list[SlayerDataset]:
@@ -193,7 +194,7 @@ async def add_other_datasource(engine: SlayerQueryEngine, *, dataset: str = "eve
     """A dataset ``dataset`` that exists only in datasource ``other``."""
     await engine.storage.save_datasource(DatasourceConfig(name="other", type="sqlite", database=":memory:"))
     await engine.storage.save_dataset(SlayerDataset(
-        name=dataset, sql_table=dataset, data_source="other", fields=[_field("id", DataType.INTEGER, pk=True)],
+        name=dataset, source=dataset, data_source="other", primary_key=["id"], fields=[_field("id", DataType.INTEGER)],
     ))
 
 

@@ -64,7 +64,7 @@ class TestHolders:
             dimensions=["shifts.starts_at"],
             metrics=[m("min(shifts.ends_at)", "lo"), m("max(shifts.ends_at)", "hi"),
                      m("count_distinct(shifts.ends_at)", "n"), m("first(shifts.ends_at, shifts.created_at)", "f")],
-            filter=["shifts.starts_at >= '09:00'", "shifts.ends_at BETWEEN TIME '12:00' AND CURRENT_TIME",
+            filters=["shifts.starts_at >= '09:00'", "shifts.ends_at BETWEEN TIME '12:00' AND CURRENT_TIME",
                     "shifts.starts_at IN ('09:30', '17:00')", "shifts.ends_at IS DISTINCT FROM TIME '17:00'"],
             order=[{"field": "shifts.starts_at", "direction": "desc"}],
         ), dialect=dialect)

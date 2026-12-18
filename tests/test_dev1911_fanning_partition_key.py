@@ -49,9 +49,9 @@ def _island_datasets():
     never reaching the fanning guard (nor falsely naming its hop)."""
     models = dev1900_datasets()
     models.append(SlayerDataset(
-        name="island", data_source="test", sql_table="region_events",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                 DatasetField(name="value", datatype=DataType.FLOAT)]))
+        name="island", data_source="test", source="region_events",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                 DatasetField(name="value", datatype=DataType.FLOAT)], primary_key=['id']))
     return models
 
 

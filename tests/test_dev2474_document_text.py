@@ -12,8 +12,8 @@ import pytest
 
 from slayer.core.document_text import edit_list_items, edit_text, parse_document_text
 from slayer.core.errors import UnreadableDocumentError
-from tests._dev2243_fixtures import CORPUS
 from tests._dev2474_fixtures import component, example, load
+from tests._ossie_gate import corpus_root
 
 PACKAGED = Path(__file__).parent.parent / "slayer" / "ontology" / "schemas"
 
@@ -28,28 +28,36 @@ def test_an_edit_whose_splice_misreads_falls_back_to_the_re_emitted_text() -> No
 def _carrier_with(document: dict, relationship: dict) -> list[dict]:
     carrier = component(document, "Carrier")
     carrier["relationships"].append(relationship)
-    return document["ontology"]
+    return document["concepts"]
 
 
 def test_editing_one_item_keeps_every_other_item_as_written() -> None:
     text = example("flights.ontology.yaml")
     desired = _carrier_with(load(text), {"name": "country", "roles": [{"concept": "String"}],
                                          "verbalizes": ["{Carrier} is based in {String}"]})
-    edited = edit_list_items(text, key="ontology", item_key="concept", desired=desired)
-    assert load(edited)["ontology"] == desired
-    assert edited.split("\n- concept: Carrier\n")[0] == text.split("\n- concept: Carrier\n")[0]
-    assert edited.split("\n- concept: RouteId\n")[1] == text.split("\n- concept: RouteId\n")[1]
+    edited = edit_list_items(text, key="concepts", item_key="name", desired=desired)
+    assert load(edited)["concepts"] == desired
+    assert edited.split("\n- name: Carrier\n")[0] == text.split("\n- name: Carrier\n")[0]
+    assert edited.split("\n- name: RouteId\n")[1] == text.split("\n- name: RouteId\n")[1]
 
 
 @pytest.mark.parametrize("change", ["add", "remove", "reorder"])
 def test_adding_removing_and_reordering_items(change: str) -> None:
     text = example("flights.ontology.yaml")
-    items = load(text)["ontology"]
-    desired = {"add": [*items, {"concept": "Gate", "type": "EntityType"}], "remove": items[1:],
+    items = load(text)["concepts"]
+    desired = {"add": [*items, {"name": "Gate", "type": "EntityType"}], "remove": items[1:],
                "reorder": [items[1], items[0], *items[2:]]}[change]
-    edited = edit_list_items(text, key="ontology", item_key="concept", desired=desired)
-    assert load(edited) == {**load(text), "ontology": desired}
+    edited = edit_list_items(text, key="concepts", item_key="name", desired=desired)
+    assert load(edited) == {**load(text), "concepts": desired}
     assert "# Each Airport has at most one average departure Delay" in edited
+
+
+def test_edit_text_reorders_named_items_keeping_their_comments() -> None:
+    text = "name: shop\ndatasets:\n- name: a  # first\n  iri: a.yaml\n- name: b\n  iri: b.yaml\n- name: c\n  iri: c.yaml\n"
+    desired = [{"name": "c", "iri": "c.yaml"}, {"name": "a", "iri": "a.yaml"}, {"name": "d", "iri": "d.yaml"}]
+    edited = edit_text(text, lambda doc: {**doc, "datasets": desired})
+    assert parse_document_text(edited) == {"name": "shop", "datasets": desired}
+    assert "- name: a  # first\n" in edited
 
 
 def _deep(depth: int) -> str:
@@ -137,8 +145,8 @@ def test_a_document_too_deep_to_read_is_refused_as_unreadable() -> None:
 
 @pytest.mark.parametrize("name", ["ontology.json", "mapping.json"])
 def test_the_packaged_schemas_are_the_vendored_ones(name: str) -> None:
-    assert (PACKAGED / name).read_bytes() == (CORPUS / "ontology" / name).read_bytes()
+    assert (PACKAGED / name).read_bytes() == (corpus_root() / "ontology" / name).read_bytes()
 
 
 def test_the_packaged_core_schema_is_the_vendored_one() -> None:
-    assert (PACKAGED / "ossie-schema.json").read_bytes() == (CORPUS / "core-spec" / "ossie-schema.json").read_bytes()
+    assert (PACKAGED / "ossie-schema.json").read_bytes() == (corpus_root() / "core-spec" / "ossie-schema.json").read_bytes()

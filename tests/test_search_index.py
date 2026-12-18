@@ -30,7 +30,7 @@ def _make_datasets() -> list[SlayerDataset]:
     return [
         SlayerDataset(
             name="orders",
-            sql_table="public.orders",
+            source="public.orders",
             data_source="warehouse",
             description="One row per checkout order. Includes shipping info.",
             fields=[
@@ -42,17 +42,17 @@ def _make_datasets() -> list[SlayerDataset]:
         ),
         SlayerDataset(
             name="customers",
-            sql_table="public.customers",
+            source="public.customers",
             data_source="warehouse",
             description="Customers and contact info.",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="email", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         ),
         SlayerDataset(
             name="hidden_dataset",
-            sql_table="x",
+            source="x",
             data_source="warehouse",
             hidden=True,
             fields=[DatasetField(name="vis", datatype=DataType.STRING)],

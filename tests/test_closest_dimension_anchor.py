@@ -53,8 +53,8 @@ def backend(request: pytest.FixtureRequest) -> str:
     return request.param
 
 
-def _s(name: str, *, pk: bool = False) -> DatasetField:
-    return DatasetField(name=name, datatype=DataType.STRING, primary_key=pk)
+def _s(name: str) -> DatasetField:
+    return DatasetField(name=name, datatype=DataType.STRING)
 
 
 def _to(target: str, *, cardinality: Optional[RelationshipCardinality] = RelationshipCardinality.MANY_TO_ONE,
@@ -64,8 +64,8 @@ def _to(target: str, *, cardinality: Optional[RelationshipCardinality] = Relatio
 
 
 def _ds(name: str, *cols: str, rels: tuple[DatasetRelationship, ...] = (), keyed: bool = True) -> SlayerDataset:
-    return SlayerDataset(name=name, sql_table=name, data_source=DS, relationships=list(rels),
-                         fields=[_s("id", pk=keyed), *(_s(c) for c in cols)])
+    return SlayerDataset(name=name, source=name, data_source=DS, relationships=list(rels),
+                         primary_key=["id"] if keyed else [], fields=[_s("id"), *(_s(c) for c in cols)])
 
 
 def _t(name: str, cols: tuple[str, ...], *data: tuple) -> TableSpec:
@@ -249,7 +249,8 @@ def _named(name: str, target: str, column: str, cardinality: RelationshipCardina
 
 
 #: ``orders`` determines ``customers`` yet reads ``stores`` by its own relationship; the second edge to
-#: ``customers`` keeps ``accounts`` from determining it.
+#: ``customers`` keeps ``accounts`` from determining it. ``customer`` is many-to-one onto a unique ``customers_id``:
+#: ``customers`` reads ``accounts`` to-one, by no Ossie step, so ``orders``' own edge stays its one Ossie path.
 AROUND_TABLES = [
     _t("customers", ("id", "name"), ("C1", "Ann"), ("C2", "Bob")),
     _t("stores", ("id", "name"), ("S1", "Phl"), ("S2", "Chi")),
@@ -259,11 +260,12 @@ AROUND_TABLES = [
 AROUND_DATASETS = [
     _ds("customers", "name"), _ds("stores", "name"),
     _ds("accounts", "customers_id", "referrer_id", "stores_id", rels=(
-        _named("customer", "customers", "customers_id", RelationshipCardinality.ONE_TO_ONE),
+        _named("customer", "customers", "customers_id", RelationshipCardinality.MANY_TO_ONE),
         _named("referrer", "customers", "referrer_id", RelationshipCardinality.MANY_TO_ONE),
         _named("home_store", "stores", "stores_id", RelationshipCardinality.MANY_TO_ONE))),
     _ds("orders", "customers_id", "stores_id", rels=(_to("customers"), _to("stores"))),
 ]
+AROUND_DATASETS[2].unique_keys = [[AROUND_DATASETS[2].fields[1].name]]
 
 
 class TestReadingAroundTheClosest:

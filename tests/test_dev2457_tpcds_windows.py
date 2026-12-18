@@ -20,10 +20,11 @@ import pytest
 from slayer.core.errors import IllegalWindowInFilterError, QueryTypeError, UnevaluableEntityError
 from slayer.core.models import DatasourceConfig
 from slayer.engine.query_engine import SlayerQueryEngine
-from tests._dev2243_fixtures import CORPUS, DS, importer_module, make_storage
+from tests._dev2243_fixtures import DS, importer_module, make_storage
 from tests._engine_helpers import owned_query_engine
+from tests._ossie_gate import corpus_root
 
-TPCDS = CORPUS / "examples" / "tpcds_semantic_model.yaml"
+TPCDS = corpus_root() / "examples" / "tpcds_semantic_model.yaml"
 
 DDL = (
     "CREATE SCHEMA public",

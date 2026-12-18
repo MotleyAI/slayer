@@ -7,6 +7,7 @@ from functools import partial
 import pytest
 
 from slayer.core.enums import DataType
+from slayer.core.errors import VariableError
 from slayer.core.models import DatasetField, DatasetMetric, SlayerDataset
 from slayer.core.query import (
     DatasetExtension,
@@ -18,7 +19,7 @@ from slayer.core.query import (
     refine_query,
 )
 from slayer.core.syntax import BoundVariable, Cmp, parse_bound_expr
-from slayer.engine.extensions import stage_output_names
+from slayer.engine.population.stage_reading import stage_names
 from slayer.sql.dialects import MysqlDialect, SqliteDialect
 from slayer.sql.mode_a_variables import bind_mode_a
 from slayer.ir.variables import (
@@ -128,41 +129,41 @@ class TestMergeQueryVariables:
 
 class TestApplyVariablesToQuery:
     def test_simple_string_substitution(self) -> None:
-        q = SlayerQuery(population="orders", filter=["status = '{status}'"])
+        q = SlayerQuery(population="orders", filters=["status = '{status}'"])
         out = apply_variables_to_query(query=q, variables={"status": "active"})
-        assert out.filter == ["status = 'active'"]
+        assert out.filters == ["status = 'active'"]
 
     def test_integer_value_inserted_as_string(self) -> None:
-        q = SlayerQuery(population="orders", filter=["amount > {min_amt}"])
+        q = SlayerQuery(population="orders", filters=["amount > {min_amt}"])
         out = apply_variables_to_query(query=q, variables={"min_amt": 100})
-        assert out.filter == ["amount > 100"]
+        assert out.filters == ["amount > 100"]
 
     def test_float_value(self) -> None:
-        q = SlayerQuery(population="orders", filter=["rate >= {r}"])
+        q = SlayerQuery(population="orders", filters=["rate >= {r}"])
         out = apply_variables_to_query(query=q, variables={"r": 0.5})
-        assert out.filter == ["rate >= 0.5"]
+        assert out.filters == ["rate >= 0.5"]
 
     def test_returns_new_query_without_mutating_input(self) -> None:
-        q = SlayerQuery(population="orders", filter=["status = '{s}'"])
-        assert q.filter is not None
-        original_filters = list(q.filter)
+        q = SlayerQuery(population="orders", filters=["status = '{s}'"])
+        assert q.filters is not None
+        original_filters = list(q.filters)
         out = apply_variables_to_query(query=q, variables={"s": "active"})
-        assert q.filter == original_filters
+        assert q.filters == original_filters
         assert out is not q
-        assert out.filter == ["status = 'active'"]
+        assert out.filters == ["status = 'active'"]
 
     def test_double_brace_escape_to_literal_braces(self) -> None:
-        q = SlayerQuery(population="orders", filter=["data = '{{literal}}'"])
+        q = SlayerQuery(population="orders", filters=["data = '{{literal}}'"])
         out = apply_variables_to_query(query=q, variables={})
-        assert out.filter == ["data = '{literal}'"]
+        assert out.filters == ["data = '{literal}'"]
 
     def test_escaped_braces_around_real_placeholder(self) -> None:
         """``{{`` and ``}}`` escape independently of a real ``{var}``."""
         q = SlayerQuery(
-            population="orders", filter=["label = '{{{x}}}'"]
+            population="orders", filters=["label = '{{{x}}}'"]
         )
         out = apply_variables_to_query(query=q, variables={"x": "abc"})
-        assert out.filter == ["label = '{abc}'"]
+        assert out.filters == ["label = '{abc}'"]
 
     def test_unmatched_open_brace_left_alone(self) -> None:
         """Legacy regex leaves stray ``{`` / ``}`` characters unchanged
@@ -171,44 +172,44 @@ class TestApplyVariablesToQuery:
         filters."""
         q = SlayerQuery(
             population="orders",
-            filter=["note = '{literal' AND x = 1"],
+            filters=["note = '{literal' AND x = 1"],
         )
         out = apply_variables_to_query(query=q, variables={})
-        assert out.filter == ["note = '{literal' AND x = 1"]
+        assert out.filters == ["note = '{literal' AND x = 1"]
 
     def test_undefined_variable_raises_valueerror(self) -> None:
         q = SlayerQuery(
-            population="orders", filter=["status = '{undefined_var}'"]
+            population="orders", filters=["status = '{undefined_var}'"]
         )
         with pytest.raises(ValueError, match="Undefined variable 'undefined_var'"):
             apply_variables_to_query(query=q, variables={"other": "x"})
 
     def test_invalid_variable_name_raises_valueerror(self) -> None:
-        q = SlayerQuery(population="orders", filter=["status = '{bad-name}'"])
+        q = SlayerQuery(population="orders", filters=["status = '{bad-name}'"])
         with pytest.raises(ValueError, match="Invalid variable name"):
             apply_variables_to_query(query=q, variables={})
 
     def test_list_value_renders_an_in_list(self) -> None:
         """A list value fills the whole ``IN`` list; one element is still a list."""
-        q = SlayerQuery(population="orders", filter=["a in ({b})"])
+        q = SlayerQuery(population="orders", filters=["a in ({b})"])
         out = apply_variables_to_query(query=q, variables={"b": [1, 2, 3]})
-        assert out.filter == ["a in ({b})"], out.filter
+        assert out.filters == ["a in ({b})"], out.filters
         assert _bound_right("a in ({b})", out.bound_variables) == BoundVariable(name="b", values=(1, 2, 3), listed=True)
 
         single = apply_variables_to_query(
-            query=SlayerQuery(population="orders", filter=["a in ({b})"]),
+            query=SlayerQuery(population="orders", filters=["a in ({b})"]),
             variables={"b": ["x"]},
         )
-        assert single.filter == ["a in ({b})"], single.filter
+        assert single.filters == ["a in ({b})"], single.filters
         assert _bound_right("a in ({b})", single.bound_variables) == BoundVariable(name="b", values=("x",), listed=True)
 
     def test_dict_value_raises(self) -> None:
-        q = SlayerQuery(population="orders", filter=["a = {b}"])
+        q = SlayerQuery(population="orders", filters=["a = {b}"])
         with pytest.raises(ValueError, match="must be a string, number, or list"):
             apply_variables_to_query(query=q, variables={"b": {"k": "v"}})
 
     def test_none_value_raises(self) -> None:
-        q = SlayerQuery(population="orders", filter=["a = {b}"])
+        q = SlayerQuery(population="orders", filters=["a = {b}"])
         with pytest.raises(ValueError, match="must be a string, number, or list"):
             apply_variables_to_query(query=q, variables={"b": None})
 
@@ -217,17 +218,17 @@ class TestApplyVariablesToQuery:
         out = apply_variables_to_query(query=q, variables={"x": 1})
         assert out is not q
         assert out == q
-        assert out.filter is None
+        assert out.filters is None
 
     def test_empty_filters_list_returns_copy_unchanged(self) -> None:
-        q = SlayerQuery(population="orders", filter=[])
+        q = SlayerQuery(population="orders", filters=[])
         out = apply_variables_to_query(query=q, variables={"x": 1})
         assert out is not q
         assert out == q
-        assert out.filter is None
+        assert out.filters is None
 
     def test_filters_with_no_placeholders_returns_copy_unchanged(self) -> None:
-        q = SlayerQuery(population="orders", filter=["status = 'active'"])
+        q = SlayerQuery(population="orders", filters=["status = 'active'"])
         out = apply_variables_to_query(query=q, variables={"unused": "x"})
         assert out is not q
         assert out == q
@@ -238,7 +239,7 @@ class TestApplyVariablesToQuery:
         Matches the engine path where ``variables=None`` is the natural
         signal for "no caller-supplied overrides".
         """
-        q = SlayerQuery(population="orders", filter=["status = 'active'"])
+        q = SlayerQuery(population="orders", filters=["status = 'active'"])
         out = apply_variables_to_query(query=q)
         assert out is not q
         assert out == q
@@ -246,26 +247,26 @@ class TestApplyVariablesToQuery:
     def test_variables_none_with_placeholder_raises(self) -> None:
         """``variables=None`` is equivalent to an empty dict, so a referenced
         placeholder still raises."""
-        q = SlayerQuery(population="orders", filter=["status = '{s}'"])
+        q = SlayerQuery(population="orders", filters=["status = '{s}'"])
         with pytest.raises(ValueError, match="Undefined variable 's'"):
             apply_variables_to_query(query=q, variables=None)
 
     def test_empty_filters_list_is_not_shared_with_input(self) -> None:
         """``filters=[]`` produces a fresh empty list on the output so
         downstream mutation can't bleed back into the input query."""
-        q = SlayerQuery(population="orders", filter=[])
+        q = SlayerQuery(population="orders", filters=[])
         out = apply_variables_to_query(query=q, variables={"x": 1})
-        assert out.filter is None
+        assert out.filters is None
 
     def test_multiple_filters_all_substituted(self) -> None:
         q = SlayerQuery(
             population="orders",
-            filter=["status = '{s}'", "amount > {m}", "literal_only = 1"],
+            filters=["status = '{s}'", "amount > {m}", "literal_only = 1"],
         )
         out = apply_variables_to_query(
             query=q, variables={"s": "active", "m": 100}
         )
-        assert out.filter == [
+        assert out.filters == [
             "status = 'active'",
             "amount > 100",
             "literal_only = 1",
@@ -274,12 +275,12 @@ class TestApplyVariablesToQuery:
     def test_multiple_substitutions_in_one_filter(self) -> None:
         q = SlayerQuery(
             population="orders",
-            filter=["status = '{s}' AND amount > {m}"],
+            filters=["status = '{s}' AND amount > {m}"],
         )
         out = apply_variables_to_query(
             query=q, variables={"s": "active", "m": 100}
         )
-        assert out.filter == ["status = 'active' AND amount > 100"]
+        assert out.filters == ["status = 'active' AND amount > 100"]
 
     def test_non_filter_fields_untouched(self) -> None:
         """Metric metadata (``label``) is not a variable surface."""
@@ -290,12 +291,12 @@ class TestApplyVariablesToQuery:
                     metric="sum(amount)", alias="rev", label="display_{x}"
                 )
             ],
-            filter=["status = '{s}'"],
+            filters=["status = '{s}'"],
         )
         out = apply_variables_to_query(
             query=q, variables={"s": "active", "x": "ignored"}
         )
-        assert out.filter == ["status = 'active'"]
+        assert out.filters == ["status = 'active'"]
         assert out.metrics is not None
         assert out.metrics[0].label == "display_{x}"
 
@@ -303,7 +304,7 @@ class TestApplyVariablesToQuery:
         q = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="sum(amount) * {x}", alias="rev")],
-            filter=["status = '{s}'"],
+            filters=["status = '{s}'"],
         )
         out = apply_variables_to_query(
             query=q, variables={"s": "active", "x": 10}
@@ -317,7 +318,7 @@ class TestApplyVariablesToQuery:
         result equals the first call. Pins the simple idempotence case;
         the function is NOT idempotent across `{{`/`}}` escape unwrap
         — escapes are intentionally one-shot, matching legacy."""
-        q = SlayerQuery(population="orders", filter=["status = '{s}'"])
+        q = SlayerQuery(population="orders", filters=["status = '{s}'"])
         once = apply_variables_to_query(query=q, variables={"s": "active"})
         twice = apply_variables_to_query(
             query=once, variables={"s": "ignored"}
@@ -329,7 +330,7 @@ class TestApplyVariablesToQuery:
             population="orders",
             metrics=[QueryMetric(metric="sum(amount)", alias="rev")],
             dimensions=[QueryDimension(field="status")],
-            filter=["status = '{s}'"],
+            filters=["status = '{s}'"],
             limit=10,
             offset=5,
         )
@@ -342,7 +343,7 @@ class TestApplyVariablesToQuery:
         assert [d.field for d in out.dimensions] == ["status"]
         assert out.limit == 10
         assert out.offset == 5
-        assert out.filter == ["status = 'active'"]
+        assert out.filters == ["status = 'active'"]
 
 
 def _q(**kw) -> SlayerQuery:
@@ -363,7 +364,7 @@ class TestFormulaSurfaces:
         assert _template(m) == "sum(amount) * {k} / 100"
 
     def test_unchanged_measure_has_no_template(self) -> None:
-        out = apply_variables_to_query(query=_q(metrics=["sum(amount)"], filter=["a > {k}"]), variables={"k": 1})
+        out = apply_variables_to_query(query=_q(metrics=["sum(amount)"], filters=["a > {k}"]), variables={"k": 1})
         assert out.metrics is not None
         assert _template(out.metrics[0]) is None
 
@@ -375,7 +376,7 @@ class TestFormulaSurfaces:
         assert d.ref is None
         assert d.field == "amount * 10"
         assert d.name is None
-        assert stage_output_names(out) == ["amount_k"]
+        assert list(stage_names(out, among=(), datasets={}, data_source="test").outputs) == ["amount_k"]
         assert _template(d) == "amount * {k}"
 
     def test_unchanged_computed_dimension_has_no_template(self) -> None:
@@ -475,10 +476,10 @@ class TestRebuild:
 
     def test_refined_saved_query_preserved(self) -> None:
         saved = _q(dimensions=["region"], metrics=["sum(amount) * {k}"], limit=5)
-        refined = refine_query(saved=saved, refinement=QueryRefinement.model_validate({"filter": ["status == '{s}'"]}))
+        refined = refine_query(saved=saved, refinement=QueryRefinement.model_validate({"filters": ["status == '{s}'"]}))
         out = apply_variables_to_query(query=refined, variables={"k": 3, "s": "ok"})
         assert out.model_fields_set == refined.model_fields_set
-        assert out.filter == ["status == 'ok'"]
+        assert out.filters == ["status == 'ok'"]
         assert out.metrics is not None
         assert out.metrics[0].metric == "sum(amount) * 3"
         assert out.dimensions == [QueryDimension(field="region")]
@@ -498,7 +499,7 @@ class TestRebuild:
 class TestPlaceholderNames:
     def _all_surfaces(self) -> SlayerQuery:
         return _q(
-            filter=["amount > {f}"],
+            filters=["amount > {f}"],
             metrics=["sum(amount) * {m}"],
             dimensions=["amount * {d}"],
             order=[{"field": "sum(amount) * {o}"}],
@@ -513,7 +514,7 @@ class TestPlaceholderNames:
 
 def _dataset_with_metric(expression: str, **kw) -> SlayerDataset:
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source="ds",
+        name="orders", source="orders", data_source="ds",
         fields=[
             DatasetField(name="amount", datatype=DataType.FLOAT),
             DatasetField(name="status", datatype=DataType.STRING),
@@ -551,10 +552,21 @@ class TestSavedMeasureSubstitution:
         with pytest.raises(ValueError, match="Optional blocks"):
             substitute_dataset_sql_surfaces(dataset=model, variables={"k": 1}, bind_mode_a=_SQLITE_BIND)
 
-    def test_saved_measure_undefined_variable_raises(self) -> None:
+    def test_saved_measure_undefined_variable_is_carried_for_the_read(self) -> None:
         model = _dataset_with_metric("sum(amount) * {k}")
-        with pytest.raises(ValueError, match="Undefined variable 'k'"):
-            substitute_dataset_sql_surfaces(dataset=model, variables={"j": 1}, bind_mode_a=_SQLITE_BIND)
+        out = substitute_dataset_sql_surfaces(dataset=model, variables={"j": 1}, bind_mode_a=_SQLITE_BIND)
+        [metric] = out.metrics
+        assert metric.expression == "sum(amount) * {k}"
+        assert isinstance(metric.binding_error, VariableError)
+        assert "Undefined variable 'k'" in str(metric.binding_error)
+
+    def test_a_failed_metric_rebound_with_the_value_drops_its_error(self) -> None:
+        failed = substitute_dataset_sql_surfaces(
+            dataset=_dataset_with_metric("sum(amount) * {k}"), variables={"j": 1}, bind_mode_a=_SQLITE_BIND)
+        out = substitute_dataset_sql_surfaces(dataset=failed, variables={"k": 2}, bind_mode_a=_SQLITE_BIND)
+        [metric] = out.metrics
+        assert metric.binding_error is None
+        assert metric.expression == "sum(amount) * 2"
 
 
 class TestReExportsMatchCoreQuery:

@@ -244,13 +244,13 @@ async def _engine_with_filter(base_dir: str, db_path: str, *, dataset_filter: st
         DatasourceConfig(name="test", type="sqlite", database=db_path),
     )
     orders = SlayerDataset(
-        name="orders", sql_table="orders", data_source="test",
+        name="orders", source="orders", data_source="test",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT),
             DatasetField(name="status", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
         filters=[dataset_filter],
     )
     await storage.save_dataset(orders)

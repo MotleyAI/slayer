@@ -40,16 +40,16 @@ def build_shop_storage(base: Path) -> str:
     async def _seed() -> None:
         await storage.save_datasource(DatasourceConfig(name=SHOP_DS, type="sqlite", database=str(db)))
         await storage.save_dataset(SlayerDataset(
-            name="stores", sql_table="stores", data_source=SHOP_DS,
+            name="stores", source="stores", data_source=SHOP_DS,
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="name", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         ))
         await storage.save_dataset(SlayerDataset(
-            name="orders", sql_table="orders", data_source=SHOP_DS,
+            name="orders", source="orders", data_source=SHOP_DS,
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="store_id", datatype=DataType.INTEGER),
                 DatasetField(name="status", datatype=DataType.STRING),
                 DatasetField(name="ordered_at", datatype=DataType.DATETIME),
@@ -57,7 +57,7 @@ def build_shop_storage(base: Path) -> str:
                     name="order_total", datatype=DataType.FLOAT,
                     format=NumberFormat(type=NumberFormatType.CURRENCY, precision=2),
                 ),
-            ],
+            ], primary_key=['id'],
         ))
 
     run_sync(_seed())

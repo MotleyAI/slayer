@@ -64,13 +64,13 @@ class TestReadAsZoneWallClock:
 
     async def test_utc_near_midnight_lands_in_the_local_day(self, backend) -> None:
         async with tz_engine(backend) as engine:
-            resp = await engine.execute(q(time_zone=NY, dimensions=["orders.id"], filter=["orders.ordered_at in '2024-12-31'"]))
+            resp = await engine.execute(q(time_zone=NY, dimensions=["orders.id"], filters=["orders.ordered_at in '2024-12-31'"]))
         assert {int(r["orders.id"]) for r in resp.data} == {1}
 
     async def test_datetimetz_returned_as_local_wall_clock(self, backend) -> None:
         async with tz_engine(backend) as engine:
             resp = await engine.execute(q(time_zone=TOKYO, dimensions=["orders.id", "orders.paid_at"],
-                                          filter=["orders.id = 3"]))
+                                          filters=["orders.id = 3"]))
         assert naive(by_id(resp, "orders.paid_at")[3]) == datetime(2025, 2, 1, 8, 30)
 
     @pytest.mark.parametrize("zone", ZONES)
@@ -92,7 +92,7 @@ class TestReadAsZoneWallClock:
         datasets = default_datasets(orders_dataset(field_zones={"ordered_at": TOKYO, "local_slot": "civil"}))
         async with tz_engine(backend, datasets=datasets) as engine:
             resp = await engine.execute(q(time_zone="UTC", dimensions=["orders.id", "orders.ordered_at"],
-                                          filter=["orders.id = 1"]))
+                                          filters=["orders.id = 1"]))
         assert naive(by_id(resp, "orders.ordered_at")[1]) == datetime(2024, 12, 31, 18, 30)
 
     async def test_civil_skips_the_datasource_zone(self, backend) -> None:
@@ -162,7 +162,7 @@ async def test_zoned_json_try_cast_is_converted_at_the_cast() -> None:
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_a_windowed_field_reads_converted_values(backend) -> None:
     lag = "lag(ordered_at) OVER (ORDER BY id)"
-    prior = field("prior_at", DataType.DATETIME, expression=ExpressionObject(dialects=[
+    prior = field("prior_at", DataType.DATETIME, expression=ExpressionObject(nonportable_dialects=[
         DialectEntry(dialect="SQLITE", expression=lag), DialectEntry(dialect="DUCKDB", expression=lag)]))
     async with tz_engine(backend, datasets=default_datasets(orders_dataset(extra_fields=[prior]))) as engine:
         resp = await engine.execute(q(time_zone=TOKYO, dimensions=["orders.id", "orders.prior_at"]))

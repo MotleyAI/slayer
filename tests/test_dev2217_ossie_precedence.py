@@ -192,7 +192,7 @@ MUTUAL_W = document_text(name="mutual", datasets=[
 async def test_a_filter_no_anchor_reaches_precedes_anchor_ambiguity(tmp_path: Path) -> None:
     """Row 16 before row 17: neither qualifying anchor reaches the filter's dataset."""
     async with sql_engine(tmp_path, sql=MUTUAL_W_SQL, documents=[MUTUAL_W]) as engine:
-        query = {"dimensions": ["x.v", {"field": "y.v", "alias": "y_v"}], "filter": "w.tag = 'a'"}
+        query = {"dimensions": ["x.v", {"field": "y.v", "alias": "y_v"}], "filters": ["w.tag = 'a'"]}
         await strict_error(engine, query, "E_UNSUPPORTED_FILTER_PATH")
 
 
@@ -211,9 +211,9 @@ def _diamond_chain(n: int) -> dict[str, SlayerDataset]:
     out: dict[str, SlayerDataset] = {}
 
     def add(name: str, keys: list[str], rels: list[DatasetRelationship]) -> None:
-        out[name] = SlayerDataset(name=name, sql_table=name, data_source="ds", relationships=rels, fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-            *(DatasetField(name=k, datatype=DataType.INTEGER) for k in keys)])
+        out[name] = SlayerDataset(name=name, source=name, data_source="ds", relationships=rels, fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER),
+            *(DatasetField(name=k, datatype=DataType.INTEGER) for k in keys)], primary_key=['id'])
 
     def to(target: str, key: str, cardinality: RelationshipCardinality) -> DatasetRelationship:
         return DatasetRelationship(to=target, name=f"{key}_{target}", from_columns=[key], to_columns=["id"],

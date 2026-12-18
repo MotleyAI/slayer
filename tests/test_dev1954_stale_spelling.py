@@ -43,7 +43,7 @@ def _with_query_backed(datasets: List[SlayerDataset]) -> List[SlayerDataset]:
         to="region_amounts", from_columns=["id"], to_columns=["customers__region_id"],
         cardinality=RelationshipCardinality.ONE_TO_ONE))
     regions.fields.append(DatasetField(name="qb_label", expression=ExpressionObject(
-        dialects=[DialectEntry(dialect=d, expression=f"region_amounts.{STALE}") for d in ("SQLITE", "DUCKDB")])))
+        nonportable_dialects=[DialectEntry(dialect=d, expression=f"region_amounts.{STALE}") for d in ("SQLITE", "DUCKDB")])))
     return [*datasets, SlayerDataset(
         name="region_amounts", data_source="test",
         source_queries=[orders_q(
@@ -276,7 +276,7 @@ class TestDownstreamStageStaleReference:
         assert stale_warnings(resp) == []
 
     async def test_one_warning_per_referencing_position(self, engine) -> None:
-        stage2 = _stage2(dim=f"s1.{STALE}", filter=[
+        stage2 = _stage2(dim=f"s1.{STALE}", filters=[
             f"s1.{STALE} = 'North' or s1.{STALE} = 'South'"])
         resp = await engine.execute([_stage1(), stage2])
         assert _amounts(resp=resp, key=f"s1.{CANON}") == {"North": 100.0, "South": 20.0}

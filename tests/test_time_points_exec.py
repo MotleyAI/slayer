@@ -181,7 +181,7 @@ class TestTemporalOperands:
         resp = await engine.execute(SlayerQuery.model_validate({
             "population": "ev", "dimensions": ["ev.code"],
             "metrics": [{"metric": "count(ev.*)", "alias": "n"}],
-            "filter": ["max(ev.ts) >= 'last month'"],
+            "filters": ["max(ev.ts) >= 'last month'"],
         }))
         latest = {c: max(ev_dt(i) for i in EV_TS if code_of(i) == c) for c in map(code_of, EV_TS)}
         expected = {c for c, t in latest.items() if t >= D(2026, 8, 1)}
@@ -195,7 +195,7 @@ class TestTemporalOperands:
     async def test_min_first_last_are_temporal(self, engine, filt, expected) -> None:
         resp = await engine.execute(SlayerQuery.model_validate({
             "population": "ev", "dimensions": ["ev.code"],
-            "metrics": [{"metric": "count(ev.*)", "alias": "n"}], "filter": [filt],
+            "metrics": [{"metric": "count(ev.*)", "alias": "n"}], "filters": [filt],
         }))
         assert {r["ev.code"] for r in resp.data} == expected
 
@@ -203,7 +203,7 @@ class TestTemporalOperands:
         resp = await engine.execute(SlayerQuery.model_validate({
             "population": "ev", "dimensions": ["ev.code"],
             "metrics": [{"metric": "count(ev.*)", "alias": "n"}],
-            "filter": ["max(ev.ts) < '2024-06'"],
+            "filters": ["max(ev.ts) < '2024-06'"],
         }))
         assert {r["ev.code"] for r in resp.data} == {"2025", "2025-Q1"}
 
@@ -217,7 +217,7 @@ class TestTemporalOperands:
     async def test_stage_column(self, engine) -> None:
         resp = await engine.execute(SlayerQuery.model_validate({
             "population": "daily", "metrics": [{"metric": "sum(daily.rev)", "alias": "r"}],
-            "filter": ["daily.ts = '2025-Q1'"],
+            "filters": ["daily.ts = '2025-Q1'"],
         }))
         assert resp.data[0]["r"] == pytest.approx(float(sum(ids_in(D(2025, 1, 1), D(2025, 4, 1)))))
 
@@ -274,7 +274,7 @@ class TestTypingErrors:
     async def test_temporal_aggregate_with_partition(self, engine) -> None:
         resp = await engine.execute(SlayerQuery.model_validate({
             "population": "ev", "dimensions": ["ev.id", "ev.code"],
-            "filter": ["max(ev.ts, partition_by=[ev.code]) >= 'last month'"],
+            "filters": ["max(ev.ts, partition_by=[ev.code]) >= 'last month'"],
         }))
         assert {r["ev.id"] for r in resp.data} == {i for i in ALL if code_of(i) == "y"}
 
@@ -414,6 +414,6 @@ class TestDateFunctionGrammar:
     async def test_minute_precision_instant_in_a_date_position(self, engine) -> None:
         resp = await engine.execute(SlayerQuery.model_validate({
             "population": "ev", "dimensions": ["ev.id", {"field": "date_add('2024-01-31 10:15', 1, 'month')", "alias": "v"}],
-            "filter": ["ev.id = 1"],
+            "filters": ["ev.id = 1"],
         }))
         assert bucket_text(resp.data[0]["v"]) == "2024-02-29 10:15:00"

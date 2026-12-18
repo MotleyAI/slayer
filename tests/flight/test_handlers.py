@@ -186,9 +186,9 @@ def _to_lines(name: str, order: str, line: str) -> DatasetRelationship:
 
 #: ``shipments`` holds two foreign keys onto ``lines``' composite key, the later name declared first.
 KEYS_DATASETS = [
-    SlayerDataset(name="lines", data_source=KEYS, sql_table="lines",
+    SlayerDataset(name="lines", data_source=KEYS, source="lines",
                   fields=[_int("order_id", primary_key=True), _int("line_no", primary_key=True)]),
-    SlayerDataset(name="shipments", data_source=KEYS, sql_table="shipments",
+    SlayerDataset(name="shipments", data_source=KEYS, source="shipments",
                   fields=[_int("id", primary_key=True), _int("order_id"), _int("line_no"), _int("ret_order_id"),
                           _int("ret_line_no")],
                   relationships=[_to_lines("ship_return", "ret_order_id", "ret_line_no"),

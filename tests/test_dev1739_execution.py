@@ -138,7 +138,7 @@ class TestFullTotalUnderHavingAndPagination:
     async def test_having_does_not_shrink_parent_total(self, exec_engine) -> None:
         resp = await exec_engine.execute(_q(
             dimensions=["orders.region", "orders.city"],
-            filter=["sum(orders.amount) > 30"],
+            filters=["sum(orders.amount) > 30"],
             metrics=[
                 QueryMetric(metric="sum(orders.amount)", alias="city_rev"),
                 QueryMetric(metric="sum(orders.amount, partition_by=orders.region)", alias="region_rev"),
@@ -184,7 +184,7 @@ class TestRowLevelFilterAppliesToTotal:
     async def test_row_filter_shrinks_partition_total(self, exec_engine) -> None:
         resp = await exec_engine.execute(_q(
             dimensions=["orders.region", "orders.city"],
-            filter=["orders.status == 'ok'"],
+            filters=["orders.status == 'ok'"],
             metrics=[
                 QueryMetric(metric="sum(orders.amount, partition_by=orders.region)", alias="region_rev"),
             ],
@@ -368,7 +368,7 @@ class TestCrossModelFilterRouting:
         least one North order (c1+c2 spend = 300), not the unfiltered 350."""
         resp = await exec_engine.execute(_q(
             dimensions=["customers.tier"],
-            filter=["orders.region == 'North'"],
+            filters=["orders.region == 'North'"],
             metrics=[
                 QueryMetric(metric="sum(customers.spend, partition_by=[])", alias="total"),
             ],
@@ -380,7 +380,7 @@ class TestCrossModelFilterRouting:
     async def test_target_reachable_filter_applies_to_total(self, exec_engine) -> None:
         resp = await exec_engine.execute(_q(
             dimensions=["customers.regions.name"],
-            filter=["customers.tier == 'gold'"],
+            filters=["customers.tier == 'gold'"],
             metrics=[
                 QueryMetric(metric="sum(customers.spend)", alias="sp"),
                 QueryMetric(metric="sum(customers.spend, partition_by=[])", alias="total"),

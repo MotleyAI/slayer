@@ -45,13 +45,14 @@ async def _engine(backend: str, *, tables: list[TableSpec], datasets: list[Slaye
 
 
 def _f(name: str, datatype: DataType = DataType.STRING, *, expression: str | None = None,
-       pk: bool = False, **extra: Any) -> DatasetField:
-    return DatasetField(name=name, datatype=datatype, expression=expression, primary_key=pk, **extra)
+       **extra: Any) -> DatasetField:
+    return DatasetField(name=name, datatype=datatype, expression=expression, **extra)
 
 
-def _ds(name: str, *fields: DatasetField, relationships: list[DatasetRelationship] | None = None) -> SlayerDataset:
-    return SlayerDataset(name=name, sql_table=name, data_source="test", fields=list(fields),
-                         relationships=relationships or [])
+def _ds(name: str, *fields: DatasetField, primary_key: list[str] | None = None,
+        relationships: list[DatasetRelationship] | None = None) -> SlayerDataset:
+    return SlayerDataset(name=name, source=name, data_source="test", fields=list(fields),
+                         primary_key=primary_key or [], relationships=relationships or [])
 
 
 def _rel(to: str, frm: str, to_col: str, *, name: str | None = None) -> DatasetRelationship:
@@ -77,15 +78,16 @@ _CAST_KEY = "CAST(cust_fk AS INT)"
 
 
 def _k_customers(*, computed_pk: bool = False) -> SlayerDataset:
-    pk = (_f("id", DataType.INTEGER, expression="CAST(customer_pk AS INT)", pk=True) if computed_pk
-          else _f("id", DataType.INTEGER, expression="customer_pk", pk=True))
-    return _ds("customers", pk, _f("name"), _f("credit", DataType.FLOAT))
+    pk = (_f("id", DataType.INTEGER, expression="CAST(customer_pk AS INT)") if computed_pk
+          else _f("id", DataType.INTEGER, expression="customer_pk"))
+    return _ds("customers", pk, _f("name"), _f("credit", DataType.FLOAT), primary_key=["id"])
 
 
 def _k_orders(key: DatasetField | None = None) -> SlayerDataset:
     key = key or _f("customer_key", DataType.INTEGER, expression=_CAST_KEY)
-    return _ds("orders", _f("id", DataType.INTEGER, expression="order_pk", pk=True), _f("cust_fk"), key,
+    return _ds("orders", _f("id", DataType.INTEGER, expression="order_pk"), _f("cust_fk"), key,
                _f("amount", DataType.FLOAT), _f("status"),
+               primary_key=["id"],
                relationships=[DatasetRelationship(to="customers", from_columns=[key.name], to_columns=["id"])])
 
 
@@ -166,8 +168,9 @@ class TestComputedKeys:
     @pytest.mark.parametrize("backend", BACKENDS)
     async def test_an_unresolvable_target_key_fails_closed_at_emission(self, backend: str) -> None:
         """Spec: models/join-keys › An unresolvable target key fails closed at emission."""
-        orders = _ds("orders", _f("id", DataType.INTEGER, expression="order_pk", pk=True),
+        orders = _ds("orders", _f("id", DataType.INTEGER, expression="order_pk"),
                      _f("cust_fk"), _f("amount", DataType.FLOAT),
+                     primary_key=["id"],
                      relationships=[DatasetRelationship(to="customers", from_columns=["cust_fk"],
                                                         to_columns=["cust_key"])])
         async with seeded_exec_engine(dialect=backend, seed=lambda p: seed_backend(backend, p, _K_TABLES),
@@ -202,24 +205,25 @@ _AMOUNT_BY_REFUND = {"small": 30.0, "large": 70.0}
 
 
 def _regions() -> SlayerDataset:
-    return _ds("regions", _f("region_id", pk=True), _f("name"))
+    return _ds("regions", _f("region_id"), _f("name"), primary_key=["region_id"])
 
 
 def _customers() -> SlayerDataset:
-    return _ds("customers", _f("customer_id", pk=True), _f("name"))
+    return _ds("customers", _f("customer_id"), _f("name"), primary_key=["customer_id"])
 
 
 def _refunds() -> SlayerDataset:
-    return _ds("refunds", _f("refund_id", pk=True), _f("label"))
+    return _ds("refunds", _f("refund_id"), _f("label"), primary_key=["refund_id"])
 
 
 def _returns() -> SlayerDataset:
-    return _ds("returns", _f("return_id", pk=True), _f("amount", DataType.FLOAT))
+    return _ds("returns", _f("return_id"), _f("amount", DataType.FLOAT), primary_key=["return_id"])
 
 
 def _orders(*relationships: DatasetRelationship) -> SlayerDataset:
-    return _ds("orders", _f("order_id", pk=True), _f("customer_id"), _f("region_id"), _f("refund_id"),
-               _f("a_id"), _f("b_id"), _f("amount", DataType.FLOAT), relationships=list(relationships))
+    return _ds("orders", _f("order_id"), _f("customer_id"), _f("region_id"), _f("refund_id"),
+               _f("a_id"), _f("b_id"), _f("amount", DataType.FLOAT), primary_key=["order_id"],
+               relationships=list(relationships))
 
 
 _AMT = {"metric": "sum(orders.amount)", "alias": "amt"}
@@ -315,13 +319,14 @@ _FLOOR_BY_NAME = {"ann": 1.0, "bob": 1.0, "cid": 2.0, "dan": 2.0, "eve": 2.0}
 
 
 def _employees() -> SlayerDataset:
-    return _ds("employees", _f("employee_id", pk=True), _f("name"), _f("department"), _f("manager_id"),
+    return _ds("employees", _f("employee_id"), _f("name"), _f("department"), _f("manager_id"),
+               primary_key=["employee_id"],
                relationships=[_rel("employees", "manager_id", "employee_id", name="manager"),
                               _rel("departments", "department", "department")])
 
 
 def _departments() -> SlayerDataset:
-    return _ds("departments", _f("department", pk=True), _f("floor", DataType.INTEGER))
+    return _ds("departments", _f("department"), _f("floor", DataType.INTEGER), primary_key=["department"])
 
 
 _COUNT = {"metric": "count(employees.*)", "alias": "n"}

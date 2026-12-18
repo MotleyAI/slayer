@@ -66,9 +66,9 @@ GRIDS = ("CREATE TABLE grids (id INTEGER, grid INTEGER[][])", "INSERT INTO grids
 
 class TestOpaqueElements:
     async def test_never_profiled(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        grids = SlayerDataset(name="grids", sql_table="grids", data_source="test", fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name="grid", datatype=DataType.ARRAY, element_type=DataType.OPAQUE)])
+        grids = SlayerDataset(name="grids", source="grids", data_source="test", fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER),
+            DatasetField(name="grid", datatype=DataType.ARRAY, element_type=DataType.OPAQUE)], primary_key=['id'])
         async with contractors_engine(datasets=[contractors_dataset(), grids], extra=GRIDS) as e:
             grid, _, log = await _profile(e, "grid", monkeypatch, dataset=grids)
         assert log == []

@@ -86,10 +86,10 @@ def recent_table(*, today: date) -> TableSpec:
 
 def orders_dataset(*, data_source: str = "test") -> SlayerDataset:
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source=data_source,
+        name="orders", source="orders", data_source=data_source,
         default_time_dimension="created_at",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="order_date", datatype=DataType.DATE),
             DatasetField(name="created_at", datatype=DataType.DATETIME),
@@ -99,29 +99,29 @@ def orders_dataset(*, data_source: str = "test") -> SlayerDataset:
             DatasetField(name="sla_days", datatype=DataType.FLOAT),
             DatasetField(name="is_paid", datatype=DataType.BOOLEAN),
             DatasetField(name="raw_dt"),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
     )
 
 
 def customers_dataset(*, data_source: str = "test") -> SlayerDataset:
     return SlayerDataset(
-        name="customers", sql_table="customers", data_source=data_source,
+        name="customers", source="customers", data_source=data_source,
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING),
             DatasetField(name="signup_date", datatype=DataType.DATE),
-        ],
+        ], primary_key=['id'],
     )
 
 
 def recent_dataset(*, data_source: str = "test") -> SlayerDataset:
     return SlayerDataset(
-        name="recent", sql_table="recent", data_source=data_source,
+        name="recent", source="recent", data_source=data_source,
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="created_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -164,15 +164,15 @@ DT = TableSpec(
 
 def dt_dataset(*, data_source: str = "test") -> SlayerDataset:
     return SlayerDataset(
-        name="dt", sql_table="dt", data_source=data_source,
+        name="dt", source="dt", data_source=data_source,
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="d1", datatype=DataType.DATE),
             DatasetField(name="d2", datatype=DataType.DATE),
             DatasetField(name="t1", datatype=DataType.DATETIME),
             DatasetField(name="t2", datatype=DataType.DATETIME),
             DatasetField(name="n", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -495,7 +495,7 @@ async def check_server_scenarios(engine: SlayerQueryEngine) -> None:
 
     async def count(filt: str, model: str = "orders") -> int:
         resp = await engine.execute(SlayerQuery.model_validate({
-            "population": model, "metrics": [{"metric": f"count({model}.*)", "alias": "n"}], "filter": [filt]}))
+            "population": model, "metrics": [{"metric": f"count({model}.*)", "alias": "n"}], "filters": [filt]}))
         return int(resp.data[0]["n"])
 
     assert await count("created_at >= date_add(current_date(), -30, 'day')", model="recent") == 1

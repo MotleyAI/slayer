@@ -163,7 +163,7 @@ class TestExtensionColumnPartition:
 # --------------------------------------------------------------------------- #
 class TestBandFilterAndOrder:
     async def test_filter_on_band_keeps_only_that_band(self, exec_engine) -> None:
-        resp = await exec_engine.execute(_flagship(filter=["band == 1"]))
+        resp = await exec_engine.execute(_flagship(filters=["band == 1"]))
         by = {(r["orders.region"], int(r["band"])): float(r["band_total"])
               for r in resp.data}
         assert by == {("EU", 1): pytest.approx(16000.0),
@@ -172,7 +172,7 @@ class TestBandFilterAndOrder:
     async def test_band_filter_composes_with_base_row_filter(self, exec_engine) -> None:
         # region == 'EU' is an independent base-row filter; it drops US but does
         # not change any EU city's cross-5000 banding.
-        resp = await exec_engine.execute(_flagship(filter=["band == 1", "orders.region == 'EU'"]))
+        resp = await exec_engine.execute(_flagship(filters=["band == 1", "orders.region == 'EU'"]))
         by = {(r["orders.region"], int(r["band"])): float(r["band_total"])
               for r in resp.data}
         assert by == {("EU", 1): pytest.approx(16000.0)}
@@ -181,7 +181,7 @@ class TestBandFilterAndOrder:
         # status == 'ok' drops Berlin's 4000 'hold' row, so Berlin's city total
         # falls to 5000 (NOT > 5000) -> band 0. Only Paris (EU) and NULL (US)
         # remain band 1.
-        resp = await exec_engine.execute(_flagship(filter=["band == 1", "orders.status == 'ok'"]))
+        resp = await exec_engine.execute(_flagship(filters=["band == 1", "orders.status == 'ok'"]))
         by = {(r["orders.region"], int(r["band"])): float(r["band_total"])
               for r in resp.data}
         assert by == {("EU", 1): pytest.approx(7000.0),

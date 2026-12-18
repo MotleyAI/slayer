@@ -149,15 +149,15 @@ class TestBooleanDefaults:
 
 def _facade_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="facts", sql_table="facts", data_source="test", default_time_dimension="at",
+        name="facts", source="facts", data_source="test", default_time_dimension="at",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="flag", datatype=DataType.BOOLEAN),
             DatasetField(name="qty", datatype=DataType.INTEGER),
             DatasetField(name="price", datatype=DataType.FLOAT),
             DatasetField(name="label", datatype=DataType.STRING),
             DatasetField(name="at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
         aggregations=[Aggregation(name="wsum", expression="SUM({value})")],
     )
 
@@ -176,7 +176,7 @@ class TestFacadeAgreement:
     async def test_every_aggregate_type_matches_engine(self) -> None:
         model = _facade_dataset()
         planned: dict[str, DataType] = {}
-        for col in (c for c in model.fields if not c.primary_key):  # the plan refuses aggregating a key
+        for col in (c for c in model.fields if c.name not in model.primary_key):  # the plan refuses aggregating a key
             assert col.datatype is not None
             custom = {"wsum"} if col.datatype in (DataType.BOOLEAN, DataType.INTEGER, DataType.FLOAT) else set()
             for agg in sorted(set(DEFAULT_AGGREGATIONS_BY_TYPE[col.datatype]) | custom):

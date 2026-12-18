@@ -28,13 +28,13 @@ ROWS = (
 
 def _store(base: Path) -> FacadeStore:
     values = ", ".join(f"({i}, {r}, '{o}', '{d}', '{s}')" for i, (r, o, d, s) in enumerate(ROWS, start=1))
-    orders = SlayerDataset(name="orders", data_source="jaffle", sql_table="orders", fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+    orders = SlayerDataset(name="orders", data_source="jaffle", source="orders", fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER),
         DatasetField(name="revenue", datatype=DataType.FLOAT),
         DatasetField(name="ordered_at", datatype=DataType.DATETIME),
         DatasetField(name="delivered_at", datatype=DataType.DATE),
         DatasetField(name="status", datatype=DataType.STRING),
-    ])
+    ], primary_key=['id'])
     return build_store(base, datasets=[orders], statements=[
         "CREATE TABLE orders(id INT, revenue DOUBLE, ordered_at TIMESTAMP, delivered_at DATE, status VARCHAR)",
         f"INSERT INTO orders VALUES {values}"])

@@ -31,6 +31,7 @@ from slayer.core.enums import (
 )
 from slayer.core.errors import (
     AggregationFilterError,
+    ArrayAggUnsupportedError,
     AmbiguousRelationshipPathError,
     AmbiguousReferenceError,
     AssociationError,
@@ -64,6 +65,7 @@ from slayer.core.granularity import CustomGranularity, Granularity, nests_into, 
 from slayer.core.window_duration import parse_window_duration
 from slayer.core.keys import (
     Phase,
+    filters_rows,
     is_row_leaf,
     WindowKey,
     window_operand_grain,
@@ -1256,8 +1258,16 @@ def check_time_dimension_field(
     is_expression: bool = False,
     zone: Optional[str] = None,
     bucketed_zones: Sequence[Tuple[str, str]] = (),
+    time_role: bool = False,
 ) -> None:
     """A time dimension must be temporal (DATE / TIMESTAMP); every bucketed leaf — stage, query-backed cache, or hand-set ``DatasetField.granularity`` — re-buckets only to the same or a nesting-coarser granularity (closure Axiom 9). One message for all three origins."""
+    if field_type not in TEMPORAL_DATATYPES and time_role and not is_expression:
+        raise TimeDimensionFieldError(
+            summary=f"Field {name!r} has the time role (dimension.is_time) but no calendar type ({field_type}); a time "
+            f"dimension needs a Date or DateTime field.",
+            location=f"time dimension {name!r}",
+            suggestion=f"Define a Date field over {name!r} (e.g. an expression building the date) and bucket that.",
+        )
     if field_type not in TEMPORAL_DATATYPES:
         kind = "expression" if is_expression else "field"
         raise TimeDimensionFieldError(
@@ -1626,7 +1636,7 @@ def _binding_variables(variables: DateVariables, *, key: TimePointCmpKey, field:
     quoted = [False] * len(field)
     wanted = (normal_op(key.op), key.point.strip(), key.literal_on_left)
     names = {n for (parts, *rest), bound in variables.items() if tuple(rest) == wanted
-             and match_path(parts=field, declared=[".".join(parts)], quoted=quoted) is not None for n in bound}
+             and match_path(parts=field, declared=[parts], quoted=quoted) is not None for n in bound}
     return tuple(sorted(names))
 
 
@@ -2070,7 +2080,8 @@ _WRITTEN_OPS: Mapping[str, str] = MappingProxyType({"==": "=", "!=": "<>"})
 #: The aggregations a list-valued source takes.
 _LIST_SOURCE_AGGREGATIONS = frozenset({"count", "count_distinct"})
 _KIND_FAMILIES: Mapping[TypeKind, str] = MappingProxyType({
-    TypeKind.TEXT: "text", TypeKind.INT: "number", TypeKind.DOUBLE: "number", TypeKind.BOOLEAN: "boolean",
+    TypeKind.TEXT: "text", TypeKind.INT: "number", TypeKind.DECIMAL: "number", TypeKind.DOUBLE: "number",
+    TypeKind.BOOLEAN: "boolean",
     TypeKind.DATE: "time", TypeKind.TIMESTAMP: "time",
 })
 _TYPE_FAMILIES: Mapping[DataType, str] = MappingProxyType({
@@ -2103,6 +2114,9 @@ def _list_display(key: object) -> str:
 
 def _check_native_lists(key: ValueKey, *, typing: ListTyping) -> None:
     construct = _list_construct(key, typing=typing)
+    if construct is not None and not typing.native_lists and isinstance(key, AggregateKey) and filters_rows(key):
+        raise ArrayAggUnsupportedError(database=typing.database, argument=_operand_display(key.source),
+                                       native_lists=False)
     if construct is not None and not typing.native_lists:
         raise ListTypeError(
             summary=f"{construct} needs a database with native lists; {typing.database} has none.",
@@ -2353,13 +2367,14 @@ def canonical_list_dimension(key: ValueKey, *, typing: ListTyping, will_group_by
 
 
 def _numbers_as_doubles(left: ValueKey, right: ValueKey, *, typing: ListTyping) -> Tuple[ValueKey, ValueKey]:
-    """An INT list compared with a DOUBLE list is read as a DOUBLE list."""
+    """An INT or DECIMAL list compared with a DOUBLE list is read as a DOUBLE list."""
     types = typing.element(left), typing.element(right)
-    if {kind_of(t) for t in types} != {TypeKind.INT, TypeKind.DOUBLE}:
+    kinds = {kind_of(t) for t in types}
+    if len(kinds) != 2 or TypeKind.DOUBLE not in kinds or not kinds <= {TypeKind.INT, TypeKind.DECIMAL, TypeKind.DOUBLE}:
         return left, right
     widened = [
         CastKey(source=k, type_text="DOUBLE[]", data_type=DataType.ARRAY, element_type=DataType.FLOAT)
-        if t is DataType.INTEGER else k
+        if kind_of(t) is not TypeKind.DOUBLE else k
         for k, t in zip((left, right), types)
     ]
     return widened[0], widened[1]

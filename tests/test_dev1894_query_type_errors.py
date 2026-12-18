@@ -54,16 +54,16 @@ def _m(metric: str, alias: str) -> QueryMetric:
 
 def _orders(*, extra_fields: Tuple[DatasetField, ...] = (), **kw) -> SlayerDataset:
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source="test",
+        name="orders", source="orders", data_source="test",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="status", datatype=DataType.STRING),
             DatasetField(name="amount", datatype=DataType.FLOAT),
             DatasetField(name="revenue", datatype=DataType.FLOAT),
             DatasetField(name="profit", datatype=DataType.FLOAT),
             DatasetField(name="created_at", datatype=DataType.DATETIME),
             *extra_fields,
-        ],
+        ], primary_key=['id'],
         **kw,
     )
 
@@ -71,9 +71,9 @@ def _orders(*, extra_fields: Tuple[DatasetField, ...] = (), **kw) -> SlayerDatas
 def _widgets() -> SlayerDataset:
     """A dataset no join path reaches from ``orders``."""
     return SlayerDataset(
-        name="widgets", sql_table="widgets", data_source="test",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                DatasetField(name="weight", datatype=DataType.FLOAT)],
+        name="widgets", source="widgets", data_source="test",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                DatasetField(name="weight", datatype=DataType.FLOAT)], primary_key=['id'],
     )
 
 
@@ -164,13 +164,13 @@ FAMILY_CASES = [
     ("position-typing",
      lambda: (SlayerQuery(
          population="orders", time_dimensions=_MONTH, metrics=[QueryMetric(metric="count(orders.*)")],
-         filter=["widgets.weight > count(orders.*)"],
+         filters=["widgets.weight > count(orders.*)"],
      ), [_orders(), _widgets()]),
      PositionTypingError, None, True),
     ("raw-rows",
      lambda: (SlayerQuery(
          population="orders", dimensions=[QueryDimension(field="orders.status")],
-         filter=["sum(orders.amount) > 100"], distinct_dimension_values=False,
+         filters=["sum(orders.amount) > 100"], distinct_dimension_values=False,
      ), [_orders()]),
      DistinctDimensionValuesError, "filter 'sum(orders.amount) > 100'", True),
     ("time-dimension-column",

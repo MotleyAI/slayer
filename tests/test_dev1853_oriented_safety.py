@@ -14,31 +14,30 @@ from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
 from slayer.engine.cardinality.relationship_safety import safe_reachable
 
 
-def _dataset(name, cols, relationships=None):
-    return SlayerDataset(name=name, data_source="ds", sql_table=name,
-                       fields=cols, relationships=relationships or [])
+def _dataset(name, cols, relationships=None, *, primary_key=None):
+    return SlayerDataset(name=name, data_source="ds", source=name,
+                       fields=cols, relationships=relationships or [], primary_key=primary_key or [])
 
 
 def _pair(*, declare, cardinality, customers_id_pk):
     """orders↔customers with one edge; cardinality read orders→customers."""
-    customer_cols = [DatasetField(name="id", primary_key=customers_id_pk),
-                     DatasetField(name="name")]
-    order_cols = [DatasetField(name="id", primary_key=True),
-                  DatasetField(name="customer_id")]
+    customer_cols = [DatasetField(name="id"), DatasetField(name="name")]
+    customer_pk = ["id"] if customers_id_pk else []
+    order_cols = [DatasetField(name="id"), DatasetField(name="customer_id")]
     if declare == "forward":
         orders = _dataset("orders", order_cols, [
             DatasetRelationship(to="customers",
                       from_columns=["customer_id"], to_columns=["id"],
                       cardinality=cardinality),
-        ])
-        customers = _dataset("customers", customer_cols)
+        ], primary_key=["id"])
+        customers = _dataset("customers", customer_cols, primary_key=customer_pk)
     else:
-        orders = _dataset("orders", order_cols)
+        orders = _dataset("orders", order_cols, primary_key=["id"])
         customers = _dataset("customers", customer_cols, [
             DatasetRelationship(to="orders",
                       from_columns=["id"], to_columns=["customer_id"],
                       cardinality=invert_cardinality(cardinality)),
-        ])
+        ], primary_key=customer_pk)
     return {"orders": orders, "customers": customers}
 
 
@@ -102,16 +101,17 @@ class TestSafeReachableBidirectional:
                               datasets_by_name=models) is False
 
     def test_two_hop_path_mixing_orientations(self) -> None:
-        orders = _dataset("orders", [DatasetField(name="id", primary_key=True),
-                                   DatasetField(name="customer_id")])
+        orders = _dataset("orders", [DatasetField(name="id"), DatasetField(name="customer_id")],
+                          primary_key=["id"])
         customers = _dataset(
             "customers",
-            [DatasetField(name="id", primary_key=True), DatasetField(name="region_id")],
+            [DatasetField(name="id"), DatasetField(name="region_id")],
             [DatasetRelationship(to="orders", from_columns=["id"], to_columns=["customer_id"],
                        cardinality=RelationshipCardinality.ONE_TO_MANY),
              DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
+            primary_key=["id"],
         )
-        regions = _dataset("regions", [DatasetField(name="id", primary_key=True)])
+        regions = _dataset("regions", [DatasetField(name="id")], primary_key=["id"])
         models = {"orders": orders, "customers": customers, "regions": regions}
         # orders → customers is the inverted (proven) hop, then forward to regions.
         assert safe_reachable(root=models["orders"],
@@ -121,12 +121,13 @@ class TestSafeReachableBidirectional:
     def test_named_edge_token_is_walkable(self) -> None:
         orders = _dataset(
             "orders",
-            [DatasetField(name="id", primary_key=True), DatasetField(name="bill_id")],
+            [DatasetField(name="id"), DatasetField(name="bill_id")],
             [DatasetRelationship(to="customers", from_columns=["bill_id"], to_columns=["id"],
                        cardinality=RelationshipCardinality.MANY_TO_ONE,
                        name="billing_customer")],
+            primary_key=["id"],
         )
-        customers = _dataset("customers", [DatasetField(name="id", primary_key=True)])
+        customers = _dataset("customers", [DatasetField(name="id")], primary_key=["id"])
         models = {"orders": orders, "customers": customers}
         assert safe_reachable(root=models["orders"], path=("billing_customer",),
                               datasets_by_name=models) is True

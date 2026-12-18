@@ -194,7 +194,7 @@ class TestConformingSurfaces:
         )), "orders.region", "orders.city")
         query = q(
             dimensions=["orders.region", "orders.city"],
-            filter=[f"{METRIC_DIFF} > 0"],
+            filters=[f"{METRIC_DIFF} > 0"],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")],
         )
         resp = await engine.execute(query)
@@ -220,7 +220,7 @@ class TestConformingSurfaces:
         )), "orders.region", "orders.city")
         resp = await engine.execute(q(
             dimensions=["orders.region", "orders.city"],
-            filter=[f"{METRIC_DIFF} > 0"],
+            filters=[f"{METRIC_DIFF} > 0"],
             metrics=measures,
         ))
         by = rows_by(resp, "orders.region", "orders.city")

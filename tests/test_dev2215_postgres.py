@@ -76,7 +76,7 @@ async def test_extraction_equals_its_date_part_twin(pg: tuple[SlayerQueryEngine,
 
 async def test_week_is_the_iso_week_number(pg: tuple[SlayerQueryEngine, DatasourceConfig]) -> None:
     engine, _ = pg
-    assert ids(await engine.execute(q(dimensions=["orders.id"], filter=["week(orders.created_at) = 1"]))) == {3}
+    assert ids(await engine.execute(q(dimensions=["orders.id"], filters=["week(orders.created_at) = 1"]))) == {3}
 
 
 async def test_first_last_never_pick_a_null_key(pg: tuple[SlayerQueryEngine, DatasourceConfig]) -> None:

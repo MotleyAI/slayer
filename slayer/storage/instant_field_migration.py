@@ -1,5 +1,5 @@
-"""SlayerModel v31 / v34: a stored ``DateTime`` field over a column type holding instants (BigQuery ``TIMESTAMP`` from
-v31, Spark ``TIMESTAMP`` from v34) loads as ``DateTimeTz``. The datasource type decides, so the work runs in the storage
+"""SlayerModel v31 / v37: a stored ``DateTime`` field over a column type holding instants (BigQuery ``TIMESTAMP`` from
+v31, Spark ``TIMESTAMP`` from v37) loads as ``DateTimeTz``. The datasource type decides, so the work runs in the storage
 load path."""
 
 from typing import Any
@@ -9,7 +9,7 @@ from slayer.sql.dialects import dialect_for_ds_type
 from slayer.storage.migrations import register_migration, stamp_stored
 
 #: The newest version a dialect's ``instant_fields_since`` names: a stored dataset below it may need typing.
-INSTANT_FIELD_VERSION = 34
+INSTANT_FIELD_VERSION = 37
 
 
 def _typed(field: Any, *, is_instant: Any) -> Any:
@@ -51,7 +51,7 @@ def _dataset_v30_to_v31(data: dict) -> dict:
     return data
 
 
-@register_migration(entity="SlayerModel", source_version=33, stored_only=True)
-def _dataset_v33_to_v34(data: dict) -> dict:
+@register_migration(entity="SlayerModel", source_version=36, stored_only=True)
+def _dataset_v36_to_v37(data: dict) -> dict:
     """Per-doc no-op; ``typed_instant_fields`` runs in the storage load path."""
     return data

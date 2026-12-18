@@ -158,13 +158,15 @@ class ValueSlot(BaseModel):
 
     @property
     def cast_type(self) -> Optional[DataType]:
-        """Return only casts that preserve the inferred database value; a declared Decimal keeps an exact value, and an
-        inferred timestamp is already one (a cast could only narrow its precision or drop its zone). A declared
+        """Return only casts that preserve the inferred database value; a Decimal is carried as it is (never cast), and
+        an inferred timestamp is already one (a cast could only narrow its precision or drop its zone). A declared
         coercion is its own key's cast."""
-        if self.type is DataType.ARRAY or (self.type is DataType.DECIMAL and self.preserve_native_type):
+        if self.type is DataType.ARRAY:
             return None
         if isinstance(self.key, CastKey) and self.key.declared:
             return None
+        if self.type is DataType.DECIMAL:
+            return DataType.DECIMAL
         if not self.type_is_explicit and (
             self.preserve_native_type
             or (self.type == DataType.INTEGER and self.phase != Phase.ROW)
@@ -196,15 +198,6 @@ class ProjectionColumn(BaseModel):
     alias: str
     label: Optional[str] = None
     description: Optional[str] = None
-
-
-class SrcFilterRewrite(BaseModel):
-    """A ROW filter whose CTE-local form keeps only its population half (frame bounds dropped)."""
-
-    model_config = ConfigDict(arbitrary_types_allowed=True)
-
-    filter_id: BoundFilterId
-    expression: BoundExpr
 
 
 class RankedGrainMember(BaseModel):
@@ -463,7 +456,6 @@ class TrailingWindowProducerKernel(BaseModel):
     bucket_slot_id: SlotId
     #: ROW filters inherited into ``_src`` — frame bounds excluded.
     src_where_filter_ids: List[BoundFilterId] = Field(default_factory=list)
-    src_filter_rewrites: List["SrcFilterRewrite"] = Field(default_factory=list)
     #: Set for a windowed ``first``/``last``: the field ``_src`` ranks by within
     #: the interval (``_w_rank``); the outer picks rank 1 per bucket.
     ranking_time_key: Optional[ValueKey] = None
@@ -741,10 +733,8 @@ class PlannedQuery(BaseModel):
     regroup_attach_plans: List["RegroupAttachPlan"] = Field(default_factory=list)
     combined_expression_slots: List[ValueSlot] = Field(default_factory=list)
     transform_layers: List[TransformLayer] = Field(default_factory=list)
-    # Typed filter conjuncts over hidden slots; the first ``n_date_range_masks``
-    # are synthesized date-range bounds.
+    # Typed filter conjuncts over hidden slots.
     masks: List[MaskEntry] = Field(default_factory=list)
-    n_date_range_masks: int = Field(default=0, ge=0)
     projection: List[SlotId] = Field(default_factory=list)
     #: ``projection``'s columns with their per-column metadata; derived bare when a plan is built without them.
     columns: List[ProjectionColumn] = Field(default_factory=list)
@@ -846,6 +836,15 @@ class PlannedQuery(BaseModel):
                 f"projection columns {[(c.slot_id, c.alias) for c in self.columns]!r} disagree with the "
                 f"projection's slot aliases {expected!r}",
             )
+        return self
+
+    @model_validator(mode="after")
+    def _order_slots_unique(self) -> "PlannedQuery":
+        """``order`` names each slot at most once (a repeated ORDER BY term is invalid on some dialects)."""
+        ids = [e.slot_id for e in self.order]
+        repeated = sorted({sid for sid in ids if ids.count(sid) > 1})
+        if repeated:
+            raise ValueError(f"order repeats slot(s) {repeated}")
         return self
 
     @model_validator(mode="after")

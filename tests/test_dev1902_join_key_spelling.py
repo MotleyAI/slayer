@@ -10,7 +10,7 @@ import pytest
 
 from slayer.core.enums import DataType, RelationshipCardinality
 from slayer.core.errors import RelationshipKeyError
-from slayer.core.relationship_walker import edges_between, provably_to_one, unique_key_sets
+from slayer.core.relationship_walker import edges_between, provably_to_one
 from slayer.core.keys import FieldKey, Grain
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
 from slayer.core.query import QueryMetric, SlayerQuery
@@ -118,7 +118,7 @@ class TestExecutedRenamedKeys:
         resp = await all_renamed.execute(_query(
             population="customers",
             metrics=[QueryMetric(metric="sum(customers.credit)", alias="cr")],
-            filter=["orders.status = 'new'"]))
+            filters=["orders.status = 'new'"]))
         (row,) = resp.data
         value = next(v for k, v in row.items() if k.endswith("cr"))
         assert float(value) == pytest.approx(CREDIT_WITH_NEW_ORDER)
@@ -153,8 +153,8 @@ class TestProfilingSql:
 
 
 class TestJoinSafetyLogicalSpace:
-    def test_unique_key_sets_are_column_names(self):
-        assert unique_key_sets(customers_dataset()) == [["id"]]
+    def test_key_sets_are_field_names(self):
+        assert customers_dataset().key_sets == [["id"]]
 
     def test_renamed_target_pk_proves_to_one(self):
         orders, customers = orders_dataset(), customers_dataset()
@@ -182,12 +182,12 @@ class TestJoinSafetyLogicalSpace:
     def test_fk_seed_ignores_a_physical_spelling_match(self):
         # A grain leaf spelled like the FK's physical column names no field.
         hub = SlayerDataset(
-            name="hub", data_source="test", sql_table="hub",
+            name="hub", data_source="test", source="hub",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="region_fk", expression="region_code", datatype=DataType.INTEGER),
                 DatasetField(name="region_id", expression="region_fk", datatype=DataType.INTEGER),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="regions",
                              from_columns=["region_id"], to_columns=["id"])],
         )

@@ -24,12 +24,12 @@ def _datasets() -> list[SlayerDataset]:
         name="wsum", expression="SUM({value} * {weight})", params=[AggregationParam(name="weight", sql="quantity")],
     ))
     models.append(SlayerDataset(
-        name="order_facts", sql_table="orders", data_source="test",
+        name="order_facts", source="orders", data_source="test",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="accounts", from_columns=["customer_id"], to_columns=["id"])],
     ))
     return models

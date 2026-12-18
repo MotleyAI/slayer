@@ -14,13 +14,13 @@ from tests._engine_helpers import _engine_generate
 
 def _ev_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="ev", sql_table="ev", data_source="test", default_time_dimension="ts",
+        name="ev", source="ev", data_source="test", default_time_dimension="ts",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="ts", datatype=DataType.DATETIME),
             DatasetField(name="d", datatype=DataType.DATE),
             DatasetField(name="v", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -123,7 +123,7 @@ async def test_bigquery_bucket_comparisons_keep_the_bucket_type(
 ) -> None:
     # BigQuery compares none of DATE / DATETIME / TIMESTAMP with another; a bucket meets its neighbour in its own type.
     model = _ev_dataset()
-    model.fields.append(DatasetField(name="d_expr", expression=ExpressionObject(dialects=[DialectEntry(dialect="BIGQUERY", expression="DATE(ts)")]), datatype=DataType.DATE))
+    model.fields.append(DatasetField(name="d_expr", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="BIGQUERY", expression="DATE(ts)")]), datatype=DataType.DATE))
     sql = await _engine_generate(query=SlayerQuery.model_validate({
         "population": "ev",
         "time_dimensions": [{"field": dim, "granularity": "month"}],

@@ -17,8 +17,8 @@ from tests._osi_export_fixtures import (
     BASIC_METRICS, DATASOURCE, PG_DDL, col, customers, slayer_metric, orders, orders_fields, to_customers, visits,
 )
 from tests._osi_export_helpers import (
-    Env, all_metrics, carries, dataset, export, export_datasets, expression_sql, field, make_env, metric, reimport,
-    relationships, rows, run_sql, same_sql, save,
+    Env, all_metrics, carries, dataset, export, export_datasets, expression_sql, field, make_env, metric, metric_sql,
+    reimport, relationships, rows, run_sql, same_sql, save,
 )
 from tests._pg_helpers import pg_database
 
@@ -120,7 +120,7 @@ async def test_percentile_on_sqlite_is_standard(tmp_path: Path) -> None:
 
 
 def _paid_metric_sql(document: dict[str, Any], *, target: str) -> str:
-    return expression_sql(metric(dataset(document, "orders"), "paid") or {}, target=target)
+    return metric_sql(metric(dataset(document, "orders"), "paid") or {}, target=target)
 
 
 @pytest.mark.parametrize("dialect", ["duckdb", "sqlite"])
@@ -145,7 +145,7 @@ async def test_approximate_distinct_count_is_dialect_only(env) -> None:
     approx = metric(dataset(result.document, "orders"), "approx")
     assert approx is not None
     assert "sql" not in approx["expression"]
-    [entry] = approx["expression"]["dialects"]
+    [entry] = approx["expression"]["nonportable_dialects"]
     assert entry["dialect"] == "DUCKDB"
     assert "approx_count_distinct" in entry["expression"].lower()
 
@@ -154,7 +154,7 @@ async def test_dialect_only_metric_over_another_model_lands_on_that_model(env) -
     model = orders(metrics=[slayer_metric("approx_segments", "count_distinct_approx(customers.segment)")])
     result = await export_datasets(env, customers(), model)
     entries = [d for m in dataset(result.document, "customers").get("metrics") or []
-               for d in m["expression"].get("dialects") or []]
+               for d in m["expression"].get("nonportable_dialects") or []]
     assert any("approx_count_distinct" in d["expression"].lower() for d in entries)
 
 
@@ -217,7 +217,7 @@ async def test_portable_field_expression(env) -> None:
     gross = field(dataset((await export_datasets(env, customers(), model)).document, "orders"), "gross")
     assert gross is not None
     assert same_sql(gross["expression"]["sql"], "price * quantity")
-    assert "dialects" not in gross["expression"]
+    assert "nonportable_dialects" not in gross["expression"]
 
 
 async def test_dialect_only_field_expression(tmp_path: Path) -> None:
@@ -226,11 +226,11 @@ async def test_dialect_only_field_expression(tmp_path: Path) -> None:
     storage = YAMLStorage(base_dir=str(store))
     await storage.save_datasource(DatasourceConfig(name=DATASOURCE, type="postgres", host="127.0.0.1", port=1,
                                                    database="none"))
-    model = orders(fields=[*orders_fields(), DatasetField(name="month_label", datatype=DataType.STRING, expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="to_char(ordered_on, 'YYYY-MM')")]))],
+    model = orders(fields=[*orders_fields(), DatasetField(name="month_label", datatype=DataType.STRING, expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="to_char(ordered_on, 'YYYY-MM')")]))],
                    relationships=[], metrics=BASIC_METRICS)
     await storage.save_dataset(model, _validate=False)
     label = field(dataset((await export(pg)).document, "orders"), "month_label")
     assert label is not None
     assert "sql" not in label["expression"]
-    assert label["expression"]["dialects"] == [{"dialect": "POSTGRES", "expression": "to_char(ordered_on, 'YYYY-MM')"}]
+    assert label["expression"]["nonportable_dialects"] == [{"dialect": "POSTGRES", "expression": "to_char(ordered_on, 'YYYY-MM')"}]
 

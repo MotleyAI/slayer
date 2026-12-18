@@ -19,9 +19,8 @@ import duckdb
 import yaml
 from pydantic import BaseModel, ConfigDict
 
-from tests._ossie_case_scripts import QUERY
 from tests._ossie_gate import Declared, expand, logical_problem
-from tests._ossie_gate_fixtures import QUERY_MODELS, Placement, Table, query_fixture, seed_statements
+from tests._ossie_gate_fixtures import Placement, Table, model_text, query_fixture, seed_statements
 from tests._ossie_gate_suite import GENERATED_FAMILY_STATES
 
 FAMILIES = ("single", "inner", "left", "right", "full", "cross", "self", "range", "fan-out", "self-full",
@@ -65,7 +64,7 @@ def read_model(text: str) -> RefModel:
         metrics={m["name"]: m["expression"]["sql"] for m in d.get("metrics") or []}) for d in doc["datasets"]})
 
 
-SCOTT = read_model((QUERY / QUERY_MODELS["scott"]).read_text(encoding="utf-8"))
+SCOTT = read_model(model_text("scott_model"))
 
 
 # --------------------------------------------------------------------------- #

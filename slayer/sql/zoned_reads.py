@@ -128,6 +128,8 @@ def read_column(column: exp.Column, *, site: ReadSite, dialect: SqlDialect, sett
     if (field is not None and field.datatype is DataType.TIME
             and site.dataset.name not in setting.stages):
         return dialect.read_time_of_day(column)  # no zone: a time of day is never converted
+    if field is not None and field.datatype is DataType.DECIMAL and site.dataset.name not in setting.stages:
+        return dialect.read_decimal(_plain_read(column, site=site, dialect=dialect, setting=setting))
     instant = field is not None and dialect.holds_instant(datatype=field.datatype, db_type=field.db_type)
     zone = dialect.time_zone
     if zone is None or site.context == STORED:
@@ -151,6 +153,14 @@ def read_column(column: exp.Column, *, site: ReadSite, dialect: SqlDialect, sett
     if source == zone and site.dataset.name in setting.stages:
         return column  # a stage output already in this zone
     return dialect.convert_zone(column, source=ZoneInfo(source), target=ZoneInfo(zone))
+
+
+def _plain_read(column: exp.Column, *, site: ReadSite, dialect: SqlDialect, setting: ZoneSetting) -> Expression:
+    """A read of a value no zone converts."""
+    if dialect.time_zone is None or site.context == STORED:
+        return _read_as_stored(column, site=site, dialect=dialect, setting=setting, instant=False)
+    _tagged(column, context=VALUE, outcome="civil")
+    return dialect.read_column(column, zoned=False)
 
 
 def _read_as_stored(

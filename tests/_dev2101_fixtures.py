@@ -46,10 +46,10 @@ ALL_IDS = frozenset({1, 2, 3, 4, 5})
 # --------------------------------------------------------------------------- #
 def orders_dataset(*, data_source: str = "test") -> SlayerDataset:
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source=data_source,
+        name="orders", source="orders", data_source=data_source,
         default_time_dimension="created_at",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="region", datatype=DataType.STRING),
             DatasetField(name="city", datatype=DataType.STRING),
@@ -67,7 +67,7 @@ def orders_dataset(*, data_source: str = "test") -> SlayerDataset:
             DatasetField(name="path", datatype=DataType.STRING),
             DatasetField(name="order total", expression="order_total", datatype=DataType.FLOAT),
             DatasetField(name="payload", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
         aggregations=[
             Aggregation(name="wsum", expression="SUM({value} * {weight})",
@@ -81,28 +81,28 @@ def orders_dataset(*, data_source: str = "test") -> SlayerDataset:
 
 def customers_dataset(*, data_source: str = "test") -> SlayerDataset:
     return SlayerDataset(
-        name="customers", sql_table="customers", data_source=data_source,
+        name="customers", source="customers", data_source=data_source,
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING),
             DatasetField(name="Region", datatype=DataType.STRING),
             DatasetField(name="tier", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
         aggregations=[Aggregation(name="rows", expression="COUNT(*)")],
     )
 
 
 def balances_dataset(*, data_source: str = "test") -> SlayerDataset:
     return SlayerDataset(
-        name="balances", sql_table="balances", data_source=data_source,
+        name="balances", source="balances", data_source=data_source,
         default_time_dimension="updated_at",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="balance", datatype=DataType.FLOAT),
             DatasetField(name="updated_at", datatype=DataType.DATETIME),
             DatasetField(name="status", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -415,7 +415,7 @@ def seed_server(cursor: Any, *, dialect: str) -> None:
 async def check_server_forms(engine: SlayerQueryEngine) -> None:
     """Every SQL-form predicate as a filter, and the forms the spec pins on every Tier-1 dialect."""
     for pred, expected in PREDICATES:
-        resp = await engine.execute(q(dimensions=["orders.id"], filter=[pred]))
+        resp = await engine.execute(q(dimensions=["orders.id"], filters=[pred]))
         assert ids(resp) == expected, (pred, resp.sql)
     for expr, values in VALUES:
         resp = await engine.execute(q(dimensions=["orders.id", {"field": expr, "alias": "x"}]))

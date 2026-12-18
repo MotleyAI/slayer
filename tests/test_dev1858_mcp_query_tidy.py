@@ -27,7 +27,8 @@ RETIRED_ARGS = {
     "order", "limit", "offset", "whole_periods_only", "strict",
     "distinct_dimension_values",
 }
-UNIFIED_ARGS = {"query", "variables", "refine", "show_sql", "dry_run", "explain", "format", "conformance"}
+UNIFIED_ARGS = {"query", "variables", "refine", "show_sql", "dry_run", "explain", "format", "conformance",
+                "result_binding"}
 
 
 def _is_object_shaped(schema: dict) -> bool:
@@ -73,13 +74,13 @@ async def orders_server(tmp_path):
         DatasourceConfig(name="ds", type="sqlite", database=db_path)
     )
     await storage.save_dataset(SlayerDataset(
-        name="orders", sql_table="orders", data_source="ds",
+        name="orders", source="orders", data_source="ds",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="status", expression="status", datatype=DataType.STRING, label="Order Status"),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
     ))
     await storage.save_dataset(SlayerDataset(
         name="qb_by_status", data_source="ds",

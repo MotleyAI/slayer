@@ -71,7 +71,7 @@ class TestFilterPosition:
     async def test_filter_masks_by_the_measure_form_value(self, exec_engine) -> None:
         resp = await exec_engine.execute(q(
             dimensions=["customers.tier"],
-            filter=[f"{LAST_TIER} > 100"],
+            filters=[f"{LAST_TIER} > 100"],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")],
         ))
         # Only silver's last spend (150) clears 100.
@@ -83,7 +83,7 @@ class TestOrderPosition:
     async def test_order_sorts_by_the_undeclared_aggregate(self, exec_engine: SlayerQueryEngine) -> None:
         resp = await exec_engine.execute(q(
             dimensions=["customers.tier"],
-            filter=["customers.tier is not null"],
+            filters=["customers.tier is not null"],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")],
             order=[{"field": LAST_TIER, "direction": "desc"}],
         ))

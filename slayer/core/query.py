@@ -4,7 +4,7 @@ from __future__ import annotations
 import functools
 import json
 import re
-from collections.abc import Callable, Container, Generator, Iterable, Mapping
+from collections.abc import Callable, Container, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, TypeVar, Union
@@ -42,16 +42,17 @@ from slayer.core.errors import (
     UnknownKeyError,
 )
 from slayer.core.granularity import GranularitySpec, granularity_key
+from slayer.core.query_scoped_metric import QueryScopedMetricSchema, QueryScopedRelationshipSchema
 from slayer.core.models import (
     DatasetMetric,
     DatasetRelationship,
-    RESERVED_NAME_PREFIX,
     MetricBase,
     SlayerDataset,
-    _validate_dataset_name,
-    check_metric_name,
 )
-from slayer.core.names import NAME_PATTERN, match_name, name_taken, quoted_name
+from slayer.core.names import (
+    RESERVED_NAME_PREFIX, check_name, match_name, name_taken, qualified_reference, quoted_name, spelled_name,
+    written_name,
+)
 from slayer.core.strict_flag import strict_flag, without_strict
 from slayer.core.time_points import TIME_POINT_FORMS, is_time_point_shape
 from slayer.core.time_zones import check_zone
@@ -81,13 +82,13 @@ from slayer.core.syntax import (
     TransformCall,
     call_source,
     canonical_metric_text,
-    dotted_quoting,
     drop_root_qualifier,
     has_bindings,
     metric_text_at_path,
     parse_expr,
     parse_template,
     quote_blind_metric_text,
+    reference_reading,
     root_relative,
     variable_names,
     walk_parsed,
@@ -187,7 +188,8 @@ def broadcast_deprecations(stages: Iterable["SlayerQuery | SetQuery"]) -> list[D
             if isinstance(stage, SlayerQuery) and stage.to_many_handling == BROADCAST]
 
 
-_VAR_PATTERN = re.compile(r"\{\{|\}\}|\{([a-zA-Z_]\w*)\}|\{([^}]*)\}", re.ASCII)
+#: The Mode-A lexer: ``{{`` / ``}}`` are literal braces, ``{identifier}`` a placeholder, other brace text literal SQL.
+_VAR_PATTERN = re.compile(r"\{\{|\}\}|\{([a-zA-Z_]\w*)\}", re.ASCII)
 
 # Leading callee of a whole-string single call ``name( ... )``; used only when ``parse_expr`` rejects the shape
 # (e.g. ``date_trunc('month')``) but the callee still names ``date_trunc``, so the wrong-shape error can fire.
@@ -399,18 +401,8 @@ def _split_blocks(text: str) -> list[tuple[str, str]]:
 
 
 def _block_var_names(inner: str, whole: str) -> list[str]:
-    """Valid ``{var}`` names inside a block; raises on an invalid name or an empty block."""
-    names: list[str] = []
-    for match in _VAR_PATTERN.finditer(inner):
-        if match.group(0) in ("{{", "}}"):
-            continue
-        if match.group(1) is not None:
-            names.append(match.group(1))
-        else:
-            raise ValueError(
-                f"Invalid variable name '{match.group(2)}' in optional block "
-                f"of: {whole!r}."
-            )
+    """The ``{var}`` names inside a block; raises on an empty block."""
+    names = [m.group(1) for m in _VAR_PATTERN.finditer(inner) if m.group(1)]
     if not names:
         raise ValueError(
             f"Optional block '{{? ... ?}}' must contain at least one "
@@ -439,17 +431,16 @@ def resolve_optional_blocks(text: str, supplied: Container[str] | None) -> str:
     return "".join(out)
 
 
+def binds_anything(text: str) -> bool:
+    """Whether Mode-A binding changes ``text``: it holds a placeholder or a ``{{`` / ``}}``."""
+    return _VAR_PATTERN.search(text) is not None
+
+
 def mask_placeholders(text: str, mask: Callable[[str], str]) -> str:
-    """``text`` with each ``{name}`` replaced by ``mask(name)`` and ``{{`` / ``}}`` read as braces; an invalid name
-    raises."""
+    """``text`` with each ``{name}`` replaced by ``mask(name)`` and ``{{`` / ``}}`` read as braces."""
     def _replace(match: re.Match) -> str:
-        if match.group(0) in ("{{", "}}"):
-            return match.group(0)[0]
         if match.group(1) is None:
-            raise ValueError(
-                f"Invalid variable name '{match.group(2)}' in {text!r}. "
-                f"Variable names must contain only letters, digits, and underscores."
-            )
+            return match.group(0)[0]
         return mask(match.group(1))
 
     return _VAR_PATTERN.sub(_replace, text)
@@ -487,7 +478,7 @@ def _probe_replace(match: re.Match) -> str:
         return "{"
     if full == "}}":
         return "}"
-    return "0"  # any {var} (valid or not) -> a syntactically safe literal
+    return "0"  # a {var} -> a syntactically safe literal
 
 
 def render_probe_text(text: str) -> str:
@@ -520,11 +511,7 @@ def extract_variable_refs(text: str) -> tuple[set[str], set[str]]:
         parts = [("text", text)]
     for kind, segment in parts:
         target = bare if kind == "text" else blocked
-        for match in _VAR_PATTERN.finditer(segment):
-            if match.group(0) in ("{{", "}}"):
-                continue
-            if match.group(1):
-                target.add(match.group(1))
+        target.update(m.group(1) for m in _VAR_PATTERN.finditer(segment) if m.group(1))
     return bare, blocked
 
 
@@ -535,7 +522,8 @@ def extension_variable_refs(query: "SlayerQuery") -> set[str]:
 
 def mode_a_texts(dataset: SlayerDataset) -> list[tuple[str, str]]:
     """``(field, text)`` of each of ``dataset``'s Mode-A surfaces."""
-    out = [(f"Dataset {dataset.name!r} sql", dataset.sql)] if dataset.sql else []
+    query = dataset.source_query()
+    out = [(f"Dataset {dataset.name!r} source", query)] if query else []
     out += [(f"Dataset {dataset.name!r} filters[{i}]", f) for i, f in enumerate(dataset.filters or []) if f]
     for dataset_field in dataset.fields:
         out += [(f"Field {dataset_field.name!r} expression", text) for text in dataset_field.native_texts if text]
@@ -543,15 +531,16 @@ def mode_a_texts(dataset: SlayerDataset) -> list[tuple[str, str]]:
     return out
 
 
-def extract_dataset_variables(dataset: SlayerDataset) -> DatasetVariables:
+def extract_dataset_variables(dataset: SlayerDataset, *, fields: bool = True) -> DatasetVariables:
     """Classify a dataset's ``{var}`` placeholders as required / optional across its four
-    Mode-A surfaces and its saved metric expressions. A bare, undefaulted occurrence
-    anywhere makes the var required (a metric has no optional blocks); everything else is optional."""
+    Mode-A surfaces (without ``fields``, only its ``sql`` and filters) and its saved metric expressions. A bare,
+    undefaulted occurrence anywhere makes the var required (a metric has no optional blocks); everything else is
+    optional."""
     surfaces: list[str] = []
-    if dataset.sql:
-        surfaces.append(dataset.sql)
+    if (query := dataset.source_query()) is not None:
+        surfaces.append(query)
     surfaces.extend(f for f in (dataset.filters or []) if f)
-    for col in dataset.fields:
+    for col in dataset.fields if fields else []:
         if col.definition_sql:
             surfaces.append(col.definition_sql)
         if col.filter:
@@ -639,9 +628,10 @@ def coerce_declared_list_variables(
 
 
 class FieldRef(BaseModel):
-    """A field reference: bare name or dotted relationship path."""
+    """A field reference: a leaf ``name`` reached through ``path``, each segment one exact name."""
     name: str
-    dataset: str | None = None
+    dataset: str | None = Field(default=None, description="The dotted path before ``name`` (old payload form).")
+    path: list[str] | None = Field(default=None, description="The segments before ``name``, each one name.")
     label: str | None = None
     quoted: list[bool] | None = Field(
         default=None,
@@ -654,24 +644,17 @@ class FieldRef(BaseModel):
         return renamed_input(data, handler, FIELD_REF_KEYS, stored=in_stored_document())
 
     @model_validator(mode="after")
-    def _parse_dotted_name(self) -> "FieldRef":
-        """Split a dotted ``name`` into ``dataset`` prefix + leaf, then validate both."""
-        if self.dataset is None and "." in self.name:
-            prefix, leaf = self.name.rsplit(".", 1)
-            self.dataset = prefix
-            self.name = leaf
-        if not NAME_PATTERN.match(self.name):
-            raise ValueError(
-                f"Invalid name '{self.name}': must contain only letters, "
-                f"digits, and underscores, and start with a letter or underscore"
-            )
-        if self.dataset:
-            for part in self.dataset.split("."):
-                if not NAME_PATTERN.match(part):
-                    raise ValueError(
-                        f"Invalid dataset path '{self.dataset}': each part must contain "
-                        f"only letters, digits, and underscores"
-                    )
+    def _segments(self) -> "FieldRef":
+        """An old payload's dotted ``dataset`` (or dotted ``name`` alone) read as segments; each must be non-empty."""
+        if self.path is None and self.dataset is not None:
+            self.path = self.dataset.split(".")
+        elif self.path is None and "." in self.name:
+            prefix, self.name = self.name.rsplit(".", 1)
+            self.path = prefix.split(".")
+        self.path = self.path or None
+        self.dataset = ".".join(self.path) if self.path else None
+        if not all(self.parts):
+            raise ValueError(f"Invalid field reference {self.full_name!r}: every segment must be a non-empty name.")
         return self
 
     @model_validator(mode="after")
@@ -685,15 +668,17 @@ class FieldRef(BaseModel):
     @model_serializer(mode="wrap")
     def _omit_unquoted(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data = handler(self)
-        if self.quoted is None:
-            data.pop("quoted", None)
+        for key in ("quoted", "path"):
+            if data.get(key) is None:
+                data.pop(key, None)
+        if "path" not in data and "." in self.name:
+            data["path"] = []  # one dotted name, never re-read as an old dotted payload
         return data
 
     @property
     def full_name(self) -> str:
-        if self.dataset:
-            return f"{self.dataset}.{self.name}"
-        return self.name
+        """The reference as Mode-B text, each segment spelled as a reference spells it."""
+        return qualified_reference(*self.parts)
 
     @property
     def quoted_parts(self) -> tuple[bool, ...]:
@@ -702,11 +687,17 @@ class FieldRef(BaseModel):
     @property
     def spelling(self) -> str:
         """The reference as Mode-B text, its quoted segments double-quoted."""
-        return ".".join(quoted_name(p) if q else p for p, q in zip(self.parts, self.quoted_parts))
+        return ".".join(quoted_name(p) if q else spelled_name(p) for p, q in zip(self.parts, self.quoted_parts))
 
     @property
     def parts(self) -> tuple[str, ...]:
-        return (*self.dataset.split("."), self.name) if self.dataset else (self.name,)
+        return (*(self.path or ()), self.name)
+
+    @classmethod
+    def of_parts(cls, parts: Sequence[str], *, quoted: Sequence[bool] = (), label: str | None = None) -> "FieldRef":
+        """The reference of ``parts``, each one name."""
+        # An empty path, not None: ``name`` is one name, never an old dotted payload.
+        return cls(name=parts[-1], path=list(parts[:-1]), label=label, quoted=list(quoted) or None)
 
     @classmethod
     def from_string(cls, s: str) -> FieldRef:
@@ -723,20 +714,14 @@ class FieldRef(BaseModel):
     @deprecated("model is deprecated; use dataset", category=None)
     def model(self, value: str | None) -> None:
         attribute_used(self, old="model", new="dataset")
+        self.path = value.split(".") if value else None
         self.dataset = value
 
 
 def field_ref_of(text: str) -> FieldRef | None:
-    """``text`` as a field reference when it is a bare, possibly quoted, identifier or dotted path, else ``None``."""
-    if _is_valid_field_ref_name(text):
-        return FieldRef.from_string(text)
-    parsed = _parsed_or_none(text)
-    if not isinstance(parsed, (Ref, DottedRef)):
-        return None
-    parts = (parsed.name,) if isinstance(parsed, Ref) else parsed.parts
-    if not all(NAME_PATTERN.match(p) for p in parts):
-        return None
-    return FieldRef(name=parts[-1], dataset=".".join(parts[:-1]) or None, quoted=list(dotted_quoting(parsed)))
+    """``text`` as a field reference when it is one reference, bare or double-quoted per segment, else ``None``."""
+    reading = reference_reading(text)
+    return None if reading is None else FieldRef.of_parts(reading.parts, quoted=reading.quoted)
 
 
 @functools.cache
@@ -794,7 +779,7 @@ class QueryDimension(QueryInput):
     @field_validator("alias")
     @classmethod
     def _check_alias(cls, v: str | None) -> str | None:
-        return v if v is None else _validate_dataset_name(v, "Computed dimension")
+        return v if v is None else written_name(v, label="Dimension alias")
 
     @model_serializer(mode="wrap")
     def _bare_text(self, handler: SerializerFunctionWrapHandler) -> Any:
@@ -850,15 +835,6 @@ def _order_expression_candidate(v: str) -> str | None:
     if field_ref_of(v) is not None:
         return None
     return None if _parsed_or_none(v) is None else v
-
-
-def _is_valid_field_ref_name(name: str) -> bool:
-    """Whether ``name`` parses as a ``FieldRef`` (bare leaf or dotted path)."""
-    try:
-        FieldRef.model_validate({"name": name})
-    except Exception:
-        return False
-    return True
 
 
 def _order_text(v: Any) -> Any:
@@ -981,10 +957,13 @@ class TimeDimension(QueryInput):
         """``alias``; an unnamed time dimension's name is derived at binding."""
         return self.alias
 
+    @field_validator("alias")
+    @classmethod
+    def _check_alias(cls, v: str | None) -> str | None:
+        return v if v is None else written_name(v, label="Time dimension alias")
+
     @model_validator(mode="after")
     def _check_date_range(self) -> "TimeDimension":
-        if self.alias is not None:
-            _validate_dataset_name(self.alias, "Time dimension")
         if self.date_range is not None and (problem := _date_range_problem(self.date_range)):
             raise ValueError(
                 f"time dimension {self.field!r}: date_range {self.date_range!r} {problem}."
@@ -1070,7 +1049,8 @@ class OrderItem(QueryInput):
     @model_validator(mode="after")
     def _check_reference(self) -> "OrderItem":
         if self.raw_expression is None and field_ref_of(self.field) is None:
-            FieldRef.model_validate({"name": self.field})
+            raise ValueError(f"Invalid order field {self.field!r}: not a reference or an expression; double-quote a "
+                             f"name that is not an identifier.")
         return self
 
     @model_serializer(mode="wrap")
@@ -1145,7 +1125,7 @@ class QueryMetric(MetricBase, QueryInput):
     @field_validator("alias")
     @classmethod
     def _check_alias(cls, v: str | None) -> str | None:
-        return v if v is None else check_metric_name(v, what="Query metric alias")
+        return v if v is None else written_name(v, label="Query metric alias")
 
     @model_serializer(mode="wrap")
     def _bare_text(self, handler: SerializerFunctionWrapHandler) -> Any:
@@ -1264,14 +1244,14 @@ def _coerce_filter(v: Any) -> Any:
 
 
 def map_filter(value: str | list[str] | None, fn: Callable[[str], str]) -> str | list[str] | None:
-    """``fn`` over each condition of a ``filter``, the shape kept."""
+    """``fn`` over each condition of a query's ``filters``, the shape kept."""
     if value is None:
         return None
     return fn(value) if isinstance(value, str) else [fn(c) for c in value]
 
 
 def filter_conditions(value: str | list[str] | None) -> list[str]:
-    """A ``filter``'s conditions in order: one string is one condition."""
+    """A query's ``filters`` in order: one string is one condition."""
     if value is None:
         return []
     return [value] if isinstance(value, str) else list(value)
@@ -1351,8 +1331,8 @@ class DatasetExtension(QueryInput):
     _WHAT: ClassVar[str] = "an extension"
 
     dataset: str                                # Dataset/stage to extend
-    metrics: list[DatasetMetric] | None = None
-    relationships: list[DatasetRelationship] | None = None
+    metrics: list[Annotated[DatasetMetric, QueryScopedMetricSchema()]] | None = None
+    relationships: list[Annotated[DatasetRelationship, QueryScopedRelationshipSchema()]] | None = None
 
     @model_validator(mode="wrap")
     @classmethod
@@ -1899,7 +1879,7 @@ class SlayerQuery(QueryInput):
 
     @model_serializer(mode="wrap")
     def _omit_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        """Unset clauses (``None``, an empty ``filter`` included) are left out of the dump."""
+        """Unset clauses (``None``, an empty ``filters`` included) are left out of the dump."""
         return _without_none(handler(self))
 
     @property
@@ -1919,11 +1899,9 @@ class SlayerQuery(QueryInput):
     @field_validator("name")
     @classmethod
     def _validate_query_name(cls, v: str | None) -> str | None:
-        # Same rules as SlayerDataset.name: query names share the naming space when
-        # persisted as query-backed datasets (rejects __, ., :).
         if v is None:
             return v
-        return _validate_dataset_name(v, "Query")
+        return check_name(v, label="Query name")
     dimensions: DimensionsField = Field(
         default=None,
         description=(
@@ -1963,7 +1941,7 @@ class SlayerQuery(QueryInput):
             "key off; overrides auto-detection when the query has multiple time dimensions."
         ),
     )
-    filter: FilterField = Field(
+    filters: FilterField = Field(
         default=None,
         description=(
             "A condition, or a list of conditions AND-ed; each routes automatically to row filtering (WHERE), aggregate "
@@ -2050,7 +2028,7 @@ class SlayerQuery(QueryInput):
             "Default true: dimension-only queries return distinct dimension "
             "combinations (GROUP BY the projected dimensions). Set false for "
             "raw per-record rows — requires empty `metrics` and no metric "
-            "reference in `filter`/`order`. For rows plus a count, keep the "
+            "reference in `filters`/`order`. For rows plus a count, keep the "
             "default and add `count(<dataset>.*)`."
         ),
     )
@@ -2177,7 +2155,7 @@ class SlayerQuery(QueryInput):
     @property
     def filter_conditions(self) -> list[str]:
         """The filter's conditions, all of which must hold."""
-        return filter_conditions(self.filter)
+        return filter_conditions(self.filters)
 
     @property
     @deprecated("source_model is deprecated; use population", category=None)
@@ -2204,16 +2182,16 @@ class SlayerQuery(QueryInput):
         self.metrics = value
 
     @property
-    @deprecated("filters is deprecated; use filter", category=None)
-    def filters(self) -> str | list[str] | None:
-        attribute_used(self, old="filters", new="filter")
-        return self.filter
+    @deprecated("filter is deprecated; use filters", category=None)
+    def filter(self) -> str | list[str] | None:
+        attribute_used(self, old="filter", new="filters")
+        return self.filters
 
-    @filters.setter
-    @deprecated("filters is deprecated; use filter", category=None)
-    def filters(self, value: str | list[str] | None) -> None:
-        attribute_used(self, old="filters", new="filter")
-        self.filter = value
+    @filter.setter
+    @deprecated("filter is deprecated; use filters", category=None)
+    def filter(self, value: str | list[str] | None) -> None:
+        attribute_used(self, old="filter", new="filters")
+        self.filters = value
 
     @property
     @deprecated("source_model_name is deprecated; use population_name", category=None)
@@ -2299,7 +2277,7 @@ class QueryRefinement(QueryInput):
     dimensions: DimensionsField = _refinement_field("dimensions")
     time_dimensions: list[TimeDimension] | None = _refinement_field("time_dimensions")
     metrics: MetricsField = _refinement_field("metrics")
-    filter: FilterField = _refinement_field("filter")
+    filters: FilterField = _refinement_field("filters")
     order: OrderField = _refinement_field("order")
     limit: int | None = _refinement_field("limit")
     offset: int | None = _refinement_field("offset")
@@ -2344,7 +2322,7 @@ class QueryRefinement(QueryInput):
     @property
     def filter_conditions(self) -> list[str]:
         """The filter's conditions, all of which must hold."""
-        return filter_conditions(self.filter)
+        return filter_conditions(self.filters)
 
     @field_validator("time_zone")
     @classmethod
@@ -2371,16 +2349,16 @@ class QueryRefinement(QueryInput):
         self.metrics = value
 
     @property
-    @deprecated("filters is deprecated; use filter", category=None)
-    def filters(self) -> str | list[str] | None:
-        attribute_used(self, old="filters", new="filter")
-        return self.filter
+    @deprecated("filter is deprecated; use filters", category=None)
+    def filter(self) -> str | list[str] | None:
+        attribute_used(self, old="filter", new="filters")
+        return self.filters
 
-    @filters.setter
-    @deprecated("filters is deprecated; use filter", category=None)
-    def filters(self, value: str | list[str] | None) -> None:
-        attribute_used(self, old="filters", new="filter")
-        self.filter = value
+    @filter.setter
+    @deprecated("filter is deprecated; use filters", category=None)
+    def filter(self, value: str | list[str] | None) -> None:
+        attribute_used(self, old="filter", new="filters")
+        self.filters = value
 
 
 def declared_aliases(*sources: "SlayerQuery | QueryRefinement") -> list[str]:
@@ -2582,7 +2560,7 @@ def refine_query(*, saved: SlayerQuery, refinement: QueryRefinement) -> SlayerQu
             identity=lambda m: ("name", m.alias) if m.alias else ("expression", _parsed_identity(m.metric, root)),
         ),
         "time_dimensions": _merge_time_dimensions(saved.time_dimensions, refinement.time_dimensions, root),
-        "filter": _merged_filter(saved.filter, refinement.filter),
+        "filters": _merged_filter(saved.filters, refinement.filters),
     }
     data.update((name, value) for name, value in merged_lists.items() if value is not getattr(saved, name))
     for name in ("limit", "offset", "main_time_dimension", "time_zone", *_NON_NULLABLE_SETTINGS):

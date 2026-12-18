@@ -241,7 +241,7 @@ remedies, association among them — broadcasting cannot drop the window's own a
 #### Scenario: Population-rooted window over a fanning time axis fails closed
 - **WHEN** a query rooted at `customers` selects `sum(spend, window='1y')` over
   `time_dimensions: [{"field": "orders.ordered_at", "granularity": "month"}]`, with and
-  without `filter: ["orders.status = 'ok'"]`, omitting the mode and again under
+  without `filters: ["orders.status = 'ok'"]`, omitting the mode and again under
   `"associate"`
 - **THEN** it no longer fails closed: each month counts every customer with an order in its
   trailing year once — Jan
@@ -528,7 +528,7 @@ only in the filter.
 #### Scenario: Two spellings of one edge bind to the same related row
 - **WHEN** the `customers → orders` edge is named `purchases` and a query rooted at
   `customers` selects `sum(spend)` by `tier` with
-  `filter: ["purchases.status = 'ok'", "orders.channel = 'app'"]`
+  `filters: ["purchases.status = 'ok'", "orders.channel = 'app'"]`
 - **THEN** by executed values each cell counts the customers having one order that is both
   `ok` and `app` (gold 60, silver 80 on the reference dataset, never gold 160 / silver 230),
   and the generated SQL correlates a single `orders` relation for both conjuncts
@@ -548,7 +548,7 @@ only in the filter.
 
 #### Scenario: Mixed disjunction stays dropped and warned
 - **WHEN** a query rooted at `orders` selects `sum(customers.spend)` by `customers.tier`
-  with `filter: ["customers.tier = 'bronze' OR channel = 'app'"]`, in any mode
+  with `filters: ["customers.tier = 'bronze' OR channel = 'app'"]`, in any mode
 - **THEN** it is no longer dropped: by executed values each cell counts the distinct customers
   that are bronze or have at least one `app` order, each once (gold 160, silver 230, bronze 40
   on the reference dataset, never gold 245), the response carries the informational entry naming the
@@ -557,7 +557,7 @@ only in the filter.
 
 #### Scenario: Mixed disjunction on the association producer binds to the same related row
 - **WHEN** a query rooted at `orders` selects `sum(customers.spend)` by `status` under
-  `to_many_handling: "associate"` with `filter: ["customers.tier = 'gold' OR channel = 'app'"]`
+  `to_many_handling: "associate"` with `filters: ["customers.tier = 'gold' OR channel = 'app'"]`
 - **THEN** by executed values each status cell counts the distinct customers having an
   order of that status that is itself `app` or belongs to a gold customer (ok 270, new 250 on
   the reference dataset), reported through the informational entry with no dropped-filter
@@ -641,7 +641,7 @@ only in the filter.
 
 #### Scenario: Partitioned local producer restricts by association
 - **WHEN** a query rooted at `customers` selects `sum(spend, partition_by=tier)` by `tier`
-  with `filter: ["orders.status = 'ok'"]`, and one gold customer has two `ok` orders
+  with `filters: ["orders.status = 'ok'"]`, and one gold customer has two `ok` orders
 - **THEN** by executed values each tier cell equals the spend of that tier's distinct
   customers with at least one `ok` order, each once (gold 190 and silver 230 on the
   reference dataset, never gold 290), and the response carries a `semi_join_pushed` entry
@@ -650,7 +650,7 @@ only in the filter.
 #### Scenario: Windowed producer over a local axis inherits the restriction
 - **WHEN** a query rooted at `customers` selects `sum(spend, window='1y')` over
   `time_dimensions: [{"field": "customers.signup_at", "granularity": "month"}]` with
-  `filter: ["orders.status = 'ok'"]`, and one customer has two `ok` orders
+  `filters: ["orders.status = 'ok'"]`, and one customer has two `ok` orders
 - **THEN** by executed values each bucket sums the trailing-year signups among the distinct
   customers with at least one `ok` order, each once (April 420 on the reference dataset,
   never 520), the window's source relation carries the semi-join and no `orders` join, and
@@ -658,14 +658,14 @@ only in the filter.
 
 #### Scenario: Nested producer rooted at the population inherits the restriction
 - **WHEN** a query rooted at `customers` selects `avg(sum(spend, partition_by=tier))` with
-  `dimensions: ["tier"]` and `filter: ["orders.status = 'ok'"]`
+  `dimensions: ["tier"]` and `filters: ["orders.status = 'ok'"]`
 - **THEN** by executed values the inner per-tier totals count each customer once (the
   average over tiers is 210 on the reference dataset, never 260), and the generated SQL
   carries the semi-join in the host-rooted producer body and no `orders` join
 
 #### Scenario: Population restriction reaches the producer-only spine
 - **WHEN** a query rooted at `customers` selects only `sum(orders.amount)` with
-  `filter: ["orders.status = 'ok'"]`, and a second run uses a predicate no order passes
+  `filters: ["orders.status = 'ok'"]`, and a second run uses a predicate no order passes
 - **THEN** the first run returns one row with the producer's value by executed values (82 on
   the reference dataset) and the second returns zero rows — never one row carrying a NULL
 

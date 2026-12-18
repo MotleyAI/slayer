@@ -69,14 +69,14 @@ async def _seed_two_ds(storage: YAMLStorage) -> None:
         DatasourceConfig(name="otherdb", type="sqlite", database=":memory:")
     )
     await storage.save_dataset(SlayerDataset(
-        name="orders", sql_table="orders", data_source="mydb",
+        name="orders", source="orders", data_source="mydb",
         description="Orders fact.",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="status", datatype=DataType.STRING, description="Order state."),
             DatasetField(name="amount", datatype=DataType.FLOAT, description="USD amount."),
             DatasetField(name="customer_id", datatype=DataType.INTEGER, hidden=True),
-        ],
+        ], primary_key=['id'],
         metrics=[
             DatasetMetric(name="revenue", expression="sum(amount)"),
             DatasetMetric(name="orders_count", expression="count(*)"),
@@ -84,20 +84,20 @@ async def _seed_two_ds(storage: YAMLStorage) -> None:
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
     ))
     await storage.save_dataset(SlayerDataset(
-        name="customers", sql_table="customers", data_source="mydb",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
+        name="customers", source="customers", data_source="mydb",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'],
     ))
     # A hidden dataset must NOT appear in any collection view.
     await storage.save_dataset(SlayerDataset(
-        name="secret", sql_table="secret", data_source="mydb", hidden=True,
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
+        name="secret", source="secret", data_source="mydb", hidden=True,
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'],
     ))
     await storage.save_dataset(SlayerDataset(
-        name="events", sql_table="events", data_source="otherdb",
+        name="events", source="events", data_source="otherdb",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="kind", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     ))
     await storage.set_datasource_priority(["mydb", "otherdb"])
 
@@ -108,20 +108,20 @@ async def _seed_single_ds(storage: YAMLStorage) -> None:
         DatasourceConfig(name="mydb", type="postgres", host="h")
     )
     await storage.save_dataset(SlayerDataset(
-        name="orders", sql_table="orders", data_source="mydb",
+        name="orders", source="orders", data_source="mydb",
         description="Orders fact.",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="status", datatype=DataType.STRING, description="Order state."),
             DatasetField(name="amount", datatype=DataType.FLOAT, description="USD amount."),
             DatasetField(name="customer_id", datatype=DataType.INTEGER, hidden=True),
-        ],
+        ], primary_key=['id'],
         metrics=[DatasetMetric(name="revenue", expression="sum(amount)")],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
     ))
     await storage.save_dataset(SlayerDataset(
-        name="customers", sql_table="customers", data_source="mydb",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
+        name="customers", source="customers", data_source="mydb",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'],
     ))
 
 
@@ -859,12 +859,12 @@ class TestHiddenColumnCount:
                 DatasourceConfig(name="ds", type="postgres", host="h")
             )
             await st.save_dataset(SlayerDataset(
-                name="widgets", sql_table="w", data_source="ds",
+                name="widgets", source="w", data_source="ds",
                 fields=[
-                    DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                    DatasetField(name="id", datatype=DataType.INTEGER),
                     DatasetField(name="visible_col", datatype=DataType.STRING),
                     DatasetField(name="secret_col", datatype=DataType.STRING, hidden=True),
-                ],
+                ], primary_key=['id'],
             ))
             md = await _svc(st).inspect(reference=None, entity_type="dataset")
             assert "- `widgets` (2 fields; relationships: _(none)_)" in md
@@ -885,24 +885,24 @@ class TestSortedJoins:
                 DatasourceConfig(name="ds", type="postgres", host="h")
             )
             await st.save_dataset(SlayerDataset(
-                name="hub", sql_table="h", data_source="ds",
+                name="hub", source="h", data_source="ds",
                 fields=[
-                    DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                    DatasetField(name="id", datatype=DataType.INTEGER),
                     DatasetField(name="z_id", datatype=DataType.INTEGER, hidden=True),
                     DatasetField(name="a_id", datatype=DataType.INTEGER, hidden=True),
-                ],
+                ], primary_key=['id'],
                 relationships=[
                     DatasetRelationship(to="zebra", from_columns=["z_id"], to_columns=["id"]),
                     DatasetRelationship(to="alpha", from_columns=["a_id"], to_columns=["id"]),
                 ],
             ))
             await st.save_dataset(SlayerDataset(
-                name="alpha", sql_table="a", data_source="ds",
-                fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
+                name="alpha", source="a", data_source="ds",
+                fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'],
             ))
             await st.save_dataset(SlayerDataset(
-                name="zebra", sql_table="z", data_source="ds",
-                fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
+                name="zebra", source="z", data_source="ds",
+                fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'],
             ))
             md = await _svc(st).inspect(reference=None, entity_type="dataset")
             assert "relationships: `alpha`, `zebra`" in md

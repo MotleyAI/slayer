@@ -169,7 +169,7 @@
       "metric": "sum(customers.revenue)"
      }
     ],
-    "filter": [
+    "filters": [
      "no_such_column == 'X'"
     ]
    }

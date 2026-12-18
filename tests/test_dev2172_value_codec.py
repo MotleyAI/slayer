@@ -256,9 +256,9 @@ VALS_TABLES = {DataType.STRING: "vals", DataType.FLOAT: "vals_float", DataType.I
 
 
 def _vals_dataset(name: str, field_type: DataType) -> SlayerDataset:
-    return SlayerDataset(name=name, sql_table=name, data_source=DS,
-                       fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                                DatasetField(name="v", datatype=field_type)])
+    return SlayerDataset(name=name, source=name, data_source=DS,
+                       fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                                DatasetField(name="v", datatype=field_type)], primary_key=['id'])
 
 
 @pytest.fixture(scope="module")

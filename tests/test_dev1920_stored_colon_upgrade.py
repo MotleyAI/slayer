@@ -69,10 +69,10 @@ def _fresh(**fields: Any) -> SlayerQuery:
 
 class TestVersions:
     def test_versions_bumped(self) -> None:
-        assert CURRENT_VERSIONS["SlayerModel"] == 34
-        assert CURRENT_VERSIONS["SlayerQuery"] == 21
-        assert CURRENT_VERSIONS["DatasourceConfig"] == 4
-        assert CURRENT_VERSIONS["Memory"] == 16
+        assert CURRENT_VERSIONS["SlayerModel"] == 37
+        assert CURRENT_VERSIONS["SlayerQuery"] == 25
+        assert CURRENT_VERSIONS["DatasourceConfig"] == 6
+        assert CURRENT_VERSIONS["Memory"] == 19
 
 
 #: (stored metric expression, the expression it loads as).
@@ -152,7 +152,7 @@ class TestQueryPositions:
                                              filters=["*:count > 1"])))
         [stage] = query_stages(model.source_queries)
         assert [m.metric for m in stage.metrics or []] == ["sum(amount)"]
-        assert stage.filter == ["count(*) > 1"]
+        assert stage.filters == ["count(*) > 1"]
 
 
 class TestExecution:

@@ -193,7 +193,7 @@ class TestARootlessStageReadsTheSiblingItNames:
         assert "tier" in str(ei.value)
 
     async def test_rootless_stage_by_filter(self, engine48) -> None:
-        t = query(name="t", filter=["customers.tier = 'gold'"], metrics=[m("sum(customers.spend)", "sp")])
+        t = query(name="t", filters=["customers.tier = 'gold'"], metrics=[m("sum(customers.spend)", "sp")])
         stages = [self._customers_stage(), t, query(population="t", metrics=[m("sum(t.sp)", "total")])]
         with pytest.raises(ValueError, match="stage 'customers'") as ei:
             await engine48.execute(stages, data_source="test")

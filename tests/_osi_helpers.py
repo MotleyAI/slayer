@@ -18,9 +18,10 @@ from slayer.database import engine_factory
 from slayer.database.client import SqlClient
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._engine_helpers import disposable_engine
+from tests._ossie_gate import corpus_root
 
 FIXTURES = Path(__file__).parent / "fixtures" / "osi"
-SCHEMA_PATH = Path(__file__).parent / "fixtures" / "ossie_corpus" / "core-spec" / "ossie-schema.json"
+SCHEMA_PATH = corpus_root() / "core-spec" / "ossie-schema.json"
 DATASOURCE = "osids"
 
 SHOP_DDL = [

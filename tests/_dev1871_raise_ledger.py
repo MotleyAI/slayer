@@ -135,6 +135,12 @@ ROWS: Tuple[LedgerRow, ...] = (
          + SUGGEST + "…",
          category="checker", family="positions", user=True, owner="checker"),
     _row(module=_EE, function="check_time_dimension_field", exc="TimeDimensionFieldError",
+         message="Field … has the time role (dimension.is_time) but no calendar type (…); a time dimension needs a Date"
+         " or DateTime field."
+         + AT + "time dimension …"
+         + SUGGEST + "Define a Date field over … (e.g. an expression building the date) and bucket that.",
+         category="checker", family="time-axis", user=True, owner="checker"),
+    _row(module=_EE, function="check_time_dimension_field", exc="TimeDimensionFieldError",
          message="A time dimension must reference a temporal … (DATE / TIMESTAMP); got … type …."
          + AT + "time dimension …" + SUGGEST + "…",
          category="checker", family="time-axis", user=True, owner="checker"),
@@ -530,6 +536,8 @@ ROWS: Tuple[LedgerRow, ...] = (
     _row(module=_SP, function='_forward_lateral', exc='_PushBlocked',
          message="a list child's hop back to its parent is its own row",
          category='control', family='positions', user=False, owner='compiler'),
+    _row(module=_EE, function='_check_native_lists', exc='ArrayAggUnsupportedError', message='',
+         category='checker', family='lists', user=True, owner='checker'),
     _row(module=_EE, function='_check_native_lists', exc='ListTypeError',
          message='… needs a database with native lists; … has none.'
          + SUGGEST + 'Run the query on a database with list fields (Postgres, DuckDB, BigQuery, Snowflake, ClickHouse, Trino, Presto, Spark or Databricks).',

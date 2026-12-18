@@ -103,9 +103,9 @@ def share() -> Aggregation:
 
 def orders_dataset(*, data_source: str = "test", aggregations: Iterable[Aggregation] = ()) -> SlayerDataset:
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source=data_source, default_time_dimension="created_at",
+        name="orders", source="orders", data_source=data_source, default_time_dimension="created_at",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="region", datatype=DataType.STRING),
             DatasetField(name="status", datatype=DataType.STRING),
@@ -116,7 +116,7 @@ def orders_dataset(*, data_source: str = "test", aggregations: Iterable[Aggregat
             DatasetField(name="shipped_at", datatype=DataType.DATETIME),
             DatasetField(name="order_date", datatype=DataType.DATE),
             DatasetField(name="note", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
         aggregations=[trimmed(), share(), *aggregations],
     )
@@ -124,39 +124,39 @@ def orders_dataset(*, data_source: str = "test", aggregations: Iterable[Aggregat
 
 def customers_dataset(*, data_source: str = "test") -> SlayerDataset:
     return SlayerDataset(
-        name="customers", sql_table="customers", data_source=data_source,
+        name="customers", source="customers", data_source=data_source,
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING),
             DatasetField(name="region", datatype=DataType.STRING),
             DatasetField(name="status", datatype=DataType.STRING),
             DatasetField(name="updated_at", datatype=DataType.DATETIME),
             DatasetField(name="score", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
 def events_dataset(*, data_source: str = "test") -> SlayerDataset:
     return SlayerDataset(
-        name="events", sql_table="events", data_source=data_source,
+        name="events", source="events", data_source=data_source,
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="updated_at", datatype=DataType.DATETIME),
             DatasetField(name="status", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
 
 
 def ledger_dataset(*, data_source: str = "test") -> SlayerDataset:
     """Grandfathered case collision: ``Revenue`` and ``revenue`` (save with ``_validate=False``)."""
     return SlayerDataset(
-        name="ledger", sql_table="ledger", data_source=data_source,
+        name="ledger", source="ledger", data_source=data_source,
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="Revenue", expression="rev_a", datatype=DataType.FLOAT),
             DatasetField(name="revenue", expression="rev_b", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 

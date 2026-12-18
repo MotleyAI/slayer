@@ -12,7 +12,7 @@ import pytest
 
 from slayer.core import slayer_extension as ext
 from slayer.core.enums import DataType
-from slayer.core.errors import UnevaluableEntityError
+from slayer.core.errors import OssieDocumentInvalidError, UnevaluableEntityError
 from slayer.core.models import DatasourceConfig
 from slayer.core.ossie_expression import OSIExpression
 from slayer.core.syntax import MAX_NESTING, parse_expr
@@ -25,12 +25,15 @@ from tests._dev2243_fixtures import (
 from tests._dataset_access_fixtures import mcp_text
 
 SUBQUERY = "(SELECT 1)"
-UNPARSEABLE = [
+#: Ossie-valid, past the reader's nesting limit: an expression SLayer cannot parse.
+NESTED = "(" * 100 + "amount" + ")" * 100
+UNPARSEABLE = [pytest.param(NESTED, id="nesting-too-deep")]
+#: A query in portable sql: the document is invalid.
+PORTABLE_SUBQUERIES = [
     pytest.param(SUBQUERY, id="scalar-subquery"),
     pytest.param("CASE WHEN EXISTS (SELECT 1) THEN 1 ELSE 0 END", id="exists"),
     pytest.param("CASE WHEN amount IN (SELECT 1) THEN 1 ELSE 0 END", id="in-subquery"),
     pytest.param("(SELECT 1 UNION SELECT 2)", id="union"),
-    pytest.param("(" * 100 + "amount" + ")" * 100, id="nesting-too-deep"),
 ]
 
 
@@ -44,7 +47,7 @@ def orders_doc(*extra_fields: dict[str, Any], metrics: list[dict[str, Any]] | No
 
 
 def form(name: str, *, sql: str | None = None, entries: tuple[tuple[str, str], ...] = ()) -> dict[str, Any]:
-    expression: dict[str, Any] = {"dialects": [{"dialect": d, "expression": e} for d, e in entries]} if entries else {}
+    expression: dict[str, Any] = {"nonportable_dialects": [{"dialect": d, "expression": e} for d, e in entries]} if entries else {}
     if sql is not None:
         expression = {"sql": sql, **expression}
     return {"name": name, "expression": expression, "datatype": "Integer"}
@@ -71,7 +74,7 @@ def _no_database(_self: SlayerQueryEngine, _datasource: DatasourceConfig) -> Any
 # --------------------------------------------------------------------------- #
 async def test_an_expression_slayer_cannot_parse_loads_not_evaluable() -> None:
     """Spec scenario: An expression SLayer cannot parse loads not evaluable."""
-    async with document_engine(documents=(orders_doc(field("flag", SUBQUERY, datatype="Integer")),)) as engine:
+    async with document_engine(documents=(orders_doc(field("flag", NESTED, datatype="Integer")),)) as engine:
         _, errs = await engine.storage.load_datasets(data_source=DS)
         assert errs == []
         warning = await field_warning(engine, "flag")
@@ -85,7 +88,7 @@ async def test_an_expression_slayer_cannot_parse_loads_not_evaluable() -> None:
 
 
 async def test_an_unparseable_fields_warning_shows_on_summary_and_search() -> None:
-    async with document_engine(documents=(orders_doc(field("flag", SUBQUERY, datatype="Integer")),)) as engine:
+    async with document_engine(documents=(orders_doc(field("flag", NESTED, datatype="Integer")),)) as engine:
         warning = await field_warning(engine, "flag")
         assert warning
         summary = await mcp_text(engine.storage, "datasets_summary", datasource_name=DS, compact=False)
@@ -105,13 +108,21 @@ async def test_every_unparseable_construct_loads_not_evaluable(sql: str) -> None
             await engine.execute({"population": "orders", "dimensions": ["orders.flag"]})
 
 
+@pytest.mark.parametrize("sql", PORTABLE_SUBQUERIES)
+async def test_a_portable_subquery_is_refused_at_load(sql: str) -> None:
+    doc = orders_doc(field("flag", sql, datatype="Integer"))
+    with pytest.raises(OssieDocumentInvalidError, match="contains a subquery"):
+        async with document_engine(documents=(doc,)):
+            pass
+
+
 async def test_import_osi_reports_an_unparseable_field(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Spec scenario: An expression SLayer cannot parse loads not evaluable (import report)."""
     storage = make_storage("yaml", tmp_path)
     await storage.save_datasource(DatasourceConfig(name=DS, type="duckdb", database=str(tmp_path / "absent.duckdb")))
     monkeypatch.setattr(SlayerQueryEngine, "client_for", _no_database)
     path = tmp_path / "ledger.yaml"
-    path.write_text(orders_doc(field("flag", SUBQUERY, datatype="Integer")), encoding="utf-8")
+    path.write_text(orders_doc(field("flag", NESTED, datatype="Integer")), encoding="utf-8")
     result = await importer_module().import_osi(storage=storage, path=path, data_source=DS)
     assert result.stored == ["ledger"]
     [entry] = [e for e in result.entries if e.kind == "not_evaluable"]
@@ -123,14 +134,15 @@ async def test_import_osi_reports_an_unparseable_field(tmp_path: Path, monkeypat
     assert flag.load_warning in entry.message
 
 
-# Which form runs on DuckDB: its own entry, else the portable form (``sql``, else an OSSIE_SQL_2026 entry); an entry in
-# another dialect is translated into a DuckDB entry. Only a portable form goes through SLayer's expression reader.
+# Which form runs on DuckDB: its own entry, else the portable ``sql``; else an ANSI_SQL entry, then any other entry
+# (OSSIE_SQL_2026 included) in document order, translated into a DuckDB entry. Only ``sql`` goes through SLayer's
+# expression reader.
 @pytest.mark.parametrize(("x", "runs"), [
-    pytest.param(form("x", sql=SUBQUERY), None, id="sql-alone"),
-    pytest.param(form("x", entries=(("OSSIE_SQL_2026", SUBQUERY),)), None, id="portable-entry-alone"),
-    pytest.param(form("x", entries=(("OSSIE_SQL_2026", SUBQUERY), ("SNOWFLAKE", "amount"))), None,
-                 id="portable-entry-beside-another-vendor"),
-    pytest.param(form("x", sql=SUBQUERY, entries=(("DUCKDB", "amount"),)), "amount", id="sql-beside-native-entry"),
+    pytest.param(form("x", sql=NESTED), None, id="sql-alone"),
+    pytest.param(form("x", entries=(("OSSIE_SQL_2026", SUBQUERY),)), "subquery", id="ossie-entry-alone"),
+    pytest.param(form("x", entries=(("OSSIE_SQL_2026", SUBQUERY), ("SNOWFLAKE", "amount"))), "subquery",
+                 id="ossie-entry-before-another-vendor"),
+    pytest.param(form("x", sql=NESTED, entries=(("DUCKDB", "amount"),)), "amount", id="sql-beside-native-entry"),
     pytest.param(form("x", sql="amount", entries=(("DUCKDB", SUBQUERY),)), "subquery",
                  id="native-entry-runs-verbatim"),
     pytest.param(form("x", entries=(("SNOWFLAKE", SUBQUERY),)), "subquery", id="vendor-only"),
@@ -163,7 +175,7 @@ async def test_sql_keywords_inside_literals_stay_evaluable() -> None:
 
 
 async def test_an_unparseable_dataset_metric_loads_not_evaluable() -> None:
-    doc = orders_doc(metrics=[metric("odd", f"SUM(amount) + {SUBQUERY}"), metric("total", "SUM(amount)")])
+    doc = orders_doc(metrics=[metric("odd", f"SUM(amount) + {NESTED}"), metric("total", "SUM(amount)")])
     async with document_engine(documents=(doc,)) as engine:
         orders = await engine.storage.get_dataset("orders", data_source=DS)
         assert orders is not None
@@ -177,7 +189,7 @@ async def test_an_unparseable_dataset_metric_loads_not_evaluable() -> None:
 
 
 async def test_an_unparseable_model_scoped_metric_loads_not_evaluable() -> None:
-    doc = orders_doc(model_metrics=[metric("odd", f"SUM(orders.amount) + {SUBQUERY}"),
+    doc = orders_doc(model_metrics=[metric("odd", f"SUM(orders.amount) + {NESTED}"),
                                     metric("revenue", "SUM(orders.amount)")])
     async with document_engine(documents=(doc,)) as engine:
         warnings = {m.name: m.load_warning for m in await engine.storage.list_model_scoped_metrics(DS)}
@@ -259,7 +271,7 @@ def restored_field(*, core_sql: str, expression: str) -> dict[str, Any]:
 
 
 async def test_a_restored_field_is_judged_by_the_expression_it_restores() -> None:
-    async with document_engine(documents=(orders_doc(restored_field(core_sql=SUBQUERY, expression="amount")),)) as engine:
+    async with document_engine(documents=(orders_doc(restored_field(core_sql=NESTED, expression="amount")),)) as engine:
         assert await field_warning(engine, "x") is None
         rows = (await engine.execute({"population": "orders", "dimensions": ["orders.x", "orders.amount"]})).data
         assert rows

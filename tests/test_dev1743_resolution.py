@@ -67,15 +67,15 @@ def _joined_table_names(sql: str) -> set[str]:
 class TestDunderTargetResolves:
     def _host_with_label(self) -> SlayerDataset:
         return SlayerDataset(
-            name="orders", data_source="test", sql_table="orders",
+            name="orders", data_source="test", source="orders",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="cr_id", datatype=DataType.INTEGER),
                 # Mode-A reference to a DIRECT relationship target literally named
                 # ``customer__region`` — exact match, single hop.
                 DatasetField(name="region_label", datatype=DataType.STRING,
                        expression="customer__region.label"),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="customer__region",
                              from_columns=["cr_id"], to_columns=["id"])],
         )
@@ -98,16 +98,16 @@ class TestDunderTargetResolves:
 class TestLegacyDunderIsHardErrorAtSave:
     def _orders_with_legacy_alias(self) -> SlayerDataset:
         return SlayerDataset(
-            name="orders", data_source="test", sql_table="orders",
+            name="orders", data_source="test", source="orders",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="customer_id", datatype=DataType.INTEGER),
                 # No dataset literally named ``customers__regions`` exists; the
                 # naive split walks customers -> regions, so this must be a D2
                 # error naming the dotted replacement.
                 DatasetField(name="rn", datatype=DataType.STRING,
-                       expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="customers__regions.name")])),
-            ],
+                       expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="customers__regions.name")])),
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="customers",
                              from_columns=["customer_id"], to_columns=["id"])],
         )
@@ -133,13 +133,13 @@ class TestLegacyDunderIsHardErrorAtSave:
 class TestLegacyDunderIsHardErrorAtGeneration:
     def _orders_with_legacy_alias(self) -> SlayerDataset:
         return SlayerDataset(
-            name="orders", data_source="test", sql_table="orders",
+            name="orders", data_source="test", source="orders",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="customer_id", datatype=DataType.INTEGER),
                 DatasetField(name="rn", datatype=DataType.STRING,
-                       expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="customers__regions.name")])),
-            ],
+                       expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="customers__regions.name")])),
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="customers",
                              from_columns=["customer_id"], to_columns=["id"])],
         )
@@ -168,22 +168,22 @@ class TestModeAValidationOverReverseOnlyEdge:
         # orders declares the only edge; customers has NO relationships, but its
         # Mode-A chain over the reverse hop still validates.
         orders = SlayerDataset(
-            name="orders", data_source="test", sql_table="orders",
+            name="orders", data_source="test", source="orders",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="customer_id", datatype=DataType.INTEGER),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="customers",
                              from_columns=["customer_id"], to_columns=["id"])],
         )
         engine = await _engine_with([orders])
         customers = SlayerDataset(
-            name="customers", data_source="test", sql_table="customers",
+            name="customers", data_source="test", source="customers",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="bad", datatype=DataType.STRING,
-                       expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="orders.nonexistent.name")])),
-            ],
+                       expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="orders.nonexistent.name")])),
+            ], primary_key=['id'],
         )
         with pytest.raises(UnresolvableDimensionRelationshipError):
             await engine.save_dataset(customers)
@@ -195,14 +195,14 @@ class TestModeAValidationOverReverseOnlyEdge:
 class TestBrokenChainNamesFailingHop:
     def _orders_broken_chain(self) -> SlayerDataset:
         return SlayerDataset(
-            name="orders", data_source="test", sql_table="orders",
+            name="orders", data_source="test", source="orders",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="customer_id", datatype=DataType.INTEGER),
                 # customers is a relationship target; nonexistent is not one on it.
                 DatasetField(name="bad", datatype=DataType.STRING,
-                       expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="customers.nonexistent.name")])),
-            ],
+                       expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="customers.nonexistent.name")])),
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="customers",
                              from_columns=["customer_id"], to_columns=["id"])],
         )
@@ -231,13 +231,13 @@ class TestExactHostQualifier:
     @pytest.mark.asyncio
     async def test_host_qualified_column_resolves(self) -> None:
         host = SlayerDataset(
-            name="orders", data_source="test", sql_table="orders",
+            name="orders", data_source="test", source="orders",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 # Explicit host qualifier — resolves to the host relation.
                 DatasetField(name="doubled", datatype=DataType.FLOAT, expression="orders.amount * 2"),
                 DatasetField(name="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         sql = await _engine_generate(
             query=SlayerQuery.model_validate({"population": "orders", "metrics": [{"metric": "sum(orders.doubled)"}]}),
@@ -253,12 +253,12 @@ class TestExactHostQualifier:
 class TestFilterSurfacesResolve:
     def _host(self, *, col_filter=None, dataset_filters=None) -> SlayerDataset:
         return SlayerDataset(
-            name="orders", data_source="test", sql_table="orders",
+            name="orders", data_source="test", source="orders",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="customer_id", datatype=DataType.INTEGER),
                 DatasetField(name="amount", datatype=DataType.FLOAT, filter=col_filter),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="customers",
                              from_columns=["customer_id"], to_columns=["id"])],
             filters=list(dataset_filters) if dataset_filters else [],
@@ -289,14 +289,14 @@ class TestFilterSurfacesResolve:
 class TestAmbiguityImpossible:
     def _host(self) -> SlayerDataset:
         return SlayerDataset(
-            name="host", data_source="test", sql_table="host",
+            name="host", data_source="test", source="host",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="a_id", datatype=DataType.INTEGER),
                 DatasetField(name="ab_id", datatype=DataType.INTEGER),
                 DatasetField(name="chain_val", datatype=DataType.STRING, expression="a.b.val"),
                 DatasetField(name="direct_val", datatype=DataType.STRING, expression="a__b.val"),
-            ],
+            ], primary_key=['id'],
             relationships=[
                 DatasetRelationship(to="a", from_columns=["a_id"], to_columns=["id"]),
                 DatasetRelationship(to="a__b", from_columns=["ab_id"], to_columns=["id"]),
@@ -323,29 +323,29 @@ class TestAmbiguityImpossible:
 class TestDeepDottedChainResolves:
     def _four_hop_datasets(self):
         d = lambda name, cols, joins=(): SlayerDataset(  # noqa: E731
-            name=name, data_source="test", sql_table=name,
-            fields=cols, relationships=list(joins),
+            name=name, data_source="test", source=name,
+            fields=cols, primary_key=["id"], relationships=list(joins),
         )
-        leaf = d("dd", [DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        leaf = d("dd", [DatasetField(name="id", datatype=DataType.INTEGER),
                         DatasetField(name="v", datatype=DataType.STRING)])
-        cc = d("cc", [DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        cc = d("cc", [DatasetField(name="id", datatype=DataType.INTEGER),
                       DatasetField(name="dd_id", datatype=DataType.INTEGER)],
                [DatasetRelationship(to="dd", from_columns=["dd_id"], to_columns=["id"])])
-        bb = d("bb", [DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        bb = d("bb", [DatasetField(name="id", datatype=DataType.INTEGER),
                       DatasetField(name="cc_id", datatype=DataType.INTEGER)],
                [DatasetRelationship(to="cc", from_columns=["cc_id"], to_columns=["id"])])
-        aa = d("aa", [DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        aa = d("aa", [DatasetField(name="id", datatype=DataType.INTEGER),
                       DatasetField(name="bb_id", datatype=DataType.INTEGER)],
                [DatasetRelationship(to="bb", from_columns=["bb_id"], to_columns=["id"])])
         host = SlayerDataset(
-            name="hh", data_source="test", sql_table="hh",
+            name="hh", data_source="test", source="hh",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="aa_id", datatype=DataType.INTEGER),
                 # 5 name parts: aa.bb.cc.dd.v — a nested-Dot AST, not 4-part
                 # Column.parts. The extraction layer must still walk it.
                 DatasetField(name="deep", datatype=DataType.STRING, expression="aa.bb.cc.dd.v"),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="aa", from_columns=["aa_id"], to_columns=["id"])],
         )
         return host, [aa, bb, cc, leaf]
@@ -383,12 +383,12 @@ class TestModeAValidationDialect:
         await storage.save_datasource(DatasourceConfig(name="test", type="mysql"))
         engine = SlayerQueryEngine(storage=storage)
         host = SlayerDataset(
-            name="orders", data_source="test", sql_table="orders",
+            name="orders", data_source="test", source="orders",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="cr_id", datatype=DataType.INTEGER),
-                DatasetField(name="rl", datatype=DataType.STRING, expression=ExpressionObject(dialects=[DialectEntry(dialect="MYSQL", expression="customer__region.label")])),
-            ],
+                DatasetField(name="rl", datatype=DataType.STRING, expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="MYSQL", expression="customer__region.label")])),
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="customer__region",
                              from_columns=["cr_id"], to_columns=["id"])],
         )

@@ -67,7 +67,7 @@ class TestReachableConjunctIsInlined:
         attach's restricted-filter list so the informational entry is kept."""
         att = _assoc(plan_query(
             query=assoc_q(dimensions=["orders.status"], metrics=[CM],
-                          filter=["customers.plans.level = 'basic'"]),
+                          filters=["customers.plans.level = 'basic'"]),
             bundle=bundle(dev1840_datasets(strong_plans=False))))
         assert list(att.producer_plan.semi_join_filters) == []
         assert any("basic" in t for t in att.association_restricted_filter_texts)
@@ -93,7 +93,7 @@ class TestSerialization:
         model_dump / model_validate."""
         att = _assoc(plan_query(
             query=assoc_q(dimensions=["orders.status"], metrics=[CM],
-                          filter=["customers.plans.level = 'basic'"]),
+                          filters=["customers.plans.level = 'basic'"]),
             bundle=bundle(dev1840_datasets(strong_plans=False))))
         restored = RegroupAttachPlan.model_validate({**att.model_dump(), "producer_plan": att.producer_plan})
         assert (restored.association_restricted_filter_texts

@@ -48,6 +48,7 @@ from slayer.mcp.server import (
 )
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.storage.yaml_storage import YAMLStorage
+from tests._dataset_access_fixtures import outcome
 from tests._usage_reporting_helpers import free_port
 
 
@@ -67,7 +68,7 @@ def _shared_mcp_server(_shared_storage: YAMLStorage):
 def _reset_yaml_storage(storage: YAMLStorage) -> None:
     """Wipe dataset/datasource files (recursively) plus ``priority.yaml`` so the
     session-scoped storage looks fresh; priority leakage makes tests order-dependent."""
-    for sub in ("models", "datasources"):
+    for sub in ("models", "datasources", "semantic_models"):
         d = os.path.join(storage.base_dir, sub)
         if os.path.isdir(d):
             for entry in os.listdir(d):
@@ -126,8 +127,8 @@ class TestModelsSummary:
         """Only datasets whose ``data_source`` matches the arg appear in the output."""
         await storage.save_datasource(DatasourceConfig(name="ds_a", type="postgres", host="h"))
         await storage.save_datasource(DatasourceConfig(name="ds_b", type="postgres", host="h"))
-        await storage.save_dataset(SlayerDataset(name="orders_a", sql_table="t", data_source="ds_a"))
-        await storage.save_dataset(SlayerDataset(name="orders_b", sql_table="t", data_source="ds_b"))
+        await storage.save_dataset(SlayerDataset(name="orders_a", source="t", data_source="ds_a"))
+        await storage.save_dataset(SlayerDataset(name="orders_b", source="t", data_source="ds_b"))
         result = await _call(mcp_server, name="datasets_summary", arguments={"datasource_name": "ds_a"})
         assert "orders_a" in result
         assert "orders_b" not in result
@@ -136,7 +137,7 @@ class TestModelsSummary:
         await storage.save_datasource(DatasourceConfig(name="mydb", type="postgres", host="h"))
         await storage.save_dataset(SlayerDataset(
             name="orders",
-            sql_table="t",
+            source="t",
             data_source="mydb",
             description="Orders fact table.",
             fields=[DatasetField(name="status", datatype=DataType.STRING, description="Order state"),
@@ -161,15 +162,15 @@ DatasetField(name="revenue", expression="amount", description="USD", datatype=Da
 
     async def test_hidden_models_excluded(self, mcp_server, storage: YAMLStorage) -> None:
         await storage.save_datasource(DatasourceConfig(name="mydb", type="postgres", host="h"))
-        await storage.save_dataset(SlayerDataset(name="visible", sql_table="t", data_source="mydb"))
-        await storage.save_dataset(SlayerDataset(name="hidden_m", sql_table="t", data_source="mydb", hidden=True))
+        await storage.save_dataset(SlayerDataset(name="visible", source="t", data_source="mydb"))
+        await storage.save_dataset(SlayerDataset(name="hidden_m", source="t", data_source="mydb", hidden=True))
         result = await _call(mcp_server, name="datasets_summary", arguments={"datasource_name": "mydb"})
         assert "visible" in result
         assert "hidden_m" not in result
 
     async def test_joins_none_marker(self, mcp_server, storage: YAMLStorage) -> None:
         await storage.save_datasource(DatasourceConfig(name="mydb", type="postgres", host="h"))
-        await storage.save_dataset(SlayerDataset(name="solo", sql_table="t", data_source="mydb"))
+        await storage.save_dataset(SlayerDataset(name="solo", source="t", data_source="mydb"))
         result = await _call(mcp_server, name="datasets_summary", arguments={
             "datasource_name": "mydb", "compact": False,
         })
@@ -181,7 +182,7 @@ DatasetField(name="revenue", expression="amount", description="USD", datatype=Da
         """v2 fields table always shows the type column, even without descriptions."""
         await storage.save_datasource(DatasourceConfig(name="mydb", type="postgres", host="h"))
         await storage.save_dataset(SlayerDataset(
-            name="m", sql_table="t", data_source="mydb",
+            name="m", source="t", data_source="mydb",
             fields=[
                 DatasetField(name="x", datatype=DataType.STRING),
                 DatasetField(name="y", datatype=DataType.FLOAT),
@@ -204,15 +205,15 @@ class TestInspectModel:
         """Every expected section header appears and the response is no longer JSON."""
         await storage.save_dataset(SlayerDataset(
             name="test",
-            sql_table="public.t",
+            source="public.t",
             data_source="test",
             description="A test model used in unit tests.",
             fields=[
                 DatasetField(name="status", datatype=DataType.STRING, label="Status", description="Order state"),
-                DatasetField(name="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", datatype=DataType.FLOAT),
 DatasetField(name="revenue", expression="amount", label="Revenue", description="USD total", datatype=DataType.FLOAT),
                 DatasetField(name="customer_id", datatype=DataType.INTEGER, hidden=True),
-            ],
+            ], primary_key=['id'],
             filters=["deleted_at IS NULL"],
             relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
         ))
@@ -221,7 +222,7 @@ DatasetField(name="revenue", expression="amount", label="Revenue", description="
         assert result.startswith("# Dataset: `test`")
         assert "A test model used in unit tests." in result
         assert "**data_source:** `test`" in result
-        assert "**sql_table:** `public.t`" in result
+        assert "**source:** `public.t`" in result
         assert "## Filters (dataset-level)" in result
         assert "`deleted_at IS NULL`" in result
         assert "## Fields (3)" in result
@@ -238,12 +239,12 @@ DatasetField(name="revenue", expression="amount", label="Revenue", description="
 
     async def test_custom_sql_section_only_when_sql_is_set(self, mcp_server, storage: YAMLStorage) -> None:
         """## SQL fenced block appears only when dataset.sql is populated."""
-        await storage.save_dataset(SlayerDataset(name="plain", sql_table="t", data_source="test"))
+        await storage.save_dataset(SlayerDataset(name="plain", source="t", data_source="test"))
         result = await _call(mcp_server, name="inspect", arguments={"entity_type": "dataset", "reference": "plain", "compact": False})
         assert "## SQL" not in result
 
         await storage.save_dataset(SlayerDataset(
-            name="querybacked", sql="SELECT 1 AS x", data_source="test",
+            name="querybacked", source="SELECT 1 AS x", data_source="test",
         ))
         result = await _call(mcp_server, name="inspect", arguments={"entity_type": "dataset", "reference": "querybacked", "compact": False, "show_sql": True})
         assert "## SQL" in result
@@ -253,7 +254,7 @@ DatasetField(name="revenue", expression="amount", label="Revenue", description="
     async def test_measure_filter_and_aggregations(self, mcp_server, storage: YAMLStorage) -> None:
         """Metric.filter and custom Aggregation entries both surface."""
         await storage.save_dataset(SlayerDataset(
-            name="t", sql_table="t", data_source="test",
+            name="t", source="t", data_source="test",
             fields=[DatasetField(
                 name="completed_rev", expression="amount",
                 filter="status = 'completed'",
@@ -274,7 +275,7 @@ DatasetField(name="revenue", expression="amount", label="Revenue", description="
     async def test_joins_table_rendered(self, mcp_server, storage: YAMLStorage) -> None:
         """Relationships table renders direct relationships without kind labels."""
         await storage.save_dataset(SlayerDataset(
-            name="order_items", sql_table="order_items", data_source="test",
+            name="order_items", source="order_items", data_source="test",
             fields=[
                 DatasetField(name="order_id", datatype=DataType.INTEGER, hidden=True),
                 DatasetField(name="product_id", datatype=DataType.INTEGER, hidden=True),
@@ -294,7 +295,7 @@ DatasetField(name="revenue", expression="amount", label="Revenue", description="
     async def test_inspect_renders_meta_on_columns(self, mcp_server, storage: YAMLStorage) -> None:
         """DatasetField.meta surfaces in both markdown and JSON dataset inspect output."""
         await storage.save_dataset(SlayerDataset(
-            name="m", sql_table="t", data_source="test",
+            name="m", source="t", data_source="test",
             fields=[DatasetField(name="amount", datatype=DataType.FLOAT, meta={"kb_id": 7})],
         ))
         md = await _call(mcp_server, name="inspect", arguments={
@@ -311,7 +312,7 @@ DatasetField(name="revenue", expression="amount", label="Revenue", description="
     async def test_inspect_renders_meta_on_measures(self, mcp_server, storage: YAMLStorage) -> None:
         """DatasetMetric.meta surfaces in both markdown and JSON dataset inspect output."""
         await storage.save_dataset(SlayerDataset(
-            name="m", sql_table="t", data_source="test",
+            name="m", source="t", data_source="test",
             fields=[DatasetField(name="revenue", datatype=DataType.FLOAT)],
             metrics=[DatasetMetric(
                 name="aov", expression="sum(revenue) / count(*)",
@@ -332,7 +333,7 @@ DatasetField(name="revenue", expression="amount", label="Revenue", description="
     async def test_inspect_renders_meta_on_aggregations(self, mcp_server, storage: YAMLStorage) -> None:
         """Aggregation.meta surfaces in both markdown and JSON dataset inspect output."""
         await storage.save_dataset(SlayerDataset(
-            name="m", sql_table="t", data_source="test",
+            name="m", source="t", data_source="test",
             aggregations=[Aggregation(
                 name="trimmed_mean",
                 expression="AVG(CASE WHEN {expr} BETWEEN {low} AND {high} THEN {expr} END)",
@@ -353,7 +354,7 @@ DatasetField(name="revenue", expression="amount", label="Revenue", description="
     async def test_inspect_renders_meta_on_model_header(self, mcp_server, storage: YAMLStorage) -> None:
         """SlayerModel.meta surfaces in the markdown header and the JSON payload."""
         await storage.save_dataset(SlayerDataset(
-            name="m", sql_table="t", data_source="test",
+            name="m", source="t", data_source="test",
             meta={"source": "CRM"},
         ))
         md = await _call(mcp_server, name="inspect", arguments={"entity_type": "dataset", "reference": "m", "compact": False})
@@ -371,7 +372,7 @@ DatasetField(name="revenue", expression="amount", label="Revenue", description="
     ) -> None:
         """No entity with meta ⇒ the meta column is pruned from every table."""
         await storage.save_dataset(SlayerDataset(
-            name="m", sql_table="t", data_source="test",
+            name="m", source="t", data_source="test",
             fields=[DatasetField(name="amount", datatype=DataType.FLOAT)],
             metrics=[DatasetMetric(name="aov", expression="sum(amount)")],
             aggregations=[Aggregation(name="my_agg", expression="SUM({expr})")],
@@ -421,7 +422,7 @@ class TestMdCodeSpan:
         """Inferred types drive the sample-query aggregations in _build_sample_query_args."""
         model = SlayerDataset(
             name="typed",
-            sql_table="t",
+            source="t",
             data_source="test",
             fields=[DatasetField(name="status", datatype=DataType.STRING),
 
@@ -450,7 +451,7 @@ class TestInspectModelQueryBacked:
             name="test", type="sqlite", database=":memory:"
         ))
         await storage.save_dataset(SlayerDataset(
-            name="upstream", sql_table="t", data_source="test",
+            name="upstream", source="t", data_source="test",
             fields=[
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
                 DatasetField(name="region", expression="region", datatype=DataType.STRING),
@@ -465,7 +466,7 @@ class TestInspectModelQueryBacked:
                 population="upstream",
                 metrics=[{"metric": "sum(upstream.amount)"}],
                 dimensions=["upstream.region"],
-                filter=["upstream.amount > {threshold}"],
+                filters=["upstream.amount > {threshold}"],
                 dry_run=True,
             )],
             query_variables={"threshold": 100},
@@ -502,7 +503,7 @@ class TestInspectModelQueryBacked:
             name="test", type="sqlite", database=":memory:"
         ))
         await storage.save_dataset(SlayerDataset(
-            name="upstream", sql_table="t", data_source="test",
+            name="upstream", source="t", data_source="test",
             fields=[DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT)],
         ))
         await storage.save_dataset(SlayerDataset(
@@ -511,7 +512,7 @@ class TestInspectModelQueryBacked:
             source_queries=[SlayerQuery(
                 population="upstream",
                 metrics=[{"metric": "sum(upstream.amount)"}],
-                filter=["upstream.amount > {threshold}"],
+                filters=["upstream.amount > {threshold}"],
                 dry_run=True,
             )],
             # No query_variables → 'threshold' is required
@@ -526,7 +527,7 @@ class TestInspectModelQueryBacked:
         self, mcp_server, storage: YAMLStorage
     ) -> None:
         await storage.save_dataset(SlayerDataset(
-            name="plain", sql_table="t", data_source="test",
+            name="plain", source="t", data_source="test",
             fields=[DatasetField(name="x", expression="x", datatype=DataType.STRING)],
         ))
         result = await _call(mcp_server, name="inspect", arguments={
@@ -552,7 +553,7 @@ class TestInspectModelJsonFormat:
         """Dataset inspect with format='json' must include sample_data and sample_data_error keys."""
         await storage.save_dataset(SlayerDataset(
             name="jtest",
-            sql_table="t",
+            source="t",
             data_source="test",
             fields=[DatasetField(name="x"),
 DatasetField(name="m", expression="val", datatype=DataType.FLOAT)
@@ -579,11 +580,11 @@ class TestInspectModelShowSQL:
         """Without show_sql, markdown output has no ## SQL section and no sql column."""
         await storage.save_dataset(SlayerDataset(
             name="sqlt",
-            sql="SELECT id, val FROM raw_table",
+            source="SELECT id, val FROM raw_table",
             data_source="test",
-            fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
 DatasetField(name="val", expression="val", datatype=DataType.FLOAT)
-            ],
+            ], primary_key=['id'],
         ))
         result = await _call(mcp_server, name="inspect", arguments={
             "entity_type": "dataset", "reference": "sqlt", "compact": False, "num_rows": 0,
@@ -597,11 +598,11 @@ DatasetField(name="val", expression="val", datatype=DataType.FLOAT)
         """With show_sql=True, markdown output includes ## SQL section and sql columns."""
         await storage.save_dataset(SlayerDataset(
             name="sqlshow",
-            sql="SELECT id, val FROM raw_table",
+            source="SELECT id, val FROM raw_table",
             data_source="test",
-            fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
 DatasetField(name="val", expression="val", datatype=DataType.FLOAT)
-            ],
+            ], primary_key=['id'],
         ))
         result = await _call(mcp_server, name="inspect", arguments={
             "entity_type": "dataset", "reference": "sqlshow", "compact": False, "num_rows": 0, "show_sql": True,
@@ -613,12 +614,11 @@ DatasetField(name="val", expression="val", datatype=DataType.FLOAT)
         """JSON format without show_sql excludes sql keys from dimensions and metrics."""
         await storage.save_dataset(SlayerDataset(
             name="jsqlt",
-            sql="SELECT id, val FROM raw_table",
-            sql_table=None,
+            source="SELECT id, val FROM raw_table",
             data_source="test",
-            fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
 DatasetField(name="val", expression="val", filter="val > 0", datatype=DataType.FLOAT)
-            ],
+            ], primary_key=['id'],
         ))
         result = await _call(mcp_server, name="inspect", arguments={
             "entity_type": "dataset", "reference": "jsqlt", "compact": False, "format": "json", "num_rows": 0,
@@ -636,19 +636,17 @@ DatasetField(name="val", expression="val", filter="val > 0", datatype=DataType.F
         """JSON format with show_sql=True includes sql keys everywhere."""
         await storage.save_dataset(SlayerDataset(
             name="jsqlshow",
-            sql="SELECT id, val FROM raw_table",
-            sql_table=None,
+            source="SELECT id, val FROM raw_table",
             data_source="test",
-            fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
 DatasetField(name="val", expression="val", filter="val > 0", datatype=DataType.FLOAT)
-            ],
+            ], primary_key=['id'],
         ))
         result = await _call(mcp_server, name="inspect", arguments={
             "entity_type": "dataset", "reference": "jsqlshow", "compact": False, "format": "json", "num_rows": 0, "show_sql": True,
         })
         parsed = json.loads(result)
-        assert "sql" in parsed
-        assert parsed["sql"] == "SELECT id, val FROM raw_table"
+        assert parsed["source"] == "SELECT id, val FROM raw_table"
         for c in parsed["fields"]:
             assert "sql" in c
             assert "filter" in c
@@ -659,15 +657,15 @@ class TestInspectModelSectionGating:
     async def _save_rich_dataset(self, storage: YAMLStorage) -> None:
         await storage.save_datasource(DatasourceConfig(name="test", type="sqlite", database=":memory:"))
         await storage.save_dataset(SlayerDataset(
-            name="rich", sql_table="t", data_source="test",
+            name="rich", source="t", data_source="test",
             description="A rich model used to exercise model inspect section gating.",
             fields=[
-                DatasetField(name="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", datatype=DataType.FLOAT),
                 DatasetField(name="status", datatype=DataType.STRING, description="Order state"),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
                 DatasetField(name="customer_id", datatype=DataType.INTEGER, hidden=True),
                 DatasetField(name="product_id", datatype=DataType.INTEGER, hidden=True),
-            ],
+            ], primary_key=['id'],
             metrics=[
                 DatasetMetric(name="aov", expression="sum(amount) / count(*)", description="Average order value"),
                 DatasetMetric(name="rev", expression="sum(amount)"),
@@ -728,8 +726,8 @@ class TestInspectModelSectionGating:
         """A names-only section with no entities does not emit a heading."""
         await storage.save_datasource(DatasourceConfig(name="test", type="sqlite", database=":memory:"))
         await storage.save_dataset(SlayerDataset(
-            name="bare", sql_table="t", data_source="test",
-            fields=[DatasetField(name="id", datatype=DataType.FLOAT, primary_key=True)],
+            name="bare", source="t", data_source="test",
+            fields=[DatasetField(name="id", datatype=DataType.FLOAT)], primary_key=['id'],
         ))
         result = await _call(
             mcp_server, name="inspect",
@@ -856,21 +854,16 @@ class TestInspectModelSectionGating:
         assert "reachable_dimensions" not in parsed
         assert "reachable_measures" not in parsed
 
-    async def test_reachable_fields_depth_kwarg_has_no_effect(self, mcp_server, storage: YAMLStorage) -> None:
-        """The removed ``reachable_fields_depth`` kwarg is silently dropped and has
-        no effect: output is byte-identical to the call without it, no ## Reachable."""
+    async def test_reachable_fields_depth_kwarg_is_refused(self, mcp_server, storage: YAMLStorage) -> None:
+        """The removed ``reachable_fields_depth`` kwarg is refused, naming it and the tool."""
         await self._save_rich_dataset(storage)
-        result_with = await _call(
-            mcp_server, name="inspect",
-            arguments={"entity_type": "dataset", "reference": "rich", "compact": False, "reachable_fields_depth": 5},
-        )
-        result_without = await _call(
-            mcp_server, name="inspect",
-            arguments={"entity_type": "dataset", "reference": "rich", "compact": False},
-        )
-        assert result_with == result_without
-        assert "## Reachable" not in result_with
-        assert "Reachable via joins" not in result_with
+        with pytest.raises(ToolError) as exc_info:
+            await _call(
+                mcp_server, name="inspect",
+                arguments={"entity_type": "dataset", "reference": "rich", "compact": False, "reachable_fields_depth": 5},
+            )
+        assert "reachable_fields_depth" in str(exc_info.value)
+        assert "inspect" in str(exc_info.value)
 
     async def test_no_reachable_via_joins_heading_anywhere(self, mcp_server, storage: YAMLStorage) -> None:
         """Invariant: ## Reachable via joins and reachable_* JSON keys never appear,
@@ -899,7 +892,7 @@ class TestInspectModelDescriptionsMaxChars:
     async def _save_with_long_descriptions(self, storage: YAMLStorage) -> None:
         await storage.save_datasource(DatasourceConfig(name="test", type="sqlite", database=":memory:"))
         await storage.save_dataset(SlayerDataset(
-            name="m", sql_table="t", data_source="test",
+            name="m", source="t", data_source="test",
             description="A" * 100,
             fields=[DatasetField(name="status", datatype=DataType.STRING, description="B" * 100)],
             metrics=[DatasetMetric(name="rev", expression="count(*)", description="C" * 100)],
@@ -934,7 +927,7 @@ class TestInspectModelDescriptionsMaxChars:
     async def test_short_descriptions_unchanged(self, mcp_server, storage: YAMLStorage) -> None:
         """Descriptions shorter than max_chars are not modified."""
         await storage.save_dataset(SlayerDataset(
-            name="short", sql_table="t", data_source="test",
+            name="short", source="t", data_source="test",
             description="hi",
             fields=[DatasetField(name="x", datatype=DataType.STRING, description="ok")],
         ))
@@ -971,7 +964,7 @@ class TestInspectModelAggregationsShowSql:
     async def _save_with_aggs(self, storage: YAMLStorage) -> None:
         await storage.save_datasource(DatasourceConfig(name="test", type="sqlite", database=":memory:"))
         await storage.save_dataset(SlayerDataset(
-            name="m", sql_table="t", data_source="test",
+            name="m", source="t", data_source="test",
             aggregations=[Aggregation(
                 name="wavg",
                 expression="SUM({sql} * {weight}) / NULLIF(SUM({weight}), 0)",
@@ -1023,13 +1016,13 @@ class TestInspectModelJsonGating:
     async def _save_rich(self, storage: YAMLStorage) -> None:
         await storage.save_datasource(DatasourceConfig(name="test", type="sqlite", database=":memory:"))
         await storage.save_dataset(SlayerDataset(
-            name="rich", sql_table="t", data_source="test",
+            name="rich", source="t", data_source="test",
             description="X" * 50,
             fields=[
-                DatasetField(name="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", datatype=DataType.FLOAT),
                 DatasetField(name="status", datatype=DataType.STRING),
                 DatasetField(name="customer_id", datatype=DataType.INTEGER, hidden=True),
-            ],
+            ], primary_key=['id'],
             metrics=[DatasetMetric(name="aov", expression="count(*)")],
             aggregations=[Aggregation(
                 name="wavg",
@@ -1237,14 +1230,14 @@ class TestInspectModelHelpers:
 class TestBuildSampleQueryArgs:
     def test_avg_when_allowed(self) -> None:
         model = SlayerDataset(
-            name="t", sql_table="t", data_source="ds",
+            name="t", source="t", data_source="ds",
             fields=[
                 DatasetField(name="status", datatype=DataType.STRING),
                 DatasetField(name="region", datatype=DataType.STRING),
-                DatasetField(name="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", datatype=DataType.FLOAT),
                 DatasetField(name="rev", expression="amt", datatype=DataType.FLOAT),
                 DatasetField(name="qty", expression="quantity", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         args = _build_sample_query_args(dataset=model, num_rows=7)
         assert [f["metric"] for f in args["metrics"]] == ["count(t.*)", "avg(t.rev)", "avg(t.qty)"]
@@ -1254,7 +1247,7 @@ class TestBuildSampleQueryArgs:
 
     def test_fallback_to_first_allowed_when_avg_not_permitted(self) -> None:
         model = SlayerDataset(
-            name="t", sql_table="t", data_source="ds",
+            name="t", source="t", data_source="ds",
             fields=[DatasetField(name="rev", expression="amt", allowed_aggregations=["sum", "max"], datatype=DataType.FLOAT)],
         )
         args = _build_sample_query_args(dataset=model, num_rows=3)
@@ -1263,7 +1256,7 @@ class TestBuildSampleQueryArgs:
     def test_prefers_safe_agg_over_first_allowed(self) -> None:
         """A non-safe first aggregation is skipped for the first safe zero-arg one."""
         model = SlayerDataset(
-            name="t", sql_table="t", data_source="ds",
+            name="t", source="t", data_source="ds",
             fields=[DatasetField(name="rev", expression="amt", allowed_aggregations=["last", "first", "min", "max"], datatype=DataType.FLOAT)],
         )
         args = _build_sample_query_args(dataset=model, num_rows=3)
@@ -1272,7 +1265,7 @@ class TestBuildSampleQueryArgs:
     def test_falls_back_to_first_allowed_when_no_safe_agg(self) -> None:
         """No safe aggregation ⇒ fall back to the first allowed entry."""
         model = SlayerDataset(
-            name="t", sql_table="t", data_source="ds",
+            name="t", source="t", data_source="ds",
             fields=[DatasetField(name="rev", expression="amt", allowed_aggregations=["last", "first"], datatype=DataType.FLOAT)],
         )
         args = _build_sample_query_args(dataset=model, num_rows=3)
@@ -1280,7 +1273,7 @@ class TestBuildSampleQueryArgs:
 
     def test_skip_when_allowed_is_empty(self) -> None:
         model = SlayerDataset(
-            name="t", sql_table="t", data_source="ds",
+            name="t", source="t", data_source="ds",
             fields=[DatasetField(name="rev", expression="amt", allowed_aggregations=[], datatype=DataType.FLOAT)],
         )
         args = _build_sample_query_args(dataset=model, num_rows=3)
@@ -1288,21 +1281,21 @@ class TestBuildSampleQueryArgs:
 
     def test_dims_cap_at_two_and_exclude_pk_and_hidden(self) -> None:
         model = SlayerDataset(
-            name="t", sql_table="t", data_source="ds",
+            name="t", source="t", data_source="ds",
             fields=[
-                DatasetField(name="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", datatype=DataType.FLOAT),
                 DatasetField(name="hidden_d", datatype=DataType.STRING, hidden=True),
                 DatasetField(name="a", datatype=DataType.STRING),
                 DatasetField(name="b", datatype=DataType.STRING),
                 DatasetField(name="c", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         )
         args = _build_sample_query_args(dataset=model, num_rows=3)
         assert args["dimensions"] == ["t.a", "t.b"]
 
     def test_hidden_column_skipped(self) -> None:
         model = SlayerDataset(
-            name="t", sql_table="t", data_source="ds",
+            name="t", source="t", data_source="ds",
             fields=[
                 DatasetField(name="rev", expression="amt", hidden=True, datatype=DataType.FLOAT),
                 DatasetField(name="qty", expression="quantity", datatype=DataType.FLOAT),
@@ -1314,14 +1307,14 @@ class TestBuildSampleQueryArgs:
     def test_count_distinct_fallback_for_non_numeric_columns(self) -> None:
         """Non-numeric fields not used as dims get count_distinct; numeric get avg."""
         model = SlayerDataset(
-            name="order_items", sql_table="order_items", data_source="ds",
+            name="order_items", source="order_items", data_source="ds",
             fields=[
-                DatasetField(name="id", datatype=DataType.STRING, primary_key=True),
+                DatasetField(name="id", datatype=DataType.STRING),
                 DatasetField(name="sku", expression="sku", datatype=DataType.STRING),
                 DatasetField(name="is_flagged", expression="is_flagged", datatype=DataType.BOOLEAN),
                 DatasetField(name="extra_string", expression="extra_string", datatype=DataType.STRING),
                 DatasetField(name="quantity", expression="quantity", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         args = _build_sample_query_args(dataset=model, num_rows=3)
         assert args["dimensions"] == ["order_items.sku", "order_items.is_flagged"]
@@ -1338,13 +1331,13 @@ class TestBuildSampleQueryArgs:
         assert _choose_sample_agg(opaque, metric_types={"loc": ResultColumnType(type=DataType.STRING)}) is None
 
         model = SlayerDataset(
-            name="places", sql_table="places", data_source="ds",
+            name="places", source="places", data_source="ds",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="city", datatype=DataType.STRING),
                 opaque,
                 DatasetField(name="area", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         args = _build_sample_query_args(dataset=model, num_rows=3)
         assert [f["metric"] for f in args["metrics"]] == ["count(places.*)", "avg(places.area)"]
@@ -1435,12 +1428,8 @@ class TestCreateModel:
     async def test_create(self, mcp_server, storage: YAMLStorage) -> None:
         result = await _call(mcp_server, name="create_dataset", arguments={
             "name": "orders",
-            "sql_table": "public.orders",
+            "source": "public.orders",
             "data_source": "test_ds",
-            "dimensions": [
-                {"name": "id", "sql": "id", "type": "number", "primary_key": "true"},
-                {"name": "status", "sql": "status", "type": "string"},
-            ],
             "metrics": [
                 {"name": "revenue", "sql": "amount"},
             ],
@@ -1453,7 +1442,7 @@ class TestCreateModel:
         """``allowed_aggregations`` lives on a DatasetField in v2, not a metric expression."""
         result = await _call(mcp_server, name="create_dataset", arguments={
             "name": "orders",
-            "sql_table": "public.orders",
+            "source": "public.orders",
             "data_source": "test_ds",
             "fields": [
                 {"name": "revenue", "expression": "amount", "datatype": "number",
@@ -1469,7 +1458,7 @@ class TestCreateModel:
         # dict-valued meta at the MCPServer schema boundary.
         result = await _call(mcp_server, name="create_dataset", arguments={
             "name": "orders",
-            "sql_table": "public.orders",
+            "source": "public.orders",
             "data_source": "test_ds",
             "fields": [
                 {"name": "revenue", "expression": "amount", "datatype": "number"},
@@ -1484,19 +1473,19 @@ class TestCreateModel:
         assert model.metrics[0].meta == {"kb_id": "abc-123", "tags": ["finance", "kpi"]}
 
     async def test_create_reports_replaced(self, mcp_server, storage: YAMLStorage) -> None:
-        await storage.save_dataset(SlayerDataset(name="orders", sql_table="t", data_source="test"))
-        result = await _call(mcp_server, name="create_dataset", arguments={"name": "orders", "sql_table": "t2", "data_source": "test"})
+        await storage.save_dataset(SlayerDataset(name="orders", source="t", data_source="test"))
+        result = await _call(mcp_server, name="create_dataset", arguments={"name": "orders", "source": "t2", "data_source": "test"})
         assert "replaced" in result
 
     async def test_create_from_query_rejects_mixed_params(self, mcp_server) -> None:
         result = await _call(mcp_server, name="create_dataset", arguments={
             "name": "bad",
             "query": {"population": "orders", "metrics": ["count(orders.*)"]},
-            "sql_table": "public.orders",
+            "source": "public.orders",
         })
         assert "Error" in result
         assert "query" in result
-        assert "sql_table" in result
+        assert "source" in next(line for line in result.splitlines() if line.startswith("Error"))
 
     async def test_create_from_query_rejects_data_source(self, mcp_server) -> None:
         result = await _call(mcp_server, name="create_dataset", arguments={
@@ -1510,13 +1499,12 @@ class TestCreateModel:
     async def test_create_from_query_ignores_empty_placeholders(self, mcp_server, storage: YAMLStorage) -> None:
         """Empty lists/strings should not trigger the mixed-parameter error."""
         await storage.save_dataset(SlayerDataset(
-            name="orders", sql_table="orders", data_source="test_ds",
+            name="orders", source="orders", data_source="test_ds",
             fields=[DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT)],
         ))
         result = await _call(mcp_server, name="create_dataset", arguments={
             "name": "summary",
             "query": {"population": "orders", "metrics": ["sum(orders.amount)"]},
-            "dimensions": [],
             "metrics": [],
         })
         # Should route to query path (fails on missing datasource), not mixed-param error
@@ -1525,7 +1513,7 @@ class TestCreateModel:
     async def test_create_from_query_routes_to_engine(self, mcp_server, storage: YAMLStorage) -> None:
         # The datasource error proves routing to the query path.
         await storage.save_dataset(SlayerDataset(
-            name="orders", sql_table="orders", data_source="test_ds",
+            name="orders", source="orders", data_source="test_ds",
             fields=[DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT)],
         ))
         result = await _call(mcp_server, name="create_dataset", arguments={
@@ -1544,7 +1532,7 @@ class TestCreateModel:
             name="test", type="sqlite", database=":memory:"
         ))
         await storage.save_dataset(SlayerDataset(
-            name="orders", sql_table="t", data_source="test",
+            name="orders", source="t", data_source="test",
             fields=[DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT)],
         ))
         result = await _call(mcp_server, name="create_dataset", arguments={
@@ -1560,6 +1548,45 @@ class TestCreateModel:
         assert "amount" in (await _dry_run_sql(storage, "summary")).lower()
         assert persisted.fields, "MCP create_dataset(query=...) must populate fields"
 
+    async def test_create_from_query_keeps_keys_and_ossie_attributes(
+        self, mcp_server, storage: YAMLStorage
+    ) -> None:
+        await storage.save_datasource(DatasourceConfig(name="test", type="sqlite", database=":memory:"))
+        await storage.save_dataset(SlayerDataset(
+            name="orders", source="t", data_source="test",
+            fields=[DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
+                    DatasetField(name="status", expression="status", datatype=DataType.STRING)],
+        ))
+        extensions = [{"vendor_name": "ACME", "data": {"k": 1}}]
+        result = await _call(mcp_server, name="create_dataset", arguments={
+            "name": "summary",
+            "query": {"population": "orders", "dimensions": ["orders.status"], "metrics": ["sum(orders.amount)"]},
+            "primary_key": ["status"], "ai_context": "per status",
+            "nonportable_extensions": extensions, "meta": {"owner": "ops"},
+        })
+        assert "Error" not in result, result
+        persisted = await storage.get_dataset("summary")
+        assert persisted is not None
+        assert persisted.key_sets == [["status"]]
+        assert (persisted.ai_context, persisted.nonportable_extensions, persisted.meta) == (
+            "per status", extensions, {"owner": "ops"})
+
+    async def test_create_from_query_refuses_an_undetermined_key(self, mcp_server, storage: YAMLStorage) -> None:
+        await storage.save_datasource(DatasourceConfig(name="test", type="sqlite", database=":memory:"))
+        await storage.save_dataset(SlayerDataset(
+            name="orders", source="t", data_source="test",
+            fields=[DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
+                    DatasetField(name="status", expression="status", datatype=DataType.STRING)],
+        ))
+        result = await _call(mcp_server, name="create_dataset", arguments={
+            "name": "summary",
+            "query": {"population": "orders", "dimensions": ["orders.status"], "metrics": ["sum(orders.amount)"]},
+            "primary_key": ["amount_sum"],
+        })
+        assert "DatasetKeyError" in result, result
+        assert "amount_sum" in result, result
+        assert await storage.get_dataset("summary") is None
+
 
 class TestEditModel:
     """Tests for the edit_dataset MCP tool with upsert semantics."""
@@ -1568,7 +1595,7 @@ class TestEditModel:
     async def test_upsert_new_column(self, mcp_server, storage: YAMLStorage) -> None:
         """Upserting a new field adds it to ``fields``."""
         await storage.save_dataset(SlayerDataset(
-            name="orders", sql_table="t", data_source="test",
+            name="orders", source="t", data_source="test",
             fields=[DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT)],
         ))
         result = await _call(mcp_server, name="edit_dataset", arguments={
@@ -1583,7 +1610,7 @@ class TestEditModel:
 
     async def test_upsert_column_with_allowed_aggregations(self, mcp_server, storage: YAMLStorage) -> None:
         await storage.save_dataset(SlayerDataset(
-            name="orders", sql_table="t", data_source="test",
+            name="orders", source="t", data_source="test",
             fields=[DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT)],
         ))
         result = await _call(mcp_server, name="edit_dataset", arguments={
@@ -1598,7 +1625,7 @@ class TestEditModel:
 
     async def test_upsert_list_column_with_element_type(self, mcp_server, storage: YAMLStorage) -> None:
         await storage.save_dataset(SlayerDataset(
-            name="orders", sql_table="t", data_source="test",
+            name="orders", source="t", data_source="test",
             fields=[DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT)],
         ))
         result = await _call(mcp_server, name="edit_dataset", arguments={
@@ -1615,7 +1642,7 @@ class TestEditModel:
     async def test_upsert_existing_column(self, mcp_server, storage: YAMLStorage) -> None:
         """Upserting an existing field updates it instead of erroring."""
         await storage.save_dataset(SlayerDataset(
-            name="orders", sql_table="t", data_source="test",
+            name="orders", source="t", data_source="test",
             fields=[DatasetField(name="revenue", expression="amount", description="old", datatype=DataType.FLOAT)],
         ))
         result = await _call(mcp_server, name="edit_dataset", arguments={
@@ -1632,7 +1659,7 @@ class TestEditModel:
     async def test_upsert_existing_column_partial_update(self, mcp_server, storage: YAMLStorage) -> None:
         """Partial upsert: only specified fields change, others are preserved."""
         await storage.save_dataset(SlayerDataset(
-            name="orders", sql_table="t", data_source="test",
+            name="orders", source="t", data_source="test",
             fields=[DatasetField(name="revenue", expression="amount", description="Total revenue", datatype=DataType.FLOAT)],
         ))
         result = await _call(mcp_server, name="edit_dataset", arguments={
@@ -1650,7 +1677,7 @@ class TestEditModel:
     async def test_upsert_new_measure_formula(self, mcp_server, storage: YAMLStorage) -> None:
         """Upserting a new dataset-level DatasetMetric adds it to ``metrics``."""
         await storage.save_dataset(SlayerDataset(
-            name="orders", sql_table="t", data_source="test",
+            name="orders", source="t", data_source="test",
             fields=[DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT)],
         ))
         result = await _call(mcp_server, name="edit_dataset", arguments={
@@ -1667,7 +1694,7 @@ class TestEditModel:
     async def test_upsert_existing_measure_formula(self, mcp_server, storage: YAMLStorage) -> None:
 
         await storage.save_dataset(SlayerDataset(
-            name="orders", sql_table="t", data_source="test",
+            name="orders", source="t", data_source="test",
             fields=[DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT)],
             metrics=[DatasetMetric(name="aov", expression="sum(revenue) / count(*)")],
         ))
@@ -1683,7 +1710,7 @@ class TestEditModel:
     async def test_upsert_multiple_mixed_create_update(self, mcp_server, storage: YAMLStorage) -> None:
         """One new + one existing field in the same call."""
         await storage.save_dataset(SlayerDataset(
-            name="orders", sql_table="t", data_source="test",
+            name="orders", source="t", data_source="test",
             fields=[DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT)],
         ))
         result = await _call(mcp_server, name="edit_dataset", arguments={
@@ -1701,7 +1728,7 @@ class TestEditModel:
         assert len(model.fields) == 2
 
     async def test_invalid_column_type_on_upsert(self, mcp_server, storage: YAMLStorage) -> None:
-        await storage.save_dataset(SlayerDataset(name="orders", sql_table="t", data_source="test"))
+        await storage.save_dataset(SlayerDataset(name="orders", source="t", data_source="test"))
         result = await _call(mcp_server, name="edit_dataset", arguments={
             "dataset_name": "orders",
             "fields": [{"name": "bad", "datatype": "invalid_type"}],
@@ -1711,7 +1738,7 @@ class TestEditModel:
     # --- Aggregation upserts ---
 
     async def test_upsert_new_aggregation(self, mcp_server, storage: YAMLStorage) -> None:
-        await storage.save_dataset(SlayerDataset(name="orders", sql_table="t", data_source="test"))
+        await storage.save_dataset(SlayerDataset(name="orders", source="t", data_source="test"))
         result = await _call(mcp_server, name="edit_dataset", arguments={
             "dataset_name": "orders",
             "aggregations": [{"name": "my_agg", "expression": "SUM({value})"}],
@@ -1724,7 +1751,7 @@ class TestEditModel:
 
     async def test_upsert_existing_aggregation(self, mcp_server, storage: YAMLStorage) -> None:
         await storage.save_dataset(SlayerDataset(
-            name="orders", sql_table="t", data_source="test",
+            name="orders", source="t", data_source="test",
             aggregations=[Aggregation(name="my_agg", expression="SUM({value})")],
         ))
         result = await _call(mcp_server, name="edit_dataset", arguments={
@@ -1738,7 +1765,7 @@ class TestEditModel:
 
     async def test_remove_aggregation(self, mcp_server, storage: YAMLStorage) -> None:
         await storage.save_dataset(SlayerDataset(
-            name="orders", sql_table="t", data_source="test",
+            name="orders", source="t", data_source="test",
             aggregations=[Aggregation(name="my_agg", expression="SUM({value})")],
         ))
         result = await _call(mcp_server, name="edit_dataset", arguments={
@@ -1753,7 +1780,7 @@ class TestEditModel:
 
     async def test_upsert_new_join(self, mcp_server, storage: YAMLStorage) -> None:
         await storage.save_dataset(SlayerDataset(
-            name="orders", sql_table="t", data_source="test",
+            name="orders", source="t", data_source="test",
             fields=[DatasetField(name="customer_id", datatype=DataType.INTEGER, hidden=True)],
         ))
         result = await _call(mcp_server, name="edit_dataset", arguments={
@@ -1768,7 +1795,7 @@ class TestEditModel:
 
     async def test_upsert_existing_join(self, mcp_server, storage: YAMLStorage) -> None:
         await storage.save_dataset(SlayerDataset(
-            name="orders", sql_table="t", data_source="test",
+            name="orders", source="t", data_source="test",
             fields=[
                 DatasetField(name="customer_id", datatype=DataType.INTEGER, hidden=True),
                 DatasetField(name="buyer_id", datatype=DataType.INTEGER, hidden=True),
@@ -1787,7 +1814,7 @@ class TestEditModel:
 
     async def test_remove_join(self, mcp_server, storage: YAMLStorage) -> None:
         await storage.save_dataset(SlayerDataset(
-            name="orders", sql_table="t", data_source="test",
+            name="orders", source="t", data_source="test",
             fields=[DatasetField(name="customer_id", datatype=DataType.INTEGER, hidden=True)],
             relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
         ))
@@ -1802,7 +1829,7 @@ class TestEditModel:
     # --- Filter management ---
 
     async def test_add_filter(self, mcp_server, storage: YAMLStorage) -> None:
-        await storage.save_dataset(SlayerDataset(name="orders", sql_table="t", data_source="test"))
+        await storage.save_dataset(SlayerDataset(name="orders", source="t", data_source="test"))
         result = await _call(mcp_server, name="edit_dataset", arguments={
             "dataset_name": "orders",
             "add_filters": ["deleted_at IS NULL"],
@@ -1813,7 +1840,7 @@ class TestEditModel:
 
     async def test_add_duplicate_filter_skipped(self, mcp_server, storage: YAMLStorage) -> None:
         await storage.save_dataset(SlayerDataset(
-            name="orders", sql_table="t", data_source="test",
+            name="orders", source="t", data_source="test",
             filters=["deleted_at IS NULL"],
         ))
         result = await _call(mcp_server, name="edit_dataset", arguments={
@@ -1825,7 +1852,7 @@ class TestEditModel:
 
     async def test_remove_filter(self, mcp_server, storage: YAMLStorage) -> None:
         await storage.save_dataset(SlayerDataset(
-            name="orders", sql_table="t", data_source="test",
+            name="orders", source="t", data_source="test",
             filters=["deleted_at IS NULL"],
         ))
         result = await _call(mcp_server, name="edit_dataset", arguments={
@@ -1837,7 +1864,7 @@ class TestEditModel:
         assert len((await storage.get_dataset("orders")).filters) == 0
 
     async def test_remove_filter_not_found(self, mcp_server, storage: YAMLStorage) -> None:
-        await storage.save_dataset(SlayerDataset(name="orders", sql_table="t", data_source="test"))
+        await storage.save_dataset(SlayerDataset(name="orders", source="t", data_source="test"))
         result = await _call(mcp_server, name="edit_dataset", arguments={
             "dataset_name": "orders",
             "remove_filters": ["nonexistent"],
@@ -1847,7 +1874,7 @@ class TestEditModel:
     # --- Scalar metadata ---
 
     async def test_update_description(self, mcp_server, storage: YAMLStorage) -> None:
-        await storage.save_dataset(SlayerDataset(name="orders", sql_table="t", data_source="test"))
+        await storage.save_dataset(SlayerDataset(name="orders", source="t", data_source="test"))
         result = await _call(mcp_server, name="edit_dataset", arguments={
             "dataset_name": "orders",
             "description": "Updated",
@@ -1857,17 +1884,19 @@ class TestEditModel:
         assert (await storage.get_dataset("orders")).description == "Updated"
 
     async def test_set_sql_table(self, mcp_server, storage: YAMLStorage) -> None:
-        await storage.save_dataset(SlayerDataset(name="orders", sql_table="t", data_source="test"))
+        await storage.save_dataset(SlayerDataset(name="orders", source="t", data_source="test"))
         result = await _call(mcp_server, name="edit_dataset", arguments={
             "dataset_name": "orders",
             "sql_table": "public.orders",
         })
         parsed = json.loads(result)
         assert parsed["success"] is True
-        assert (await storage.get_dataset("orders")).sql_table == "public.orders"
+        stored = await storage.get_dataset("orders")
+        assert stored is not None
+        assert stored.source_table() == "public.orders"
 
     async def test_set_hidden(self, mcp_server, storage: YAMLStorage) -> None:
-        await storage.save_dataset(SlayerDataset(name="orders", sql_table="t", data_source="test"))
+        await storage.save_dataset(SlayerDataset(name="orders", source="t", data_source="test"))
         result = await _call(mcp_server, name="edit_dataset", arguments={
             "dataset_name": "orders",
             "hidden": True,
@@ -1880,7 +1909,7 @@ class TestEditModel:
 
     async def test_multiple_changes(self, mcp_server, storage: YAMLStorage) -> None:
         await storage.save_dataset(SlayerDataset(
-            name="orders", sql_table="t", data_source="test",
+            name="orders", source="t", data_source="test",
             fields=[DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT)],
         ))
         result = await _call(mcp_server, name="edit_dataset", arguments={
@@ -1903,7 +1932,7 @@ class TestEditModel:
 
     async def test_remove_column_typed(self, mcp_server, storage: YAMLStorage) -> None:
         await storage.save_dataset(SlayerDataset(
-            name="orders", sql_table="t", data_source="test",
+            name="orders", source="t", data_source="test",
             fields=[DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT), DatasetField(name="total", expression="x", datatype=DataType.FLOAT)],
         ))
         result = await _call(mcp_server, name="edit_dataset", arguments={
@@ -1916,7 +1945,7 @@ class TestEditModel:
         assert len(model.fields) == 1
 
     async def test_remove_column_not_found(self, mcp_server, storage: YAMLStorage) -> None:
-        await storage.save_dataset(SlayerDataset(name="orders", sql_table="t", data_source="test"))
+        await storage.save_dataset(SlayerDataset(name="orders", source="t", data_source="test"))
         result = await _call(mcp_server, name="edit_dataset", arguments={
             "dataset_name": "orders",
             "remove": {"fields": ["nonexistent"]},
@@ -1924,7 +1953,7 @@ class TestEditModel:
         assert "not found" in result
 
     async def test_remove_invalid_key(self, mcp_server, storage: YAMLStorage) -> None:
-        await storage.save_dataset(SlayerDataset(name="orders", sql_table="t", data_source="test"))
+        await storage.save_dataset(SlayerDataset(name="orders", source="t", data_source="test"))
         result = await _call(mcp_server, name="edit_dataset", arguments={
             "dataset_name": "orders",
             "remove": {"invalid": ["x"]},
@@ -1934,7 +1963,7 @@ class TestEditModel:
     async def test_remove_then_recreate_same_call(self, mcp_server, storage: YAMLStorage) -> None:
         """Remove a field then upsert one with the same name in the same call."""
         await storage.save_dataset(SlayerDataset(
-            name="orders", sql_table="t", data_source="test",
+            name="orders", source="t", data_source="test",
             fields=[DatasetField(name="status", expression="old_col", datatype=DataType.STRING)],
         ))
         result = await _call(mcp_server, name="edit_dataset", arguments={
@@ -1957,13 +1986,13 @@ class TestEditModel:
         assert "not found" in result
 
     async def test_no_changes(self, mcp_server, storage: YAMLStorage) -> None:
-        await storage.save_dataset(SlayerDataset(name="orders", sql_table="t", data_source="test"))
+        await storage.save_dataset(SlayerDataset(name="orders", source="t", data_source="test"))
         result = await _call(mcp_server, name="edit_dataset", arguments={"dataset_name": "orders"})
         assert "No changes" in result
 
     async def test_cross_field_validation_error(self, mcp_server, storage: YAMLStorage) -> None:
         """allowed_aggregations referencing a non-existent aggregation should fail."""
-        await storage.save_dataset(SlayerDataset(name="orders", sql_table="t", data_source="test"))
+        await storage.save_dataset(SlayerDataset(name="orders", source="t", data_source="test"))
         result = await _call(mcp_server, name="edit_dataset", arguments={
             "dataset_name": "orders",
             "fields": [{"name": "rev", "expression": "amount", "datatype": "number", "allowed_aggregations": ["nonexistent_agg"]}],
@@ -1981,11 +2010,11 @@ class TestEditModel:
         ))
         # Separate upstream so the backing query has a non-cyclic source.
         await storage.save_dataset(SlayerDataset(
-            name="orders_source", sql_table="orders_t", data_source="test",
+            name="orders_source", source="orders_t", data_source="test",
             fields=[DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT)],
         ))
         await storage.save_dataset(SlayerDataset(
-            name="orders", sql_table="t", data_source="test",
+            name="orders", source="t", data_source="test",
             fields=[DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT)],
         ))
         result = await _call(mcp_server, name="edit_dataset", arguments={
@@ -2002,7 +2031,7 @@ class TestEditModel:
         assert reloaded.source_queries is not None
         assert len(reloaded.source_queries) == 1
         assert query_stages(reloaded.source_queries)[0].population == "orders_source"
-        assert not reloaded.sql_table
+        assert not reloaded.source_table()
         assert reloaded.fields
         assert "amount" in (await _dry_run_sql(storage, "orders")).lower()
 
@@ -2013,7 +2042,7 @@ class TestEditModel:
             name="test", type="sqlite", database=":memory:"
         ))
         await storage.save_dataset(SlayerDataset(
-            name="upstream", sql_table="t", data_source="test",
+            name="upstream", source="t", data_source="test",
             fields=[DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT)],
         ))
         await storage.save_dataset(SlayerDataset(
@@ -2022,7 +2051,7 @@ class TestEditModel:
             source_queries=[SlayerQuery(
                 population="upstream",
                 metrics=[{"metric": "sum(upstream.amount)"}],
-                filter=["upstream.amount > {threshold}"],
+                filters=["upstream.amount > {threshold}"],
                 dry_run=True,
             )],
             query_variables={"threshold": 100},
@@ -2042,14 +2071,15 @@ class TestEditModel:
         self, mcp_server, storage: YAMLStorage
     ) -> None:
         await storage.save_dataset(SlayerDataset(
-            name="orders", sql_table="t", data_source="test"
+            name="orders", source="t", data_source="test"
         ))
-        result = await _call(mcp_server, name="edit_dataset", arguments={
+        _, result = await outcome(_call(mcp_server, name="edit_dataset", arguments={
             "dataset_name": "orders",
             "sql_table": "new_t",
             "sql": "SELECT 1",
-        })
-        assert "mutually exclusive" in result or "Specify at most one" in result
+        }))
+        assert "`sql_table`" in result
+        assert "`sql`" in result
 
     # --- meta round-trip pins ---
 
@@ -2058,7 +2088,7 @@ class TestEditModel:
     ) -> None:
         """New metric with meta via edit_dataset survives the storage round-trip."""
         await storage.save_dataset(SlayerDataset(
-            name="orders", sql_table="t", data_source="test",
+            name="orders", source="t", data_source="test",
             fields=[DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT)],
         ))
         result = await _call(mcp_server, name="edit_dataset", arguments={
@@ -2077,7 +2107,7 @@ class TestEditModel:
     ) -> None:
         """Adding meta to an existing metric via edit_dataset survives the round-trip."""
         await storage.save_dataset(SlayerDataset(
-            name="orders", sql_table="t", data_source="test",
+            name="orders", source="t", data_source="test",
             fields=[DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT)],
             metrics=[DatasetMetric(name="aov", expression="sum(revenue) / count(*)")],
         ))
@@ -2097,7 +2127,7 @@ class TestEditModel:
     ) -> None:
         """New aggregation with meta+expression via edit_dataset survives the round-trip."""
         await storage.save_dataset(SlayerDataset(
-            name="orders", sql_table="t", data_source="test",
+            name="orders", source="t", data_source="test",
         ))
         result = await _call(mcp_server, name="edit_dataset", arguments={
             "dataset_name": "orders",
@@ -2117,7 +2147,7 @@ class TestEditModel:
     ) -> None:
         """Adding meta to an existing aggregation survives the round-trip."""
         await storage.save_dataset(SlayerDataset(
-            name="orders", sql_table="t", data_source="test",
+            name="orders", source="t", data_source="test",
             aggregations=[Aggregation(name="my_agg", expression="SUM({expr})")],
         ))
         result = await _call(mcp_server, name="edit_dataset", arguments={
@@ -2134,7 +2164,7 @@ class TestEditModel:
     ) -> None:
         """Updating meta replaces the whole dict (no deep merge)."""
         await storage.save_dataset(SlayerDataset(
-            name="orders", sql_table="t", data_source="test",
+            name="orders", source="t", data_source="test",
             fields=[DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT)],
             metrics=[DatasetMetric(
                 name="aov", expression="sum(revenue) / count(*)",
@@ -2154,7 +2184,7 @@ class TestEditModel:
     ) -> None:
         """Omitting the meta key preserves existing meta (flat-merge upsert)."""
         await storage.save_dataset(SlayerDataset(
-            name="orders", sql_table="t", data_source="test",
+            name="orders", source="t", data_source="test",
             fields=[DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT)],
             metrics=[DatasetMetric(
                 name="aov", expression="sum(revenue) / count(*)",
@@ -2182,13 +2212,13 @@ class TestEditModelDatasourceMoveSafety:
                 name=n, type="sqlite", database=":memory:"
             ))
         await storage.save_dataset(SlayerDataset(
-            name="orders", sql_table="orders_a", data_source="db_a",
-            fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True)],
+            name="orders", source="orders_a", data_source="db_a",
+            fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT)], primary_key=['id'],
             description="source",
         ))
         await storage.save_dataset(SlayerDataset(
-            name="orders", sql_table="orders_b", data_source="db_b",
-            fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True)],
+            name="orders", source="orders_b", data_source="db_b",
+            fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT)], primary_key=['id'],
             description="target",
         ))
 
@@ -2221,11 +2251,11 @@ class TestEditModelDatasourceMoveSafety:
             ))
         # Upstream in db_a ⇒ qb's backing query resolves to db_a.
         await storage.save_dataset(SlayerDataset(
-            name="orders", sql_table="orders", data_source="db_a",
+            name="orders", source="orders", data_source="db_a",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         ))
         engine = SlayerQueryEngine(storage=storage)
         await engine.save_dataset(SlayerDataset(
@@ -2262,21 +2292,20 @@ class TestEditModelDatasourceMoveSafety:
                 name=n, type="sqlite", database=":memory:"
             ))
         await storage.save_dataset(SlayerDataset(
-            name="orders", sql_table="orders_a", data_source="db_a",
-            fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True)],
+            name="orders", source="orders_a", data_source="db_a",
+            fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT)], primary_key=['id'],
             description="source",
         ))
 
         # Force the save under the new datasource to fail; the source row must survive.
-        # The engine's storage view writes through the store's ``_save_dataset_impl``.
-        original_save = storage._save_dataset_impl
+        original_write = storage._write_document_dataset
 
-        async def _failing_save(model):
-            if model.data_source == "db_b":
+        async def _failing_write(**kwargs):
+            if kwargs["data_source"] == "db_b":
                 raise RuntimeError("simulated storage failure on new key")
-            return await original_save(model)
+            return await original_write(**kwargs)
 
-        monkeypatch.setattr(storage, "_save_dataset_impl", _failing_save)
+        monkeypatch.setattr(storage, "_write_document_dataset", _failing_write)
 
         result = await _call(mcp_server, name="edit_dataset", arguments={
             "dataset_name": "orders",
@@ -2307,7 +2336,7 @@ class TestEditModelMultiStageRename:
             name="test", type="sqlite", database=":memory:"
         ))
         await storage.save_dataset(SlayerDataset(
-            name="orders", sql_table="t", data_source="test",
+            name="orders", source="t", data_source="test",
             fields=[
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
                 DatasetField(name="region", expression="region", datatype=DataType.STRING),
@@ -2466,7 +2495,7 @@ class TestEditModelColumnsRejected:
             name="test", type="sqlite", database=":memory:"
         ))
         await storage.save_dataset(SlayerDataset(
-            name="upstream", sql_table="t", data_source="test",
+            name="upstream", source="t", data_source="test",
             fields=[DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT)],
         ))
         await storage.save_dataset(SlayerDataset(
@@ -2507,7 +2536,7 @@ class TestInspectModelRequiredVariables:
             name="test", type="sqlite", database=":memory:"
         ))
         await storage.save_dataset(SlayerDataset(
-            name="upstream", sql_table="t", data_source="test",
+            name="upstream", source="t", data_source="test",
             fields=[DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT)],
         ))
         # Stage has its own variables={"x": 1}, so {x} placeholder is NOT
@@ -2518,7 +2547,7 @@ class TestInspectModelRequiredVariables:
             source_queries=[SlayerQuery(
                 population="upstream",
                 metrics=[{"metric": "sum(upstream.amount)"}],
-                filter=["upstream.amount > {x}"],
+                filters=["upstream.amount > {x}"],
                 variables={"x": 1},
                 dry_run=True,
             )],
@@ -2540,7 +2569,7 @@ class TestRunByNamePlanFlagsMCP:
             name="test", type="sqlite", database=":memory:"
         ))
         await storage.save_dataset(SlayerDataset(
-            name="upstream", sql_table="t", data_source="test",
+            name="upstream", source="t", data_source="test",
             fields=[DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT)],
         ))
         await storage.save_dataset(SlayerDataset(
@@ -2576,7 +2605,7 @@ class TestQueryAcceptsInlineSourceModel:
             name="test", type="sqlite", database=":memory:"
         ))
         await storage.save_dataset(SlayerDataset(
-            name="orders", sql_table="orders", data_source="test",
+            name="orders", source="orders", data_source="test",
             fields=[
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
@@ -2629,7 +2658,7 @@ class TestQueryAcceptsInlineSourceModel:
                 "query": {
                     "population": {
                         "name": "ad_hoc",
-                        "sql_table": "things",
+                        "source": "things",
                         "data_source": "test",
                         "fields": [
                             {"name": "x", "expression": "x", "datatype": "Float"},
@@ -2650,7 +2679,7 @@ class TestQueryListMultiStage:
             name="test", type="sqlite", database=":memory:"
         ))
         await storage.save_dataset(SlayerDataset(
-            name="orders", sql_table="orders", data_source="test",
+            name="orders", source="orders", data_source="test",
             fields=[
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
@@ -2841,7 +2870,7 @@ class TestDatasources:
 
 class TestDeleteTools:
     async def test_delete_model(self, mcp_server, storage: YAMLStorage) -> None:
-        await storage.save_dataset(SlayerDataset(name="orders", sql_table="t", data_source="test"))
+        await storage.save_dataset(SlayerDataset(name="orders", source="t", data_source="test"))
         result = await _call(mcp_server, name="delete_dataset", arguments={"name": "orders"})
         assert "deleted" in result
         assert await storage.get_dataset("orders") is None
@@ -2927,12 +2956,12 @@ class TestDataProfileRetryScope:
     def _dataset() -> SlayerDataset:
         return SlayerDataset(
             name="profile_scope",
-            sql_table="t",
+            source="t",
             data_source="test",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="status", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         )
 
     class _CountResult:
@@ -3045,7 +3074,7 @@ class TestSaveTimeSqlValidationMcp:
         _seed_live_db(db)
         await _register_live_ds(storage, db)
         result = await _call(mcp_server, name="create_dataset", arguments={
-            "name": "good_dataset", "sql": "SELECT id FROM orders",
+            "name": "good_dataset", "source": "SELECT id FROM orders",
             "data_source": "livedb",
             "fields": [{"name": "id", "expression": "id", "datatype": "number"}],
         })
@@ -3059,7 +3088,7 @@ class TestSaveTimeSqlValidationMcp:
         _seed_live_db(db)
         await _register_live_ds(storage, db)
         result = await _call(mcp_server, name="create_dataset", arguments={
-            "name": "bad_dataset", "sql": "SELECT nope FROM ghosts",
+            "name": "bad_dataset", "source": "SELECT nope FROM ghosts",
             "data_source": "livedb",
             "fields": [{"name": "id", "expression": "id", "datatype": "number"}],
         })
@@ -3074,7 +3103,7 @@ class TestSaveTimeSqlValidationMcp:
         _seed_live_db(db)
         await _register_live_ds(storage, db)
         await storage.save_dataset(SlayerDataset(
-            name="m", sql="SELECT id FROM orders", data_source="livedb",
+            name="m", source="SELECT id FROM orders", data_source="livedb",
             fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT)],
         ))
         result = await _call(mcp_server, name="edit_dataset", arguments={
@@ -3083,7 +3112,8 @@ class TestSaveTimeSqlValidationMcp:
         })
         assert "error" in result.lower()
         model = await storage.get_dataset("m", data_source="livedb")
-        assert model.sql == "SELECT id FROM orders"
+        assert model is not None
+        assert model.source_query() == "SELECT id FROM orders"
 
     async def test_edit_sql_to_valid_succeeds(
         self, mcp_server, storage: YAMLStorage, tmp_path
@@ -3092,7 +3122,7 @@ class TestSaveTimeSqlValidationMcp:
         _seed_live_db(db)
         await _register_live_ds(storage, db)
         await storage.save_dataset(SlayerDataset(
-            name="m", sql="SELECT id FROM orders", data_source="livedb",
+            name="m", source="SELECT id FROM orders", data_source="livedb",
             fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT)],
         ))
         result = await _call(mcp_server, name="edit_dataset", arguments={
@@ -3101,7 +3131,8 @@ class TestSaveTimeSqlValidationMcp:
         })
         assert '"success": true' in result
         model = await storage.get_dataset("m", data_source="livedb")
-        assert model.sql == "SELECT amount FROM orders"
+        assert model is not None
+        assert model.source_query() == "SELECT amount FROM orders"
 
 
 class TestDatabaseFailuresAreToolErrors:
@@ -3119,15 +3150,15 @@ class TestDatabaseFailuresAreToolErrors:
             name="down", type="postgres", host="127.0.0.1", port=free_port(), database="x", username="u", password="p",
         ))
         await storage.save_dataset(SlayerDataset(
-            name="orders", sql_table="orders", data_source="shop",
+            name="orders", source="orders", data_source="shop",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                DatasetField(name="broken", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="no_such_fn(amount)")]), datatype=DataType.FLOAT),
-            ],
+                DatasetField(name="id", datatype=DataType.INTEGER),
+                DatasetField(name="broken", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="no_such_fn(amount)")]), datatype=DataType.FLOAT),
+            ], primary_key=['id'],
         ))
         await storage.save_dataset(SlayerDataset(
-            name="remote", sql_table="remote", data_source="down",
-            fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
+            name="remote", source="remote", data_source="down",
+            fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'],
         ))
         return storage
 
@@ -3153,8 +3184,8 @@ class TestDatabaseFailuresAreToolErrors:
 
     async def test_validate_models_rejected_sql_is_a_finding(self, db_storage: YAMLStorage) -> None:
         await db_storage.save_dataset(SlayerDataset(
-            name="bad", sql="SELECT id, NO_SUCH_FUNCTION(amount) AS amount FROM orders", data_source="shop",
-            fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True)],
+            name="bad", source="SELECT id, NO_SUCH_FUNCTION(amount) AS amount FROM orders", data_source="shop",
+            fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT)], primary_key=['id'],
         ))
         result = await self._call_tool(db_storage, "validate_datasets", {"data_source": "shop"})
         assert not result.is_error
@@ -3169,7 +3200,7 @@ class TestDatabaseFailuresAreToolErrors:
         )
 
     @pytest.mark.parametrize(("method", "arguments"), [
-        ("save_dataset", {"name": "m", "sql_table": "orders", "data_source": "down",
+        ("save_dataset", {"name": "m", "source": "orders", "data_source": "down",
                         "fields": [{"name": "id", "expression": "id", "datatype": "number"}]}),
         ("create_dataset_from_query", {"name": "m", "query": {"population": "orders", "metrics": ["count(orders.*)"]}}),
     ], ids=["table", "query"])

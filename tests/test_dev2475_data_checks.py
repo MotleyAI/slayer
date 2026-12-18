@@ -138,7 +138,7 @@ async def test_at_most_five_samples(tmp_path: Path) -> None:
 
 async def test_a_subtypes_position_is_checked_against_the_inherited_constraint(tmp_path: Path) -> None:
     def precise(document: dict[str, Any]) -> None:
-        document["ontology"].append({"concept": "PreciseLatitude", "type": "ValueType",
+        document["concepts"].append({"name": "PreciseLatitude", "type": "ValueType",
                                      "extends": ["DegreesLatitude"]})
 
     def mapped_precise(document: dict[str, Any]) -> None:

@@ -237,21 +237,21 @@ class TestConsumerContextExclusions:
     def test_field_typed_filter_on_dimension_aggregate_is_row_scope(self):
         ds = _discover(q(dimensions=["orders.status", LOCAL_BAND],
                          metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")],
-                         filter=["sum(orders.amount, partition_by=orders.channel) > 30"]),
+                         filters=["sum(orders.amount, partition_by=orders.channel) > 30"]),
                        _bundle(dev1836_datasets()))
         assert _pairs(ds, _agg("sum", ["channel"])) == {("row", "local_producer")}
 
     def test_measure_typed_filter_dimension_subtree_not_walked(self):
         ds = _discover(q(dimensions=["orders.status", LOCAL_BAND],
                          metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")],
-                         filter=["sum(orders.amount) > band"]),
+                         filters=["sum(orders.amount) > band"]),
                        _bundle(dev1836_datasets()))
         assert _pairs(ds, _agg("sum", ["channel"])) == {("row", "local_producer")}
 
     def test_measure_typed_filter_keeps_dual_role_combined(self):
         ds = _discover(q(dimensions=["orders.channel", LOCAL_BAND],
                          metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")],
-                         filter=["sum(orders.amount, partition_by=orders.channel) > sum(orders.amount)"]),
+                         filters=["sum(orders.amount, partition_by=orders.channel) > sum(orders.amount)"]),
                        _bundle(dev1836_datasets()))
         assert _pairs(ds, _agg("sum", ["channel"])) == {
             ("row", "local_producer"), ("combined", "local_producer"),
@@ -355,7 +355,7 @@ class TestReaggregationInComputedDimension:
     async def test_dimension_only_consumption_executes(self, exec_engine, filters, expected):
         resp = await exec_engine.execute(sales_q(
             dimensions=["sales.product", _RLEVEL],
-            metrics=[QueryMetric(metric="sum(sales.amount)", alias="s")], filter=filters))
+            metrics=[QueryMetric(metric="sum(sales.amount)", alias="s")], filters=filters))
         got = {(r["sales.product"], r["rlevel"]): r["s"] for r in resp.data}
         assert got == pytest.approx(expected)
 
@@ -384,6 +384,6 @@ class TestTransformOverReaggregationDimension:
             dimensions=["monthly.region", {"field": f"cumsum({REAGG_STANDALONE})", "alias": "rr"}],
             time_dimensions=monthly_month_td("monthly"),
             metrics=[QueryMetric(metric="sum(monthly.amount)", alias="s")],
-            filter=["rr > 10"])
+            filters=["rr > 10"])
         with pytest.raises(TimeAxisError, match="cumsum"):
             await exec_engine.execute(query)

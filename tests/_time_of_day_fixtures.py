@@ -54,9 +54,9 @@ def shifts_columns(backend: str) -> str:
 def shifts_dataset(*, data_source: str = "test", extra_fields: Iterable[DatasetField] = (),
                    **extra: Any) -> SlayerDataset:
     return SlayerDataset.model_validate({
-        "name": "shifts", "sql_table": "shifts", "data_source": data_source,
+        "name": "shifts", "source": "shifts", "data_source": data_source, "primary_key": ["id"],
         "fields": [
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="starts_at", datatype=DataType.TIME),
             DatasetField(name="ends_at", datatype=DataType.TIME),
             DatasetField(name="created_at", datatype=DataType.DATETIME),
@@ -105,12 +105,12 @@ def ids(resp: SlayerResponse) -> set[int]:
 
 
 async def filtered_ids(engine: SlayerQueryEngine, *filters: str, **extra: Any) -> set[int]:
-    return ids(await engine.execute(q(dimensions=["shifts.id"], filter=list(filters), **extra)))
+    return ids(await engine.execute(q(dimensions=["shifts.id"], filters=list(filters), **extra)))
 
 
 async def value_of(engine: SlayerQueryEngine, expression: str, *, row: int = 1, **extra: Any) -> Any:
     """``expression`` as a dimension at ``shifts.id = row``."""
-    resp = await engine.execute(q(dimensions=[d(expression)], filter=[f"shifts.id = {row}"], **extra))
+    resp = await engine.execute(q(dimensions=[d(expression)], filters=[f"shifts.id = {row}"], **extra))
     assert len(resp.data) == 1, resp.data
     return resp.data[0]["v"]
 

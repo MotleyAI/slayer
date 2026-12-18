@@ -62,17 +62,17 @@ def orders_dataset(*, name: str = "orders", data_source: str = "test", fields: S
 
 
 def customers_dataset(*, data_source: str = "test", fields: Sequence[DatasetField] = ()) -> SlayerDataset:
-    return SlayerDataset(name="customers", data_source=data_source, sql_table="customers",
+    return SlayerDataset(name="customers", data_source=data_source, source="customers",
                          fields=[col("id", primary_key=True), col("tier", DataType.STRING), *fields])
 
 
 def scores_dataset(*, data_source: str = "test", fields: Sequence[DatasetField] = ()) -> SlayerDataset:
-    return SlayerDataset(name="scores", data_source=data_source, sql_table="scores", fields=[
+    return SlayerDataset(name="scores", data_source=data_source, source="scores", fields=[
         col("id"), col("score"), col("at", DataType.DATE, expression="scored_at"), *fields])
 
 
 def ties_dataset(*, data_source: str = "test") -> SlayerDataset:
-    return SlayerDataset(name="ties", data_source=data_source, sql_table="ties",
+    return SlayerDataset(name="ties", data_source=data_source, source="ties",
                          fields=[col("id", primary_key=True), col("a"), col("b")])
 
 

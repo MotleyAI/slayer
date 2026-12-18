@@ -62,7 +62,7 @@
     "dimensions": [
      "status"
     ],
-    "filter": [
+    "filters": [
      "customers.tier = 'gold'"
     ]
    }

@@ -19,6 +19,7 @@ from slayer.core.keys import (
     FieldKey,
     FieldSqlKey,
     Grain,
+    SourceMeasureKey,
     TimeTruncKey,
     TransformKey,
     ValueKey,
@@ -197,10 +198,11 @@ class _Walker:
 
     def local_broadcasts(self, k: ValueKey) -> bool:
         """A local aggregate (plain, ranked or windowed) whose grain member — explicit key or query dimension — or
-        partitioned window axis is unattributable from the host goes through the mode gate."""
+        partitioned window axis is unattributable from the host goes through the mode gate; a source measure never
+        does (its engine counts each row once in every group)."""
         host = self.host
         if (
-            host is None or not isinstance(k, AggregateKey) or is_reaggregation_key(k)
+            host is None or not isinstance(k, AggregateKey) or isinstance(k, SourceMeasureKey) or is_reaggregation_key(k)
             or self.homes.target_rooted(k) or k.locus == "host" or self.crossing(k)
             or any(isinstance(r, AttachedKey) for r in walk_value_keys(k.source))  # a lowered re-aggregation outer
         ):

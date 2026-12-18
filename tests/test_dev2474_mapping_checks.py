@@ -189,7 +189,7 @@ async def test_each_structure_check_refuses(tmp_path: Path, change: Any, named: 
 
 async def test_a_subtype_of_the_expected_concept_is_accepted(tmp_path: Path) -> None:
     ontology = SHOP_ONTOLOGY.replace(
-        "ontology:\n", "ontology:\n- concept: NetAmount\n  type: ValueType\n  extends:\n  - Amount\n", 1)
+        "concepts:\n", "concepts:\n- name: NetAmount\n  type: ValueType\n  extends:\n  - Amount\n", 1)
     storage = await shop_store("yaml", tmp_path, ontology=ontology)
     text = edited(order_mapping(semantic_model="shop_model"), lambda d: d["concept_mappings"][0]["link_mappings"][0][
         "children"][0]["object_mapping"].update(concept="NetAmount"))

@@ -120,7 +120,7 @@ async def test_a_linked_grain_reaggregated_at_its_own_grain(backend: str) -> Non
 
 async def test_a_linked_combination_as_a_filter(backend: str) -> None:
     async with linkage_engine(backend) as eng:
-        resp = await run(eng, dimensions=[OID, SID], metrics=[_m(OS)], filter=[f"{OS} > 5"])
+        resp = await run(eng, dimensions=[OID, SID], metrics=[_m(OS)], filters=[f"{OS} > 5"])
     assert _linked_values(resp) == rows(("O1", "S2", 6), ("O1", "S3", 10))
 
 
@@ -156,7 +156,7 @@ async def test_a_linked_computed_dimension_on_the_spine(backend: str) -> None:
     async with linkage_engine(backend) as eng:
         resp = await run(eng, dimensions=[SIZE], metrics=[_m("count(orders.*)", "n")],
                          time_dimensions=[{"dimension": SPINE, "granularity": "month"}],
-                         filter=[f"{SPINE} >= '2025-01-01'", f"{SPINE} < '2025-04-01'"])
+                         filters=[f"{SPINE} >= '2025-01-01'", f"{SPINE} < '2025-04-01'"])
     # O3 and O4 link no supply.
     assert [(r["size"], str(r[SPINE])[:7], r["n"]) for r in sorted(resp.data, key=lambda r: (r["size"], str(r[SPINE])))] \
         == [("big", "2025-01", 1), ("big", "2025-02", 0), ("big", "2025-03", 0),
@@ -194,7 +194,7 @@ async def test_a_field_with_one_home_combines_with_a_linked_combination(backend:
 # --------------------------------------------------------------------------- #
 async def test_a_field_filter_restricts_a_linkage_by_association(backend: str) -> None:
     async with linkage_engine(backend) as eng:
-        resp = await run(eng, dimensions=[OID, SID], filter=["products.sku <> 'A'"])
+        resp = await run(eng, dimensions=[OID, SID], filters=["products.sku <> 'A'"])
     assert table(resp, OID, SID) == rows(("O1", "S3"), ("O2", "S3"))
 
 
@@ -206,7 +206,7 @@ async def test_a_model_filter_on_a_path_dataset_restricts_a_linkage(backend: str
 
 async def test_a_member_filter_keeps_exactly_its_cells(backend: str) -> None:
     async with linkage_engine(backend) as eng:
-        resp = await run(eng, dimensions=[OID, SID], metrics=[_m(OS)], filter=[f"{OID} = 'O1'"])
+        resp = await run(eng, dimensions=[OID, SID], metrics=[_m(OS)], filters=[f"{OID} = 'O1'"])
     assert _linked_values(resp) == [r for r in LINKED_ROWS if r[0] == "O1"]
 
 
@@ -291,9 +291,9 @@ def test_unnamed_relationships_on_equal_keys_are_distinct_occurrences() -> None:
                                    cardinality=RelationshipCardinality.ONE_TO_MANY)
 
     def ds(name: str, *fields: str, relationships: tuple[DatasetRelationship, ...] = ()) -> SlayerDataset:
-        return SlayerDataset(name=name, sql_table=name, data_source=DS, relationships=list(relationships),
-                             fields=[DatasetField(name=f, datatype=DataType.STRING, primary_key=f == "id")
-                                     for f in ("id", *fields)])
+        return SlayerDataset(name=name, source=name, data_source=DS, relationships=list(relationships),
+                             primary_key=["id"],
+                             fields=[DatasetField(name=f, datatype=DataType.STRING) for f in ("id", *fields)])
 
     by_name = {d.name: d for d in (ds("a", relationships=(rel("b"), rel("c"))),
                                    ds("b", "a_id", "label"), ds("c", "a_id", "label"))}

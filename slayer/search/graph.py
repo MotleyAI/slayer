@@ -42,6 +42,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from slayer.core.models import SlayerDataset
+from slayer.core.names import entity_reference, spelled_name
 from slayer.memories.models import MEMORY_CANONICAL_PREFIX as _MEMORY_PREFIX
 from slayer.storage.base import StorageBackend
 from slayer.storage.document_loading import DocumentLoadFailures
@@ -191,27 +192,25 @@ def _create_schema(conn: Any) -> None:
 
 def _insert_dataset_child_nodes(conn: Any, canonical_dataset: str, dataset: SlayerDataset) -> None:
     """Insert DatasetField, Metric, and Aggregation nodes for one dataset."""
-    for col in dataset.fields:
-        if col.hidden:
-            continue
+    for col in dataset.listed_fields:
         conn.execute(
             "CREATE (:DatasetField {"
             "id: $id, name: $name, data_type: $dt, description: $descr"
             "})",
             {
-                "id": f"{canonical_dataset}.{col.name}",
+                "id": f"{canonical_dataset}.{spelled_name(col.name)}",
                 "name": col.name,
                 "dt": col.datatype.value if col.datatype is not None else "",
                 "descr": col.description or "",
             },
         )
-    for metric in dataset.metrics:
+    for metric in dataset.listed_metrics:
         if not metric.name:
             continue
         conn.execute(
             "CREATE (:Metric {id: $id, name: $name, description: $descr})",
             {
-                "id": f"{canonical_dataset}.{metric.name}",
+                "id": f"{canonical_dataset}.{spelled_name(metric.name)}",
                 "name": metric.name,
                 "descr": metric.description or "",
             },
@@ -220,7 +219,7 @@ def _insert_dataset_child_nodes(conn: Any, canonical_dataset: str, dataset: Slay
         conn.execute(
             "CREATE (:Aggregation {id: $id, name: $name, description: $descr})",
             {
-                "id": f"{canonical_dataset}.{agg.name}",
+                "id": f"{canonical_dataset}.{spelled_name(agg.name)}",
                 "name": agg.name,
                 "descr": agg.description or "",
             },
@@ -254,7 +253,7 @@ def _insert_nodes(
         )
 
     for canonical_dataset, dataset in visible_datasets.items():
-        _, dataset_name = canonical_dataset.split(".", 1)
+        dataset_name = dataset.name
         conn.execute(
             "CREATE (:Dataset {id: $id, name: $name, description: $descr})",
             {
@@ -284,43 +283,41 @@ def _insert_contains_edges(
     """Insert CONTAINS edges: Datasource→Dataset and Dataset→{DatasetField/Metric/Agg}."""
     ds_set = set(datasource_names)
     for canonical_dataset, dataset in visible_datasets.items():
-        ds = canonical_dataset.split(".", 1)[0]
+        ds = dataset.data_source
         if ds in ds_set:
             conn.execute(
                 "MATCH (d:Datasource {id: $ds}), (m:Dataset {id: $dataset}) "
                 "CREATE (d)-[:CONTAINS]->(m)",
                 {"ds": ds, "dataset": canonical_dataset},
             )
-        for col in dataset.fields:
-            if col.hidden:
-                continue
+        for col in dataset.listed_fields:
             conn.execute(
                 "MATCH (m:Dataset {id: $dataset}), (c:DatasetField {id: $field}) "
                 "CREATE (m)-[:CONTAINS]->(c)",
-                {"dataset": canonical_dataset, "field": f"{canonical_dataset}.{col.name}"},
+                {"dataset": canonical_dataset, "field": f"{canonical_dataset}.{spelled_name(col.name)}"},
             )
-        for metric in dataset.metrics:
+        for metric in dataset.listed_metrics:
             if not metric.name:
                 continue
             conn.execute(
                 "MATCH (m:Dataset {id: $dataset}), (ms:Metric {id: $ms}) "
                 "CREATE (m)-[:CONTAINS]->(ms)",
-                {"dataset": canonical_dataset, "ms": f"{canonical_dataset}.{metric.name}"},
+                {"dataset": canonical_dataset, "ms": f"{canonical_dataset}.{spelled_name(metric.name)}"},
             )
         for agg in dataset.aggregations:
             conn.execute(
                 "MATCH (m:Dataset {id: $dataset}), (a:Aggregation {id: $agg}) "
                 "CREATE (m)-[:CONTAINS]->(a)",
-                {"dataset": canonical_dataset, "agg": f"{canonical_dataset}.{agg.name}"},
+                {"dataset": canonical_dataset, "agg": f"{canonical_dataset}.{spelled_name(agg.name)}"},
             )
 
 
 def _insert_relationships_edges(conn: Any, visible_datasets: dict[str, SlayerDataset]) -> None:
     """Insert RELATIONSHIPS edges: Dataset→Dataset (via dataset.relationships). Missing targets silently skipped."""
     for canonical_dataset, dataset in visible_datasets.items():
-        ds = canonical_dataset.split(".", 1)[0]
+        ds = dataset.data_source
         for relationship in dataset.relationships:
-            target_canonical = f"{ds}.{relationship.to}"
+            target_canonical = entity_reference(ds, relationship.to)
             if target_canonical not in visible_datasets:
                 continue
             conn.execute(
@@ -393,14 +390,13 @@ def _build_valid_entity_sets(
     valid_metrics: set[str] = set()
     valid_aggs: set[str] = set()
     for canonical_dataset, dataset in visible_datasets.items():
-        for col in dataset.fields:
-            if not col.hidden:
-                valid_fields.add(f"{canonical_dataset}.{col.name}")
-        for metric in dataset.metrics:
+        for col in dataset.listed_fields:
+            valid_fields.add(f"{canonical_dataset}.{spelled_name(col.name)}")
+        for metric in dataset.listed_metrics:
             if metric.name:
-                valid_metrics.add(f"{canonical_dataset}.{metric.name}")
+                valid_metrics.add(f"{canonical_dataset}.{spelled_name(metric.name)}")
         for agg in dataset.aggregations:
-            valid_aggs.add(f"{canonical_dataset}.{agg.name}")
+            valid_aggs.add(f"{canonical_dataset}.{spelled_name(agg.name)}")
     valid_memory_canonicals = {f"{_MEMORY_PREFIX}{m.id}" for m in memories}
     return valid_fields, valid_metrics, valid_aggs, valid_memory_canonicals
 
@@ -444,7 +440,7 @@ async def build_graph(storage: StorageBackend, *, failures: DocumentLoadFailures
     datasource_names = await storage.list_datasources()
     failures = failures or DocumentLoadFailures()
     visible_datasets: dict[str, SlayerDataset] = {
-        f"{m.data_source}.{m.name}": m
+        entity_reference(m.data_source, m.name): m
         for m in failures.skip(await storage.load_datasets()) if not m.hidden
     }
 

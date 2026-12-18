@@ -1,0 +1,33 @@
+version: 0.3.0.dev0
+name: shop
+datasets:
+- name: orders
+  iri: orders.dataset.yaml
+- name: customers
+  iri: customers.dataset.yaml
+relationships:
+- name: customers_orders
+  from: customers
+  to: orders
+  from_columns:
+  - customer_id
+  to_columns:
+  - customer_id
+  cardinality: OneToMany
+  nonportable_extensions:
+  - vendor_name: SLAYER
+    data:
+      version: 4
+      entity: customers_orders
+      fingerprint: 246ad97af01469e6b9d19a8ada0ca5957a73195930c41ef587c3cf6bfb999830
+      kind: relationship
+      declarations:
+      - dataset: customers
+        relationship:
+          to: orders
+          from_columns:
+          - customer_id
+          to_columns:
+          - customer_id
+          join_type: left
+          trusted: false

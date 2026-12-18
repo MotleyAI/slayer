@@ -75,14 +75,16 @@ def _orders_dataset(
     metrics: list[DatasetMetric] | None = None,
     filters: list[str] | None = None,
     sql_table: str = "orders",
+    primary_key: list[str] | None = None,
 ) -> SlayerDataset:
     return SlayerDataset(
         name="orders",
-        sql_table=sql_table,
+        source=sql_table,
         data_source=data_source,
+        primary_key=primary_key or ([] if fields else ["id"]),
         fields=fields
         or [
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
             DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
@@ -238,12 +240,12 @@ class TestDiffSqlTableModel:
     def test_date_and_timestamp_share_bucket(self) -> None:
         model = SlayerDataset(
             name="events",
-            sql_table="events",
+            source="events",
             data_source="ds",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="happened_at", expression="happened_at", datatype=DataType.DATE),
-            ],
+            ], primary_key=['id'],
         )
         # Live reports TIMESTAMP — same bucket as DATE.
         live = LiveTable(
@@ -302,8 +304,9 @@ class TestDiffSqlTableModel:
         """
         # Dataset: ``customer_id`` semantic name maps to physical ``customer_fk``.
         model = _orders_dataset(
+            primary_key=["id"],
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
                 DatasetField(name="customer_id", expression="customer_fk", datatype=DataType.FLOAT),
@@ -342,12 +345,12 @@ class TestDiffSqlModel:
     def test_trial_execute_success_matching_columns_is_no_op(self) -> None:
         model = SlayerDataset(
             name="archived_orders",
-            sql="SELECT id, amount FROM orders WHERE archived = true",
+            source="SELECT id, amount FROM orders WHERE archived = true",
             data_source="ds",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         live = {"id": DataType.FLOAT, "amount": DataType.FLOAT}
         entry, dropped = diff_sql_dataset(dataset=model, live_columns=live)
@@ -357,12 +360,12 @@ class TestDiffSqlModel:
     def test_trial_execute_failure_whole_drop(self) -> None:
         model = SlayerDataset(
             name="archived_orders",
-            sql="SELECT id, amount FROM orders",
+            source="SELECT id, amount FROM orders",
             data_source="ds",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         # live_columns=None signals trial-execute failed
         entry, dropped = diff_sql_dataset(dataset=model, live_columns=None)
@@ -374,12 +377,12 @@ class TestDiffSqlModel:
     def test_trial_execute_failure_with_live_tables_marks_invalid_sql(self) -> None:
         model = SlayerDataset(
             name="archived_orders",
-            sql="SELECT id, amount FROM orders",
+            source="SELECT id, amount FROM orders",
             data_source="ds",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         entry, dropped = diff_sql_dataset(
             dataset=model, live_columns=None, invalid_sql=True
@@ -392,12 +395,12 @@ class TestDiffSqlModel:
     def test_trial_execute_bucket_mismatch_keeps_column(self) -> None:
         model = SlayerDataset(
             name="archived_orders",
-            sql="SELECT id, amount FROM orders",
+            source="SELECT id, amount FROM orders",
             data_source="ds",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         live = {"id": DataType.FLOAT, "amount": DataType.STRING}
         entry, dropped = diff_sql_dataset(dataset=model, live_columns=live)
@@ -407,12 +410,12 @@ class TestDiffSqlModel:
     def test_extra_live_columns_are_ignored(self) -> None:
         model = SlayerDataset(
             name="archived_orders",
-            sql="SELECT id, amount FROM orders",
+            source="SELECT id, amount FROM orders",
             data_source="ds",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         live = {"id": DataType.FLOAT, "amount": DataType.FLOAT, "extra": DataType.STRING}
         entry, _ = diff_sql_dataset(dataset=model, live_columns=live)
@@ -530,8 +533,9 @@ class TestCascadeRules:
         itself dropped. Walks transitively across chains of derived fields.
         """
         model = _orders_dataset(
+            primary_key=["id"],
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
                 DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
@@ -600,12 +604,12 @@ class TestCascadeRules:
         )
         customers = SlayerDataset(
             name="customers",
-            sql_table="customers",
+            source="customers",
             data_source="ds",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="score", expression="score", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             aggregations=[
                 Aggregation(name="rolling_avg", expression="AVG({value})"),
             ],
@@ -668,7 +672,7 @@ class TestCascadeRules:
         )
         customers = SlayerDataset(
             name="customers",
-            sql_table="customers",
+            source="customers",
             data_source="ds",
             fields=[
                 DatasetField(name="region", expression="region", datatype=DataType.STRING),
@@ -714,8 +718,9 @@ class TestCascadeRules:
         is cascade-dropped when ``customers.region`` is dropped.
         """
         orders = _orders_dataset(
+            primary_key=["id"],
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
                 DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
                 # derived cross-dataset ref
@@ -734,12 +739,12 @@ class TestCascadeRules:
         )
         customers = SlayerDataset(
             name="customers",
-            sql_table="customers",
+            source="customers",
             data_source="ds",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="region", expression="region", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         )
         edit = EditDatasetDelete(
             dataset_name="customers",
@@ -809,7 +814,7 @@ class TestCascadeRules:
                 SlayerQuery.model_validate({
                     "population": "orders",
                     "metrics": [{"metric": "sum(orders.amount)", "alias": "total"}],
-                    "filter": ["sum(orders.amount) > 100"],
+                    "filters": ["sum(orders.amount) > 100"],
                 }),
             ],
         )
@@ -855,8 +860,9 @@ class TestCascadeRules:
     def test_rule_7_pk_drop_does_not_cascade(self) -> None:
         """PK drops don't cascade into derived fields / metrics / filters."""
         model = _orders_dataset(
+            primary_key=["id"],
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
                 DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
@@ -915,12 +921,12 @@ class TestCrossDatasourceBoundary:
         orders_in_a = _orders_dataset(data_source="ds_a")
         customers_in_b = SlayerDataset(
             name="customers",
-            sql_table="customers",
+            source="customers",
             data_source="ds_b",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="region", expression="region", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         )
         # Drop region in ds_b
         edit = EditDatasetDelete(
@@ -1000,25 +1006,25 @@ class TestValidateModelsEndToEnd:
         await storage.save_dataset(
             SlayerDataset(
                 name="customers",
-                sql_table="customers",
+                source="customers",
                 data_source="ds",
                 fields=[
-                    DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                    DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                     DatasetField(name="region", expression="region", datatype=DataType.STRING),
-                ],
+                ], primary_key=['id'],
             )
         )
         await storage.save_dataset(
             SlayerDataset(
                 name="orders",
-                sql_table="orders",
+                source="orders",
                 data_source="ds",
                 fields=[
-                    DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                    DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                     DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
                     DatasetField(name="status", expression="status", datatype=DataType.STRING),
                     DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
-                ],
+                ], primary_key=['id'],
                 relationships=[
                     DatasetRelationship(
                         to="customers",
@@ -1095,14 +1101,14 @@ class TestValidateModelsEndToEnd:
         await engine.storage.save_dataset(
             SlayerDataset(
                 name="products",
-                sql_table="products",
+                source="products",
                 data_source="ds_b",
                 fields=[
                     DatasetField(
-                        name="id", expression="id", datatype=DataType.FLOAT, primary_key=True
+                        name="id", expression="id", datatype=DataType.FLOAT
                     ),
                     DatasetField(name="sku", expression="sku", datatype=DataType.STRING),
-                ],
+                ], primary_key=['id'],
             )
         )
         # Drop a column in each DS
@@ -1175,9 +1181,10 @@ class TestValidateModelsSqliteProbe:
         await storage.save_dataset(
             SlayerDataset(
                 name="sensordata",
-                sql_table="sensordata",
+                source="sensordata",
                 data_source="ds",
                 fields=fields,
+                primary_key=["id"],
                 metrics=metrics or [],
             )
         )
@@ -1191,7 +1198,7 @@ class TestValidateModelsSqliteProbe:
             values=[1, 0.5, 0.7, 0.9, 0.99],
             fields=[
                 DatasetField(
-                    name="id", expression="id", datatype=DataType.INTEGER, primary_key=True,
+                    name="id", expression="id", datatype=DataType.INTEGER,
                 ),
                 DatasetField(name="tempstabidx", expression="tempstabidx", datatype=DataType.INTEGER),
             ],
@@ -1212,7 +1219,7 @@ class TestValidateModelsSqliteProbe:
             values=[1, 2, "abc", "xyz"],
             fields=[
                 DatasetField(
-                    name="id", expression="id", datatype=DataType.INTEGER, primary_key=True,
+                    name="id", expression="id", datatype=DataType.INTEGER,
                 ),
                 DatasetField(name="tempstabidx", expression="tempstabidx", datatype=DataType.INTEGER),
             ],
@@ -1232,7 +1239,7 @@ class TestValidateModelsSqliteProbe:
             values=[1, 2, 3, 4, 5],
             fields=[
                 DatasetField(
-                    name="id", expression="id", datatype=DataType.INTEGER, primary_key=True,
+                    name="id", expression="id", datatype=DataType.INTEGER,
                 ),
                 DatasetField(name="tempstabidx", expression="tempstabidx", datatype=DataType.INTEGER),
             ],
@@ -1259,16 +1266,16 @@ class TestValidateModelsSqliteProbe:
         await storage.save_dataset(
             SlayerDataset(
                 name="sensordata",
-                sql_table="sensordata",
+                source="sensordata",
                 data_source="ds",
                 fields=[
                     DatasetField(
-                        name="id", expression="id", datatype=DataType.INTEGER, primary_key=True,
+                        name="id", expression="id", datatype=DataType.INTEGER,
                     ),
                     DatasetField(
                         name="tempstabidx", expression="tempstabidx", datatype=DataType.INTEGER,
                     ),
-                ],
+                ], primary_key=['id'],
             )
         )
         engine = SlayerQueryEngine(storage=storage)
@@ -1292,7 +1299,7 @@ class TestValidateModelsSqliteProbe:
             values=[1, 0.5, 0.7],
             fields=[
                 DatasetField(
-                    name="id", expression="id", datatype=DataType.INTEGER, primary_key=True,
+                    name="id", expression="id", datatype=DataType.INTEGER,
                 ),
                 DatasetField(name="tempstabidx", expression="tempstabidx", datatype=DataType.INTEGER),
             ],
@@ -1316,7 +1323,7 @@ class TestValidateModelsSqliteProbe:
             values=[1, 0.5, 0.7, 0.9],
             fields=[
                 DatasetField(
-                    name="id", expression="id", datatype=DataType.INTEGER, primary_key=True,
+                    name="id", expression="id", datatype=DataType.INTEGER,
                 ),
                 DatasetField(name="tempstabidx", expression="tempstabidx", datatype=DataType.INTEGER),
             ],
@@ -1339,10 +1346,10 @@ class TestValidateModelsSqliteProbe:
             values=[1, 0.5, 0.7, 0.9],
             fields=[
                 DatasetField(
-                    name="id", expression="id", datatype=DataType.INTEGER, primary_key=True,
+                    name="id", expression="id", datatype=DataType.INTEGER,
                 ),
                 DatasetField(name="tempstabidx", expression="tempstabidx", datatype=DataType.INTEGER),
-                DatasetField(name="doubled", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="tempstabidx * 2")]), datatype=DataType.INTEGER),
+                DatasetField(name="doubled", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="tempstabidx * 2")]), datatype=DataType.INTEGER),
             ],
         )
         result = await engine.validate_datasets(data_source="ds")

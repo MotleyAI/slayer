@@ -11,7 +11,7 @@
    },
    "new": {
     "population": "orders",
-    "filter": [
+    "filters": [
      "status = \"paid\""
     ]
    }
@@ -83,7 +83,7 @@
     "metrics": [
      "sum(amount)"
     ],
-    "filter": [
+    "filters": [
      "status = \"ok\""
     ]
    }

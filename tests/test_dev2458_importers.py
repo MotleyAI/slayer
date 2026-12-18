@@ -234,7 +234,7 @@ async def test_an_ossie_approximate_percentile_is_within_tolerance(tmp_path: Pat
     ("SUM(DISTINCT customer_id)", 203),
 ])
 async def test_an_ossie_dialect_entry_keeps_its_meaning(tmp_path: Path, expression: str, expected: float) -> None:
-    entry = {"name": "v", "expression": {"dialects": [{"dialect": "DUCKDB", "expression": expression}]}}
+    entry = {"name": "v", "expression": {"nonportable_dialects": [{"dialect": "DUCKDB", "expression": expression}]}}
     async with ddl_engine(tmp_path, parity_doc(extra={"orders": {"metrics": [entry, metric("ok", "SUM(amount)")]}})) \
             as engine:
         resp = await engine.execute({"population": "orders", "metrics": ["orders.v"]})

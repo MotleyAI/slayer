@@ -514,7 +514,7 @@ class SparkDialect(SparkFamilyDialect):
         schemas=LevelEquality(rule="lower"), tables=LevelEquality(rule="lower"),
     )
     zoned_timestamp_db_types: ClassVar[frozenset[str]] = frozenset({"TIMESTAMP", "TIMESTAMP_LTZ"})
-    instant_fields_since: ClassVar[Optional[int]] = 34
+    instant_fields_since: ClassVar[Optional[int]] = 37
     time_of_day_parts: ClassVar[bool] = True
     ds_type_aliases: frozenset[str] = frozenset({"spark"})
     sa_backend_names: frozenset[str] = frozenset({_IMPALA})

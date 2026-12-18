@@ -60,11 +60,11 @@ async def _env(dataset: SlayerDataset) -> AsyncGenerator[tuple[SlayerQueryEngine
 
 
 def _players(scores: DatasetField) -> SlayerDataset:
-    return SlayerDataset(name="players", sql_table="players", data_source="ds", fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+    return SlayerDataset(name="players", source="players", data_source="ds", fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER),
         DatasetField(name="team", datatype=DataType.STRING),
-        DatasetField(name="bad", expression=ExpressionObject(dialects=[DialectEntry(dialect="DUCKDB", expression="no_such_fn(id)")]), datatype=DataType.FLOAT),
-        scores])
+        DatasetField(name="bad", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="DUCKDB", expression="no_such_fn(id)")]), datatype=DataType.FLOAT),
+        scores], primary_key=['id'])
 
 
 def _deletes_scores(entry: dict[str, Any]) -> bool:
@@ -147,7 +147,7 @@ class TestReingest:
         assert (scores.datatype, scores.allowed_aggregations) == (DataType.ARRAY, ["count"])
 
     async def test_a_derived_column_named_like_a_live_list_untouched(self) -> None:
-        derived = DatasetField(name="scores", expression=ExpressionObject(dialects=[DialectEntry(dialect="DUCKDB", expression="CAST(id AS DOUBLE)")]), datatype=DataType.FLOAT)
+        derived = DatasetField(name="scores", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="DUCKDB", expression="CAST(id AS DOUBLE)")]), datatype=DataType.FLOAT)
         async with _env(_players(derived)) as (engine, ds):
             await engine.ingest_idempotent(ds, include_tables=["players"])
             loaded = await engine.storage.get_dataset("players", data_source="ds")
@@ -160,10 +160,11 @@ class TestReingest:
         """Twice re-ingested: kept fields survive, scalar-only fields drop, the second run changes nothing."""
         seen = DatasetField(name="seen", datatype=DataType.DATETIME, granularity="month",
                       format=NumberFormat(type=NumberFormatType.INTEGER), description="Sightings",
-                      label="Seen", meta={"owner": "ops"}, hidden=True, expression="seen", unique=True,
+                      label="Seen", meta={"owner": "ops"}, hidden=True,
                       allowed_aggregations=["min", "max", "count"])
-        events = SlayerDataset(name="events", sql_table="events", data_source="ds",
-                             fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), seen])
+        events = SlayerDataset(name="events", source="events", data_source="ds",
+                             fields=[DatasetField(name="id", datatype=DataType.INTEGER), seen], primary_key=['id'],
+                             unique_keys=[["seen"]])
         async with _env(events) as (engine, ds):
             await engine.ingest_idempotent(ds, include_tables=["events"])
             first = await engine.storage.get_dataset("events", data_source="ds")
@@ -179,8 +180,9 @@ class TestReingest:
         assert first_seen.allowed_aggregations == ["count"]
         assert (first_seen.description, first_seen.label, first_seen.meta, first_seen.hidden) == (
             "Sightings", "Seen", {"owner": "ops"}, True)
-        assert (first_seen.expression, first_seen.primary_key, first_seen.unique) == ("seen", False, True)
-        assert key.primary_key is True
+        assert (first_seen.expression, "seen" in first.primary_key, ["seen"] in first.unique_keys) == (
+            None, False, True)
+        assert "id" in first.primary_key
         second_seen = second.get_field("seen")
         assert second_seen is not None
         assert second_seen.model_dump() == first_seen.model_dump()

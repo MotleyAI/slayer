@@ -35,38 +35,38 @@ from slayer.sql.scope_check import assert_scope_closed
 # --------------------------------------------------------------------------- #
 def _regions() -> SlayerDataset:
     return SlayerDataset(
-        name="regions", sql_table="regions", data_source="test",
+        name="regions", source="regions", data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="name", expression="name", datatype=DataType.STRING),
             DatasetField(name="population", expression="population", datatype=DataType.FLOAT),
             DatasetField(name="weight", expression="weight", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
 def _customers() -> SlayerDataset:
     return SlayerDataset(
-        name="customers", sql_table="customers", data_source="test",
+        name="customers", source="customers", data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="region_id", expression="region_id", datatype=DataType.FLOAT),
             DatasetField(name="balance", expression="balance", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
     )
 
 
 def _orders(*, extra=None) -> SlayerDataset:
     cols = [
-        DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+        DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
         DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
         DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
         DatasetField(name="balance", expression="balance", datatype=DataType.FLOAT),
     ]
     cols += extra or []
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source="test", fields=cols,
+        name="orders", source="orders", data_source="test", fields=cols, primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
     )
 
@@ -75,23 +75,23 @@ def _reserved_host() -> SlayerDataset:
     # Dataset NAME is a reserved word ("order"); relates to another reserved name
     # ("user"). Aliases/qualifiers for these must be QUOTED.
     return SlayerDataset(
-        name="order", sql_table="orders_tbl", data_source="test",
+        name="order", source="orders_tbl", data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             DatasetField(name="user_id", expression="user_id", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="user", from_columns=["user_id"], to_columns=["id"])],
     )
 
 
 def _reserved_target() -> SlayerDataset:
     return SlayerDataset(
-        name="user", sql_table="users_tbl", data_source="test",
+        name="user", source="users_tbl", data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="grade", expression="grade", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -203,12 +203,12 @@ class TestResolveReservedQuoting:
         # ("user") must emit the quoted qualifier and register the relationship path (the
         # "reserved prequoted expansion" path, not just a bare FieldKey).
         host = SlayerDataset(
-            name="order", sql_table="orders_tbl", data_source="test",
+            name="order", source="orders_tbl", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="user_id", expression="user_id", datatype=DataType.FLOAT),
                 DatasetField(name="user_grade", expression="user.grade", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="user", from_columns=["user_id"], to_columns=["id"])],
         )
         scope = _scope(host, _reserved_target())
@@ -395,13 +395,13 @@ class TestResolvePathedColumnSqlKey:
         # ``tier = upper(balance)`` — a LOCAL derived field on the joined
         # customers dataset (its inner ref stays on customers).
         return SlayerDataset(
-            name="customers", sql_table="customers", data_source="test",
+            name="customers", source="customers", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="region_id", expression="region_id", datatype=DataType.FLOAT),
                 DatasetField(name="balance", expression="balance", datatype=DataType.FLOAT),
                 DatasetField(name="tier", expression="upper(balance)", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
         )
 
@@ -433,12 +433,12 @@ class TestResolvePathedColumnSqlKey:
         # the full ``customers__regions`` path and registers
         # both prefixes.
         customers = SlayerDataset(
-            name="customers", sql_table="customers", data_source="test",
+            name="customers", source="customers", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="region_id", expression="region_id", datatype=DataType.FLOAT),
                 DatasetField(name="deep", expression="regions.population", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
         )
         scope = _scope(_orders(), customers, _regions())
