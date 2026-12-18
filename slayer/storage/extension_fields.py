@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from pydantic import BaseModel, ConfigDict
 
-from slayer.core.keys import KeyPath
+from slayer.core.keys import display_token, KeyPath
 from slayer.core.enums import DataType, stored_datatype
 from slayer.core.errors import AmbiguousReferenceError, UnconvertibleStoredQueryError
 from slayer.core.models import SlayerDataset
@@ -243,7 +243,7 @@ class _Stage:
     def _inlined(self, tree: Any, *, root: Optional[SlayerDataset]) -> Any:
         def _replace(ref: Ref | DottedRef) -> Any:
             hit = self._hit(ref, root=root)
-            return ref if hit is None else onto_path(self.expansion(hit[1]), hit[0])
+            return ref if hit is None else onto_path(self.expansion(hit[1]), tuple(map(display_token, hit[0])))
 
         return map_refs(tree, _replace)
 
@@ -256,8 +256,8 @@ class _Stage:
         out = self._inlined(parsed, root=root)
         return None if out is parsed else canonical_metric_text(out)
 
-    def _expression(self, hit: Tuple[Tuple[str, ...], Key]) -> str:
-        return canonical_metric_text(onto_path(self.expansion(hit[1]), hit[0]))
+    def _expression(self, hit: Tuple[KeyPath, Key]) -> str:
+        return canonical_metric_text(onto_path(self.expansion(hit[1]), tuple(map(display_token, hit[0]))))
 
     # -- positions -----------------------------------------------------------
     def converted(self, *, extensions: List[dict]) -> SlayerQuery:
@@ -298,13 +298,13 @@ class _Stage:
         hit = self._hit(ref, root=root)
         if hit is None:
             return dim
-        return QueryDimension(field=self._expression(hit), alias="__".join([*hit[0], hit[1][1]]), label=dim.label)
+        return QueryDimension(field=self._expression(hit), alias="__".join([*map(display_token, hit[0]), hit[1][1]]), label=dim.label)
 
     def _time_dimension(self, td: TimeDimension, *, root: Optional[SlayerDataset]) -> TimeDimension:
         parsed = _parsed(td.field)
         hit = self._hit(parsed, root=root) if isinstance(parsed, (Ref, DottedRef)) else None
         if hit is not None:
-            text, name = self._expression(hit), td.alias or "__".join([*hit[0], hit[1][1]])
+            text, name = self._expression(hit), td.alias or "__".join([*map(display_token, hit[0]), hit[1][1]])
             label = td.label or self.fields[hit[1]].label
         else:
             text = self._text(td.field, root=root)

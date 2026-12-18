@@ -1399,7 +1399,7 @@ def _reader_spelling(
         return qualified_reference(*parts)
     via = tuple(reached.route)
     walked = _walk_dotted(source_dataset=host, hops=rest, bundle=bundle, via=via) if via or rest else (host, ())
-    return qualified_reference(*parts) if walked is None else qualified_reference(*(*walked[1], leaf))
+    return qualified_reference(*parts) if walked is None else qualified_reference(*map(display_token, walked[1]), leaf)
 
 
 def _locate_dotted_saved_metric(
@@ -1418,7 +1418,7 @@ def _locate_dotted_saved_metric(
         )
     terminal, canonical = walked
     return terminal, (
-        text if canonical == tuple(hops) else qualified_reference(*(*canonical, leaf))
+        text if canonical == tuple(hops) else qualified_reference(*map(display_token, canonical), leaf)
     )
 
 

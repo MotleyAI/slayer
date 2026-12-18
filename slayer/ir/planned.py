@@ -17,6 +17,7 @@ from slayer.core.errors import MaterialisationStageError
 from slayer.core.format import NumberFormat
 from slayer.core.granularity import Granularity
 from slayer.core.keys import (
+    display_token,
     KeyPath,
     CLOCK_FUNCTIONS,
     is_slot_composite,
@@ -356,7 +357,7 @@ class SemiJoinHop(BaseModel):
 
     @property
     def node_id(self) -> str:
-        return "/".join(self.node_path)
+        return "/".join(map(display_token, self.node_path))
 
     @staticmethod
     def key_args(keys: Sequence[Tuple[DatasetField, DatasetField]]) -> KeyArgs:

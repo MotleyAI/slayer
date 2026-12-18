@@ -195,7 +195,7 @@ from slayer.lang import OutputColumn
 from slayer.engine.population.anchors import anchor_route, unknown_metric, unqualified_count
 from slayer.engine.population.home_reading import collect_read_notices
 from slayer.core.names import qualified_reference, spelled_name
-from slayer.core.keys import KeyPath, AggregateKey, CastKey, FieldKey, FieldSqlKey, ListSetKey, TimeTruncKey, ValueKey
+from slayer.core.keys import PathToken, display_token, KeyPath, AggregateKey, CastKey, FieldKey, FieldSqlKey, ListSetKey, TimeTruncKey, ValueKey
 from slayer.ir.planned import (
     PlannedQuery,
     _iter_plans_with_producers,
@@ -403,7 +403,7 @@ def _attachment_route(
 
 
 def _emit_recommend_path(
-    hops: list[str], item: "_ResolvedItem", *, root: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
+    hops: Sequence[PathToken], item: "_ResolvedItem", *, root: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
 ) -> str:
     """``item`` as written when a query rooted at ``root`` reads it along ``hops``, else its explicit route from the
     root, re-aggregated functionally."""
@@ -413,7 +413,7 @@ def _emit_recommend_path(
             return item.input_item
         core = _leaf_reference(item.dataset, leaf=item.leaf)  # a datasource prefix is no query reference
         return core if item.suffix is None else functional_agg_text(source=core, suffix=item.suffix)
-    core = _leaf_reference(root.spelling, *hops, leaf=item.leaf)
+    core = _leaf_reference(root.spelling, *map(display_token, hops), leaf=item.leaf)
     return core if item.suffix is None else functional_agg_text(source=core, suffix=item.suffix)
 
 
@@ -483,7 +483,7 @@ def _auto_root(
 def _build_recommend_coverage(
     all_names: list[str],
     items: list["_ResolvedItem"],
-    reach_by_candidate: dict[str, dict[str, tuple[str, ...]]],
+    reach_by_candidate: dict[str, dict[str, KeyPath]],
     *,
     force_include: set[str] | None = None,
 ) -> list[CandidateCoverage]:
@@ -3466,7 +3466,7 @@ class SlayerQueryEngine:
             strict[name] = paths
             lenient[name] = {**paths, **fallback}
 
-        def valid_under(reach: dict[str, dict[str, tuple[str, ...]]], root: str) -> bool:
+        def valid_under(reach: dict[str, dict[str, KeyPath]], root: str) -> bool:
             return all(r.input_item in reach[root] for r in resolved)
 
         reach = strict if any(valid_under(strict, n) for n in all_names) else lenient

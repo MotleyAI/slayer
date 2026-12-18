@@ -16,7 +16,7 @@
 - [x] 3.1 Remove the prefix rule from `name_rule_problem` (`core/names.py`) and from the Mode B grammar (`core/syntax.py`); verify the stored-format, identifier-case and expression-grammar tests for authoring and parsing pass
 - [x] 3.2 Find every cause of an inert load (`storage/semantic_models.py`, `storage/array_agg_documents.py`); remove the path if the prefix was its only cause, else keep it for the other cause only; verify the stored-format scenario "A reserved-prefix name loads inert" (its title is pinned by OpenSpec; its body now says it loads live) passes and say in the PR description which it was
 - [x] 3.3 Remove the query-variable refusal, its typed error and the prefix filters in `core/query.py`, `engine/query_engine.py`, `graphql/members.py` and `graphql/names.py`; verify the GraphQL schema delta tests pass
-- [ ] 3.4 Verify ingestion and the Cube, dbt and Ossie importers accept a `__slayer_` name ("Every authoring surface accepts the internal prefix")
+- [x] 3.4 Verify ingestion and the Cube, dbt and Ossie importers accept a `__slayer_` name ("Every authoring surface accepts the internal prefix")
 
 ## 4. A dataset's fields
 
@@ -49,4 +49,4 @@
 
 - [ ] 8.1 Verify `tests/test_law_minted_names.py` passes and every golden SQL baseline is unchanged
 - [ ] 8.2 Verify the local test scope passes, `ruff check slayer/ tests/` is clean, `basedpyright` shows no new error, and the enforcement bundle (`la-arch-check`, `likec4 validate`) passes
-- [ ] 8.3 Verify `openspec validate dev-2699-names-starting-with-slayer-work-like-any --strict` passes
+- [x] 8.3 Verify `openspec validate dev-2699-names-starting-with-slayer-work-like-any --strict` passes
