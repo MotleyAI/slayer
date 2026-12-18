@@ -50,7 +50,7 @@ from slayer.core.models import (
     SlayerDataset,
 )
 from slayer.core.names import (
-    RESERVED_NAME_PREFIX, check_name, match_name, name_taken, qualified_reference, quoted_name, spelled_name,
+    check_name, match_name, name_taken, qualified_reference, quoted_name, spelled_name,
     written_name,
 )
 from slayer.core.strict_flag import strict_flag, without_strict
@@ -561,13 +561,6 @@ def extract_dataset_variables(dataset: SlayerDataset, *, fields: bool = True) ->
     return DatasetVariables(
         required=sorted(required), optional=sorted(optional)
     )
-
-
-def reserved_query_variable(dataset: SlayerDataset) -> str | None:
-    """The first of ``dataset``'s query variables, declared or referenced, that starts with ``__slayer_``."""
-    referenced = extract_dataset_variables(dataset)
-    names = sorted({*dataset.query_variables, *referenced.required, *referenced.optional})
-    return next((name for name in names if name.startswith(RESERVED_NAME_PREFIX)), None)
 
 
 def declared_variable_specs(dataset: SlayerDataset) -> dict[str, dict]:

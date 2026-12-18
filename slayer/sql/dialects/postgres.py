@@ -21,7 +21,7 @@ from slayer.core.keys import CastKey, ScalarCallKey
 from slayer.core.regex_pattern import RegexPattern, RegexReplacement, parse_regex
 from slayer.sql.dialects.base import (
     ArrayAggOrder,
-    LIST_ELEMENT,
+    fresh_name,
     CONSTANT_INPUT,
     PORTABLE_LIBRARY,
     SET_TRANSACTION_READ_ONLY,
@@ -117,8 +117,6 @@ _PG_REGEXP_COUNT_SINCE = (15, 0, 0)
 #: Functions whose rendering reads the server version.
 _PROFILED_FUNCTIONS = frozenset({"json_value", "regexp_count"})
 #: The array type both lists of ``contains_any`` / ``contains_all`` are read as, by element type.
-#: The element-set subquery's one relation: a fixed name, so every copy of the expression reads alike.
-_SET_RELATION = "__slayer_s"
 _CANONICAL_ARRAYS_BY_KIND = {
     TypeKind.TEXT: "TEXT[]", TypeKind.INT: "BIGINT[]", TypeKind.DECIMAL: "NUMERIC[]", TypeKind.DOUBLE: "DOUBLE PRECISION[]",
     TypeKind.BOOLEAN: "BOOLEAN[]", TypeKind.DATE: "DATE[]", TypeKind.TIMESTAMP: "TIMESTAMP[]",
@@ -460,10 +458,11 @@ class PostgresDialect(SqlDialect):
         array = _CANONICAL_ARRAYS.get(element) if element is not None else None
         to = exp.DataType.build(array, dialect=self.sqlglot_name) if array else None
         typed = exp.Cast(this=values.copy(), to=to.copy()) if to is not None else values.copy()
-        e = exp.column(LIST_ELEMENT)
+        name, relation = fresh_name("e", values), fresh_name("s", values)
+        e = exp.column(name)
         rows = (exp.select(e).distinct().from_(exp.Unnest(
             expressions=[typed],
-            alias=exp.TableAlias(this=exp.to_identifier(_SET_RELATION), columns=[exp.to_identifier(LIST_ELEMENT)])))
+            alias=exp.TableAlias(this=exp.to_identifier(relation), columns=[exp.to_identifier(name)])))
             .where(is_not_null(e.copy())).order_by(e.copy()))
         absent: Expression = exp.Cast(this=exp.Null(), to=to.copy()) if to is not None else exp.Null()
         return case((is_null(values), absent), default=exp.Array(expressions=[rows]))

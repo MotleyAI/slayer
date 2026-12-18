@@ -6,6 +6,7 @@ the same slot. Keys carry only what's needed to decide "are these the same slot?
 
 from __future__ import annotations
 
+import functools
 import re
 from datetime import date, datetime, time
 from decimal import Decimal
@@ -60,6 +61,7 @@ from slayer.core.enums import (
 )
 from slayer.core.format import NumberFormat
 from slayer.core.granularity import CustomGranularity, Granularity, bucket_type
+from slayer.core.minting import mint
 from slayer.core.spine_names import TIME_SPINE_DATASET
 from slayer.core.time_points import parse_temporal_value
 
@@ -68,27 +70,74 @@ from slayer.core.time_points import parse_temporal_value
 # prefix; a source dataset may not declare a real field with it during regroup.
 REGROUP_LEAF_PREFIX = "__regroup__"
 
-#: A path's first hop naming an aggregation's frame dataset: reached by no join from the reading dataset (reserved).
-ANCHOR_TOKEN_PREFIX = "__slayer_anchor__"
+HopKind = Literal["anchor", "spine", "product", "correlation"]
 
 
-def anchor_token(name: str) -> str:
+class Hop(BaseModel, frozen=True):
+    """A generated path hop to dataset ``target``; never equal to a declared name.
+
+    ``anchor``: an aggregation's frame, reached by no join; ``spine``: the time spine while a declared name shadows
+    its own; ``product``: an unrelated dataset while a relationship shares its spelling; ``correlation``: the one-row
+    relation a semi join's hops correlate through (a join alias only)."""
+
+    kind: HopKind
+    target: str
+
+    def __repr__(self) -> str:
+        return f"Hop({self.kind}:{self.target})"
+
+
+#: A path element: a declared name, or a generated hop.
+PathToken = Union[str, Hop]
+KeyPath = Tuple[PathToken, ...]
+
+
+def token_order(token: PathToken) -> Tuple[int, str, str]:
+    """A total order over path tokens: names first, then hops."""
+    return (0, token, "") if not isinstance(token, Hop) else (1, token.kind, token.target)
+
+
+def path_order(path: Sequence[PathToken]) -> Tuple[Tuple[int, str, str], ...]:
+    """A total order over paths, token by token."""
+    return tuple(map(token_order, path))
+
+_PRODUCT_DISPLAY = mint("product__", taken=())
+_CORRELATION_DISPLAY = mint("spine", taken=())
+
+
+@functools.lru_cache(maxsize=4096)
+def anchor_token(name: str) -> Hop:
     """The anchor hop to dataset ``name``."""
-    return ANCHOR_TOKEN_PREFIX + name
+    return Hop(kind="anchor", target=name)
 
 
-def token_anchor(token: str) -> Optional[str]:
+def token_anchor(token: PathToken) -> Optional[str]:
     """The dataset an anchor hop ``token`` names, else ``None``."""
-    return token[len(ANCHOR_TOKEN_PREFIX):] if token.startswith(ANCHOR_TOKEN_PREFIX) else None
+    return token.target if isinstance(token, Hop) and token.kind == "anchor" else None
 
 
-#: A virtual spine hop's token while a declared name shadows its own (reserved: never a declared name).
-SPINE_TOKEN = "__slayer_spine__"
+#: The spine hop while a declared name shadows ``time_spine``.
+SPINE_TOKEN = Hop(kind="spine", target=TIME_SPINE_DATASET)
+#: The path of a semi join's correlation relation.
+CORRELATION_PATH = (Hop(kind="correlation", target=""),)
 
 
-def display_token(token: str) -> str:
-    """A path token as a reference spells it: an anchor hop by its dataset, the spine hop ``time_spine``."""
-    return TIME_SPINE_DATASET if token == SPINE_TOKEN else token_anchor(token) or token
+def hop_spelling(hop: Hop) -> str:
+    """A hop's stable text, which identifiers derived from a key's text read (never a name, never parsed back)."""
+    if hop.kind == "spine":
+        return mint("spine__", taken=())
+    if hop.kind == "correlation":
+        return _CORRELATION_DISPLAY
+    return mint(f"{hop.kind}__{hop.target}", taken=())
+
+
+def display_token(token: PathToken) -> str:
+    """A path token as a reference spells it: a name as written, an anchor or spine hop by its dataset."""
+    if not isinstance(token, Hop):
+        return token
+    if token.kind == "correlation":
+        return _CORRELATION_DISPLAY
+    return _PRODUCT_DISPLAY + token.target if token.kind == "product" else token.target
 
 
 class ScalarSpec(BaseModel, frozen=True):
@@ -403,10 +452,10 @@ class FieldKey(_LeafKey, frozen=True):
     field name. Local and cross-dataset refs share this shape (P3).
     """
 
-    path: Tuple[str, ...] = ()
+    path: KeyPath = ()
     leaf: str
     #: A query reference anchored off its reading dataset: the anchor's name and canonical route (Principle 1).
-    anchor: Optional[Tuple[str, ...]] = None
+    anchor: Optional[KeyPath] = None
 
     @property
     def phase(self) -> Phase:
@@ -420,10 +469,10 @@ class FieldSqlKey(_LeafKey, frozen=True):
     carries identity. ``path`` works like ``FieldKey.path``.
     """
 
-    path: Tuple[str, ...] = ()
+    path: KeyPath = ()
     dataset: str
     field_name: str
-    anchor: Optional[Tuple[str, ...]] = None
+    anchor: Optional[KeyPath] = None
 
     @property
     def phase(self) -> Phase:
@@ -481,7 +530,7 @@ def field_leaf(col: FieldKey | FieldSqlKey) -> str:
     return getattr(col, "leaf", None) or getattr(col, "field_name")
 
 
-def field_path(col: FieldKey | FieldSqlKey) -> Tuple[str, ...]:
+def field_path(col: FieldKey | FieldSqlKey) -> KeyPath:
     """Relationship path of a ``TimeTruncKey.source`` regardless of kind."""
     return col.path
 
@@ -493,7 +542,7 @@ class StarKey(_LeafKey, frozen=True):
     (``count(customers.*)`` → ``path=("customers",)``), mirroring ``FieldKey.path``.
     """
 
-    path: Tuple[str, ...] = ()
+    path: KeyPath = ()
 
     @property
     def phase(self) -> Phase:
@@ -761,7 +810,7 @@ def _map_path_ref(ref, *, map_path):
 
 
 def reroot_aggregate_key(
-    key: "AggregateKey", *, target_path: Tuple[str, ...],
+    key: "AggregateKey", *, target_path: KeyPath,
 ) -> "AggregateKey":
     """Re-anchor a cross-dataset ``AggregateKey`` into its target's local scope.
 
@@ -947,7 +996,7 @@ class WindowKey(_FrozenKey, frozen=True):
     descending: Tuple[bool, ...] = ()
     nulls_first: Tuple[bool, ...] = ()
     frame: Optional[WindowFrameSpec] = None
-    anchor: Tuple[str, ...] = ()
+    anchor: KeyPath = ()
 
     @property
     def phase(self) -> Phase:
@@ -1582,7 +1631,7 @@ def attached_parameter_grain(
 
 
 def reroot_value_key(
-    key: _RerootableT, *, target_path: Tuple[str, ...],
+    key: _RerootableT, *, target_path: KeyPath,
 ) -> _RerootableT:
     """Re-anchor every embedded reference from the query root into ``target_path``'s
     local scope (STRIP direction), inverse of :func:`prepend_value_key`.
@@ -1595,7 +1644,7 @@ def reroot_value_key(
     if not target_path:
         return key
 
-    def _strip(path: Tuple[str, ...]) -> Tuple[str, ...]:
+    def _strip(path: KeyPath) -> KeyPath:
         path = tuple(path)
         if path[: len(target_path)] == target_path:
             return path[len(target_path):]
@@ -1605,7 +1654,7 @@ def reroot_value_key(
 
 
 def prepend_value_key(
-    key: _RerootableT, *, host_path: Tuple[str, ...],
+    key: _RerootableT, *, host_path: KeyPath,
 ) -> _RerootableT:
     """Prefix every embedded relationship ``path`` with ``host_path`` (PREPEND direction),
     re-anchoring a target-local bound tree into the host's coordinate system.
@@ -1617,18 +1666,18 @@ def prepend_value_key(
     if not host_path:
         return key
 
-    def _prepend(path: Tuple[str, ...]) -> Tuple[str, ...]:
+    def _prepend(path: KeyPath) -> KeyPath:
         return host_path + tuple(path)
 
     return _map_value_key(key, map_path=_prepend)
 
 
-def is_framed_path(path: Tuple[str, ...]) -> bool:
+def is_framed_path(path: KeyPath) -> bool:
     """``path`` starts with an anchor hop."""
     return bool(path) and token_anchor(path[0]) is not None
 
 
-def _framed_leaves(key: _RerootableT, *, token: str) -> _RerootableT:
+def _framed_leaves(key: _RerootableT, *, token: Hop) -> _RerootableT:
     """``key``'s row leaves prefixed with ``token`` (an already-framed one kept); attached values are opaque."""
     if not isinstance(key, _FrozenKey) or isinstance(key, (AggregateKey, TransformKey, AttachedKey)) or is_transform(key):
         return key
@@ -1640,7 +1689,7 @@ def _framed_leaves(key: _RerootableT, *, token: str) -> _RerootableT:
     return cast(_RerootableT, mapped)
 
 
-def _unframed_leaves(key: _RerootableT, *, token: str) -> _RerootableT:
+def _unframed_leaves(key: _RerootableT, *, token: Hop) -> _RerootableT:
     """Inverse of :func:`_framed_leaves`."""
     if not isinstance(key, _FrozenKey) or isinstance(key, (AggregateKey, TransformKey, AttachedKey)) or is_transform(key):
         return key
@@ -1708,7 +1757,7 @@ def framed_aggregate(key: AggregateKey, *, frame: str) -> AggregateKey:
 
 
 def compose_frame(
-    key: _RerootableT, *, frame: str, host_path: Callable[[], Tuple[str, ...]],
+    key: _RerootableT, *, frame: str, host_path: Callable[[], KeyPath],
 ) -> _RerootableT:
     """A value bound on dataset ``frame`` read by another dataset: every aggregation's interior framed at ``frame``,
     every other reference prefixed with ``host_path()`` (the reader's route to ``frame``, asked only when needed)."""
@@ -1742,7 +1791,7 @@ def compose_frame(
     return cast(_RerootableT, mapped)
 
 
-def _compose_nested(key: _RerootableT, *, frame: str, host_path: Callable[[], Tuple[str, ...]]) -> _RerootableT:
+def _compose_nested(key: _RerootableT, *, frame: str, host_path: Callable[[], KeyPath]) -> _RerootableT:
     """Inside a framed interior: a nested attached value is composed in turn; row leaves are already framed."""
     if not isinstance(key, _FrozenKey) or isinstance(key, (FieldKey, FieldSqlKey, StarKey)):
         return key
@@ -1751,7 +1800,7 @@ def _compose_nested(key: _RerootableT, *, frame: str, host_path: Callable[[], Tu
     return cast(_RerootableT, key.map_children(lambda c: _compose_nested(c, frame=frame, host_path=host_path)))
 
 
-def _composed_grain(key: _RerootableT, *, frame: str, host_path: Callable[[], Tuple[str, ...]]) -> _RerootableT:
+def _composed_grain(key: _RerootableT, *, frame: str, host_path: Callable[[], KeyPath]) -> _RerootableT:
     """A grain reference bound on ``frame``, read through the reader's route to it, keeping its anchored spelling."""
     def leaf(k: ValueKey) -> ValueKey:
         if isinstance(k, (FieldKey, FieldSqlKey)):
@@ -2981,14 +3030,14 @@ def parameter_row_leaves(value) -> List[ValueKey]:
     return source_row_leaves(cast(ValueKey, value))
 
 
-def source_leaf_paths(source: ValueKey) -> List[Tuple[str, ...]]:
+def source_leaf_paths(source: ValueKey) -> List[KeyPath]:
     """Relationship paths of the row-level field/star leaves of an aggregation source.
 
     Attached constituents — nested aggregates and grained transforms — are opaque
     (they contribute their grain, not a source leaf); a literal-only source yields
     no leaf; an attached value lives where its grain members do. The one accessor every "where does this source
     live" site reads (D1)."""
-    out: List[Tuple[str, ...]] = []
+    out: List[KeyPath] = []
 
     def _walk(k: ValueKey) -> None:
         if isinstance(k, (AggregateKey, TransformKey)) or is_transform(k):
@@ -3003,7 +3052,7 @@ def source_leaf_paths(source: ValueKey) -> List[Tuple[str, ...]]:
     return out
 
 
-def source_anchor_path(source: ValueKey) -> Tuple[str, ...]:
+def source_anchor_path(source: ValueKey) -> KeyPath:
     """Where an aggregation source lives: the longest common prefix of its
     row-level leaves' paths. A bare field/star yields its own path; a
     literal-only or fully-attached source yields ``()`` (the root)."""

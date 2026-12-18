@@ -8,6 +8,8 @@ from typing import Iterable, Iterator, Optional, Tuple
 from slayer.core.relationship_search import count_routes
 from slayer.core.relationship_walker import product_token
 from slayer.core.keys import (
+    KeyPath,
+    PathToken,
     AggregateKey,
     FieldKey,
     FieldSqlKey,
@@ -88,13 +90,13 @@ def stamp_unrelated(
 
 
 def crosses_product_hop(
-    *, host: SlayerDataset, path: Tuple[str, ...], datasets_by_name: dict[str, SlayerDataset],
+    *, host: SlayerDataset, path: KeyPath, datasets_by_name: dict[str, SlayerDataset],
 ) -> bool:
     """``path`` from ``host`` starts with a product hop to an unrelated dataset."""
     return bool(path) and path[0] in _product_tokens(host=host, datasets_by_name=datasets_by_name)
 
 
-def _product_tokens(*, host: SlayerDataset, datasets_by_name: dict[str, SlayerDataset]) -> dict[str, str]:
+def _product_tokens(*, host: SlayerDataset, datasets_by_name: dict[str, SlayerDataset]) -> dict[PathToken, str]:
     """Each product hop's token from ``host`` → its target's spelling."""
     universe = {**datasets_by_name, host.name: host}
     return {product_token(source=host, target=universe[n], datasets_by_name=universe): universe[n].spelling
@@ -166,7 +168,7 @@ class ProductSides:
         return frozenset(datasets) if datasets and (other or len(datasets) > 1) else None
 
 
-def _leaf_path(leaf: ValueKey) -> Tuple[str, ...]:
+def _leaf_path(leaf: ValueKey) -> KeyPath:
     return tuple(getattr(leaf, "path", ()) or ())
 
 

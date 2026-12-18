@@ -19,6 +19,8 @@ from sqlglot.dialects.dialect import Dialect
 from sqlglot.errors import ParseError, TokenError
 from sqlglot.tokenizer_core import TokenType
 
+from slayer.core.names import text_words
+from slayer.core.minting import mint
 from slayer.core.errors import agg_in_field_text
 from slayer.core.syntax import filtered_spans
 
@@ -241,10 +243,6 @@ def columns(tree: exp.Expr, dialect: str) -> Iterator[exp.Column]:
 _AGG_NODE: type[exp.Expr] | None = getattr(exp, "Agg", None)
 
 
-#: The call each ``FILTER``-ed term of a Mode B reading stands in as while the rest of its text parses.
-_FILTERED_STAND_IN = "__slayer_filtered_{}"
-
-
 def parse_slayer_reading(text: str, dialect: str) -> tuple[exp.Expr | None, str | None]:
     """``text`` parsed as :func:`parse_ossie_sql` does, each ``FILTER`` Mode B reads held where it is written
     (``exp.Filter`` over its term, the metric name ``m`` of ``m FILTER`` included)."""
@@ -255,8 +253,10 @@ def parse_slayer_reading(text: str, dialect: str) -> tuple[exp.Expr | None, str 
     if not spans:
         return parse_ossie_sql(text, dialect)
     skeleton, last, terms = [], 0, {}
+    words = text_words(text)
     for i, span in enumerate(spans):
-        name = _FILTERED_STAND_IN.format(i)
+        # The call the ``FILTER``-ed term stands in as while the rest of its text parses.
+        name = mint(f"filtered_{i}", taken=words)
         skeleton += [text[last:span.whole[0]], f"{name}()"]
         last = span.whole[1]
         terms[name] = span

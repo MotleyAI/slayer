@@ -328,17 +328,6 @@ SHALL drop that key.
   reading another column, or a computed expression
 - **THEN** the stored dataset no longer records `[customer_id]` as enforced
 
-### Requirement: Dataset query variables do not use the reserved prefix
-Saving a dataset whose query variables, declared in `query_variables` or referenced in its SQL as `{name}`, include a name that starts with `__slayer_` SHALL fail with a message naming the variable, as a saved name with that prefix does. The check SHALL run in the save path only. A stored dataset with such a variable SHALL still load.
-
-#### Scenario: A reserved variable name
-- **WHEN** a dataset with the SQL `SELECT * FROM orders WHERE status <> '{__slayer_w0}'` and the query variable `__slayer_w0` is saved
-- **THEN** the save fails with a message naming `__slayer_w0`, and the same dataset with the variable `x` saves
-
-#### Scenario: A stored dataset with a reserved variable still loads
-- **WHEN** the storage already holds a dataset with the query variable `__slayer_w0`
-- **THEN** the dataset loads, and the storage lists it with its other datasets
-
 ### Requirement: A custom aggregation named like a built-in warns
 Saving a dataset with a custom aggregation whose name equals a built-in aggregation's name compared without case, but not exactly, SHALL succeed and SHALL return a warning naming the dataset, the aggregation and the built-in, saying that every surface runs the built-in under that name. An aggregation with exactly a built-in's name SHALL get no such warning. An aggregation named `count` in another case SHALL get this warning and the GraphQL name warning for the reserved name `count`.
 
