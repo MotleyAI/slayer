@@ -74,8 +74,7 @@ async def warehouse(base: Path) -> YAMLStorage:
 async def mcp_call(storage: StorageBackend, tool: str, *, catalog: HelpCatalog | None = None,
                    read_only: bool = False, **arguments: Any) -> str:
     """One MCP ``tool`` call on a fresh server over ``storage``; the text reply."""
-    extra = {} if catalog is None else {"help_catalog": catalog}
-    server = create_mcp_server(storage=storage, read_only_storage=read_only, **extra)
+    server = create_mcp_server(storage=storage, read_only_storage=read_only, help_catalog=catalog)
     try:
         blocks = text_blocks(await server.call_tool(name=tool, arguments=arguments))
     finally:

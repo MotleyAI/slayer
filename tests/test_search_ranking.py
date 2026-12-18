@@ -19,6 +19,7 @@ import pytest
 
 from slayer.core.enums import DataType
 from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
+from slayer.core.ossie_content import AIContextObject
 from slayer.mcp.server import create_mcp_server
 from slayer.search.index import build_in_memory_corpus, search_index
 from slayer.search.retrievers.tantivy import TantivyRetriever
@@ -33,7 +34,8 @@ METHODS = ("unified", "per_kind")
 
 def _runner() -> ModuleType:
     spec = importlib.util.spec_from_file_location("comparison_run_slayer", RUNNER)
-    assert spec is not None and spec.loader is not None
+    assert spec is not None
+    assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -175,12 +177,14 @@ class TestFusionMethod:
 
     def test_an_unknown_value_is_refused(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("SLAYER_SEARCH_FUSION", "best")
+        storage = YAMLStorage(base_dir=str(tmp_path))
         with pytest.raises(ValueError, match=r"SLAYER_SEARCH_FUSION.*best|best.*SLAYER_SEARCH_FUSION"):
-            SearchService(storage=YAMLStorage(base_dir=str(tmp_path)))
+            SearchService(storage=storage)
 
     def test_an_unknown_explicit_method_is_refused(self, tmp_path: Path) -> None:
+        storage = YAMLStorage(base_dir=str(tmp_path))
         with pytest.raises(ValueError, match="best"):
-            SearchService(storage=YAMLStorage(base_dir=str(tmp_path)), fusion="best")
+            SearchService(storage=storage, fusion="best")
 
     async def test_the_method_is_not_a_search_parameter(self, tmp_path: Path) -> None:
         assert "fusion" not in inspect.signature(SearchService.search).parameters
@@ -236,7 +240,7 @@ async def _stop_word_store(base: Path) -> YAMLStorage:
         name="people", source="people", data_source="shop", description="Registered people.", primary_key=["id"],
         fields=[
             DatasetField(name="id", datatype=DataType.INTEGER),
-            DatasetField(name="dob", datatype=DataType.DATE, ai_context={"synonyms": ["date of birth"]}),
+            DatasetField(name="dob", datatype=DataType.DATE, ai_context=AIContextObject(synonyms=["date of birth"])),
             DatasetField(name="notes", datatype=DataType.STRING, description="Free notes; may mention a birth."),
             DatasetField(name="shipping_note", datatype=DataType.STRING, description="Notes about shipping."),
             DatasetField(name="switch", datatype=DataType.STRING, sampled_values=["on", "off"]),

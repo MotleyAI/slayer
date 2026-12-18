@@ -92,8 +92,9 @@ class TestComposition:
     ], ids=["unknown-override", "id-differs-from-key", "duplicate-of-builtin", "duplicate-extra", "unknown-placeholder"])
     def test_invalid_compositions_are_refused(self, override: dict[str, HelpTopic], extra: list[HelpTopic],
                                               named: str) -> None:
+        catalog = builtin_catalog()
         with pytest.raises((ValueError, KeyError), match=named):
-            builtin_catalog().compose(override=override, extra=extra)
+            catalog.compose(override=override, extra=extra)
 
 
 class TestNeverInTheStore:
@@ -209,9 +210,9 @@ class TestDeprecatedSeeding:
         assert any("Motley" in t.learning for t in motley)
         merged = merge_help_topics(HELP_TOPICS, extra=[HOST_SEEDED])
         assert merged[-1].id == "help.motley.x"
+        gone = {"help.gone": SeededTopic(id="help.gone", learning="x", description="y")}
         with pytest.raises(ValueError, match="no built-in help topic"):
-            merge_help_topics(HELP_TOPICS, override={"help.gone": SeededTopic(id="help.gone", learning="x",
-                                                                                 description="y")})
+            merge_help_topics(HELP_TOPICS, override=gone)
         assert {t.id.removeprefix("help."): t.learning for t in HELP_TOPICS} == {
             t.id: t.body for t in builtin_catalog().topics}
 

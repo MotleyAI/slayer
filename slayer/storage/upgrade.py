@@ -8,14 +8,16 @@ import copy
 import difflib
 import json
 import warnings
-from collections.abc import Awaitable, Mapping, Sequence
+from collections.abc import Awaitable, Collection, Mapping, Sequence
 from typing import Any, Final, Literal, cast
 
 import yaml
 from pydantic import BaseModel
 
 from slayer.async_utils import run_sync
-from slayer.core.errors import ModelResolutionError, OssieDocumentInvalidError, UnreadableDocumentError
+from slayer.core.errors import (
+    MemoryNotFoundError, ModelResolutionError, OssieDocumentInvalidError, UnreadableDocumentError,
+)
 from slayer.core.models import DatasourceConfig, SlayerDataset
 from slayer.core.semantic_model import OSSIE_VERSION, ossie_validity_errors
 from slayer.core.warnings import SlayerStoredUpgradeNeededWarning
@@ -38,8 +40,9 @@ from slayer.storage.ontology_documents import is_old_shape, loaded_ontology
 from slayer.storage.stored_layout import Folder, FolderWrite, Workspace, applied, classify
 
 DocumentKind = Literal["dataset", "semantic model", "ontology", "memory", "datasource"]
-Status = Literal["upgraded", "current", "would upgrade", "not upgraded", "conflict"]
+Status = Literal["upgraded", "current", "would upgrade", "not upgraded", "conflict", "deleted", "would delete"]
 WOULD_UPGRADE: Final = "would upgrade"
+WOULD_DELETE: Final = "would delete"
 NOT_UPGRADED: Final = "not upgraded"
 SEMANTIC_MODEL: Final = "semantic model"
 _LEFT_AS_IS: Final = "changed in the store since the upgrade read it; left as it is"
@@ -74,7 +77,7 @@ class StoreUpgradeReport(BaseModel):
 
     @property
     def complete(self) -> bool:
-        return all(o.status in ("upgraded", "current", WOULD_UPGRADE) for o in self.outcomes)
+        return all(o.status in ("upgraded", "current", WOULD_UPGRADE, "deleted", WOULD_DELETE) for o in self.outcomes)
 
 
 class _Plan(BaseModel):
@@ -400,15 +403,17 @@ def _diff(plan: _Plan) -> str:
                                         tofile=f"{plan.shown} (upgraded)"))
 
 
-async def _plans(storage: StorageBackend, *, data_source: str | None) -> tuple[list[_Plan], list[DocumentOutcome]]:
-    """Every in-scope document read first, then upgraded in memory; the unreadable ones as outcomes."""
+async def _plans(storage: StorageBackend, *, data_source: str | None,
+                 skipped_memories: Collection[str] = ()) -> tuple[list[_Plan], list[DocumentOutcome]]:
+    """Every in-scope document but ``skipped_memories`` read first, then upgraded in memory; the unreadable ones as
+    outcomes."""
     identities = await storage._list_all_dataset_identities()
     # A semantic-model document's datasets are its own; the document is reported whole.
     datasets = [(d, n) for d, n in identities
                 if data_source in (None, d) and await storage._owner_of(n, data_source=d) is None]
     raws = {(d, n): await storage._load_raw_dataset_dict(name=n, data_source=d) for d, n in datasets}
-    memories = {m: raw for m, raw in (await storage._raw_memory_dicts()).items()
-                if data_source is None or _memory_in_datasource(raw, data_source=data_source, identities=identities)}
+    memories = {m: raw for m, raw in (await storage._raw_memory_dicts()).items() if m not in skipped_memories and (
+        data_source is None or _memory_in_datasource(raw, data_source=data_source, identities=identities))}
     datasources = {n: raw for n, raw in (await storage._raw_datasource_dicts()).items() if data_source in (None, n)}
     plans: list[_Plan] = []
     unreadable: list[DocumentOutcome] = []
@@ -440,12 +445,25 @@ async def _outcome(storage: StorageBackend, plan: _Plan, *, dry_run: bool) -> Do
     return DocumentOutcome(kind=plan.kind, name=plan.shown, status="upgraded")
 
 
+async def _deleted_memory(storage: StorageBackend, memory_id: str, *, reason: str, dry_run: bool) -> DocumentOutcome:
+    """Delete the memory ``memory_id`` and its embeddings, unless ``dry_run``."""
+    if not dry_run:
+        try:
+            await storage.delete_memory(memory_id)
+        except MemoryNotFoundError:
+            pass
+    return DocumentOutcome(kind="memory", name=memory_id, status=WOULD_DELETE if dry_run else "deleted", detail=reason)
+
+
 async def upgrade_store(
     storage: StorageBackend, *, data_source: str | None = None, dry_run: bool = False,
     datasource_types: Mapping[str, str] | None = None, client_source: ClientSource | None = None,
+    retired_memories: Collection[str] = (), retired_reason: str = "retired",
 ) -> StoreUpgradeReport:
     """Store every in-scope document the upgrade changes in the current format, in no particular order, each only if
-    unchanged since read; ``client_source`` refines documents below v8 against their live datasource."""
+    unchanged since read; ``client_source`` refines documents below v8 against their live datasource. An unscoped
+    upgrade deletes the ``retired_memories`` and their embeddings, reported with ``retired_reason``."""
+    retired = list(retired_memories) if data_source is None else []
     types_token = DATASOURCE_TYPES.set(dict(datasource_types or {}))
     client_token = CLIENT_SOURCE.set(client_source)
     try:
@@ -454,8 +472,9 @@ async def upgrade_store(
             ontologies = await _ontology_outcomes(storage, data_source=data_source, dry_run=dry_run)
             copied = ontologies + await _gated_outcomes(storage, data_source=data_source, dry_run=dry_run)
             baselines = await _baselines(storage, data_source=data_source, dry_run=dry_run)
-            plans, outcomes = await _plans(storage, data_source=data_source)
-            outcomes = copied + outcomes
+            deleted = [await _deleted_memory(storage, m, reason=retired_reason, dry_run=dry_run) for m in retired]
+            plans, outcomes = await _plans(storage, data_source=data_source, skipped_memories=retired)
+            outcomes = copied + deleted + outcomes
             outcomes += [await _outcome(storage, plan, dry_run=dry_run) for plan in plans]
             for baseline in baselines:
                 outcomes += await _into_documents(storage, baseline, dry_run=dry_run)

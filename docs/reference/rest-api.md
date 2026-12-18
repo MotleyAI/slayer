@@ -262,15 +262,15 @@ When `errors` is non-empty the status is 422 and the same result sits under `det
 
 ### Inspect (single-entity point lookup)
 
-`POST /inspect` returns the rendered detail for **exactly one** entity by `reference` + required `entity_type`. Unlike `POST /search`, there is no fusion / ranking / `cypher_filter` and no bundled memories — use `/search` when you want an entity surfaced *in context*.
+`POST /inspect` returns the rendered detail for **exactly one** entity by `reference` + required `entity_type`. Unlike `POST /search`, there is no fusion / ranking / kind filter and no bundled memories — use `/search` when you want an entity surfaced *in context*.
 
 **`POST /inspect` body:**
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `reference` | str \| array[str] \| null | Canonical id (`mydb.orders.amount`), bare name, relationship path (`orders.customers.region` → resolved to the owning dataset), or `memory:<id>`. Normalised via the shared resolver; the normalised id is echoed in the result. **A list is a homogeneous-kind batch**: one `entity_type` for every id; `result` is one block per id in input order (a `## <canonical>` header per block in markdown, a JSON-array string under `format="json"`). Per-id resolution errors are isolated; a non-string member returns HTTP 422. **`null` / omitted (or `[]`) is the collection view**: lists the whole kind at `entity_type` — `dataset` (all datasets grouped by datasource) or `datasource` (all datasources); other kinds return HTTP 400. `compact` toggles verbosity; the JSON `result` is a `{"entity_type", "collection": true, "datasources": [...], "warnings": []}` envelope string. Subsumes `datasets_summary` / `list_datasources`. |
-| `entity_type` | str | **Required.** One of `datasource`, `dataset`, `field`, `metric`, `aggregation`, `memory`. Disambiguates the 3-part canonical collision (a name shared by, e.g., a field and an aggregation) and asserts the kind — a mismatch returns HTTP 400. |
-| `compact` | bool | Default `true`. Description-only for field / metric / aggregation / datasource / memory (`compact` never shortens a `help.*` memory; `descriptions_max_chars` still does); a cheap schema **skeleton** (field / metric / aggregation names + relationship targets, zero DB calls) for `dataset`. `false` returns the full render, and a per-dataset skeleton for each visible dataset for `datasource`. |
+| `reference` | str \| array[str] \| null | Canonical id (`mydb.orders.amount`), bare name, relationship path (`orders.customers.region` → resolved to the owning dataset), `memory:<id>`, or `help:<topic>` (a bare topic name with `entity_type="help"`). Normalised via the shared resolver; the normalised id is echoed in the result. **A list is a homogeneous-kind batch**: one `entity_type` for every id; `result` is one block per id in input order (a `## <canonical>` header per block in markdown, a JSON-array string under `format="json"`). Per-id resolution errors are isolated; a non-string member returns HTTP 422. **`null` / omitted (or `[]`) is the collection view**: lists the whole kind at `entity_type` — `dataset` (all datasets grouped by datasource), `datasource` (all datasources) or `help` (every help topic with its id and description); other kinds return HTTP 400. `compact` toggles verbosity; the JSON `result` is a `{"entity_type", "collection": true, "datasources": [...], "warnings": []}` envelope string. Subsumes `datasets_summary` / `list_datasources`. |
+| `entity_type` | str | **Required.** One of `datasource`, `dataset`, `field`, `metric`, `aggregation`, `memory`, `semantic_model`, `ontology`, `ontology_mapping`, `help`. Disambiguates the 3-part canonical collision (a name shared by, e.g., a field and an aggregation) and asserts the kind — a mismatch returns HTTP 400. |
+| `compact` | bool | Default `true`. Description-only for field / metric / aggregation / datasource / memory (`compact` never shortens a [help topic](mcp.md#help-topics); `descriptions_max_chars` still does); a cheap schema **skeleton** (field / metric / aggregation names + relationship targets, zero DB calls) for `dataset`. `false` returns the full render, and a per-dataset skeleton for each visible dataset for `datasource`. |
 | `format` | str | `"markdown"` (default) or `"json"`. |
 | `num_rows` | int | Sample-data rows for `entity_type="dataset"`. Ignored (with a warning) for other kinds. Default `3`. |
 | `show_sql` | bool | Include generated SQL for `entity_type="dataset"`. Ignored (with a warning) for datasource / memory; a silent no-op for field / metric / aggregation. |
@@ -309,8 +309,9 @@ DELETE /memories/{id}         # Delete a memory (cascade-strips memory:<id> refs
 | `query` | object | Inline SLayer query; its `population` / dimensions / metrics / time dims / filter are walked for canonical entities. |
 | `question` | str | Free-text question. Drives the Tantivy channel and (when available) the embedding channel. |
 | `datasource` | str | Pre-narrows every channel to ids rooted at the named datasource. Unknown name → HTTP 400. |
-| `cypher_filter` | str | Graph pre-filter applied to all three channels. Full openCypher when `advanced_search` is installed (LadybugDB property graph with `Memory` / `Datasource` / `Dataset` / `DatasetField` / `Metric` / `Aggregation` nodes and `MENTIONS` / `CONTAINS` / `RELATIONSHIPS` edges; read-only — mutation clauses rejected). Without the extra, only the naive form `MATCH (n:Label1:Label2…) RETURN n.id AS id` is accepted as a label/kind filter; anything richer returns HTTP 400 with an install hint. |
-| `max_results` | int | Applied **after** RRF fusion and after the `cypher_filter` allowlist. Default `10`. |
+| `kinds` | array[str] | Keep only hits of these kinds: `datasource`, `dataset`, `field`, `metric`, `aggregation`, `semantic_model`, `memory`, `help`. Default: every kind except `help`. A named entity outside the kinds is dropped with a warning; an unknown kind or `[]` returns HTTP 400. |
+| `cypher_filter` | str | Deprecated until 3.0: use `kinds`. Still applied (intersected with `kinds`), with a deprecation warning in `warnings`; never returns help hits. |
+| `max_results` | int | Applied **after** RRF fusion and the `kinds` filter. Default `10`. |
 
 ```bash
 curl -X POST http://localhost:5143/search \

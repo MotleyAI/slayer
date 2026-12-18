@@ -63,7 +63,8 @@ class TestHelpReferences:
         for call in calls:
             quoted = re.findall(r"""['"]([^'"]+)['"]""", call)
             refs = [q for q in quoted if q != "help"]
-            assert refs and all(HELP_REF.fullmatch(r) for r in refs), call
+            assert refs, call
+            assert all(HELP_REF.fullmatch(r) for r in refs), call
 
     async def test_every_help_reference_resolves(self, surface: tuple[str, dict[str, Any]]) -> None:
         texts = _texts(*surface)

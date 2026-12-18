@@ -10,7 +10,7 @@ from typing import Any, NamedTuple, TypeVar
 
 from slayer.core.document_text import parse_document_text
 from slayer.core.time_spine import TIME_SPINE_DATASET
-from slayer.core.vocabulary import DATASET_KEYS, ENTITY_KINDS, deprecated_spelling, respelled_token
+from slayer.core.vocabulary import DATASET_KEYS, ENTITY_KINDS, respelled_token
 from slayer.core.errors import (
     AmbiguousDatasetError,
     EntityResolutionError,
@@ -50,8 +50,8 @@ from slayer.inspect.dataset_render import (
     render_dataset_skeleton,
     saved_queries_index,
 )
-from slayer.memories.help_seed import HELP_ID_PREFIX, RENAMED_HELP_IDS
-from slayer.memories.resolver import resolve_entity
+from slayer.help import HELP_KIND, HelpCatalog, default_catalog
+from slayer.memories.resolver import help_spelling, named_help_topic, resolve_entity
 from slayer.core.syntax import entity_segments
 from slayer.core.names import entity_reference, match_name, qualified_reference
 from slayer.search.render import (
@@ -82,17 +82,17 @@ except Exception:  # pragma: no cover - engine import always succeeds in-repo
 
 VALID_ENTITY_TYPES = {
     "datasource", "dataset", "field", "metric", "aggregation", "memory", "semantic_model", "ontology",
-    "ontology_mapping",
+    "ontology_mapping", HELP_KIND,
 }
 _VALID_FORMATS = {"markdown", "json"}
 
 _LEAF_KINDS = {"field", "metric", "aggregation"}
 
 # Kinds for which a null/empty reference renders the collection.
-_COLLECTION_KINDS = {"dataset", "datasource"}
+_COLLECTION_KINDS = {"dataset", "datasource", HELP_KIND}
 _COLLECTION_UNSUPPORTED = (
     "Collection view (null reference) is only supported for entity_type "
-    "'dataset' or 'datasource'."
+    "'dataset', 'datasource' or 'help'."
 )
 
 _Cuttable = TypeVar("_Cuttable", DatasetField, DatasetMetric, Aggregation, ModelScopedMetric)
@@ -240,9 +240,16 @@ class InspectService:
         *,
         storage: StorageBackend,
         engine: SlayerQueryEngine | None = None,
+        help_catalog: HelpCatalog | None = None,
     ) -> None:
+        """``help_catalog`` defaults to the process default catalog."""
         self._storage = storage
         self._engine = engine
+        self._help_catalog = help_catalog
+
+    @property
+    def help_catalog(self) -> HelpCatalog:
+        return self._help_catalog or default_catalog()
 
     async def inspect(
         self,
@@ -272,7 +279,9 @@ class InspectService:
         if reference is None or reference == []:
             if entity_type not in _COLLECTION_KINDS:
                 raise ValueError(_COLLECTION_UNSUPPORTED)
-            if entity_type == "dataset":
+            if entity_type == HELP_KIND:
+                collection = self._help_listing(fmt=fmt)
+            elif entity_type == "dataset":
                 collection = await self._inspect_collection_dataset(
                     compact=compact, fmt=fmt,
                     descriptions_max_chars=descriptions_max_chars,
@@ -333,6 +342,9 @@ class InspectService:
                 descriptions_max_chars=descriptions_max_chars,
                 warnings=warnings,
             )
+        if entity_type == HELP_KIND:
+            return self._inspect_help(reference=reference, fmt=fmt, descriptions_max_chars=descriptions_max_chars,
+                                      warnings=warnings)
         if entity_type == "memory":
             return await self._inspect_memory(
                 reference=reference, compact=compact, fmt=fmt,
@@ -628,11 +640,10 @@ class InspectService:
                 f"got '{reference}'. Memory references must start with "
                 f"'memory:'."
             ))
+        if named_help_topic(reference, catalog=self.help_catalog) is not None:
+            return self._inspect_help(reference=reference, fmt=fmt, descriptions_max_chars=descriptions_max_chars,
+                                      warnings=warnings)
         memory_id = reference[len("memory:"):]
-        if memory_id in RENAMED_HELP_IDS:
-            renamed = deprecated_spelling(reference, f"memory:{RENAMED_HELP_IDS[memory_id]}")
-            warnings.append(renamed.human_message())
-            memory_id = RENAMED_HELP_IDS[memory_id]
         try:
             mem = await self._storage.get_memory(memory_id)
         except MemoryNotFoundError:
@@ -640,9 +651,6 @@ class InspectService:
                 f"No memory with id '{memory_id}' found "
                 f"(reference '{reference}')."
             ))
-        # Help topics are read for their body, so ``compact`` never trims them.
-        compact = compact and not mem.id.startswith(HELP_ID_PREFIX)
-
         description = (
             mem.description
             if mem.description
@@ -681,6 +689,37 @@ class InspectService:
             canonical, False,
             self._markdown_with_warnings(body or "", warnings),
         )
+
+    def _help_listing(self, *, fmt: str) -> str:
+        """Every topic of the catalog in order, with its id and description."""
+        topics = self.help_catalog.topics
+        if fmt == "json":
+            return json.dumps({"entity_type": HELP_KIND, "topics": [
+                {"canonical_id": t.reference, "description": t.description} for t in topics]}, indent=2)
+        return "\n".join(["# Help topics", "", *(f"- `{t.reference}` — {t.description}" for t in topics)])
+
+    def _inspect_help(self, *, reference: str, fmt: str, descriptions_max_chars: int | None,
+                      warnings: list[str]) -> _OneResult:
+        """A help topic's full body, whatever ``compact`` is; ``memory:help.<topic>`` reads it, deprecated."""
+        catalog = self.help_catalog
+        try:
+            spelled = help_spelling(reference, catalog=catalog)
+        except EntityResolutionError as exc:
+            return _OneResult(None, True, str(exc))
+        if spelled is None:
+            topic = catalog.get(reference)
+            if topic is None:
+                return _OneResult(None, True, (f"No help topic {reference!r}; known topics: "
+                                               f"{', '.join(t.reference for t in catalog.topics)}."))
+        else:
+            topic = catalog.require(spelled[0])
+            warnings = [*warnings, *spelled[1]]
+        body = _truncate_description(text=topic.body, max_chars=descriptions_max_chars) or ""
+        if fmt == "json":
+            return _OneResult(topic.reference, False, json.dumps({
+                "canonical_id": topic.reference, "entity_type": HELP_KIND, "description": topic.description,
+                "text": body, "warnings": warnings}))
+        return _OneResult(topic.reference, False, self._markdown_with_warnings(body, warnings))
 
     async def _resolve_single_canonical(
         self, *, reference: str, warnings: list[str],

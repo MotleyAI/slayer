@@ -28,6 +28,7 @@ flowchart TD
   lang["SLayer SQL"]
   importers("Importers")
   search("Search & embeddings")
+  help["Help topics"]
   memories("Agent memories")
   protocols("BI wire protocols")
   usage_reporting["Usage reporting"]
@@ -104,6 +105,10 @@ flowchart TD
   search --> ontology
   lang --> core
   engine --> lang
+  surfaces --> help
+  search --> help
+  memories --> help
+  help --> core
 ```
 *Dashed arrows: legacy edges slated to die.*
 <!-- /likec4:landscape -->

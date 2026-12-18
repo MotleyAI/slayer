@@ -107,7 +107,8 @@ class TestReadOptions:
         text = await InspectService(storage=YAMLStorage(base_dir=str(tmp_path))).inspect(
             reference=["help:intro", "help:time"], entity_type="help", format="json")
         items = json.loads(text)
-        assert isinstance(items, list) and len(items) == 2
+        assert isinstance(items, list)
+        assert len(items) == 2
         assert tail(topic(CATALOG, "intro").body) in "\n".join(json_strings(items[0]))
         assert tail(topic(CATALOG, "time").body) in "\n".join(json_strings(items[1]))
 

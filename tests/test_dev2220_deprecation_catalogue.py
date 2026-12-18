@@ -70,6 +70,9 @@ async def test_a_deprecated_form_converts_with_its_warning(
     with recorded() as caught:
         observed = await case.check(Ctx(env=env, tmp_path=tmp_path, monkeypatch=monkeypatch))
     futures = [w for w in caught if issubclass(w.category, FutureWarning)]
+    if case.surface == "search vocabulary":  # every Cypher filter also reports cypher_filter's own deprecation
+        futures = [w for w in futures if not (isinstance(w.message, DeprecatedInputFutureWarning)
+                                              and w.message.payload.old == "cypher_filter")]
     if case.channel == "stderr":
         assert futures == []
         [line] = observed.stderr_deprecations

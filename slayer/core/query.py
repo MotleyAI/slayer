@@ -1733,7 +1733,7 @@ class SlayerQuery(QueryInput):
             "result's columns with dotted paths flattened to __: an inner dimension "
             "customers.regions.name is customers__regions__name outside; a metric keeps its "
             "name. More: "
-            'inspect(reference=["memory:help.queries"], entity_type="memory").'
+            'inspect(reference=["help:queries"], entity_type="help").'
         ),
     )
     population: PopulationSpec | None = Field(
@@ -1834,8 +1834,8 @@ class SlayerQuery(QueryInput):
             "time dimension), with an unrelated_dataset warning: rooted at customers, "
             "count(events.id) / count(customers.*).\n"
             "More (every aggregation, empty-input values, nesting and transform rules): "
-            'inspect(reference=["memory:help.aggregations", "memory:help.transforms"], '
-            'entity_type="memory").'
+            'inspect(reference=["help:aggregations", "help:transforms"], '
+            'entity_type="help").'
         ),
     )
 
@@ -1966,8 +1966,8 @@ class SlayerQuery(QueryInput):
             "order_date in '2025-Q1' is inside it. A date '2025-03-01' is its midnight; "
             "created_at in '2025-03-01' is the whole day.\n"
             "- {variable} placeholders take literal values from variables.\n"
-            'More: inspect(reference=["memory:help.time", "memory:help.relationships"], '
-            'entity_type="memory").'
+            'More: inspect(reference=["help:time", "help:relationships"], '
+            'entity_type="help").'
         ),
     )
     # The effective variables a whole-``IN`` placeholder left unwritten by binding reads (``parse_bound_expr``).

@@ -215,6 +215,13 @@ class TestCypherFilter:
         assert _kinds(response) == {"field"}
         assert _warned(response, "cypher_filter", "deprecated", "kinds"), response.warnings
 
+    async def test_the_field_label_selects_fields(self, storage: YAMLStorage, graph: str) -> None:
+        with recorded():
+            response = await _search(storage, question=FIELD_QUESTION, max_results=20,
+                                     cypher_filter="MATCH (n:Field) RETURN n.id AS id")
+        assert response.results
+        assert _kinds(response) == {"field"}
+
     async def test_both_filters_intersect(self, storage: YAMLStorage, graph: str) -> None:
         with recorded():
             response = await _search(storage, question=FIELD_QUESTION, cypher_filter=FIELD_CYPHER,
