@@ -51,7 +51,7 @@ async def test_filtered_value_equals_sliced_cell(exec_backend, measure_key, dim,
     measure = QueryMetric(metric=METRICS[measure_key], alias="m")
 
     filtered = await engine.execute(
-        assoc_q(metrics=[measure], filter=[f"orders.{dim} = '{value}'"]))
+        assoc_q(metrics=[measure], filters=[f"orders.{dim} = '{value}'"]))
     sliced = await engine.execute(
         assoc_q(dimensions=[f"orders.{dim}"], metrics=[measure]))
 
@@ -67,7 +67,7 @@ async def test_holds_by_default(exec_backend, measure_key, dim, value):
     _, engine = exec_backend
     measure = QueryMetric(metric=METRICS[measure_key], alias="m")
 
-    filtered = await engine.execute(q(metrics=[measure], filter=[f"orders.{dim} = '{value}'"]))
+    filtered = await engine.execute(q(metrics=[measure], filters=[f"orders.{dim} = '{value}'"]))
     sliced = await engine.execute(q(dimensions=[f"orders.{dim}"], metrics=[measure]))
 
     sliced_cell = rows_by(sliced, f"orders.{dim}")[(value,)]["m"]

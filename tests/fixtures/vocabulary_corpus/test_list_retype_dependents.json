@@ -28,7 +28,7 @@
     "metrics": [
      "count(*)"
     ],
-    "filter": [
+    "filters": [
      "tags = 'go'"
     ]
    }

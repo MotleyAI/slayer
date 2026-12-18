@@ -112,7 +112,7 @@ class TestCalendarStreak:
         inner = SlayerQuery.model_validate({
             "name": "s1", "population": "orders",
             "time_dimensions": [{"field": "orders.order_date", "granularity": "month"}],
-            "filter": ["orders.customer_id = 1"],
+            "filters": ["orders.customer_id = 1"],
             "metrics": [{"metric": "sum(orders.amount)", "alias": "total"}],
         })
         outer = SlayerQuery.model_validate({

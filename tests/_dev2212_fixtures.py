@@ -67,8 +67,8 @@ def seed_tables(*, orphan: bool = False, null_returns: bool = False) -> list[Tab
     ]
 
 
-def _field(name: str, datatype: DataType, *, pk: bool = False) -> DatasetField:
-    return DatasetField(name=name, datatype=datatype, primary_key=pk)
+def _field(name: str, datatype: DataType) -> DatasetField:
+    return DatasetField(name=name, datatype=datatype)
 
 
 def to_customers(*, cardinality: Optional[RelationshipCardinality] = RelationshipCardinality.MANY_TO_ONE,
@@ -80,9 +80,10 @@ def to_customers(*, cardinality: Optional[RelationshipCardinality] = Relationshi
 def customers_dataset(*, keyed: bool = True, **extra: Any) -> SlayerDataset:
     """``keyed=False`` declares no key on ``customer_id``."""
     return SlayerDataset(
-        name="customers", sql_table="customers", data_source=DS,
-        fields=[_field("customer_id", DataType.STRING, pk=keyed), _field("region", DataType.STRING),
+        name="customers", source="customers", data_source=DS,
+        fields=[_field("customer_id", DataType.STRING), _field("region", DataType.STRING),
                 _field("segment", DataType.STRING)],
+        primary_key=["customer_id"] if keyed else [],
         metrics=[DatasetMetric(name="customer_count", expression="count(*)")],
         **extra,
     )
@@ -90,10 +91,11 @@ def customers_dataset(*, keyed: bool = True, **extra: Any) -> SlayerDataset:
 
 def orders_dataset(*, relationship: Optional[DatasetRelationship] = None, **extra: Any) -> SlayerDataset:
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source=DS,
-        fields=[_field("order_id", DataType.STRING, pk=True), _field("customer_id", DataType.STRING),
+        name="orders", source="orders", data_source=DS,
+        fields=[_field("order_id", DataType.STRING), _field("customer_id", DataType.STRING),
                 _field("amount", DataType.FLOAT), _field("status", DataType.STRING),
                 _field("ordered_at", DataType.DATE)],
+        primary_key=["order_id"],
         relationships=[relationship or to_customers()],
         metrics=[DatasetMetric(name="total_revenue", expression="sum(amount)")],
         **extra,
@@ -102,9 +104,10 @@ def orders_dataset(*, relationship: Optional[DatasetRelationship] = None, **extr
 
 def returns_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="returns", sql_table="returns", data_source=DS,
-        fields=[_field("return_id", DataType.STRING, pk=True), _field("customer_id", DataType.STRING),
+        name="returns", source="returns", data_source=DS,
+        fields=[_field("return_id", DataType.STRING), _field("customer_id", DataType.STRING),
                 _field("amount", DataType.FLOAT)],
+        primary_key=["return_id"],
         relationships=[to_customers()],
         metrics=[DatasetMetric(name="total_returns", expression="sum(amount)")],
     )
@@ -112,8 +115,9 @@ def returns_dataset() -> SlayerDataset:
 
 def visits_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="visits", sql_table="visits", data_source=DS,
-        fields=[_field("visit_id", DataType.STRING, pk=True), _field("customer_id", DataType.STRING)],
+        name="visits", source="visits", data_source=DS,
+        fields=[_field("visit_id", DataType.STRING), _field("customer_id", DataType.STRING)],
+        primary_key=["visit_id"],
         relationships=[to_customers()],
         metrics=[DatasetMetric(name="visit_count", expression="count(*)")],
     )
@@ -121,8 +125,9 @@ def visits_dataset() -> SlayerDataset:
 
 def tickets_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="tickets", sql_table="tickets", data_source=DS,
-        fields=[_field("ticket_id", DataType.STRING, pk=True), _field("priority", DataType.STRING)],
+        name="tickets", source="tickets", data_source=DS,
+        fields=[_field("ticket_id", DataType.STRING), _field("priority", DataType.STRING)],
+        primary_key=["ticket_id"],
         metrics=[DatasetMetric(name="ticket_count", expression="count(*)")],
     )
 
@@ -140,7 +145,7 @@ NOTES = TableSpec(name="notes", columns=[("customer_id", "TEXT"), ("amount", "DO
 
 def notes_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="notes", sql_table="notes", data_source=DS,
+        name="notes", source="notes", data_source=DS,
         fields=[_field("customer_id", DataType.STRING), _field("amount", DataType.FLOAT)],
         relationships=[to_customers()],
     )
@@ -155,9 +160,10 @@ BASKETS_STATEMENTS = (
 
 def baskets_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="baskets", sql_table="baskets", data_source=DS,
-        fields=[_field("basket_id", DataType.STRING, pk=True), _field("customer_id", DataType.STRING),
+        name="baskets", source="baskets", data_source=DS,
+        fields=[_field("basket_id", DataType.STRING), _field("customer_id", DataType.STRING),
                 DatasetField(name="items", datatype=DataType.ARRAY, element_type=DataType.STRING)],
+        primary_key=["basket_id"],
         relationships=[to_customers()],
     )
 

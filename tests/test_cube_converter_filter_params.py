@@ -68,7 +68,7 @@ def _as_project(js_result):
 def test_required_date_is_bare_optional_categoricals_are_blocks():
     models, report = _convert(_rr_source())
     model = models["RrDrivers"]
-    sql = model.sql
+    sql = model.source_query()
     assert "\x00" not in sql  # no leftover sentinels
     assert "FILTER_PARAMS" not in sql
     # required arrow (scalar + range) -> bare {var}s, raise-on-missing
@@ -81,7 +81,7 @@ def test_required_date_is_bare_optional_categoricals_are_blocks():
 
 def test_ignore_required_meta_makes_scalar_arrow_a_block():
     models, _ = _convert(_rr_source(), honor_required_meta=False)
-    sql = models["RrDrivers"].sql
+    sql = models["RrDrivers"].source_query()
     # Now the scalar-position arrow is optional -> Cube's (1=1)::TIMESTAMP shape
     # after collapse. Here we assert the block survives to the dataset.
     assert "{? '{fulfillment_date_from}' ?}::TIMESTAMP AS ty_start_date" in sql

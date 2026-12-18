@@ -14,7 +14,7 @@ async def test_unresolved_time_point_is_refused(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(bind_inputs, "resolve_time_points", lambda vk, **_: vk)
     query = SlayerQuery.model_validate({
         "population": "ev", "metrics": [{"metric": "count(ev.*)", "alias": "n"}],
-        "filter": ["ev.ts >= 'last month'"],
+        "filters": ["ev.ts >= 'last month'"],
     })
     async with tp_engine("sqlite") as engine:
         with pytest.raises(RuntimeError, match="unresolved time-point"):

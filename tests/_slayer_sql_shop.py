@@ -1,4 +1,4 @@
-"""A DuckDB catalog for the printer round trips: two related datasets, model-scoped metrics, a custom granularity."""
+"""A catalog for the printer round trips, on DuckDB or SQLite: two related datasets, model-scoped metrics, a custom granularity."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import contextlib
 import datetime
 from collections.abc import AsyncGenerator
 from pathlib import Path
+from typing import Literal
 
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._dev2243_fixtures import dataset, document_text, field, metric, relationship
@@ -46,9 +47,10 @@ SHOP_MODEL = document_text(
 
 
 @contextlib.asynccontextmanager
-async def shop_engine(base: Path) -> AsyncGenerator[SlayerQueryEngine]:
-    """The shop catalog on DuckDB under ``base``, with the custom granularity ``fortnight``."""
-    provider = file_provider("duckdb", base / "db", [ORDERS, CUSTOMERS])
+async def shop_engine(base: Path, *, backend: Literal["sqlite", "duckdb"] = "duckdb",
+                      ) -> AsyncGenerator[SlayerQueryEngine]:
+    """The shop catalog on ``backend`` under ``base``, with the custom granularity ``fortnight``."""
+    provider = file_provider(backend, base / "db", [ORDERS, CUSTOMERS])
     async with gate_engine(provider, base / "engine", data_source=SHOP_DS, documents=[SHOP_MODEL],
                            datasource_fields={"granularities": [FORTNIGHT]}) as engine:
         yield engine

@@ -1,8 +1,5 @@
-"""Resolve Cube `extends` by flattening base members into children.
-
-DEV-1608 §5. Native persisted inheritance is tracked separately in DEV-1610;
-this module flattens (faithful to Cube's own compile-time materialization).
-"""
+"""Resolve Cube `extends` by flattening base members into children (faithful to Cube's own compile-time
+materialization); native persisted inheritance is DEV-1610."""
 
 from slayer.cube.models import CubeCube, CubeView
 from slayer.cube.report import CubeConversionIssue, CubeIssueCategory
@@ -17,15 +14,16 @@ def _merge_by_name(parent_items: list, child_items: list) -> list:
     return list(merged.values())
 
 
+def _cube_source(cube: CubeCube) -> dict[str, str | None]:
+    """A cube's own source keys (Cube's ``sql_table`` and ``sql``)."""
+    return {"sql_table": cube.sql_table, "sql": cube.sql}
+
+
 def _merge_cube(parent: CubeCube, child: CubeCube) -> CubeCube:
-    if child.sql_table or child.sql:
-        sql_table, sql = child.sql_table, child.sql
-    else:
-        sql_table, sql = parent.sql_table, parent.sql
+    source = _cube_source(child if child.sql_table or child.sql else parent)
     return child.model_copy(update={
         "extends": None,
-        "sql_table": sql_table,
-        "sql": sql,
+        **source,
         "dimensions": _merge_by_name(parent.dimensions, child.dimensions),
         "measures": _merge_by_name(parent.measures, child.measures),
         "joins": _merge_by_name(parent.joins, child.joins),

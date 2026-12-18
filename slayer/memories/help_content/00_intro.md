@@ -5,7 +5,7 @@
 the SQL, joins included. One query can compute shares and grand totals, ranks and
 top N per group, period-over-period changes, running totals and trailing windows,
 aggregates of joined datasets and aggregates of aggregates. The syntax is on the
-`query` tool's input schema: read the descriptions of `metrics`, `filter`, `order`,
+`query` tool's input schema: read the descriptions of `metrics`, `filters`, `order`,
 `time_dimensions[].date_range`, `population` and `dimensions` first.
 
 ## Judgment calls the tool docs can't make for you

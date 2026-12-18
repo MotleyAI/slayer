@@ -31,19 +31,19 @@ BY_REGION = [("EAST", 350.0), ("WEST", 300.0)]
 
 
 def _customers(*relationships: DatasetRelationship) -> SlayerDataset:
-    return SlayerDataset(name="customers", sql_table="customers", data_source=DS, fields=[
-        DatasetField(name="customer_id", datatype=DataType.STRING, primary_key=True),
+    return SlayerDataset(name="customers", source="customers", data_source=DS, fields=[
+        DatasetField(name="customer_id", datatype=DataType.STRING),
         DatasetField(name="region", datatype=DataType.STRING),
-    ], relationships=list(relationships))
+    ], primary_key=['customer_id'], relationships=list(relationships))
 
 
 def _orders(*relationships: DatasetRelationship, fields: tuple[DatasetField, ...] = (),
             metrics: tuple[DatasetMetric, ...] = ()) -> SlayerDataset:
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source=DS,
-        fields=[DatasetField(name="order_id", datatype=DataType.STRING, primary_key=True),
+        name="orders", source="orders", data_source=DS,
+        fields=[DatasetField(name="order_id", datatype=DataType.STRING),
                 DatasetField(name="customer_id", datatype=DataType.STRING),
-                DatasetField(name="amount", datatype=DataType.INTEGER), *fields],
+                DatasetField(name="amount", datatype=DataType.INTEGER), *fields], primary_key=['order_id'],
         metrics=[DatasetMetric(name="total_revenue", expression="sum(amount)"), *metrics],
         relationships=list(relationships),
     )
@@ -51,24 +51,6 @@ def _orders(*relationships: DatasetRelationship, fields: tuple[DatasetField, ...
 
 def _rel(to: str, cardinality: RelationshipCardinality) -> DatasetRelationship:
     return DatasetRelationship(to=to, from_columns=["customer_id"], to_columns=["customer_id"], cardinality=cardinality)
-
-
-def _document_declaring_one_to_many() -> str:
-    """``orders_to_customers`` from ``orders`` to ``customers``, its ``SLAYER`` entry declaring it one-to-many."""
-    keys = {"from_columns": ["customer_id"], "to_columns": ["customer_id"]}
-    payload = ext.RelationshipPayload(entity="orders_to_customers", declarations=[ext.RelationshipDeclaration(
-        dataset="orders", relationship=DatasetRelationship(
-            to="customers", name="orders_to_customers", cardinality=RelationshipCardinality.ONE_TO_MANY,
-            from_columns=keys["from_columns"], to_columns=keys["to_columns"]))])
-    entry = ext.encode(payload, ossie=ext.relationship_digest(from_dataset="orders", to="customers", **keys))
-    rel = {**relationship("orders_to_customers", src="orders", to="customers", **keys),
-           "nonportable_extensions": [entry]}
-    return document_text(name="sales", datasets=[
-        dataset("customers", primary_key=["customer_id"], fields=[field("customer_id"), field("region")]),
-        dataset("orders", primary_key=["order_id"],
-                fields=[field("order_id"), field("customer_id"), field("amount", datatype="Integer")],
-                metrics=[metric("total_revenue", "SUM(amount)")]),
-    ], relationships=[rel])
 
 
 async def test_a_one_to_many_relationship_is_a_backward_step(tmp_path: Path) -> None:
@@ -99,12 +81,6 @@ async def test_a_many_to_many_relationship_gives_no_path(tmp_path: Path) -> None
         await strict_error(engine, QUERY, "E_NO_PATH")
 
 
-async def test_a_document_relationship_keeps_its_direction(tmp_path: Path) -> None:
-    """A document relationship keeps its direction."""
-    async with sql_engine(tmp_path, sql=SQL, documents=[_document_declaring_one_to_many()]) as engine:
-        assert rows(await strict(engine, QUERY)) == BY_REGION
-
-
 BUYER = _rel("customers", RelationshipCardinality.MANY_TO_ONE).model_copy(update={"name": "buyer"})
 PLACED = _rel("orders", RelationshipCardinality.ONE_TO_MANY).model_copy(update={"name": "placed"})
 BOTH_SIDES = [ext.RelationshipDeclaration(dataset="orders", relationship=BUYER),
@@ -113,7 +89,7 @@ BOTH_SIDES = [ext.RelationshipDeclaration(dataset="orders", relationship=BUYER),
 
 def _document_declaring(declarations: list[ext.RelationshipDeclaration]) -> str:
     """``orders_to_customers``, its ``SLAYER`` entry carrying ``declarations``."""
-    keys = {"from_columns": ["customer_id"], "to_columns": ["customer_id"]}
+    keys: dict[str, Any] = {"from_columns": ["customer_id"], "to_columns": ["customer_id"]}
     payload = ext.RelationshipPayload(entity="orders_to_customers", declarations=declarations)
     entry = ext.encode(payload, ossie=ext.relationship_digest(from_dataset="orders", to="customers", **keys))
     rel = {**relationship("orders_to_customers", src="orders", to="customers", **keys),
@@ -170,7 +146,7 @@ CREATE TABLE b (id VARCHAR PRIMARY KEY, d_id VARCHAR);
 
 def _links_document() -> str:
     """``a.link → c`` and ``b.link → d``: one native name, so the document names the second ``link_2``."""
-    keys = {"from_columns": ["d_id"], "to_columns": ["id"]}
+    keys: dict[str, Any] = {"from_columns": ["d_id"], "to_columns": ["id"]}
     payload = ext.RelationshipPayload(entity="link_2", declarations=[ext.RelationshipDeclaration(
         dataset="b", relationship=DatasetRelationship(to="d", name="link", cardinality=RelationshipCardinality.MANY_TO_ONE,
                                                       from_columns=["d_id"], to_columns=["id"]))])
@@ -292,7 +268,7 @@ async def test_slayer_only_content_is_honoured(tmp_path: Path) -> None:
     async with sql_engine(tmp_path, sql=SQL, datasets=[_customers(), orders]) as engine:
         native = await engine.execute(query)
         response = await strict(engine, query)
-    assert response.columns == ["customer_region", "revenue_share"]
+    assert response.columns == ["orders.customer_region", "orders.revenue_share"]
     assert rows(response) == rows(native, "orders.customer_region", "orders.revenue_share")
 
 

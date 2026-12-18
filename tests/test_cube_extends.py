@@ -35,7 +35,7 @@ def test_child_inherits_base_members():
     assert clicks.get_field("event_type") is not None
     assert clicks.get_metric("count") is not None
     assert clicks.get_metric("click_value") is not None
-    assert clicks.sql_table == "public.clicks"  # child source wins
+    assert clicks.source_table() == "public.clicks"  # child source wins
 
 
 def test_abstract_base_emitted_hidden():

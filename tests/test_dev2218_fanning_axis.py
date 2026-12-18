@@ -90,8 +90,8 @@ async def test_active_customers_per_month_through_a_fanning_axis(backend: str) -
 
 
 def _segment_dim(name: str) -> SlayerDataset:
-    return SlayerDataset(name=name, sql_table=name, data_source=DS,
-                         fields=[DatasetField(name="segment", datatype=DataType.STRING, primary_key=True)])
+    return SlayerDataset(name=name, source=name, data_source=DS,
+                         fields=[DatasetField(name="segment", datatype=DataType.STRING)], primary_key=['segment'])
 
 
 async def test_product_only_neighbours_never_hide_the_fanning_axis(backend: str) -> None:
@@ -229,14 +229,14 @@ EVENTS = TableSpec(name="events", columns=[("event_id", "TEXT"), ("region", "TEX
                    rows=[("E1", "EU", 1, "2025-01-05"), ("E2", "EU", 2, "2025-02-01"),
                          ("E3", "US", None, "2025-02-02"), ("E4", "US", 1, "2025-03-03")])
 COMPOSITE = [
-    SlayerDataset(name="accounts", sql_table="accounts", data_source=DS, fields=[
-        DatasetField(name="region", datatype=DataType.STRING, primary_key=True),
-        DatasetField(name="acct", datatype=DataType.INTEGER, primary_key=True),
-        DatasetField(name="name", datatype=DataType.STRING)]),
-    SlayerDataset(name="events", sql_table="events", data_source=DS, fields=[
-        DatasetField(name="event_id", datatype=DataType.STRING, primary_key=True),
+    SlayerDataset(name="accounts", source="accounts", data_source=DS, fields=[
+        DatasetField(name="region", datatype=DataType.STRING),
+        DatasetField(name="acct", datatype=DataType.INTEGER),
+        DatasetField(name="name", datatype=DataType.STRING)], primary_key=['region', 'acct']),
+    SlayerDataset(name="events", source="events", data_source=DS, fields=[
+        DatasetField(name="event_id", datatype=DataType.STRING),
         DatasetField(name="region", datatype=DataType.STRING), DatasetField(name="acct", datatype=DataType.INTEGER),
-        DatasetField(name="happened_on", datatype=DataType.DATE)],
+        DatasetField(name="happened_on", datatype=DataType.DATE)], primary_key=['event_id'],
         relationships=[DatasetRelationship(to="accounts", from_columns=["region", "acct"],
                                            to_columns=["region", "acct"])]),
 ]

@@ -71,7 +71,7 @@ The core language is based on **ANSI SQL:2003 Core** (ISO/IEC 9075-2:2003), sele
 
 - Wide adoption across SQL database engines  
 - Well-defined semantics  
-- Support for modern analytical features (window functions, CTEs)
+- Support for modern analytical features (window functions)
 
 The language also requires optional SQL:2003 feature T612, the aggregate `<filter clause>` (`FILTER (WHERE ...)`), which is not part of Core. See [Conditional Aggregations](#conditional-aggregations-required).
 
@@ -155,6 +155,7 @@ Ossie expressions support the following SQL constructs within any expression:
 | DDL statements | Out of scope |
 | DML statements | Out of scope |
 | `AGG(...)` outside a metric | Reserved for a future version. Metrics may call `AGG` only in the forms that [Measure Evaluation: `AGG`](#measure-evaluation-agg) lists. |
+| `METRIC(...)` | Reserved for metric definition. See [Metric Definition: `METRIC`](#metric-definition-metric-reserved). |
 
 ### Operator Precedence
 
@@ -164,7 +165,7 @@ Standard SQL operator precedence applies (highest to lowest):
 2. Unary operators: `+`, `-`  
 3. Multiplication/Division: `*`, `/`, `%`  
 4. Addition/Subtraction: `+`, `-`  
-5. Comparison: `=`, `<>`, `<`, `>`, `<=`, `>=`, `LIKE`, `IN`, `BETWEEN`, `IS NULL`  
+5. Comparison: `=`, `<>`, `!=`, `<`, `>`, `<=`, `>=`, `LIKE`, `ILIKE`, `IN`, `BETWEEN`, `IS NULL`, `IS DISTINCT FROM`  
 6. Logical NOT: `NOT`  
 7. Logical AND: `AND`  
 8. Logical OR: `OR`
@@ -288,9 +289,17 @@ In both uses, the call takes no `FILTER (WHERE ...)` clause. `OSSIE_SQL_2026` ex
 
 **Compatibility.** Earlier versions of this specification did not reserve `AGG`, so an older `OSSIE_SQL_2026` expression might call a different function by that name. To update it, rename that function or write the expression in a vendor dialect. Reserving `AGG` as a function name does not prevent a field, metric, or column from being named `agg`.
 
+### Metric Definition: `METRIC` (RESERVED)
+
+Ossie SQL reserves the function name `METRIC` for metric definition, the construct that defines a measure. `METRIC(e)` marks the aggregate expression `e` as a measure: it keeps `e` unevaluated, and its result is a measure column instead of a value. `METRIC` is the counterpart of `AGG`: `METRIC` produces a measure, and `AGG` evaluates one. The [Relational Query Interface](relational_semantics.md) defines `METRIC` (Section 5). In `OSSIE_SQL_2026` expressions, an implementation MUST NOT give `METRIC` any other meaning. The reservation applies only to `OSSIE_SQL_2026`. It does not reserve `METRIC` in vendor dialects or in SQL engines. The `METRIC()` construct belongs to Layer 2 queries, and this language reserves only its name. Because function names should be case insensitive, the reservation covers every capitalization, such as `metric` and `Metric`.
+
+`OSSIE_SQL_2026` expressions MUST NOT call `METRIC`. A dataset-scoped metric's `expression` is the operand of `METRIC`, not a call to it, because the `metrics` list already marks each entry as a measure. For example, the dataset-scoped metric `total_revenue` with the expression `SUM(amount)` defines the same measure as the Layer 2 select item `METRIC(SUM(amount)) AS total_revenue` (see the [Relational Query Interface](relational_semantics.md), Section 3.4). The expression `METRIC(SUM(amount))` is invalid.
+
+**Compatibility.** Earlier versions of this specification did not reserve `METRIC`, so an older `OSSIE_SQL_2026` expression might call a different function by that name. To update it, rename that function or write the expression in a vendor dialect. The reservation covers only the function name: a field, metric, or column can still be named `metric`.
+
 ### Decomposability Reference
 
-For multi-stage aggregation (see [Ossie Analytical Context Extension](https://docs.google.com/document/d/1MKNySGmEv_C6CzBZ7um9Ym3_mMvmOolpDuwPvRzQ1bo/edit?usp=sharing)):
+For multi-stage aggregation:
 
 | Category | Functions |
 | :---- | :---- |
@@ -344,6 +353,8 @@ Supported date parts for `EXTRACT` and `DATE_PART`:
 - `DAYOFWEEK`, `DAYOFYEAR`  
 - `HOUR`, `MINUTE`, `SECOND`, `MILLISECOND`
 
+`DAYOFWEEK` is the ISO 8601 day number: Monday is `1` and Sunday is `7`, so day `1` is the day `DATE_TRUNC('week', d)` returns. It does not depend on any session setting.
+
 ### Date Truncation (REQUIRED)
 
 | Function | Syntax | Description |
@@ -364,7 +375,7 @@ DATE_TRUNC('week', order_date)     -- First day of week (Monday)
 | Function | Syntax | Description |
 | :---- | :---- | :---- |
 | `DATEADD` | `DATEADD(part, amount, date_expr)` | Add interval to date |
-| `DATEDIFF` | `DATEDIFF(part, start_date, end_date)` | Difference between dates |
+| `DATEDIFF` | `DATEDIFF(part, start_date, end_date)` | Number of `part` boundaries crossed from `start_date` to `end_date` (see [Date Difference](#date-difference)) |
 
 ```sql
 -- Add/subtract intervals
@@ -373,10 +384,39 @@ DATEADD(month, -1, order_date)      -- Subtract 1 month
 DATEADD(year, 1, order_date)        -- Add 1 year
 
 -- Calculate differences
-DATEDIFF(day, start_date, end_date)    -- Days between dates
-DATEDIFF(month, start_date, end_date)  -- Months between dates
-DATEDIFF(year, start_date, end_date)   -- Years between dates
+DATEDIFF(day, start_date, end_date)    -- Day boundaries crossed (days between two dates)
+DATEDIFF(month, start_date, end_date)  -- Month boundaries crossed
+DATEDIFF(year, start_date, end_date)   -- Year boundaries crossed
 ```
+
+### Date Difference
+
+`DATEDIFF(part, start_date, end_date)` counts the boundaries of `part` crossed going from
+`start_date` to `end_date`. It compares the two values truncated to `part`, so components
+smaller than `part` do not count:
+
+- `DATEDIFF(month, DATE '2015-12-31', DATE '2016-01-01')` is `1`, and so is
+  `DATEDIFF(year, DATE '2015-12-31', DATE '2016-01-01')`.
+- `DATEDIFF(month, DATE '2026-01-01', DATE '2026-01-31')` is `0`.
+- `DATEDIFF(day, TIMESTAMP_NTZ '2026-01-01 23:59:59', TIMESTAMP_NTZ '2026-01-02 00:00:01')` is `1`.
+- The result is negative when `end_date` is before `start_date`:
+  `DATEDIFF(month, DATE '2016-01-01', DATE '2015-12-31')` is `-1`.
+
+Equivalently, it is the number of whole `part` units between `DATE_TRUNC(part, start_date)`
+and `DATE_TRUNC(part, end_date)`. Week boundaries are those of `DATE_TRUNC('week', ...)`, so a
+week starts on Monday.
+
+`part` is one of the parts of `DATE_TRUNC`: `year`, `quarter`, `month`, `week`, `day`, `hour`,
+`minute` or `second`. `DATEDIFF` takes it unquoted, as `DATEADD` does (`DATEDIFF(month, ...)`),
+while `DATE_TRUNC` takes it as a string literal (`DATE_TRUNC('month', ...)`).
+
+An expression that needs elapsed time takes it from a smaller part, and is then exact to within
+one unit of that part: `DATEDIFF(second, start_ts, end_ts) / 86400.0` is the elapsed time in
+days, to within a second.
+
+Engines differ in how an unspecified `DATEDIFF` counts. For the equivalent an engine that counts
+whole units elapsed evaluates instead, see the non-normative
+[extensions/function_mappings.md](../extensions/function_mappings.md#date-difference-equivalents).
 
 ### Date/Time Construction (REQUIRED)
 
@@ -447,6 +487,7 @@ is not guaranteed identical across engines.
 
 **Fractional seconds** are available everywhere but the token and precision differ across
 engines; treat sub-second formatting as a dialect extension.
+
 ---
 
 ## String Functions
@@ -584,6 +625,8 @@ because the rules are fixed a converter can emit it:
 | `GREATEST` | `GREATEST(x, y, ...)` | Maximum of arguments |
 | `LEAST` | `LEAST(x, y, ...)` | Minimum of arguments |
 
+Ossie supports the `GREATEST` and `LEAST` functions as defined by SQL:2023 (ISO/IEC 9075-2:2023, optional feature T054): the result is NULL if any argument is NULL.
+
 ---
 
 ## Conditional Functions
@@ -668,6 +711,7 @@ ROW_NUMBER() OVER (ORDER BY revenue DESC)  -- NULL, 10, 5
 Frame clause options:
 
 - `ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW`  
+- `ROWS BETWEEN n PRECEDING AND CURRENT ROW`  
 - `ROWS BETWEEN n PRECEDING AND n FOLLOWING`  
 - `RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW`
 
@@ -729,6 +773,7 @@ Supported target types:
 - `BOOLEAN`  \- Boolean  
 - `DATE` \- Date  
 - `TIMESTAMP` \- Timestamp  
+- `TIMESTAMP_NTZ` \- Wall-clock timestamp (no time zone)  
 - `TIME` \- Time
 
 ### TRY\_CAST (RECOMMENDED)
@@ -757,17 +802,17 @@ Ossie implementations MAY support additional functions through dialect-specific 
 
 The Ossie dialect should always be supported.  Other dialects MAY be ignored.  There is no guarantee that all different dialects for an expression will act the same, so implementations should be consistent with their dialect handling.  This means that if an Ossie model has an expression written in two dialects, the implementation should deterministically choose which dialect to use.  
 
-The `dialect` field is a free-form string; the core specification does not enumerate a closed set. For a non-normative catalog of dialects well-known tools use, see [extensions/dialects.md](../extensions/dialects.md).
+The `dialect` field is a free-form string; the core specification does not enumerate a closed set. For a non-normative catalog of dialects, see [extensions/nonportable_dialects.md](../extensions/nonportable_dialects.md).
 
 ### Declaring Dialect-Specific Expressions
 
 Put the portable expression in `sql` and keep vendor-specific variants in
-`dialects`:
+`nonportable_dialects`:
 
 ```yaml
 expression:
   sql: DATE_TRUNC('month', order_date)
-  dialects:
+  nonportable_dialects:
     - dialect: SNOWFLAKE
       expression: DATE_TRUNC('month', order_date)
     - dialect: BIGQUERY
@@ -824,9 +869,11 @@ tooling aid; where it and this document differ, this document is authoritative.
 | 0.2.0.dev | 2026-10-29 | State that function names are case insensitive. Reserve `AGG` for measure evaluation; expressions that call another function named `AGG` must rename it or move to a vendor dialect |
 | 0.3.0.dev0 | 2026-11-06 | Allow model-scoped metrics to evaluate a dataset-scoped metric with `AGG(dataset.metric)` |
 | 0.3.0.dev0 | 2026-11-20 | Allow dataset-scoped metrics to evaluate a source measure with `AGG(source.measure)` when the `source` is a measure relation |
+| 0.3.0.dev0 | 2026-11-26 | Reserve `METRIC` for metric definition |
 
 ---
 
 ## References
 
 - [SQL:2003 Standard](https://www.iso.org/standard/34132.html) (ISO/IEC 9075-2:2003)  
+- [SQL:2023 Standard](https://www.iso.org/standard/76584.html) (ISO/IEC 9075-2:2023)  

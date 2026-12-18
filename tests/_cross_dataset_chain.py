@@ -63,17 +63,17 @@ def _joinback_on_predicate(sql: str, *, dialect: str = "postgres") -> str:
 # --------------------------------------------------------------------------- #
 def _countries() -> SlayerDataset:
     return SlayerDataset(
-        name="countries", sql_table="countries", data_source="test",
+        name="countries", source="countries", data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="gdp", expression="gdp", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
 def _regions(*, extra_fields=None) -> SlayerDataset:
     cols = [
-        DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+        DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
         DatasetField(name="name", expression="name", datatype=DataType.STRING),
         DatasetField(name="population", expression="population", datatype=DataType.FLOAT),
         DatasetField(name="weight", expression="weight", datatype=DataType.FLOAT),
@@ -83,38 +83,38 @@ def _regions(*, extra_fields=None) -> SlayerDataset:
     if extra_fields:
         cols.extend(extra_fields)
     return SlayerDataset(
-        name="regions", sql_table="regions", data_source="test",
-        fields=cols,
+        name="regions", source="regions", data_source="test",
+        fields=cols, primary_key=['id'],
         relationships=[DatasetRelationship(to="countries", from_columns=["country_id"], to_columns=["id"])],
     )
 
 
 def _customers_v2(*, extra_fields=None) -> SlayerDataset:
     cols = [
-        DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+        DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
         DatasetField(name="region_id", expression="region_id", datatype=DataType.FLOAT),
         DatasetField(name="lifetime_value", expression="lifetime_value", datatype=DataType.FLOAT),
         DatasetField(name="signup_at", expression="signup_at", datatype=DataType.DATETIME),
         DatasetField(name="status", expression="status", datatype=DataType.STRING),
         # Target-LOCAL derived dims (expand to customers_v2-only fields):
-        DatasetField(name="ltv_x2", expression=ExpressionObject(dialects=[DialectEntry(dialect=d, expression="lifetime_value * 2") for d in ("BIGQUERY", "CLICKHOUSE", "DATABRICKS", "DUCKDB", "MYSQL", "ORACLE", "POSTGRES", "REDSHIFT", "SNOWFLAKE", "SQLITE", "TRINO", "TSQL")]), datatype=DataType.FLOAT),
-        DatasetField(name="ltv_third", expression=ExpressionObject(dialects=[DialectEntry(dialect=d, expression="lifetime_value / 3.0") for d in ("BIGQUERY", "CLICKHOUSE", "DATABRICKS", "DUCKDB", "MYSQL", "ORACLE", "POSTGRES", "REDSHIFT", "SNOWFLAKE", "SQLITE", "TRINO", "TSQL")]), datatype=DataType.INTEGER),
+        DatasetField(name="ltv_x2", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect=d, expression="lifetime_value * 2") for d in ("BIGQUERY", "CLICKHOUSE", "DATABRICKS", "DUCKDB", "MYSQL", "ORACLE", "POSTGRES", "REDSHIFT", "SNOWFLAKE", "SQLITE", "TRINO", "TSQL")]), datatype=DataType.FLOAT),
+        DatasetField(name="ltv_third", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect=d, expression="lifetime_value / 3.0") for d in ("BIGQUERY", "CLICKHOUSE", "DATABRICKS", "DUCKDB", "MYSQL", "ORACLE", "POSTGRES", "REDSHIFT", "SNOWFLAKE", "SQLITE", "TRINO", "TSQL")]), datatype=DataType.INTEGER),
         # Derived, one-hop crossing (customers_v2 → regions):
-        DatasetField(name="deep_pop", expression=ExpressionObject(dialects=[DialectEntry(dialect=d, expression="regions.population") for d in ("BIGQUERY", "CLICKHOUSE", "DATABRICKS", "DUCKDB", "MYSQL", "ORACLE", "POSTGRES", "REDSHIFT", "SNOWFLAKE", "SQLITE", "TRINO", "TSQL")]), datatype=DataType.FLOAT),
-        DatasetField(name="deep_pop_x2", expression=ExpressionObject(dialects=[DialectEntry(dialect=d, expression="regions.population * 2") for d in ("BIGQUERY", "CLICKHOUSE", "DATABRICKS", "DUCKDB", "MYSQL", "ORACLE", "POSTGRES", "REDSHIFT", "SNOWFLAKE", "SQLITE", "TRINO", "TSQL")]), datatype=DataType.FLOAT),
-        DatasetField(name="deep_weight", expression=ExpressionObject(dialects=[DialectEntry(dialect=d, expression="regions.weight") for d in ("BIGQUERY", "CLICKHOUSE", "DATABRICKS", "DUCKDB", "MYSQL", "ORACLE", "POSTGRES", "REDSHIFT", "SNOWFLAKE", "SQLITE", "TRINO", "TSQL")]), datatype=DataType.FLOAT),
+        DatasetField(name="deep_pop", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect=d, expression="regions.population") for d in ("BIGQUERY", "CLICKHOUSE", "DATABRICKS", "DUCKDB", "MYSQL", "ORACLE", "POSTGRES", "REDSHIFT", "SNOWFLAKE", "SQLITE", "TRINO", "TSQL")]), datatype=DataType.FLOAT),
+        DatasetField(name="deep_pop_x2", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect=d, expression="regions.population * 2") for d in ("BIGQUERY", "CLICKHOUSE", "DATABRICKS", "DUCKDB", "MYSQL", "ORACLE", "POSTGRES", "REDSHIFT", "SNOWFLAKE", "SQLITE", "TRINO", "TSQL")]), datatype=DataType.FLOAT),
+        DatasetField(name="deep_weight", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect=d, expression="regions.weight") for d in ("BIGQUERY", "CLICKHOUSE", "DATABRICKS", "DUCKDB", "MYSQL", "ORACLE", "POSTGRES", "REDSHIFT", "SNOWFLAKE", "SQLITE", "TRINO", "TSQL")]), datatype=DataType.FLOAT),
         # Derived, TWO-hop crossing (customers_v2 → regions → countries):
-        DatasetField(name="deep_gdp", expression=ExpressionObject(dialects=[DialectEntry(dialect=d, expression="regions.countries.gdp") for d in ("BIGQUERY", "CLICKHOUSE", "DATABRICKS", "DUCKDB", "MYSQL", "ORACLE", "POSTGRES", "REDSHIFT", "SNOWFLAKE", "SQLITE", "TRINO", "TSQL")]), datatype=DataType.FLOAT),
+        DatasetField(name="deep_gdp", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect=d, expression="regions.countries.gdp") for d in ("BIGQUERY", "CLICKHOUSE", "DATABRICKS", "DUCKDB", "MYSQL", "ORACLE", "POSTGRES", "REDSHIFT", "SNOWFLAKE", "SQLITE", "TRINO", "TSQL")]), datatype=DataType.FLOAT),
         # Derived TIME dim whose sql crosses a further relationship:
         DatasetField(name="region_opened_eff",
-               expression=ExpressionObject(dialects=[DialectEntry(dialect=d, expression="coalesce(regions.opened_at, signup_at)") for d in ("BIGQUERY", "CLICKHOUSE", "DATABRICKS", "DUCKDB", "MYSQL", "ORACLE", "POSTGRES", "REDSHIFT", "SNOWFLAKE", "SQLITE", "TRINO", "TSQL")]),
+               expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect=d, expression="coalesce(regions.opened_at, signup_at)") for d in ("BIGQUERY", "CLICKHOUSE", "DATABRICKS", "DUCKDB", "MYSQL", "ORACLE", "POSTGRES", "REDSHIFT", "SNOWFLAKE", "SQLITE", "TRINO", "TSQL")]),
                datatype=DataType.DATETIME),
     ]
     if extra_fields:
         cols.extend(extra_fields)
     return SlayerDataset(
-        name="customers_v2", sql_table="customers", data_source="test",
-        fields=cols,
+        name="customers_v2", source="customers", data_source="test",
+        fields=cols, primary_key=['id'],
         relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
         default_time_dimension="signup_at",
     )
@@ -122,7 +122,7 @@ def _customers_v2(*, extra_fields=None) -> SlayerDataset:
 
 def _orders_x(*, extra_fields=None) -> SlayerDataset:
     cols = [
-        DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+        DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
         DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
         DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
         DatasetField(name="status", expression="status", datatype=DataType.STRING),
@@ -131,8 +131,8 @@ def _orders_x(*, extra_fields=None) -> SlayerDataset:
     if extra_fields:
         cols.extend(extra_fields)
     return SlayerDataset(
-        name="orders_x", sql_table="orders", data_source="test",
-        fields=cols,
+        name="orders_x", source="orders", data_source="test",
+        fields=cols, primary_key=['id'],
         relationships=[DatasetRelationship(to="customers_v2", from_columns=["customer_id"], to_columns=["id"])],
         default_time_dimension="created_at",
     )

@@ -6,10 +6,11 @@ from pydantic import BaseModel, ConfigDict
 
 from slayer.core.assignment import AtomicAssignment
 from slayer.core.errors import FieldExpressionError
-from slayer.core.refs import IDENTIFIER_RE
+from slayer.core.syntax import lone_name
 
 __all__ = [
-    "OSSIE_SQL", "DialectEntry", "Expression", "ExpressionObject", "RunningForm", "bare_identifier", "dialect_entries",
+    "OSSIE_SQL", "DialectEntry", "Expression", "ExpressionObject", "RunningForm", "bare_identifier", "column_reading",
+    "dialect_entries",
     "dialect_tokens", "portable_text", "running_form", "stored_definition_text", "token", "unquoted_identifier",
 ]
 
@@ -31,7 +32,7 @@ class ExpressionObject(AtomicAssignment):
     model_config = ConfigDict(extra="forbid", validate_assignment=True)
 
     sql: str | None = None
-    dialects: list[DialectEntry] | None = None
+    nonportable_dialects: list[DialectEntry] | None = None
 
 
 #: A definition as written: a string (shorthand for ``{sql: …}``) or the object.
@@ -50,12 +51,15 @@ def token(dialect: str) -> str:
     return dialect.strip().upper()
 
 
+def column_reading(text: str) -> tuple[str, bool] | None:
+    """``(column, quoted)`` when ``text`` names one source column, bare or double-quoted, else ``None``."""
+    return lone_name(text)
+
+
 def unquoted_identifier(text: str) -> str | None:
-    """The identifier ``text`` names, bare or double-quoted, else ``None``."""
-    stripped = text.strip()
-    if len(stripped) > 1 and stripped[0] == stripped[-1] == '"':
-        stripped = stripped[1:-1].replace('""', '"')
-    return stripped if IDENTIFIER_RE.match(stripped) else None
+    """The source column ``text`` names, bare or double-quoted, else ``None``."""
+    reading = lone_name(text)
+    return reading[0] if reading is not None else None
 
 
 def bare_identifier(expression: Expression | None) -> str | None:
@@ -65,12 +69,10 @@ def bare_identifier(expression: Expression | None) -> str | None:
 
 
 def portable_text(expression: Expression | None) -> str | None:
-    """The portable form: the shorthand, the object's ``sql``, else its first ``OSSIE_SQL_2026`` entry."""
+    """The portable form: the shorthand or the object's ``sql``; a dialect entry, ``OSSIE_SQL_2026`` included, never."""
     if expression is None or isinstance(expression, str):
         return expression
-    if expression.sql:
-        return expression.sql
-    return next((e.expression for e in expression.dialects or [] if token(e.dialect) == OSSIE_SQL), None)
+    return expression.sql or None
 
 
 def stored_definition_text(field: dict) -> object:
@@ -83,7 +85,7 @@ def stored_definition_text(field: dict) -> object:
         return expression
     if expression.get("sql") is not None:
         return expression["sql"]
-    texts = {e.get("expression") for e in expression.get("dialects") or [] if isinstance(e, dict)}
+    texts = {e.get("expression") for e in expression.get("nonportable_dialects") or [] if isinstance(e, dict)}
     return texts.pop() if len(texts) == 1 else ""
 
 
@@ -91,14 +93,14 @@ def dialect_entries(expression: Expression | None, dialect: str) -> list[Dialect
     """The entries of ``expression`` for ``dialect``."""
     if not isinstance(expression, ExpressionObject):
         return []
-    return [e for e in expression.dialects or [] if token(e.dialect) == token(dialect)]
+    return [e for e in expression.nonportable_dialects or [] if token(e.dialect) == token(dialect)]
 
 
 def dialect_tokens(expression: Expression | None) -> list[str]:
     """The dialects ``expression`` carries entries for, as written."""
     if not isinstance(expression, ExpressionObject):
         return []
-    return [e.dialect for e in expression.dialects or []]
+    return [e.dialect for e in expression.nonportable_dialects or []]
 
 
 def running_form(*, owner: str, expression: Expression, dialect: str) -> RunningForm:
@@ -113,7 +115,10 @@ def running_form(*, owner: str, expression: Expression, dialect: str) -> Running
     if portable is not None:
         return RunningForm(text=portable, native=False)
     carried = ", ".join(dialect_tokens(expression)) or "none"
+    suggestion = f"Add portable sql or a {token(dialect)} entry."
+    if any(token(t) == OSSIE_SQL for t in dialect_tokens(expression)):
+        suggestion = f"Write the {OSSIE_SQL} text in `sql`: only the top-level `sql` is portable."
     raise FieldExpressionError(
         owner=owner, reason=f"has no form that runs on {token(dialect)} (dialects carried: {carried}).",
-        suggestion=f"Add portable sql or a {token(dialect)} entry.",
+        suggestion=suggestion,
     )

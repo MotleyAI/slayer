@@ -654,7 +654,7 @@ probes:
     compare: {keys: [order_date], values: [prev_year]}
     slayer:
       query: {population: orders, time_dimensions: [{field: orders.order_date, granularity: month}],
-              filter: ["orders.order_date >= '2025-01-01' and orders.order_date <= '2025-03-31'"],
+              filters: ["orders.order_date >= '2025-01-01' and orders.order_date <= '2025-03-31'"],
               metrics: [{metric: "time_shift(sum(orders.amount), -1, 'year')", alias: prev_year}]}
     metricflow:
       model_declared: true
@@ -837,7 +837,7 @@ probes:
     compare: {keys: [order_date], values: [v]}
     slayer:
       query: {population: orders, time_dimensions: [{field: orders.order_date, granularity: month}],
-              filter: ["orders.status = 'ok'"], metrics: [{metric: "change(sum(orders.amount))", alias: v}]}
+              filters: ["orders.status = 'ok'"], metrics: [{metric: "change(sum(orders.amount))", alias: v}]}
 
   - id: Q4k
     row: Q4
@@ -1051,7 +1051,7 @@ probes:
     compare: {keys: [order_date], values: [v]}
     slayer:
       query: {population: orders, time_dimensions: [{field: orders.order_date, granularity: month}],
-              filter: ["change(sum(orders.amount)) > 0"], metrics: [{metric: "sum(orders.amount)", alias: v}]}
+              filters: ["change(sum(orders.amount)) > 0"], metrics: [{metric: "sum(orders.amount)", alias: v}]}
 
   - id: F8
     row: Q5
@@ -2524,7 +2524,7 @@ probes:
     compare: {keys: [order_date], values: [v]}
     slayer:
       query: {population: orders, time_dimensions: [{field: orders.order_date, granularity: month}],
-              filter: ["orders.order_date >= '2025-01-01' and orders.status = 'ok'"],
+              filters: ["orders.order_date >= '2025-01-01' and orders.status = 'ok'"],
               metrics: [{metric: "sum(orders.amount, window='90d')", alias: v}]}
 
   - id: W1
@@ -2539,7 +2539,7 @@ probes:
     compare: {keys: [order_date], values: [v]}
     slayer:
       query: {population: orders, time_dimensions: [{field: orders.order_date, granularity: month}],
-              filter: ["sum(orders.amount, window='90d') > 400 and sum(orders.amount) > 150"], metrics: [{metric: "sum(orders.amount)", alias: v}]}
+              filters: ["sum(orders.amount, window='90d') > 400 and sum(orders.amount) > 150"], metrics: [{metric: "sum(orders.amount)", alias: v}]}
 
   - id: W3
     row: Q11
@@ -2785,7 +2785,7 @@ probes:
     compare: {keys: [region, name], values: [revenue]}
     slayer:
       query: {population: orders, dimensions: [customers.regions.name, customers.name],
-              filter: ["rank(sum(orders.amount), partition_by=customers.regions.name, direction='desc') <= 1"],
+              filters: ["rank(sum(orders.amount), partition_by=customers.regions.name, direction='desc') <= 1"],
               metrics: [{metric: "sum(orders.amount)", alias: revenue}]}
       keys: [customers.regions.name, customers.name]
     malloy:
@@ -2817,7 +2817,7 @@ probes:
     compare: {keys: [region, city], values: [v]}
     slayer:
       query: {population: orders_flat, dimensions: [orders_flat.region, orders_flat.city],
-              filter: ["dense_rank(sum(orders_flat.amount), partition_by=orders_flat.region, direction='desc') <= 1"], metrics: [{metric: "sum(orders_flat.amount)", alias: v}]}
+              filters: ["dense_rank(sum(orders_flat.amount), partition_by=orders_flat.region, direction='desc') <= 1"], metrics: [{metric: "sum(orders_flat.amount)", alias: v}]}
 
   - id: W2
     row: Q14
@@ -2869,7 +2869,7 @@ probes:
     compare: {keys: [order_date], values: [v]}
     slayer:
       query: {population: orders, time_dimensions: [{field: orders.order_date, granularity: month}],
-              filter: ["consecutive_periods(sum(orders.amount) > 100) >= 2"], metrics: [{metric: "sum(orders.amount)", alias: v}]}
+              filters: ["consecutive_periods(sum(orders.amount) > 100) >= 2"], metrics: [{metric: "sum(orders.amount)", alias: v}]}
 
   - id: Q14-cube-rank
     row: Q14
@@ -3398,7 +3398,7 @@ probes:
     compare: {keys: [region, by_customer.name], values: [revenue, by_customer.revenue]}
     slayer:
       query: {population: orders, dimensions: [customers.regions.name, customers.name],
-              filter: ["rank(sum(orders.amount), partition_by=customers.regions.name, direction='desc') <= 2"],
+              filters: ["rank(sum(orders.amount), partition_by=customers.regions.name, direction='desc') <= 2"],
               metrics: [{metric: "sum(orders.amount, partition_by=customers.regions.name)", alias: region_rev},
                          {metric: "sum(orders.amount)", alias: cust_rev}]}
       keys: [customers.regions.name, customers.name]
@@ -3422,7 +3422,7 @@ probes:
     compare: {keys: [customers.regions.name, customers.name], values: [n]}
     slayer:
       query: {population: orders, dimensions: [customers.regions.name, customers.name],
-              filter: ["rank(count(orders.*), partition_by=customers.regions.name, direction='desc') <= 2"],
+              filters: ["rank(count(orders.*), partition_by=customers.regions.name, direction='desc') <= 2"],
               metrics: [{metric: "count(orders.*)", alias: n}]}
 
   - id: Q24-sibling-customers
@@ -3949,7 +3949,7 @@ probes:
     compare: {keys: [id], values: []}
     slayer:
       query: {population: customers, distinct_dimension_values: false, dimensions: [customers.id],
-              filter: ["customers.id || '0' > 50"]}
+              filters: ["customers.id || '0' > 50"]}
 
   - id: C9-slayer-greatest
     row: C9
@@ -4643,7 +4643,7 @@ probes:
     compare: {keys: [timestamp], values: [v]}
     slayer:
       query: {time_dimensions: [{field: time_spine.timestamp, granularity: month, date_range: ["2024-01-01", "2025-06-30"]}],
-              filter: ["orders.status = 'bad'"], metrics: [{metric: "sum(orders.amount)", alias: v}]}
+              filters: ["orders.status = 'bad'"], metrics: [{metric: "sum(orders.amount)", alias: v}]}
 
   - id: C20-spine-change
     row: C20
@@ -4780,7 +4780,7 @@ probes:
     slayer:
       extra_datasets: [calendar.yaml]
       query: {population: calendar, time_dimensions: [{field: calendar.day, granularity: month}],
-              filter: ["calendar.orders.id is not null or calendar.returns.id is not null"],
+              filters: ["calendar.orders.id is not null or calendar.returns.id is not null"],
               metrics: [{metric: "sum(calendar.orders.amount)", alias: o}, {metric: "sum(calendar.returns.amount)", alias: r}]}
 
   # ------------------------------------------------------------------ C14 custom granularities
@@ -4963,7 +4963,7 @@ probes:
     compare: {keys: [due], values: [n]}
     slayer:
       query: {population: orders, dimensions: [{field: "date_add(orders.order_date, 1, 'month')", alias: due}],
-              filter: ["orders.order_date in '2025-Q1'"], metrics: [{metric: "count(orders.*)", alias: n}]}
+              filters: ["orders.order_date in '2025-Q1'"], metrics: [{metric: "count(orders.*)", alias: n}]}
 
   - id: Q21-slayer-interval
     row: Q21

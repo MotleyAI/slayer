@@ -1,7 +1,6 @@
 """Spec: models/semantic-model-documents › The Ossie corpus loads, compiles and round-trips.
 
-The corpus root is ``$SLAYER_OSSIE_CORPUS`` (the weekly job points it at a fresh upstream fetch), defaulting to the
-vendored snapshot.
+The corpus root is ``$SLAYER_OSSIE_CORPUS``, defaulting to the vendored snapshot.
 """
 
 from __future__ import annotations
@@ -33,15 +32,20 @@ from tests._engine_helpers import owned_query_engine
 from tests._failure_accumulator import FailureAccumulator
 from tests._ossie_gate import TIER1, corpus_root
 from tests._run_wide import run_wide_dir
+from tests._stored_format_fixtures import messages, recorded
 
 ROOT = corpus_root()
 DS = "corpus"
-SOURCES = ("examples/*.yaml", "compliance/portability/m[0-8]/*.ossie.yaml", "compliance/wide_table/*/*.ossie.yaml",
-           "compliance/query/scott/*.ossie.yaml", "harvested/*.yaml")
+SOURCES = ("examples/*.yaml", "examples/*.json", "compliance/portability/m[0-8]/*.ossie.yaml",
+           "compliance/wide_table/*/*.ossie.yaml", "compliance/query/scott/*.ossie.yaml", "harvested/*.yaml")
+
+
+def _parsed(path: Path, text: str) -> Any:
+    return json.loads(text) if path.suffix == ".json" else yaml.safe_load(text)
 
 
 def _is_semantic_model(path: Path) -> bool:
-    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data = _parsed(path, path.read_text(encoding="utf-8"))
     return isinstance(data, dict) and "datasets" in data
 
 
@@ -51,7 +55,7 @@ IDS = [p.relative_to(ROOT).as_posix() for p in DOCUMENTS]
 
 def _load(path: Path) -> tuple[str, dict[str, Any]]:
     text = path.read_text(encoding="utf-8")
-    return text, yaml.safe_load(text)
+    return text, _parsed(path, text)
 
 
 # --------------------------------------------------------------------------- #
@@ -90,16 +94,17 @@ def _validate_upstream(uv: str, *, copy: Path) -> dict[str, str]:
 # --------------------------------------------------------------------------- #
 # Which metrics SLayer cannot evaluate yet (model-scoped metrics Ossie rejects at query time)
 # --------------------------------------------------------------------------- #
+def _readable(dialect: str) -> bool:
+    return dialect.upper() == "OSSIE_SQL_2026" or reader_for(dialect) is not None
+
+
 def _expression_text(expression: dict[str, Any]) -> str | None:
-    """The first readable candidate: top-level ``sql``, then OSSIE_SQL_2026, ANSI_SQL, any SQL entry; else None."""
+    """The first readable candidate: top-level ``sql``, then ANSI_SQL, then any readable entry; else None."""
     if expression.get("sql"):
         return expression["sql"]
-    entries = expression.get("dialects") or []
-    for wanted in ("OSSIE_SQL_2026", "ANSI_SQL"):
-        for entry in entries:
-            if entry.get("dialect") == wanted:
-                return entry["expression"]
-    return next((e["expression"] for e in entries if reader_for(e.get("dialect") or "") is not None), None)
+    entries = expression.get("nonportable_dialects") or []
+    ansi = next((e["expression"] for e in entries if (e.get("dialect") or "").upper() == "ANSI_SQL"), None)
+    return ansi or next((e["expression"] for e in entries if _readable(e.get("dialect") or "")), None)
 
 
 def _parse(sql: str | None) -> exp.Expr | None:
@@ -135,6 +140,13 @@ def _agg_columns(tree: exp.Expr) -> list[exp.Column]:
 def _evaluates_source_measure(tree: exp.Expr) -> bool:
     """Calls ``AGG(source.measure)``, which no SLayer source can evaluate (Ossie rule 9)."""
     return any(c.table.casefold() == "source" for c in _agg_columns(tree))
+
+
+def _foreign_qualifier(tree: exp.Expr, *, dataset: dict[str, Any]) -> bool:
+    """Qualifies a name by another dataset or an undeclared name: neither ``source``, its own name nor a field."""
+    accepted = {"source", dataset["name"].casefold(), *(f["name"].casefold() for f in dataset.get("fields") or [])}
+    return any((c.parts[0].name if c.parts else c.table).casefold() not in accepted
+               for c in tree.find_all(exp.Column) if c.table)
 
 
 #: Ranking and offset functions: legal only under ``OVER``, never an aggregate (sqlglot types them ``AggFunc``).
@@ -200,27 +212,49 @@ def _model_scoped_rejection(tree: exp.Expr, *, metric_names: set[str]) -> str | 
     return None
 
 
-#: (document, metric) → the typed error its query raises: Ossie-schema-valid metrics no query can evaluate.
-REFUSED: dict[tuple[str, str], str] = {
-    ("harvested/216f1c025746.yaml", "revenue"): "UnknownMetricError",
-    ("harvested/738601d2a838.yaml", "revenue"): "UnknownMetricError",
-    ("harvested/ddeb8527e638.yaml", "revenue"): "UnknownMetricError",
-    ("harvested/3cdbe43998c6.yaml", "now_metric"): "NoRowSourceError",
-    ("harvested/41093682a932.yaml", "revenue"): "NoRowSourceError",
-    ("harvested/c82499fbddd2.yaml", "revenue"): "NoRowSourceError",
-    ("harvested/fad5e6f81b85.yaml", "revenue"): "NoRowSourceError",
-    ("compliance/wide_table/retail/retail_model.ossie.yaml", "order_less_return"): "UnsafeRelationshipInputError",
+#: An Ossie clause: a vendored spec file and a sentence of it.
+Clause = tuple[str, str]
+OPAQUE_ENTRY: Clause = ("core-spec/spec.md", "An entry in `nonportable_dialects` never stands in for it")
+UNAGGREGATED_FIELD: Clause = ("core-spec/wide_table_semantics.md",
+                              "an unaggregated field, such as `SUM(orders.amount) * customers.rate` "
+                              "([`E_UNAGGREGATED_FINER_GRAIN_REFERENCE`]")
+SEVERAL_DATASETS: Clause = ("core-spec/wide_table_semantics.md",
+                            "aggregate arguments that read several datasets, such as "
+                            "`SUM(order_lines.quantity * products.price)` (deferred; [`E_AMBIGUOUS_MEASURE_GRAIN`]")
+NO_DATASET: Clause = ("core-spec/wide_table_semantics.md",
+                      "an aggregate whose arguments read no dataset, such as `COUNT(*)`")
+MODEL_METRICS_AGGREGATE: Clause = ("core-spec/spec.md",
+                                   "**Model-scoped** (the model-root `metrics`): aggregations that span datasets")
+QUALIFIED_NAMES: Clause = ("core-spec/spec.md",
+                           "A model-scoped metric's expression references fields by multi-part name, `dataset.field`")
+AGG_NOT_A_MEASURE: Clause = ("core-spec/spec.md",
+                             "a metric that calls `AGG` on a column that is not a measure of the `source`")
+
+#: (document, metric) → the typed error its query raises and its clause: Ossie-schema-valid metrics no query can
+#: evaluate.
+REFUSED: dict[tuple[str, str], tuple[str, Clause]] = {
+    ("harvested/ae0dd2657cd5.yaml", "revenue"): ("UnknownMetricError", OPAQUE_ENTRY),
+    ("harvested/d487bd2e3140.yaml", "revenue"): ("UnknownMetricError", OPAQUE_ENTRY),
+    ("harvested/afa57e915030.yaml", "revenue"): ("UnknownMetricError", OPAQUE_ENTRY),
+    ("harvested/9ce985c625be.yaml", "now_metric"): ("NoRowSourceError", MODEL_METRICS_AGGREGATE),
+    ("harvested/f1524852a37b.yaml", "revenue"): ("NoRowSourceError", OPAQUE_ENTRY),
+    ("harvested/3c80d6be079f.yaml", "revenue"): ("NoRowSourceError", OPAQUE_ENTRY),
+    ("compliance/wide_table/retail/retail_model.ossie.yaml", "order_less_return"): (
+        "UnsafeRelationshipInputError", SEVERAL_DATASETS),
+    ("harvested/a672210fdf80.yaml", "revenue"): ("UnknownMetricError", OPAQUE_ENTRY),
 }
 
 #: (document, metric) → the undeclared field it reads: Ossie-valid, but unloadable.
 UNRESOLVED: dict[tuple[str, str], str] = {
-    ("harvested/216f1c025746.yaml", "revenue"): "orders.amount",
-    ("harvested/738601d2a838.yaml", "revenue"): "orders.amount",
-    ("harvested/ddeb8527e638.yaml", "revenue"): "orders.opened_at",
+    ("harvested/ae0dd2657cd5.yaml", "revenue"): "orders.amount",
+    ("harvested/d487bd2e3140.yaml", "revenue"): "orders.amount",
+    ("harvested/afa57e915030.yaml", "revenue"): "orders.opened_at",
+    ("harvested/a672210fdf80.yaml", "revenue"): "orders.status",
 }
 
-#: (document, metric) whose runnable form SLayer's expression reader rejects: loaded not evaluable.
-UNPARSEABLE: set[tuple[str, str]] = {("harvested/58a8515b964f.yaml", "revenue")}
+#: (document, metric) with a dialect entry SLayer's expression reader rejects: loaded not evaluable.
+UNPARSEABLE: set[tuple[str, str]] = {(f"harvested/{doc}.yaml", "revenue") for doc in (
+    "b5acc1610458", "acc7a45ea12d", "9899247a0a77", "e247f65fd38d")}
 
 
 def expected_outcomes(data: dict[str, Any]) -> dict[str, str]:
@@ -230,7 +264,9 @@ def expected_outcomes(data: dict[str, Any]) -> dict[str, str]:
         for metric in dataset.get("metrics") or []:
             text = _expression_text(metric["expression"])
             tree = _parse(text)
-            unevaluable = text is None or tree is not None and _evaluates_source_measure(tree)
+            nonportable = not metric["expression"].get("sql")
+            unevaluable = text is None or tree is not None and (_evaluates_source_measure(tree) or nonportable and (
+                _foreign_qualifier(tree, dataset=dataset)))
             outcomes[f"{dataset['name']}.{metric['name']}"] = "unevaluable" if unevaluable else "compiled"
     metric_names = {m["name"].casefold() for m in data.get("metrics") or []}
     trees: dict[str, exp.Expr | None] = {}
@@ -307,6 +343,7 @@ def test_the_corpus_holds_every_source() -> None:
     assert any(p.startswith("compliance/wide_table/stores/") for p in IDS)
     assert any(p.startswith("compliance/query/scott/") for p in IDS)
     assert sum(p.startswith("examples/") for p in IDS) >= 4
+    assert "examples/minimal.json" in IDS
 
 
 @pytest.mark.parametrize("path", DOCUMENTS, ids=IDS)
@@ -356,7 +393,7 @@ async def test_every_metric_binds_and_compiles(path: Path, tmp_path: Path) -> No
     ``REFUSED`` one its error, identically in every dialect."""
     text, data = _load(path)
     doc_id = path.relative_to(ROOT).as_posix()
-    expected = (expected_outcomes(data) | {m: f"refused: {e}" for (d, m), e in REFUSED.items() if d == doc_id}
+    expected = (expected_outcomes(data) | {m: f"refused: {e}" for (d, m), (e, _) in REFUSED.items() if d == doc_id}
                 | {m: "unevaluable" for d, m in UNPARSEABLE if d == doc_id})
     acc = FailureAccumulator()
     for dialect in TIER1:
@@ -403,6 +440,7 @@ REASON_CATEGORIES: list[tuple[str, str]] = [
     ("over no dataset", "aggregate over no dataset"),
     ("has no readable SQL expression", "no readable SQL"),
     ("is not an expression SLayer can parse", "unparseable"),
+    ("qualifies a name by", "foreign qualifier"),
 ]
 
 _UNQUALIFIED = "unqualified field"
@@ -410,21 +448,48 @@ _UNQUALIFIED = "unqualified field"
 NOT_EVALUABLE: set[tuple[str, str, str]] = {
     ("compliance/wide_table/retail/retail_model.ossie.yaml", "amount_less_order", "unaggregated field"),
     ("compliance/wide_table/retail/retail_model.ossie.yaml", "row_count", "aggregate over no dataset"),
-    ("harvested/0c27bf637ef2.yaml", "revenue_total", "source measure"),
-    ("harvested/0c27bf637ef2.yaml", "revenue_per_order", "source measure"),
-    ("harvested/0c27bf637ef2.yaml", "revenue_per_customer", "source measure"),
-    ("harvested/269cda93ab10.yaml", "total_revenue", _UNQUALIFIED),
-    ("harvested/28a63afb0c2a.yaml", "total_amount", _UNQUALIFIED),
-    ("harvested/58a8515b964f.yaml", "revenue", "unparseable"),
-    ("harvested/adcaa27290a5.yaml", "order_count", "no readable SQL"),
-    ("harvested/e6812ba8ec56.yaml", "order_count", "no readable SQL"),
+    ("harvested/c1d8d6238f23.yaml", "revenue_total", "source measure"),
+    ("harvested/c1d8d6238f23.yaml", "revenue_per_order", "source measure"),
+    ("harvested/c1d8d6238f23.yaml", "revenue_per_customer", "source measure"),
+    ("harvested/13d4887cf5b6.yaml", "total_revenue", _UNQUALIFIED),
+    ("harvested/d487d9238326.yaml", "total_amount", _UNQUALIFIED),
+    ("harvested/0d953c32cf7a.yaml", "order_count", "no readable SQL"),
+    ("harvested/84cb40a0fc81.yaml", "total", "foreign qualifier"),
+    ("harvested/c5158d8027e8.yaml", "total", "foreign qualifier"),
+    ("harvested/c1e71971c4ef.yaml", "order_count", "no readable SQL"),
+    *((f"harvested/{doc}.yaml", "revenue", "no readable SQL") for doc in (
+        "b5acc1610458", "d73907c70f5d", "19c13d899302", "acc7a45ea12d", "fbd2c1ccc056", "1bcbbc65593d",
+        "607603b390ae", "e247f65fd38d", "32bbf7739824", "5f145e78dd1b", "602fcc763476", "a386ff594ee6",
+        "fbe9b0606816")),
+    ("harvested/c5cd9d21b9c8.yaml", "revenue", "aggregate over no dataset"),
     *((f"harvested/{doc}.yaml", "revenue", _UNQUALIFIED) for doc in (
-        "09e96abe49a4", "0a107b598974", "12b3ebf4d61a", "152a03e0a8d9", "15e90d3dc133", "1be05c26429a",
-        "1e1ac992b757", "219d5b4b9c8e", "2288c5df1e07", "2f598a144bcd", "3209a46ce384", "3f7c4b0da522",
-        "410933204047", "43608890e589", "44b51e773704", "46b1ba475f36", "46bb58d4041d", "4a4d578675f8",
-        "520ad754ea22", "5a76ced78444", "65e6087eb8a0", "6890d4f2d89a", "7553c303a86e", "85d2776829c7",
-        "a64c02c5e57c", "c76bb508c214", "cb9561c6ceb0", "ccf9e973719e", "d836503015e6", "dc8637aa5487",
-        "e985772b62fb", "f380135a88da")),
+        "f1eda0024d1a", "daec32e3d2ec", "d259b9d60554", "30ddcef290d0", "50d8833ec195", "ed3f53ed8879",
+        "6bf82eab971e", "28ad41d158ec", "5706ee5aedaa", "ae8c03d47ec9", "035a9d1df08a", "e4d18fcce227",
+        "a3bb58a9b1cf", "c997166e403a", "c805dae76f94", "c080d638d044", "d0f257ad66f4", "75945db9e0bc",
+        "c7ee3ca8aee7", "4e425141b8d9", "0b67a5e3ae74", "d6ebff0940a0", "0e110607073f", "e4d2f032849d",
+        "83f3e7992b72", "dd6b8d250d41", "29395a1b21b6", "b85758e95e82", "1c6e2e00025b", "e4278950a21a",
+        "57a09196ed46", "79e7beb0014a", "107eccdd69ec", "1df99c9581d4", "31bfc0f71c24", "33b0cb4d3fee",
+        "45f6332b94bf", "7de0c0e27cf9", "9ab30c23b055", "be0935ac40ec", "fe7da6ef0d64", "06849716867d",
+        "0e2af618b283", "18fb2412c724", "292170c3b129", "34e10d2b9762", "356f8f33695b", "9899247a0a77",
+        "357824d0a0b3", "4013493a18ed", "413dc03bc11a", "4b9f6d5c6278", "4f5bcc3e4847", "4f83685e21d1",
+        "5173cd3c22dd", "51a76e761eeb", "532d61214f24", "53ec7e873eba", "5d8c5996b36f", "5da81e7c65c9",
+        "5dbeaf905007", "5ddaf8d13c1b", "697e28e2e488", "7257579f74f4",
+        "7bd2eb5bd462", "7c84560c6c7a", "8011327b3775", "85a9a67bf6cf", "8f1b5e456ed9", "9647077bfcb3",
+        "9e31c3178969", "a0ad84cb05d9", "a283c3e9b787", "a30d6a728717", "aa2cb19c5b40",
+        "c394d4ee5052", "c6a3be256a76", "cb9828975b2d", "d00459855f17", "d19f58a5773d", "d2d7a380f9bf",
+        "d660e555350d", "dddc135592bc", "e3301ecdcf9f", "e5ff6b0b40a2", "ed394307fc70", "f33f04cc73d1")),
+}
+
+
+#: The clause each reason category rests on.
+CATEGORY_CLAUSES: dict[str, Clause] = {
+    "source measure": AGG_NOT_A_MEASURE,
+    "unqualified field": QUALIFIED_NAMES,
+    "unaggregated field": UNAGGREGATED_FIELD,
+    "aggregate over no dataset": NO_DATASET,
+    "no readable SQL": OPAQUE_ENTRY,
+    "unparseable": OPAQUE_ENTRY,
+    "foreign qualifier": OPAQUE_ENTRY,
 }
 
 
@@ -434,6 +499,51 @@ def _category(message: str) -> str:
 
 def test_the_not_evaluable_manifest_names_corpus_documents() -> None:
     assert {d for d, _, _ in NOT_EVALUABLE} <= set(IDS)
+
+
+def _pins() -> list[tuple[str, str, Clause | None]]:
+    """Every pinned (document, entity, clause); ``UNRESOLVED`` and ``UNPARSEABLE`` pins take their entity's clause."""
+    pins = [(d, m, clause) for (d, m), (_, clause) in REFUSED.items()]
+    pins += [(d, e, CATEGORY_CLAUSES.get(category)) for d, e, category in NOT_EVALUABLE]
+    clauses = {(d, e): clause for d, e, clause in pins}
+    pins += [(d, m, clauses.get((d, m))) for d, m in [*UNRESOLVED, *UNPARSEABLE]]
+    return pins
+
+
+def _entity_expression(data: dict[str, Any], name: str) -> dict[str, Any]:
+    entities = [*(data.get("metrics") or []), *(e for d in data["datasets"] for k in ("fields", "metrics")
+                                                for e in d.get(k) or [])]
+    [expression] = [e["expression"] for e in entities if e["name"] == name]
+    return expression
+
+
+def test_every_manifest_entry_names_its_ossie_clause() -> None:
+    """Spec scenario: Every manifest entry names its Ossie clause."""
+    pins = _pins()
+    assert [p for p in pins if p[2] is None] == []
+    for file, sentence in {clause for _, _, clause in pins if clause is not None}:
+        assert sentence in (ROOT / file).read_text(encoding="utf-8"), file
+    opaque = [(d, e) for d, e, clause in pins if clause == OPAQUE_ENTRY]
+    assert [(d, e) for d, e in opaque if _entity_expression(_load(ROOT / d)[1], e).get("sql")] == []
+
+
+def _warned(datasets: list[Any], model_metrics: list[Any]) -> set[str]:
+    entities = [*model_metrics, *(e for d in datasets for e in [*d.fields, *d.metrics])]
+    return {e.name for e in entities if e.load_warning}
+
+
+@pytest.mark.parametrize("path", DOCUMENTS, ids=IDS)
+async def test_every_corpus_document_loads_quietly(path: Path, tmp_path: Path) -> None:
+    """Spec scenario: Every corpus document loads quietly."""
+    text, data = _load(path)
+    doc_id = path.relative_to(ROOT).as_posix()
+    async with _env("yaml", tmp_path) as (storage, _):
+        with recorded() as record:
+            await _store(storage, text=text, data=data)
+            datasets, _ = await storage.load_datasets(data_source=DS)
+            model_metrics = await storage.list_model_scoped_metrics(DS)
+    assert messages(record) == []
+    assert _warned(datasets, model_metrics) == {e for d, e, _ in NOT_EVALUABLE if d == doc_id}
 
 
 @pytest.mark.parametrize("path", DOCUMENTS, ids=IDS)

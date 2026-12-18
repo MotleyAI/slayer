@@ -153,7 +153,7 @@ class TestDefaultInFilterAndOrder:
     async def test_filter_position(self, trusted_engine, agg: str) -> None:
         threshold = (WCS_BY_STATUS["ok"] + WCS_BY_STATUS["new"]) / 2
         query = orders_q(dimensions=["orders.status"], metrics=[{"metric": "sum(orders.amount)", "alias": "s"}],
-                         filter=[f"{agg}(orders.amount) > {threshold}"])
+                         filters=[f"{agg}(orders.amount) > {threshold}"])
         resp = await trusted_engine.execute(query)
         assert {r["orders.status"]: float(r["s"]) for r in resp.data} \
             == {"ok": AMOUNT_BY_STATUS["ok"]}

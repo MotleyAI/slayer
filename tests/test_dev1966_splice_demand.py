@@ -113,7 +113,7 @@ class TestStoredJoinReads:
     async def test_a_derived_column_definition(self, dialect) -> None:
         clients = clients_dataset()
         clients = clients.model_copy(update={"fields": [
-            *clients.fields, DatasetField(name="top2", expression=ExpressionObject(dialects=[DialectEntry(dialect="DUCKDB", expression="cust_rev.top * 2"), DialectEntry(dialect="SQLITE", expression="cust_rev.top * 2")]), datatype=DataType.FLOAT)]})
+            *clients.fields, DatasetField(name="top2", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="DUCKDB", expression="cust_rev.top * 2"), DialectEntry(dialect="SQLITE", expression="cust_rev.top * 2")]), datatype=DataType.FLOAT)]})
         models = [orders_dataset(), customers_dataset(), clients, cust_rev_dataset()]
         async with dev1966_engine(dialect, datasets=models) as e:
             resp = await e.execute(query(population="clients", dimensions=["clients.id", "clients.top2"]))
@@ -161,10 +161,10 @@ def _floored() -> SlayerDataset:
     """``sql``-backed over ``orders`` with a ``{floor}`` threshold (default 0)."""
     return SlayerDataset(
         name="floored", data_source="test", query_variables={"floor": 0},
-        sql="SELECT id, customer_id, amount FROM orders WHERE amount >= {floor}",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        source="SELECT id, customer_id, amount FROM orders WHERE amount >= {floor}",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
                  DatasetField(name="customer_id", datatype=DataType.INTEGER),
-                 DatasetField(name="amount", datatype=DataType.FLOAT)])
+                 DatasetField(name="amount", datatype=DataType.FLOAT)], primary_key=['id'])
 
 
 FLOORED_REV = _qb("floored_rev", query(

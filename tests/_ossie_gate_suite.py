@@ -9,7 +9,7 @@ from typing import Any, Protocol
 
 import pytest
 
-from slayer.core.errors import OssieQueryError, SlayerError
+from slayer.core.errors import DuplicateMetricNameError, OssieQueryError, SlayerError
 from slayer.engine.query_engine import SlayerResponse
 from tests._dev2215_fixtures import q
 from tests._dev2217_fixtures import STRICT
@@ -23,8 +23,18 @@ from tests._ossie_case_scripts import query_cases as query_cases
 from tests._ossie_case_scripts import read_case as read_case
 from tests._ossie_case_scripts import read_query_cases as read_query_cases
 from tests._ossie_case_scripts import row_cases as row_cases
-from tests._ossie_gate import PASS, Bracket, Declared, assert_logical, expand, multiset_problem, utc_now
-from tests._ossie_gate_fixtures import Provider, Table, gate_tables, select_statement
+from tests._ossie_gate import (
+    PASS,
+    TIER1,
+    Bracket,
+    Declared,
+    assert_logical,
+    expand,
+    multiset_problem,
+    refused_by_default,
+    utc_now,
+)
+from tests._ossie_gate_fixtures import EXACT_AMOUNTS, Provider, Table, gate_tables, read_back, select_statement
 
 
 class QueryRunner(Protocol):
@@ -40,7 +50,7 @@ def seeded_tables() -> list[Table]:
 
 def check_seeded(provider: Provider, table: Table, *, engine: str) -> None:
     """``table`` reads back with its canonical rows."""
-    got = provider.fetch(select_statement(provider.placement, table))
+    got = [read_back(table, row, engine=engine) for row in provider.fetch(select_statement(provider.placement, table))]
     problem = multiset_problem(got, table.rows, engine=engine)
     assert problem is None, problem
 
@@ -60,7 +70,7 @@ async def layer1_value(engine: QueryRunner, row: Row) -> tuple[Any, Bracket]:
     elif row.kind == "window":
         query = q(dimensions=[{"field": "orders.id", "alias": "id"}, {"field": row.expression, "alias": "v"}])
     else:
-        query = q(dimensions=[{"field": row.expression, "alias": "v"}], filter="orders.id = 3")
+        query = q(dimensions=[{"field": row.expression, "alias": "v"}], filters=["orders.id = 3"])
     start = utc_now()
     response = await engine.execute(query)
     end = utc_now()
@@ -100,71 +110,102 @@ async def check_layer1_value(engine: QueryRunner, row: Row, *, engine_name: str)
 # --------------------------------------------------------------------------- #
 # Wide-table cases
 # --------------------------------------------------------------------------- #
-def translate(query: dict[str, Any]) -> dict[str, Any]:
-    """Ossie's JSON binding (wide_table §3.7) as a root-less SLayer query under the default conformance."""
-    out = {key: value for key, value in query.items() if key != "filter"}
-    if "filter" in query:
-        out["filters"] = [query["filter"]]
-    return out
-
-
-def result_keys(query: dict[str, Any]) -> list[str]:
-    """Each entry's native result key, in Ossie's output order: dimensions, then metrics."""
-    keys = []
-    for kind, entries in (("field", query.get("dimensions") or []), ("metric", query.get("metrics") or [])):
-        keys += [entry if isinstance(entry, str) else entry.get("alias") or entry[kind] for entry in entries]
-    return keys
-
-
-def rows_problem(response: SlayerResponse, keys: list[str], case: WideCase, *, engine: str) -> str | None:
-    got = [tuple(row[key] for key in keys) for row in response.data]
+def rows_problem(response: SlayerResponse, case: WideCase, *, engine: str) -> str | None:
+    """The result's rows, read by position, against the case's expected rows."""
+    if len(response.columns) != len(case.header):
+        return f"expected {len(case.header)} columns {case.header}, got {response.columns}"
+    got = [tuple(row[column] for column in response.columns) for row in response.data]
     return multiset_problem(got, case.rows, engine=engine)
 
 
+def json_problem(response: SlayerResponse, case: WideCase, *, engine: str) -> str | None:
+    """The JSON result binding: each column's name, expression and SQL name in order, rows keyed by every name."""
+    want = [(c.name, c.expression, c.sql_name) for c in case.json_columns]
+    got = [(c.name, c.expression, c.sql_name) for c in response.result_columns]
+    if got != want:
+        return f"expected the columns {want}, got {got}"
+    if response.columns != case.header:
+        return f"expected the column names {case.header}, got {response.columns}"
+    if any(list(row) != case.header for row in response.data):
+        return f"expected every row keyed by {case.header}, got {response.data}"
+    return multiset_problem([tuple(row[n] for n in case.header) for row in response.data], case.rows, engine=engine)
+
+
 async def check_case_under_strict(engines: Mapping[str, QueryRunner], case: WideCase, *, engine_name: str) -> None:
-    """Ossie's rows, header and order, or Ossie's error code."""
+    """Ossie's error code, or through the binding its script reads: the SQL binding's header and positional rows,
+    or the JSON binding's columns and keyed rows."""
     engine = engines[case.model]
     if case.error is not None:
         with pytest.raises(OssieQueryError) as raised:
-            await engine.execute(case.query, conformance=STRICT)
+            await engine.execute(case.query, conformance=STRICT, result_binding=case.binding)
         assert raised.value.code == case.error, raised.value
         return
-    response = await engine.execute(case.query, conformance=STRICT)
-    assert response.columns == case.header
-    problem = rows_problem(response, case.header, case, engine=engine_name)
+    response = await engine.execute(case.query, conformance=STRICT, result_binding=case.binding)
+    if case.binding == "json":
+        problem = json_problem(response, case, engine=engine_name)
+    else:
+        assert response.columns == case.header
+        assert response.data == []
+        problem = multiset_problem([tuple(row) for row in response.rows], case.rows, engine=engine_name)
     assert problem is None, f"{problem}\n{response.sql}"
 
 
 async def check_row_case_under_the_default(engines: Mapping[str, QueryRunner], case: WideCase, *,
                                            engine_name: str) -> None:
-    response = await engines[case.model].execute(translate(case.query))
-    keys = result_keys(case.query)
-    assert len(keys) == len(case.header)
-    problem = rows_problem(response, keys, case, engine=engine_name)
+    """The case's query, verbatim, under the default conformance: its rows by position, or its declared refusal."""
+    refusal = case_state(case.name, engine_name).default_refusal
+    if refusal is not None:
+        with pytest.raises(refusal):
+            await engines[case.model].execute(case.query)
+        return
+    response = await engines[case.model].execute(case.query)
+    problem = rows_problem(response, case, engine=engine_name)
     assert problem is None, f"{problem}\n{response.sql}"
 
 
 #: Every upstream wide-table case's state on every Tier-1 engine.
-CASE_STATES: dict[str, tuple[Declared, ...]] = {name: (PASS,) for name in (
-    "a01_shared_dimension", "a02_count_empty_input", "a03_three_branches", "a04_filter_on_dimension",
-    "a05_groups_from_orders", "a06_groups_from_returns", "a07_dimension_only", "a08_model_metric_components",
-    "a09_aliases", "a10_filter_without_dimension", "a11_filter_on_home_dataset", "a12_anchor_from_dimensions",
-    "a13_filter_false_with_dimension", "a14_filter_false_without_dimension", "a15_unconnected_filter_false",
-    "a16_shared_dimensions_stores", "a17_unmatched_home_null_group", "a18_anchor_with_metric", "a19_sales_by_year",
-    "a20_filter_on_sale_year", "a21_single_path_on_ambiguous_model",
-    "e01_invalid_query_unknown_key", "e02_invalid_query_null", "e03_empty_aggregation_query", "e04_name_not_found",
-    "e05_metric_in_dimensions", "e06_field_in_metrics", "e07_aggregate_in_filter", "e08_window_in_filter",
-    "e09_cross_dataset_filter", "e10_name_collision", "e11_unaggregated_field_in_metric", "e12_windowed_metric",
-    "e13_measure_grain_two_datasets", "e14_measure_grain_no_dataset", "e15_no_path",
-    "e16_partial_dimension_reachability", "e17_no_anchor", "e18_filter_path_from_metric",
-    "e19_filter_path_from_anchor", "e20_order_invalid_before_name", "e21_order_name_before_filter",
-    "e22_no_path_stores", "e23_no_anchor_stores", "e24_ambiguous_path_dimension", "e25_ambiguous_path_filter",
-)}
+CASE_STATES: dict[str, tuple[Declared, ...]] = {
+    **{name: (PASS,) for name in (
+        "a01_shared_dimension", "a02_count_empty_input", "a03_three_branches", "a04_filter_on_dimension",
+        "a05_groups_from_orders", "a06_groups_from_returns", "a07_dimension_only", "a08_model_metric_components",
+        "a09_aliases", "a10_filter_without_dimension", "a11_filter_on_home_dataset", "a12_anchor_from_dimensions",
+        "a13_filter_false_with_dimension", "a14_filter_false_without_dimension", "a15_unconnected_filter_false",
+        "a16_shared_dimensions_stores", "a17_unmatched_home_null_group", "a18_anchor_with_metric",
+        "a19_sales_by_year", "a20_filter_on_sale_year", "a21_single_path_on_ambiguous_model",
+        "a22_step_from_to_side", "a23_unmatched_non_null_key", "a24_empty_filters", "a25_duplicate_output_names",
+        "a27_json_same_metric_name", "a28_json_aliases", "a29_cardinality_violated_by_group",
+        "a30_cardinality_violated_by_filter", "a31_cardinality_violated_by_group_and_filter",
+        "e01_invalid_query_unknown_key", "e02_invalid_query_null", "e03_empty_aggregation_query",
+        "e04_name_not_found", "e05_metric_in_dimensions", "e06_field_in_metrics", "e07_aggregate_in_filter",
+        "e08_window_in_filter", "e09_cross_dataset_filter", "e11_unaggregated_field_in_metric",
+        "e12_windowed_metric", "e13_measure_grain_two_datasets", "e14_measure_grain_no_dataset", "e15_no_path",
+        "e16_partial_dimension_reachability", "e17_no_anchor", "e18_filter_path_from_metric",
+        "e19_filter_path_from_anchor", "e20_order_invalid_before_name", "e21_order_name_before_filter",
+        "e22_no_path_stores", "e23_no_anchor_stores", "e24_ambiguous_path_dimension", "e25_ambiguous_path_filter",
+        "e26_no_step_from_one_side", "e27_deferred_multiple_filters", "e28_order_multiple_filters_before_name",
+        "e29_json_name_collision", "e30_json_repeated_entry", "e31_json_errors_of_section_8_first",
+    )},
+    # A native result keyed by name cannot hold two entries of one alias.
+    **{name: (refused_by_default(DuplicateMetricNameError),) for name in (
+        "a26_duplicate_names_across_branches",)},
+}
 
 
 def case_state(case: str, engine: str) -> Declared:
     """An undeclared case runs as pass; the declaration check reports it."""
     return expand(case, CASE_STATES.get(case, (PASS,)))[engine]
+
+
+def compile_state(case: str) -> Declared:
+    """The case's state for the compile check, which runs every dialect at once: its first engine's."""
+    return case_state(case, TIER1[0])
+
+
+def compile_problems() -> list[str]:
+    """Cases whose Tier-1 declarations disagree on the compile check."""
+    return [f"{c.name}: the compile check has more than one state" for c in cases()
+            if len({(d.issue, d.compile_error) if d.compile_error else None
+                    for d in (case_state(c.name, e) for e in TIER1)}) > 1]
 
 
 # --------------------------------------------------------------------------- #
@@ -189,7 +230,10 @@ QUERY_CASE_STATES: dict[str, tuple[Declared, ...]] = {
         "b14_ratio_across_relations", "b15_left_join_changes_ratio", "b16_on_filter_keeps_left_rows",
         "b17_left_join_empty_group", "b18_filter_restricts_one_side_measure", "b19_nonunique_filter_no_fan_out",
         "b20_having_on_one_side_measure", "e01_semantic_model_not_a_relation",
-        *(f"join_without_measures{suffix}" for suffix in ("", ".2", ".3", ".4", ".5", ".6", ".7", ".8")))},
+        *(f"join_without_measures{suffix}" for suffix in ("", ".2", ".3", ".4", ".5", ".6", ".7", ".8")),
+        *(f"dayofweek_iso{suffix}" for suffix in ("", ".2", ".3")),
+        *(f"numeric_semantics{suffix}" for suffix in ("", ".2", ".3", ".4")),
+        *(f"greatest_least_null{suffix}" for suffix in ("", ".2", ".3")))},
 }
 #: Each generated Layer 2 query family's state on every Tier-1 engine.
 GENERATED_FAMILY_STATES: dict[str, tuple[Declared, ...]] = {
@@ -286,20 +330,67 @@ async def check_query_case(engine: Any, case: QueryCase, *, conformance: str) ->
 
 
 # --------------------------------------------------------------------------- #
+# Exact aggregates (Layer 2)
+# --------------------------------------------------------------------------- #
+EXACT_AGGREGATES = "exact-aggregates"
+#: The exact-aggregates case's state on every Tier-1 engine, under its compliance-page id.
+EXACT_AGGREGATE_STATES: dict[str, tuple[Declared, ...]] = {EXACT_AGGREGATES: (PASS,)}
+EXACT_QUERY = "SELECT SUM(amount) AS s, MIN(amount) AS lo, MAX(amount) AS hi, AGG(total) AS t FROM ledger"
+EXACT_ROW = (sum(EXACT_AMOUNTS, Decimal(0)), min(EXACT_AMOUNTS), max(EXACT_AMOUNTS), sum(EXACT_AMOUNTS, Decimal(0)))
+
+
+def exact_aggregates_state(engine: str) -> Declared:
+    return expand(EXACT_AGGREGATES, EXACT_AGGREGATE_STATES[EXACT_AGGREGATES])[engine]
+
+
+def exact_problem(got: Sequence[Any], want: Sequence[Decimal]) -> str | None:
+    """Why ``got`` is not ``want`` as decimals, else None; a float fails whatever its value."""
+    if len(got) != len(want):
+        return f"expected {len(want)} cells, got {list(got)}"
+    for cell, expected in zip(got, want):
+        if type(cell) is not Decimal:
+            return f"expected the decimal {expected}, got the {type(cell).__name__} {cell!r}"
+        if cell != expected:
+            return f"expected {expected}, got {cell}"
+    return None
+
+
+async def check_exact_aggregates(engine: Any, *, conformance: str) -> None:
+    """``SUM``, ``MIN``, ``MAX`` and ``AGG`` over the ledger's amounts, each a decimal with every digit."""
+    response = await engine.execute_slayer_sql(EXACT_QUERY, conformance=conformance)
+    assert len(response.data) == 1, response.data
+    problem = exact_problem([response.data[0][column] for column in response.columns], EXACT_ROW)
+    assert problem is None, f"{problem}\n{response.sql}"
+
+
+# --------------------------------------------------------------------------- #
 # A mixed-case source column read through a relationship
 # --------------------------------------------------------------------------- #
 MIXED_CASE_QUERY = {
     "population": "invoice", "dimensions": ["customer.externalId"],
     "metrics": [{"metric": "count(customer.externalId)", "alias": "n"},
                 {"metric": "sum(invoice.totalAmount)", "alias": "total"}],
-    "filter": "customer.externalId <> 'EXT-9'",
+    "filters": ["customer.externalId <> 'EXT-9'"],
 }
 #: ``count`` runs over the customer rows, ``sum`` over the invoices.
 MIXED_CASE_ROWS = [("EXT-1", 1, 15), ("EXT-2", 1, 7)]
 ROOTED_QUERY = {"population": "customer", "dimensions": ["customer.externalId"],
                 "metrics": [{"metric": "count(customer.externalId)", "alias": "n"}],
-                "filter": "customer.externalId <> 'EXT-9'"}
+                "filters": ["customer.externalId <> 'EXT-9'"]}
 ROOTED_ROWS = [("EXT-1", 1), ("EXT-2", 1)]
+
+# --------------------------------------------------------------------------- #
+# Names that are not regular identifiers, over columns that are not either
+# --------------------------------------------------------------------------- #
+ODD_NAMES_QUERY = {
+    "dimensions": ['"Odd Orders"."select"'],
+    "metrics": ['sum("Odd Orders"."Order Total")', '"Odd Orders"."Total Revenue"', 'max("Odd Orders"."x.y")'],
+    "filters": ['"Odd Orders"."1st" > 0'],
+}
+ODD_NAMES_COLUMNS = ['"Odd Orders"."select"', '"Odd Orders"."Order Total_sum"', '"Odd Orders"."Total Revenue"',
+                     '"Odd Orders"."x.y_max"']
+#: ``1st > 0`` keeps o1, o3 (``a``) and o4 (``b``).
+ODD_NAMES_ROWS = [("a", 17, 17, 20), ("b", 3, 3, 6)]
 
 
 async def check_rows(engine: QueryRunner, query: dict[str, Any], want: list[tuple[Any, ...]], *,
@@ -308,3 +399,11 @@ async def check_rows(engine: QueryRunner, query: dict[str, Any], want: list[tupl
     got = [tuple(row[c] for c in response.columns) for row in response.data]
     problem = multiset_problem(got, want, engine=engine_name)
     assert problem is None, f"{problem}\n{response.sql}"
+
+
+async def check_named_rows(engine: QueryRunner, query: dict[str, Any], columns: list[str],
+                           want: list[tuple[Any, ...]], *, engine_name: str) -> None:
+    """``query``'s result keys are ``columns`` and its rows ``want``."""
+    response = await engine.execute(query)
+    assert list(response.columns) == columns, response.sql
+    await check_rows(engine, query, want, engine_name=engine_name)

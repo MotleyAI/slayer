@@ -101,10 +101,10 @@ async def seeded(storage: YAMLStorage) -> YAMLStorage:
         SlayerDataset(
             name="orders",
             data_source="mydb",
-            sql_table="orders",
+            source="orders",
             fields=[
                 DatasetField(
-                    name="id", expression="id", datatype=DataType.FLOAT, primary_key=True
+                    name="id", expression="id", datatype=DataType.FLOAT
                 ),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
@@ -113,7 +113,7 @@ async def seeded(storage: YAMLStorage) -> YAMLStorage:
                     expression="customer_id",
                     datatype=DataType.FLOAT,
                 ),
-            ],
+            ], primary_key=['id'],
             metrics=[DatasetMetric(expression="sum(amount) / count(*)", name="aov")],
             aggregations=[
                 Aggregation(
@@ -133,26 +133,26 @@ async def seeded(storage: YAMLStorage) -> YAMLStorage:
         SlayerDataset(
             name="customers",
             data_source="mydb",
-            sql_table="customers",
+            source="customers",
             fields=[
                 DatasetField(
-                    name="id", expression="id", datatype=DataType.FLOAT, primary_key=True
+                    name="id", expression="id", datatype=DataType.FLOAT
                 ),
                 DatasetField(name="name", expression="name", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         )
     )
     await storage.save_dataset(
         SlayerDataset(
             name="invoices",
             data_source="mydb",
-            sql_table="invoices",
+            source="invoices",
             fields=[
                 DatasetField(
-                    name="id", expression="id", datatype=DataType.FLOAT, primary_key=True
+                    name="id", expression="id", datatype=DataType.FLOAT
                 ),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
     )
     await storage.set_datasource_priority(["mydb", "other"])
@@ -280,7 +280,7 @@ class TestSaveMemoryQuery:
             population="orders",
             dimensions=[QueryDimension(field="orders.status")],
             metrics=[QueryMetric(metric="sum(orders.amount)")],
-            filter=["orders.status = 'paid'"],
+            filters=["orders.status = 'paid'"],
         )
         result = await _call(
             mcp_server,

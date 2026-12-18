@@ -293,7 +293,7 @@
       "metric": "sum(amount)"
      }
     ],
-    "filter": [
+    "filters": [
      "status = '{v}'"
     ],
     "variables": {
@@ -519,7 +519,7 @@
       "metric": "sum(amount)"
      }
     ],
-    "filter": [
+    "filters": [
      "region = '{region}'"
     ],
     "variables": {
@@ -550,7 +550,7 @@
       "metric": "sum(amount)"
      }
     ],
-    "filter": [
+    "filters": [
      "status = '{status}'"
     ],
     "variables": {
@@ -865,7 +865,7 @@
       "metric": "sum(amount)"
      }
     ],
-    "filter": [
+    "filters": [
      "region in ({regions})"
     ],
     "variables": {
@@ -901,7 +901,7 @@
       "metric": "sum(amount)"
      }
     ],
-    "filter": [
+    "filters": [
      "region in ({regions})"
     ],
     "variables": {
@@ -936,7 +936,7 @@
       "metric": "sum(amount)"
      }
     ],
-    "filter": [
+    "filters": [
      "region not in ({regions})"
     ],
     "variables": {
@@ -972,7 +972,7 @@
       "metric": "sum(amount)"
      }
     ],
-    "filter": [
+    "filters": [
      "region in ({regions})"
     ],
     "variables": {
@@ -1008,7 +1008,7 @@
       "metric": "sum(amount)"
      }
     ],
-    "filter": [
+    "filters": [
      "status in ({statuses})"
     ],
     "variables": {

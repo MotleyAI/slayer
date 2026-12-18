@@ -9,10 +9,10 @@ Scenarios use the table `orders(id, status, state, amount, tags)` of `importers/
 
 ### Requirement: A field is defined by one expression
 
-A field SHALL be defined by one key, `expression`: an object with a portable `sql` string, a `dialects` list of `{dialect, expression}` entries, or both, and no other key. A plain string SHALL be accepted as shorthand for `{sql: <string>}`. A dataset SHALL be stored and returned with each `expression` exactly as written, shorthand or object, with every entry kept. A field with no `expression` SHALL read the source column of its own name.
+A field SHALL be defined by one key, `expression`: an object with a portable `sql` string, a `nonportable_dialects` list of `{dialect, expression}` entries, or both, and no other key. A plain string SHALL be accepted as shorthand for `{sql: <string>}`. A dataset SHALL be stored and returned with each `expression` exactly as written, shorthand or object, with every entry kept. A field with no `expression` SHALL read the source column of its own name.
 
 #### Scenario: Shorthand and object are stored as written
-- **WHEN** dataset `orders` declares field `double` with `expression: "amount * 2"` and field `triple` with `expression: {sql: "amount * 3", dialects: [{dialect: SNOWFLAKE, expression: "amount * 3"}]}`, and is saved and loaded
+- **WHEN** dataset `orders` declares field `double` with `expression: "amount * 2"` and field `triple` with `expression: {sql: "amount * 3", nonportable_dialects: [{dialect: SNOWFLAKE, expression: "amount * 3"}]}`, and is saved and loaded
 - **THEN** `double`'s expression is the string `amount * 2`, `triple`'s is the same object with its `SNOWFLAKE` entry, and querying them returns 20, 40, 10 and 30, 60, 15
 
 #### Scenario: A field without an expression
@@ -25,15 +25,15 @@ A field SHALL be defined by one key, `expression`: an object with a portable `sq
 
 ### Requirement: The datasource's own dialect entry runs first
 
-On a datasource, a field SHALL run the `dialects` entry whose dialect is the datasource's own; without one, it SHALL run its portable `sql`, or else an `OSSIE_SQL_2026` entry. A datasource's own dialect is named by its Ossie token (the datasource type's SQL dialect name, upper-cased), and dialect tokens SHALL be compared case-insensitively. Entries for other dialects SHALL be kept and SHALL never run. A field with two entries for the datasource's dialect, or with no form it can run there, SHALL be refused with a typed error naming the field and the dialects it carries.
+On a datasource, a field SHALL run the `nonportable_dialects` entry whose dialect is the datasource's own; without one, it SHALL run its portable `sql`. A datasource's own dialect is named by its Ossie token (the datasource type's SQL dialect name, upper-cased), and dialect tokens SHALL be compared case-insensitively. Entries for other dialects, `OSSIE_SQL_2026` included, SHALL be kept as written and SHALL never run, except as a document's load translates them (`models/semantic-model-documents` › Every construct the 1.x importer converted keeps its meaning natively). A field with two entries for the datasource's dialect, or with no form it can run there, SHALL be refused with a typed error naming the field and the dialects it carries; when its only form is an `OSSIE_SQL_2026` entry, the error SHALL say to write that text in `sql`.
 
 #### Scenario: The datasource-dialect entry wins
-- **WHEN** field `n` is `{sql: "amount * 2", dialects: [{dialect: DUCKDB, expression: "amount * 3"}]}`
+- **WHEN** field `n` is `{sql: "amount * 2", nonportable_dialects: [{dialect: DUCKDB, expression: "amount * 3"}]}`
 - **THEN** on DuckDB querying `n` returns 30, 60 and 15, and on SQLite it returns 20, 40 and 10
 
 #### Scenario: An Ossie dialect entry stands in for sql
-- **WHEN** field `n`'s only entry is `{dialect: OSSIE_SQL_2026, expression: "amount * 2"}`
-- **THEN** on SQLite and DuckDB querying `n` returns 20, 40 and 10
+- **WHEN** field `n`'s only entry is `{dialect: OSSIE_SQL_2026, expression: "amount * 2"}`, once in a stored document and once saved through the dataset tools on a DuckDB datasource
+- **THEN** the document's field runs only by the load's translation, so on SQLite and DuckDB querying `n` returns 20, 40 and 10, while the save through the dataset tools is refused with a typed error naming `n` and `OSSIE_SQL_2026` and saying to write the text in `sql`
 
 #### Scenario: A token matches whatever its case
 - **WHEN** field `n`'s only entry is `{dialect: duckdb, expression: "amount + 1"}`
@@ -49,14 +49,14 @@ On a datasource, a field SHALL run the `dialects` entry whose dialect is the dat
 
 ### Requirement: Portable sql has Ossie's meaning; a dialect entry is the database's own SQL
 
-A field's portable `sql` (or `OSSIE_SQL_2026` entry) SHALL be read as Mode B and SHALL mean the same on every dialect, with Ossie's numerics: `/` is true division and two-argument `ROUND` breaks ties away from zero. A datasource-dialect entry SHALL reach the database verbatim, apart from name resolution, and SHALL parse as exactly one SQL expression: a statement or several SHALL be refused when the field is constructed, with a typed error naming the field. A variable in a dialect entry SHALL bind only as a literal, as in every Mode-A surface.
+A field's portable `sql` SHALL be read as Mode B and SHALL mean the same on every dialect, with Ossie's numerics: `/` is true division and two-argument `ROUND` breaks ties away from zero. A datasource-dialect entry SHALL reach the database verbatim, apart from name resolution, and SHALL parse as exactly one SQL expression: a statement or several SHALL be refused when the field is constructed, with a typed error naming the field. A variable in a dialect entry SHALL bind only as a literal, as in every Mode-A surface.
 
 #### Scenario: True division in portable sql
 - **WHEN** field `q` is `expression: "amount / 4"`
 - **THEN** on SQLite and DuckDB querying `q` returns 2.5, 5 and 1.25
 
 #### Scenario: The database's division in a dialect entry
-- **WHEN** field `q` is `{dialects: [{dialect: SQLITE, expression: "amount / 4"}]}`
+- **WHEN** field `q` is `{nonportable_dialects: [{dialect: SQLITE, expression: "amount / 4"}]}`
 - **THEN** on SQLite querying `q` returns 2, 5 and 1
 
 #### Scenario: A statement is refused
@@ -100,7 +100,7 @@ In a field's `expression`, a field's `filter` and a dataset's `filters`, a bare 
 - **THEN** the save is refused with the circular-definition error naming `status`
 
 #### Scenario: A subquery in a dialect entry is left as written
-- **WHEN** field `amount` is `expression: "amount * 2"` and field `min_amount` is `{dialects: [{dialect: DUCKDB, expression: "(SELECT MIN(o.amount) FROM orders o)"}]}`
+- **WHEN** field `amount` is `expression: "amount * 2"` and field `min_amount` is `{nonportable_dialects: [{dialect: DUCKDB, expression: "(SELECT MIN(o.amount) FROM orders o)"}]}`
 - **THEN** on DuckDB `min_amount` returns 5 on every row
 
 #### Scenario: An unknown qualifier is left verbatim
@@ -120,12 +120,12 @@ A dotted path in a field's `expression` or `filter`, a dataset's `filters` or a 
 - **THEN** the save is refused with the fanning-hop error naming the field, the reference and the hop
 
 #### Scenario: A cycle through both forms
-- **WHEN** field `a` is `expression: "orders.b + 1"` and field `b` is `{dialects: [{dialect: DUCKDB, expression: "orders.a * 2"}]}`
+- **WHEN** field `a` is `expression: "orders.b + 1"` and field `b` is `{nonportable_dialects: [{dialect: DUCKDB, expression: "orders.a * 2"}]}`
 - **THEN** saving the dataset on DuckDB is refused with the circular-definition error, and a stored copy of it is refused at query time with the same error
 
 ### Requirement: A physical reader is a bare source column without a filter
 
-A field SHALL be a physical reader of a source column when the form it runs is that column's bare name, quoted or not, and it carries no `filter`. Relationship keys, schema drift and live type refinement SHALL treat exactly the physical readers as base fields and SHALL compare each by the source column it reads.
+A field SHALL be a physical reader of a source column when the form it runs is that column's bare name, quoted or not, and it carries no `filter`. A quoted name SHALL be any name the database holds, including one with spaces, dots, a leading digit or a double quote written twice, and SHALL read the column spelled exactly so. Relationship keys, schema drift and live type refinement SHALL treat exactly the physical readers as base fields and SHALL compare each by the source column it reads. An expression over such columns, in a field's portable `sql`, a dialect entry, a `filter` or a dataset's `filters`, SHALL evaluate.
 
 #### Scenario: A renamed reader is a base field
 - **WHEN** field `customer_id` is `expression: cust_fk`
@@ -134,6 +134,22 @@ A field SHALL be a physical reader of a source column when the form it runs is t
 #### Scenario: A filtered reader is not a base field
 - **WHEN** field `paid_amount` is `expression: amount` with `filter: "status = 'paid'"`
 - **THEN** a relationship keyed on `paid_amount` is refused with the join-key error
+
+#### Scenario: A quoted non-regular column is a base field
+- **WHEN** fields `total`, `first` and `xy` are `expression: '"Order Total"'`, `'"1st"'` and `'"x.y"'` over a table with those columns
+- **THEN** each is a physical reader, a query summing `total` returns the column's sum on DuckDB and on SQLite, and drift checks each column by its exact name
+
+#### Scenario: A relationship keyed on a quoted column
+- **WHEN** field `Customer Id` of `orders` is `expression: '"Customer Id"'` and a relationship to `customers` is keyed on it
+- **THEN** the dataset saves, and a query grouping orders by `customers.region` joins on the source column `Customer Id`
+
+#### Scenario: An expression over quoted columns
+- **WHEN** field `gross` is `expression: '"Order Total" * (1 + "tax.rate")'` with `filter: '"1st" > 0'`
+- **THEN** a query summing `gross` returns the hand-computed value on DuckDB and on SQLite
+
+#### Scenario: A dialect entry reading a quoted column
+- **WHEN** field `total` is `{nonportable_dialects: [{dialect: DUCKDB, expression: '"Order Total"'}]}`
+- **THEN** on DuckDB it is a physical reader of `Order Total`
 
 ### Requirement: Source columns in portable sql are typed
 
@@ -145,18 +161,18 @@ In a field's portable `sql`, a source column SHALL take the field's declared `da
 
 ### Requirement: A metric is defined by one expression
 
-A metric's `expression` SHALL be a string or the same object as a field's, stored as written. Only its portable `sql`, or else an `OSSIE_SQL_2026` entry, SHALL be evaluated; an entry for the datasource's own dialect SHALL be refused at save with a typed error naming the metric and saying to use `sql`, and entries for other dialects SHALL be kept and never run. In a metric's expression a bare name SHALL be a field, or a saved metric; `source.<name>` SHALL read the dataset's source column, unless the dataset declares a field named `source`; dotted paths SHALL keep their meaning.
+A metric's `expression` SHALL be a string or the same object as a field's, stored as written. Only its portable `sql` SHALL be evaluated; an entry for the datasource's own dialect SHALL be refused at save with a typed error naming the metric and saying to use `sql`, and entries for other dialects, `OSSIE_SQL_2026` included, SHALL be kept as written and never run, except as a document's load translates them (`models/semantic-model-documents` › Every construct the 1.x importer converted keeps its meaning natively). In a metric's expression a bare name SHALL be a field, or a saved metric; `source.<name>` SHALL read the dataset's source column, unless the dataset declares a field named `source`; dotted paths SHALL keep their meaning.
 
 #### Scenario: The source qualifier past a renamed field
 - **WHEN** field `status` is `expression: state`, metric `paid_rows` is `count(*) FILTER (WHERE source.status = 'paid')` and metric `paid_state` is `count(*) FILTER (WHERE status = 'paid')`
 - **THEN** `paid_rows` returns 2 and `paid_state` returns 1
 
 #### Scenario: A metric's own-dialect entry is refused
-- **WHEN** metric `p` is `{sql: "sum(amount)", dialects: [{dialect: DUCKDB, expression: "sum(amount)"}]}` and the dataset is saved on DuckDB
+- **WHEN** metric `p` is `{sql: "sum(amount)", nonportable_dialects: [{dialect: DUCKDB, expression: "sum(amount)"}]}` and the dataset is saved on DuckDB
 - **THEN** the save is refused with a typed error naming `p`
 
 #### Scenario: Another dialect's entry is kept
-- **WHEN** metric `p` is `{sql: "sum(amount)", dialects: [{dialect: SNOWFLAKE, expression: "SUM(amount)"}]}`
+- **WHEN** metric `p` is `{sql: "sum(amount)", nonportable_dialects: [{dialect: SNOWFLAKE, expression: "SUM(amount)"}]}`
 - **THEN** on DuckDB `p` returns 35, and the stored metric keeps the `SNOWFLAKE` entry
 
 ### Requirement: Dialect-dependent checks run where the dialect is known
@@ -169,7 +185,7 @@ The checks that need the datasource's dialect (which form runs, two entries for 
 
 ### Requirement: A field's sql converts to its expression
 
-A field given with `sql` SHALL be converted to its `expression`, with exactly one `FutureWarning` and one `deprecated_input` warning per input document naming `sql`, `expression` and SLayer 3.0. A bare or double-quoted identifier SHALL become the shorthand string of that identifier, unless today it reads a sibling field, in which case it SHALL become the shorthand string of that field's path from the dataset (`<dataset>.<field>`). Any other text SHALL become the one `dialects` entry for the dataset's datasource's own dialect, verbatim except that each bare name that today reads a sibling field is written as that field's path from the dataset; dotted names SHALL stay as written. Values SHALL be unchanged. A field given both `sql` and `expression` SHALL be refused with a typed error naming both.
+A field given with `sql` SHALL be converted to its `expression`, with exactly one `FutureWarning` and one `deprecated_input` warning per input document naming `sql`, `expression` and SLayer 3.0. A bare or double-quoted identifier SHALL become the shorthand string of that identifier, unless today it reads a sibling field, in which case it SHALL become the shorthand string of that field's path from the dataset (`<dataset>.<field>`). Any other text SHALL become the one `nonportable_dialects` entry for the dataset's datasource's own dialect, verbatim except that each bare name that today reads a sibling field is written as that field's path from the dataset; dotted names SHALL stay as written. Values SHALL be unchanged. A field given both `sql` and `expression` SHALL be refused with a typed error naming both.
 
 #### Scenario: A bare column
 - **WHEN** a field is submitted as `{name: total, sql: amount}`
@@ -181,7 +197,7 @@ A field given with `sql` SHALL be converted to its `expression`, with exactly on
 
 #### Scenario: A sibling reference is qualified
 - **WHEN** dataset `orders` on a DuckDB datasource is submitted with fields `doubled` (`sql: "amount * 2"`) and `ratio` (`sql: "doubled / 4"`)
-- **THEN** `ratio` is stored as `{dialects: [{dialect: DUCKDB, expression: "orders.doubled / 4"}]}` and returns the values the `sql` spelling returned
+- **THEN** `ratio` is stored as `{nonportable_dialects: [{dialect: DUCKDB, expression: "orders.doubled / 4"}]}` and returns the values the `sql` spelling returned
 
 #### Scenario: Both keys are refused
 - **WHEN** a field carries `sql: amount` and `expression: amount`
@@ -193,7 +209,7 @@ When a field's `sql` needs a dialect entry and the datasource's dialect is not k
 
 #### Scenario: Constructed in Python
 - **WHEN** a field is constructed in Python with `sql="amount * 2"` and its dataset is saved through the engine on a DuckDB datasource
-- **THEN** one `FutureWarning` is emitted at construction, the stored field is `{dialects: [{dialect: DUCKDB, expression: "amount * 2"}]}`, and querying it returns 20, 40 and 10
+- **THEN** one `FutureWarning` is emitted at construction, the stored field is `{nonportable_dialects: [{dialect: DUCKDB, expression: "amount * 2"}]}`, and querying it returns 20, 40 and 10
 
 #### Scenario: Saved where no dialect is known
 - **WHEN** the same dataset is saved to a store that holds no datasource config
@@ -201,7 +217,7 @@ When a field's `sql` needs a dialect entry and the datasource's dialect is not k
 
 ### Requirement: A windowed field is a column of its dataset
 
-A field whose runnable definition — the dialect entry run on the datasource, else its portable `sql` or `OSSIE_SQL_2026` entry — contains a window function (a **windowed field**) SHALL be computed over its dataset's rows, the rows passing the dataset's `filters` and the session policy, before any join, query filter or aggregation reads it; and SHALL then be read as a column of that dataset in every position: dimension, time dimension, aggregation source, inside `FILTER (WHERE …)` and `CASE`, partition key, ranking key, order key of a grouped or raw-row query, query filter, relationship key, and inside other fields' definitions. Its value SHALL NOT depend on the query's filters, on which dataset roots the query, or on the joins that reach it. A field whose definition reads a windowed field SHALL read its computed value; a window over a windowed field SHALL be computed over the computed values; a window reading a to-one joined field SHALL read that field's value for each of its dataset's rows. A windowed field's own `filter` SHALL mask its computed value. A window function appearing only inside a string literal SHALL NOT make a field windowed. Every position SHALL return the values it returns when the field is a stored column holding the computed values. A portable windowed field SHALL be read as `queries/window-functions` defines, and SHALL be saved through the engine and through the storage backend alike; a windowed field of a semantic-model document SHALL load without a warning and SHALL be evaluated.
+A field whose runnable definition — the dialect entry run on the datasource, else its portable `sql`, else the form a document's load translates it to — contains a window function (a **windowed field**) SHALL be computed over its dataset's rows, the rows passing the dataset's `filters` and the session policy, before any join, query filter or aggregation reads it; and SHALL then be read as a column of that dataset in every position: dimension, time dimension, aggregation source, inside `FILTER (WHERE …)` and `CASE`, partition key, ranking key, order key of a grouped or raw-row query, query filter, relationship key, and inside other fields' definitions. Its value SHALL NOT depend on the query's filters, on which dataset roots the query, or on the joins that reach it. A field whose definition reads a windowed field SHALL read its computed value; a window over a windowed field SHALL be computed over the computed values; a window reading a to-one joined field SHALL read that field's value for each of its dataset's rows. A windowed field's own `filter` SHALL mask its computed value. A window function appearing only inside a string literal SHALL NOT make a field windowed. Every position SHALL return the values it returns when the field is a stored column holding the computed values. A portable windowed field SHALL be read as `queries/window-functions` defines, and SHALL be saved through the engine and through the storage backend alike; a windowed field of a semantic-model document SHALL load without a warning and SHALL be evaluated.
 
 Scenarios use `orders(id, region, amount, ordered_at, customer_id)` with rows `(1, EU, 10, 2024-01-01, 1)`, `(2, EU, 20, 2024-01-02, 1)`, `(3, EU, 30, 2024-01-03, 2)`, `(4, US, 40, 2024-01-01, 2)`, `(5, US, 50, 2024-01-02, 3)`, `(6, US, 60, 2024-01-03, 3)`, `(7, AS, 70, 2024-01-01, 1)` and `customers(id, tier)` with rows `(1, gold)`, `(2, silver)`, `(3, gold)`, dataset `orders` joining `customers` many-to-one on `customer_id`. Field `orders.rn` is the dialect entry `ROW_NUMBER() OVER (PARTITION BY region ORDER BY ordered_at)`, so orders `1` to `7` have `rn` `1, 2, 3, 1, 2, 3, 1`. Every scenario holds on SQLite and on DuckDB.
 
@@ -303,3 +319,29 @@ A source column read through a relationship — as a dimension, in a filter, or 
 #### Scenario: Every Tier-1 dialect agrees
 - **WHEN** the same query runs on each Tier-1 database
 - **THEN** it returns the same rows on every one
+
+### Requirement: dialects is a deprecated spelling of nonportable_dialects
+An expression given with the key `dialects` SHALL be read as the same expression with `nonportable_dialects`, wherever a dataset, a field, a metric or a semantic-model document is given as fresh input, with exactly one `FutureWarning` and one `deprecated_input` warning per input document naming `dialects`, `nonportable_dialects` and SLayer 3.0. An expression carrying both keys SHALL be refused with a typed error naming both. Every expression SLayer stores, returns or exports SHALL spell the key `nonportable_dialects`. Stored input upgrades per `models/stored-upgrade` › Stored dialects keys are renamed, and `slayer import-osi` per `importers/osi-import` › The earlier dialects key keeps importing. The root-level `dialects` declaration of an earlier document shape is a different key and SHALL be unaffected.
+
+#### Scenario: A fresh dataset with the old key
+- **WHEN** a dataset is saved with the field `ratio` given as `{dialects: [{dialect: DUCKDB, expression: "amount / qty"}]}`
+- **THEN** one `FutureWarning` is emitted naming `dialects` and `nonportable_dialects`, the stored field is `{nonportable_dialects: [{dialect: DUCKDB, expression: "amount / qty"}]}`, and it returns the values the old spelling returned
+
+#### Scenario: A fresh document with the old key
+- **WHEN** a semantic-model document whose metric expression is `{dialects: [{dialect: ANSI_SQL, expression: "SUM(orders.amount)"}]}` is created through SLayer
+- **THEN** the stored document spells that key `nonportable_dialects`, the response carries one `deprecated_input` warning, and the metric evaluates
+
+#### Scenario: Both keys are refused
+- **WHEN** a field's expression carries both `dialects` and `nonportable_dialects`
+- **THEN** the save fails with a typed error naming both keys
+
+### Requirement: A field that cannot be resolved fails only its readers
+A stored field whose definition cannot be resolved for the datasource SHALL fail every query that reads it, with a typed error naming the field and the reason, and SHALL NOT fail any other query: one on its own dataset that does not read it, or one on a dataset related to it in either direction. A save that adds or changes such a definition SHALL keep being refused (`models/save-validation`).
+
+#### Scenario: A sibling field still queries
+- **WHEN** a stored dataset `orders` has a field `bad` whose definition cannot be resolved, beside a field `amount`
+- **THEN** a query of `sum(orders.amount)` succeeds, and a query reading `orders.bad` fails with the typed error naming `bad`
+
+#### Scenario: A related dataset still queries
+- **WHEN** that `orders` has a relationship to `customers`
+- **THEN** a query selecting `customers.region` alone succeeds, and so does a query grouping `sum(orders.amount)` by `customers.region`

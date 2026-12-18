@@ -144,12 +144,12 @@ class TestMultiDialectGeneration:
         gen = SQLGenerator(dialect=dialect)
         model = SlayerDataset(
             name="orders",
-            sql_table="public.orders",
+            source="public.orders",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="ordered_on", expression="ordered_on", datatype=DataType.DATE),
-            ],
+            ], primary_key=['id'],
         )
         sql = await _generate(
             gen,
@@ -656,7 +656,7 @@ class TestStringHygieneDialectTranslation:
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="count(orders.*)")],
-            filter=["lower(orders.status) = 'active'"],
+            filters=["lower(orders.status) = 'active'"],
         )
         sql = await _generate(
             generator=SQLGenerator(dialect=dialect),
@@ -682,7 +682,7 @@ class TestStringHygieneDialectTranslation:
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="count(orders.*)")],
-            filter=["instr(orders.status, ',') > 0"],
+            filters=["instr(orders.status, ',') > 0"],
         )
         sql = await _generate(
             generator=SQLGenerator(dialect=dialect),
@@ -707,7 +707,7 @@ class TestStringHygieneDialectTranslation:
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="count(orders.*)")],
-            filter=["substr(orders.status, 1, 5) = 'abcde'"],
+            filters=["substr(orders.status, 1, 5) = 'abcde'"],
         )
         sql = await _generate(
             generator=SQLGenerator(dialect=dialect),
@@ -733,7 +733,7 @@ class TestStringHygieneDialectTranslation:
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="count(orders.*)")],
-            filter=["orders.status || orders.status = 'foo'"],
+            filters=["orders.status || orders.status = 'foo'"],
         )
         sql = await _generate(
             generator=SQLGenerator(dialect=dialect),

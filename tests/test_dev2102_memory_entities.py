@@ -21,29 +21,29 @@ async def storage(tmp_path: Path) -> AsyncIterator[StorageBackend]:
     s = YAMLStorage(base_dir=str(tmp_path))
     await s.save_datasource(DatasourceConfig(name="mydb", type="postgres", host="x"))
     await s.save_dataset(SlayerDataset(
-        name="orders", data_source="mydb", sql_table="orders",
+        name="orders", data_source="mydb", source="orders",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
             DatasetField(name="ship_region_id", expression="ship_region_id", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
     ))
     await s.save_dataset(SlayerDataset(
-        name="customers", data_source="mydb", sql_table="customers",
+        name="customers", data_source="mydb", source="customers",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="name", expression="name", datatype=DataType.STRING),
             DatasetField(name="region_id", expression="region_id", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     ))
     await s.save_dataset(SlayerDataset(
-        name="regions", data_source="mydb", sql_table="regions",
+        name="regions", data_source="mydb", source="regions",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="name", expression="name", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     ))
     yield s
 
@@ -203,9 +203,9 @@ async def named_storage(storage: StorageBackend) -> StorageBackend:
     }))
     await storage.save_datasource(DatasourceConfig(name="otherdb", type="postgres", host="y"))
     await storage.save_dataset(SlayerDataset(
-        name="regions", data_source="otherdb", sql_table="regions",
-        fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
-                 DatasetField(name="name", expression="name", datatype=DataType.STRING)],
+        name="regions", data_source="otherdb", source="regions",
+        fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
+                 DatasetField(name="name", expression="name", datatype=DataType.STRING)], primary_key=['id'],
     ))
     await storage.set_datasource_priority(["otherdb", "mydb"])
     return storage
@@ -260,16 +260,16 @@ async def cased_storage(tmp_path: Path) -> AsyncIterator[StorageBackend]:
     s = YAMLStorage(base_dir=str(tmp_path / "cased"))
     await s.save_datasource(DatasourceConfig(name="mydb", type="postgres", host="x"))
     await s.save_dataset(SlayerDataset(
-        name="Orders", data_source="mydb", sql_table="orders",
-        fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+        name="Orders", data_source="mydb", source="orders",
+        fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                  DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-                 DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT)],
+                 DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT)], primary_key=['id'],
         relationships=[DatasetRelationship(to="Customers", from_columns=["customer_id"], to_columns=["id"])],
     ))
     await s.save_dataset(SlayerDataset(
-        name="Customers", data_source="mydb", sql_table="customers",
-        fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
-                 DatasetField(name="name", expression="name", datatype=DataType.STRING)],
+        name="Customers", data_source="mydb", source="customers",
+        fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
+                 DatasetField(name="name", expression="name", datatype=DataType.STRING)], primary_key=['id'],
     ))
     yield s
 

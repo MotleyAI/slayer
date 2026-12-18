@@ -119,9 +119,9 @@ class TestRecommendRootModel:
         # bidirectional graph makes every dataset a valid root.
         def leaf(name: str, extra: str, joins=None) -> SlayerDataset:
             return SlayerDataset(
-                name=name, data_source="test", sql_table=name,
-                fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                         DatasetField(name=extra, datatype=DataType.STRING)],
+                name=name, data_source="test", source=name,
+                fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                         DatasetField(name=extra, datatype=DataType.STRING)], primary_key=['id'],
                 relationships=joins or [],
             )
         models = [
@@ -144,12 +144,12 @@ class TestPeerLoadsAreConcurrent:
         col = [DatasetField(name="id", datatype=DataType.FLOAT)]
         peers = {
             f"m{i}": SlayerDataset(
-                name=f"m{i}", sql_table=f"m{i}", data_source="db", fields=col,
+                name=f"m{i}", source=f"m{i}", data_source="db", fields=col,
             )
             for i in range(12)
         }
         root = SlayerDataset(
-            name="root", sql_table="root", data_source="db", fields=col,
+            name="root", source="root", data_source="db", fields=col,
         )
 
         class _SlowStorage:

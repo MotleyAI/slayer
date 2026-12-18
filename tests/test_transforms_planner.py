@@ -63,14 +63,14 @@ def _orders_dataset() -> SlayerDataset:
     return SlayerDataset(
         name="orders",
         data_source="prod",
-        sql_table="orders",
+        source="orders",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT),
             DatasetField(name="region", datatype=DataType.STRING),
             DatasetField(name="created_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
     )
 
 

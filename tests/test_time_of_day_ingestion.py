@@ -181,10 +181,10 @@ class TestDrift:
         datasource = _duckdb(tmp_path, DDL, "INSERT INTO clocks VALUES (1, '09:30:00', NULL, 'a')")
         storage = YAMLStorage(base_dir=str(tmp_path / "store"))
         await storage.save_datasource(datasource)
-        fields = [DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), _authored("opens", opens),
+        fields = [DatasetField(name="id", datatype=DataType.INTEGER), _authored("opens", opens),
                   _authored("zoned", DataType.STRING), DatasetField(name="label", datatype=DataType.STRING)]
-        await storage.save_dataset(SlayerDataset(name="clocks", sql_table="clocks", data_source="d", fields=fields))
-        await storage.save_dataset(SlayerDataset(name="clocks_sql", sql="SELECT id, opens FROM clocks",
+        await storage.save_dataset(SlayerDataset(name="clocks", source="clocks", data_source="d", fields=fields, primary_key=['id']))
+        await storage.save_dataset(SlayerDataset(name="clocks_sql", source="SELECT id, opens FROM clocks",
                                                  data_source="d", fields=fields[:2]))
         return datasource, storage
 

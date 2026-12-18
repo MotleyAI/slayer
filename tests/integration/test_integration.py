@@ -111,11 +111,11 @@ async def integration_env(tmp_path) -> SlayerQueryEngine:
     # -- Orders dataset --
     orders_model = SlayerDataset(
         name="orders",
-        sql_table="orders",
+        source="orders",
         data_source="test_sqlite",
         default_time_dimension="created_at",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
             DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
             DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
@@ -123,21 +123,21 @@ async def integration_env(tmp_path) -> SlayerQueryEngine:
 
             DatasetField(name="total_amount", expression="amount", datatype=DataType.FLOAT),
             DatasetField(name="latest_amount", expression="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
     await storage.save_dataset(orders_model)
 
     # -- Customers dataset --
     customers_model = SlayerDataset(
         name="customers",
-        sql_table="customers",
+        source="customers",
         data_source="test_sqlite",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="name", expression="name", datatype=DataType.STRING),
             DatasetField(name="region", expression="region", datatype=DataType.STRING),
 
-        ],
+        ], primary_key=['id'],
     )
     await storage.save_dataset(customers_model)
 
@@ -228,7 +228,7 @@ async def test_filter_equals(integration_env):
     query = SlayerQuery(
         population="orders",
         metrics=[QueryMetric(metric="count(orders.*)")],
-        filter=["orders.status == 'completed'"],
+        filters=["orders.status == 'completed'"],
     )
     response = await engine.execute(query)
 
@@ -243,7 +243,7 @@ async def test_filter_gt(integration_env):
     query = SlayerQuery(
         population="orders",
         metrics=[QueryMetric(metric="count(orders.*)")],
-        filter=["orders.amount > 50"],
+        filters=["orders.amount > 50"],
     )
     response = await engine.execute(query)
 
@@ -264,7 +264,7 @@ async def test_filter_in_tuple(integration_env):
     query = SlayerQuery(
         population="orders",
         metrics=[QueryMetric(metric="count(orders.*)")],
-        filter=["orders.status in ('completed', 'pending')"],
+        filters=["orders.status in ('completed', 'pending')"],
     )
     response = await engine.execute(query)
 
@@ -283,7 +283,7 @@ async def test_filter_not_in_tuple(integration_env):
     query = SlayerQuery(
         population="orders",
         metrics=[QueryMetric(metric="count(orders.*)")],
-        filter=["orders.status not in ('cancelled',)"],
+        filters=["orders.status not in ('cancelled',)"],
     )
     response = await engine.execute(query)
 
@@ -522,7 +522,7 @@ async def test_consecutive_periods_comparison_is_filterable(integration_env):
             granularity=TimeGranularity.MONTH,
         )],
         metrics=[QueryMetric(metric="sum(orders.total_amount)")],
-        filter=["consecutive_periods(sum(orders.total_amount) > 0) >= 2"],
+        filters=["consecutive_periods(sum(orders.total_amount) > 0) >= 2"],
         order=[OrderItem(field="orders.created_at", direction="asc")],
     )
     response = await engine.execute(query)
@@ -573,7 +573,7 @@ async def test_time_shift_default_granularity_calendar(integration_env):
             QueryMetric(metric="time_shift(sum(orders.total_amount), -2)", alias="prev2"),
             QueryMetric(metric="time_shift(sum(orders.total_amount), 1)", alias="next"),
         ],
-        filter=["orders.status == 'completed'"],
+        filters=["orders.status == 'completed'"],
         order=[OrderItem(field="orders.created_at", direction="asc")],
     )
     response = await engine.execute(query)
@@ -819,7 +819,7 @@ async def test_post_filter_on_change(integration_env):
             QueryMetric(metric="sum(orders.total_amount)"),
             QueryMetric(metric="change(sum(orders.total_amount))", alias="amount_change"),
         ],
-        filter=["amount_change < 0"],
+        filters=["amount_change < 0"],
         order=[OrderItem(field="orders.created_at", direction="asc")],
     )
     response = await engine.execute(query)
@@ -851,7 +851,7 @@ async def test_post_filter_with_base_filter(integration_env):
             QueryMetric(metric="sum(orders.total_amount)"),
             QueryMetric(metric="change(sum(orders.total_amount))", alias="amount_change"),
         ],
-        filter=["orders.status != 'cancelled'", "amount_change > 0"],
+        filters=["orders.status != 'cancelled'", "amount_change > 0"],
         order=[OrderItem(field="orders.created_at", direction="asc")],
     )
     response = await engine.execute(query)
@@ -875,7 +875,7 @@ async def test_inline_transform_filter(integration_env):
             granularity=TimeGranularity.MONTH,
         )],
         metrics=[QueryMetric(metric="sum(orders.total_amount)")],
-        filter=["change(sum(orders.total_amount)) < 0"],
+        filters=["change(sum(orders.total_amount)) < 0"],
         order=[OrderItem(field="orders.created_at", direction="asc")],
     )
     response = await engine.execute(query)
@@ -899,7 +899,7 @@ async def test_inline_last_change_filter(integration_env):
             granularity=TimeGranularity.MONTH,
         )],
         metrics=[QueryMetric(metric="sum(orders.total_amount)")],
-        filter=["last(change(sum(orders.total_amount))) > 0"],
+        filters=["last(change(sum(orders.total_amount))) > 0"],
         order=[OrderItem(field="orders.created_at", direction="asc")],
     )
     response = await engine.execute(query)
@@ -915,7 +915,7 @@ async def test_inline_last_change_filter(integration_env):
             granularity=TimeGranularity.MONTH,
         )],
         metrics=[QueryMetric(metric="sum(orders.total_amount)")],
-        filter=["last(change(sum(orders.total_amount))) < 0"],
+        filters=["last(change(sum(orders.total_amount))) < 0"],
         order=[OrderItem(field="orders.created_at", direction="asc")],
     )
     response2 = await engine.execute(query2)
@@ -937,7 +937,7 @@ async def test_arithmetic_transform_filter(integration_env):
             granularity=TimeGranularity.MONTH,
         )],
         metrics=[QueryMetric(metric="sum(orders.total_amount)")],
-        filter=["change(sum(orders.total_amount)) / sum(orders.total_amount) > 0"],
+        filters=["change(sum(orders.total_amount)) / sum(orders.total_amount) > 0"],
         order=[OrderItem(field="orders.created_at", direction="asc")],
     )
     response = await engine.execute(query)
@@ -962,7 +962,7 @@ async def test_transform_on_filter_rhs(integration_env):
             granularity=TimeGranularity.MONTH,
         )],
         metrics=[QueryMetric(metric="sum(orders.total_amount)")],
-        filter=["sum(orders.total_amount) > time_shift(sum(orders.total_amount), -1)"],
+        filters=["sum(orders.total_amount) > time_shift(sum(orders.total_amount), -1)"],
         order=[OrderItem(field="orders.created_at", direction="asc")],
     )
     response = await engine.execute(query)
@@ -1040,7 +1040,7 @@ async def test_having_filter(integration_env):
         population="orders",
         dimensions=[QueryDimension(field="orders.status")],
         metrics=[QueryMetric(metric="count(orders.*)")],
-        filter=["count(orders.*) > 1"],
+        filters=["count(orders.*) > 1"],
         order=[OrderItem(field="count(orders.*)", direction="desc")],
     )
     response = await engine.execute(query)
@@ -1062,7 +1062,7 @@ async def test_having_filter_with_sum(integration_env):
         population="orders",
         dimensions=[QueryDimension(field="orders.status")],
         metrics=[QueryMetric(metric="sum(orders.total_amount)")],
-        filter=["sum(orders.total_amount) > 100"],
+        filters=["sum(orders.total_amount) > 100"],
         order=[OrderItem(field="sum(orders.total_amount)", direction="desc")],
     )
     response = await engine.execute(query)
@@ -1084,7 +1084,7 @@ async def test_filter_mixing_measure_and_row_conjuncts_splits(integration_env):
             granularity=TimeGranularity.MONTH,
         )],
         metrics=[QueryMetric(metric="count(orders.*)")],
-        filter=["count(orders.*) > 1 and orders.status == 'completed'"],
+        filters=["count(orders.*) > 1 and orders.status == 'completed'"],
     )
     response = await engine.execute(query)
 
@@ -1127,38 +1127,38 @@ async def joined_time_env(tmp_path):
     await storage.save_datasource(DatasourceConfig(name="db", type="sqlite", database=str(db_path)))
 
     await storage.save_dataset(SlayerDataset(
-        name="stores", sql_table="stores", data_source="db",
+        name="stores", source="stores", data_source="db",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="name", expression="name", datatype=DataType.STRING),
             DatasetField(name="opened_at", expression="opened_at", datatype=DataType.DATETIME),
 
-        ],
+        ], primary_key=['id'],
     ))
     await storage.save_dataset(SlayerDataset(
-        name="orders", sql_table="orders", data_source="db",
+        name="orders", source="orders", data_source="db",
         default_time_dimension="created_at",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="store_id", expression="store_id", datatype=DataType.FLOAT),
             DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
 
             DatasetField(name="total_amount", expression="amount", datatype=DataType.FLOAT),
             DatasetField(name="latest_amount", expression="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="stores", from_columns=["store_id"], to_columns=["id"])],
     ))
     await storage.save_dataset(SlayerDataset(
-        name="order_items", sql_table="order_items", data_source="db",
+        name="order_items", source="order_items", data_source="db",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="order_id", expression="order_id", datatype=DataType.FLOAT),
             DatasetField(name="qty", expression="qty", datatype=DataType.FLOAT),
 
             DatasetField(name="qty_sum", expression="qty", datatype=DataType.FLOAT),
             DatasetField(name="latest_qty", expression="qty", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="orders", from_columns=["order_id"], to_columns=["id"])],
     ))
 
@@ -1251,26 +1251,26 @@ async def cross_dataset_env(tmp_path):
     await storage.save_datasource(DatasourceConfig(name="db", type="sqlite", database=str(db_path)))
 
     await storage.save_dataset(SlayerDataset(
-        name="orders", sql_table="orders", data_source="db",
+        name="orders", source="orders", data_source="db",
         default_time_dimension="created_at",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
             DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
 
             DatasetField(name="total_amount", expression="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
     ))
     await storage.save_dataset(SlayerDataset(
-        name="customers", sql_table="customers", data_source="db",
+        name="customers", source="customers", data_source="db",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="name", expression="name", datatype=DataType.STRING),
 
             DatasetField(name="avg_score", expression="score", datatype=DataType.FLOAT),
             DatasetField(name="max_score", expression="score", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     ))
 
     return SlayerQueryEngine(storage=storage)
@@ -1353,42 +1353,42 @@ async def test_cross_model_measure_with_target_join_filters(cross_dataset_env):
     await storage.save_datasource(DatasourceConfig(name="db", type="sqlite", database=db_path))
 
     await storage.save_dataset(SlayerDataset(
-        name="policy", sql_table="policy", data_source="db",
+        name="policy", source="policy", data_source="db",
         fields=[
-            DatasetField(name="policy_identifier", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="policy_identifier", datatype=DataType.FLOAT),
             DatasetField(name="policy_number", datatype=DataType.STRING),
 
-        ],
+        ], primary_key=['policy_identifier'],
         relationships=[
             DatasetRelationship(to="policy_amount", from_columns=["policy_identifier"], to_columns=["policy_identifier"], join_type="inner"),
             DatasetRelationship(to="agreement_party_role", from_columns=["policy_identifier"], to_columns=["agreement_identifier"], join_type="inner"),
         ],
     ))
     await storage.save_dataset(SlayerDataset(
-        name="policy_amount", sql_table="policy_amount", data_source="db",
+        name="policy_amount", source="policy_amount", data_source="db",
         fields=[
-            DatasetField(name="policy_amount_identifier", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="policy_amount_identifier", datatype=DataType.FLOAT),
             DatasetField(name="policy_identifier", datatype=DataType.FLOAT),
 DatasetField(name="total_policy_amount", expression="policy_amount", datatype=DataType.FLOAT)
-        ],
+        ], primary_key=['policy_amount_identifier'],
         relationships=[
             DatasetRelationship(to="premium", from_columns=["policy_amount_identifier"], to_columns=["policy_amount_identifier"], join_type="inner"),
             DatasetRelationship(to="agreement_party_role", from_columns=["policy_identifier"], to_columns=["agreement_identifier"], join_type="inner"),
         ],
     ))
     await storage.save_dataset(SlayerDataset(
-        name="premium", sql_table="premium", data_source="db",
+        name="premium", source="premium", data_source="db",
         fields=[
-            DatasetField(name="policy_amount_identifier", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="policy_amount_identifier", datatype=DataType.FLOAT),
             DatasetField(name="has_premium", expression="1", datatype=DataType.STRING),
-        ],
+        ], primary_key=['policy_amount_identifier'],
     ))
     await storage.save_dataset(SlayerDataset(
-        name="agreement_party_role", sql_table="agreement_party_role", data_source="db",
+        name="agreement_party_role", source="agreement_party_role", data_source="db",
         fields=[
-            DatasetField(name="agreement_identifier", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="agreement_identifier", datatype=DataType.FLOAT),
             DatasetField(name="party_role_code", datatype=DataType.STRING),
-        ],
+        ], primary_key=['agreement_identifier'],
     ))
 
     engine = SlayerQueryEngine(storage=storage)
@@ -1398,7 +1398,7 @@ DatasetField(name="total_policy_amount", expression="policy_amount", datatype=Da
         population="policy",
         metrics=[QueryMetric(metric="sum(policy.policy_amount.total_policy_amount)")],
         dimensions=[QueryDimension(field="policy.policy_number")],
-        filter=[
+        filters=[
             "policy.agreement_party_role.party_role_code = 'PH'",
             "policy.policy_amount.premium.has_premium = 1",
         ],
@@ -1754,7 +1754,7 @@ async def _mutual_relationship_engine(tmp_path, *, ab_name=None, ba_name=None):
     await storage.save_datasource(DatasourceConfig(name="db", type="sqlite", database=str(db_path)))
 
     await storage.save_dataset(SlayerDataset(
-        name="a", sql_table="a", data_source="db",
+        name="a", source="a", data_source="db",
         fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                     DatasetField(name="b_id", expression="b_id", datatype=DataType.FLOAT),
 
@@ -1762,7 +1762,7 @@ async def _mutual_relationship_engine(tmp_path, *, ab_name=None, ba_name=None):
         relationships=[DatasetRelationship(to="b", from_columns=["b_id"], to_columns=["id"], name=ab_name)],
     ))
     await storage.save_dataset(SlayerDataset(
-        name="b", sql_table="b", data_source="db",
+        name="b", source="b", data_source="db",
         fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                     DatasetField(name="a_id", expression="a_id", datatype=DataType.FLOAT),
                     DatasetField(name="unique_b_field", expression="id", datatype=DataType.FLOAT),
@@ -1819,7 +1819,7 @@ async def test_model_filter_on_joined_column(tmp_path):
     storage = YAMLStorage(base_dir=str(storage_dir))
     await storage.save_datasource(DatasourceConfig(name="db", type="sqlite", database=str(db_path)))
     await storage.save_dataset(SlayerDataset(
-        name="orders", sql_table="orders", data_source="db",
+        name="orders", source="orders", data_source="db",
         fields=[
             DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
 DatasetField(name="total", expression="amount", datatype=DataType.FLOAT)
@@ -1828,7 +1828,7 @@ DatasetField(name="total", expression="amount", datatype=DataType.FLOAT)
         filters=["customers.region == 'US'"],
     ))
     await storage.save_dataset(SlayerDataset(
-        name="customers", sql_table="customers", data_source="db",
+        name="customers", source="customers", data_source="db",
         fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                     DatasetField(name="name", expression="name", datatype=DataType.STRING),
                     DatasetField(name="region", expression="region", datatype=DataType.STRING),
@@ -1961,7 +1961,7 @@ async def test_query_filter_on_joined_dimension(diamond_env):
     result = await engine.execute(query=SlayerQuery(
         population="shipments",
         metrics=[QueryMetric(metric="count(shipments.*)")],
-        filter=["customers.regions.name == 'US'"],
+        filters=["customers.regions.name == 'US'"],
     ))
 
     assert result.data[0]["shipments._count"] == 2  # Alice's 2 shipments
@@ -2242,7 +2242,7 @@ async def test_median_empty_result_sqlite(integration_env):
     response = await engine.execute(SlayerQuery(
         population="orders",
         metrics=[QueryMetric(metric="median(orders.total_amount)")],
-        filter=["orders.status == 'nonexistent'"],
+        filters=["orders.status == 'nonexistent'"],
     ))
     assert response.row_count == 1
     assert response.data[0]["orders.total_amount_median"] is None
@@ -2311,18 +2311,18 @@ async def stat_env(tmp_path):
     await storage.save_dataset(
         SlayerDataset(
             name="samples",
-            sql_table="samples",
+            source="samples",
             data_source="stat_sqlite",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="x", expression="x", datatype=DataType.FLOAT),
                 DatasetField(name="y", expression="y", datatype=DataType.FLOAT),
                 DatasetField(name="bucket", expression="bucket", datatype=DataType.STRING),
                 # DatasetField.sql exercising scalar math UDFs
-                DatasetField(name="ln_x", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="ln(x)")]), datatype=DataType.FLOAT),
-                DatasetField(name="sqrt_x", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="sqrt(x)")]), datatype=DataType.FLOAT),
-                DatasetField(name="x_squared", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="pow(x, 2)")]), datatype=DataType.FLOAT),
-            ],
+                DatasetField(name="ln_x", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="ln(x)")]), datatype=DataType.FLOAT),
+                DatasetField(name="sqrt_x", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="sqrt(x)")]), datatype=DataType.FLOAT),
+                DatasetField(name="x_squared", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="pow(x, 2)")]), datatype=DataType.FLOAT),
+            ], primary_key=['id'],
         )
     )
     return SlayerQueryEngine(storage=storage), statistics
@@ -2519,12 +2519,12 @@ async def test_n_one_bucket_returns_postgres_semantics(tmp_path):
     await storage.save_dataset(
         SlayerDataset(
             name="one",
-            sql_table="one",
+            source="one",
             data_source="one_sqlite",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="x", expression="x", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
     )
     engine = SlayerQueryEngine(storage=storage)
@@ -2594,18 +2594,18 @@ async def planets_env(tmp_path):
     await storage.save_dataset(
         SlayerDataset(
             name="planets",
-            sql_table="planets",
+            source="planets",
             data_source="planets_db",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="name", expression="name", datatype=DataType.STRING),
                 DatasetField(name="mass", expression="mass", datatype=DataType.FLOAT),
                 DatasetField(
                     name="rn",
-                    expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="row_number() over (order by mass desc)")]),
+                    expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="row_number() over (order by mass desc)")]),
                     datatype=DataType.FLOAT,
                 ),
-            ],
+            ], primary_key=['id'],
         )
     )
     return SlayerQueryEngine(storage=storage)
@@ -2617,7 +2617,7 @@ async def test_filter_on_windowed_column_sqlite(planets_env):
     query = SlayerQuery(
         population="planets",
         dimensions=["planets.name"],
-        filter=["planets.rn <= 3"],
+        filters=["planets.rn <= 3"],
     )
     result = await engine.execute(query)
     assert {r["planets.name"] for r in result.data} == {"Jupiter", "Saturn", "Neptune"}
@@ -2654,19 +2654,19 @@ async def test_json_extract_case_when_matches_in_sqlite(tmp_path):
     await storage.save_dataset(
         SlayerDataset(
             name="households",
-            sql_table="households",
+            source="households",
             data_source="hh_sqlite",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="socioeconomic", expression="socioeconomic", datatype=DataType.STRING),
                 DatasetField(
                     name="is_owner",
                     expression=(
-                        ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="CASE LOWER(TRIM(json_extract(socioeconomic, '$.Tenure_Type'))) WHEN 'owned' THEN 1 ELSE 0 END")])
+                        ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="CASE LOWER(TRIM(json_extract(socioeconomic, '$.Tenure_Type'))) WHEN 'owned' THEN 1 ELSE 0 END")])
                     ),
                     datatype=DataType.FLOAT,
                 ),
-            ],
+            ], primary_key=['id'],
         )
     )
     engine = SlayerQueryEngine(storage=storage)
@@ -2716,42 +2716,42 @@ async def derived_chain_env(tmp_path):
         SlayerDataset(
             name="B",
             data_source="ds",
-            sql_table="B",
+            source='"B"',
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="foo_raw", expression="foo_raw", datatype=DataType.FLOAT),
                 DatasetField(
                     name="foo_normalized",
-                    expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="foo_raw / 100.0")]),
+                    expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="foo_raw / 100.0")]),
                     datatype=DataType.FLOAT,
                 ),
-            ],
+            ], primary_key=['id'],
         )
     )
     await storage.save_dataset(
         SlayerDataset(
             name="A",
             data_source="ds",
-            sql_table="A",
+            source='"A"',
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="bar", expression="bar", datatype=DataType.FLOAT),
                 DatasetField(name="b_id", expression="b_id", datatype=DataType.FLOAT),
                 DatasetField(name="raw_a", expression="raw_a", datatype=DataType.FLOAT),
                 DatasetField(
                     name="ratio_using_base",
-                    expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="A.bar / B.foo_raw")]),
+                    expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="A.bar / B.foo_raw")]),
                     datatype=DataType.FLOAT,
                 ),
                 DatasetField(
                     name="ratio_using_derived",
-                    expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="A.bar / B.foo_normalized")]),
+                    expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="A.bar / B.foo_normalized")]),
                     datatype=DataType.FLOAT,
                 ),
                 # Local derived chain: c1 derived; c2 references c1.
                 DatasetField(name="c1", expression="raw_a + 1", datatype=DataType.FLOAT),
                 DatasetField(name="c2", expression="A.c1 * 2", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="B", from_columns=["b_id"], to_columns=["id"])],
         )
     )
@@ -2828,23 +2828,23 @@ async def orders_customers_env(tmp_path):
         DatasourceConfig(name="ds", type="sqlite", database=str(db_path))
     )
     await storage.save_dataset(SlayerDataset(
-        name="customers", data_source="ds", sql_table="customers",
+        name="customers", data_source="ds", source="customers",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="region", expression="region", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     ))
     await storage.save_dataset(SlayerDataset(
-        name="orders", data_source="ds", sql_table="orders",
+        name="orders", data_source="ds", source="orders",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
             DatasetField(
                 name="is_eu",
                 expression="CASE WHEN customers.region = 'EU' THEN 1 ELSE 0 END",
                 datatype=DataType.FLOAT,
             ),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
     ))
     engine = SlayerQueryEngine(storage=storage)
@@ -2863,7 +2863,7 @@ async def test_filter_on_derived_column_with_cross_table_ref_executes(
     response = await engine.execute(SlayerQuery(
         population="orders",
         metrics=[QueryMetric(metric="count(orders.*)", alias="n")],
-        filter=["orders.is_eu = 1"],
+        filters=["orders.is_eu = 1"],
     ))
     # Orders 10, 12, 13 hit EU customers → 3 rows.
     # Explicit ``name="n"`` overrides the canonical alias, so the result
@@ -2901,14 +2901,14 @@ async def test_log10_round_trip_sqlite(tmp_path):
     await storage.save_dataset(
         SlayerDataset(
             name="players",
-            sql_table="players",
+            source="players",
             data_source="log_sqlite",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="raw_score", expression="raw_score", datatype=DataType.FLOAT),
-                DatasetField(name="log_score", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="log10(raw_score)")]), datatype=DataType.FLOAT),
-                DatasetField(name="log2_score", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="log2(raw_score)")]), datatype=DataType.FLOAT),
-            ],
+                DatasetField(name="log_score", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="log10(raw_score)")]), datatype=DataType.FLOAT),
+                DatasetField(name="log2_score", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="log2(raw_score)")]), datatype=DataType.FLOAT),
+            ], primary_key=['id'],
         )
     )
     engine = SlayerQueryEngine(storage=storage)
@@ -2924,7 +2924,7 @@ async def test_log10_round_trip_sqlite(tmp_path):
         SlayerQuery(
             population="players",
             metrics=[QueryMetric(metric="max(players.log2_score)")],
-            filter=["players.raw_score == 8.0"],
+            filters=["players.raw_score == 8.0"],
         )
     )
     assert r2.data[0]["players.log2_score_max"] == pytest.approx(_math.log2(8.0))
@@ -2964,7 +2964,7 @@ async def test_dev1341_count_over_nullif_max_executes(integration_env):
         name="filtered",
         population="orders",
         dimensions=[QueryDimension(field="orders.status"), QueryDimension(field="orders.amount")],
-        filter=["orders.status == 'completed'"],
+        filters=["orders.status == 'completed'"],
     )
     summary = SlayerQuery(
         population="filtered",
@@ -3029,16 +3029,16 @@ async def test_json_extract_double_casts_to_real_in_sqlite(tmp_path):
     await storage.save_dataset(
         SlayerDataset(
             name="blobs",
-            sql_table="blobs",
+            source="blobs",
             data_source="blob_sqlite",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(
                     name="score",
-                    expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="json_extract(payload, '$.score')")]),
+                    expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="json_extract(payload, '$.score')")]),
                     datatype=DataType.FLOAT,
                 ),
-            ],
+            ], primary_key=['id'],
         )
     )
     engine = SlayerQueryEngine(storage=storage)
@@ -3218,7 +3218,7 @@ async def test_refresh_samples_populates_sampled(search_env: tuple[SlayerQueryEn
     assert customers is not None
     for model in (orders, customers):
         for col in model.fields:
-            if col.primary_key or col.hidden:
+            if col.name in model.primary_key or col.hidden:
                 continue
             assert col.sampled is not None, (
                 f"{model.name}.{col.name} sampled was not populated by refresh"
@@ -3302,7 +3302,7 @@ async def test_search_edit_model_filter_refreshes_sampled(search_env: tuple[Slay
     orders_after = await storage.get_dataset("orders", data_source="test_sqlite")
     assert orders_after is not None
     for col in orders_after.fields:
-        if col.primary_key or col.hidden:
+        if col.name in orders_after.primary_key or col.hidden:
             continue
         assert col.sampled is not None, (
             f"orders.{col.name} sampled was cleared without repopulation"
@@ -3349,14 +3349,14 @@ async def test_model_filter_with_lower_function_runs(tmp_path):
 
     model = SlayerDataset(
         name="items",
-        sql_table="items",
+        source="items",
         data_source="ds",
         filters=["lower(status) = 'active'"],
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
     await storage.save_dataset(model)
 
@@ -3375,10 +3375,10 @@ async def test_column_filter_with_lower_function_runs(tmp_path):
 
     model = SlayerDataset(
         name="items",
-        sql_table="items",
+        source="items",
         data_source="ds",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             DatasetField(
@@ -3387,7 +3387,7 @@ async def test_column_filter_with_lower_function_runs(tmp_path):
                 filter="lower(status) = 'active'",
                 datatype=DataType.FLOAT,
             ),
-        ],
+        ], primary_key=['id'],
     )
     await storage.save_dataset(model)
 
@@ -3429,34 +3429,34 @@ async def test_model_filter_with_double_underscore_join_path_runs(tmp_path):
 
     regions_model = SlayerDataset(
         name="regions",
-        sql_table="regions",
+        source="regions",
         data_source="ds",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="name", expression="name", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
     customers_model = SlayerDataset(
         name="customers",
-        sql_table="customers",
+        source="customers",
         data_source="ds",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="region_id", expression="region_id", datatype=DataType.INTEGER),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
     )
     orders_model = SlayerDataset(
         name="orders",
-        sql_table="orders",
+        source="orders",
         data_source="ds",
         # Mode A SQL filter with __-delimited relationship path through customers→regions.
         filters=["customers.regions.name = 'EU'"],
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", expression="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
     )
     await storage.save_dataset(regions_model)
@@ -3497,14 +3497,14 @@ async def test_model_filter_with_json_extract_runs(tmp_path):
 
     model = SlayerDataset(
         name="items",
-        sql_table="items",
+        source="items",
         data_source="ds",
         filters=["json_extract(metadata, '$.active') = 1"],
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="metadata", expression="metadata", datatype=DataType.STRING),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
     await storage.save_dataset(model)
 
@@ -3518,7 +3518,7 @@ async def test_model_filter_with_json_extract_runs(tmp_path):
 
 
 async def test_query_filter_with_lower_function_runs(integration_env):
-    """``SlayerQuery.filter`` accepts ``lower(...)`` via SCALAR_PASSTHROUGH
+    """``SlayerQuery.filters`` accepts ``lower(...)`` via SCALAR_PASSTHROUGH
     and matches case-insensitively at runtime."""
     engine = integration_env
 
@@ -3529,14 +3529,14 @@ async def test_query_filter_with_lower_function_runs(integration_env):
     query = SlayerQuery(
         population="orders",
         metrics=[QueryMetric(metric="count(orders.*)")],
-        filter=["lower(orders.status) = 'completed'"],
+        filters=["lower(orders.status) = 'completed'"],
     )
     response = await engine.execute(query)
     assert response.data[0]["orders._count"] == 3
 
 
 async def test_query_filter_with_replace_runs(integration_env):
-    """``replace(...)`` in a ``SlayerQuery.filter`` predicate
+    """``replace(...)`` in a ``SlayerQuery.filters`` predicate
     runs end-to-end on SQLite. Pre-fix, ``sqlglot.parse_one`` falls back
     to a ``Command`` (REPLACE INTO) parse and the emitted SQL is
     malformed; ``SQLGenerator._parse_predicate`` wraps in SELECT
@@ -3548,7 +3548,7 @@ async def test_query_filter_with_replace_runs(integration_env):
     query = SlayerQuery(
         population="orders",
         metrics=[QueryMetric(metric="count(orders.*)")],
-        filter=["replace(orders.status, ',', '') = 'completed'"],
+        filters=["replace(orders.status, ',', '') = 'completed'"],
     )
     response = await engine.execute(query)
     assert response.data[0]["orders._count"] == 3
@@ -3568,7 +3568,7 @@ async def test_filter_renamed_measure_colon_syntax(integration_env):
         metrics=[
             QueryMetric(metric="count_distinct(orders.customer_id)", alias="num_customers"),
         ],
-        filter=["count_distinct(orders.customer_id) >= 2"],
+        filters=["count_distinct(orders.customer_id) >= 2"],
     )
     response = await engine.execute(query)
 
@@ -3625,16 +3625,16 @@ async def test_dev1501_order_by_two_last_with_different_time_cols(tmp_path):
         DatasourceConfig(name="dev1501_sqlite", type="sqlite", database=str(db_path))
     )
     orders_model = SlayerDataset(
-        name="orders", sql_table="orders", data_source="dev1501_sqlite",
+        name="orders", source="orders", data_source="dev1501_sqlite",
         # Intentionally no default_time_dimension — exercises the
         # no-default + explicit-time-arg branch end-to-end.
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
             DatasetField(name="updated_at", expression="updated_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
     )
     await storage.save_dataset(orders_model)
     engine = SlayerQueryEngine(storage=storage)
@@ -3706,31 +3706,31 @@ async def test_measure_source_sql_with_path_alias_executes_sqlite(tmp_path):
         DatasourceConfig(name="ds", type="sqlite", database=str(db_path))
     )
     await storage.save_dataset(SlayerDataset(
-        name="regions", data_source="ds", sql_table="regions",
+        name="regions", data_source="ds", source="regions",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="population", expression="population", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     ))
     await storage.save_dataset(SlayerDataset(
-        name="customers", data_source="ds", sql_table="customers",
+        name="customers", data_source="ds", source="customers",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="region_id", expression="region_id", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
     ))
     await storage.save_dataset(SlayerDataset(
-        name="orders", data_source="ds", sql_table="orders",
+        name="orders", data_source="ds", source="orders",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
             DatasetField(
                 name="region_pop",
                 expression="customers.regions.population",
                 datatype=DataType.FLOAT,
             ),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
     ))
     engine = SlayerQueryEngine(storage=storage)
@@ -3851,17 +3851,17 @@ async def composite_score_env(tmp_path) -> SlayerQueryEngine:
     bare_cols = [DatasetField(name=n, expression=n, datatype=DataType.FLOAT) for n in ("a", "b", "c", "d")]
     model = SlayerDataset(
         name="entities",
-        sql_table="entities",
+        source="entities",
         data_source="score_sqlite",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             *bare_cols,
             DatasetField(
                 name="score",
                 expression="a * 0.4 + b * 0.3 + c * 0.1 + d * 0.2",
                 datatype=DataType.FLOAT,
             ),
-        ],
+        ], primary_key=['id'],
     )
     await storage.save_dataset(model)
     return SlayerQueryEngine(storage=storage)
@@ -3888,7 +3888,7 @@ async def test_dev1539_where_multiterm_filter_emits_outer_parens(composite_score
     query = SlayerQuery(
         population="entities",
         dimensions=[QueryDimension(field="entities.id")],
-        filter=["entities.score > 7"],
+        filters=["entities.score > 7"],
     )
     response = await engine.execute(query)
     surviving_ids = {row["entities.id"] for row in response.data}
@@ -3942,7 +3942,7 @@ async def test_dev1539_having_multiterm_measure_emits_outer_parens(composite_sco
         population="entities",
         dimensions=[QueryDimension(field="entities.id")],
         metrics=[QueryMetric(metric="wavg(entities.a)", alias="wavg_a")],
-        filter=["wavg_a > 0"],
+        filters=["wavg_a > 0"],
     )
     response = await engine.execute(query)
     # Row 1: SUM(10*10)/NULLIF(SUM(10),0) = 100/10 = 10 > 0 ✓

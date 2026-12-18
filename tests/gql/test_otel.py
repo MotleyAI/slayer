@@ -16,7 +16,15 @@ from slayer.core.models import DatasetField
 from slayer.graphql import schema as schema_module
 from slayer.storage.sqlite_conn import transaction
 from slayer.storage.yaml_storage import YAMLStorage
-from tests._graphql_fixtures import GRAPHQL_RESPONSE, build_shop, gql, orders_dataset, serving
+from tests._graphql_fixtures import (
+    GRAPHQL_RESPONSE,
+    build_parameter_shop,
+    build_shop,
+    gql,
+    orders_dataset,
+    serving,
+    variable_orders,
+)
 from tests._otel_helpers import OtelCapture
 
 _TWO_FIELDS = "query Revenue { shop { orders { revenue } customers { aggregate { count } } } }"
@@ -151,10 +159,10 @@ def test_no_schema_yet_on_the_request_span(otel_env: OtelCapture, shop: YAMLStor
 def test_a_value_its_type_cannot_represent(otel_env: OtelCapture, tmp_path: Path) -> None:
     storage = build_shop(tmp_path)
     with transaction(str(tmp_path / "shop.db")) as con:
-        con.execute("UPDATE orders SET amount = 'secret-text' WHERE id = 1")
+        con.execute("UPDATE orders SET status = 'secret-text' WHERE id = 1")
     dataset = orders_dataset()
     asyncio.run(storage.save_dataset(dataset.model_copy(update={
-        "fields": [*dataset.fields, DatasetField(name="ratio", datatype=DataType.FLOAT, expression="amount")]})))
+        "fields": [*dataset.fields, DatasetField(name="ratio", datatype=DataType.FLOAT, expression="status")]})))
     body = gql(serving(create_app(storage=storage)), "{ shop { orders(where: {id: {eq: 1}}) { id ratio } } }").json()
     assert body["data"]["shop"]["orders"] == [{"id": 1, "ratio": None}]
     assert otel_env.attributes("slayer.request")["error.type"] == "INTERNAL"
@@ -209,3 +217,40 @@ def test_the_translated_query_replays_on_rest(shop: YAMLStorage) -> None:
     assert rest.status_code == 200
     assert [(r["_d0"], r["_m0"]) for r in rest.json()["data"]] == [
         (o["status"], o["aggregate"]["count"]) for o in graphql]
+
+
+_VALUES = ('query ($t: Float!) { shop { orders(variables: {max_amount: 4242, wanted: "paidmarker"}) '
+           "{ big_orders aggregate { share_above(threshold: $t) { amount } } } } }")
+
+
+def _held(capture: OtelCapture, *, prefix: str = "") -> str:
+    """Every span attribute value whose key starts with ``prefix``, the document aside."""
+    return " ".join(str(value) for span in capture.spans_exporter.get_finished_spans()
+                    for key, value in (span.attributes or {}).items()
+                    if key.startswith(prefix) and not key.endswith("graphql.document"))
+
+
+def test_argument_and_variable_values_are_on_no_span(otel_env: OtelCapture, tmp_path: Path) -> None:
+    client = serving(create_app(storage=build_parameter_shop(tmp_path, orders=variable_orders())))
+    assert "errors" not in gql(client, _VALUES, {"t": 7171}).json()
+    held = _held(otel_env)
+    assert held
+    assert [v for v in ("7171", "4242", "paidmarker") if v in held] == []
+
+
+def test_with_the_capture_a_call_holds_a_variable_for_its_argument(tmp_path: Path) -> None:
+    """The translated query on the root-field span names each call with a variable in place of its argument value,
+    and no GraphQL span attribute holds an argument value or a query variable's value."""
+    capture = OtelCapture.build()
+    capture.instrument(capture_content=True)
+    try:
+        client = serving(create_app(storage=build_parameter_shop(tmp_path, orders=variable_orders())))
+        body = gql(client, _VALUES, {"t": 7171}).json()
+        text = _field_query(capture)
+        held = _held(capture, prefix="slayer.graphql.") + _held(capture, prefix="graphql.")
+    finally:
+        capture.close()
+    assert "errors" not in body, body
+    assert text is not None
+    assert "share_above(orders.amount, threshold={__slayer_w0})" in text
+    assert [v for v in ("7171", "4242", "paidmarker") if v in held] == []

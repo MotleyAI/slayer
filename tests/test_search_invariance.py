@@ -88,14 +88,14 @@ def _make_datasets() -> list[SlayerDataset]:
     return [
         SlayerDataset(
             name="orders",
-            sql_table="public.orders",
+            source="public.orders",
             data_source="warehouse",
             description=(
                 "Checkout orders fact table including shipping, refund, "
                 "and tax detail."
             ),
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(
                     name="customer_id", datatype=DataType.INTEGER,
                     description="FK to customers.id, NULL for anonymous.",
@@ -116,15 +116,15 @@ def _make_datasets() -> list[SlayerDataset]:
                     name="discount_code", datatype=DataType.STRING,
                     description="Optional promotional discount code.",
                 ),
-            ],
+            ], primary_key=['id'],
         ),
         SlayerDataset(
             name="customers",
-            sql_table="public.customers",
+            source="public.customers",
             data_source="warehouse",
             description="Customer master data.",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(
                     name="email", datatype=DataType.STRING,
                     description="Customer email; NULL for anonymous.",
@@ -133,17 +133,17 @@ def _make_datasets() -> list[SlayerDataset]:
                     name="customer_tier", datatype=DataType.STRING,
                     description="Tier: gold|silver|standard.",
                 ),
-            ],
+            ], primary_key=['id'],
         ),
         SlayerDataset(
             name="warehouses",
-            sql_table="public.warehouses",
+            source="public.warehouses",
             data_source="warehouse",
             description="Physical warehouses for fulfilment.",
             fields=[
-                DatasetField(name="code", datatype=DataType.STRING, primary_key=True),
+                DatasetField(name="code", datatype=DataType.STRING),
                 DatasetField(name="region", datatype=DataType.STRING),
-            ],
+            ], primary_key=['code'],
         ),
     ]
 

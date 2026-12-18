@@ -3,34 +3,46 @@ over documents SLayer does not own. Both run the upgrade every load applies in m
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import difflib
+import json
 import warnings
 from collections.abc import Awaitable, Mapping, Sequence
-from typing import Any, Final, Literal, NoReturn
+from typing import Any, Final, Literal, cast
 
 import yaml
 from pydantic import BaseModel
 
 from slayer.async_utils import run_sync
-from slayer.core.errors import OssieDocumentInvalidError, UnreadableDocumentError
+from slayer.core.errors import ModelResolutionError, OssieDocumentInvalidError, UnreadableDocumentError
 from slayer.core.models import DatasourceConfig, SlayerDataset
+from slayer.core.semantic_model import OSSIE_VERSION, ossie_validity_errors
 from slayer.core.warnings import SlayerStoredUpgradeNeededWarning
 from slayer.embeddings.models import Embedding
 from slayer.memories.models import Memory
+from slayer.ontology.documents import upgraded_ontology_text
 from slayer.storage.base import (
     CLIENT_SOURCE, DATASOURCE_TYPES, ClientSource, LiveRefinementRequiredError, StorageBackend, _memory_in_datasource,
     one_upgrade_pass, without_none,
 )
 from slayer.storage.document_loading import Loaded
+from slayer.storage.read_only import ReadOnlyBackend
 from slayer.storage.instant_field_migration import awaits_datasource_type
+from slayer.storage.document_upgrade import expression_key_conflicts, upgraded_document
+from slayer.storage.semantic_model_edits import with_datasets
 from slayer.storage.semantic_models import checked_document
+from slayer.storage.array_agg_documents import held_collect_write
+from slayer.storage.label_copy import label_copy_write
+from slayer.storage.ontology_documents import is_old_shape, loaded_ontology
+from slayer.storage.stored_layout import Folder, FolderWrite, Workspace, applied, classify
 
-DocumentKind = Literal["dataset", "semantic model", "memory", "datasource"]
+DocumentKind = Literal["dataset", "semantic model", "ontology", "memory", "datasource"]
 Status = Literal["upgraded", "current", "would upgrade", "not upgraded", "conflict"]
 WOULD_UPGRADE: Final = "would upgrade"
 NOT_UPGRADED: Final = "not upgraded"
 SEMANTIC_MODEL: Final = "semantic model"
+_LEFT_AS_IS: Final = "changed in the store since the upgrade read it; left as it is"
 
 
 class Refusal(BaseModel):
@@ -131,15 +143,224 @@ async def _datasource_plan(storage: StorageBackend, *, name: str, raw: dict[str,
     return await _planned(plan, storage._upgraded_datasource(name=name, data=copy.deepcopy(raw)))
 
 
-async def _semantic_model_outcome(storage: StorageBackend, *, data_source: str, name: str) -> DocumentOutcome:
-    """A semantic-model document has no upgrade: it is current when valid, else reported with its reasons."""
+async def _semantic_model_outcome(storage: StorageBackend, *, data_source: str, name: str,
+                                  dry_run: bool) -> DocumentOutcome:
+    """A semantic-model document stored in its current form, each part the upgrade leaves as written; one that does
+    not load is reported with its reasons."""
     shown = f"{data_source}.{name}"
     try:
-        text = await storage.get_semantic_model_text(name, data_source=data_source)
-        checked_document(text=text or "", name=name)
+        found = await storage.semantic_model_document(name, data_source=data_source)
+        if found is None:  # a datasource model of 2.0 members only exists once upgraded
+            return DocumentOutcome(kind=SEMANTIC_MODEL, name=shown, status="current")
+        read = found[1]
+        conflicts = expression_key_conflicts(read)
+        if conflicts:
+            raise OssieDocumentInvalidError(name=name, reasons=conflicts)
+        upgraded = upgraded_document(read, reader=await storage._reader(data_source))
+        checked_document(text=json.dumps(upgraded), name=name)
     except (UnreadableDocumentError, OssieDocumentInvalidError) as exc:
         return DocumentOutcome(kind=SEMANTIC_MODEL, name=shown, status=NOT_UPGRADED, detail=str(exc))
-    return DocumentOutcome(kind=SEMANTIC_MODEL, name=shown, status="current")
+    if upgraded is read:
+        return DocumentOutcome(kind=SEMANTIC_MODEL, name=shown, status="current")
+    if dry_run:
+        def lines(data: dict[str, Any]) -> list[str]:
+            return yaml.safe_dump(data, sort_keys=False, allow_unicode=True).splitlines(keepends=True)
+
+        diff = "".join(difflib.unified_diff(lines(read), lines(upgraded), fromfile=f"{shown} (stored)",
+                                            tofile=f"{shown} (upgraded)"))
+        return DocumentOutcome(kind=SEMANTIC_MODEL, name=shown, status=WOULD_UPGRADE, detail="\n" + diff)
+    if not await storage.store_upgraded_model(name, data_source=data_source, read=read, upgraded=upgraded):
+        return DocumentOutcome(kind=SEMANTIC_MODEL, name=shown, status="conflict",
+                               detail=_LEFT_AS_IS)
+    return DocumentOutcome(kind=SEMANTIC_MODEL, name=shown, status="upgraded")
+
+
+async def _ontology_outcomes(storage: StorageBackend, *, data_source: str | None,
+                             dry_run: bool) -> list[DocumentOutcome]:
+    """Each ontology stored in the shape before Ossie 0.3.0, on a whole-store run: its two renames written, every
+    other byte kept; one failing the current checks reported and left as it is."""
+    if data_source is not None or not storage._supports_ontologies():
+        return []
+    out: list[DocumentOutcome] = []
+    for name in await storage.list_ontologies():
+        text = await storage._get_ontology_text_impl(name=name)
+        if text is None or not is_old_shape(text):
+            continue
+        reason = loaded_ontology(text)[1]
+        if reason is not None:
+            out.append(DocumentOutcome(kind="ontology", name=name, status=NOT_UPGRADED, detail=reason))
+            continue
+        upgraded = upgraded_ontology_text(text)
+        if dry_run:
+            diff = "".join(difflib.unified_diff(text.splitlines(keepends=True), upgraded.splitlines(keepends=True),
+                                                fromfile=f"{name} (stored)", tofile=f"{name} (upgraded)"))
+            out.append(DocumentOutcome(kind="ontology", name=name, status=WOULD_UPGRADE, detail="\n" + diff))
+        elif await storage._write_ontology_text_if_unchanged(name=name, expected=text, text=upgraded):
+            out.append(DocumentOutcome(kind="ontology", name=name, status="upgraded"))
+        else:
+            out.append(DocumentOutcome(kind="ontology", name=name, status="conflict",
+                                       detail=_LEFT_AS_IS))
+    return out
+
+
+class _Baseline(BaseModel):
+    """One datasource's datasource-model text and 2.0 standalone dataset dicts, as the upgrade first read them."""
+
+    data_source: str
+    model_text: str | None
+    raws: dict[str, dict[str, Any] | None]
+
+
+class _Conflict(Exception):
+    def __init__(self, outcomes: list[DocumentOutcome]) -> None:
+        super().__init__("; ".join(o.line() for o in outcomes))
+        self.outcomes = outcomes
+
+
+_CHANGED = "changed in the store since the upgrade read it; the datasource's 2.0 form is left as it is"
+
+
+_LABELS_DETAIL = "field labels copied into display_name"
+_COLLECTS_DETAIL = "ARRAY_AGG(DISTINCT x) keeps collect(x)'s meaning in its SLAYER entry"
+
+
+def _text_diff(stored: str, text: str, *, file: str, change: str) -> str:
+    return "\n" + "".join(difflib.unified_diff(stored.splitlines(keepends=True), text.splitlines(keepends=True),
+                                               fromfile=f"{file} (stored)", tofile=f"{file} ({change})"))
+
+
+async def _gated_outcomes(storage: StorageBackend, *, data_source: str | None,
+                          dry_run: bool) -> list[DocumentOutcome]:
+    """Each in-scope datasource's gated document upgrades (``label_copy``, then ``array_agg_documents``) stored in
+    one write that stamps its config, before anything else reads the store; a dry run shows them."""
+    out: list[DocumentOutcome] = []
+    for ds in await storage._folder_data_sources():
+        if data_source not in (None, ds) or not await storage._collects_pending(ds):
+            continue
+        if not dry_run:  # a dry run reads a pending journal in memory, as every read does
+            await storage._complete_pending(ds)
+        folder = await storage._read_folder(ds)
+        names = {file: name for name, file in classify(folder).models.items()}
+
+        def outcome(file: str, *, status: Status, detail: str, names: dict[str, str] = names, ds: str = ds) -> DocumentOutcome:
+            return DocumentOutcome(kind=SEMANTIC_MODEL, name=f"{ds}.{names.get(file, file)}", status=status,
+                                   detail=detail)
+
+        if not dry_run:
+            written = await storage._store_document_upgrades(ds)
+            out += [outcome(f, status="upgraded", detail=_LABELS_DETAIL) for f in written.labels]
+            out += [outcome(f, status="upgraded", detail=_COLLECTS_DETAIL) for f in written.collects]
+            continue
+        copied = label_copy_write(folder) if await storage._labels_pending(ds) else FolderWrite()
+        datasource = await storage.get_datasource(ds)
+        held = held_collect_write(applied(folder, copied), ds_type=datasource.type if datasource else None,
+                                  reader=await storage._reader(ds))
+        out += [outcome(f, status=WOULD_UPGRADE, detail=_text_diff(folder.texts[f], t, file=f, change="labels copied"))
+                for f, t in copied.ordered_writes()]
+        out += [outcome(f, status=WOULD_UPGRADE, detail=_text_diff(applied(folder, copied).texts[f], t, file=f,
+                                                                    change="ARRAY_AGG readings held"))
+                for f, t in held.ordered_writes()]
+    return out
+
+
+async def _baselines(storage: StorageBackend, *, data_source: str | None, dry_run: bool) -> list[_Baseline]:
+    """Each in-scope datasource's stored-format upgrade baseline, read before anything else reads it; a write a crash
+    left pending is completed first, but for a dry run, which writes nothing."""
+    if not storage._supports_stored_format():
+        return []
+    legacy: dict[str, list[str]] = {}
+    for ds, name in await storage._standalone_identities():
+        if data_source in (None, ds):
+            legacy.setdefault(ds, []).append(name)
+    folders = [ds for ds in await storage._folder_data_sources() if data_source in (None, ds)]
+    for ds in folders if not dry_run else []:
+        await storage._complete_pending(ds)
+    out = []
+    for ds in sorted({*legacy, *folders}):
+        text = None
+        with contextlib.suppress(UnreadableDocumentError):
+            text = await storage._get_semantic_model_text_impl(data_source=ds, name=ds)
+        raws = {n: await storage._load_raw_dataset_dict(name=n, data_source=ds) for n in legacy.get(ds, [])}
+        out.append(_Baseline(data_source=ds, model_text=text, raws=raws))
+    return out
+
+
+async def _upgraded_members(storage: StorageBackend, baseline: _Baseline,
+                            outcomes: list[DocumentOutcome]) -> dict[str, SlayerDataset]:
+    """Each 2.0 standalone dataset of ``baseline`` upgraded; the ones that cannot be reported in ``outcomes``."""
+    ds = baseline.data_source
+    index = await storage._document_index(ds)
+    out: dict[str, SlayerDataset] = {}
+    for name, raw in baseline.raws.items():
+        shown = f"{ds}.{name}"
+        if raw is None:
+            outcomes.append(DocumentOutcome(kind="dataset", name=shown, status=NOT_UPGRADED,
+                                            detail=await _unreadable(storage.get_dataset(name, data_source=ds))))
+            continue
+        if name not in index.legacy:
+            outcomes.append(DocumentOutcome(kind="dataset", name=shown, status=NOT_UPGRADED,
+                                            detail="a semantic model declares a dataset of this name; rename one"))
+            continue
+        result = await _upgraded_or_refusal(
+            storage._upgraded_dataset(name=name, data=copy.deepcopy(raw), data_source=ds), data_source=ds,
+            dialect_remedy=_store_dialect_remedy(ds), awaits_type=await _awaits_type(storage, data=raw, data_source=ds))
+        if isinstance(result, str):
+            outcomes.append(DocumentOutcome(kind="dataset", name=shown, status=NOT_UPGRADED, detail=result))
+        else:
+            out[name] = cast(SlayerDataset, result[0])
+    return out
+
+
+def _stored_form(folder: Folder, *, baseline: _Baseline, members: dict[str, SlayerDataset], reader: str) -> FolderWrite:
+    """The write storing ``members`` in the datasource model and moving every 2.0 document row; ``_Conflict`` when a
+    participating artifact differs from what the upgrade read."""
+    ds = baseline.data_source
+    file = classify(folder).models.get(ds)
+    model_text = folder.texts.get(file) if file else None
+    changed = [] if model_text == baseline.model_text else [
+        DocumentOutcome(kind=SEMANTIC_MODEL, name=f"{ds}.{ds}", status="conflict", detail=_CHANGED)]
+    changed += [DocumentOutcome(kind="dataset", name=f"{ds}.{n}", status="conflict", detail=_CHANGED)
+                for n in members if folder.legacy.get(n) != baseline.raws[n]]
+    ws = Workspace(folder)
+    changed += [DocumentOutcome(kind="dataset", name=f"{ds}.{n}", status="conflict",
+                                detail=f"semantic model {owner!r} declares it since the upgrade read it")
+                for n in members if (owner := ws.owner(n)) not in (None, ds)]
+    if changed:
+        raise _Conflict(changed)
+    if members:
+        model = ws.model(ds) or ws.create(ds, version=OSSIE_VERSION, split=True)
+        model.document = with_datasets(model.document, list(members.values()), reader=reader)
+        reasons = ossie_validity_errors(model.document)
+        if reasons:
+            raise OssieDocumentInvalidError(name=ds, reasons=reasons)
+    write = ws.plan(retired=list(members))
+    for legacy_file in folder.legacy_files:
+        if legacy_file not in write.model_writes and legacy_file not in write.deletes:
+            write.model_writes[legacy_file] = folder.texts[legacy_file]
+    return write
+
+
+async def _into_documents(storage: StorageBackend, baseline: _Baseline, *, dry_run: bool) -> list[DocumentOutcome]:
+    """``baseline``'s datasource in the stored format: its 2.0 standalone datasets in its datasource model."""
+    ds = baseline.data_source
+    outcomes: list[DocumentOutcome] = []
+    members = await _upgraded_members(storage, baseline, outcomes)
+    shown = [f"{ds}.{n}" for n in members]
+    if dry_run:
+        return outcomes + [DocumentOutcome(kind="dataset", name=s, status=WOULD_UPGRADE,
+                                           detail="into the datasource model") for s in shown]
+    if not members and not (await storage._read_folder(ds)).legacy_files:
+        return outcomes
+    reader = (await storage._reading(ds)).reader
+    try:
+        await storage._write_documents(ds, lambda folder: _stored_form(folder, baseline=baseline, members=members,
+                                                                    reader=reader), legacy=list(members))
+    except _Conflict as exc:
+        return outcomes + exc.outcomes
+    except (OssieDocumentInvalidError, ModelResolutionError) as exc:
+        return outcomes + [DocumentOutcome(kind="dataset", name=s, status=NOT_UPGRADED, detail=str(exc))
+                           for s in shown]
+    return outcomes + [DocumentOutcome(kind="dataset", name=s, status="upgraded") for s in shown]
 
 
 async def _unreadable(load: Awaitable[Any]) -> str:
@@ -215,7 +436,7 @@ async def _outcome(storage: StorageBackend, plan: _Plan, *, dry_run: bool) -> Do
                                                     expected=plan.raw, data=plan.upgraded)
     if not written:
         return DocumentOutcome(kind=plan.kind, name=plan.shown, status="conflict",
-                               detail="changed in the store since the upgrade read it; left as it is")
+                               detail=_LEFT_AS_IS)
     return DocumentOutcome(kind=plan.kind, name=plan.shown, status="upgraded")
 
 
@@ -230,9 +451,15 @@ async def upgrade_store(
     try:
         with warnings.catch_warnings(), one_upgrade_pass():
             warnings.simplefilter("ignore", SlayerStoredUpgradeNeededWarning)
+            ontologies = await _ontology_outcomes(storage, data_source=data_source, dry_run=dry_run)
+            copied = ontologies + await _gated_outcomes(storage, data_source=data_source, dry_run=dry_run)
+            baselines = await _baselines(storage, data_source=data_source, dry_run=dry_run)
             plans, outcomes = await _plans(storage, data_source=data_source)
+            outcomes = copied + outcomes
             outcomes += [await _outcome(storage, plan, dry_run=dry_run) for plan in plans]
-            outcomes += [await _semantic_model_outcome(storage, data_source=d, name=n)
+            for baseline in baselines:
+                outcomes += await _into_documents(storage, baseline, dry_run=dry_run)
+            outcomes += [await _semantic_model_outcome(storage, data_source=d, name=n, dry_run=dry_run)
                          for d, n in await storage.list_semantic_models(data_source=data_source)]
     finally:
         CLIENT_SOURCE.reset(client_token)
@@ -240,12 +467,10 @@ async def upgrade_store(
     return StoreUpgradeReport(outcomes=outcomes)
 
 
-def _read_only(what: str) -> NoReturn:
-    raise RuntimeError(f"upgrade_datasets writes nothing: {what}")
-
-
-class _Snapshot(StorageBackend):
+class _Snapshot(ReadOnlyBackend):
     """One datasource's stored dataset documents, read as a store holding only them; every write refused."""
+
+    reader = "upgrade_datasets"
 
     def __init__(self, *, documents: Mapping[str, dict[str, Any]], data_source: str,
                  datasource: DatasourceConfig | None) -> None:
@@ -279,50 +504,17 @@ class _Snapshot(StorageBackend):
     async def get_datasource_priority(self) -> list[str]:
         return []
 
-    async def _save_dataset_impl(self, dataset: SlayerDataset) -> None:
-        _read_only("saving a dataset")
-
-    async def _delete_dataset_row(self, *, data_source: str, name: str) -> bool:
-        _read_only("deleting a dataset")
-
-    async def update_field_sampled(self, **_: Any) -> None:
-        _read_only("recording a field sample")
-
-    async def _save_datasource_impl(self, datasource: DatasourceConfig) -> None:
-        _read_only("saving a datasource")
-
-    async def _delete_datasource_row(self, name: str) -> bool:
-        _read_only("deleting a datasource")
-
-    async def _set_datasource_priority_raw(self, priority: list[str]) -> None:
-        _read_only("setting the datasource priority")
-
-    async def _save_memory_row(self, memory: Memory) -> None:
-        _read_only("saving a memory")
-
     async def _get_memory_row(self, memory_id: str) -> Memory | None:
         return None
 
     async def _list_memories_rows(self, *, entities: list[str] | None) -> Loaded[Memory]:
         return [], []
 
-    async def _delete_memory_row(self, memory_id: str) -> bool:
-        _read_only("deleting a memory")
-
-    async def _next_memory_seq(self) -> str:
-        _read_only("allocating a memory id")
-
-    async def save_embedding(self, row: Embedding) -> None:
-        _read_only("saving an embedding")
-
     async def get_embedding(self, *, canonical_id: str, embedding_model_name: str) -> Embedding | None:
         return None
 
     async def list_embeddings(self, *, embedding_model_name: str) -> list[Embedding]:
         return []
-
-    async def delete_embeddings_for_canonical(self, *, canonical_id_prefix: str) -> int:
-        _read_only("deleting embeddings")
 
 
 def _data_source_of(documents: Sequence[dict[str, Any]], datasource: DatasourceConfig | None) -> str:

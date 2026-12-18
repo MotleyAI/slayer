@@ -52,12 +52,12 @@ def _cases() -> dict:
         ),
         "w1/filter": _orders(
             dimensions=["customers.tier"],
-            filter=[f"{LAST_TIER} > 100"],
+            filters=[f"{LAST_TIER} > 100"],
             metrics=[{"metric": "sum(orders.amount)", "alias": "s"}],
         ),
         "w1/order": _orders(
             dimensions=["customers.tier"],
-            filter=["customers.tier is not null"],
+            filters=["customers.tier is not null"],
             metrics=[{"metric": "sum(orders.amount)", "alias": "s"}],
             order=[{"field": LAST_TIER, "direction": "desc"}],
         ),
@@ -68,7 +68,7 @@ def _cases() -> dict:
         ),
         "w2/shared_inner": _orders(
             dimensions=["customers.tier"], time_dimensions=_month("orders"),
-            filter=[f"{CM_PART_TIER} > 100"],
+            filters=[f"{CM_PART_TIER} > 100"],
             metrics=[{"metric": f"rank({CM_PART_TIER}, direction='desc')", "alias": "c"}],
         ),
         # W3 — composite routes (already combined; pinned against regression).
@@ -104,7 +104,7 @@ def _cases() -> dict:
             {"metric": "time_shift(sum(sales.revenue) in (100, 999), -1)", "alias": "t"},
         ]),
         "ts/series_filters_once": _sales(
-            filter=["sales.status = 'a'"],
+            filters=["sales.status = 'a'"],
             metrics=[{"metric": "time_shift(cumsum(sum(sales.revenue)), -1)",
                        "alias": "t"}],
         ),

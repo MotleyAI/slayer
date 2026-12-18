@@ -1,0 +1,6 @@
+version: 3
+name: m2m
+type: duckdb
+database: data.duckdb
+transaction_pooler: false
+granularities: []

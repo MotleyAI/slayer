@@ -14,7 +14,7 @@ from slayer.core.errors import (
     SlayerSqlParameterError, SlayerSqlRelationError, UnsupportedSlayerSqlError,
 )
 from slayer.core.ossie_conformance import read_expression
-from slayer.core.names import NAME_PATTERN
+from slayer.core.names import is_regular_name
 from slayer.core.query import merged_key
 from slayer.core.spine_names import TIME_SPINE_DATASET, TIME_SPINE_FIELD
 from slayer.core.syntax import (
@@ -1009,7 +1009,7 @@ class _SelectLowering:
             if item.alias is None or item.written:
                 continue
             clash = item.alias.casefold() in held
-            item.native = item.alias if NAME_PATTERN.match(item.alias) and not clash else _alias_from(item.alias,
+            item.native = item.alias if is_regular_name(item.alias) and not clash else _alias_from(item.alias,
                                                                                                     taken=taken)
             taken.add(item.native.casefold())
             held.add(item.native.casefold())
@@ -1467,12 +1467,14 @@ class _SelectLowering:
             lists[extra[0]].append(extra[1])
         if not any(lists.values()):
             return set()
-        return {n.casefold() for n in self.owner.resolver.stage_columns({"population": native.population, **lists})}
+        return {n.casefold() for n in self.owner.resolver.stage_columns(
+            {"population": native.population, **lists}, stages=list(self.owner.stages))}
 
     def staged(self, native: Native, *, name: Optional[str] = None) -> Tuple[str, List[str]]:
         """``native`` as a stage, and its column names in order."""
+        before = list(self.owner.stages)
         stage = self.owner.stage(native, name=name)
-        return stage, self.owner.resolver.stage_columns(native.dump(stage))
+        return stage, self.owner.resolver.stage_columns(native.dump(stage), stages=before)
 
     # ---- lowering ------------------------------------------------------------------
     def native(self, *, filters: List[Any], distinct: bool = True) -> Native:

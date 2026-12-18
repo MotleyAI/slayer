@@ -219,7 +219,7 @@ class TestExecutedPositions:
     async def test_filter(self, engine):
         resp = await engine.execute(sales_q(
             dimensions=[UREG, "sales.city"], metrics=[AMOUNT],
-            filter=[f"{RANK_UREG} <= 1"]))
+            filters=[f"{RANK_UREG} <= 1"]))
         assert set(rows_by(resp, "ureg", "sales.city")) == FILTER_RANK1
 
     async def test_order(self, engine):
@@ -252,7 +252,7 @@ class TestExecutedPositions:
 class TestAttachCarryingKey:
     async def test_filter(self, engine):
         resp = await engine.execute(sales_q(
-            dimensions=[BAND, "sales.city"], metrics=[AMOUNT], filter=[f"{RANK_BAND} <= 1"]))
+            dimensions=[BAND, "sales.city"], metrics=[AMOUNT], filters=[f"{RANK_BAND} <= 1"]))
         got = {k: v["a"] for k, v in rows_by(resp, "spend_band", "sales.city").items()}
         approx_map(got=got, want=BAND_RANK1)
 

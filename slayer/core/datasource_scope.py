@@ -13,7 +13,8 @@ from slayer.core.semantic_model import ModelScopedMetric
 
 class DatasourceScope(BaseModel):
     """One datasource's semantic models: ``documents`` by name (each its datasets), each document's stored
-    model-scoped ``metrics``, and every dataset it holds; and the valid stored ontologies by name."""
+    model-scoped ``metrics``, and every dataset it holds; the valid stored ontologies by name, and why each stored one
+    that cannot be loaded cannot."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
@@ -22,12 +23,14 @@ class DatasourceScope(BaseModel):
     documents: dict[str, list[SlayerDataset]]
     datasets: list[SlayerDataset]
     metrics: dict[str, list[ModelScopedMetric]] = {}
+    unloadable_ontologies: dict[str, str] = {}
 
     def with_ontology(self, name: str, data: dict[str, Any] | None) -> DatasourceScope:
         ontologies = {k: v for k, v in self.ontologies.items() if k != name}
         if data is not None:
             ontologies[name] = data
-        return self.model_copy(update={"ontologies": ontologies})
+        unloadable = {k: v for k, v in self.unloadable_ontologies.items() if k != name}
+        return self.model_copy(update={"ontologies": ontologies, "unloadable_ontologies": unloadable})
 
     def with_document(self, name: str, datasets: list[SlayerDataset] | None,
                       metrics: list[ModelScopedMetric] | None = None) -> DatasourceScope:

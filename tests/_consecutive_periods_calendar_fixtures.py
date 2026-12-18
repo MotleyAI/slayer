@@ -98,25 +98,25 @@ def calendar_datasets() -> list[SlayerDataset]:
     """``[orders, ticks]``."""
     return [
         SlayerDataset(
-            name="orders", data_source="test", sql_table="orders",
+            name="orders", data_source="test", source="orders",
             default_time_dimension="order_date",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="customer_id", datatype=DataType.INTEGER),
                 DatasetField(name="amount", datatype=DataType.FLOAT),
                 DatasetField(name="status", datatype=DataType.STRING),
                 DatasetField(name="order_date", datatype=DataType.DATETIME),
-            ],
+            ], primary_key=['id'],
         ),
         SlayerDataset(
-            name="ticks", data_source="test", sql_table="ticks",
+            name="ticks", data_source="test", source="ticks",
             default_time_dimension="ts",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="series", datatype=DataType.STRING),
                 DatasetField(name="amount", datatype=DataType.FLOAT),
                 DatasetField(name="ts", datatype=DataType.DATETIME),
-            ],
+            ], primary_key=['id'],
         ),
     ]
 
@@ -178,7 +178,7 @@ def orders_query(*, expression: str, filters=None, dimensions=None, date_range=N
         "population": "orders",
         "time_dimensions": [td],
         "dimensions": dimensions or [],
-        "filter": ["orders.customer_id = 1"] if filters is None else filters,
+        "filters": ["orders.customer_id = 1"] if filters is None else filters,
         "metrics": [{"metric": expression, "alias": "v"}],
     })
 
@@ -187,7 +187,7 @@ def ticks_query(*, series: str, granularity: str, metrics: list) -> SlayerQuery:
     return SlayerQuery.model_validate({
         "population": "ticks",
         "time_dimensions": [{"field": "ticks.ts", "granularity": granularity}],
-        "filter": [f"ticks.series = '{series}'"],
+        "filters": [f"ticks.series = '{series}'"],
         "metrics": metrics,
     })
 

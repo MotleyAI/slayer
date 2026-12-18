@@ -129,7 +129,7 @@ class TestSpineInAnyCase:
 
     async def test_a_string_literal_is_unchanged(self, engine) -> None:
         query = SlayerQuery.model_validate({"time_dimensions": [td("time_spine")], "dimensions": ["customers.region"],
-                                            "filter": ["customers.region <> 'TIME_SPINE.timestamp'"], **sum_orders()})
+                                            "filters": ["customers.region <> 'TIME_SPINE.timestamp'"], **sum_orders()})
         resp = await engine.execute(query, dry_run=True)
         assert resp.sql is not None
         assert "'TIME_SPINE.timestamp'" in resp.sql
@@ -154,8 +154,8 @@ class TestSpineInAnyCase:
 # The reserved name and a grandfathered case variant
 # --------------------------------------------------------------------------- #
 def _variant(name: str = "Time_Spine", *, data_source: str = "test") -> SlayerDataset:
-    return SlayerDataset(name=name, sql_table="calendar", data_source=data_source,
-                       fields=[DatasetField(name="date", datatype=DataType.DATE, primary_key=True)])
+    return SlayerDataset(name=name, source="calendar", data_source=data_source,
+                       fields=[DatasetField(name="date", datatype=DataType.DATE)], primary_key=['date'])
 
 
 @pytest.fixture

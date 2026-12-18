@@ -98,7 +98,7 @@
       "metric": "sum(customers.revenue)"
      }
     ],
-    "filter": [
+    "filters": [
      "customers.big_spender == 1"
     ]
    }

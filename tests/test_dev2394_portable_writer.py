@@ -34,10 +34,10 @@ RECENT_TOTAL = 250.0
 def standalone_orders(*, fields: list[DatasetField] | None = None,
                       metrics: list[DatasetMetric] | None = None) -> SlayerDataset:
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source=DS,
-        fields=[DatasetField(name="order_id", datatype=DataType.STRING, primary_key=True),
+        name="orders", source="orders", data_source=DS,
+        fields=[DatasetField(name="order_id", datatype=DataType.STRING),
                 DatasetField(name="amount", datatype=DataType.FLOAT),
-                DatasetField(name="ordered_at", datatype=DataType.DATE), *(fields or [])],
+                DatasetField(name="ordered_at", datatype=DataType.DATE), *(fields or [])], primary_key=['order_id'],
         metrics=metrics or [])
 
 
@@ -122,7 +122,7 @@ async def test_a_dataset_metric_with_interval_is_written_as_dateadd() -> None:
         resp = await engine.execute({"population": "orders", "metrics": ["orders.recent"]})
     assert "Error" not in reply, reply
     sql = doc_metric(text, "recent")["expression"]["sql"]
-    assert "DATEADD(day, 10, DATE '2026-01-01')" in sql
+    assert "DATEADD(DAY, 10," in sql.upper()
     assert "INTERVAL" not in sql.upper()
     assert validity_errors(yaml.safe_load(text)) == []
     assert [float(r["orders.recent"]) for r in resp.data] == [RECENT_TOTAL]

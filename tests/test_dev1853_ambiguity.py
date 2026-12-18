@@ -60,7 +60,7 @@ class TestParallelEdgesFailClosed:
     async def test_filter_path_fails_closed(self, unnamed_engine) -> None:
         query = SlayerQuery(
             population="orders", dimensions=["orders.status"],
-            filter=["orders.customers.tier = 'gold'"])
+            filters=["orders.customers.tier = 'gold'"])
         with pytest.raises(AmbiguousRelationshipPathError):
             await unnamed_engine.execute(query)
 
@@ -82,7 +82,7 @@ class TestModeAAmbiguity:
             assert orders is not None
             orders.fields = [
                 *orders.fields,
-                DatasetField(name="cust_tier", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="customers.tier")])),
+                DatasetField(name="cust_tier", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="customers.tier")])),
             ]
             with pytest.raises(DerivedFieldAmbiguousError):
                 await storage.save_dataset(orders)

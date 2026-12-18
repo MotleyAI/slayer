@@ -36,11 +36,11 @@ def _revenue(pop: str) -> dict:
 
 
 def _plain_dataset(name: str) -> SlayerDataset:
-    return SlayerDataset(name=name, data_source="test", sql_table="orders", fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+    return SlayerDataset(name=name, data_source="test", source="orders", fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER),
         DatasetField(name="region", datatype=DataType.STRING),
         DatasetField(name="amount", datatype=DataType.FLOAT),
-    ])
+    ], primary_key=['id'])
 
 
 @pytest.fixture

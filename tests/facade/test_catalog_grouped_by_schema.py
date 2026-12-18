@@ -14,11 +14,11 @@ SYSTEM_SCHEMAS = {"pg_catalog", "information_schema"}
 
 def _dataset(name: str, ds: str, *, relationships=None) -> SlayerDataset:
     return SlayerDataset(
-        name=name, data_source=ds, sql_table=name,
+        name=name, data_source=ds, source=name,
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="val", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=relationships or [],
     )
 

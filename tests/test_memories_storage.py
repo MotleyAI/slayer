@@ -473,12 +473,12 @@ class TestModelDataSourceFormat:
 
     def test_data_source_rejects_leading_whitespace(self) -> None:
         with pytest.raises(ValueError, match="leading/trailing whitespace"):
-            SlayerDataset(name="m", sql_table="t", data_source=" prod")
+            SlayerDataset(name="m", source="t", data_source=" prod")
 
     def test_data_source_rejects_trailing_whitespace(self) -> None:
         with pytest.raises(ValueError, match="leading/trailing whitespace"):
-            SlayerDataset(name="m", sql_table="t", data_source="prod ")
+            SlayerDataset(name="m", source="t", data_source="prod ")
 
     def test_data_source_rejects_nul(self) -> None:
         with pytest.raises(ValueError, match="NUL"):
-            SlayerDataset(name="m", sql_table="t", data_source="prod\x00")
+            SlayerDataset(name="m", source="t", data_source="prod\x00")

@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from typing import Any
+from collections.abc import Callable, Iterable, Sequence
+from typing import Any, Protocol, TypeVar
 
 import sqlglot
 from pydantic import BaseModel
@@ -11,10 +11,12 @@ from sqlglot import exp
 from sqlglot.errors import SqlglotError
 
 from slayer.core.ossie_expression import OSIExpression
+from slayer.core.syntax import parse_expr, unknown_calls, unknown_calls_reason
 from slayer.sql.dialects import SQLGLOT_NAMES, ossie_token
 
-__all__ = ["ANSI_SQL", "OSSIE_SQL", "PORTABLE_READER", "Candidate", "Selection", "expression_digest", "is_native",
-           "ossie_token", "read", "reader_for", "render", "select_expression", "source_digest"]
+__all__ = ["ANSI_SQL", "OSSIE_SQL", "PORTABLE_READER", "Candidate", "Translation", "expression_digest",
+           "field_translation", "is_native", "metric_translation", "ossie_token", "read", "reader_for", "render",
+           "source_digest"]
 
 OSSIE_SQL = "OSSIE_SQL_2026"
 ANSI_SQL = "ANSI_SQL"
@@ -24,19 +26,22 @@ PORTABLE_READER = "snowflake"
 _READERS: dict[str, str] = {name.upper(): name for name in SQLGLOT_NAMES}
 
 
+class _Dialected(Protocol):
+    @property
+    def dialect(self) -> str: ...
+
+    @property
+    def expression(self) -> str: ...
+
+
+_Entry = TypeVar("_Entry", bound=_Dialected)
+
+
 class Candidate(BaseModel):
     """One expression text and the dialect token it is declared in."""
 
     dialect: str
     text: str
-
-
-class Selection(BaseModel):
-    """The chosen candidate (``None`` when nothing is readable), with info notes or the failure reason."""
-
-    candidate: Candidate | None = None
-    notes: list[str] = []
-    reason: str | None = None
 
 
 def _token(dialect: str) -> str:
@@ -55,40 +60,92 @@ def _native(dialect: str, target: str) -> bool:
     return _token(dialect) not in (OSSIE_SQL, ANSI_SQL) and reader_for(dialect) == target
 
 
-def _first(step: list[Candidate]) -> Selection:
-    notes = [f"{len(step)} {step[0].dialect} candidates; using the first"] if len(step) > 1 else []
-    return Selection(candidate=step[0], notes=notes)
+class Translation(BaseModel):
+    """The candidate a load translates an expression from and its text, or why each candidate was skipped."""
+
+    candidate: Candidate | None = None
+    text: str | None = None
+    dialects: list[str] = []
+    target: str | None = None
+    skipped: list[str] = []
+
+    @property
+    def reason(self) -> str:
+        """Why no candidate is left (meaningful only when ``candidate`` is ``None``)."""
+        on = f" on {self.target}" if self.target else ""
+        found = ", ".join(self.dialects) or "none"
+        return f"has no readable SQL expression{on} (dialects: {found}): {'; '.join(self.skipped) or 'none given'}"
 
 
-def select_expression(expression: OSIExpression, *, override: str | None, target: str) -> Selection:
-    """Apply the selection order: override, top-level ``sql``, OSSIE_SQL_2026, ANSI_SQL, target-native, other."""
-    entries = [Candidate(dialect=d.dialect, text=d.expression) for d in expression.dialects]
-    readable = [c for c in entries if reader_for(c.dialect) is not None]
+def _translation_order(entries: Sequence[_Entry], *, target: str | None) -> list[_Entry]:
+    """``ANSI_SQL``, the entries for ``target`` (an Ossie token, if given), then the rest as written."""
+    first = [e for e in entries if _token(e.dialect) == ANSI_SQL]
+    own = [e for e in entries if target is not None and _token(e.dialect) == _token(target) and e not in first]
+    return [*first, *own, *(e for e in entries if e not in first and e not in own)]
 
-    def matching(pred: Callable[[str], bool]) -> list[Candidate]:
-        return [c for c in readable if pred(_token(c.dialect))]
 
-    steps: list[list[Candidate]] = []
-    if override:
-        steps.append(matching(lambda t: t == _token(override)))
-    if expression.sql:
-        steps.append([Candidate(dialect=OSSIE_SQL, text=expression.sql)])
-    steps += [
-        matching(lambda t: t == OSSIE_SQL),
-        matching(lambda t: t == ANSI_SQL),
-        matching(lambda t: _native(t, target)),
-    ]
-    for step in steps:
-        if step:
-            return _first(step)
-    if readable:
-        selection = _first(readable)
-        selection.notes.append(f"read from dialect {readable[0].dialect} (no portable or target-native form)")
-        return selection
-    if not entries:
-        return Selection(reason="has no expression")
-    found = ", ".join(dict.fromkeys(d.dialect for d in entries))
-    return Selection(reason=f"has no readable SQL expression (dialects: {found})")
+def _unrecognised_calls(tree: exp.Expr) -> list[str]:
+    return list(dict.fromkeys(f.name for f in tree.find_all(exp.Anonymous, exp.AnonymousAggFunc)))
+
+
+def _translate(entries: Sequence[_Dialected], *, target: str | None,
+               check: Callable[[Candidate, exp.Expr], tuple[str | None, str | None]]) -> Translation:
+    """The first candidate ``check`` gives a text for; ``check`` returns ``(text, skip reason)``."""
+    out = Translation(dialects=list(dict.fromkeys(_token(e.dialect) for e in entries)),
+                      target=_token(target) if target else None)
+    unread = [e.dialect for e in entries if reader_for(e.dialect) is None]
+    if unread:
+        out.skipped.append(f"{', '.join(dict.fromkeys(unread))}: not SQL SLayer reads")
+    for entry in _translation_order([e for e in entries if reader_for(e.dialect) is not None], target=target):
+        candidate = Candidate(dialect=_token(entry.dialect), text=entry.expression)
+        try:
+            tree = read(candidate)
+        except SqlglotError:
+            out.skipped.append(f"the {candidate.dialect} entry does not parse as {candidate.dialect} SQL")
+            continue
+        text, skip = check(candidate, tree)
+        if text is not None:
+            return out.model_copy(update={"candidate": candidate, "text": text})
+        out.skipped.append(f"the {candidate.dialect} entry {skip}")
+    return out
+
+
+def field_translation(entries: Sequence[_Dialected], *, target: str) -> Translation:
+    """A field entry translated to ``target`` (an Ossie token): ``ANSI_SQL``, then the rest as written; one read in
+    another dialect than ``target``'s that calls a function its reader does not recognise is skipped."""
+    target_reader = reader_for(target)
+
+    def check(candidate: Candidate, tree: exp.Expr) -> tuple[str | None, str | None]:
+        if target_reader is None:
+            return candidate.text, None
+        unknown = _unrecognised_calls(tree) if reader_for(candidate.dialect) != target_reader else []
+        if unknown:
+            return None, f"calls {', '.join(unknown)}, which the {candidate.dialect} reader does not recognise"
+        return render(candidate, tree, target=target_reader), None
+
+    return _translate([e for e in entries if _token(e.dialect) != _token(target)], target=target, check=check)
+
+
+def metric_translation(entries: Sequence[_Dialected], *, target: str | None = None,
+                       aggregations: Iterable[str] = ()) -> Translation:
+    """The portable text a load gives a metric with no ``sql``: ``ANSI_SQL`` or the ``target`` entry as written, else
+    another entry rendered as Ossie SQL; a text SLayer cannot read, or calling a function it does not know (neither
+    built in nor among ``aggregations``, the datasets' declared ones), is skipped."""
+    declared = {a.casefold() for a in aggregations}
+
+    def check(candidate: Candidate, tree: exp.Expr) -> tuple[str | None, str | None]:
+        verbatim = candidate.dialect == ANSI_SQL or (target is not None and candidate.dialect == _token(target))
+        text = candidate.text if verbatim else render(candidate, tree, target=PORTABLE_READER)
+        unknown = unknown_calls_reason(unknown_calls(text, declared=declared))
+        if unknown is not None:
+            return None, unknown
+        try:
+            parse_expr(text)
+        except ValueError as exc:
+            return None, f"is not an expression SLayer reads: {exc}"
+        return text, None
+
+    return _translate(entries, target=target, check=check)
 
 
 def read(candidate: Candidate) -> exp.Expr:
@@ -110,18 +167,27 @@ def _normalized(text: str, reader: str | None) -> str:
     if reader is None:
         return text.strip()
     try:
-        return sqlglot.parse_one(text, read=reader).sql(dialect=reader)
+        tree = sqlglot.parse_one(text, read=reader)
     except SqlglotError:
         return text.strip()
+    try:
+        return tree.sql(dialect=reader)
+    except Exception:  # noqa: BLE001 — the reader's generator fails on some trees it parses; print them dialect-neutrally
+        return tree.sql()
 
 
 def expression_digest(expression: OSIExpression) -> list[Any]:
     """An Ossie expression with each text normalized through its own reader."""
     return [
         _normalized(expression.sql, PORTABLE_READER) if expression.sql else None,
-        [[d.dialect.strip().upper(), _normalized(d.expression, reader_for(d.dialect))] for d in expression.dialects],
+        [[d.dialect.strip().upper(), _normalized(d.expression, reader_for(d.dialect))] for d in expression.nonportable_dialects],
     ]
 
 
-def source_digest(source: str, *, reader: str) -> str:
-    return _normalized(source, reader)
+def source_digest(source: Any, *, reader: str) -> Any:
+    """A dataset ``source`` normalized: a string through ``reader``, a structured one as its kind and parts."""
+    if isinstance(source, BaseModel):
+        source = source.model_dump()
+    if isinstance(source, dict):
+        return [source.get("kind"), list(source.get("identifier") or [])]
+    return _normalized(str(source), reader)

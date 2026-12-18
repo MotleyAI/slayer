@@ -65,7 +65,7 @@ async def _report(ds: DatasourceConfig, **scope: Any) -> IngestionScanReport:
 
 
 def _tables(report: IngestionScanReport) -> dict[str, str | None]:
-    return {d.name: d.sql_table for d in report.datasets}
+    return {d.name: d.source_table() for d in report.datasets}
 
 
 async def _validate(ds: DatasourceConfig, datasets: list[SlayerDataset]) -> list:
@@ -78,7 +78,7 @@ def _future_warnings(caught: list[warnings.WarningMessage]) -> list[str]:
 
 
 def _orders(sql_table: str, *, name: str = "orders") -> SlayerDataset:
-    return SlayerDataset(name=name, sql_table=sql_table, data_source="ds", fields=[
+    return SlayerDataset(name=name, source=sql_table, data_source="ds", fields=[
         DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
         DatasetField(name="amount", expression="amount", datatype=DataType.INTEGER),
     ])
@@ -130,7 +130,7 @@ class TestTableNames:
         with _pg(pg_proc, seed=False) as ds:
             storage = YAMLStorage(base_dir=str(tmp_path / "store"))
             await storage.save_datasource(ds)
-            await storage.save_dataset(SlayerDataset(name="items", sql_table=stored, data_source="ds", fields=[
+            await storage.save_dataset(SlayerDataset(name="items", source=stored, data_source="ds", fields=[
                 DatasetField(name="id", expression="id", datatype=DataType.INTEGER)]))
             async with _client(ds) as client:
                 result = await ingest_datasource_idempotent(datasource=ds, storage=storage, client=client,
@@ -140,7 +140,7 @@ class TestTableNames:
             assert await _validate(ds, [kept]) == []
         assert [a.created for a in result.additions if a.dataset_name == "items"] == [False], result
         assert result.skipped == []
-        assert kept.sql_table == stored
+        assert kept.source_table() == stored
         assert "label" in {f.name for f in kept.fields}
 
 

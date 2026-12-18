@@ -88,7 +88,7 @@ def _future_warnings() -> Generator[list[str]]:
 
 
 def _tables(report: IngestionScanReport) -> dict[str, str | None]:
-    return {d.name: d.sql_table for d in report.datasets}
+    return {d.name: d.source_table() for d in report.datasets}
 
 
 async def _report(ds: DatasourceConfig, client: SqlClient | _StringOnly, **scope: Any) -> IngestionScanReport:

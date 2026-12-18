@@ -101,6 +101,11 @@ type shop_customers_AggregateFunctions {
   count: Long
 
   """
+  SQL's ARRAY_AGG: every value in each group as a list, NULLs kept; NULL over no rows.
+  """
+  array_agg: shop_customers_Aggregate_array_agg!
+
+  """
   The distinct values in each group, sorted, as a list; needs a database with native lists.
   """
   collect: shop_customers_Aggregate_collect!
@@ -116,6 +121,20 @@ type shop_customers_AggregateFunctions {
 
   """The smallest value."""
   min: shop_customers_Aggregate_min!
+
+  """The observed value at the percentile p."""
+  percentile_disc(
+    """
+    The fraction of the ordered values at or below the result, from 0 to 1. The dataset sets no default, so a value is required.
+    """
+    p: Float!
+  ): shop_customers_Aggregate_percentile_disc!
+}
+
+type shop_customers_Aggregate_array_agg {
+  id: [Long]
+  region: [String]
+  signed_up: [Date]
 }
 
 type shop_customers_Aggregate_collect {
@@ -148,8 +167,13 @@ type shop_customers_Aggregate_min {
   signed_up: Date
 }
 
+type shop_customers_Aggregate_percentile_disc {
+  region: String
+  signed_up: Date
+}
+
 type shop_orders_Aggregate {
-  revenue: Float
+  revenue: Decimal
 
   """
   Ad hoc aggregation of the dataset's fields at this level: count, and one field per function.
@@ -158,12 +182,20 @@ type shop_orders_Aggregate {
   customers: shop_customers_Aggregate!
 }
 
+"""An exact decimal, as a string of its digits."""
+scalar Decimal
+
 """
 Ad hoc aggregation of the dataset's fields at this level: count, and one field per function.
 """
 type shop_orders_AggregateFunctions {
   """The number of rows."""
   count: Long
+
+  """
+  SQL's ARRAY_AGG: every value in each group as a list, NULLs kept; NULL over no rows.
+  """
+  array_agg: shop_orders_Aggregate_array_agg!
 
   """The average of the values."""
   avg: shop_orders_Aggregate_avg!
@@ -176,11 +208,35 @@ type shop_orders_AggregateFunctions {
   """
   collect: shop_orders_Aggregate_collect!
 
+  """The correlation of the values with the field other."""
+  corr(
+    """
+    The second field of the pair. The dataset sets no default, so a value is required.
+    """
+    other: shop_orders_NumericField!
+  ): shop_orders_Aggregate_corr!
+
   """The number of distinct non-null values."""
   count_distinct: shop_orders_Aggregate_count_distinct!
 
   """The approximate number of distinct non-null values."""
   count_distinct_approx: shop_orders_Aggregate_count_distinct_approx!
+
+  """The population covariance of the values with the field other."""
+  covar_pop(
+    """
+    The second field of the pair. The dataset sets no default, so a value is required.
+    """
+    other: shop_orders_NumericField!
+  ): shop_orders_Aggregate_covar_pop!
+
+  """The sample covariance of the values with the field other."""
+  covar_samp(
+    """
+    The second field of the pair. The dataset sets no default, so a value is required.
+    """
+    other: shop_orders_NumericField!
+  ): shop_orders_Aggregate_covar_samp!
 
   """The largest value."""
   max: shop_orders_Aggregate_max!
@@ -190,6 +246,30 @@ type shop_orders_AggregateFunctions {
 
   """The smallest value."""
   min: shop_orders_Aggregate_min!
+
+  """The continuous percentile of the values at the fraction p."""
+  percentile(
+    """
+    The fraction of the ordered values at or below the result, from 0 to 1. The dataset sets no default, so a value is required.
+    """
+    p: Float!
+  ): shop_orders_Aggregate_percentile!
+
+  """The approximate percentile of the values at the fraction p."""
+  percentile_approx(
+    """
+    The fraction of the ordered values at or below the result, from 0 to 1. The dataset sets no default, so a value is required.
+    """
+    p: Float!
+  ): shop_orders_Aggregate_percentile_approx!
+
+  """The observed value at the percentile p."""
+  percentile_disc(
+    """
+    The fraction of the ordered values at or below the result, from 0 to 1. The dataset sets no default, so a value is required.
+    """
+    p: Float!
+  ): shop_orders_Aggregate_percentile_disc!
 
   """The population standard deviation of the values."""
   stddev_pop: shop_orders_Aggregate_stddev_pop!
@@ -208,7 +288,26 @@ type shop_orders_AggregateFunctions {
 
   """The sample variance of the values."""
   var_samp: shop_orders_Aggregate_var_samp!
+
+  """The average of the values, weighted by the parameter weight."""
+  weighted_avg(
+    """
+    The field that weighs each value. The dataset sets no default, so a value is required.
+    """
+    weight: shop_orders_NumericField!
+  ): shop_orders_Aggregate_weighted_avg!
 }
+
+type shop_orders_Aggregate_array_agg {
+  id: [Long]
+  amount: [Decimal]
+  status: [String]
+  ordered_at: [DateTime]
+  customer_id: [Long]
+}
+
+"""An ISO 8601 timestamp with no offset."""
+scalar DateTime @specifiedBy(url: "https://www.iso.org/iso-8601-date-and-time-format.html")
 
 type shop_orders_Aggregate_avg {
   amount: Float
@@ -228,11 +327,19 @@ type shop_orders_Aggregate_collect {
   customer_id: [Long]
 }
 
-"""An exact decimal, as a string of its digits."""
-scalar Decimal
+type shop_orders_Aggregate_corr {
+  amount: Float
+  customer_id: Float
+}
 
-"""An ISO 8601 timestamp with no offset."""
-scalar DateTime @specifiedBy(url: "https://www.iso.org/iso-8601-date-and-time-format.html")
+"""
+A numeric field of the dataset, as the value of an aggregation parameter.
+"""
+enum shop_orders_NumericField {
+  id
+  amount
+  customer_id
+}
 
 type shop_orders_Aggregate_count_distinct {
   id: Long
@@ -250,9 +357,19 @@ type shop_orders_Aggregate_count_distinct_approx {
   customer_id: Long
 }
 
+type shop_orders_Aggregate_covar_pop {
+  amount: Float
+  customer_id: Float
+}
+
+type shop_orders_Aggregate_covar_samp {
+  amount: Float
+  customer_id: Float
+}
+
 type shop_orders_Aggregate_max {
   id: Long
-  amount: Float
+  amount: Decimal
   status: String
   ordered_at: DateTime
   customer_id: Long
@@ -265,7 +382,24 @@ type shop_orders_Aggregate_median {
 
 type shop_orders_Aggregate_min {
   id: Long
+  amount: Decimal
+  status: String
+  ordered_at: DateTime
+  customer_id: Long
+}
+
+type shop_orders_Aggregate_percentile {
   amount: Float
+  customer_id: Float
+}
+
+type shop_orders_Aggregate_percentile_approx {
+  amount: Float
+  customer_id: Float
+}
+
+type shop_orders_Aggregate_percentile_disc {
+  amount: Decimal
   status: String
   ordered_at: DateTime
   customer_id: Long
@@ -282,12 +416,12 @@ type shop_orders_Aggregate_stddev_samp {
 }
 
 type shop_orders_Aggregate_sum {
-  amount: Float
+  amount: Decimal
   customer_id: Long
 }
 
 type shop_orders_Aggregate_sum_distinct {
-  amount: Float
+  amount: Decimal
   customer_id: Long
 }
 
@@ -297,6 +431,11 @@ type shop_orders_Aggregate_var_pop {
 }
 
 type shop_orders_Aggregate_var_samp {
+  amount: Float
+  customer_id: Float
+}
+
+type shop_orders_Aggregate_weighted_avg {
   amount: Float
   customer_id: Float
 }
@@ -470,6 +609,9 @@ input shop_customers_AggregateFunctionsWhere {
 
   """The smallest value."""
   min: shop_customers_AggregateWhere_min
+
+  """The observed value at the percentile p."""
+  percentile_disc: shop_customers_AggregateWhere_percentile_disc
 }
 
 input shop_customers_AggregateWhere_count_distinct {
@@ -496,8 +638,17 @@ input shop_customers_AggregateWhere_min {
   signed_up: DateFilter
 }
 
+input shop_customers_AggregateWhere_percentile_disc {
+  """
+  The fraction of the ordered values at or below the result, from 0 to 1. The dataset sets no default, so a value is required.
+  """
+  p: Float!
+  region: StringFilter
+  signed_up: DateFilter
+}
+
 input shop_orders_AggregateWhere {
-  revenue: FloatFilter
+  revenue: DecimalFilter
 
   """
   Ad hoc aggregation of the dataset's fields at this level: count, and one field per function.
@@ -513,6 +664,109 @@ input shop_orders_AggregateWhere {
 
   """The condition does not hold."""
   not: shop_orders_AggregateWhere
+}
+
+"""Conditions on one Decimal value; all must hold."""
+input DecimalFilter {
+  """Equal to the value."""
+  eq: Decimal
+
+  """Not equal to the value."""
+  ne: Decimal
+
+  """Greater than the value."""
+  gt: Decimal
+
+  """Greater than or equal to the value."""
+  gte: Decimal
+
+  """Less than the value."""
+  lt: Decimal
+
+  """Less than or equal to the value."""
+  lte: Decimal
+
+  """Equal to one of the values."""
+  in: [Decimal]
+
+  """Equal to none of the values."""
+  notIn: [Decimal]
+
+  """true: the value is null; false: it is not."""
+  isNull: Boolean
+}
+
+"""
+Ad hoc aggregation of the dataset's fields at this level: count, and one field per function.
+"""
+input shop_orders_AggregateFunctionsWhere {
+  """The number of rows."""
+  count: LongFilter
+
+  """The average of the values."""
+  avg: shop_orders_AggregateWhere_avg
+
+  """The average of the distinct values."""
+  avg_distinct: shop_orders_AggregateWhere_avg_distinct
+
+  """The correlation of the values with the field other."""
+  corr: shop_orders_AggregateWhere_corr
+
+  """The number of distinct non-null values."""
+  count_distinct: shop_orders_AggregateWhere_count_distinct
+
+  """The approximate number of distinct non-null values."""
+  count_distinct_approx: shop_orders_AggregateWhere_count_distinct_approx
+
+  """The population covariance of the values with the field other."""
+  covar_pop: shop_orders_AggregateWhere_covar_pop
+
+  """The sample covariance of the values with the field other."""
+  covar_samp: shop_orders_AggregateWhere_covar_samp
+
+  """The largest value."""
+  max: shop_orders_AggregateWhere_max
+
+  """The median of the values."""
+  median: shop_orders_AggregateWhere_median
+
+  """The smallest value."""
+  min: shop_orders_AggregateWhere_min
+
+  """The continuous percentile of the values at the fraction p."""
+  percentile: shop_orders_AggregateWhere_percentile
+
+  """The approximate percentile of the values at the fraction p."""
+  percentile_approx: shop_orders_AggregateWhere_percentile_approx
+
+  """The observed value at the percentile p."""
+  percentile_disc: shop_orders_AggregateWhere_percentile_disc
+
+  """The population standard deviation of the values."""
+  stddev_pop: shop_orders_AggregateWhere_stddev_pop
+
+  """The sample standard deviation of the values."""
+  stddev_samp: shop_orders_AggregateWhere_stddev_samp
+
+  """The sum of the values."""
+  sum: shop_orders_AggregateWhere_sum
+
+  """The sum of the distinct values."""
+  sum_distinct: shop_orders_AggregateWhere_sum_distinct
+
+  """The population variance of the values."""
+  var_pop: shop_orders_AggregateWhere_var_pop
+
+  """The sample variance of the values."""
+  var_samp: shop_orders_AggregateWhere_var_samp
+
+  """The average of the values, weighted by the parameter weight."""
+  weighted_avg: shop_orders_AggregateWhere_weighted_avg
+}
+
+input shop_orders_AggregateWhere_avg {
+  amount: FloatFilter
+  customer_id: FloatFilter
 }
 
 """Conditions on one Float value; all must hold."""
@@ -545,59 +799,16 @@ input FloatFilter {
   isNull: Boolean
 }
 
-"""
-Ad hoc aggregation of the dataset's fields at this level: count, and one field per function.
-"""
-input shop_orders_AggregateFunctionsWhere {
-  """The number of rows."""
-  count: LongFilter
-
-  """The average of the values."""
-  avg: shop_orders_AggregateWhere_avg
-
-  """The average of the distinct values."""
-  avg_distinct: shop_orders_AggregateWhere_avg_distinct
-
-  """The number of distinct non-null values."""
-  count_distinct: shop_orders_AggregateWhere_count_distinct
-
-  """The approximate number of distinct non-null values."""
-  count_distinct_approx: shop_orders_AggregateWhere_count_distinct_approx
-
-  """The largest value."""
-  max: shop_orders_AggregateWhere_max
-
-  """The median of the values."""
-  median: shop_orders_AggregateWhere_median
-
-  """The smallest value."""
-  min: shop_orders_AggregateWhere_min
-
-  """The population standard deviation of the values."""
-  stddev_pop: shop_orders_AggregateWhere_stddev_pop
-
-  """The sample standard deviation of the values."""
-  stddev_samp: shop_orders_AggregateWhere_stddev_samp
-
-  """The sum of the values."""
-  sum: shop_orders_AggregateWhere_sum
-
-  """The sum of the distinct values."""
-  sum_distinct: shop_orders_AggregateWhere_sum_distinct
-
-  """The population variance of the values."""
-  var_pop: shop_orders_AggregateWhere_var_pop
-
-  """The sample variance of the values."""
-  var_samp: shop_orders_AggregateWhere_var_samp
-}
-
-input shop_orders_AggregateWhere_avg {
+input shop_orders_AggregateWhere_avg_distinct {
   amount: FloatFilter
   customer_id: FloatFilter
 }
 
-input shop_orders_AggregateWhere_avg_distinct {
+input shop_orders_AggregateWhere_corr {
+  """
+  The second field of the pair. The dataset sets no default, so a value is required.
+  """
+  other: shop_orders_NumericField!
   amount: FloatFilter
   customer_id: FloatFilter
 }
@@ -618,9 +829,27 @@ input shop_orders_AggregateWhere_count_distinct_approx {
   customer_id: LongFilter
 }
 
+input shop_orders_AggregateWhere_covar_pop {
+  """
+  The second field of the pair. The dataset sets no default, so a value is required.
+  """
+  other: shop_orders_NumericField!
+  amount: FloatFilter
+  customer_id: FloatFilter
+}
+
+input shop_orders_AggregateWhere_covar_samp {
+  """
+  The second field of the pair. The dataset sets no default, so a value is required.
+  """
+  other: shop_orders_NumericField!
+  amount: FloatFilter
+  customer_id: FloatFilter
+}
+
 input shop_orders_AggregateWhere_max {
   id: LongFilter
-  amount: FloatFilter
+  amount: DecimalFilter
   status: StringFilter
   ordered_at: DateTimeFilter
   customer_id: LongFilter
@@ -663,7 +892,36 @@ input shop_orders_AggregateWhere_median {
 
 input shop_orders_AggregateWhere_min {
   id: LongFilter
+  amount: DecimalFilter
+  status: StringFilter
+  ordered_at: DateTimeFilter
+  customer_id: LongFilter
+}
+
+input shop_orders_AggregateWhere_percentile {
+  """
+  The fraction of the ordered values at or below the result, from 0 to 1. The dataset sets no default, so a value is required.
+  """
+  p: Float!
   amount: FloatFilter
+  customer_id: FloatFilter
+}
+
+input shop_orders_AggregateWhere_percentile_approx {
+  """
+  The fraction of the ordered values at or below the result, from 0 to 1. The dataset sets no default, so a value is required.
+  """
+  p: Float!
+  amount: FloatFilter
+  customer_id: FloatFilter
+}
+
+input shop_orders_AggregateWhere_percentile_disc {
+  """
+  The fraction of the ordered values at or below the result, from 0 to 1. The dataset sets no default, so a value is required.
+  """
+  p: Float!
+  amount: DecimalFilter
   status: StringFilter
   ordered_at: DateTimeFilter
   customer_id: LongFilter
@@ -680,12 +938,12 @@ input shop_orders_AggregateWhere_stddev_samp {
 }
 
 input shop_orders_AggregateWhere_sum {
-  amount: FloatFilter
+  amount: DecimalFilter
   customer_id: LongFilter
 }
 
 input shop_orders_AggregateWhere_sum_distinct {
-  amount: FloatFilter
+  amount: DecimalFilter
   customer_id: LongFilter
 }
 
@@ -695,6 +953,15 @@ input shop_orders_AggregateWhere_var_pop {
 }
 
 input shop_orders_AggregateWhere_var_samp {
+  amount: FloatFilter
+  customer_id: FloatFilter
+}
+
+input shop_orders_AggregateWhere_weighted_avg {
+  """
+  The field that weighs each value. The dataset sets no default, so a value is required.
+  """
+  weight: shop_orders_NumericField!
   amount: FloatFilter
   customer_id: FloatFilter
 }
@@ -778,6 +1045,9 @@ input shop_customers_AggregateFunctionsOrder {
 
   """The smallest value."""
   min: shop_customers_AggregateOrder_min
+
+  """The observed value at the percentile p."""
+  percentile_disc: shop_customers_AggregateOrder_percentile_disc
 }
 
 input shop_customers_AggregateOrder_count_distinct {
@@ -800,6 +1070,15 @@ input shop_customers_AggregateOrder_max {
 
 input shop_customers_AggregateOrder_min {
   id: SortDirection
+  region: SortDirection
+  signed_up: SortDirection
+}
+
+input shop_customers_AggregateOrder_percentile_disc {
+  """
+  The fraction of the ordered values at or below the result, from 0 to 1. The dataset sets no default, so a value is required.
+  """
+  p: Float!
   region: SortDirection
   signed_up: SortDirection
 }
@@ -827,11 +1106,20 @@ input shop_orders_AggregateFunctionsOrder {
   """The average of the distinct values."""
   avg_distinct: shop_orders_AggregateOrder_avg_distinct
 
+  """The correlation of the values with the field other."""
+  corr: shop_orders_AggregateOrder_corr
+
   """The number of distinct non-null values."""
   count_distinct: shop_orders_AggregateOrder_count_distinct
 
   """The approximate number of distinct non-null values."""
   count_distinct_approx: shop_orders_AggregateOrder_count_distinct_approx
+
+  """The population covariance of the values with the field other."""
+  covar_pop: shop_orders_AggregateOrder_covar_pop
+
+  """The sample covariance of the values with the field other."""
+  covar_samp: shop_orders_AggregateOrder_covar_samp
 
   """The largest value."""
   max: shop_orders_AggregateOrder_max
@@ -841,6 +1129,15 @@ input shop_orders_AggregateFunctionsOrder {
 
   """The smallest value."""
   min: shop_orders_AggregateOrder_min
+
+  """The continuous percentile of the values at the fraction p."""
+  percentile: shop_orders_AggregateOrder_percentile
+
+  """The approximate percentile of the values at the fraction p."""
+  percentile_approx: shop_orders_AggregateOrder_percentile_approx
+
+  """The observed value at the percentile p."""
+  percentile_disc: shop_orders_AggregateOrder_percentile_disc
 
   """The population standard deviation of the values."""
   stddev_pop: shop_orders_AggregateOrder_stddev_pop
@@ -859,6 +1156,9 @@ input shop_orders_AggregateFunctionsOrder {
 
   """The sample variance of the values."""
   var_samp: shop_orders_AggregateOrder_var_samp
+
+  """The average of the values, weighted by the parameter weight."""
+  weighted_avg: shop_orders_AggregateOrder_weighted_avg
 }
 
 input shop_orders_AggregateOrder_avg {
@@ -867,6 +1167,15 @@ input shop_orders_AggregateOrder_avg {
 }
 
 input shop_orders_AggregateOrder_avg_distinct {
+  amount: SortDirection
+  customer_id: SortDirection
+}
+
+input shop_orders_AggregateOrder_corr {
+  """
+  The second field of the pair. The dataset sets no default, so a value is required.
+  """
+  other: shop_orders_NumericField!
   amount: SortDirection
   customer_id: SortDirection
 }
@@ -887,6 +1196,24 @@ input shop_orders_AggregateOrder_count_distinct_approx {
   customer_id: SortDirection
 }
 
+input shop_orders_AggregateOrder_covar_pop {
+  """
+  The second field of the pair. The dataset sets no default, so a value is required.
+  """
+  other: shop_orders_NumericField!
+  amount: SortDirection
+  customer_id: SortDirection
+}
+
+input shop_orders_AggregateOrder_covar_samp {
+  """
+  The second field of the pair. The dataset sets no default, so a value is required.
+  """
+  other: shop_orders_NumericField!
+  amount: SortDirection
+  customer_id: SortDirection
+}
+
 input shop_orders_AggregateOrder_max {
   id: SortDirection
   amount: SortDirection
@@ -902,6 +1229,35 @@ input shop_orders_AggregateOrder_median {
 
 input shop_orders_AggregateOrder_min {
   id: SortDirection
+  amount: SortDirection
+  status: SortDirection
+  ordered_at: SortDirection
+  customer_id: SortDirection
+}
+
+input shop_orders_AggregateOrder_percentile {
+  """
+  The fraction of the ordered values at or below the result, from 0 to 1. The dataset sets no default, so a value is required.
+  """
+  p: Float!
+  amount: SortDirection
+  customer_id: SortDirection
+}
+
+input shop_orders_AggregateOrder_percentile_approx {
+  """
+  The fraction of the ordered values at or below the result, from 0 to 1. The dataset sets no default, so a value is required.
+  """
+  p: Float!
+  amount: SortDirection
+  customer_id: SortDirection
+}
+
+input shop_orders_AggregateOrder_percentile_disc {
+  """
+  The fraction of the ordered values at or below the result, from 0 to 1. The dataset sets no default, so a value is required.
+  """
+  p: Float!
   amount: SortDirection
   status: SortDirection
   ordered_at: SortDirection
@@ -938,6 +1294,15 @@ input shop_orders_AggregateOrder_var_samp {
   customer_id: SortDirection
 }
 
+input shop_orders_AggregateOrder_weighted_avg {
+  """
+  The field that weighs each value. The dataset sets no default, so a value is required.
+  """
+  weight: shop_orders_NumericField!
+  amount: SortDirection
+  customer_id: SortDirection
+}
+
 input shop_customers_AggregateOrder {
   """
   Ad hoc aggregation of the dataset's fields at this level: count, and one field per function.
@@ -952,7 +1317,7 @@ type shop_orders {
   status: String
   ordered_at: shop_orders_Time_ordered_at!
   customer_id: Long
-  revenue: Float
+  revenue: Decimal
 
   """
   Ad hoc aggregation of the dataset's fields at this level: count, and one field per function.
@@ -999,7 +1364,7 @@ input shop_orders_Where {
   status: StringFilter
   ordered_at: shop_orders_TimeWhere_ordered_at
   customer_id: LongFilter
-  revenue: FloatFilter
+  revenue: DecimalFilter
 
   """
   Ad hoc aggregation of the dataset's fields at this level: count, and one field per function.
@@ -1015,36 +1380,6 @@ input shop_orders_Where {
 
   """The condition does not hold."""
   not: shop_orders_Where
-}
-
-"""Conditions on one Decimal value; all must hold."""
-input DecimalFilter {
-  """Equal to the value."""
-  eq: Decimal
-
-  """Not equal to the value."""
-  ne: Decimal
-
-  """Greater than the value."""
-  gt: Decimal
-
-  """Greater than or equal to the value."""
-  gte: Decimal
-
-  """Less than the value."""
-  lt: Decimal
-
-  """Less than or equal to the value."""
-  lte: Decimal
-
-  """Equal to one of the values."""
-  in: [Decimal]
-
-  """Equal to none of the values."""
-  notIn: [Decimal]
-
-  """true: the value is null; false: it is not."""
-  isNull: Boolean
 }
 
 input shop_orders_TimeWhere_ordered_at {
@@ -1160,14 +1495,16 @@ type _MetaSkipped {
   """The datasource."""
   datasource: String!
 
-  """The dataset; null for a datasource."""
+  """
+  The dataset; null for a datasource, a semantic model or a model-scoped metric.
+  """
   dataset: String
 
-  """The member; null for a dataset or a datasource."""
+  """The member, or the semantic model; null for a dataset or a datasource."""
   member: String
 
   """
-  What is left out: datasource, dataset, field, metric, relationship, aggregation or granularity.
+  What is left out: datasource, dataset, semantic_model, field, metric, relationship, aggregation or granularity.
   """
   kind: String!
 
@@ -1177,7 +1514,7 @@ type _MetaSkipped {
   reason: String!
 
   """
-  The rival of a collision or coincidence, or advice; null when the reason says it all.
+  The rival of a collision or coincidence, advice, or the semantic model that failed to load; null when the reason says it all.
   """
   detail: String
 }

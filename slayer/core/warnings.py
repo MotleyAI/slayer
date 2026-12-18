@@ -365,18 +365,34 @@ class UnloadableDocumentWarning(SlayerWarning):
         return _single_line(f"skipped stored {kind} {document!r}, which cannot be loaded: {self.cause}")
 
 
+class IgnoredStoredEntityWarning(SlayerWarning):
+    """A stored entity loads inert: ``entity_kind`` ``name`` of ``data_source`` is kept as written but not read."""
+
+    kind: Literal["ignored_stored_entity"] = "ignored_stored_entity"
+    entity_kind: Literal["dataset_document", "dataset", "field", "metric", "relationship"]
+    data_source: str
+    name: str
+    reason: str
+
+    def human_message(self) -> str:
+        what = "dataset document" if self.entity_kind == "dataset_document" else self.entity_kind
+        return _single_line(f"stored {what} {self.name!r} of datasource {self.data_source!r} is ignored: "
+                            f"{self.reason}")
+
+
 class StoredUpgradeNeededWarning(SlayerWarning):
     """A stored document loaded in a form ``slayer storage upgrade`` would change; ``data_source`` is ``None`` for a
     memory or a datasource."""
 
     kind: Literal["stored_upgrade_needed"] = "stored_upgrade_needed"
-    document_kind: Literal["dataset", "memory", "datasource"]
+    document_kind: Literal["dataset", "semantic_model", "ontology", "memory", "datasource"]
     data_source: Optional[str] = None
     name: str
 
     def human_message(self) -> str:
         document = f"{self.data_source}.{self.name}" if self.data_source is not None else self.name
-        return (f"stored {self.document_kind} {document!r} is in an older format, upgraded in memory on every load; "
+        return (f"stored {self.document_kind.replace('_', ' ')} {document!r} is in an older format, upgraded in memory "
+                f"on every load; "
                 f"run `slayer storage upgrade` to store it in the current format")
 
 
@@ -569,6 +585,19 @@ class BuiltinAggregationCaseWarning(SlayerWarning):
         return (f"dataset {self.dataset!r}: the aggregation {self.aggregation!r} differs from the built-in "
                 f"{self.builtin!r} only in case, so every surface runs the built-in {self.builtin!r} under that name, "
                 f"never this definition; rename it to use it")
+
+
+class RestatedKeyWarning(SlayerWarning):
+    """Dataset ``dataset``'s unique key ``key`` names the same fields as its key ``restates``; both are kept."""
+
+    kind: Literal["restated_key"] = "restated_key"
+    dataset: str
+    key: List[str]
+    restates: List[str]
+
+    def human_message(self) -> str:
+        return (f"dataset {self.dataset!r}: the unique key ({', '.join(self.key)}) names the same fields as its key "
+                f"({', '.join(self.restates)}); drop one")
 
 
 class SpineRelationshipDroppedWarning(SlayerWarning):
@@ -768,12 +797,14 @@ AnySlayerWarning = Annotated[
         NameCollisionWarning,
         GraphQLNameWarning,
         BuiltinAggregationCaseWarning,
+        RestatedKeyWarning,
         SpineRelationshipDroppedWarning,
         UnknownStoredKeyWarning,
         DateOnlyMidnightWarning,
         ChangedReferenceWarning,
         ReadPathChangedWarning,
         StoredUpgradeNeededWarning,
+        IgnoredStoredEntityWarning,
         TimeZoneUndeclaredWarning,
         OntologyMismatchWarning,
         RuleNotEvaluatedWarning,
@@ -830,6 +861,17 @@ class SlayerStoredUpgradeNeededWarning(UserWarning):
     """Carrier ``UserWarning`` for a ``StoredUpgradeNeededWarning`` payload — one wording on both channels."""
 
     def __init__(self, payload: StoredUpgradeNeededWarning) -> None:
+        super().__init__(payload)
+        self.payload = payload
+
+    def __str__(self) -> str:
+        return self.payload.human_message()
+
+
+class SlayerIgnoredStoredEntityWarning(UserWarning):
+    """Carrier ``UserWarning`` for an ``IgnoredStoredEntityWarning`` payload — one wording on both channels."""
+
+    def __init__(self, payload: IgnoredStoredEntityWarning) -> None:
         super().__init__(payload)
         self.payload = payload
 
@@ -974,6 +1016,17 @@ class SlayerGraphQLNameWarning(UserWarning):
     """Carrier ``UserWarning`` for a ``GraphQLNameWarning`` payload — one wording on both channels."""
 
     def __init__(self, payload: GraphQLNameWarning) -> None:
+        super().__init__(payload)
+        self.payload = payload
+
+    def __str__(self) -> str:
+        return self.payload.human_message()
+
+
+class SlayerRestatedKeyWarning(UserWarning):
+    """Carrier ``UserWarning`` for a ``RestatedKeyWarning`` payload — one wording on both channels."""
+
+    def __init__(self, payload: RestatedKeyWarning) -> None:
         super().__init__(payload)
         self.payload = payload
 

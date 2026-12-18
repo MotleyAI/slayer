@@ -4,7 +4,8 @@ It wraps ``validate_document`` of every validate module a collected test module 
 top-level ``validate`` module), captures each flat semantic-model document passed to it, and at session end writes
 those a pristine copy of the validator accepts without errors to ``$OSSIE_HARVEST_OUT/<sha256-12>.yaml``.
 
-Ontology and mapping documents are captured as cases, accepted or not: each passed to ``validate_document`` (with the
+Ontology (root ``concepts``) and mapping (root ``concept_mappings``) documents are captured as cases, accepted or
+not: each passed to ``validate_document`` (with the
 text of every relative-path document its references name, read from ``base``) or validated against the root of
 ``ontology/ontology.json`` or ``ontology/mapping.json`` outside it. They go to
 ``$OSSIE_HARVEST_OUT/ontology/<sha256-12>.yaml`` as ``{document, files}``; the verdict is the consumer's to compute.
@@ -45,8 +46,8 @@ def is_semantic_model(data: object) -> bool:
 
 
 def is_ontology_case(data: object) -> bool:
-    """An ontology document (root ``ontology``) or a mapping document (root ``concept_mappings``)."""
-    return isinstance(data, dict) and ("ontology" in data or "concept_mappings" in data)
+    """An ontology (root ``concepts``) or mapping (root ``concept_mappings``) document, as ``validate_document`` reads it."""
+    return isinstance(data, dict) and ("concepts" in data or "concept_mappings" in data)
 
 
 def reference_path(iri: object) -> str | None:

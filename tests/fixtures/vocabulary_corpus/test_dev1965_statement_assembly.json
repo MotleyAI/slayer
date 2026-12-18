@@ -54,7 +54,7 @@
       "alias": "ls"
      }
     ],
-    "filter": [
+    "filters": [
      "cumsum(sum(amount)) > 50 or lower(status) == 'c'"
     ]
    }

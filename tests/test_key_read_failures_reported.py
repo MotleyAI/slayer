@@ -86,7 +86,7 @@ def _assert_one_lost_primary_key(entries: list[Any], *, table: str = "customers"
 
 
 def _pk(dataset: SlayerDataset) -> list[str]:
-    return [c.name for c in dataset.fields if c.primary_key]
+    return [c.name for c in dataset.fields if c.name in dataset.primary_key]
 
 
 def _cardinality(dataset: SlayerDataset, target: str) -> RelationshipCardinality | None:

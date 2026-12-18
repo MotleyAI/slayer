@@ -22,12 +22,12 @@ ORDERS = TableSpec(
 
 def _orders() -> SlayerDataset:
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source="test",
+        name="orders", source="orders", data_source="test",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT),
             DatasetField(name="status", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -38,7 +38,7 @@ def _empty_population_ratios() -> SlayerQuery:
             {"metric": "sum(orders.amount) / count(orders.*)", "alias": "avg_amount"},
             {"metric": "count(orders.id) / count(orders.*)", "alias": "share"},
         ],
-        "filter": ["orders.status = 'none'"],
+        "filters": ["orders.status = 'none'"],
     })
 
 

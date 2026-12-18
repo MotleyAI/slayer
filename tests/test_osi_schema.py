@@ -1,5 +1,6 @@
 """The vendored upstream Ossie schema: fixture validity, OSI model coverage, the shipped example."""
 
+import importlib
 import json
 from pathlib import Path
 from typing import Any
@@ -10,7 +11,6 @@ import yaml
 from pydantic import BaseModel
 
 from slayer.osi.models import (
-    OSIAIContextObject,
     OSIDataset,
     OSIDimension,
     OSIDocument,
@@ -18,6 +18,7 @@ from slayer.osi.models import (
     OSIMetric,
     OSIRelationship,
 )
+from slayer.core.ossie_content import OSIAIContextObject
 from slayer.core.ossie_expression import OSINonportableExtension
 from slayer.core.ossie_expression import OSIExpression
 from slayer.core.ossie_expression import OSIDialectExpression
@@ -42,8 +43,15 @@ _MODEL_FOR_DEF: dict[str, type[BaseModel]] = {
     "NonportableExtension": OSINonportableExtension,
     "AIContext": OSIAIContextObject,
 }
-# $defs that are scalar value types, not objects.
-_SCALAR_DEFS = frozenset({"Dialect", "Vendor", "DataType"})
+#: Schema $defs → the name of the OSI model in ``slayer.osi.models`` that parses them, resolved when a test reads it.
+_PLANNED_MODEL_FOR_DEF: dict[str, str] = {
+    "TableSource": "OSITableSource",
+    "FieldExtendedMetadata": "OSIFieldExtendedMetadata",
+    "MetricExtendedMetadata": "OSIMetricExtendedMetadata",
+}
+# $defs that are value types, not objects (``Source``: a string or a ``TableSource``).
+_SCALAR_DEFS = frozenset({"Dialect", "Vendor", "DataType", "Cardinality", "DefaultAggregation",
+                          "DefaultTimeGranularity", "DesiredDirection", "Source"})
 # (def, property) pairs the importer knowingly does not model.
 _IGNORED_PROPERTIES: frozenset[tuple[str, str]] = frozenset()
 
@@ -71,6 +79,14 @@ def _dataset_keys(dataset: type[BaseModel]) -> set[str]:
     return {info.alias or name for name, info in dataset.model_fields.items()}
 
 
+def _model_for(def_name: str) -> type[BaseModel]:
+    if def_name in _MODEL_FOR_DEF:
+        return _MODEL_FOR_DEF[def_name]
+    model = getattr(importlib.import_module("slayer.osi.models"), _PLANNED_MODEL_FOR_DEF[def_name], None)
+    assert model is not None, f"{def_name}: no OSI model {_PLANNED_MODEL_FOR_DEF[def_name]!r}"
+    return model
+
+
 @pytest.mark.parametrize("path", [*CURRENT_FIXTURES, EXAMPLE], ids=lambda p: p.name)
 def test_current_spec_document_validates(path: Path) -> None:
     _validator().validate(_load(path))
@@ -83,13 +99,13 @@ def test_legacy_fixture_is_outside_the_current_schema(path: Path) -> None:
 
 def test_every_schema_def_is_classified() -> None:
     defs = set(_schema()["$defs"])
-    assert defs == set(_MODEL_FOR_DEF) | _SCALAR_DEFS
+    assert defs == set(_MODEL_FOR_DEF) | set(_PLANNED_MODEL_FOR_DEF) | _SCALAR_DEFS
 
 
-@pytest.mark.parametrize("def_name", sorted(_MODEL_FOR_DEF))
+@pytest.mark.parametrize("def_name", sorted({*_MODEL_FOR_DEF, *_PLANNED_MODEL_FOR_DEF}))
 def test_schema_properties_are_modelled(def_name: str) -> None:
     properties = _object_properties(_schema()["$defs"][def_name])
-    missing = properties - _dataset_keys(_MODEL_FOR_DEF[def_name]) - {
+    missing = properties - _dataset_keys(_model_for(def_name)) - {
         prop for d, prop in _IGNORED_PROPERTIES if d == def_name}
     assert not missing, f"{def_name}: unmodelled schema properties {sorted(missing)}"
 

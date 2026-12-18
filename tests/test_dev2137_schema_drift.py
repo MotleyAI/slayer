@@ -44,8 +44,8 @@ async def _env(*datasets: SlayerDataset) -> AsyncGenerator[SlayerQueryEngine]:
 
 
 def _contractors(skills: DatasetField) -> SlayerDataset:
-    return SlayerDataset(name="contractors", sql_table="contractors", data_source="ds",
-                       fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), skills])
+    return SlayerDataset(name="contractors", source="contractors", data_source="ds",
+                       fields=[DatasetField(name="id", datatype=DataType.INTEGER), skills], primary_key=['id'])
 
 
 STALE = DatasetField(name="skills", datatype=DataType.STRING)
@@ -83,9 +83,9 @@ class TestValidation:
         assert entries == [], entries
 
     async def test_a_declared_list_in_an_sql_mode_model(self) -> None:
-        model = SlayerDataset(name="crew", sql="SELECT id, skills FROM contractors", data_source="ds", fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name="skills", datatype=DataType.ARRAY, element_type=DataType.STRING)])
+        model = SlayerDataset(name="crew", source="SELECT id, skills FROM contractors", data_source="ds", fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER),
+            DatasetField(name="skills", datatype=DataType.ARRAY, element_type=DataType.STRING)], primary_key=['id'])
         async with _env(model) as engine:
             entries = _dumps(await engine.validate_datasets(data_source="ds"))
         assert entries == [], entries

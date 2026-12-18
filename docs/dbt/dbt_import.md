@@ -21,7 +21,7 @@ Each dbt semantic model becomes one SLayer dataset:
 | dbt field | SLayer field |
 |-----------|-------------|
 | `name` | `name` |
-| `model: ref('x')` | `sql_table: x` |
+| `model: ref('x')` | `source: x` |
 | `description` | `description` |
 | `defaults.agg_time_dimension` | `default_time_dimension` |
 
@@ -47,7 +47,7 @@ Each dbt semantic model becomes one SLayer dataset:
 ### Entities → Primary Keys + Relationships
 
 dbt entities are converted to two things:
-1. **Primary/unique entities** → a dimension with `primary_key: true`
+1. **Primary/unique entities** → the field reading it, a member of the dataset's `primary_key`
 2. **Foreign entities** → a `DatasetRelationship` to the dataset that owns the matching primary entity
 
 The converter builds an entity registry by scanning all semantic models, then resolves foreign entity references to explicit SLayer relationships. For example:
@@ -290,7 +290,7 @@ This lets you promote a silently imported table to first-class visibility once y
 - **Grain-to-date cumulative**: not supported.
 - **Conversion metrics**: not supported.
 - **Per-measure `agg_time_dimension`**: SLayer has one `default_time_dimension` per dataset. Specify at query time.
-- **dbt `ref()` resolution**: the converter extracts the model name from `ref('name')` but does not resolve the full dbt DAG. The `sql_table` is set to the bare model name — the actual table/view name in the database may differ if dbt uses custom schemas or aliases.
+- **dbt `ref()` resolution**: the converter extracts the model name from `ref('name')` but does not resolve the full dbt DAG. The `source` is set to the bare model name — the actual table/view name in the database may differ if dbt uses custom schemas or aliases.
 
 ## CLI Reference
 

@@ -105,7 +105,7 @@
       "metric": "count(*)"
      }
     ],
-    "filter": [
+    "filters": [
      "status == 'completed'"
     ]
    }
@@ -130,7 +130,7 @@
       "metric": "count(*)"
      }
     ],
-    "filter": [
+    "filters": [
      "total > 100"
     ]
    }
@@ -332,7 +332,7 @@
       "metric": "count(*)"
      }
     ],
-    "filter": [
+    "filters": [
      "status == 'completed' or status == 'pending'"
     ]
    }
@@ -995,7 +995,7 @@
     "dimensions": [
      "name"
     ],
-    "filter": [
+    "filters": [
      "rn <= 3"
     ]
    }
@@ -1165,7 +1165,7 @@
       "alias": "cnt"
      }
     ],
-    "filter": [
+    "filters": [
      "is_inactive == True"
     ]
    }
@@ -1290,7 +1290,7 @@
       "metric": "sum(amount)"
      }
     ],
-    "filter": [
+    "filters": [
      "amount > 60"
     ]
    }

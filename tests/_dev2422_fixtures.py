@@ -58,16 +58,16 @@ CITIES = TableSpec(
 
 def orders_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source="test", default_time_dimension="ordered_at",
+        name="orders", source="orders", data_source="test", default_time_dimension="ordered_at",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="region", datatype=DataType.STRING),
             DatasetField(name="city", datatype=DataType.STRING),
             DatasetField(name="amount", datatype=DataType.FLOAT),
             DatasetField(name="ordered_at", datatype=DataType.DATE),
             DatasetField(name="is_alpha", expression="city = 'Alpha'", datatype=DataType.BOOLEAN),
             DatasetField(name="big", expression="amount > 15", datatype=DataType.BOOLEAN),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="cities", from_columns=["city"], to_columns=["name"])],
         aggregations=[Aggregation(name="dsum", expression="SUM({value})")],
     )
@@ -75,11 +75,11 @@ def orders_dataset() -> SlayerDataset:
 
 def cities_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="cities", sql_table="cities", data_source="test",
+        name="cities", source="cities", data_source="test",
         fields=[
-            DatasetField(name="name", datatype=DataType.STRING, primary_key=True),
+            DatasetField(name="name", datatype=DataType.STRING),
             DatasetField(name="country", datatype=DataType.STRING),
-        ],
+        ], primary_key=['name'],
     )
 
 

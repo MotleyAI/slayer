@@ -50,7 +50,7 @@
       "alias": "rev"
      }
     ],
-    "filter": [
+    "filters": [
      "rev >= 80"
     ]
    }
@@ -83,7 +83,7 @@
       "alias": "rev"
      }
     ],
-    "filter": [
+    "filters": [
      "sum(customers.revenue) >= 80"
     ]
    }
@@ -143,7 +143,7 @@
       "alias": "rev"
      }
     ],
-    "filter": [
+    "filters": [
      "rev >= 80"
     ]
    }
@@ -177,7 +177,7 @@
       "alias": "rev"
      }
     ],
-    "filter": [
+    "filters": [
      "rev >= 80",
      "sum(customers.revenue) >= 80"
     ]

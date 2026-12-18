@@ -31,7 +31,7 @@ from tests._engine_helpers import _dataset_where_text, _engine_generate
 
 def _make_planets_dataset(*, with_window_field: bool = False) -> SlayerDataset:
     columns = [
-        DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+        DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
         DatasetField(name="name", expression="name", datatype=DataType.STRING),
         DatasetField(name="mass", expression="mass", datatype=DataType.FLOAT),
     ]
@@ -39,15 +39,15 @@ def _make_planets_dataset(*, with_window_field: bool = False) -> SlayerDataset:
         columns.append(
             DatasetField(
                 name="rn",
-                expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="row_number() over (order by mass desc)")]),
+                expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="row_number() over (order by mass desc)")]),
                 datatype=DataType.INTEGER,
             )
         )
     return SlayerDataset(
         name="planets",
-        sql_table="planets",
+        source="planets",
         data_source="test",
-        fields=columns,
+        fields=columns, primary_key=['id'],
     )
 
 
@@ -93,50 +93,50 @@ class TestSqlModeAcceptance:
     def test_model_filter_accepts_json_extract(self) -> None:
         model = SlayerDataset(
             name="m",
-            sql_table="t",
+            source="t",
             data_source="test",
             filters=["json_extract(metadata, '$.active') = 1"],
-            fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True)],
+            fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER)], primary_key=['id'],
         )
         assert "json_extract" in model.filters[0].lower()
 
     def test_model_filter_accepts_lower_function(self) -> None:
         model = SlayerDataset(
             name="m",
-            sql_table="t",
+            source="t",
             data_source="test",
             filters=["lower(status) = 'active'"],
-            fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True)],
+            fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER)], primary_key=['id'],
         )
         assert model.filters == ["lower(status) = 'active'"]
 
     def test_model_filter_accepts_double_underscore_join_path(self) -> None:
         model = SlayerDataset(
             name="m",
-            sql_table="t",
+            source="t",
             data_source="test",
             filters=["customers__regions.name = 'US'"],
-            fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True)],
+            fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER)], primary_key=['id'],
         )
         assert "customers__regions.name" in model.filters[0]
 
     def test_model_filter_accepts_in_operator(self) -> None:
         model = SlayerDataset(
             name="m",
-            sql_table="t",
+            source="t",
             data_source="test",
             filters=["status IN ('a', 'b', 'c')"],
-            fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True)],
+            fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER)], primary_key=['id'],
         )
         assert "IN" in model.filters[0].upper()
 
     def test_model_filter_accepts_is_null(self) -> None:
         model = SlayerDataset(
             name="m",
-            sql_table="t",
+            source="t",
             data_source="test",
             filters=["deleted_at IS NULL"],
-            fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True)],
+            fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER)], primary_key=['id'],
         )
         assert "IS NULL" in model.filters[0].upper()
 
@@ -153,13 +153,13 @@ class TestSqlModeRuntime:
     async def test_model_filter_with_json_extract_enriches(self) -> None:
         model = SlayerDataset(
             name="m",
-            sql_table="t",
+            source="t",
             data_source="test",
             filters=["json_extract(metadata, '$.active') = 1"],
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         query = SlayerQuery(
             population="m",
@@ -176,10 +176,10 @@ class TestSqlModeRuntime:
     async def test_column_filter_with_lower_enriches(self) -> None:
         model = SlayerDataset(
             name="m",
-            sql_table="t",
+            source="t",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(
                     name="active_amount",
                     expression="amount",
@@ -187,7 +187,7 @@ class TestSqlModeRuntime:
                     datatype=DataType.FLOAT,
                 ),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         )
         query = SlayerQuery(
             population="m",
@@ -209,29 +209,29 @@ class TestSqlModeRuntime:
         # ``LEFT JOIN r AS customers__regions``, so the emitted SQL is
         # scope-closed AND the ``__``-path survives into it.
         regions = SlayerDataset(
-            name="regions", sql_table="r", data_source="test",
+            name="regions", source="r", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="name", expression="name", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         )
         customers = SlayerDataset(
-            name="customers", sql_table="c", data_source="test",
+            name="customers", source="c", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="region_id", expression="region_id", datatype=DataType.INTEGER),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
         )
         model = SlayerDataset(
             name="m",
-            sql_table="t",
+            source="t",
             data_source="test",
             filters=["customers.regions.name = 'EU'"],
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="customer_id", expression="customer_id", datatype=DataType.INTEGER),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
         )
         query = SlayerQuery(
@@ -272,35 +272,35 @@ class TestSqlModeRejection:
             )
 
     def test_model_filter_rejects_aggregation_colon(self) -> None:
-        columns = [DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True)]
+        columns = [DatasetField(name="id", expression="id", datatype=DataType.INTEGER)]
         with pytest.raises(ValueError, match="(?i)aggregat|colon|measure|DSL"):
             SlayerDataset(
                 name="m",
-                sql_table="t",
+                source="t",
                 data_source="test",
                 filters=["revenue:sum > 100"],
-                fields=columns,
+                fields=columns, primary_key=['id'],
             )
 
     def test_model_filter_rejects_transform_call(self) -> None:
-        columns = [DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True)]
+        columns = [DatasetField(name="id", expression="id", datatype=DataType.INTEGER)]
         with pytest.raises(ValueError, match="(?i)transform|cumsum|DSL"):
             SlayerDataset(
                 name="m",
-                sql_table="t",
+                source="t",
                 data_source="test",
                 filters=["cumsum(sum(revenue)) > 0"],
-                fields=columns,
+                fields=columns, primary_key=['id'],
             )
 
     def test_model_filter_with_raw_over_constructs(self) -> None:
-        columns = [DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True)]
+        columns = [DatasetField(name="id", expression="id", datatype=DataType.INTEGER)]
         model = SlayerDataset(
             name="m",
-            sql_table="t",
+            source="t",
             data_source="test",
             filters=["row_number() over (order by mass desc) <= 3"],
-            fields=columns,
+            fields=columns, primary_key=['id'],
         )
         assert model.filters == ["row_number() over (order by mass desc) <= 3"]
 
@@ -325,38 +325,38 @@ class TestDslModeAcceptance:
     def test_query_filter_accepts_aggregation(self) -> None:
         q = SlayerQuery(
             population="orders",
-            filter=["sum(orders.revenue) > 100"],
+            filters=["sum(orders.revenue) > 100"],
         )
-        assert q.filter == ["sum(orders.revenue) > 100"]
+        assert q.filters == ["sum(orders.revenue) > 100"]
 
     def test_query_filter_accepts_transform_predicate(self) -> None:
         q = SlayerQuery(
             population="orders",
-            filter=["change(sum(orders.revenue)) > 0"],
+            filters=["change(sum(orders.revenue)) > 0"],
         )
-        assert q.filter == ["change(sum(orders.revenue)) > 0"]
+        assert q.filters == ["change(sum(orders.revenue)) > 0"]
 
     def test_query_filter_accepts_nested_transform(self) -> None:
         q = SlayerQuery(
             population="orders",
-            filter=["last(change(sum(orders.revenue))) < 0"],
+            filters=["last(change(sum(orders.revenue))) < 0"],
         )
-        assert q.filter == ["last(change(sum(orders.revenue))) < 0"]
+        assert q.filters == ["last(change(sum(orders.revenue))) < 0"]
 
     def test_query_filter_accepts_dotted_join_path(self) -> None:
         q = SlayerQuery(
             population="orders",
-            filter=["customers.region == 'EU'"],
+            filters=["customers.region == 'EU'"],
         )
-        assert q.filter == ["customers.region == 'EU'"]
+        assert q.filters == ["customers.region == 'EU'"]
 
     def test_query_filter_accepts_variable_placeholder(self) -> None:
         q = SlayerQuery(
             population="orders",
-            filter=["orders.status = '{status_val}'"],
+            filters=["orders.status = '{status_val}'"],
             variables={"status_val": "active"},
         )
-        assert q.filter == ["orders.status = '{status_val}'"]
+        assert q.filters == ["orders.status = '{status_val}'"]
 
     def test_model_measure_accepts_cross_model_dotted_ref(self) -> None:
         """Cross-dataset dotted refs in DatasetMetric expressions remain supported (per spec)."""
@@ -379,17 +379,17 @@ class TestDslModeRejection:
         """
         model = SlayerDataset(
             name="orders",
-            sql_table="t",
+            source="t",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="data", expression="data", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         )
         query = SlayerQuery(
             population="orders",
             dimensions=["orders.id"],
-            filter=["initcap(orders.data) = 'X'"],
+            filters=["initcap(orders.data) = 'X'"],
         )
         with pytest.raises(Exception, match="(?i)function|initcap|raw SQL|unknown|transform"):
             await _engine_generate(query=query, dataset=model)
@@ -402,14 +402,14 @@ class TestDslModeRejection:
         names (e.g. ``kpis__total_amount_sum``)."""
         model = SlayerDataset(
             name="orders",
-            sql_table="t",
+            source="t",
             data_source="test",
-            fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True)],
+            fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER)], primary_key=['id'],
         )
         query = SlayerQuery(
             population="orders",
             dimensions=["orders.id"],
-            filter=["orders.customers__region = 'EU'"],
+            filters=["orders.customers__region = 'EU'"],
         )
         with pytest.raises(Exception, match="(?i)customers__region|unknown|not a Column"):
             await _engine_generate(query=query, dataset=model)
@@ -417,9 +417,9 @@ class TestDslModeRejection:
     def test_query_filter_with_raw_over_constructs(self) -> None:
         query = SlayerQuery(
             population="orders",
-            filter=["row_number() over (order by mass) <= 3"],
+            filters=["row_number() over (order by mass) <= 3"],
         )
-        assert query.filter == ["row_number() over (order by mass) <= 3"]
+        assert query.filters == ["row_number() over (order by mass) <= 3"]
 
     async def test_model_measure_rejects_raw_sql_function_at_enrichment(self) -> None:
         """DatasetMetric is DSL — ``json_extract`` has no place there. The
@@ -428,9 +428,9 @@ class TestDslModeRejection:
         """
         model = SlayerDataset(
             name="m",
-            sql_table="t",
+            source="t",
             data_source="test",
-            fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True)],
+            fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER)], primary_key=['id'],
             metrics=[DatasetMetric(name="bad", expression="json_extract(data, '$.x')")],
         )
         query = SlayerQuery(
@@ -455,14 +455,14 @@ class TestStrictResolution:
     async def test_unknown_filter_name_raises_at_enrichment(self) -> None:
         model = SlayerDataset(
             name="m",
-            sql_table="t",
+            source="t",
             data_source="test",
-            fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True)],
+            fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER)], primary_key=['id'],
         )
         query = SlayerQuery(
             population="m",
             dimensions=[QueryDimension(field="m.id")],
-            filter=["m.unknown_col > 0"],
+            filters=["m.unknown_col > 0"],
         )
         with pytest.raises(Exception, match="(?i)unknown_col|not.*column.*measure|undefined|unknown"):
             await _engine_generate(query=query, dataset=model)
@@ -475,15 +475,15 @@ class TestStrictResolution:
         BUILTIN_AGGREGATIONS that let these typos through."""
         model = SlayerDataset(
             name="m",
-            sql_table="t",
+            source="t",
             data_source="test",
-            fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True)],
+            fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER)], primary_key=['id'],
         )
         for typo in ("m.made_up_sum", "m.typo_count_distinct", "m.foo_avg"):
             query = SlayerQuery(
                 population="m",
                 dimensions=[QueryDimension(field="m.id")],
-                filter=[f"{typo} > 0"],
+                filters=[f"{typo} > 0"],
             )
             with pytest.raises(Exception, match=f"(?i){typo}|unknown|not a Column"):
                 await _engine_generate(query=query, dataset=model)
@@ -498,17 +498,17 @@ class TestStrictResolution:
         """
         households = SlayerDataset(
             name="households",
-            sql_table="households",
+            source="households",
             data_source="test",
             fields=[
-                DatasetField(name="housenum", expression="housenum", datatype=DataType.INTEGER, primary_key=True),
-            ],
+                DatasetField(name="housenum", expression="housenum", datatype=DataType.INTEGER),
+            ], primary_key=['housenum'],
             # Note: NO relationship to ``transportation_assets``.
         )
         query = SlayerQuery(
             population="households",
             dimensions=[QueryDimension(field="households.housenum")],
-            filter=["households.transportation_assets.total_vehicles >= 3"],
+            filters=["households.transportation_assets.total_vehicles >= 3"],
         )
         # An unreachable short form is route-aware-rejected (a ValueError) — still a loud raise, never silent unbound SQL.
         with pytest.raises(
@@ -528,17 +528,17 @@ class TestStrictResolution:
         """Control: a filter naming a defined DatasetField enriches without error."""
         model = SlayerDataset(
             name="m",
-            sql_table="t",
+            source="t",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         )
         query = SlayerQuery(
             population="m",
             dimensions=[QueryDimension(field="m.id")],
-            filter=["m.status = 'active'"],
+            filters=["m.status = 'active'"],
         )
         # Should not raise.
         await _engine_generate(query=query, dataset=model)
@@ -557,7 +557,7 @@ class TestPredicatePromotionRemoved:
         query = SlayerQuery(
             population="planets",
             dimensions=[QueryDimension(field="planets.name")],
-            filter=["planets.rn <= 3"],
+            filters=["planets.rn <= 3"],
         )
         await _engine_generate(query=query, dataset=model)
 

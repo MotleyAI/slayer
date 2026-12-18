@@ -70,7 +70,7 @@ class TestCrossModelPartitionedStillGuarded:
         # routes through the combined attach (executed values: dev1865 suite).
         query = q(
             dimensions=["customers.tier"],
-            filter=["sum(customers.spend, partition_by=customers.tier) > 100"],
+            filters=["sum(customers.spend, partition_by=customers.tier) > 100"],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")],
         )
         sql = await gen(query)
@@ -111,7 +111,7 @@ class TestMeasureGrainRulePreserved:
         band = "CASE WHEN sum(orders.amount, partition_by=orders.city) > 50 THEN 1 ELSE 0 END"
         query = q(
             dimensions=["orders.region", {"field": band, "alias": "band"}],
-            filter=["sum(orders.amount, partition_by=orders.city) > 100"],
+            filters=["sum(orders.amount, partition_by=orders.city) > 100"],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")],
         )
         sql = await gen(query)  # must not raise

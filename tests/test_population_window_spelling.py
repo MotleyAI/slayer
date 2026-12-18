@@ -115,8 +115,8 @@ async def test_a_reader_shape_is_scope_closed_on_snowflake(shape: str) -> None:
 # The window field carries its exact spelling
 # --------------------------------------------------------------------------- #
 WINDOW = WindowKey(function="row_number", order=(), descending=(), nulls_first=())
-ORDERS = SlayerDataset(name="orders", data_source="test", sql_table="orders",
-                       fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)])
+ORDERS = SlayerDataset(name="orders", data_source="test", source="orders",
+                       fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'])
 FIELD_CASES = [(DataType.INTEGER, None), (DataType.DATETIME_TZ, "Europe/Berlin"), (None, None)]
 
 

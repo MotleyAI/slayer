@@ -25,7 +25,7 @@ def _lib(*, datatype: DataType, db_type: Optional[str]) -> SlayerDataset:
 
 
 async def _where(expr: str, *, model: SlayerDataset) -> str:
-    sql = await emit_lib(lib_query(filter=[expr]), dialect="bigquery", datasets=[model])
+    sql = await emit_lib(lib_query(filters=[expr]), dialect="bigquery", datasets=[model])
     return " ".join(sql.upper().split())
 
 

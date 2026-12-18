@@ -114,14 +114,14 @@ def _seed_orders_single(db_path, *, amount: float) -> None:
 def _orders_dataset(ds: str = "ds") -> SlayerDataset:
     return SlayerDataset(
         name="orders",
-        sql_table="orders",
+        source="orders",
         data_source=ds,
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             DatasetField(name="updated_at", expression="updated_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -657,7 +657,7 @@ class TestRefresh:
         original_key = QueryCache.make_key(original_sql, fp)
 
         # Mutate the caller's query object in place.
-        q.filter = ["amount > 60"]
+        q.filters = ["amount > 60"]
 
         clk.advance(200)  # TTL expired → refresh replays the stored copy
         await engine.refresh()
@@ -762,7 +762,7 @@ class TestMultiStageAndByName:
                         population="orders",
                         metrics=[QueryMetric(metric="sum(orders.amount)")],
                         dimensions=[QueryDimension(field="orders.status")],
-                        filter=["orders.status != 'pending'"],
+                        filters=["orders.status != 'pending'"],
                     )
                 ],
             )

@@ -101,25 +101,6 @@
     "field": "region",
     "direction": "asc"
    }
-  },
-  {
-   "kind": "refinement",
-   "old": {
-    "dimensions": [
-     "status"
-    ],
-    "filters": [
-     "amount > 1"
-    ]
-   },
-   "new": {
-    "dimensions": [
-     "status"
-    ],
-    "filter": [
-     "amount > 1"
-    ]
-   }
   }
  ],
  "skipped": [

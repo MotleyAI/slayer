@@ -234,5 +234,5 @@ class TestChainSemanticsPreserved:
         sql = await _sql(SlayerQuery.model_validate({"population": "orders", "time_dimensions": [TimeDimension(
                 field="orders.created_at",
                 granularity=TimeGranularity.MONTH,
-            )], "metrics": [{"metric": "cumsum(sum(orders.amount))", "alias": "cs"}], "filter": ["cs > 5"]}))
+            )], "metrics": [{"metric": "cumsum(sum(orders.amount))", "alias": "cs"}], "filters": ["cs > 5"]}))
         assert "WHERE" in sql.upper()

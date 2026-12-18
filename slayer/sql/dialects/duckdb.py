@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from datetime import datetime, time
+from decimal import Decimal
 from zoneinfo import ZoneInfo
 from typing import TYPE_CHECKING, Any, ClassVar, Optional
 
@@ -25,6 +26,8 @@ from slayer.core.json_path import JsonPath
 from slayer.core.regex_pattern import RegexPattern, RegexReplacement
 from slayer.core.enums import DataType
 from slayer.sql.dialects.base import (
+    QUOTIENT_GUARD_DIGITS,
+    ArrayAggOrder,
     LIST_ELEMENT,
     PORTABLE_LIBRARY,
     LocalDatabase,
@@ -85,6 +88,11 @@ def _compact(values: Expression) -> Expression:
     return exp.Array(expressions=[exp.Comprehension(
         this=element, expression=element.copy(), iterator=values.copy(), condition=is_not_null(element.copy()),
     )])
+
+
+def _exact_operand(value: Expression) -> Expression:
+    """``value`` as DOUBLE: DuckDB interpolates a DECIMAL percentile in floating point, then truncates to its scale."""
+    return exp.Cast(this=value.copy(), to=exp.DataType.build("DOUBLE"))
 
 
 # DuckDB's JSON is VARCHAR-backed and comparable, unlike Postgres ``json``.
@@ -182,10 +190,19 @@ class DuckdbDialect(SqlDialect):
     })
 
     def window_call(self, key: WindowKey, args: list[Expression], *, input_type: Optional[DataType] = None) -> Expression:
-        """``PERCENTILE_CONT(p) WITHIN GROUP (ORDER BY x)`` windows only as ``quantile_cont(x, p)``."""
+        """``PERCENTILE_CONT(p) WITHIN GROUP (ORDER BY x)`` windows only as ``quantile_cont(x, p)``; continuous
+        percentiles read a DOUBLE operand."""
         if key.function == "percentile_cont":
-            return exp.Anonymous(this="quantile_cont", expressions=args)
+            return exp.Anonymous(this="quantile_cont", expressions=[_exact_operand(args[0]), *args[1:]])
+        if key.function == "median":
+            args = [_exact_operand(args[0]), *args[1:]]
         return super().window_call(key, args, input_type=input_type)
+
+    def build_percentile(
+        self, p: Expression, col_expr: Expression, *, input_type: Optional[DataType] = None,
+    ) -> Expression:
+        """The base percentile over a DOUBLE operand."""
+        return super().build_percentile(p=p, col_expr=_exact_operand(col_expr), input_type=input_type)
 
     def convert_zone(self, value: Expression, *, source: Optional[ZoneInfo], target: ZoneInfo) -> Expression:
         """``(v AT TIME ZONE S) AT TIME ZONE Q``; an instant: ``v AT TIME ZONE Q``."""
@@ -246,6 +263,35 @@ class DuckdbDialect(SqlDialect):
         """``TRUNC(x, d)`` arrived in DuckDB 1.5."""
         return self.rounded_trunc(value, digits, integer=integer)
 
+    def build_decimal_quotient(
+        self, dividend: Expression, divisor: Expression, *, digits: int, truncate: bool,
+    ) -> Expression:
+        """Exact: both operands scaled to 128-bit integers (``DECIMAL / n`` is a DOUBLE here) at
+        ``QUOTIENT_GUARD_DIGITS`` fractional digits, divided once, the remainder deciding the rounding; a nonzero
+        divisor that rounds to 0 there is an error, not NULL."""
+        def scaled(value: Expression, power: int) -> Expression:
+            wide = exp.Cast(this=value, to=exp.DataType.build(f"DECIMAL(38, {QUOTIENT_GUARD_DIGITS})"))
+            whole = exp.Cast(this=exp.Mul(this=wide, expression=lit(10 ** QUOTIENT_GUARD_DIGITS)),
+                             to=exp.DataType.build("HUGEINT", dialect="duckdb"))
+            return exp.Mul(this=whole, expression=lit(10 ** power)) if power else whole
+
+        top = scaled(dividend, max(digits, 0))
+        bottom = case(
+            (exp.EQ(this=divisor.copy(), expression=lit(0)), exp.Null()),
+            (exp.EQ(this=scaled(divisor.copy(), 0), expression=lit(0)), anon("ERROR", exp.Literal.string(
+                f"a rounded quotient's divisor rounds to 0 at {QUOTIENT_GUARD_DIGITS} fractional digits"))),
+            default=scaled(divisor, max(-digits, 0)))
+        quotient: Expression = exp.IntDiv(this=top, expression=bottom)
+        if not truncate:
+            half = exp.GTE(this=exp.Mul(this=lit(2), expression=exp.Abs(this=exp.Mod(
+                this=exp.Paren(this=top.copy()), expression=bottom.copy()))), expression=exp.Abs(this=bottom.copy()))
+            step = exp.Mul(this=exp.Sign(this=top.copy()), expression=exp.Sign(this=bottom.copy()))
+            quotient = exp.Add(this=exp.Paren(this=quotient), expression=case((half, step), default=lit(0)))
+        units = exp.Cast(this=exp.Paren(this=quotient), to=exp.DataType.build("DECIMAL(38, 0)"))
+        if digits > 0:
+            return exp.Mul(this=units, expression=exp.Literal.number(format(Decimal(1).scaleb(-digits), "f")))
+        return exp.Mul(this=units, expression=lit(10 ** -digits)) if digits < 0 else units
+
     def build_json_value(self, value: Expression, path: JsonPath, native: bool) -> Expression:
         text = lit(path.text)
         scalar = exp.Not(this=exp.In(this=anon("JSON_TYPE", value, text),
@@ -280,6 +326,12 @@ class DuckdbDialect(SqlDialect):
 
     def build_collect(self, value: Expression, element: Optional[DataType]) -> Expression:
         return self.filtered_collect(value)
+
+    def build_array_agg(
+        self, value: Expression, element: Optional[DataType], *, distinct: bool, order: Sequence[ArrayAggOrder],
+        mask: Optional[Expression],
+    ) -> Expression:
+        return self.native_array_agg(value, distinct=distinct, order=order, mask=mask)
 
     def build_integer_sequence(self, *, size: int) -> exp.Select:
         return exp.select(exp.column("i")).from_(exp.Table(

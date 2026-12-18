@@ -254,8 +254,11 @@ distinct projection) and for trusted ones (a flat join).
 ### Requirement: A producer is emitted once per statement
 
 A producer — an aggregate that needs its own rows, compiled as one planned body over one set of rows — SHALL be
-emitted once per statement and read from every plan that reads it, wherever that plan is rooted. Sharing it SHALL
-NOT change any result.
+emitted once per statement and read from every plan that reads it, wherever that plan is rooted. Its identity SHALL
+NOT depend on how the field filters it inherits were written — a `date_range`, one filter string joining conjuncts
+with `AND`, or separate filters — nor on which plan handed them to it. A row restriction written on an aggregate
+(`FILTER (WHERE c)`) SHALL stay that aggregate's own, never merged with an equal query filter. Sharing a producer
+SHALL NOT change any result.
 
 #### Scenario: Read by the outer plan and by a producer inside it
 
@@ -275,9 +278,42 @@ NOT change any result.
 - **THEN** the statement holds exactly one CTE computing `sum(orders.amount)` by `customers.region`
 - **AND** executing it returns the same rows as before this change
 
+#### Scenario: A partitioned aggregate in a dimension beside a cross-dataset metric
+
+- **WHEN** over the shop seed (`orders`, `customers`, model metric `revenue_per_customer`) a query without a population
+  has dimension `iif(sum(orders.amount, partition_by=orders.status) > 100, 'h', 'l')`, time dimension
+  `orders.created_at` by day with `date_range` `["2024-02"]`, metric `revenue_per_customer`, and an `inner`
+  extension relationship from `orders.customer_id` to `customers.id`, compiled on SQLite and on DuckDB
+- **THEN** the statement holds exactly one CTE computing `sum(orders.amount)` by `orders.status`, and no two CTEs
+  with the same definition
+- **AND** executing it returns `h`, 2024-02-14, 120 and `l`, 2024-02-02, 12
+
+#### Scenario: The range written three ways
+
+- **WHEN** the same query runs without the extension relationship, with its range written as the `date_range`, as
+  the one filter string `orders.created_at >= '2024-02-01' and orders.created_at < '2024-03-01'`, and as those two
+  bounds in separate filters
+- **THEN** each statement holds exactly one CTE computing `sum(orders.amount)` by `orders.status`
+- **AND** the three return the same rows
+
+#### Scenario: Read through another producer route
+
+- **WHEN** `sum(orders.amount, partition_by=orders.status)` is read by a dimension and also by an order key, by a
+  windowed metric, or by a time-shifted metric of the same filtered query
+- **THEN** each statement holds exactly one CTE computing it over one set of rows
+
+#### Scenario: A FILTER restriction equal to a query filter
+
+- **WHEN** a query filters `orders.status = 'paid'` and measures an aggregate carrying
+  `FILTER (WHERE orders.status = 'paid')` beside a partitioned aggregate without one
+- **THEN** the restricted aggregate keeps its restriction, the other reads every row the query filter keeps, and
+  every value equals the one before this change
+
 ### Requirement: Each distinct relation is emitted once per statement
 A generated statement SHALL hold no two CTEs with the same definition — the same body, column list and quoting, once
-the CTEs each reads are themselves shared. Every place that needs such a relation SHALL read the one CTE emitted for it:
+the CTEs each reads are themselves shared. Definitions SHALL be compared as the built statement holds them — the
+statement handed to rendering, the type probe and EXPLAIN — so every rewrite of a CTE body made while building it
+precedes the comparison. Every place that needs such a relation SHALL read the one CTE emitted for it:
 the other CTEs and the final select alike. A relation's references SHALL be rebound by SQL scoping, so a derived table,
 alias or nested definition that shadows a CTE name is never redirected. A recursive CTE is never shared. A stage
 relation survives in place of a non-stage twin. Sharing SHALL NOT change any executed value, response warning,
@@ -322,3 +358,8 @@ reported stage or result key.
 #### Scenario: The final select reads a shared relation
 - **WHEN** the final select reads a relation whose equal twin was emitted earlier
 - **THEN** the final select reads the twin, and no dropped name is bound anywhere in the statement
+
+#### Scenario: Relations equal only once an untrusted hop is read through its distinct projection
+- **WHEN** two CTEs of one statement differ only in how they spell a restriction to rows matched across an untrusted
+  hop, and reading that hop through its distinct projection gives both the same body
+- **THEN** the built statement holds one of them, read by every place that read either

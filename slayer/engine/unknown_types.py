@@ -39,13 +39,15 @@ class UnknownTypes:
     ) -> SlayerDataset:
         """``dataset`` with each untyped field over its own source typed by its live type, where the probe finds one."""
         untyped = [f for f in dataset.fields if _probeable(f)]
-        if not untyped or dataset.source_queries or not (dataset.sql_table or dataset.sql):
+        if not untyped or dataset.source_queries or not dataset.source:
             return dataset
         fingerprint = await storage.graph_fingerprint()
         key = (fingerprint or "", dataset.data_source, dataset.name)
         typed = self._cache.get(key) if fingerprint is not None else None
         if typed is None:
             typed = await _probe(dataset, untyped, storage=storage, client_for=client_for)
+            if typed is None:  # the probe did not run: retried on the next resolve
+                return dataset
             if fingerprint is not None:
                 self._cache[key] = typed
         if not typed:
@@ -56,18 +58,20 @@ class UnknownTypes:
 async def _probe(
     dataset: SlayerDataset, fields: list[DatasetField], *, storage: StorageBackend,
     client_for: Callable[[DatasourceConfig], SqlClient],
-) -> dict[str, DatasetField]:
+) -> dict[str, DatasetField] | None:
     """Each probed field typed by its expression's result type over ``dataset``'s source: a zero-row query where the
-    cursor types results, else a census over sampled rows; on SQLite a plain column read as ingestion types it."""
+    cursor types results, else a census over sampled rows; on SQLite a plain column read as ingestion types it.
+    ``None`` when the probe could not run."""
     datasource = await storage.get_datasource(dataset.data_source)
     if datasource is None:
         return {}
     dialect = dialect_for_ds_type(datasource.type)
     name = dialect.sqlglot_name
-    if dataset.sql_table:
-        source: exp.Expr = parse_table(name=dataset.sql_table, dialect=dialect)
+    table = dataset.source_table(dialect)
+    if table is not None:
+        source: exp.Expr = parse_table(name=table, dialect=dialect)
     else:
-        source = exp.maybe_parse(dataset.sql or "", dialect=name).subquery("_src")
+        source = exp.maybe_parse(dataset.source_query(dialect) or "", dialect=name).subquery("_src")
     select = exp.select(*(
         exp.alias_(exp.maybe_parse(f.definition_sql or f.name, dialect=name), f.name, quoted=True) for f in fields
     )).from_(source)
@@ -78,7 +82,7 @@ async def _probe(
         found = await client.get_result_column_types(render_type_probe(select, dialect=dialect))
     except Exception as exc:  # noqa: BLE001 — an unprobeable field stays unknown; the query refuses it where it binds
         logger.info("Type probe of %s.%s failed: %s", dataset.data_source, dataset.name, exc)
-        return {}
+        return None
     try:
         ingested = await _ingested_types(select, client=client, dialect=dialect)
     except Exception as exc:  # noqa: BLE001 — the refinement is optional; the probed result types stand

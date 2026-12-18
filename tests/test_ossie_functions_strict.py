@@ -59,13 +59,13 @@ async def engine() -> AsyncGenerator[SlayerQueryEngine]:
 
 
 def _query(filter_text: str) -> dict[str, object]:
-    return {"metrics": ["orders.n"], "filter": filter_text}
+    return {"metrics": ["orders.n"], "filters": [filter_text]}
 
 
 @pytest.mark.parametrize("filter_text", sorted(ADMITTED))
 async def test_admitted_at_ossie_counts(engine: SlayerQueryEngine, filter_text: str) -> None:
     expected = [(float(ADMITTED[filter_text]),)]
-    assert rows(await strict(engine, _query(filter_text)), "n") == expected
+    assert rows(await strict(engine, _query(filter_text)), "orders.n") == expected
     assert rows(await engine.execute(_query(filter_text)), "orders.n") == expected
 
 

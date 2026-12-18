@@ -34,7 +34,7 @@ _DEFINITION = re.compile(r'"expression"\s*:\s*"[^"]*"')
 _JSON_FENCE = re.compile(r"^```json\s*\n(.*?)^```", re.S | re.M)
 #: Single-letter names are signature metavariables (`count(x)`), not references.
 _METAVARIABLE = re.compile(r"^[A-Za-z]$")
-_QUERY_KEYS = frozenset({"population", "dimensions", "time_dimensions", "metrics", "filter", "order"})
+_QUERY_KEYS = frozenset({"population", "dimensions", "time_dimensions", "metrics", "filters", "order"})
 _ENTRY_KEYS = ("dimensions", "time_dimensions", "metrics")
 
 

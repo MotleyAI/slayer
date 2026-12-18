@@ -40,26 +40,26 @@ def _ds() -> DatasourceConfig:
 def _countries_dataset() -> SlayerDataset:
     return SlayerDataset(
         name="countries",
-        sql_table="countries",
+        source="countries",
         data_source="test_ds",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="name", expression="name", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
 
 
 def _regions_dataset() -> SlayerDataset:
     return SlayerDataset(
         name="regions",
-        sql_table="regions",
+        source="regions",
         data_source="test_ds",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="name", expression="name", datatype=DataType.STRING),
             DatasetField(name="country_id", expression="country_id", datatype=DataType.FLOAT),
             DatasetField(name="last_activity_at", expression="last_activity_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="countries", from_columns=["country_id"], to_columns=["id"])],
     )
 
@@ -67,13 +67,13 @@ def _regions_dataset() -> SlayerDataset:
 def _customers_dataset() -> SlayerDataset:
     return SlayerDataset(
         name="customers",
-        sql_table="customers",
+        source="customers",
         data_source="test_ds",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="region_id", expression="region_id", datatype=DataType.FLOAT),
             DatasetField(name="revenue", expression="revenue", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
     )
 
@@ -81,15 +81,15 @@ def _customers_dataset() -> SlayerDataset:
 def _orders_dataset() -> SlayerDataset:
     return SlayerDataset(
         name="orders",
-        sql_table="orders",
+        source="orders",
         data_source="test_ds",
         default_time_dimension="created_at",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
     )
 
@@ -473,7 +473,7 @@ class TestCrossStageFilter:
                 "population": "s1",
                 "dimensions": ["s1.customers__regions__name"],
                 "metrics": [{"metric": "count(s1.*)"}],
-                "filter": ["s1.customers__regions__name = 'West'"],
+                "filters": ["s1.customers__regions__name = 'West'"],
             })
             resp = await engine.execute(query=[inner, outer], dry_run=True)
             sql = resp.sql or ""
@@ -511,7 +511,7 @@ class TestCrossStageFilter:
             "population": "s1",
             "dimensions": ["s1.customers__regions__name"],
             "metrics": [{"metric": "count(s1.*)"}],
-            "filter": ["s1.customers__regions__name = 'West'"],
+            "filters": ["s1.customers__regions__name = 'West'"],
         })
         resp = await engine.execute(query=[inner, outer])
         assert resp.row_count == 1, f"got {resp.row_count} rows: {resp.data}"
@@ -785,7 +785,7 @@ class TestSerializationRoundtripStripsBreadcrumb:
         await storage.save_datasource(_ds())
         m = SlayerDataset(
             name="virtual_test",
-            sql="SELECT 1 AS one",
+            source="SELECT 1 AS one",
             data_source="test_ds",
             fields=[DatasetField(name="one", expression="one", datatype=DataType.FLOAT)],
             source_dataset_origin=SourceDatasetOrigin(
@@ -810,7 +810,7 @@ class TestSerializationRoundtripStripsBreadcrumb:
         await storage.save_datasource(_ds())
         m = SlayerDataset(
             name="virtual_test",
-            sql="SELECT 1 AS one",
+            source="SELECT 1 AS one",
             data_source="test_ds",
             fields=[DatasetField(name="one", expression="one", datatype=DataType.FLOAT)],
             source_dataset_origin=SourceDatasetOrigin(
@@ -1022,7 +1022,7 @@ class TestCrossModelInterceptRenameBookkeeping:
             outer = SlayerQuery.model_validate({
                 "population": "s1",
                 "metrics": [{"metric": "sum(s1.customers__revenue_sum)", "alias": "rev"}],
-                "filter": ["sum(s1.customers__revenue_sum) > 100"],
+                "filters": ["sum(s1.customers__revenue_sum) > 100"],
             })
             resp = await engine.execute(query=[inner, outer], dry_run=True)
             sql = resp.sql or ""
@@ -1178,7 +1178,7 @@ class TestCrossModelInterceptDuplicateQfieldGuard:
             outer = SlayerQuery.model_validate({
                 "population": "s1",
                 "metrics": [{"metric": "sum(customers.revenue)"}],
-                "filter": ["sum(customers.revenue) > 100"],
+                "filters": ["sum(customers.revenue) > 100"],
             })
             resp = await engine.execute(query=[inner, outer], dry_run=True)
             _assert_reads_unrelated_customers(resp)

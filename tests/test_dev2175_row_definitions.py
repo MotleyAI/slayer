@@ -92,7 +92,7 @@ class TestFieldFilter:
         assert_refused(caught.value, "loop", kind=DatasetFieldCycleError)
 
     async def test_variables_substitute_into_the_dialect_entry_and_the_filter(self) -> None:
-        vcol = fld("vcol", {"dialects": [entry("DUCKDB", "amount * {mult}")]}, filter="status = '{s}'", datatype="Integer")
+        vcol = fld("vcol", {"nonportable_dialects": [entry("DUCKDB", "amount * {mult}")]}, filter="status = '{s}'", datatype="Integer")
         async with engine_with(dialect="duckdb", docs=[orders_doc(fld("status"), vcol)]) as (engine, _, _):
             dry = await engine.execute({"population": "orders", "metrics": [{"metric": "sum(orders.vcol)"}],
                                         "variables": {"mult": 2, "s": "paid"}}, dry_run=True)
@@ -128,13 +128,13 @@ class TestDatasetFilter:
 
 def _graph() -> list[SlayerDataset]:
     """``orders → customers → regions`` with every key a renamed reader in the ``expression`` spelling."""
-    regions = {"name": "regions", "data_source": "test", "sql_table": "regions", "fields": [
+    regions = {"name": "regions", "data_source": "test", "source": "regions", "fields": [
         fld("id", "region_pk", datatype="Integer", primary_key=True), fld("name")]}
-    customers = {"name": "customers", "data_source": "test", "sql_table": "customers", "fields": [
+    customers = {"name": "customers", "data_source": "test", "source": "customers", "fields": [
         fld("id", "customer_pk", datatype="Integer", primary_key=True), fld("name"),
         fld("region_id", "region_fk", datatype="Integer"), fld("tier"), fld("credit", datatype="Float")],
         "relationships": [{"to": "regions", "from_columns": ["region_id"], "to_columns": ["id"]}]}
-    orders = {"name": "orders", "data_source": "test", "sql_table": "orders", "fields": [
+    orders = {"name": "orders", "data_source": "test", "source": "orders", "fields": [
         fld("id", "order_pk", datatype="Integer", primary_key=True), fld("customer_id", "cust_fk", datatype="Integer"),
         fld("amount", datatype="Float"), fld("status")],
         "relationships": [{"to": "customers", "from_columns": ["customer_id"], "to_columns": ["id"]}]}
@@ -194,7 +194,7 @@ def test_a_mixed_case_physical_key_is_a_quoted_physical_reader() -> None:
 
 async def test_a_mixed_case_physical_key_is_quoted_in_the_on_clause() -> None:
     customers = customers_doc()
-    customers["fields"][0] = fld("id", '"CustPK"', primary_key=True, datatype="Integer")
+    customers["fields"][0] = fld("id", '"CustPK"', datatype="Integer")
     orders = orders_doc(fld("customer_id", datatype="Integer"), relationships=[to_customers()])
     async with engine_with(dialect="duckdb", docs=[customers, orders], validate=False) as (engine, _, _):
         dry = await engine.execute(_amount_by("customers.name") | {"metrics": [{"metric": "count(orders.*)"}]}, dry_run=True)
@@ -214,7 +214,7 @@ async def test_an_unresolvable_target_key_fails_closed_at_emission() -> None:
 # ── drift and refinement ──────────────────────────────────────────────────
 
 def _parties(key: dict[str, Any]) -> SlayerDataset:
-    return dataset({"name": "parties", "data_source": "test", "sql_table": "parties",
+    return dataset({"name": "parties", "data_source": "test", "source": "parties",
                     "fields": [fld("id", datatype="Integer", primary_key=True), key],
                     "relationships": [{"to": "entities", "from_columns": [key["name"]], "to_columns": ["code"]}]})
 
@@ -233,7 +233,7 @@ def test_a_quoted_base_field_is_type_refined() -> None:
         with transaction(db_path) as conn:
             conn.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, qty INTEGER)")
             conn.executemany("INSERT INTO items VALUES (?, ?)", [(1, 10), (2, 20)])
-        doc = {"name": "items", "sql_table": "items", "data_source": "live",
+        doc = {"name": "items", "source": "items", "data_source": "live",
                "fields": [{"name": "quantity", "expression": '"qty"', "datatype": "Float"}]}
         ds = DatasourceConfig(name="live", type="sqlite", database=db_path)
         client = SlayerSQLClient(datasource=ds)

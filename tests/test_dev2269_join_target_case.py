@@ -37,6 +37,7 @@ from tests._stored_upgrade_fixtures import (
     seed_shop,
     stored_bytes,
 )
+from tests._stored_format_fixtures import save_in_own_model
 
 STORAGES = ("yaml", "sqlite")
 #: Last ``SlayerModel`` version before the stored-target repair.
@@ -73,16 +74,16 @@ def shop_ds(request, tmp_path) -> Iterator[DatasourceConfig]:
 
 def customers(name: str = "Customers", *, data_source: str = "test", tags: tuple[str, ...] = ()) -> SlayerDataset:
     return SlayerDataset(
-        name=name, sql_table="customers", data_source=data_source, access_tags=list(tags),
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name="name", datatype=DataType.STRING)],
+        name=name, source="customers", data_source=data_source, access_tags=list(tags),
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER), DatasetField(name="name", datatype=DataType.STRING)], primary_key=['id'],
     )
 
 
 def orders(target: str = "customers", *, tags: tuple[str, ...] = ()) -> SlayerDataset:
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source="test", access_tags=list(tags),
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                 DatasetField(name="customer_id", datatype=DataType.INTEGER)],
+        name="orders", source="orders", data_source="test", access_tags=list(tags),
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                 DatasetField(name="customer_id", datatype=DataType.INTEGER)], primary_key=['id'],
         relationships=[DatasetRelationship(to=target, name="buyer", from_columns=["customer_id"], to_columns=["id"])],
     )
 
@@ -128,8 +129,8 @@ class TestSaveRefusals:
 
     @pytest.mark.parametrize("already_stored", [False, True], ids=["new-join", "unchanged-stored-join"])
     async def test_an_ambiguous_target_is_refused(self, storage: StorageBackend, already_stored: bool) -> None:
-        await storage.save_dataset(customers("Customers"), _validate=False)
-        await storage.save_dataset(customers("CUSTOMERS"), _validate=False)
+        await save_in_own_model(storage, customers("Customers"), model="title")
+        await save_in_own_model(storage, customers("CUSTOMERS"), model="upper")
         if already_stored:
             await storage.save_dataset(orders(), _validate=False)
         model = orders()

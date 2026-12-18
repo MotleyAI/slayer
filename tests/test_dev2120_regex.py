@@ -62,19 +62,19 @@ class TestOperators:
         same(text, explicit)
 
     async def test_operator_keeps_the_function_rows(self, engine: SlayerQueryEngine) -> None:
-        op = lib_ids(await engine.execute(lib_query(filter=["lib.word ~* '^ad'"])))
-        fn = lib_ids(await engine.execute(lib_query(filter=["regexp_like(lib.word, '^ad', 'i')"])))
+        op = lib_ids(await engine.execute(lib_query(filters=["lib.word ~* '^ad'"])))
+        fn = lib_ids(await engine.execute(lib_query(filters=["regexp_like(lib.word, '^ad', 'i')"])))
         assert op == fn == {3, 4, 8, 9}
 
 
 class TestPatternSource:
     async def test_variable_pattern(self, engine: SlayerQueryEngine) -> None:
-        resp = await engine.execute(lib_query(filter=["regexp_like(lib.s, {p})"], variables={"p": "^a.c$"}))
+        resp = await engine.execute(lib_query(filters=["regexp_like(lib.s, {p})"], variables={"p": "^a.c$"}))
         assert lib_ids(resp) == {9}
 
     @pytest.mark.parametrize("pattern", ["lib.prefix", "'^' || lib.prefix", "lower(lib.prefix)"])
     async def test_non_literal_pattern_rejected(self, engine: SlayerQueryEngine, pattern: str) -> None:
-        await _rejected(engine, "pattern", filter=[f"regexp_like(lib.word, {pattern})"])
+        await _rejected(engine, "pattern", filters=[f"regexp_like(lib.word, {pattern})"])
 
     async def test_non_literal_replacement_rejected(self, engine: SlayerQueryEngine) -> None:
         await _rejected(engine, "replacement", dimensions=["lib.id", {"field": "regexp_replace(lib.word, 'a', lib.p)",
@@ -121,10 +121,10 @@ class TestPortableSubset:
     @pytest.mark.parametrize(("pattern", "names"), UNSUPPORTED, ids=[p for p, _ in UNSUPPORTED])
     async def test_unsupported_construct_named(self, engine: SlayerQueryEngine, pattern: str,
                                                names: tuple[str, ...]) -> None:
-        await _rejected(engine, any_of=names, filter=[f"regexp_like(lib.word, '{pattern}')"])
+        await _rejected(engine, any_of=names, filters=[f"regexp_like(lib.word, '{pattern}')"])
 
     async def test_unsupported_construct_in_a_variable_names_it(self, engine: SlayerQueryEngine) -> None:
-        msg = await _rejected(engine, "\\b", filter=["regexp_like(lib.word, {p})"], variables={"p": "\\bword"})
+        msg = await _rejected(engine, "\\b", filters=["regexp_like(lib.word, {p})"], variables={"p": "\\bword"})
         assert "'p'" in msg or "{p}" in msg or "variable p" in msg.lower(), msg
 
     @pytest.mark.parametrize("pattern", [
@@ -133,11 +133,11 @@ class TestPortableSubset:
         "(a|b)+", "^$", "[\\s\\d]",
     ])
     async def test_subset_construct_accepted(self, engine: SlayerQueryEngine, pattern: str) -> None:
-        await engine.execute(lib_query(filter=[f"regexp_like(lib.word, '{pattern}')"]))
+        await engine.execute(lib_query(filters=[f"regexp_like(lib.word, '{pattern}')"]))
 
     @pytest.mark.parametrize("dialect", TIER1)
     async def test_classes_emit_as_ascii(self, dialect: str) -> None:
-        sql = await emit_lib(lib_query(filter=["regexp_like(lib.word, '^\\d+$')"]), dialect=dialect)
+        sql = await emit_lib(lib_query(filters=["regexp_like(lib.word, '^\\d+$')"]), dialect=dialect)
         assert "0-9" in sql, sql
         assert "\\d" not in sql, sql
 
@@ -152,10 +152,10 @@ class TestFunctionArguments:
 
     @pytest.mark.parametrize("flags", ["'g'", "'c'", "'im'", "lib.word"])
     async def test_only_the_i_flag(self, engine: SlayerQueryEngine, flags: str) -> None:
-        await _rejected(engine, "flag", filter=[f"regexp_like(lib.word, 'a', {flags})"])
+        await _rejected(engine, "flag", filters=[f"regexp_like(lib.word, 'a', {flags})"])
 
     async def test_null_input_yields_null(self, engine: SlayerQueryEngine) -> None:
-        values = lib_values(await engine.execute(lib_query("regexp_replace(lib.word, 'a', 'b')", filter=["lib.id = 5"])))
+        values = lib_values(await engine.execute(lib_query("regexp_replace(lib.word, 'a', 'b')", filters=["lib.id = 5"])))
         assert values == {5: None}
 
 
@@ -166,7 +166,7 @@ class TestReplacement:
         await _rejected(engine, "replacement", dimensions=["lib.id", {"field": expr, "alias": "v"}])
 
     async def test_variable_replacement(self, engine: SlayerQueryEngine) -> None:
-        resp = await engine.execute(lib_query("regexp_replace(lib.s, '(\\w+) (\\w+)', {r})", filter=["lib.id = 6"],
+        resp = await engine.execute(lib_query("regexp_replace(lib.s, '(\\w+) (\\w+)', {r})", filters=["lib.id = 6"],
                                               variables={"r": "\\2 $1"}))
         assert lib_values(resp) == {6: "Lovelace $1"}
 
@@ -181,7 +181,7 @@ def _assert_marker(sql: str, *markers: str, absent: tuple[str, ...] = ()) -> Non
 
 class TestLowerings:
     async def test_snowflake_like_via_instr(self) -> None:
-        _assert_marker(await emit_lib(lib_query(filter=["regexp_like(lib.word, 'a')"]), dialect="snowflake"),
+        _assert_marker(await emit_lib(lib_query(filters=["regexp_like(lib.word, 'a')"]), dialect="snowflake"),
                        "REGEXP_INSTR(")
 
     async def test_postgres_replace_is_global(self) -> None:
@@ -189,7 +189,7 @@ class TestLowerings:
         _assert_marker(sql, "REGEXP_REPLACE(", "'g'")
 
     async def test_sqlite_uses_registered_functions(self) -> None:
-        sql = await emit_lib(lib_query("regexp_extract(lib.word, 'a')", filter=["regexp_like(lib.word, 'a')"]),
+        sql = await emit_lib(lib_query("regexp_extract(lib.word, 'a')", filters=["regexp_like(lib.word, 'a')"]),
                              dialect="sqlite")
         _assert_marker(sql, "SLAYER_REGEXP_LIKE(", "SLAYER_REGEXP_EXTRACT(")
 
@@ -203,11 +203,11 @@ class TestLowerings:
         _assert_marker(sql, "$2", "$1")
 
     async def test_mysql_is_case_sensitive_without_the_flag(self) -> None:
-        sql = await emit_lib(lib_query(filter=["regexp_like(lib.word, '^paid$')"]), dialect="mysql")
+        sql = await emit_lib(lib_query(filters=["regexp_like(lib.word, '^paid$')"]), dialect="mysql")
         _assert_marker(sql, "'c'")
 
     async def test_trino_anchors_the_whole_string(self) -> None:
-        sql = await emit_lib(lib_query(filter=["regexp_like(lib.code, '^ab$')"]), dialect="trino")
+        sql = await emit_lib(lib_query(filters=["regexp_like(lib.code, '^ab$')"]), dialect="trino")
         _assert_marker(sql, "\\z")
 
 
@@ -215,7 +215,7 @@ class TestSqlServerVersion:
     @pytest.mark.parametrize("expr", ["regexp_like(lib.code, '^a')", "lib.code ~ '^a'"])
     async def test_sql_server_2022_fails_closed(self, monkeypatch: pytest.MonkeyPatch, expr: str) -> None:
         patch_profile(monkeypatch, version=(16, 0))
-        query = lib_query(filter=[expr])
+        query = lib_query(filters=[expr])
         with pytest.raises(SlayerError) as info:
             await emit_lib(query, dialect="tsql")
         assert "2025" in str(info.value), str(info.value)
@@ -229,25 +229,25 @@ class TestSqlServerVersion:
 
     async def test_sql_server_2025_lowers_via_instr(self, monkeypatch: pytest.MonkeyPatch) -> None:
         patch_profile(monkeypatch, version=(17, 0))
-        sql = await emit_lib(lib_query(filter=["regexp_like(lib.code, '^a')"]), dialect="tsql")
+        sql = await emit_lib(lib_query(filters=["regexp_like(lib.code, '^a')"]), dialect="tsql")
         _assert_marker(sql, "REGEXP_INSTR(", absent=("REGEXP_LIKE(",))
 
     async def test_unknown_version_emits(self, monkeypatch: pytest.MonkeyPatch) -> None:
         patch_profile(monkeypatch, version=None)
-        await emit_lib(lib_query(filter=["regexp_like(lib.code, '^a')"]), dialect="tsql")
+        await emit_lib(lib_query(filters=["regexp_like(lib.code, '^a')"]), dialect="tsql")
 
     async def test_profile_probed_for_regex(self, monkeypatch: pytest.MonkeyPatch) -> None:
         calls = patch_profile(monkeypatch, version=(17, 0))
-        await emit_lib(lib_query(filter=["lib.code LIKE 'a%'"]), dialect="tsql")
+        await emit_lib(lib_query(filters=["lib.code LIKE 'a%'"]), dialect="tsql")
         assert calls == []
-        await emit_lib(lib_query(filter=["lib.code ~ 'a'"]), dialect="tsql")
+        await emit_lib(lib_query(filters=["lib.code ~ 'a'"]), dialect="tsql")
         assert calls == [1]
 
 
 class TestBracesInStringLiterals:
     @pytest.mark.parametrize("variables", [None, {"unused": 1}])
     async def test_quantifier_braces_are_text(self, engine: SlayerQueryEngine, variables) -> None:
-        resp = await engine.execute(lib_query(filter=["regexp_like(lib.code, '^[a-z]{1,2}[0-9]{2,}$')"],
+        resp = await engine.execute(lib_query(filters=["regexp_like(lib.code, '^[a-z]{1,2}[0-9]{2,}$')"],
                                               variables=variables))
         assert lib_ids(resp) == {1, 2}
 
@@ -255,11 +255,11 @@ class TestBracesInStringLiterals:
     @pytest.mark.parametrize(("literal", "text"), [("{1, 2, 3}", "{1, 2, 3}"), ("{}", "{}"), ("{3}", "{3}")])
     async def test_digit_and_comma_braces_are_text(self, engine: SlayerQueryEngine, variables, literal: str,
                                                    text: str) -> None:
-        resp = await engine.execute(lib_query(f"'{literal}' || lib.code", filter=["lib.id = 7"], variables=variables))
+        resp = await engine.execute(lib_query(f"'{literal}' || lib.code", filters=["lib.id = 7"], variables=variables))
         assert lib_values(resp) == {7: f"{text}a1"}
 
     async def test_name_shaped_braces_in_a_pattern_hint_escaping(self, engine: SlayerQueryEngine) -> None:
-        query = lib_query(filter=["regexp_like(lib.word, '\\p{L}')"])
+        query = lib_query(filters=["regexp_like(lib.word, '\\p{L}')"])
         with pytest.raises(ValueError, match="Undefined variable 'L'") as info:
             await engine.execute(query)
         assert "{{" in str(info.value), str(info.value)

@@ -31,7 +31,7 @@ Every datasource SHALL expose a model named `time_spine` with exactly one column
 
 ### Requirement: A dataset's axis joins the spine to-one
 
-A dataset's axis SHALL be its declared `default_time_dimension`, else its only column of type `time` or `date`; a dataset with neither has no axis. For a query-backed model or a query stage, the axis SHALL be the propagated `default_time_dimension` of its source when that column survives in its schema, else its only temporal column. A dataset with an axis SHALL behave as if it declared a many-to-one join from its axis to `time_spine.timestamp` by equality; a DATE axis value denotes the instant at midnight of that day. The same effective default SHALL serve as the model's default time dimension for the transform time-axis tie-break and the `first` / `last` fallback ranking column. Saving a model whose declared `default_time_dimension` names a column whose type is not `time` or `date` SHALL be rejected with a typed error naming the model and the column.
+A field SHALL be an axis candidate only when it has the time role (`models/time-role`) and a calendar type (`Date`, `DateTime` or `DateTimeTz`). A dataset's axis SHALL be its declared `default_time_dimension`, else its only axis candidate; a dataset with neither has no axis. For a query-backed model or a query stage, the axis SHALL be the propagated `default_time_dimension` of its source when that column survives in its schema, else its only axis candidate. A dataset with an axis SHALL behave as if it declared a many-to-one join from its axis to `time_spine.timestamp` by equality; a DATE axis value denotes the instant at midnight of that day. The same effective default SHALL serve as the model's default time dimension for the transform time-axis tie-break and the `first` / `last` fallback ranking column. Saving a model whose declared `default_time_dimension` names a field that is not an axis candidate SHALL be rejected with a typed error naming the model and the field: one whose type is not a calendar type as before, and one of a calendar type marked `is_time: false` with an error naming both settings. A field of another type marked `is_time: true` SHALL be rejected with an error saying it has the time role but no calendar type, and naming the remedy of defining a `Date` field over it. A dataset stored without this check SHALL fail the same way, with the same typed error, when a query needs its axis.
 
 The axis join, and a spine population's product with the spine, SHALL hold whatever names the dataset's relationships carry, in both directions: a relationship a dataset declares, named like the spine in any case, SHALL save, load and query without refusal, rename or warning, and every spine query SHALL attribute and route the dataset exactly as if that relationship had any other name. An explicit hop spelt like the spine from such a dataset SHALL stay ambiguous per the hop rules. No response, generated SQL, warning, error, `inspect` or search output SHALL spell the spine other than `time_spine`, and no suggested path SHALL be offered that does not resolve back to the route it describes.
 
@@ -84,6 +84,31 @@ The axis join, and a spine population's product with the spine, SHALL hold whate
 
 - **WHEN** `orders` has a relationship named `time_spine`, the spine query above runs, `orders` is inspected, and a spine query that cannot route a field of `orders` fails
 - **THEN** the response, its SQL, its warnings, the inspection and the error spell the spine only as `time_spine`, and any path the error suggests resolves to the route it describes
+
+#### Scenario: An opted-out date leaves the other date as the axis
+
+- **WHEN** a stored Ossie document's dataset `orders` declares `Date` fields `order_date` and `created_at`, `created_at` with `dimension: {is_time: false}`, and no `default_time_dimension`, and a query groups by `time_spine.timestamp` month over Jan–Jun with `sum(orders.amount)`, and another selects `last(orders.amount)` with no time dimension, on SQLite and on DuckDB
+- **THEN** orders attribute by `order_date` with no `associated` warning, and `last` returns the amount of the latest `order_date`
+
+#### Scenario: A sole opted-out date is no axis
+
+- **WHEN** dataset `audit` has one temporal field, `created_at`, marked `is_time: false`, and a query groups by the spine month with `count(audit.*)`, on SQLite and on DuckDB
+- **THEN** `audit` has no axis, and the measure resolves as an unattributable dimension per `to_many_handling`
+
+#### Scenario: A declared default naming an opted-out date is refused
+
+- **WHEN** a user saves `orders` declaring `default_time_dimension: created_at`, a `Date` field marked `is_time: false`
+- **THEN** the save fails with a typed error naming `orders`, `created_at` and both settings, and nothing is stored
+
+#### Scenario: A stored opted-out default fails when its axis is needed
+
+- **WHEN** a stored Ossie document's dataset `orders` holds `default_time_dimension: created_at` in its `SLAYER` entry and `created_at` declares `dimension: {is_time: false}`, and a query groups by the spine month with `sum(orders.amount)`, on SQLite and on DuckDB
+- **THEN** the query fails with the same typed error, and a query of `sum(orders.amount)` by `orders.status` succeeds
+
+#### Scenario: An integer year with the time role is no axis
+
+- **WHEN** dataset `balances` has an `Integer` field `year` marked `is_time: true` and no other time field, and a user saves it declaring `default_time_dimension: year`; and, without that declaration, a query groups by the spine month with `sum(balances.amount)`, on SQLite and on DuckDB
+- **THEN** the save fails with a typed error saying `year` has the time role but no calendar type and naming the remedy, and the spine query finds no axis on `balances`
 
 ### Requirement: Spine routes are nearest-axis and the spine is never crossed
 

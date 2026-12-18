@@ -20,9 +20,11 @@ from slayer.core.enums import DataType, JoinType, NUMERIC_DATATYPES, Relationshi
 from slayer.core.format import NumberFormat, NumberFormatType
 from slayer.core.field_expression import ExpressionObject
 from slayer.core.models import DatasetField, DatasetRelationship, DatasetMetric, SlayerDataset
+from slayer.core.vocabulary import query_source
 from slayer.core.query import render_probe_text
 from slayer.core.syntax import metric_dependency_problems
-from slayer.core.refs import IDENTIFIER_RE, functional_agg_text
+from slayer.core.names import IDENTIFIER_RE
+from slayer.core.refs import functional_agg_text
 from slayer.cube.extends import flatten_cube_extends, flatten_view_extends
 from slayer.cube.fold import fold_cube
 from slayer.cube.filter_params import (
@@ -31,6 +33,7 @@ from slayer.cube.filter_params import (
 )
 from slayer.cube.models import (
     CubeCube,
+    CubeSegment,
     CubeDimension,
     CubeFilterParamRef,
     CubeMeasure,
@@ -61,7 +64,6 @@ from slayer.importers.metrics import metric_problems, unreachable_fields
 from slayer.importers.physical import (
     PhysicalIndex,
     UndecidableIdentifierCaseError,
-    finished_field,
     finished_fields,
     physical_identifier,
     raw_name,
@@ -69,6 +71,7 @@ from slayer.importers.physical import (
 )
 from slayer.database.client import SqlClient
 from slayer.sql.dialects import SqlDialect, dialect_for_ds_type
+from slayer.sql.ossie_source import ossie_source
 from slayer.sql.root_scope import respelled_qualifier, root_scope_field_ids
 
 logger = logging.getLogger(__name__)
@@ -279,6 +282,16 @@ class _CubeOperands(OperandPolicy):
         member = self.build.markers.get(node.name) if not node.table else None
         return self.build.measure_names[member] if member in self._measures else None
 
+    def condition(self, predicate: exp.Expr) -> str:
+        """A hidden boolean Mode-A field holding ``predicate``."""
+        foreign = self.build.foreign
+        other = sorted({c.table or foreign[c.name].cube for c in predicate.find_all(exp.Column)
+                        if c.table or c.name in foreign})
+        if other:
+            raise Unconvertible(f"a FILTER condition reads another cube ({', '.join(other)})")
+        return self.converter._condition(self.build, metric=self.measure,
+                                         sql=predicate.sql(dialect=self.converter._dialect))
+
 
 class _CubeBuild(BaseModel):
     """One cube's fields and metrics while they are built; field SQL holds member markers until resolved."""
@@ -292,6 +305,8 @@ class _CubeBuild(BaseModel):
     segment_names: dict[str, str]
     offline: str | None = None  # why types are not checked against the database
     fields: list[DatasetField] = Field(default_factory=list)
+    #: The fields of the cube's primary-key dimensions.
+    primary_key: list[str] = Field(default_factory=list)
     metrics: list[DatasetMetric] = Field(default_factory=list)
     info: dict[str, _MeasureInfo] = Field(default_factory=dict)
     markers: dict[str, str] = Field(default_factory=dict)  # marker -> source member
@@ -470,7 +485,8 @@ class CubeToSlayerConverter:
                 name=cube.name, data_source=self.data_source,
                 hidden=not cube.public, description=cube.description,
                 meta=meta or None, fields=fields, metrics=metrics, relationships=[],
-                sql_table=source.get("sql_table"), sql=source.get("sql"),
+                source=self._source_text(source),
+                primary_key=[f.name for f in fields if f.name in build.primary_key],
             )
         # Illegal dataset name etc. → report, don't crash the run.
         except Exception as exc:  # noqa: BLE001
@@ -493,6 +509,12 @@ class CubeToSlayerConverter:
         measures = {m.name: names.take(m.name, suffix="_measure") for m in cube.measures}
         segments = {s.name: names.take(s.name, suffix="_seg") for s in cube.segments}
         return dims, measures, segments
+
+    def _source_text(self, source: dict) -> str | None:
+        """The dataset ``source`` of a cube's table or query (``_source``)."""
+        if source.get("sql_table"):
+            return ossie_source(source["sql_table"], dialect=self._sql_dialect)
+        return query_source(source["sql"]) if source.get("sql") else None
 
     def _live_source(self, source: dict) -> LiveSource | str:
         """The cube's live schema, or why its types are not checked against the database."""
@@ -782,9 +804,10 @@ class CubeToSlayerConverter:
         build.dimensions.add(name)
         if "type" in dim.model_fields_set:
             build.declared[name] = (declared, None)
+        if dim.primary_key:
+            build.primary_key.append(name)
         build.fields.append(DatasetField(
-            name=name, expression=sql, datatype=declared,
-            primary_key=dim.primary_key, hidden=not dim.public,
+            name=name, expression=sql, datatype=declared, hidden=not dim.public,
             label=dim.title, description=dim.description, meta=dim.meta,
             format=_map_format(dim.format, report, cube=cube.name, member=dim.name),
         ))
@@ -801,7 +824,7 @@ class CubeToSlayerConverter:
 
     # ── segments ───────────────────────────────────────────────────────────
 
-    def _convert_segment(self, build: _CubeBuild, seg, report) -> None:
+    def _convert_segment(self, build: _CubeBuild, seg: CubeSegment, report) -> None:
         name = build.segment_names[seg.name]
         build.fixed.add(name)
         build.fields.append(DatasetField(
@@ -978,6 +1001,16 @@ class CubeToSlayerConverter:
             build.fields.append(DatasetField(name=name, expression=sql, filter=predicate, format=fmt, hidden=True,
                                         datatype=implied[0] if implied else DataType.FLOAT))
         build.field_aggs[name].append(agg)
+        return name
+
+    def _condition(self, build: _CubeBuild, *, metric: str, sql: str) -> str:
+        """A hidden boolean Mode-A field holding the row condition ``sql``, shared per condition."""
+        key = (sql, None, (DataType.BOOLEAN, None))
+        name = build.helpers.get(key)
+        if name is None:
+            name = build.helpers[key] = build.names.take(f"{metric}_filter")
+            build.fields.append(DatasetField(name=name, expression=sql, hidden=True, datatype=DataType.BOOLEAN))
+            build.fixed.add(name)
         return name
 
     def _emit_metric(self, build: _CubeBuild, *, name: str, expression: str, meas, report, result_type=None) -> bool:
@@ -1347,8 +1380,7 @@ class CubeToSlayerConverter:
                 name=view.name, data_source=self.data_source,
                 hidden=not view.public, description=view.description, meta=meta,
                 fields=fields, metrics=metrics, relationships=relationships, filters=filters,
-                sql_table=root_dataset.sql_table or None,
-                sql=None if root_dataset.sql_table else root_dataset.sql,
+                source=root_dataset.source,
             )
         except Exception as exc:  # noqa: BLE001
             report.add(CubeConversionIssue(
@@ -1464,8 +1496,7 @@ class CubeToSlayerConverter:
         field = DatasetField(name=exported, datatype=col.datatype, label=col.label, description=col.description,
                              format=col.format)
         if not is_root:
-            fields.append(finished_field(field.model_copy(update={"expression": f"{cube.name}.{col.name}"}),
-                                         token=self._token))
+            fields.append(field.model_copy(update={"expression": f"{cube.name}.{col.name}"}))
             return
         definition = self._facade_definition(col, cube=cube.name, view=view.name)
         if definition["expression"] is None and definition["sql"] is None and exported != col.name:
@@ -1514,9 +1545,9 @@ class CubeToSlayerConverter:
             return respelled_qualifier(text, old=cube, new=view, dialect=self._dialect) if text else text
 
         expression = col.expression
-        if isinstance(expression, ExpressionObject) and expression.dialects:
-            expression = expression.model_copy(update={"dialects": [
-                e.model_copy(update={"expression": respell(e.expression)}) for e in expression.dialects]})
+        if isinstance(expression, ExpressionObject) and expression.nonportable_dialects:
+            expression = expression.model_copy(update={"nonportable_dialects": [
+                e.model_copy(update={"expression": respell(e.expression)}) for e in expression.nonportable_dialects]})
         return {"expression": expression, "sql": respell(col.sql), "filter": respell(col.filter)}
 
     def _field_refs(self, col: DatasetField, *, cube: str) -> list[str]:

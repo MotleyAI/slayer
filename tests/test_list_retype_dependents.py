@@ -4,6 +4,7 @@ re-types TEXT list columns)."""
 from __future__ import annotations
 
 import contextlib
+import functools
 import os
 import tempfile
 import warnings
@@ -30,6 +31,7 @@ from slayer.live_schema.schema_drift import IdempotentIngestResult
 from slayer.mcp.server import create_mcp_server
 from slayer.database import engine_factory
 from slayer.database.client import SlayerSQLClient
+from slayer.storage.base import StorageBackend
 from slayer.storage.yaml_storage import YAMLStorage
 
 LIVE = (
@@ -44,7 +46,7 @@ LIVE = (
 )
 TAGS = "contractors.tags"
 NT = DatasetMetric(name="nt", expression="max(tags)")
-FIRST_TAG = DatasetField(name="first_tag", expression=ExpressionObject(dialects=[DialectEntry(dialect="DUCKDB", expression="upper(tags)")]), datatype=DataType.STRING)
+FIRST_TAG = DatasetField(name="first_tag", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="DUCKDB", expression="upper(tags)")]), datatype=DataType.STRING)
 BY_TAG = {"population": "contractors", "metrics": ["count(contractors.*)"], "filter": ["contractors.tags = 'go'"]}
 
 Key = tuple[str, str, str]
@@ -52,28 +54,28 @@ Key = tuple[str, str, str]
 
 def contractors(*, fields: tuple[DatasetField, ...] = (), metrics: tuple[DatasetMetric, ...] = (NT,),
                 filters: tuple[str, ...] = ()) -> SlayerDataset:
-    return SlayerDataset(name="contractors", sql_table="contractors", data_source="ds", filters=list(filters), fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name="name", datatype=DataType.STRING),
-        DatasetField(name="tags", datatype=DataType.STRING), *fields], metrics=list(metrics))
+    return SlayerDataset(name="contractors", source="contractors", data_source="ds", filters=list(filters), fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER), DatasetField(name="name", datatype=DataType.STRING),
+        DatasetField(name="tags", datatype=DataType.STRING), *fields], primary_key=['id'], metrics=list(metrics))
 
 
 def orders(*, fields: tuple[DatasetField, ...] = (), metrics: tuple[DatasetMetric, ...] = ()) -> SlayerDataset:
-    return SlayerDataset(name="orders", sql_table="orders", data_source="ds", fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name="contractor_id", datatype=DataType.INTEGER),
-        DatasetField(name="amount", datatype=DataType.FLOAT), *fields], metrics=list(metrics),
+    return SlayerDataset(name="orders", source="orders", data_source="ds", fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER), DatasetField(name="contractor_id", datatype=DataType.INTEGER),
+        DatasetField(name="amount", datatype=DataType.FLOAT), *fields], primary_key=['id'], metrics=list(metrics),
         relationships=[DatasetRelationship(to="contractors", from_columns=["contractor_id"], to_columns=["id"])])
 
 
 def notes() -> SlayerDataset:
-    return SlayerDataset(name="notes", sql_table="notes", data_source="ds", fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name="tags", datatype=DataType.STRING)],
+    return SlayerDataset(name="notes", source="notes", data_source="ds", fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER), DatasetField(name="tags", datatype=DataType.STRING)], primary_key=['id'],
         metrics=[DatasetMetric(name="nn", expression="max(tags)")])
 
 
 def skills(*, metrics: tuple[DatasetMetric, ...]) -> SlayerDataset:
-    return SlayerDataset(name="skills", sql_table="skills", data_source="ds", fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name="langs", datatype=DataType.STRING),
-        DatasetField(name="tools", datatype=DataType.STRING)], metrics=list(metrics))
+    return SlayerDataset(name="skills", source="skills", data_source="ds", fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER), DatasetField(name="langs", datatype=DataType.STRING),
+        DatasetField(name="tools", datatype=DataType.STRING)], primary_key=['id'], metrics=list(metrics))
 
 
 async def _seed(base: str, *, datasets: tuple[SlayerDataset, ...],
@@ -240,6 +242,7 @@ class TestNotReported:
                 await save(model, **kwargs)
 
             monkeypatch.setattr(env.storage, "save_dataset", refusing)
+            monkeypatch.setattr(env.storage, "save_datasets", functools.partial(StorageBackend.save_datasets, env.storage))
             with warnings.catch_warnings(record=True) as caught:
                 warnings.simplefilter("always")
                 result = await env.reingest()

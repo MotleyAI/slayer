@@ -39,12 +39,12 @@ async def _rejected(engine: SlayerQueryEngine, *needles: str, **kw: Any) -> str:
 class TestLiteralSlots:
     @MODULE_LOOP
     async def test_numeric_string_in_a_bare_position(self, engine: SlayerQueryEngine) -> None:
-        resp = await engine.execute(q(dimensions=["orders.id"], filter=["orders.amount > {min}"], variables={"min": "10"}))
+        resp = await engine.execute(q(dimensions=["orders.id"], filters=["orders.amount > {min}"], variables={"min": "10"}))
         assert ids(resp) == {2, 3, 4}
 
     @MODULE_LOOP
     async def test_number_in_a_bare_position(self, engine: SlayerQueryEngine) -> None:
-        resp = await engine.execute(q(dimensions=["orders.id"], filter=["orders.amount > {min}"], variables={"min": 25}))
+        resp = await engine.execute(q(dimensions=["orders.id"], filters=["orders.amount > {min}"], variables={"min": 25}))
         assert ids(resp) == {3, 4}
 
     @MODULE_LOOP
@@ -54,33 +54,33 @@ class TestLiteralSlots:
 
     @MODULE_LOOP
     async def test_whole_string_literal(self, engine: SlayerQueryEngine) -> None:
-        resp = await engine.execute(q(dimensions=["orders.id"], filter=["orders.status = '{s}'"], variables={"s": "Pending"}))
+        resp = await engine.execute(q(dimensions=["orders.id"], filters=["orders.status = '{s}'"], variables={"s": "Pending"}))
         assert ids(resp) == {3}
 
     @MODULE_LOOP
     async def test_partial_string_literal(self, engine: SlayerQueryEngine) -> None:
-        resp = await engine.execute(q(dimensions=["orders.id"], filter=["orders.note LIKE '%{q}%'"], variables={"q": "cats"}))
+        resp = await engine.execute(q(dimensions=["orders.id"], filters=["orders.note LIKE '%{q}%'"], variables={"q": "cats"}))
         assert ids(resp) == {1}
 
     @MODULE_LOOP
     async def test_quoted_value_with_an_apostrophe(self, engine: SlayerQueryEngine) -> None:
-        resp = await engine.execute(q(dimensions=["orders.id"], filter=["orders.customer_name = '{n}'"], variables={"n": "O'Brien"}))
+        resp = await engine.execute(q(dimensions=["orders.id"], filters=["orders.customer_name = '{n}'"], variables={"n": "O'Brien"}))
         assert ids(resp) == {1}
 
     @MODULE_LOOP
     async def test_hostile_string_stays_a_literal(self, engine: SlayerQueryEngine) -> None:
-        resp = await engine.execute(q(dimensions=["orders.id"], filter=["orders.status = '{s}'"],
+        resp = await engine.execute(q(dimensions=["orders.id"], filters=["orders.status = '{s}'"],
                                       variables={"s": "x' OR '1' = '1"}))
         assert ids(resp) == set()
 
     @MODULE_LOOP
     async def test_backslash_value_stays_literal(self, engine: SlayerQueryEngine) -> None:
-        resp = await engine.execute(q(dimensions=["orders.id"], filter=["orders.path = '{p}'"], variables={"p": r"C:\temp"}))
+        resp = await engine.execute(q(dimensions=["orders.id"], filters=["orders.path = '{p}'"], variables={"p": r"C:\temp"}))
         assert ids(resp) == {1}
 
     @MODULE_LOOP
     async def test_list_in_the_in_slot(self, engine: SlayerQueryEngine) -> None:
-        resp = await engine.execute(q(dimensions=["orders.id"], filter=["orders.customer_name IN ({names})"],
+        resp = await engine.execute(q(dimensions=["orders.id"], filters=["orders.customer_name IN ({names})"],
                                       variables={"names": ["O'Brien", "Lee"]}))
         assert ids(resp) == {1, 5}
 
@@ -111,7 +111,7 @@ class TestStructureIsNeverInjected:
 
     @MODULE_LOOP
     async def test_list_outside_the_in_slot(self, engine: SlayerQueryEngine) -> None:
-        body = q(dimensions=["orders.id"], filter=["orders.amount > {xs}"], variables={"xs": [1, 2]})
+        body = q(dimensions=["orders.id"], filters=["orders.amount > {xs}"], variables={"xs": [1, 2]})
         with pytest.raises(ListTypeError):
             await engine.execute(body)
 

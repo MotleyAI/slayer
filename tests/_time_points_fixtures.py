@@ -120,7 +120,7 @@ CUSTOMERS = TableSpec(
 
 def _ev_fields() -> list[DatasetField]:
     return [
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        DatasetField(name="id", datatype=DataType.INTEGER),
         DatasetField(name="ts", datatype=DataType.DATETIME),
         DatasetField(name="d", datatype=DataType.DATE),
         DatasetField(name="shipped_at", datatype=DataType.DATETIME),
@@ -134,26 +134,26 @@ def _ev_fields() -> list[DatasetField]:
 
 def ev_dataset(*, name: str = "ev", table: str = "ev") -> SlayerDataset:
     return SlayerDataset(
-        name=name, sql_table=table, data_source="test", default_time_dimension="ts",
-        fields=_ev_fields(),
+        name=name, source=table, data_source="test", default_time_dimension="ts",
+        fields=_ev_fields(), primary_key=["id"],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
     )
 
 
 def customers_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="customers", sql_table="customers", data_source="test",
+        name="customers", source="customers", data_source="test",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="created_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
     )
 
 
 def mixed_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="mixed", sql_table="mixed", data_source="test",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name="ts", datatype=DataType.DATETIME)],
+        name="mixed", source="mixed", data_source="test",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER), DatasetField(name="ts", datatype=DataType.DATETIME)], primary_key=['id'],
     )
 
 
@@ -223,7 +223,7 @@ def bucket_text(value: Any) -> str:
 async def ids(engine: SlayerQueryEngine, *filters: str, dataset: str = "ev", **extra: Any) -> set[int]:
     """Row ids of ``dataset`` passing ``filters`` (plus any extra query fields)."""
     resp = await engine.execute(SlayerQuery.model_validate({
-        "population": dataset, "dimensions": [f"{dataset}.id"], "filter": list(filters), **extra,
+        "population": dataset, "dimensions": [f"{dataset}.id"], "filters": list(filters), **extra,
     }))
     return {int(r[f"{dataset}.id"]) for r in resp.data}
 
@@ -250,7 +250,7 @@ async def monthly(
         td["date_range"] = date_range
     resp = await engine.execute(SlayerQuery.model_validate({
         "population": dataset, "metrics": metrics, "time_dimensions": [td],
-        "filter": filters or [], "whole_periods_only": whole_periods_only,
+        "filters": filters or [], "whole_periods_only": whole_periods_only,
     }))
     names = [m["alias"] if isinstance(m, dict) else m for m in metrics]
     return {

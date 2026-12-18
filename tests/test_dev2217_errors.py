@@ -33,7 +33,7 @@ EACH_CODE: list[Any] = [
     pytest.param("retail", {"dimensions": ["region"]}, "E_NAME_NOT_FOUND", id="bare-field"),
     pytest.param("retail", {"dimensions": ["nowhere.region"]}, "E_NAME_NOT_FOUND", id="unknown-dataset"),
     pytest.param("retail", {"metrics": ["no_such_metric"]}, "E_NAME_NOT_FOUND", id="unknown-bare-metric"),
-    pytest.param("retail", {"metrics": ["orders.total_revenue"], "filter": "orders.no_such_field > 1"},
+    pytest.param("retail", {"metrics": ["orders.total_revenue"], "filters": ["orders.no_such_field > 1"]},
                  "E_NAME_NOT_FOUND", id="unknown-filter-reference"),
     pytest.param("retail", {"dimensions": ["orders.total_revenue", "customers.no_such_field"]}, "E_NAME_NOT_FOUND",
                  id="judged-across-the-whole-query"),
@@ -42,16 +42,16 @@ EACH_CODE: list[Any] = [
     pytest.param("stores", {"dimensions": ["store_sales.total_sales"]}, "E_METRIC_IN_DIMENSIONS",
                  id="dataset-metric-in-dimensions"),
     pytest.param("stores", {"metrics": ["store_sales.sales_amount"]}, "E_FIELD_IN_METRICS", id="field-in-metrics"),
-    pytest.param("retail", {"metrics": ["orders.total_revenue"], "filter": "orders.total_revenue > 100"},
+    pytest.param("retail", {"metrics": ["orders.total_revenue"], "filters": ["orders.total_revenue > 100"]},
                  "E_AGGREGATE_IN_WHERE", id="metric-reference-in-filter"),
-    pytest.param("retail", {"metrics": ["orders.total_revenue"], "filter": "revenue_per_customer > 1"},
+    pytest.param("retail", {"metrics": ["orders.total_revenue"], "filters": ["revenue_per_customer > 1"]},
                  "E_AGGREGATE_IN_WHERE", id="model-scoped-metric-in-filter"),
-    pytest.param("retail", {"dimensions": ["customers.region"], "filter": "COUNT(*) > 0"}, "E_AGGREGATE_IN_WHERE",
+    pytest.param("retail", {"dimensions": ["customers.region"], "filters": ["COUNT(*) > 0"]}, "E_AGGREGATE_IN_WHERE",
                  id="count-star-in-filter"),
-    pytest.param("retail", {"metrics": ["orders.total_revenue"], "filter": "RANK() OVER (ORDER BY orders.amount) = 1"},
+    pytest.param("retail", {"metrics": ["orders.total_revenue"], "filters": ["RANK() OVER (ORDER BY orders.amount) = 1"]},
                  "E_WINDOW_IN_WHERE", id="rank-in-filter"),
     pytest.param("retail", {"dimensions": ["customers.region"],
-                            "filter": "orders.amount > 1 OR customers.region = 'EAST'"},
+                            "filters": ["orders.amount > 1 OR customers.region = 'EAST'"]},
                  "E_CROSS_DATASET_FILTER", id="cross-dataset-filter-without-metrics"),
     pytest.param("retail", {"dimensions": ["visits.visit_id"], "metrics": ["orders.total_revenue"]}, "E_NO_PATH",
                  id="sibling-dataset"),
@@ -60,7 +60,7 @@ EACH_CODE: list[Any] = [
                  "E_PARTIAL_DIMENSION_REACHABILITY", id="partial-stores"),
     pytest.param("retail", {"dimensions": ["customers.region", "tickets.ticket_id"]}, "E_NO_ANCHOR",
                  id="unconnected-dimensions"),
-    pytest.param("stores", {"metrics": ["store_returns.total_returns"], "filter": "store.state = 'CA'"},
+    pytest.param("stores", {"metrics": ["store_returns.total_returns"], "filters": ["store.state = 'CA'"]},
                  "E_UNSUPPORTED_FILTER_PATH", id="filter-dataset-the-metric-does-not-reach"),
     pytest.param("stores_ambiguous", {"dimensions": ["store_sales.sale_id", "date_dim.year"]}, "E_AMBIGUOUS_PATH",
                  id="anchor-with-two-paths"),
@@ -70,28 +70,28 @@ EACH_CODE: list[Any] = [
 PRECEDENCE: list[Any] = [
     pytest.param("retail", {"dimensions": ["customers.no_such_field"], "limit": 10}, "E_INVALID_QUERY", id="1>3"),
     pytest.param("retail", {"dimensions": ["customers.no_such_field"],
-                            "filter": "orders.amount > 100 AND customers.region = 'EAST'"},
+                            "filters": ["orders.amount > 100 AND customers.region = 'EAST'"]},
                  "E_NAME_NOT_FOUND", id="3>8"),
-    pytest.param("retail", {"dimensions": ["orders.no_such_field"], "filter": WINDOW_FILTER}, "E_NAME_NOT_FOUND",
+    pytest.param("retail", {"dimensions": ["orders.no_such_field"], "filters": [WINDOW_FILTER]}, "E_NAME_NOT_FOUND",
                  id="3>7"),
     pytest.param("retail", {"metrics": ["orders.total_revenue"],
-                            "filter": "SUM(orders.amount) > 100 AND customers.region = 'EAST'"},
+                            "filters": ["SUM(orders.amount) > 100 AND customers.region = 'EAST'"]},
                  "E_AGGREGATE_IN_WHERE", id="6>8"),
-    pytest.param("retail", {"dimensions": ["orders.order_id", {"field": "customers.region", "alias": "order_id"}],
+    pytest.param("retail", {"dimensions": ["orders.order_id", {"field": "customers.region", "alias": '"orders.order_id"'}],
                             "metrics": ["customers.customer_count"]},
-                 "E_NAME_COLLISION", id="9>13"),
+                 "E_NO_PATH", id="collision-yields-to-13"),
     pytest.param("retail", {"dimensions": ["customers.region", "orders.order_id"],
                             "metrics": ["customers.customer_count", "tickets.ticket_count"]},
                  "E_NO_PATH", id="13>14"),
     pytest.param("stores_ambiguous", {"dimensions": ["date_dim.year"],
                                       "metrics": ["store_sales.total_sales", "store_returns.total_returns"],
-                                      "filter": "store.state = 'CA'"},
+                                      "filters": ["store.state = 'CA'"]},
                  "E_UNSUPPORTED_FILTER_PATH", id="16>17"),
-    pytest.param("retail", {"metrics": ["running_revenue"], "filter": "SUM(orders.amount) > 1"},
+    pytest.param("retail", {"metrics": ["running_revenue"], "filters": ["SUM(orders.amount) > 1"]},
                  "E_AGGREGATE_IN_WHERE", id="6>11"),
-    pytest.param("retail", {"dimensions": ["customers.region", {"field": "customers.customer_id", "alias": "region"}],
+    pytest.param("retail", {"dimensions": ["customers.region", {"field": "customers.customer_id", "alias": '"customers.region"'}],
                             "metrics": ["amount_less_order"]},
-                 "E_NAME_COLLISION", id="9>10"),
+                 "E_UNAGGREGATED_FINER_GRAIN_REFERENCE", id="collision-yields-to-10"),
     pytest.param("retail", {"dimensions": ["tickets.ticket_id"], "metrics": ["row_count"]},
                  "E_AMBIGUOUS_MEASURE_GRAIN", id="12>13"),
     pytest.param("retail", {"metrics": ["no_such_metric", "order_less_return"]}, "E_NAME_NOT_FOUND", id="3>12"),
@@ -117,9 +117,9 @@ async def test_later_rows_yield_to_earlier_ones(tmp_path: Path, fixture: str, qu
 async def test_unknown_names_before_a_window_in_the_filter(tmp_path: Path) -> None:
     """Unknown names before a window in the filter."""
     async with fixture_engine(tmp_path, "retail") as engine:
-        await strict_error(engine, {"dimensions": ["orders.no_such_field"], "filter": WINDOW_FILTER},
+        await strict_error(engine, {"dimensions": ["orders.no_such_field"], "filters": [WINDOW_FILTER]},
                            "E_NAME_NOT_FOUND")
-        await strict_error(engine, {"dimensions": ["orders.order_id"], "filter": WINDOW_FILTER}, "E_WINDOW_IN_WHERE")
+        await strict_error(engine, {"dimensions": ["orders.order_id"], "filters": [WINDOW_FILTER]}, "E_WINDOW_IN_WHERE")
 
 
 async def test_an_unquoted_dataset_name_matches_case_insensitively(tmp_path: Path) -> None:
@@ -146,7 +146,7 @@ async def test_names_differing_only_in_case_across_datasources_do_not_clash() ->
 async def test_unknown_names_before_filter_errors(tmp_path: Path) -> None:
     """Unknown names before filter errors."""
     await _code(tmp_path, "retail", {"dimensions": ["customers.no_such_field"],
-                                     "filter": "orders.amount > 100 AND customers.region = 'EAST'"},
+                                     "filters": ["orders.amount > 100 AND customers.region = 'EAST'"]},
                 "E_NAME_NOT_FOUND")
 
 
@@ -185,7 +185,7 @@ async def test_no_path_names_the_first_dimension_and_metric_in_query_order(tmp_p
 
 async def test_a_filter_path_names_the_anchor(tmp_path: Path) -> None:
     """A filter path names the anchor."""
-    exc = await _code(tmp_path, "retail", {"dimensions": ["customers.region"], "filter": "orders.amount > 100"},
+    exc = await _code(tmp_path, "retail", {"dimensions": ["customers.region"], "filters": ["orders.amount > 100"]},
                       "E_UNSUPPORTED_FILTER_PATH")
     assert (exc.filter, exc.anchor, exc.metric) == ("orders.amount > 100", "customers", None)
     assert "customers" in str(exc)
@@ -194,7 +194,7 @@ async def test_a_filter_path_names_the_anchor(tmp_path: Path) -> None:
 async def test_a_filter_path_names_the_metric(tmp_path: Path) -> None:
     exc = await _code(tmp_path, "retail", {"dimensions": ["customers.region"],
                                            "metrics": ["orders.total_revenue", "returns.total_returns"],
-                                           "filter": "orders.amount > 100"},
+                                           "filters": ["orders.amount > 100"]},
                       "E_UNSUPPORTED_FILTER_PATH")
     assert (exc.filter, exc.metric) == ("orders.amount > 100", "returns.total_returns")
 
@@ -210,7 +210,7 @@ async def test_an_ambiguous_path_names_the_datasets(tmp_path: Path) -> None:
 
 async def test_an_ambiguous_filter_path_names_the_filter(tmp_path: Path) -> None:
     exc = await _code(tmp_path, "stores_ambiguous", {"metrics": ["store_sales.total_sales"],
-                                                     "filter": "date_dim.year = 2024"},
+                                                     "filters": ["date_dim.year = 2024"]},
                       "E_AMBIGUOUS_PATH")
     assert (exc.filter, exc.metric) == ("date_dim.year = 2024", "store_sales.total_sales")
     for name in PATHS_TO_DATE_DIM:
@@ -232,14 +232,14 @@ async def test_a_second_path_elsewhere_does_not_matter(tmp_path: Path) -> None:
     """A second path elsewhere does not matter."""
     async with fixture_engine(tmp_path, "stores_ambiguous") as engine:
         response = await strict(engine, {"dimensions": ["date_dim.year"], "metrics": ["store_returns.total_returns"]})
-    assert rows(response) == [(2023.0, 10.0), (2024.0, 5.0)]
+    assert rows(response) == [(2023.0, 10.0), (2024.0, 25.0)]
 
 
 async def test_unconnected_metrics_without_dimensions(tmp_path: Path) -> None:
     """Unconnected metrics without dimensions."""
     async with fixture_engine(tmp_path, "retail") as engine:
         response = await strict(engine, {"metrics": ["orders.total_revenue", "tickets.ticket_count"]})
-    assert response.columns == ["total_revenue", "ticket_count"]
+    assert response.columns == ["orders.total_revenue", "tickets.ticket_count"]
     assert rows(response) == [(650.0, 0.0)]
 
 
@@ -342,7 +342,7 @@ def test_an_enclosing_filter_reaches_every_component() -> None:
 
 async def test_a_native_error_after_admission_propagates_unchanged(tmp_path: Path) -> None:
     """An admitted query the database then fails on raises the native error, not an Ossie code."""
-    query = {"metrics": ["orders.total_revenue"], "filter": "CAST(customers.region AS INTEGER) > 1"}
+    query = {"metrics": ["orders.total_revenue"], "filters": ["CAST(customers.region AS INTEGER) > 1"]}
     async with fixture_engine(tmp_path, "retail") as engine:
         with pytest.raises(Exception) as native:  # noqa: PT011 — whatever the database raises
             await engine.execute(query)
@@ -357,7 +357,7 @@ async def test_a_native_error_after_admission_propagates_unchanged(tmp_path: Pat
 async def test_the_model_is_the_named_datasource(tmp_path: Path) -> None:
     async with fixture_engine(tmp_path, "retail") as engine:
         response = await strict(engine, {"metrics": ["orders.total_revenue"]}, data_source=DS)
-    assert response.data == [{"total_revenue": 650}]
+    assert response.data == [{"orders.total_revenue": 650}]
 
 
 async def test_model_identification_follows_native_resolution(tmp_path: Path) -> None:
@@ -376,14 +376,14 @@ async def test_model_identification_follows_native_resolution(tmp_path: Path) ->
             with pytest.raises(type(native)):
                 await strict(engine, query)
         else:
-            assert (await strict(engine, query)).data == [{"total_revenue": 650}]
-        assert (await strict(engine, query, data_source="other")).data == [{"total_revenue": 650}]
+            assert (await strict(engine, query)).data == [{"orders.total_revenue": 650}]
+        assert (await strict(engine, query, data_source="other")).data == [{"orders.total_revenue": 650}]
 
 
 # --------------------------------------------------------------------------- #
 # The typed error
 # --------------------------------------------------------------------------- #
-def test_the_seventeen_codes_in_order() -> None:
+def test_the_nineteen_codes_in_order() -> None:
     assert [str(code) for code in getattr(errors, "OssieErrorCode")] == list(CODES)
 
 
@@ -411,7 +411,7 @@ def test_a_filtered_aggregate_is_a_component_of_its_dataset() -> None:
     pytest.param("ROW_NUMBER() OVER (ORDER BY orders.no_such_field) = 1", "E_NAME_NOT_FOUND", id="unknown-inside"),
 ])
 async def test_a_window_yields_to_earlier_rows(tmp_path: Path, filter_text: str, code: str) -> None:
-    await _code(tmp_path, "retail", {"dimensions": ["orders.order_id"], "filter": filter_text}, code)
+    await _code(tmp_path, "retail", {"dimensions": ["orders.order_id"], "filters": [filter_text]}, code)
 
 
 class _MetricHolders(_Identities):

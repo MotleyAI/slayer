@@ -296,8 +296,8 @@ class TestBareNameAmbiguity:
                 await storage.save_datasource(DatasourceConfig(name=ds, type="sqlite", database=os.path.join(tmp, "x.db")))
             for ds, tags in (("east", []), ("west", ["hr"])):
                 await storage.save_dataset(SlayerDataset(
-                    name="shared", sql_table="t", data_source=ds, access_tags=tags,
-                    fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
+                    name="shared", source="t", data_source=ds, access_tags=tags,
+                    fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'],
                 ), _validate=False)
             yield storage
 

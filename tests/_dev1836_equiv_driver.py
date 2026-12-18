@@ -97,13 +97,13 @@ def seed_sqlite(datasets: list[SlayerDataset], db_path: str, *, seed: int = 2024
     with transaction(db_path) as con:
         pk_values: dict[str, dict[str, list]] = {}
         for m in _topo(datasets):
-            if not m.sql_table:
+            if not m.source_table():
                 continue
             cols = _physical_columns(m)
             if not cols:
                 continue
             coldefs = ", ".join(f'"{c.name}" {_SQLITE_TYPE.get(c.datatype, "TEXT") if c.datatype else "TEXT"}' for c in cols)
-            con.execute(f'CREATE TABLE "{m.sql_table}" ({coldefs})')
+            con.execute(f'CREATE TABLE "{m.source_table()}" ({coldefs})')
             colnames = {c.name for c in cols}
             # FK columns: source-side join cols sample from the target's target-col values.
             fk: dict[str, list] = {}
@@ -119,14 +119,14 @@ def seed_sqlite(datasets: list[SlayerDataset], db_path: str, *, seed: int = 2024
                     if c.name in fk:
                         # repetition -> fan-out; plus an occasional orphan NULL.
                         row[c.name] = rng.choice(fk[c.name] + fk[c.name] + [None])
-                    elif c.primary_key or c.unique:
+                    elif c.name in m.primary_key or [c.name] in m.unique_keys:
                         row[c.name] = (i + 1) if c.datatype == DataType.INTEGER else f"{c.name[:3]}{i + 1}"
                     else:
                         row[c.name] = _rand_value(c.datatype, rng)
                 rows.append(row)
             placeholders = ", ".join("?" for _ in cols)
             con.executemany(
-                f'INSERT INTO "{m.sql_table}" VALUES ({placeholders})',
+                f'INSERT INTO "{m.source_table()}" VALUES ({placeholders})',
                 [[r[c.name] for c in cols] for r in rows],
             )
             pk_values[m.name] = {c.name: [r[c.name] for r in rows] for c in cols}

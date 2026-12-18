@@ -51,9 +51,12 @@ def test_the_allowlist_names_real_tokenize_readers() -> None:
 #: Modules that tokenise dialect SQL, never Mode B, each with what it reads.
 SQL_TOKENIZE_ALLOWED = {
     "core/models.py": "a dataset's raw SQL",
+    "core/ossie_validity.py": "Ossie SQL expressions checked for vendor syntax",
     "database/client.py": "statements sent to the database",
+    "importers/aggregates.py": "source-dialect measure SQL, counting ARRAY_AGG operands",
     "sql/render/parse.py": "dialect SQL being rendered",
     "sql/reserved_keywords.py": "dialect SQL being rendered",
+    "sql/sql_predicate.py": "SQL-mode predicates generic SQL does not parse (a dialect operator such as @>)",
     "sql/sql_template.py": "SQL templates with {name} placeholders",
 }
 #: Mode B re-tokenisers still to move onto the parse tree.
@@ -83,6 +86,90 @@ def test_sql_tokenizers_read_only_dialect_sql() -> None:
 
 def test_the_sql_tokenizer_allowlists_name_real_tokenizers() -> None:
     assert all(_calls_tokenize(SLAYER / rel) for rel in {*SQL_TOKENIZE_ALLOWED, *MODE_B_TOKENIZE_VIOLATIONS})
+
+
+# --------------------------------------------------------------------------- #
+# Only ``core.names`` and ``core.syntax`` decide whether text is an identifier
+# --------------------------------------------------------------------------- #
+#: The shared identifier patterns; no module but the two owners may use them.
+_SHARED_PATTERNS = frozenset({"IDENTIFIER_RE", "IDENT_OR_PATH_RE", "NAME_PATTERN"})
+_IDENTIFIER_CLASSES = ("[a-zA-Z_]", "[A-Za-z_]")
+_IDENTIFIER_OWNERS = frozenset({"core/names.py", "core/syntax.py"})
+#: Modules reading a language other than Ossie names, each with that language.
+IDENTIFIER_REGEX_MODULES = {
+    "cube/": "Cube's model files",
+    "dbt/": "dbt's model files",
+    "storage/legacy_grammar.py": "the superseded stored grammar",
+}
+#: ``(module, site)`` reading a language other than Ossie names; a site is a module-level assignment's target, a
+#: function's qualified name, or ``import <name>``.
+IDENTIFIER_REGEX_SITES = {
+    ("core/json_path.py", "_KEY_RE"): "JSON path keys",
+    ("core/models.py", "Aggregation._validate_name"): "custom aggregation names",
+    ("core/models.py", "import NAME_PATTERN"): "custom aggregation names",
+    ("core/query.py", "_VAR_PATTERN"): "{variable} placeholders",
+    ("core/query.py", "_WHOLE_CALL_RE"): "function-call heads",
+    ("engine/legacy_references.py", "_OLD_PLAIN_SOURCE_RE"): "spellings superseded before quoted names",
+    ("engine/legacy_references.py", "_OLD_PLAIN_NAME_RE"): "spellings superseded before quoted names",
+    ("facade/translator.py", "_COMMAND_SET_NAME_RE"): "PostgreSQL SET parameter names",
+    ("ir/variables.py", "_BOUND_VARIABLE_RE"): "{variable} placeholders",
+    ("otel/logs.py", "_IDENTIFIER"): "log attribute names",
+    ("sql/dialects/snowflake.py", "_SAFE_SNOWFLAKE_IDENT"): "Snowflake identifiers",
+    ("core/source_names.py", "_BARE_CALL_RE"): "a dataset source's dialect SQL",
+    ("core/source_names.py", "PLAIN_PART"): "a dataset source's dialect SQL",
+    ("sql/sql_predicate.py", "_COLON_AGG_RE"): "the retired colon aggregation spelling",
+    ("sql/sql_template.py", "_NAME_RE"): "SQL template placeholders",
+    ("sql/sql_template.py", "_LITERAL_PART_RE"): "SQL template placeholders",
+    ("storage/granularity_rename.py", "_TOKEN"): "superseded stored spellings",
+}
+
+
+def _identifier_regex_sites(path: Path) -> set[str]:
+    """Where ``path`` uses a shared identifier pattern or writes an identifier character class."""
+    found: set[str] = set()
+
+    def visit(node: ast.AST, scope: str) -> None:
+        for child in ast.iter_child_nodes(node):
+            inner = scope
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                inner = f"{scope}.{child.name}" if scope else child.name
+            elif not scope and isinstance(child, (ast.Assign, ast.AnnAssign)):
+                targets = child.targets if isinstance(child, ast.Assign) else [child.target]
+                inner = ",".join(t.id for t in targets if isinstance(t, ast.Name)) or "<module>"
+            if isinstance(child, ast.alias) and child.name in _SHARED_PATTERNS:
+                found.add(f"import {child.name}")
+            elif (isinstance(child, ast.Name) and child.id in _SHARED_PATTERNS) or (
+                    isinstance(child, ast.Attribute) and child.attr in _SHARED_PATTERNS) or (
+                    isinstance(child, ast.Constant) and isinstance(child.value, str)
+                    and any(c in child.value for c in _IDENTIFIER_CLASSES)):
+                found.add(inner or "<module>")
+            visit(child, inner)
+
+    visit(ast.parse(path.read_text(), filename=str(path)), "")
+    return found
+
+
+def _identifier_regex_modules() -> dict[str, set[str]]:
+    out = {}
+    for path in SLAYER.rglob("*.py"):
+        rel = path.relative_to(SLAYER).as_posix()
+        if rel not in _IDENTIFIER_OWNERS and not rel.startswith(tuple(IDENTIFIER_REGEX_MODULES)):
+            if sites := _identifier_regex_sites(path):
+                out[rel] = sites
+    return out
+
+
+def test_only_core_names_and_syntax_decide_by_regex_whether_text_is_an_identifier() -> None:
+    offenders = {rel: sorted(s for s in sites if (rel, s) not in IDENTIFIER_REGEX_SITES)
+                 for rel, sites in _identifier_regex_modules().items()}
+    assert {rel: sites for rel, sites in offenders.items() if sites} == {}
+
+
+def test_the_identifier_regex_allowlists_name_real_sites() -> None:
+    found = _identifier_regex_modules()
+    assert [key for key in IDENTIFIER_REGEX_SITES if key[1] not in found.get(key[0], set())] == []
+    assert all(any(p.relative_to(SLAYER).as_posix().startswith(prefix) and _identifier_regex_sites(p)
+                   for p in SLAYER.rglob("*.py")) for prefix in IDENTIFIER_REGEX_MODULES)
 
 
 # --------------------------------------------------------------------------- #
@@ -180,14 +267,14 @@ async def storage(tmp_path: Path) -> YAMLStorage:
     store = YAMLStorage(base_dir=str(tmp_path))
     await store.save_datasource(DatasourceConfig(name="mydb", type="postgres", host="x"))
     await store.save_dataset(SlayerDataset(
-        name="orders", data_source="mydb", sql_table="orders",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                 DatasetField(name="region", datatype=DataType.STRING), DatasetField(name="amount", datatype=DataType.FLOAT)],
+        name="orders", data_source="mydb", source="orders",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                 DatasetField(name="region", datatype=DataType.STRING), DatasetField(name="amount", datatype=DataType.FLOAT)], primary_key=['id'],
     ))
     return store
 
 
 async def test_quoted_identifier_in_a_filter_is_tagged(storage: YAMLStorage) -> None:
-    query = SlayerQuery(population="orders", filter=['orders."region" = \'x\''], metrics=[QueryMetric(metric="count(orders.*)")])
+    query = SlayerQuery(population="orders", filters=['orders."region" = \'x\''], metrics=[QueryMetric(metric="count(orders.*)")])
     result = await extract_entities_from_query(query, storage=storage)
     assert "mydb.orders.region" in result.canonical_forms

@@ -55,10 +55,7 @@ def keyless_root_datasets() -> List[SlayerDataset]:
     """The graph with customers stripped of its unique key (associated by row identity)."""
     models = dev1840_datasets()
     cust = _customers(models)
-    cust.fields = [
-        (c.model_copy(update={"primary_key": False}) if c.name == "id" else c)
-        for c in cust.fields
-    ]
+    cust.primary_key = [n for n in cust.primary_key if n != "id"]
     return models
 
 

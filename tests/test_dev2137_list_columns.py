@@ -38,7 +38,7 @@ from slayer.storage.migrations import CURRENT_VERSIONS
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._dev2120_fixtures import contractors_engine, contractors_dataset, emit_contractors
 from tests._dev2137_fixtures import list_engine, metric, num, query
-from tests._stored_upgrade_fixtures import DS, raw_doc, raw_store
+from tests._stored_upgrade_fixtures import DS, raw_ossie, raw_store, slayer_payload
 
 
 def _array(element: str) -> dict[str, Any]:
@@ -48,12 +48,12 @@ def _array(element: str) -> dict[str, Any]:
 class TestTheType:
     def test_missing_element_type_rejected(self) -> None:
         with pytest.raises(ValueError, match="(?s)skills.*element_type|element_type.*skills"):
-            SlayerDataset.model_validate({"name": "c", "sql_table": "c", "data_source": "test",
+            SlayerDataset.model_validate({"name": "c", "source": "c", "data_source": "test",
                                         "fields": [{"name": "skills", "datatype": "Array"}]})
 
     def test_element_type_on_a_scalar_rejected(self) -> None:
         with pytest.raises(ValueError, match="team"):
-            SlayerDataset.model_validate({"name": "c", "sql_table": "c", "data_source": "test",
+            SlayerDataset.model_validate({"name": "c", "source": "c", "data_source": "test",
                                         "fields": [{"name": "team", "datatype": "String", "element_type": "Integer"}]})
 
     def test_nested_element_type_rejected(self) -> None:
@@ -198,13 +198,13 @@ class TestEligibility:
         ("contractors.skills = 'go'", "contains"), ("contractors.skills <> 'go'", "contains"), ("contractors.skills IN ('go', 'sql')", "contains_any"),
     ])
     async def test_comparing_a_list(self, engine, filter_: str, remedy: str) -> None:
-        await _refused(engine, names=(remedy,), metrics=[metric("count(contractors.*)", "n")], filter=[filter_])
+        await _refused(engine, names=(remedy,), metrics=[metric("count(contractors.*)", "n")], filters=[filter_])
 
     @pytest.mark.parametrize("filter_", [
         "contractors.skills < 'go'", "contractors.skills >= 'go'", "contractors.skills BETWEEN 'a' AND 'z'",
     ])
     async def test_other_comparisons_refused(self, engine, filter_: str) -> None:
-        await _refused(engine, names=("skills",), metrics=[metric("count(contractors.*)", "n")], filter=[filter_])
+        await _refused(engine, names=("skills",), metrics=[metric("count(contractors.*)", "n")], filters=[filter_])
 
     @pytest.mark.parametrize("agg", ["min", "max", "first", "last", "count_distinct_approx"])
     async def test_other_builtins_refused(self, engine, agg: str) -> None:
@@ -212,7 +212,7 @@ class TestEligibility:
 
     async def test_counting_lists(self, engine) -> None:
         resp = await engine.execute(query(metrics=[metric("count(contractors.skills)", "n")],
-                                          filter=["contractors.name IN ('Cid', 'Dee', 'Eve')"]))
+                                          filters=["contractors.name IN ('Cid', 'Dee', 'Eve')"]))
         assert num(resp.data[0]["n"]) == 2
 
     async def test_counting_lists_unnamed_measure(self, engine) -> None:
@@ -235,17 +235,17 @@ class TestEligibility:
         assert _names_the_list_type(msg), msg
 
     def test_save_time_allowed_aggregations(self) -> None:
-        raw = {"name": "c", "sql_table": "c", "data_source": "test", "fields": [
+        raw = {"name": "c", "source": "c", "data_source": "test", "fields": [
             {"name": "skills", "datatype": "Array", "element_type": "String", "allowed_aggregations": ["sum"]}]}
         with pytest.raises(ValueError, match="skills"):
             SlayerDataset.model_validate(raw)
 
     def test_count_is_an_allowed_aggregation(self) -> None:
-        SlayerDataset(name="c", sql_table="c", data_source="test", fields=[
+        SlayerDataset(name="c", source="c", data_source="test", fields=[
             DatasetField(name="skills", datatype=DataType.ARRAY, element_type=DataType.STRING, allowed_aggregations=["count"])])
 
     async def test_null_test(self, engine) -> None:
-        resp = await engine.execute(query(dimensions=["contractors.name"], filter=["contractors.skills IS NULL"]))
+        resp = await engine.execute(query(dimensions=["contractors.name"], filters=["contractors.skills IS NULL"]))
         assert {r["contractors.name"] for r in resp.data} == {"Dee"}
 
 
@@ -255,12 +255,12 @@ class TestNullElements:
         resp = await engine.execute(query(
             dimensions=["contractors.name", {"field": "length(contractors.skills)", "alias": "n"},
                         {"field": "contains(contractors.skills, 'go')", "alias": "has_go"}],
-            filter=bob))
+            filters=bob))
         row = resp.data[0]
         assert num(row["n"]) == 1
         assert row["has_go"] in (False, 0)
         elements = await engine.execute(query(dimensions=["contractors.skills.value"], metrics=[metric("count(contractors.skills.*)", "n")],
-                                              filter=bob))
+                                              filters=bob))
         assert {r["contractors.skills.value"]: num(r["n"]) for r in elements.data} == {"sql": 1}
 
 
@@ -268,9 +268,9 @@ GRIDS = ("CREATE TABLE grids (id INTEGER, grid INTEGER[][])", "INSERT INTO grids
 
 
 def _grids_dataset() -> SlayerDataset:
-    return SlayerDataset(name="grids", sql_table="grids", data_source="test", fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-        DatasetField(name="grid", datatype=DataType.ARRAY, element_type=DataType.OPAQUE)])
+    return SlayerDataset(name="grids", source="grids", data_source="test", fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER),
+        DatasetField(name="grid", datatype=DataType.ARRAY, element_type=DataType.OPAQUE)], primary_key=['id'])
 
 
 class TestOpaqueElements:
@@ -297,7 +297,7 @@ class TestOpaqueElements:
 class TestNoNativeLists:
     async def test_list_function_on_sqlite(self) -> None:
         async with contractors_engine("sqlite") as e:
-            q = query(metrics=[metric("count(contractors.*)", "n")], filter=["contains(contractors.skills, 'go')"])
+            q = query(metrics=[metric("count(contractors.*)", "n")], filters=["contains(contractors.skills, 'go')"])
             with pytest.raises(SlayerError) as info:
                 await e.execute(q)
         assert "contains" in str(info.value), str(info.value)
@@ -315,14 +315,14 @@ class TestNoNativeLists:
     @pytest.mark.parametrize(("dialect", "database"), [("mysql", "MySQL"), ("tsql", "SQL Server"),
                                                        ("sqlite", "SQLite")])
     async def test_element_access(self, dialect: str, database: str) -> None:
-        q = query(metrics=[metric("count(contractors.*)", "n")], filter=["contractors.skills.value = 'go'"])
+        q = query(metrics=[metric("count(contractors.*)", "n")], filters=["contractors.skills.value = 'go'"])
         with pytest.raises(SlayerError) as info:
             await emit_contractors(q, dialect=dialect)
         assert database in str(info.value), str(info.value)
 
     @pytest.mark.parametrize(("dialect", "database"), [("mysql", "MySQL"), ("tsql", "SQL Server")])
     async def test_array_literal(self, dialect: str, database: str) -> None:
-        q = query(metrics=[metric("count(contractors.*)", "n")], filter=["contains_any(contractors.skills, ['go'])"])
+        q = query(metrics=[metric("count(contractors.*)", "n")], filters=["contains_any(contractors.skills, ['go'])"])
         with pytest.raises(SlayerError) as info:
             await emit_contractors(q, dialect=dialect)
         assert database in str(info.value), str(info.value)
@@ -352,7 +352,7 @@ async def _reingest(ds: DatasourceConfig, tmp: str, stored: SlayerDataset) -> Sl
 
 
 def _stored(*fields: DatasetField) -> SlayerDataset:
-    return SlayerDataset(name="contractors", sql_table="contractors", data_source="test",
+    return SlayerDataset(name="contractors", source="contractors", data_source="test",
                        fields=[DatasetField(name="id", datatype=DataType.INTEGER), *fields])
 
 
@@ -408,7 +408,7 @@ class TestReingest:
         assert (merged.element_type if merged is not None else None) == refilled
 
     async def test_a_derived_text_column_named_like_a_live_list_untouched(self) -> None:
-        derived = DatasetField(name="skills", expression=ExpressionObject(dialects=[DialectEntry(dialect="DUCKDB", expression="CAST(id AS VARCHAR)")]), datatype=DataType.STRING)
+        derived = DatasetField(name="skills", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="DUCKDB", expression="CAST(id AS VARCHAR)")]), datatype=DataType.STRING)
         with _duckdb_file(*LIVE) as (ds, tmp):
             loaded = await _reingest(ds, tmp, _stored(derived))
         skills = loaded.get_field("skills")
@@ -524,9 +524,9 @@ SKILLS_SQL = "SELECT id, skills FROM contractors"
 
 
 def _dev_skills(skills: dict[str, Any], *, data_source: str = "test") -> SlayerDataset:
-    return SlayerDataset.model_validate({"name": "dev_skills", "sql": SKILLS_SQL, "data_source": data_source,
-                                       "fields": [{"name": "id", "datatype": "Integer", "primary_key": True},
-                                                   {"name": "skills", **skills}]})
+    return SlayerDataset.model_validate({"name": "dev_skills", "source": SKILLS_SQL, "data_source": data_source,
+                                       "fields": [{"name": "id", "datatype": "Integer"},
+                                                   {"name": "skills", **skills}], "primary_key": ['id']})
 
 
 def _skills(dataset: Optional[SlayerDataset]) -> DatasetField:
@@ -562,8 +562,8 @@ class TestSqlModeElementType:
         assert _skills(loaded).element_type is DataType.OPAQUE
         assert loaded is not None
         await storage.save_dataset(loaded)
-        (saved,) = [c for c in (await raw_doc(storage, "dev_skills"))["fields"] if c["name"] == "skills"]
-        assert saved.get("element_type") == "Opaque", saved
+        (saved,) = [c for c in (await raw_ossie(storage, "dev_skills"))["dataset"]["fields"] if c["name"] == "skills"]
+        assert (slayer_payload(saved).get("field") or {}).get("element_type") == "Opaque", saved
 
     async def test_a_declared_element_type_survives_re_ingest(self) -> None:
         with _duckdb_file(*LIVE) as (ds, tmp):
@@ -583,7 +583,7 @@ class TestSqlModeElementType:
         assert (_skills(loaded).datatype, _skills(loaded).element_type) == (DataType.ARRAY, DataType.OPAQUE)
 
     def test_snowflake_re_inference_applies(self) -> None:
-        model = SlayerDataset.model_validate({"name": "tagged", "sql": "SELECT id, tags FROM t", "data_source": "sf",
+        model = SlayerDataset.model_validate({"name": "tagged", "source": "SELECT id, tags FROM t", "data_source": "sf",
                                             "fields": [{"name": "id", "datatype": "Integer"},
                                                         {"name": "tags", "datatype": "Array"}]})
         updated, retyped = retyped_sql_fields(model, lists={"tags": ResultList(element_type=DataType.INTEGER,
@@ -608,21 +608,21 @@ class TestMCPSqlModeElementType:
         with _duckdb_file(*LIVE) as (ds, tmp):
             storage = YAMLStorage(base_dir=os.path.join(tmp, "store"))
             await storage.save_datasource(ds)
-            await storage.save_dataset(SlayerDataset(name="contractors", sql_table="contractors", data_source="test",
-                                                 fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)]))
+            await storage.save_dataset(SlayerDataset(name="contractors", source="contractors", data_source="test",
+                                                 fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id']))
             yield create_mcp_server(storage=storage, _seed_help=False), storage
 
     async def test_create_model_canonicalises_sql_mode(self) -> None:
         async with self._server() as (server, storage):
             await _mcp(server, name="create_dataset", arguments={
-                "name": "dev_skills", "data_source": "test", "sql": SKILLS_SQL,
+                "name": "dev_skills", "data_source": "test", "source": SKILLS_SQL,
                 "fields": [{"name": "id", "datatype": "Integer"}, {"name": "skills", "datatype": "Array"}]})
             assert _skills(await storage.get_dataset("dev_skills")).element_type is DataType.OPAQUE
 
     async def test_create_model_refuses_a_table_backed_list(self) -> None:
         async with self._server() as (server, storage):
             out = await _mcp(server, name="create_dataset", arguments={
-                "name": "raw_skills", "data_source": "test", "sql_table": "contractors",
+                "name": "raw_skills", "data_source": "test", "source": "contractors",
                 "fields": [{"name": "id", "datatype": "Integer"}, {"name": "skills", "datatype": "Array"}]})
             assert "skills" in out, out
             assert "element_type" in out, out
@@ -631,7 +631,7 @@ class TestMCPSqlModeElementType:
     async def test_edit_model_canonicalises_sql_mode(self) -> None:
         async with self._server() as (server, storage):
             await storage.save_dataset(_dev_skills(_array("String")).model_copy(update={"fields": [
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)]}))
+                DatasetField(name="id", datatype=DataType.INTEGER)]}))
             await _mcp(server, name="edit_dataset", arguments={
                 "dataset_name": "dev_skills", "fields": [{"name": "skills", "datatype": "Array"}]})
             assert _skills(await storage.get_dataset("dev_skills")).element_type is DataType.OPAQUE

@@ -127,7 +127,7 @@ class TestNamedEdgeInFilters:
     async def test_filter_through_the_billing_edge(self, named_engine) -> None:
         resp = await named_engine.execute(SlayerQuery(
             population="orders", dimensions=["orders.status"],
-            filter=["orders.billing_customer.tier = 'gold'"]))
+            filters=["orders.billing_customer.tier = 'gold'"]))
         # Orders billed to Alice (gold): o1 ok, o2 new.
         assert rows_set(resp, "orders.status") == {("ok",), ("new",)}
 
@@ -145,7 +145,7 @@ class TestNamedEdgeValidationConsumers:
         cust.fields = [*cust.fields, DatasetField(
             name="gold_spend", expression="spend", filter="tier = 'gold'",
             datatype=DataType.FLOAT), DatasetField(
-            name="tier_uc", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="UPPER(tier)")]), datatype=DataType.STRING), DatasetField(
+            name="tier_uc", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="UPPER(tier)")]), datatype=DataType.STRING), DatasetField(
             name="signup_day", expression="signup_at", datatype=DataType.DATETIME)]
         for col in cust.fields:
             if col.name == "spend":

@@ -41,13 +41,12 @@ async def seeded_storage_path():
             SlayerDataset(
                 name="orders",
                 data_source="mydb",
-                sql_table="orders",
+                source="orders",
                 fields=[
                     DatasetField(
                         name="id",
                         expression="id",
                         datatype=DataType.FLOAT,
-                        primary_key=True,
                     ),
                     DatasetField(
                         name="amount",
@@ -59,7 +58,7 @@ async def seeded_storage_path():
                         expression="status",
                         datatype=DataType.STRING,
                     ),
-                ],
+                ], primary_key=['id'],
                 metrics=[DatasetMetric(expression="sum(amount)", name="rev")],
             )
         )

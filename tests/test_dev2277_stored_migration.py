@@ -31,7 +31,9 @@ from tests._dev2277_fixtures import (
     rel,
     seed_datasets,
 )
-from tests._stored_upgrade_fixtures import BACKENDS, DS, memory_v2, raw_doc, raw_store, run, stored_bytes
+from tests._stored_upgrade_fixtures import (
+    BACKENDS, DS, assert_current, memory_v2, raw_ossie, raw_store, run, source_queries, stored_bytes,
+)
 from tests._upgrade_corpus import Corpus, offline, release_param
 
 #: The versions this change introduces; a concurrent bump renumbers only this line.
@@ -115,7 +117,7 @@ def texts(query: SlayerQuery) -> dict[str, list[Any]]:
     return {
         "dimensions": [(d.field, d.alias) for d in query.dimensions or []],
         "metrics": [(m.metric, m.alias) for m in query.metrics or []],
-        "filter": list(query.filter or []),
+        "filters": list(query.filters or []),
     }
 
 
@@ -136,9 +138,11 @@ def memory_bytes(*, backend: str, base: str, storage: StorageBackend, memory_id:
 def test_versions_bumped() -> None:
     # Later bumps: SlayerQuery 18 stamps ``population_inferred``; 29/19/14 trust stored relationships; SlayerModel 30
     # unwraps AGG in field expressions; 31 types BigQuery TIMESTAMP fields DateTimeTz; 32/20/15 stamp the Ossie function
-    # and aggregate reservations; 33/21/16 rename derived names.
+    # and aggregate reservations; 33/21/16 rename derived names; 34/22/17 reserve ``metric``; SlayerQuery 23 renames
+    # ``filter`` to ``filters``; 35/24/18 keep a stored ``ARRAY_AGG(DISTINCT x)`` as ``collect(x)``; 36/25/19 read pre-quoting
+    # keys by their current names.
     assert {entity: CURRENT_VERSIONS[entity] for entity in UPGRADED_AT} == {
-        "SlayerModel": 33, "SlayerQuery": 21, "Memory": 16}
+        "SlayerModel": 36, "SlayerQuery": 25, "Memory": 19}
 
 
 # --------------------------------------------------------------------------- #
@@ -154,7 +158,7 @@ class TestRewrites:
         assert future_warnings(caught) == []
         assert texts(stages_of(dataset)[0]) == {
             "dimensions": [("orders.status", None)], "metrics": [("sum(orders.amount)", None)],
-            "filter": ["customers.region = 'EAST'"],
+            "filters": ["customers.region = 'EAST'"],
         }
         resp = await run(storage, {"population": "sq", "dimensions": ["sq.status", "sq.amount_sum"]})
         assert table(resp, "sq.status", "sq.amount_sum") == {("completed", 150.0), ("open", 200.0)}
@@ -164,9 +168,9 @@ class TestRewrites:
         storage = await store(tmp_path, seed_ds, backend=backend, models=(sq,))
         dataset, _ = await load(storage, "sq")
         await storage.save_dataset(dataset)
-        raw = await raw_doc(storage, "sq")
-        assert raw["version"] == CURRENT_VERSIONS["SlayerModel"]
-        (written,) = raw["source_queries"]
+        raw = await raw_ossie(storage, "sq")
+        assert_current(raw)
+        (written,) = source_queries(raw["dataset"])
         assert written["dimensions"] == ["orders.status"]
         assert written["metrics"] == ["count(orders.*)"]
 
@@ -254,7 +258,7 @@ class TestRewrites:
         first, second = (texts(q) for q in stages_of(dataset))
         assert first["metrics"] == [("count(orders.*)", "n")]
         assert second["dimensions"] == [("a.status", None), ("a.n", None)]
-        assert second["filter"] == ["a.n > 1"]
+        assert second["filters"] == ["a.n > 1"]
 
     async def test_a_current_nested_query_is_left_alone(self, tmp_path: Path, seed_ds, backend: str) -> None:
         current = stage(version=UPGRADED_AT["SlayerQuery"], population="orders", dimensions=["orders.status"],
@@ -262,7 +266,7 @@ class TestRewrites:
         storage = await store(tmp_path, seed_ds, backend=backend, models=(saved_doc("cur", current),))
         dataset, _ = await load(storage, "cur")
         assert texts(stages_of(dataset)[0]) == {
-            "dimensions": [("orders.status", None)], "metrics": [("count(orders.*)", "n")], "filter": ["n > 1"],
+            "dimensions": [("orders.status", None)], "metrics": [("count(orders.*)", "n")], "filters": ["n > 1"],
         }
 
     async def test_a_legacy_vocabulary_query_upgrades_through(self, tmp_path: Path, seed_ds, backend: str) -> None:
@@ -273,7 +277,7 @@ class TestRewrites:
         assert mem.query is not None
         assert texts(mem.query) == {
             "dimensions": [("orders.status", None)], "metrics": [("count(orders.*)", "n")],
-            "filter": ["orders.amount > 60"],
+            "filters": ["orders.amount > 60"],
         }
 
 

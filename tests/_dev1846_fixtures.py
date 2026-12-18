@@ -44,11 +44,11 @@ from tests._engine_helpers import _engine_generate
 
 def regions_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="regions", data_source="test", sql_table="regions",
+        name="regions", data_source="test", source="regions",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="factor", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -56,10 +56,10 @@ def sales_dataset() -> SlayerDataset:
     """Host: ``wrevenue_sum`` crosses ``sales → regions`` (relationship-crossing leaf);
     ``hi_rev`` is a field-filtered projection of ``revenue``."""
     return SlayerDataset(
-        name="sales", data_source="test", sql_table="sales",
+        name="sales", data_source="test", source="sales",
         default_time_dimension="ordered_at",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="region_id", datatype=DataType.INTEGER),
             DatasetField(name="store", datatype=DataType.STRING),
             DatasetField(name="status", datatype=DataType.STRING),
@@ -71,7 +71,7 @@ def sales_dataset() -> SlayerDataset:
             DatasetField(name="hi_rev", datatype=DataType.FLOAT, expression="revenue",
                    filter="revenue > 15"),
             DatasetField(name="ordered_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
         relationships=[
             DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"]),
         ],

@@ -176,7 +176,7 @@ class TestCurrentTime:
         ("sqlite", "SLAYER_TIME_TEXT(shifts.starts_at) <= SLAYER_TIME_CAST(CURRENT_TIMESTAMP, 6)"),
     ])
     async def test_emits_in_a_filter(self, dialect: str, comparison: str) -> None:
-        sql = await emit(q(dimensions=["shifts.id"], filter=["shifts.starts_at <= CURRENT_TIME"]), dialect=dialect)
+        sql = await emit(q(dimensions=["shifts.id"], filters=["shifts.starts_at <= CURRENT_TIME"]), dialect=dialect)
         assert comparison in sql, sql
 
 

@@ -24,14 +24,14 @@ from slayer.storage.base import StorageBackend
 def _orders_dataset() -> SlayerDataset:
     return SlayerDataset(
         name="orders",
-        sql_table="orders_t",
+        source="orders_t",
         data_source="ds",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
             DatasetField(name="region", expression="region", datatype=DataType.STRING),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -118,7 +118,7 @@ class TestVariablePrecedence:
             q = SlayerQuery.model_validate({
                 "population": "orders",
                 "metrics": [{"metric": "count(orders.*)"}],
-                "filter": ["orders.region = '{r}'"],
+                "filters": ["orders.region = '{r}'"],
                 "variables": {"r": "US"},
             })
             resp = await engine.execute(q, variables={"r": "EU"}, dry_run=True)
@@ -136,7 +136,7 @@ class TestVariablePrecedence:
             q = SlayerQuery.model_validate({
                 "population": "orders",
                 "metrics": [{"metric": "count(orders.*)"}],
-                "filter": ["orders.region = '{r}'"],
+                "filters": ["orders.region = '{r}'"],
             })
             resp = await engine.execute(q, variables={"r": "EU"}, dry_run=True)
             assert resp.sql is not None
@@ -151,7 +151,7 @@ class TestVariablePrecedence:
             q = SlayerQuery.model_validate({
                 "population": "orders",
                 "metrics": [{"metric": "count(orders.*)"}],
-                "filter": ["orders.region = '{r}'"],
+                "filters": ["orders.region = '{r}'"],
                 "variables": {"r": "US"},
             })
             resp = await engine.execute(q, variables={"unrelated": 99}, dry_run=True)
@@ -170,7 +170,7 @@ class TestVariablePrecedence:
             source_queries=[SlayerQuery.model_validate({
                 "population": "orders",
                 "metrics": [{"metric": "sum(orders.amount)"}],
-                "filter": ["orders.region = '{r}'"],
+                "filters": ["orders.region = '{r}'"],
             })],
         )
         engine, tmp = await _engine_with_orders(saved)
@@ -189,7 +189,7 @@ class TestVariablePrecedence:
             source_queries=[SlayerQuery.model_validate({
                 "population": "orders",
                 "metrics": [{"metric": "sum(orders.amount)"}],
-                "filter": ["orders.region = '{r}'"],
+                "filters": ["orders.region = '{r}'"],
             })],
             query_variables={"r": "DEFAULT_R"},
         )
@@ -208,7 +208,7 @@ class TestVariablePrecedence:
             source_queries=[SlayerQuery.model_validate({
                 "population": "orders",
                 "metrics": [{"metric": "sum(orders.amount)"}],
-                "filter": ["orders.region = '{r}'"],
+                "filters": ["orders.region = '{r}'"],
             })],
             query_variables={"r": "DEFAULT_R"},
         )
@@ -256,7 +256,7 @@ class TestCreateModelFromQuery:
                 query=SlayerQuery.model_validate({
                     "population": "orders",
                     "metrics": [{"metric": "sum(orders.amount)"}],
-                    "filter": ["orders.region = '{r}'"],
+                    "filters": ["orders.region = '{r}'"],
                 }),
                 name="rev_filtered",
                 variables={"r": "US"},
@@ -291,7 +291,7 @@ class TestCreateModelFromQuery:
             query = SlayerQuery.model_validate({
                 "population": "orders",
                 "metrics": [{"metric": "sum(orders.amount)"}],
-                "filter": ["orders.amount > {threshold}"],
+                "filters": ["orders.amount > {threshold}"],
             })
             with pytest.raises(ValueError, match="Undefined variable 'threshold'"):
                 await engine.create_dataset_from_query(query=query, name="filtered_no_default")
@@ -521,7 +521,7 @@ class TestQueryBackedColumnTypes:
             ds_path = f"{tmp.name}/probe.db"  # file-backed so the table persists across connections
             await storage.save_datasource(DatasourceConfig(name="ds_b", type="sqlite", database=ds_path))
             await storage.save_dataset(SlayerDataset(
-                name="t_b", sql_table="orders_t", data_source="ds_b",
+                name="t_b", source="orders_t", data_source="ds_b",
                 fields=[
                     DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
                 ],
@@ -572,7 +572,7 @@ class TestQueryBackedColumnTypes:
             ds_path = f"{tmp.name}/probe.db"
             await storage.save_datasource(DatasourceConfig(name="ds", type="sqlite", database=ds_path))
             await storage.save_dataset(SlayerDataset(
-                name="t", sql_table="orders_t", data_source="ds",
+                name="t", source="orders_t", data_source="ds",
                 fields=[DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT)],
             ))
             with transaction(ds_path) as conn:
@@ -587,7 +587,7 @@ class TestQueryBackedColumnTypes:
                 source_queries=[SlayerQuery.model_validate({
                     "population": "t",
                     "metrics": [{"metric": "sum(t.amount)"}],
-                    "filter": ["t.amount > {threshold}"],
+                    "filters": ["t.amount > {threshold}"],
                 })],
             ))
             stored = await storage.get_dataset("qb_unbound")
@@ -615,7 +615,7 @@ class TestRequestVariableHygiene:
                 source_queries=[SlayerQuery.model_validate({
                     "population": "orders",
                     "metrics": [{"metric": "sum(orders.amount)"}],
-                    "filter": ["orders.region = '{r}'"],
+                    "filters": ["orders.region = '{r}'"],
                 })],
                 query_variables={"r": "DEFAULT_R"},
             ))
@@ -646,7 +646,7 @@ class TestRequestVariableHygiene:
                     "population": "orders",
                     "metrics": [{"metric": "sum(orders.amount)"}],
                     "dimensions": ["orders.region"],
-                    "filter": ["orders.region = '{r}'"],
+                    "filters": ["orders.region = '{r}'"],
                 })],
                 query_variables={"r": "DEFAULT_R"},
             ))
@@ -685,11 +685,11 @@ class TestRequestVariableHygiene:
             await storage.save_datasource(DatasourceConfig(name="ds_a", type="sqlite", database=":memory:"))
             await storage.save_datasource(DatasourceConfig(name="ds_b", type="sqlite", database=":memory:"))
             await storage.save_dataset(SlayerDataset(
-                name="t_a", sql_table="t_a", data_source="ds_a",
+                name="t_a", source="t_a", data_source="ds_a",
                 fields=[DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT)],
             ))
             await storage.save_dataset(SlayerDataset(
-                name="t_b", sql_table="t_b", data_source="ds_b",
+                name="t_b", source="t_b", data_source="ds_b",
                 fields=[DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT)],
             ))
             engine = SlayerQueryEngine(storage=storage)
@@ -781,7 +781,7 @@ class TestJoinTargetIsQueryBacked:
                     "population": "orders",
                     "metrics": [{"metric": "sum(orders.amount)"}],
                     "dimensions": ["orders.region"],
-                    "filter": ["orders.amount > {threshold}"],
+                    "filters": ["orders.amount > {threshold}"],
                 })],
                 query_variables={"threshold": 0},  # save-time default
             ))
@@ -850,13 +850,16 @@ class TestJoinTargetIsQueryBacked:
                     name="beta",
                 ),
             )
-            assert "SUM(" in alpha.sql.upper(), alpha.sql
-            assert "region" in alpha.sql, alpha.sql
-            assert "COUNT(" in beta.sql.upper(), beta.sql
-            assert "status" in beta.sql, beta.sql
+            alpha_sql, beta_sql = alpha.source_query(), beta.source_query()
+            assert alpha_sql is not None
+            assert beta_sql is not None
+            assert "SUM(" in alpha_sql.upper(), alpha_sql
+            assert "region" in alpha_sql, alpha_sql
+            assert "COUNT(" in beta_sql.upper(), beta_sql
+            assert "status" in beta_sql, beta_sql
             # Neither expansion leaked the other's projection into its own.
-            assert "status" not in alpha.sql, alpha.sql
-            assert "region" not in beta.sql, beta.sql
+            assert "status" not in alpha_sql, alpha_sql
+            assert "region" not in beta_sql, beta_sql
         finally:
             tmp.cleanup()
 
@@ -983,23 +986,23 @@ class TestSiblingStageJoins:
         await storage.save_datasource(_ds())
         await storage.save_dataset(SlayerDataset(
             name="orders",
-            sql_table="orders_t",
+            source="orders_t",
             data_source="ds",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
                 DatasetField(name="region", expression="region", datatype=DataType.STRING),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         ))
         await storage.save_dataset(SlayerDataset(
             name="customers",
-            sql_table="customers_t",
+            source="customers_t",
             data_source="ds",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="name", expression="name", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         ))
         return SlayerQueryEngine(storage=storage), tmp
 
@@ -1407,8 +1410,8 @@ class TestMultiStageMeasureRename:
                 f"canonical 'amount_sum' must be replaced when user supplies "
                 f"'name', got: {col_names}"
             )
-            assert re.search(r'\bAS\s+"?rev"?(?:\s|$)', virtual.sql or ""), (
-                f"wrapped SQL must rename to user alias 'rev':\n{virtual.sql}"
+            assert re.search(r'\bAS\s+"?rev"?(?:\s|$)', virtual.source_query() or ""), (
+                f"wrapped SQL must rename to user alias 'rev':\n{virtual.source_query()}"
             )
         finally:
             tmp.cleanup()

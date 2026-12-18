@@ -278,11 +278,13 @@ dimensions SHALL NOT raise an error for lack of determination items: its rows ar
 query whose only dimensions are on the spine SHALL NOT raise the nothing-to-infer error: its P is
 the one-row unit. A stage query omitting `population` whose dimensions, filters or metrics are anchored at sibling
 stage names, or reach a sibling stage by a hop (`queries/references` › A query reference is anchored at its first
-segment), SHALL be inferred as any root-less query is, each such sibling standing in as a dataset holding its output
-columns and the relationships the query's `extensions` and its inherited stage edges give it; a sibling read outside
+segment), SHALL be inferred as any root-less query is, each such sibling standing in as the dataset its schema
+defines (`queries/multi-stage` › A stage is read as the dataset its schema defines): its output columns, its grain
+as a key, its inherited stage edges, and the relationships the query's `extensions` give it; a sibling read outside
 the dimensions SHALL NOT anchor the rows (› A sibling stage read outside the dimensions never anchors the rows). A
-sibling stage at which no item of the query anchors SHALL NOT be a candidate. A stored stage that omits `population`
-SHALL be inferred by the same rule whenever it runs, and SHALL fail closed the same way.
+stored query-backed model SHALL stand in the same way: its stored fields, its saved relationships, and the edges its
+final stage inherits. A sibling stage at which no item of the query anchors SHALL NOT be a candidate. A stored stage
+that omits `population` SHALL be inferred by the same rule whenever it runs, and SHALL fail closed the same way.
 
 #### Scenario: Tie names the candidates
 
@@ -342,6 +344,11 @@ SHALL be inferred by the same rule whenever it runs, and SHALL fail closed the s
   determines the other, runs by name
 - **THEN** it fails with the population-inference tie error naming `a` and `b`; with the stage
   naming `population: "a"` it runs
+
+#### Scenario: A sibling grouped by an edge's key ties with its target
+
+- **WHEN** a stage `s1` groups `orders` by `customer_id` only, and a query without `population` reads `s1.customer_id` and `customers.region`
+- **THEN** it is refused with the tie error naming `s1` and `customers`, since the edge `s1` inherits to `customers` is one-to-one; with `population: "s1"` it runs
 
 ### Requirement: Datasource scoping for root-less queries
 

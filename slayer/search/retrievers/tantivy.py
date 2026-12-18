@@ -16,7 +16,7 @@ from __future__ import annotations
 
 
 from slayer.memories.models import Memory
-from slayer.search.index import Corpus, IndexHit, search_index
+from slayer.search.index import LEXICAL_FIELDS, SYNONYM_BOOST, Corpus, IndexHit, search_index
 from slayer.search.retriever import RetrievalResult, Retriever
 
 
@@ -62,6 +62,8 @@ class TantivyRetriever(Retriever):
                 index=corpus.index,
                 question=question,
                 limit=memory_count,
+                fields=LEXICAL_FIELDS,
+                field_boosts={"synonyms": SYNONYM_BOOST},
                 kind_filter="memory",
             )
             if memory_count > 0
@@ -72,6 +74,8 @@ class TantivyRetriever(Retriever):
                 index=corpus.index,
                 question=question,
                 limit=entity_count,
+                fields=LEXICAL_FIELDS,
+                field_boosts={"synonyms": SYNONYM_BOOST},
                 exclude_kind="memory",
             )
             if entity_count > 0

@@ -44,26 +44,26 @@ def _demo_catalog() -> FacadeCatalog:
     """The captured Postgres' two tables, under the schema named as their datasource; ``orders`` also carries
     a measure and a relationship."""
     orders = SlayerDataset(
-        name="orders", data_source="jaffle", sql_table="orders",
+        name="orders", data_source="jaffle", source="orders",
         description="Demo orders table",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="total", datatype=DataType.FLOAT, description="Order total"),
             DatasetField(name="created_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
         metrics=[DatasetMetric(name="revenue", expression="sum(total)", datatype=DataType.FLOAT,
                                description="Total revenue")],
         relationships=[DatasetRelationship(name="order_customer", to="customers", from_columns=["customer_id"],
                                            to_columns=["id"])],
     )
     customers = SlayerDataset(
-        name="customers", data_source="jaffle", sql_table="customers",
+        name="customers", data_source="jaffle", source="customers",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING),
             DatasetField(name="email", datatype=DataType.STRING, description="Customer email"),
-        ],
+        ], primary_key=['id'],
     )
     return build_catalog(datasets_by_datasource={"jaffle": [orders, customers]})
 
@@ -72,9 +72,9 @@ def _seven_table_demo_catalog() -> FacadeCatalog:
     """7-table jaffle-shop-shaped catalog so #9 asserts ``count == 7``."""
     models = [
         SlayerDataset(
-            name=tn, data_source="jaffle", sql_table=tn,
+            name=tn, data_source="jaffle", source=tn,
             description=f"jaffle {tn}",
-            fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
+            fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'],
         )
         for tn in ("customers", "orders", "products", "stores", "supplies",
                    "items", "tweets")

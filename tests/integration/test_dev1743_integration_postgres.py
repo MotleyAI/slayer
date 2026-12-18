@@ -75,15 +75,15 @@ def _dunder_storage(postgresql_proc, tmp_path_factory):
                         [(1, 1, 10), (2, 2, 20), (3, 1, 5)])
         conn.commit()
         models = [
-            SlayerDataset(name="customer__region", sql_table="customer_region_dim",
+            SlayerDataset(name="customer__region", source="customer_region_dim",
                         data_source="testpg", fields=[
-                            DatasetField(name="id", datatype=DataType.FLOAT, primary_key=True),
-                            DatasetField(name="label", datatype=DataType.STRING)]),
-            SlayerDataset(name="orders", sql_table="orders", data_source="testpg",
+                            DatasetField(name="id", datatype=DataType.FLOAT),
+                            DatasetField(name="label", datatype=DataType.STRING)], primary_key=['id']),
+            SlayerDataset(name="orders", source="orders", data_source="testpg",
                         fields=[
-                            DatasetField(name="id", datatype=DataType.FLOAT, primary_key=True),
+                            DatasetField(name="id", datatype=DataType.FLOAT),
                             DatasetField(name="cr_id", datatype=DataType.FLOAT),
-                            DatasetField(name="amount", datatype=DataType.FLOAT)],
+                            DatasetField(name="amount", datatype=DataType.FLOAT)], primary_key=['id'],
                         relationships=[DatasetRelationship(to="customer__region",
                                          from_columns=["cr_id"], to_columns=["id"])]),
         ]
@@ -139,9 +139,9 @@ def _long_alias_storage(postgresql_proc, tmp_path_factory):
         conn.commit()
 
         def m(name, cols, joins=()):
-            return SlayerDataset(name=name, sql_table=name, data_source="testpg",
-                               fields=cols, relationships=list(joins))
-        idc = lambda n: DatasetField(name=n, datatype=DataType.FLOAT, primary_key=(n == "id"))  # noqa: E731
+            return SlayerDataset(name=name, source=name, data_source="testpg",
+                               fields=cols, relationships=list(joins), primary_key=["id"])
+        idc = lambda n: DatasetField(name=n, datatype=DataType.FLOAT)  # noqa: E731
         models = [
             m("household_entity_record_north",
               [idc("id"), DatasetField(name="tag", datatype=DataType.STRING)]),

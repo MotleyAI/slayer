@@ -164,21 +164,11 @@ class TestResultKey:
             leaf="name",
         ) == "orders.customers.regions.name"
 
-    def test_dot_in_leaf_rejected(self) -> None:
-        """Hop information must arrive through ``path`` — a dotted ``leaf``
-        would double-encode ownership (Codex F5). Use
-        ``result_key_from_alias`` for an already-canonical dotted alias."""
+    def test_a_dotted_leaf_is_one_quoted_segment(self) -> None:
+        assert result_key(source_relation="orders", leaf="customers.revenue") == 'orders."customers.revenue"'
 
-        with pytest.raises(ValueError):
-            result_key(source_relation="orders", leaf="customers.revenue")
-
-    def test_dot_in_source_relation_is_passed_through(self) -> None:
-        # The source relation is an opaque token passed through verbatim even
-        # when it contains a dot; only ``leaf`` is validated dot-free.
-
-        assert result_key(
-            source_relation="sales.orders", path=(), leaf="n",
-        ) == "sales.orders.n"
+    def test_a_dotted_source_relation_is_one_quoted_segment(self) -> None:
+        assert result_key(source_relation="sales.orders", path=(), leaf="n") == '"sales.orders".n'
 
 
 class TestResultKeyFromAlias:

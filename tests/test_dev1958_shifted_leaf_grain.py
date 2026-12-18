@@ -171,7 +171,7 @@ class TestFrameRule:
         """Regression guard: already correct before the producer rewrite."""
         resp = await exec_engine.execute(_q(
             "time_shift(sum(monthly.amount) + sum(monthly.amount, partition_by=[monthly.ordered_at]), -1)",
-            filter=["monthly.ordered_at >= '2024-02-01' and monthly.region = 'North'"]))
+            filters=["monthly.ordered_at >= '2024-02-01' and monthly.region = 'North'"]))
         _assert_cells(_cells(resp), cells={(N, FEB), (N, MAR)},
                       expected={(N, FEB): 20.0, (N, MAR): 40.0})
 

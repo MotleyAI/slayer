@@ -41,8 +41,8 @@ from slayer.core.models import (
 DS = "test"
 
 
-def _col(name: str, type_: DataType = DataType.STRING, *, pk: bool = False) -> DatasetField:
-    return DatasetField(name=name, datatype=type_, primary_key=pk)
+def _col(name: str, type_: DataType = DataType.STRING) -> DatasetField:
+    return DatasetField(name=name, datatype=type_)
 
 
 # --------------------------------------------------------------------------- #
@@ -50,16 +50,16 @@ def _col(name: str, type_: DataType = DataType.STRING, *, pk: bool = False) -> D
 # --------------------------------------------------------------------------- #
 def chain_regions() -> SlayerDataset:
     return SlayerDataset(
-        name="regions", data_source=DS, sql_table="regions",
-        fields=[_col("id", DataType.INTEGER, pk=True), _col("name")],
+        name="regions", data_source=DS, source="regions", primary_key=["id"],
+        fields=[_col("id", DataType.INTEGER), _col("name")],
     )
 
 
 def chain_customers() -> SlayerDataset:
     return SlayerDataset(
-        name="customers", data_source=DS, sql_table="customers",
+        name="customers", data_source=DS, source="customers", primary_key=["id"],
         fields=[
-            _col("id", DataType.INTEGER, pk=True),
+            _col("id", DataType.INTEGER),
             _col("region_id", DataType.INTEGER),
             _col("name"),
         ],
@@ -69,9 +69,9 @@ def chain_customers() -> SlayerDataset:
 
 def chain_orders() -> SlayerDataset:
     return SlayerDataset(
-        name="orders", data_source=DS, sql_table="orders",
+        name="orders", data_source=DS, source="orders", primary_key=["id"],
         fields=[
-            _col("id", DataType.INTEGER, pk=True),
+            _col("id", DataType.INTEGER),
             _col("customer_id", DataType.INTEGER),
             _col("amount", DataType.FLOAT),
         ],
@@ -94,16 +94,16 @@ def dunder_target() -> SlayerDataset:
     the flip must let it through.
     """
     return SlayerDataset(
-        name="customer__region", data_source=DS, sql_table="customer_region_dim",
-        fields=[_col("id", DataType.INTEGER, pk=True), _col("label")],
+        name="customer__region", data_source=DS, source="customer_region_dim", primary_key=["id"],
+        fields=[_col("id", DataType.INTEGER), _col("label")],
     )
 
 
 def dunder_target_host() -> SlayerDataset:
     return SlayerDataset(
-        name="orders", data_source=DS, sql_table="orders",
+        name="orders", data_source=DS, source="orders", primary_key=["id"],
         fields=[
-            _col("id", DataType.INTEGER, pk=True),
+            _col("id", DataType.INTEGER),
             _col("cr_id", DataType.INTEGER),
             _col("amount", DataType.FLOAT),
         ],
@@ -122,15 +122,15 @@ def dunder_target_datasets() -> List[SlayerDataset]:
 # --------------------------------------------------------------------------- #
 def ai_b() -> SlayerDataset:
     return SlayerDataset(
-        name="b", data_source=DS, sql_table="b",
-        fields=[_col("id", DataType.INTEGER, pk=True), _col("val")],
+        name="b", data_source=DS, source="b", primary_key=["id"],
+        fields=[_col("id", DataType.INTEGER), _col("val")],
     )
 
 
 def ai_a() -> SlayerDataset:
     return SlayerDataset(
-        name="a", data_source=DS, sql_table="a",
-        fields=[_col("id", DataType.INTEGER, pk=True), _col("b_id", DataType.INTEGER)],
+        name="a", data_source=DS, source="a", primary_key=["id"],
+        fields=[_col("id", DataType.INTEGER), _col("b_id", DataType.INTEGER)],
         relationships=[DatasetRelationship(to="b", from_columns=["b_id"], to_columns=["id"])],
     )
 
@@ -139,16 +139,16 @@ def ai_a__b() -> SlayerDataset:
     """A dataset literally named ``a__b`` — collides in SPELLING with the alias the
     chain ``a → b`` mints (``a__b``), but is a different relation."""
     return SlayerDataset(
-        name="a__b", data_source=DS, sql_table="a_b_direct",
-        fields=[_col("id", DataType.INTEGER, pk=True), _col("val")],
+        name="a__b", data_source=DS, source="a_b_direct", primary_key=["id"],
+        fields=[_col("id", DataType.INTEGER), _col("val")],
     )
 
 
 def ai_host() -> SlayerDataset:
     return SlayerDataset(
-        name="host", data_source=DS, sql_table="host",
+        name="host", data_source=DS, source="host", primary_key=["id"],
         fields=[
-            _col("id", DataType.INTEGER, pk=True),
+            _col("id", DataType.INTEGER),
             _col("a_id", DataType.INTEGER),
             _col("ab_id", DataType.INTEGER),
             # Distinctly-named derived fields so a query can project BOTH the
@@ -185,16 +185,16 @@ _L4 = "household_entity_record"
 
 def long_household() -> SlayerDataset:
     return SlayerDataset(
-        name=_L4, data_source=DS, sql_table=_L4,
-        fields=[_col("id", DataType.INTEGER, pk=True), _col("bucket")],
+        name=_L4, data_source=DS, source=_L4, primary_key=["id"],
+        fields=[_col("id", DataType.INTEGER), _col("bucket")],
     )
 
 
 def long_consumer() -> SlayerDataset:
     return SlayerDataset(
-        name=_L3, data_source=DS, sql_table=_L3,
+        name=_L3, data_source=DS, source=_L3, primary_key=["id"],
         fields=[
-            _col("id", DataType.INTEGER, pk=True),
+            _col("id", DataType.INTEGER),
             _col("household_id", DataType.INTEGER),
         ],
         relationships=[DatasetRelationship(to=_L4, from_columns=["household_id"], to_columns=["id"])],
@@ -203,9 +203,9 @@ def long_consumer() -> SlayerDataset:
 
 def long_customer() -> SlayerDataset:
     return SlayerDataset(
-        name=_L2, data_source=DS, sql_table=_L2,
+        name=_L2, data_source=DS, source=_L2, primary_key=["id"],
         fields=[
-            _col("id", DataType.INTEGER, pk=True),
+            _col("id", DataType.INTEGER),
             _col("consumer_id", DataType.INTEGER),
         ],
         relationships=[DatasetRelationship(to=_L3, from_columns=["consumer_id"], to_columns=["id"])],
@@ -214,9 +214,9 @@ def long_customer() -> SlayerDataset:
 
 def long_subscription() -> SlayerDataset:
     return SlayerDataset(
-        name=_L1, data_source=DS, sql_table=_L1,
+        name=_L1, data_source=DS, source=_L1, primary_key=["id"],
         fields=[
-            _col("id", DataType.INTEGER, pk=True),
+            _col("id", DataType.INTEGER),
             _col("customer_id", DataType.INTEGER),
             _col("amount", DataType.FLOAT),
         ],

@@ -20,6 +20,7 @@ UsageKey = Literal[
     "cli:validate-datasets", "cli:recommend-population",
     "cli:import-dbt", "cli:import-cube", "cli:import-osi", "cli:export-osi", "cli:ossie-roundtrip",
     "cli:semantic-models.list", "cli:semantic-models.show", "cli:semantic-models.delete",
+    "cli:semantic-models.create", "cli:semantic-models.edit",
     "cli:datasets.list", "cli:datasets.show", "cli:datasets.create", "cli:datasets.delete",
     "cli:datasources.list", "cli:datasources.show", "cli:datasources.create",
     "cli:datasources.delete", "cli:datasources.test",
@@ -77,7 +78,7 @@ AggregationToken = Literal[
     "sum", "avg", "min", "max", "count", "count_distinct", "count_distinct_approx", "sum_distinct", "avg_distinct",
     "first", "last", "weighted_avg", "median", "percentile", "percentile_disc", "percentile_approx",
     "stddev_samp", "stddev_pop",
-    "var_samp", "var_pop", "corr", "covar_samp", "covar_pop", "collect", "custom",
+    "var_samp", "var_pop", "corr", "covar_samp", "covar_pop", "collect", "array_agg", "custom",
 ]
 
 FunctionToken = Literal[

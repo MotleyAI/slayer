@@ -18,10 +18,11 @@ from slayer.core.models import DatasourceConfig, SlayerDataset
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.storage.access_filtered import AccessFilteredStorage
 from slayer.storage.base import StorageBackend
-from tests._dev2243_fixtures import CORPUS, error, importer_module, make_storage
+from tests._dev2243_fixtures import error, importer_module, make_storage
+from tests._ossie_gate import corpus_root
 
-EXAMPLES = CORPUS / "examples"
-HARVESTED_CASES = CORPUS / "harvested" / "ontology"
+EXAMPLES = corpus_root() / "examples"
+HARVESTED_CASES = corpus_root() / "harvested" / "ontology"
 FLIGHTS_DS = "flights"
 SAP_DS = "sap"
 FLIGHTS = "Flights"
@@ -59,7 +60,7 @@ def concept_mapping(document: dict[str, Any], concept: str) -> dict[str, Any]:
 
 
 def component(document: dict[str, Any], concept: str) -> dict[str, Any]:
-    [hit] = [c for c in document["ontology"] if c["concept"] == concept]
+    [hit] = [c for c in document["concepts"] if c["name"] == concept]
     return hit
 
 
@@ -72,18 +73,35 @@ def refusal(exc: BaseException) -> str:
 # Small ontologies and mappings
 # --------------------------------------------------------------------------- #
 def ontology_text(*components: dict[str, Any], name: str = "shop", **top: Any) -> str:
-    return dump({"version": "0.3.0.dev0", "name": name, **top, "ontology": list(components)})
+    return dump({"version": "0.3.0.dev0", "name": name, **top, "concepts": list(components)})
+
+
+#: ``rel``'s placeholder for the first role, named by ``owned`` once the declaring concept is known.
+OWNER = "{<owner>}"
+
+
+def owned(owner: str, relationship: dict[str, Any]) -> dict[str, Any]:
+    """``relationship`` declared under ``owner``: ``OWNER`` in its patterns becomes ``{owner}``."""
+    if "verbalizes" not in relationship:
+        return relationship
+    return {**relationship, "verbalizes": [v.replace(OWNER, f"{{{owner}}}") for v in relationship["verbalizes"]]}
 
 
 def concept(name: str, kind: str = "EntityType", **extra: Any) -> dict[str, Any]:
-    return {"concept": name, "type": kind, **extra}
+    if "relationships" in extra:
+        extra["relationships"] = [owned(name, r) for r in extra["relationships"]]
+    return {"name": name, "type": kind, **extra}
+
+
+def placeholder(role: dict[str, Any]) -> str:
+    return f"{{{role['concept']}:{role['name']}}}" if role.get("name") else f"{{{role['concept']}}}"
 
 
 def rel(name: str, *roles: str | dict[str, Any], **extra: Any) -> dict[str, Any]:
     """A relationship whose further roles are concept names or role objects, verbalized unless ``extra`` says how."""
     role_objects = [r if isinstance(r, dict) else {"concept": r} for r in roles]
-    placeholders = " ".join(f"{{{r['concept']}}}" for r in role_objects)
-    out: dict[str, Any] = {"name": name, "verbalizes": [f"{{_}} {name} {placeholders}".rstrip()], **extra}
+    placeholders = " ".join(placeholder(r) for r in role_objects)
+    out: dict[str, Any] = {"name": name, "verbalizes": [f"{OWNER} {name} {placeholders}".rstrip()], **extra}
     if role_objects:
         out["roles"] = role_objects
     return out
@@ -171,7 +189,7 @@ async def shop_store(kind: str, base: Path, *, amount_type: str | None = "Float"
     if standalone:
         for raw in shop_datasets(amount_type=amount_type):
             await storage.save_dataset(SlayerDataset.model_validate({
-                "name": raw["name"], "sql_table": raw["source"], "data_source": "shop",
+                "name": raw["name"], "source": raw["source"], "data_source": "shop",
                 "fields": [{"name": f["name"], "expression": f["name"], "primary_key": f["name"] in raw["primary_key"],
                             **({"datatype": f["datatype"]} if "datatype" in f else {})} for f in raw["fields"]]}))
     else:

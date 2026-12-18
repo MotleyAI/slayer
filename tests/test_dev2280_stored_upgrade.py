@@ -160,7 +160,7 @@ class TestRewrites:
         model = await storage.get_dataset("year_end", data_source=DS)
         assert model is not None
         stage = (query_stages(model.source_queries))[0]
-        assert stage.filter == ["orders.created_at < '2025-01-01'"]
+        assert stage.filters == ["orders.created_at < '2025-01-01'"]
         resp = await run(storage, {"population": "year_end", "dimensions": ["year_end.id"]})
         assert ids(resp, dataset="year_end") == {1, 2, 3, 4, 5, 6}
         assert notices(resp) == []
@@ -171,9 +171,9 @@ class TestRewrites:
                               memories=(memory("m_ops", query(*OPERATORS)),))
         mem = await storage.get_memory("m_ops")
         assert mem.query is not None
-        assert mem.query.filter == [upgraded for upgraded, _ in OPERATORS.values()]
+        assert mem.query.filters == [upgraded for upgraded, _ in OPERATORS.values()]
         for upgraded, before in OPERATORS.values():
-            resp = await run(storage, mem.query.model_copy(update={"filter": [upgraded]}))
+            resp = await run(storage, mem.query.model_copy(update={"filters": [upgraded]}))
             assert ids(resp) == before, upgraded
 
     async def test_saved_measure_and_column_filter(self, tmp_path: Path, shop_ds: DatasourceConfig,
@@ -206,7 +206,7 @@ class TestRewrites:
         text = dumped(mem.query)
         for stale in ("<= '2024-04-10'", "> '2024-04-10'", "= '2024-04-10'"):
             assert stale not in text, text
-        assert mem.query.filter == ["orders.created_at < '2024-04-11'"]
+        assert mem.query.filters == ["orders.created_at < '2024-04-11'"]
         assert [m.metric for m in mem.query.metrics or []] == [EARLY_COUNT_QUERY_UPGRADED]
         assert "iif(orders.created_at >= '2024-04-11', 'late', 'early')" in text
         assert "iif(orders.created_at < '2024-04-11', orders.created_at, NULL)" in text
@@ -231,9 +231,9 @@ class TestRewrites:
         storage = await store(tmp_path, shop_ds, backend=backend, memories=(memory("m_mixed", query(*MIXED_BOUNDS)),))
         mem = await storage.get_memory("m_mixed")
         assert mem.query is not None
-        for upgraded, (instant, before) in zip(mem.query.filter or [], MIXED_BOUNDS.values(), strict=True):
+        for upgraded, (instant, before) in zip(mem.query.filters or [], MIXED_BOUNDS.values(), strict=True):
             assert instant in upgraded, upgraded
-            assert ids(await run(storage, mem.query.model_copy(update={"filter": [upgraded]}))) == before, upgraded
+            assert ids(await run(storage, mem.query.model_copy(update={"filters": [upgraded]}))) == before, upgraded
 
     async def test_an_interrupted_load_completes(self, tmp_path: Path, shop_ds: DatasourceConfig,
                                                  backend: str) -> None:
@@ -241,7 +241,7 @@ class TestRewrites:
             memory("m_half", query("created_at < '2025-01-01'", "created_at <= '2024-04-10'")),))
         mem = await storage.get_memory("m_half")
         assert mem.query is not None
-        assert mem.query.filter == ["orders.created_at < '2025-01-01'", "orders.created_at < '2024-04-11'"]
+        assert mem.query.filters == ["orders.created_at < '2025-01-01'", "orders.created_at < '2024-04-11'"]
         assert ids(await run(storage, mem.query)) == {1, 2, 3}
 
     async def test_last_representable_day(self, tmp_path: Path, shop_ds: DatasourceConfig, backend: str) -> None:
@@ -262,9 +262,9 @@ class TestRewrites:
                               memories=(memory("m_last", query(*stored)),))
         mem = await storage.get_memory("m_last")
         assert mem.query is not None
-        assert mem.query.filter == list(stored.values())
-        for upgraded in mem.query.filter or []:
-            await run(storage, mem.query.model_copy(update={"filter": [upgraded]}))
+        assert mem.query.filters == list(stored.values())
+        for upgraded in mem.query.filters or []:
+            await run(storage, mem.query.model_copy(update={"filters": [upgraded]}))
         model = await storage.get_dataset("orders_last", data_source=DS)
         assert model is not None
         assert next(c for c in model.fields if c.name == "late_amount").filter == "code > '9999-12-31'"
@@ -280,7 +280,7 @@ class TestRewrites:
         storage = await store(tmp_path, shop_ds, backend=backend, memories=(memory("m_case", body),))
         mem = await storage.get_memory("m_case")
         assert mem.query is not None
-        assert mem.query.filter == ["orders.Created_At < '2024-04-11'", "ORDERS.created_at >= '2024-04-11'"]
+        assert mem.query.filters == ["orders.Created_At < '2024-04-11'", "ORDERS.created_at >= '2024-04-11'"]
 
     @pytest.mark.parametrize("column", ['"created_at"', '"cre""ated"'])
     async def test_quoted_operand(self, tmp_path: Path, shop_ds: DatasourceConfig, backend: str, column: str) -> None:
@@ -289,7 +289,7 @@ class TestRewrites:
                                   models=[doc], memories=[memory("m_quoted", query(f"{column} <= '2024-04-10'"))])
         mem = await storage.get_memory("m_quoted")
         assert mem.query is not None
-        assert mem.query.filter == [f"orders.{column} < '2024-04-11'"]
+        assert mem.query.filters == [f"orders.{column} < '2024-04-11'"]
 
     async def test_exact_inverse_twins_are_one_join(self, tmp_path: Path, shop_ds: DatasourceConfig,
                                                     backend: str) -> None:
@@ -301,7 +301,7 @@ class TestRewrites:
                               memories=(memory("m_twins", body),))
         mem = await storage.get_memory("m_twins")
         assert mem.query is not None
-        assert mem.query.filter == ["purchases.created_at < '2024-04-11'"]
+        assert mem.query.filters == ["purchases.created_at < '2024-04-11'"]
 
     async def test_repaired_legacy_date_keeps_its_day(self, tmp_path: Path, shop_ds: DatasourceConfig,
                                                      backend: str) -> None:
@@ -309,7 +309,7 @@ class TestRewrites:
             memory("m_slashed", query("created_at <= '2024/04/10'", version=1), version=3),))
         mem = await storage.get_memory("m_slashed")
         assert mem.query is not None
-        assert mem.query.filter == ["orders.created_at < '2024-04-11'"]
+        assert mem.query.filters == ["orders.created_at < '2024-04-11'"]
         assert ids(await run(storage, mem.query)) == {1, 2, 3}
 
     async def test_repair_leaves_a_current_query_midnight(self, tmp_path: Path, shop_ds: DatasourceConfig,
@@ -318,7 +318,7 @@ class TestRewrites:
         storage = await store(tmp_path, shop_ds, backend=backend, memories=(memory("m_mixed_age", body, version=3),))
         mem = await storage.get_memory("m_mixed_age")
         assert mem.query is not None
-        assert mem.query.filter == ["orders.created_at <= '2024-04-10' or orders.created_at = '2025-01-01'"]
+        assert mem.query.filters == ["orders.created_at <= '2024-04-10' or orders.created_at = '2025-01-01'"]
 
     async def test_join_walked_backwards(self, tmp_path: Path, shop_ds: DatasourceConfig, backend: str) -> None:
         customers = orders_doc(name="customers", joins=[])
@@ -331,7 +331,7 @@ class TestRewrites:
                               memories=(memory("m_back", body),))
         mem = await storage.get_memory("m_back")
         assert mem.query is not None
-        assert mem.query.filter == ["purchases.created_at < '2024-04-11'", "customers.refunded.created_at >= '2024-04-11'"]
+        assert mem.query.filters == ["purchases.created_at < '2024-04-11'", "customers.refunded.created_at >= '2024-04-11'"]
 
     async def test_date_column_keeps_its_rows(self, tmp_path: Path, shop_ds: DatasourceConfig, backend: str) -> None:
         storage = await store(tmp_path, shop_ds, backend=backend,
@@ -347,7 +347,7 @@ class TestLeftAlone:
         storage = await store(tmp_path, shop_ds, backend=backend, memories=(memory("m_same", query(*UNCHANGED)),))
         mem = await storage.get_memory("m_same")
         assert mem.query is not None
-        assert mem.query.filter == UNCHANGED_UPGRADED
+        assert mem.query.filters == UNCHANGED_UPGRADED
 
     async def test_mode_a_text_and_date_range(self, tmp_path: Path, shop_ds: DatasourceConfig, backend: str) -> None:
         doc = orders_doc(name="orders_a", filters=["created_at <= '2024-12-31'"],
@@ -371,7 +371,7 @@ class TestLeftAlone:
         with logged(caplog) as texts:
             mem = await storage.get_memory("m_untyped")
         assert mem.query is not None
-        assert mem.query.filter == ["orders.missing <= '2024-12-31'"]
+        assert mem.query.filters == ["orders.missing <= '2024-12-31'"]
         assert any("m_untyped" in t and "missing <= '2024-12-31'" in t for t in texts), texts
 
     async def test_literal_tested_between_is_left_and_logged(self, tmp_path: Path, shop_ds: DatasourceConfig,
@@ -381,7 +381,7 @@ class TestLeftAlone:
         with logged(caplog) as texts:
             mem = await storage.get_memory("m_lit")
         assert mem.query is not None
-        assert mem.query.filter == [LITERAL_TESTED_UPGRADED]
+        assert mem.query.filters == [LITERAL_TESTED_UPGRADED]
         assert any("m_lit" in t and LITERAL_TESTED in t for t in texts), texts
 
     async def test_a_sibling_stage_is_not_its_namesake_model(self, tmp_path: Path, shop_ds: DatasourceConfig,
@@ -395,7 +395,7 @@ class TestLeftAlone:
         assert model is not None
         loaded = (query_stages(model.source_queries))[1]
         assert isinstance(loaded, SlayerQuery)
-        assert loaded.filter == ["base.code <= '2024-04-10'"]
+        assert loaded.filters == ["base.code <= '2024-04-10'"]
 
     async def test_missing_model_is_left_and_logged(self, tmp_path: Path, shop_ds: DatasourceConfig,
                                                     backend: str) -> None:
@@ -418,7 +418,7 @@ class TestVersionGating:
         model = await storage.get_dataset("mixed", data_source=DS)
         assert model is not None
         stage = (query_stages(model.source_queries))[0]
-        assert stage.filter == ["orders.created_at < '2025-01-01'"]
+        assert stage.filters == ["orders.created_at < '2025-01-01'"]
 
     async def test_current_memory_with_an_older_query(self, tmp_path: Path, shop_ds: DatasourceConfig,
                                                       backend: str) -> None:
@@ -426,7 +426,7 @@ class TestVersionGating:
             memory("m_cur", query("created_at <= '2024-12-31'"), version=CURRENT_VERSIONS["Memory"]),))
         mem = await storage.get_memory("m_cur")
         assert mem.query is not None
-        assert mem.query.filter == ["orders.created_at < '2025-01-01'"]
+        assert mem.query.filters == ["orders.created_at < '2025-01-01'"]
 
     async def test_current_memory_with_an_older_query_holding_an_extension(
         self, tmp_path: Path, shop_ds: DatasourceConfig, backend: str,
@@ -468,10 +468,10 @@ class TestVersionGating:
         again = await storage.get_memory("m_twice")
         assert first.query is not None
         assert again.query is not None
-        assert again.query.filter == first.query.filter == [upgraded for upgraded, _ in OPERATORS.values()]
+        assert again.query.filters == first.query.filters == [upgraded for upgraded, _ in OPERATORS.values()]
         fresh = await storage.get_memory("m_fresh")
         assert fresh.query is not None
-        assert fresh.query.filter == ["created_at <= '2024-12-31'"]
+        assert fresh.query.filters == ["created_at <= '2024-12-31'"]
 
     async def test_a_model_saved_after_the_change_is_untouched(self, tmp_path: Path, shop_ds: DatasourceConfig,
                                                                backend: str) -> None:

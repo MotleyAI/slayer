@@ -33,12 +33,12 @@ def _regions() -> SlayerDataset:
     return SlayerDataset(
         name="regions",
         data_source="prod",
-        sql_table="regions",
+        source="regions",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING),
             DatasetField(name="population", datatype=DataType.INTEGER),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -46,13 +46,13 @@ def _customers(*, query_variables: dict | None = None) -> SlayerDataset:
     return SlayerDataset(
         name="customers",
         data_source="prod",
-        sql_table="customers",
+        source="customers",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING),
             DatasetField(name="region_id", datatype=DataType.INTEGER),
             DatasetField(name="revenue", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
         query_variables=query_variables or {},
     )
@@ -62,11 +62,11 @@ def _warehouses() -> SlayerDataset:
     return SlayerDataset(
         name="warehouses",
         data_source="prod",
-        sql_table="warehouses",
+        source="warehouses",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="region_id", datatype=DataType.INTEGER),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
     )
 
@@ -75,14 +75,14 @@ def _orders(*, query_variables: dict | None = None) -> SlayerDataset:
     return SlayerDataset(
         name="orders",
         data_source="prod",
-        sql_table="orders",
+        source="orders",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="warehouse_id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT),
             DatasetField(name="status", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
         relationships=[
             DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"]),
             DatasetRelationship(to="warehouses", from_columns=["warehouse_id"], to_columns=["id"]),
@@ -95,8 +95,8 @@ def _audit() -> SlayerDataset:
     return SlayerDataset(
         name="audit",
         data_source="prod",
-        sql_table="audit",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
+        source="audit",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'],
     )
 
 
@@ -105,12 +105,12 @@ def _bare() -> SlayerDataset:
     return SlayerDataset(
         name="bare",
         data_source="prod",
-        sql_table="bare",
+        source="bare",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="audit_id", datatype=DataType.INTEGER),
             DatasetField(name="status", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
 
 

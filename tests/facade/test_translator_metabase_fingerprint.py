@@ -107,9 +107,9 @@ def test_a_datasource_named_public_is_read_before_the_earlier_schema_name(tmp_pa
         store, base, data_source="public",
         statements=["CREATE TABLE orders (id INTEGER PRIMARY KEY, public_only VARCHAR)",
                     "INSERT INTO orders VALUES (1, 'here')"],
-        datasets=[SlayerDataset(name="orders", data_source="public", sql_table="orders", fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name="public_only", datatype=DataType.STRING)])])
+        datasets=[SlayerDataset(name="orders", data_source="public", source="orders", fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER),
+            DatasetField(name="public_only", datatype=DataType.STRING)], primary_key=['id'])])
     with serve(store) as running:
         assert pg_rows(running, 'SELECT "public"."orders"."public_only" FROM "public"."orders"') == [("here",)]
         assert pg_rows(running, "SELECT COUNT(*) AS n FROM jaffle.orders") == [(5,)]

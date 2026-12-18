@@ -35,7 +35,7 @@ row, in two stages:
    "time_dimensions": [{"field": "orders.order_date", "granularity": "month"}],
    "metrics": [{"metric": "cumsum(sum(orders.amount))", "alias": "running_total"}]},
   {"population": "running", "dimensions": ["running.order_date", "running.running_total"],
-   "filter": "running.order_date >= '2025'"}
+   "filters": "running.order_date >= '2025'"}
 ]
 ```
 

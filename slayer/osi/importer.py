@@ -18,22 +18,27 @@ from sqlglot import exp
 from slayer.core import slayer_extension as ext
 from slayer.core.document_text import edit_text, parse_document_text
 from slayer.core.enums import DataType
-from slayer.core.errors import UnreadableDocumentError
+from slayer.core.errors import ModelResolutionError, OssieDocumentInvalidError, UnreadableDocumentError
 from slayer.core.models import DatasetField, SlayerDataset
-from slayer.core.ossie_validity import columns, parse_ossie_sql
+from slayer.core.ossie_validity import columns, parse_ossie_sql, validity_warnings
 from slayer.core.portable_sql import portable_entity_expression
-from slayer.core.semantic_model import OSSIE_VERSION, ossie_validity_errors
+from slayer.core.semantic_model import OSSIE_VERSION, OssieRelationship, ossie_validity_errors
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.live_schema.ingestion import introspect_table_to_dataset
 from slayer.ontology.documents import DocumentKind, document_kind, ontology_reasons
+from slayer.ontology.ontology import CONCEPTS
 from slayer.osi.yaml_writer import dump_yaml
 from slayer.sql.ossie_source import parse_source
+from slayer.storage.document_extensions import restored_relationship
+from slayer.storage.semantic_models import ossie_attributes
+from slayer.storage.stored_layout import Folder, is_split, resolve
 
 __all__ = ["ImportEntry", "ImportRefusal", "OsiImportResult", "import_osi"]
 
 EARLIER_VERSIONS = ("1.0", "0.1.0", "0.1.1", "0.2.0.dev0")
 _SUFFIXES = (".yaml", ".yml", ".json")
 _EXTENSIBLE = ("datasets", "fields", "metrics", "relationships")
+_RESPELLED = "expression key `dialects` read as `nonportable_dialects`"
 
 
 class ImportEntry(BaseModel):
@@ -115,12 +120,15 @@ def _legacy_extensions(node: dict[str, Any], *, owner: str) -> bool:
 # ---- legacy model-level metrics -----------------------------------------------
 
 def _metric_text(expression: dict[str, Any]) -> tuple[str, str] | None:
-    """The slot (``sql`` or a dialect token) and text a legacy metric is read from."""
+    """The slot (``sql`` or a dialect token) and text a legacy metric is read from: ``sql``, then an ``ANSI_SQL``,
+    then an ``OSSIE_SQL_2026`` entry, as the metric runs."""
     if expression.get("sql"):
         return "sql", expression["sql"]
-    for entry in expression.get("dialects") or []:
-        if str(entry.get("dialect", "")).upper() in ("ANSI_SQL", "OSSIE_SQL_2026"):
-            return entry["dialect"], entry["expression"]
+    entries = expression.get("nonportable_dialects") or []
+    for wanted in ("ANSI_SQL", "OSSIE_SQL_2026"):
+        for entry in entries:
+            if str(entry.get("dialect", "")).upper() == wanted:
+                return entry["dialect"], entry["expression"]
     return None
 
 
@@ -138,7 +146,7 @@ def _write_metric_text(metric: dict[str, Any], *, slot: str, text: str) -> None:
     if slot == "sql":
         metric["expression"]["sql"] = text
         return
-    for entry in metric["expression"]["dialects"]:
+    for entry in metric["expression"]["nonportable_dialects"]:
         if entry["dialect"] == slot:
             entry["expression"] = text
 
@@ -186,11 +194,18 @@ def _boundaries(data: dict[str, Any]) -> list[ext.DocumentBoundary]:
     return list(payload.documents) if payload is not None else []
 
 
-def without_vendor_entry(data: dict[str, Any]) -> dict[str, Any]:
-    """``data`` without its document-level ``SLAYER`` entry."""
-    out = {k: v for k, v in data.items() if k != "nonportable_extensions"}
-    kept = [e for e in data.get("nonportable_extensions") or [] if not (isinstance(e, dict) and ext.is_slayer(e))]
-    return {**out, "nonportable_extensions": kept} if kept else out
+def _datasource_document(data: dict[str, Any], *, home: ext.DocumentBoundary | None, rest: list[dict[str, Any]],
+                         boundaries: list[ext.DocumentBoundary], name: str) -> dict[str, Any]:
+    """The datasource model of a merged export: datasets ``rest`` and the metrics no other recorded model claims."""
+    datasource: dict[str, Any] = _sub_document(data, home) if home is not None else {"version": OSSIE_VERSION}
+    datasource["name"] = name
+    datasource["datasets"] = rest
+    datasource.pop("relationships", None)
+    claimed = {m.casefold() for b in boundaries if b is not home for m in b.metrics}
+    metrics = [m for m in data.get("metrics") or [] if str(m.get("name")).casefold() not in claimed]
+    if metrics:
+        datasource["metrics"] = metrics
+    return datasource
 
 
 def _sub_document(data: dict[str, Any], boundary: ext.DocumentBoundary) -> dict[str, Any]:
@@ -206,9 +221,42 @@ def _sub_document(data: dict[str, Any], boundary: ext.DocumentBoundary) -> dict[
                        ("relationships", members("relationships", boundary.relationships)),
                        ("metrics", members("metrics", boundary.metrics)),
                        ("nonportable_extensions", boundary.nonportable_extensions)):
-        if value:
+        if value or (key == "ai_context" and value is not None):  # an empty ai_context is kept as written
             doc[key] = value
     return doc
+
+
+def _stored_names(boundaries: list[ext.DocumentBoundary]) -> dict[str, str]:
+    """The stored name of each relationship a merged export renamed, by its exported name."""
+    return {r.exported: r.stored for b in boundaries for r in b.renamed_relationships or []}
+
+
+def _restored_name(rel: dict[str, Any], *, stored: dict[str, str]) -> dict[str, Any]:
+    name = stored.get(str(rel.get("name")))
+    return ext.renamed_relationship(rel, name=name) if name is not None else rel
+
+
+def _place(rel: dict[str, Any], *, docs: dict[str, dict[str, Any]], holders: dict[str, str]) -> None:
+    """Put ``rel`` in core of the model holding both its datasets, else in the ``SLAYER`` entry of the model holding
+    the dataset it restores on, restored as a stored document's relationship is."""
+    home = holders.get(str(rel.get("from")).casefold())
+    if home is not None and home == holders.get(str(rel.get("to")).casefold()):
+        docs[home].setdefault("relationships", []).append(rel)
+        return
+    core = OssieRelationship.model_validate(rel)
+    owner, relationship = restored_relationship(
+        core, datasets=[d["name"] for doc in docs.values() for d in doc["datasets"]], notes=[])
+    relationship = relationship.model_copy(update=ossie_attributes(
+        relationship.meta, core))  # core has no place for its own Ossie content
+    holder = holders.get(owner.casefold())
+    if holder is None:
+        return
+    doc = docs[holder]
+    payload = _document_payload(doc) or ext.DocumentPayload(entity=str(doc["name"]))
+    payload.relationships = [*payload.relationships, ext.RelationshipDeclaration(dataset=owner,
+                                                                                relationship=relationship)]
+    kept = [e for e in doc.get("nonportable_extensions") or [] if not (isinstance(e, dict) and ext.is_slayer(e))]
+    doc["nonportable_extensions"] = [*kept, ext.encode(payload, ossie=doc["name"])]
 
 
 def _carried_fields(*, current: SlayerDataset, old: SlayerDataset) -> list[DatasetField]:
@@ -248,19 +296,37 @@ def _reasons(exc: Exception) -> list[str]:
     return [str(r) for r in reasons] if reasons else [str(exc).splitlines()[0]]
 
 
-def _read(file: Path) -> tuple[str, dict[str, Any], DocumentKind]:
-    """A file's text, data and document kind; raises ``_Refused`` for anything else."""
-    text = file.read_text(encoding="utf-8")  # NOSONAR(S8707) — reading the file the CLI user names is the feature
+def _sibling_texts(siblings: dict[str, Path]) -> tuple[dict[str, str], dict[str, str]]:
+    """Each sibling file's text, and why each that does not read cannot; only a model referencing one is refused."""
+    texts: dict[str, str] = {}
+    problems: dict[str, str] = {}
+    for name, path in siblings.items():
+        try:
+            texts[name] = path.read_text(encoding="utf-8")  # NOSONAR(S8707) — the folder the user imports
+        except (OSError, UnicodeDecodeError) as exc:
+            problems[name] = f"{name} cannot be read: {exc}"
+    return texts, problems
+
+
+def _read(file: Path) -> tuple[str, dict[str, Any], DocumentKind] | None:
+    """A file's text, data and document kind; ``None`` for a dataset document (its model reads it); raises
+    ``_Refused`` for anything else."""
+    try:
+        text = file.read_text(encoding="utf-8")  # NOSONAR(S8707) — reading the file the CLI user names is the feature
+    except UnicodeDecodeError as exc:
+        raise _Refused(f"the file is not UTF-8 text: {exc}") from None
     try:
         data = parse_document_text(text)
     except UnreadableDocumentError as exc:
         raise _Refused(*exc.reasons) from exc
     except RecursionError:
         raise _Refused("the document nests too deeply to read") from None
+    if isinstance(data, dict) and "dataset" in data and "datasets" not in data:
+        return None
     kind = document_kind(data)
     if kind is None or not isinstance(data, dict):
         raise _Refused("the file is none of a semantic-model document (root `datasets` or a legacy "
-                       "`semantic_model`), an ontology document (root `ontology`) or a mapping document (root "
+                       f"`semantic_model`), an ontology document (root `{CONCEPTS}`) or a mapping document (root "
                        "`concept_mappings`, `ontology_ref` and `semantic_model_ref`)")
     return text, data, kind
 
@@ -316,17 +382,30 @@ class _Importer:
         self.result = OsiImportResult()
         self.refused_names: dict[DocumentKind, set[str]] = {"ontology": set(), "semantic_model": set(),
                                                             "mapping": set()}
+        #: The dataset documents a model of this import references, resolved.
+        self.referenced: set[Path] = set()
 
     def entry(self, kind: str, message: str, *, document: str | None = None, entity: str | None = None) -> None:
         self.result.entries.append(ImportEntry(kind=kind, document=document, entity=entity, message=message))
 
-    async def run(self, path: Path) -> OsiImportResult:
+    def _read_all(self, path: Path) -> tuple[list[tuple[Path, str, dict[str, Any], DocumentKind]], list[Path]]:
+        """Every document of ``path`` read, and the dataset documents among them (their models read them)."""
         read: list[tuple[Path, str, dict[str, Any], DocumentKind]] = []
+        dataset_files: list[Path] = []
         for file in _files(path):
             try:
-                read.append((file, *_read(file)))
+                found = _read(file)
             except _Refused as refused:
                 self._refuse(file, refused)
+                continue
+            if found is None:
+                dataset_files.append(file)
+            else:
+                read.append((file, *found))
+        return read, dataset_files
+
+    async def run(self, path: Path) -> OsiImportResult:
+        read, dataset_files = self._read_all(path)
         for phase, step in (("ontology", self._ontology), ("semantic_model", self._semantic_model),
                             ("mapping", self._mapping)):
             for file, text, data, kind in read:
@@ -337,19 +416,45 @@ class _Importer:
                 except _Refused as refused:
                     self._refuse(file, refused)
                     self.refused_names[kind].add(str(data.get("name")))
+        for file in dataset_files:
+            if file.resolve() not in self.referenced:
+                self.entry("not_imported", f"{file.name}: a dataset document no imported semantic model references; "
+                           "not imported")
         return self.result
 
     def _refuse(self, file: Path, refused: _Refused) -> None:
         self.result.refused.append(ImportRefusal(file=str(file), reasons=refused.reasons))
 
-    async def _semantic_model(self, _file: Path, text: str, data: dict[str, Any]) -> None:
+    async def _semantic_model(self, file: Path, text: str, data: dict[str, Any]) -> None:
         if "datasets" in data and "semantic_model" in data:
             raise _Refused("the document mixes the flat shape (`datasets` at its root) with a legacy `semantic_model` "
                            "wrapper")
         if "semantic_model" in data:
             await self._wrapper(data)
+        elif is_split(data):
+            await self._split_model(file, text, data)
         else:
             await self._flat(text, data)
+
+    async def _split_model(self, file: Path, text: str, data: dict[str, Any]) -> None:
+        """A split model document resolved against its own folder as Ossie's multi-file models define it, stored with
+        the dataset documents it references; any resolution error refuses it whole."""
+        if str(data.get("version")) != OSSIE_VERSION:
+            raise _Refused(f"{file.name}: a split model document is of Ossie version {OSSIE_VERSION}, not "
+                           f"{data.get('version')!r}")
+        siblings = {p.name: p for p in file.parent.iterdir() if p.is_file() and p.suffix in _SUFFIXES}
+        texts, problems = _sibling_texts(siblings)
+        try:
+            resolved = resolve(Folder(data_source=self.data_source, texts={**texts, file.name: text},
+                                      problems=problems), file.name)
+        except ModelResolutionError as exc:
+            raise _Refused(*exc.reasons) from exc
+        reasons = ossie_validity_errors(resolved.document)
+        if reasons:
+            raise _Refused(*(f"{file.name}: {r}" for r in reasons))
+        files = {ref.file: texts[ref.file] for ref in resolved.refs.values()}
+        self.referenced |= {siblings[f].resolve() for f in files}
+        await self._store(str(data.get("name")), text, resolved.document, file=file.name, datasets=files)
 
     async def _flat(self, text: str, data: dict[str, Any]) -> None:
         version = str(data.get("version")) if data.get("version") is not None else None
@@ -363,6 +468,10 @@ class _Importer:
             changes += [f"root-level `{k}` removed" for k in ("dialects", "vendors") if k in data]
         upgraded = json.loads(json.dumps(data, default=str))
         legacy = _legacy_extensions(upgraded, owner=f"semantic model {name!r}")
+        respelled = await self._respelled(upgraded)
+        if respelled is not None:
+            upgraded = respelled
+            changes.append(_RESPELLED)
         if changes or legacy:
             _portable_document(upgraded)
             upgraded["version"] = OSSIE_VERSION
@@ -382,26 +491,45 @@ class _Importer:
             await self._store(name, text, data)
 
     async def _split(self, data: dict[str, Any], boundaries: list[ext.DocumentBoundary]) -> None:
-        """A merged export: each stored document it records split back out, the other datasets standalone."""
+        """A merged export: each stored model it records split back out, the other datasets into the datasource model,
+        each relationship on the model holding its ``from`` dataset."""
         reasons = ossie_validity_errors(data)
         if reasons:
             raise _Refused(*reasons)
-        claimed: set[str] = set()
-        for boundary in boundaries:
-            doc = _sub_document(data, boundary)
-            claimed |= {d["name"].casefold() for d in doc["datasets"]}
-            self.entry("split", f"semantic model {boundary.name!r} split out of the merged document",
-                       document=boundary.name)
-            await self._store(boundary.name, dump_yaml(doc), doc)
-        rest = [d["name"] for d in data["datasets"] if d["name"].casefold() not in claimed]
-        if not rest:
-            return
-        merged = dump_yaml(without_vendor_entry(data))
-        for dataset in await self.storage.standalone_datasets_of(text=merged, data_source=self.data_source,
-                                                                 names=rest):
-            await self.storage.save_dataset(dataset)
-            self.entry("standalone", f"dataset {dataset.name!r} stored as a standalone dataset",
-                       entity=dataset.name)
+        home = next((b for b in boundaries if b.name == self.data_source), None)
+        # A model none of whose datasets the document holds (a subset export) is not restored.
+        docs = {b.name: doc for b in boundaries if b is not home and (doc := _sub_document(data, b)).get("datasets")}
+        stored = _stored_names(boundaries)
+        for doc in docs.values():
+            if doc.get("relationships"):
+                doc["relationships"] = [_restored_name(r, stored=stored) for r in doc["relationships"]]
+        holders = {d["name"].casefold(): name for name, doc in docs.items() for d in doc["datasets"]}
+        rest = [d for d in data["datasets"] if d["name"].casefold() not in holders]
+        if rest:
+            docs[self.data_source] = _datasource_document(data, home=home, rest=rest, boundaries=boundaries,
+                                                          name=self.data_source)
+            holders.update({d["name"].casefold(): self.data_source for d in rest})
+        recorded = {r.casefold() for b in boundaries if b is not home for r in b.relationships}
+        for rel in data.get("relationships") or []:
+            if str(rel.get("name")).casefold() not in recorded:
+                _place(_restored_name(rel, stored=stored), docs=docs, holders=holders)
+        for name, doc in docs.items():
+            if name != self.data_source:
+                self.entry("split", f"semantic model {name!r} split out of the merged document", document=name)
+                await self._store(name, dump_yaml(doc), doc)
+        if rest:
+            await self._store_datasource_model(docs[self.data_source], rest=rest, merge=home is None)
+
+    async def _store_datasource_model(self, document: dict[str, Any], *, rest: list[dict[str, Any]],
+                                      merge: bool) -> None:
+        try:
+            await self.storage.store_split_model(data_source=self.data_source, document=document, merge=merge)
+        except Exception as exc:  # noqa: BLE001 — a store refusal (a name collision) refuses the export
+            raise _Refused(str(exc).splitlines()[0]) from exc
+        self.result.stored.append(self.data_source)
+        for dataset in rest:
+            self.entry("datasource_model", f"dataset {dataset['name']!r} stored in the datasource model "
+                       f"{self.data_source!r}", entity=dataset["name"])
 
     async def _wrapper(self, data: dict[str, Any]) -> None:
         version = data.get("version")
@@ -416,6 +544,10 @@ class _Importer:
         for model in models:
             doc = {"version": OSSIE_VERSION, **{k: v for k, v in model.items() if k != "version"}}
             name = str(doc.get("name"))
+            respelled = await self._respelled(doc)
+            if respelled is not None:
+                doc = respelled
+                self.entry("upgraded", _RESPELLED, document=name)
             if _legacy_extensions(doc, owner=f"semantic model {name!r}"):
                 self.entry("legacy_extensions", "legacy `custom_extensions` entries read as `nonportable_extensions`",
                            document=name)
@@ -426,6 +558,15 @@ class _Importer:
             self._qualify_metrics(doc)
             _portable_document(doc)
             await self._store(name, dump_yaml(doc), doc)
+
+    async def _respelled(self, doc: dict[str, Any]) -> dict[str, Any] | None:
+        """``doc`` with the earlier expression key ``dialects`` spelled ``nonportable_dialects`` (``None`` when it uses
+        none); refused when one expression spells it both ways."""
+        try:
+            upgraded, respelled = await self.storage.respelled_document(doc, data_source=self.data_source)
+        except OssieDocumentInvalidError as exc:
+            raise _Refused(*exc.reasons) from exc
+        return upgraded if respelled else None
 
     async def _declare_columns(self, doc: dict[str, Any]) -> None:
         """Declare each introspected source column no field declares (a legacy dataset exposed them all)."""
@@ -456,7 +597,7 @@ class _Importer:
 
     async def _introspected(self, *, client: Any, dataset: dict[str, Any]) -> SlayerDataset | None:
         """The legacy dataset's introspected source table; ``None`` for a query source."""
-        parsed = parse_source(str(dataset.get("source", "")))
+        parsed = parse_source(dataset.get("source", ""))
         if parsed.is_query or parsed.table is None:
             return None
         try:
@@ -484,7 +625,10 @@ class _Importer:
             self.entry("qualified", f"metric {metric['name']!r}: {'; '.join(rewrites)}", document=name,
                        entity=metric["name"])
 
-    async def _store(self, name: str, text: str, data: dict[str, Any]) -> None:
+    async def _store(self, name: str, text: str, data: dict[str, Any], *, file: str | None = None,
+                     datasets: dict[str, str] | None = None) -> None:
+        """Store document ``name`` (``data``: its resolved form); a split one with its dataset documents ``datasets``
+        under their file names and its own ``file``."""
         reasons = ossie_validity_errors(data)
         if reasons:
             raise _Refused(*reasons)
@@ -493,10 +637,13 @@ class _Importer:
         replaced = await self._converted(name, data)
         try:
             await self.storage.adopt_semantic_model(data_source=self.data_source, name=name, text=text,
-                                                    replacing=[d.name for d in replaced])
+                                                    replacing=[d.name for d in replaced],
+                                                    **({"datasets": datasets, "file": file} if datasets else {}))
         except Exception as exc:  # noqa: BLE001 — a store refusal (a name collision) refuses this document only
             raise _Refused(str(exc).splitlines()[0]) from exc
         self.result.stored.append(name)
+        for warning in validity_warnings(data):
+            self.entry("validity_warning", warning, document=name)
         for old in replaced:
             await self._carry(name, data, old)
         await self._report_unevaluable(name)
@@ -505,7 +652,8 @@ class _Importer:
         """The standalone datasets a 1.x import stored from document ``name`` that this document declares."""
         out = []
         for member in data.get("datasets") or []:
-            if await self.storage.semantic_model_owner(member["name"], data_source=self.data_source) is not None:
+            if await self.storage.semantic_model_owner(member["name"], data_source=self.data_source) not in (
+                    None, self.data_source):
                 continue
             dataset = await self.storage.get_dataset(member["name"], data_source=self.data_source)
             origin = ((dataset.meta or {}).get("osi_semantic_model") or {}) if dataset is not None else {}

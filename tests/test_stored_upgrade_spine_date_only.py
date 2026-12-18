@@ -117,7 +117,7 @@ def seed_other(base: Path, *, backend: str, models: tuple[dict, ...]) -> None:
 async def loaded_filters(storage: StorageBackend, name: str, *, index: int = 0) -> list[str]:
     model = await storage.get_dataset(name, data_source=DS)
     assert model is not None
-    return list((query_stages(model.source_queries or []))[index].filter or [])
+    return list((query_stages(model.source_queries or []))[index].filters or [])
 
 
 @contextmanager
@@ -138,7 +138,7 @@ class TestSpineOperands:
         model = await storage.get_dataset("jan", data_source=DS)
         assert model is not None
         q = (query_stages(model.source_queries))[0]
-        assert q.filter == ["time_spine.timestamp >= '2024-01-25'", ORDERS_LT, SPINE_LT]
+        assert q.filters == ["time_spine.timestamp >= '2024-01-25'", ORDERS_LT, SPINE_LT]
         resp = await run(storage, q)
         by_day = {r["time_spine.timestamp"]: r["rev"] for r in resp.data}
         assert by_day.get("2024-01-31 00:00:00") == pytest.approx(JAN_31_ORDER[-1]), resp.data
@@ -179,7 +179,7 @@ class TestSpineOperands:
         storage = await store(tmp_path, shop_ds, backend=backend, memories=(memory("m_orders", stage(SPINE_LE)),))
         mem = await storage.get_memory("m_orders")
         assert mem.query is not None
-        assert mem.query.filter == [SPINE_LT]
+        assert mem.query.filters == [SPINE_LT]
 
     async def test_memory_query_naming_no_datasource(self, tmp_path: Path, shop_ds: DatasourceConfig,
                                                      backend: str) -> None:
@@ -187,7 +187,7 @@ class TestSpineOperands:
                               memories=(memory("m_spine", spine_stage(TS_LE, SPINE_LE)),))
         mem = await storage.get_memory("m_spine")
         assert mem.query is not None
-        assert mem.query.filter == [SPINE_LT, SPINE_LT]
+        assert mem.query.filters == [SPINE_LT, SPINE_LT]
 
     async def test_memory_on_the_spine_in_a_store_with_one_datasource(
         self, tmp_path: Path, shop_ds: DatasourceConfig, backend: str,
@@ -196,7 +196,7 @@ class TestSpineOperands:
                               memories=(memory("m_sole", spine_stage(ORDERS_LE)),))
         mem = await storage.get_memory("m_sole")
         assert mem.query is not None
-        assert mem.query.filter == [ORDERS_LT]
+        assert mem.query.filters == [ORDERS_LT]
 
     @pytest.mark.parametrize(("pinned", "loaded"), [(DS, ORDERS_LT), (OTHER, ORDERS_LE)])
     async def test_memory_on_the_spine_in_a_store_with_two_datasources(
@@ -210,7 +210,7 @@ class TestSpineOperands:
         await add_other_datasource(storage, tmp_path, backend=backend, models=({**text_orders, "data_source": OTHER},))
         mem = await storage.get_memory("m_two_ds")
         assert mem.query is not None
-        assert mem.query.filter == [loaded]
+        assert mem.query.filters == [loaded]
 
     async def test_memory_on_the_spine_with_a_variant_in_two_datasources(
         self, tmp_path: Path, shop_ds: DatasourceConfig, backend: str,
@@ -221,7 +221,7 @@ class TestSpineOperands:
         await add_other_datasource(storage, tmp_path, backend=backend, models=({**variant, "data_source": OTHER},))
         mem = await storage.get_memory("m_variants")
         assert mem.query is not None
-        assert mem.query.filter == [SPINE_LT]
+        assert mem.query.filters == [SPINE_LT]
 
     async def test_extension_column_filter(self, tmp_path: Path, shop_ds: DatasourceConfig, backend: str) -> None:
         # Stored before extension columns were removed: the load-time conversion inlines it after this upgrade.
@@ -277,7 +277,7 @@ class TestSpineOperands:
         storage = await store(tmp_path, shop_ds, backend=backend, memories=(memory("m_legacy", body, version=3),))
         mem = await storage.get_memory("m_legacy")
         assert mem.query is not None
-        assert mem.query.filter == [SPINE_LT]
+        assert mem.query.filters == [SPINE_LT]
 
     async def test_legacy_time_literal_on_a_case_variant_source(self, tmp_path: Path, shop_ds: DatasourceConfig,
                                                                 backend: str) -> None:
@@ -285,7 +285,7 @@ class TestSpineOperands:
         storage = await store(tmp_path, shop_ds, backend=backend, memories=(memory("m_legacy_case", body, version=3),))
         mem = await storage.get_memory("m_legacy_case")
         assert mem.query is not None
-        assert mem.query.filter == [ORDERS_LT]
+        assert mem.query.filters == [ORDERS_LT]
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -304,7 +304,7 @@ class TestSpineLeftAlone:
         with logged(caplog) as texts:
             mem = await storage.get_memory("m_ambiguous")
         assert mem.query is not None
-        assert mem.query.filter == [loaded]
+        assert mem.query.filters == [loaded]
         assert any("m_ambiguous" in t and body["filters"][0] in t for t in texts), texts
 
     async def test_source_held_by_two_datasources(self, tmp_path: Path, shop_ds: DatasourceConfig, backend: str,
@@ -316,7 +316,7 @@ class TestSpineLeftAlone:
         with logged(caplog) as texts:
             mem = await storage.get_memory("m_held_twice")
         assert mem.query is not None
-        assert mem.query.filter == [SPINE_LE]
+        assert mem.query.filters == [SPINE_LE]
         assert not any(TS_LE in t for t in texts), texts
 
     async def test_path_continuing_past_the_spine(self, tmp_path: Path, shop_ds: DatasourceConfig,

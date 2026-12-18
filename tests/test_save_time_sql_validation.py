@@ -63,7 +63,7 @@ def _sql_dataset(
 ) -> SlayerDataset:
     return SlayerDataset(
         name=name,
-        sql=sql,
+        source=sql,
         data_source=data_source,
         fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT)],
     )
@@ -215,7 +215,7 @@ class TestGatesSkipProbe:
             _raise(AssertionError("trial-execute must not run for sql_table")),
         )
         model = SlayerDataset(
-            name="t", sql_table="orders", data_source=_DS,
+            name="t", source="orders", data_source=_DS,
             fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT)],
         )
         await engine.validate_sql_dataset_source(model)  # must not raise
@@ -279,7 +279,7 @@ class TestGatesSkipProbe:
         # not suppress the dataset.sql probe (Codex MAJOR 1).
         model = SlayerDataset(
             name="col_var_dataset",
-            sql="SELECT nonexistent FROM orders",
+            source="SELECT nonexistent FROM orders",
             data_source=_DS,
             fields=[DatasetField(name="c", expression="{threshold}", datatype=DataType.STRING)],
         )

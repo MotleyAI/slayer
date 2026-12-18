@@ -185,8 +185,8 @@ def test_paths_over_parallel_relationships_render_apart() -> None:
         ends = ("customers", "orders") if back else ("orders", "customers")
         return OrientedRelationship(source_dataset=ends[0], to=ends[1], column_pairs=[(f"{name}_id", "id")],
                                     join_type=JoinType.LEFT, cardinality=None, name=name, declaring_dataset="orders")
-    orders = SlayerDataset(name="orders", sql_table="orders", data_source="ds")
-    customers = SlayerDataset(name="customers", sql_table="customers", data_source="ds")
+    orders = SlayerDataset(name="orders", source="orders", data_source="ds")
+    customers = SlayerDataset(name="customers", source="customers", data_source="ds")
     assert home_reading._path_text(orders, [edge("buyer")], back=0) == "orders → customers (buyer)"
     assert home_reading._path_text(orders, [edge("payer")], back=0) == "orders → customers (payer)"
     assert home_reading._path_text(customers, [edge("buyer", back=True)], back=1) == "customers ← orders (buyer)"

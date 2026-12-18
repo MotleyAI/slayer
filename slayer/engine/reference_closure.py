@@ -53,9 +53,9 @@ from slayer.sql.field_expansion import (
     DatasetFieldCycleError,
     expand_derived_refs_sync,
     is_trivial_base,
-    reference_sites,
     root_scope_field_ids,
 )
+from slayer.sql.root_scope import reference_sites
 
 Path = Tuple[str, ...]
 

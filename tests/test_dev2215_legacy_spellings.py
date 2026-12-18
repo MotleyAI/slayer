@@ -72,9 +72,9 @@ async def run(engine: SlayerQueryEngine, query: Any) -> tuple[SlayerResponse, li
 class TestFreshInput:
     async def test_python_spellings(self, engine: SlayerQueryEngine) -> None:
         legacy, python_warned = await run(engine, q(metrics=[m("count(orders.*)", "n")],
-                                                    filter=["orders.status == 'paid' and orders.region is not None"]))
+                                                    filters=["orders.status == 'paid' and orders.region is not None"]))
         canonical, sql_warned = await run(engine, q(metrics=[m("count(orders.*)", "n")],
-                                                    filter=["orders.status = 'paid' AND orders.region IS NOT NULL"]))
+                                                    filters=["orders.status = 'paid' AND orders.region IS NOT NULL"]))
         assert legacy.sql == canonical.sql
         assert legacy.data == canonical.data
         assert len(deprecations(legacy)) == 2
@@ -123,14 +123,14 @@ class TestFreshInput:
 
     async def test_a_spelling_used_twice_warns_once(self, engine: SlayerQueryEngine) -> None:
         resp, warned = await run(engine, q(metrics=[m("count(orders.*)", "n")],
-                                           filter=["orders.status == 'paid'", "orders.region == 'EU'"]))
+                                           filters=["orders.status == 'paid'", "orders.region == 'EU'"]))
         assert len(warned) == 1
         assert len(deprecations(resp)) == 1
         assert int(single(resp, "n")) == 3
 
     async def test_true_false_and_not_equal_are_not_deprecated(self, engine: SlayerQueryEngine) -> None:
         resp, warned = await run(engine, q(metrics=[m("count(orders.*)", "n")],
-                                           filter=["orders.status != 'void'", "(orders.amount > 15) = True"]))
+                                           filters=["orders.status != 'void'", "(orders.amount > 15) = True"]))
         assert deprecations(resp) == []
         assert warned == []
 
@@ -165,7 +165,7 @@ async def test_a_saved_query_stores_the_canonical_twin(storage: StorageBackend) 
     assert loaded is not None
     assert loaded.source_queries
     stage = query_stages(loaded.source_queries)[0]
-    assert stage.filter == ["orders.status = 'paid' and orders.region IS NOT NULL"]
+    assert stage.filters == ["orders.status = 'paid' and orders.region IS NOT NULL"]
 
 
 PAID_SPELLINGS = "sum(iif(status == 'paid' AND region is not None, amount, 0))"
@@ -254,7 +254,7 @@ class TestNeverSelfWarns:
 
     async def test_case_query(self, engine: SlayerQueryEngine) -> None:
         resp, warned = await run(engine, q(metrics=[m("sum(CASE orders.status WHEN 'paid' THEN 1 END)")],
-                                           filter=["CASE WHEN orders.region IS NULL THEN 0 ELSE 1 END = 1"]))
+                                           filters=["CASE WHEN orders.region IS NULL THEN 0 ELSE 1 END = 1"]))
         assert num(single(resp)) == 4.0
         assert deprecations(resp) == []
         assert warned == []

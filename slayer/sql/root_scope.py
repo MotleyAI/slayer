@@ -10,7 +10,64 @@ from sqlglot.errors import SqlglotError
 from sqlglot.expressions.core import Expression
 from sqlglot.optimizer.scope import ScopeType, traverse_scope
 
-__all__ = ["qualified_siblings", "respelled_columns", "respelled_qualifier", "root_scope_field_ids"]
+__all__ = ["fragment_references", "qualified_siblings", "reference_sites", "respelled_columns", "respelled_qualifier",
+           "root_scope_field_ids"]
+
+#: A root-scope reference: its node, its qualifiers and its leaf.
+ReferenceSite = tuple[Expression, tuple[str, ...], str]
+#: A root-scope reference as a fragment's reader sees it: its qualifiers, its leaf and whether the leaf is quoted.
+FragmentReference = tuple[tuple[str, ...], str, bool]
+
+
+def fragment_references(parsed: Expression) -> list[FragmentReference]:
+    """Every root-scope reference of a parsed native fragment."""
+    return [(quals, leaf, bool((node.parts[-1] if isinstance(node, exp.Column) else node.expression).args.get("quoted")))
+            for node, quals, leaf in reference_sites(parsed, root_scope_field_ids(parsed=parsed))]
+
+
+def reference_sites(parsed: Expression, root_scope_ids: set[int]) -> list[ReferenceSite]:
+    """``(node, qualifiers, leaf)`` for every root-scope reference, a 5+-part ``Dot`` counted once."""
+    sites, consumed = _dot_reference_sites(parsed, root_scope_ids)
+    for col in parsed.find_all(exp.Column):
+        if id(col) in consumed or id(col) not in root_scope_ids:
+            continue
+        parts = [p.name for p in col.parts]
+        sites.append((col, tuple(parts[:-1]), parts[-1]))
+    return sites
+
+
+def _dot_reference_sites(parsed: Expression, root_scope_ids: set[int]) -> tuple[list[ReferenceSite], set[int]]:
+    """Root-scope 5+-part references (outermost ``Dot``), plus the ids of the ``Column`` nodes they consume."""
+    sites: list[ReferenceSite] = []
+    consumed: set[int] = set()
+    for dot in parsed.find_all(exp.Dot):
+        chain = _identifier_chain(dot)
+        if chain is None or len(chain) < 2:
+            continue
+        parent = dot.parent
+        if isinstance(parent, exp.Dot) and _identifier_chain(parent) is not None:
+            continue  # not the outermost dot
+        inner = dot.find(exp.Column)
+        if inner is None or id(inner) not in root_scope_ids:
+            continue
+        sites.append((dot, tuple(chain[:-1]), chain[-1]))
+        for c in dot.find_all(exp.Column):
+            consumed.add(id(c))
+    return sites, consumed
+
+
+def _identifier_chain(node: Expression) -> list[str] | None:
+    """The identifier chain of a ``Column`` or nested ``Dot`` (5+ parts) reference, else ``None``."""
+    if isinstance(node, exp.Column):
+        parts = [p.name for p in node.parts]
+        return parts or None
+    if isinstance(node, exp.Dot):
+        left = _identifier_chain(node.this)
+        right = node.expression
+        if left is None or not isinstance(right, exp.Identifier):
+            return None
+        return [*left, right.name]
+    return None
 
 
 def root_scope_field_ids(*, parsed: Expression) -> set[int]:

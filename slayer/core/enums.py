@@ -19,6 +19,7 @@ class TypeKind(StrEnum):
 
     TEXT = "TEXT"
     INT = "INT"
+    DECIMAL = "DECIMAL"
     DOUBLE = "DOUBLE"
     BOOLEAN = "BOOLEAN"
     DATE = "DATE"
@@ -74,7 +75,7 @@ class DataType(StrEnum, metaclass=_DataTypeType):
 
     @property
     def is_numeric(self) -> bool:
-        return _KINDS[self] in (TypeKind.INT, TypeKind.DOUBLE)
+        return _KINDS[self] in (TypeKind.INT, TypeKind.DECIMAL, TypeKind.DOUBLE)
 
     @property
     def is_temporal(self) -> bool:
@@ -88,7 +89,7 @@ class DataType(StrEnum, metaclass=_DataTypeType):
 
 #: The one wire → kind table.
 _KINDS: dict[DataType, TypeKind] = {
-    DataType.STRING: TypeKind.TEXT, DataType.INTEGER: TypeKind.INT, DataType.DECIMAL: TypeKind.DOUBLE,
+    DataType.STRING: TypeKind.TEXT, DataType.INTEGER: TypeKind.INT, DataType.DECIMAL: TypeKind.DECIMAL,
     DataType.FLOAT: TypeKind.DOUBLE, DataType.BOOLEAN: TypeKind.BOOLEAN, DataType.DATE: TypeKind.DATE,
     DataType.TIME: TypeKind.TIME, DataType.DATETIME: TypeKind.TIMESTAMP, DataType.DATETIME_TZ: TypeKind.TIMESTAMP,
     DataType.OPAQUE: TypeKind.UNKNOWN, DataType.ARRAY: TypeKind.ARRAY,
@@ -97,15 +98,18 @@ _KINDS: dict[DataType, TypeKind] = {
 #: The values of each engine kind.
 NUMERIC_DATATYPES: frozenset[DataType] = frozenset(t for t in DataType if t.is_numeric)
 TEMPORAL_DATATYPES: frozenset[DataType] = frozenset(t for t in DataType if t.is_temporal)
+#: The types whose fields have the time role by Ossie's default.
+TIME_ROLE_DATATYPES: frozenset[DataType] = TEMPORAL_DATATYPES | {DataType.TIME}
 
 
 def canonical_datatype(datatype: DataType) -> DataType:
-    """The value SLayer itself produces for ``datatype``'s kind (``Decimal`` → ``Float``)."""
+    """The value SLayer itself produces for ``datatype``'s kind (``DateTimeTz`` → ``DateTime``)."""
     return _CANONICAL[_KINDS[datatype]]
 
 
 _CANONICAL: dict[TypeKind, DataType] = {
-    TypeKind.TEXT: DataType.STRING, TypeKind.INT: DataType.INTEGER, TypeKind.DOUBLE: DataType.FLOAT,
+    TypeKind.TEXT: DataType.STRING, TypeKind.INT: DataType.INTEGER, TypeKind.DECIMAL: DataType.DECIMAL,
+    TypeKind.DOUBLE: DataType.FLOAT,
     TypeKind.BOOLEAN: DataType.BOOLEAN, TypeKind.DATE: DataType.DATE, TypeKind.TIMESTAMP: DataType.DATETIME,
     TypeKind.TIME: DataType.TIME, TypeKind.UNKNOWN: DataType.OPAQUE, TypeKind.ARRAY: DataType.ARRAY,
 }
@@ -180,6 +184,13 @@ class Conformance(StrEnum):
 
     SLAYER = "slayer"
     OSSIE_L3 = "ossie-l3"
+
+
+class ResultBinding(StrEnum):
+    """How a strict Ossie Layer 3 result names its columns: by whole reference (``json``) or as SQL does (``sql``)."""
+
+    JSON = "json"
+    SQL = "sql"
 
 
 class SqlConformance(StrEnum):
@@ -297,8 +308,12 @@ PART_ONLY_WORDS: dict[str, DatePart] = {"dayofweek": DatePart.DAY_OF_WEEK, "mill
 WEEKDAY_CALLS: frozenset[str] = AMBIGUOUS_WEEKDAY_NAMES | {"dayofweek"}
 # Date spellings a custom aggregation or granularity may not take (lowercased).
 RESERVED_DATE_SYNTAX_NAMES: frozenset[str] = frozenset({*DATE_PART_ALIASES, "extract"})
-# Function names reserved for evaluation (Ossie's ``AGG``); a field may still take one.
-RESERVED_NAMES: frozenset[str] = frozenset({"agg"})
+#: Ossie's measure evaluation function.
+AGG_FUNCTION = "agg"
+# Function names Ossie reserves (``AGG`` evaluates a metric, ``METRIC`` defines one); a field or metric may take one.
+RESERVED_NAMES: frozenset[str] = frozenset({AGG_FUNCTION, "metric"})
+
+
 def ambiguous_weekday_message(name: str) -> str:
     extract = "EXTRACT(DAYOFWEEK FROM x) or " if name.lower() == "dayofweek" else ""
     return (
@@ -399,10 +414,34 @@ def invert_cardinality(
     return cardinality
 
 
+#: An Ossie relationship's ``cardinality`` values; absent reads as ``ManyToOne``.
+OssieCardinality = Literal["ManyToOne", "OneToMany", "OneToOne"]
+_FROM_OSSIE: dict[str, RelationshipCardinality] = {
+    "ManyToOne": RelationshipCardinality.MANY_TO_ONE, "OneToMany": RelationshipCardinality.ONE_TO_MANY,
+    "OneToOne": RelationshipCardinality.ONE_TO_ONE,
+}
+
+
+def from_ossie_cardinality(value: str | None) -> RelationshipCardinality:
+    """The native cardinality an Ossie ``cardinality`` (absent: ``ManyToOne``) reads as."""
+    return _FROM_OSSIE[value or "ManyToOne"]
+
+
+def to_ossie_cardinality(cardinality: "RelationshipCardinality | None") -> str | None:
+    """The Ossie ``cardinality`` of a native one; ``None`` when Ossie cannot express it (many-to-many, unset)."""
+    return next((k for k, v in _FROM_OSSIE.items() if v is cardinality), None)
+
+
 # The kind of database object a ``sql_table``-mode dataset points at. A plain
 # ``Literal`` (not ``StrEnum``) so the values persist as bare strings in
 # YAML/SQLite without an enum-serialisation round-trip.
 ObjectKind = Literal["table", "view", "materialized_view"]
+
+#: Ossie ``extended_metadata`` vocabularies: presentation hints that never change a query result.
+DefaultAggregation = Literal["sum", "avg", "min", "max", "count", "count_distinct", "median", "stddev", "variance",
+                             "none"]
+DefaultTimeGranularity = Literal["day", "week", "month", "quarter", "year", "auto"]
+DesiredDirection = Literal["higher_is_better", "lower_is_better", "neutral"]
 
 
 # ---------------------------------------------------------------------------
@@ -420,7 +459,7 @@ BUILTIN_AGGREGATIONS: frozenset[str] = frozenset({
     "stddev_samp", "stddev_pop",
     "var_samp", "var_pop",
     "corr", "covar_samp", "covar_pop",
-    "collect",
+    "collect", "array_agg",
 })
 
 # One sentence per built-in aggregation, for surfaces that describe them.
@@ -449,10 +488,13 @@ BUILTIN_AGGREGATION_DESCRIPTIONS: dict[str, str] = {
     "covar_samp": "The sample covariance of the values with the field other.",
     "covar_pop": "The population covariance of the values with the field other.",
     "collect": "The distinct values in each group, sorted, as a list; needs a database with native lists.",
+    "array_agg": "SQL's ARRAY_AGG: every value in each group as a list, NULLs kept; NULL over no rows.",
 }
 
 # Aggregations whose result is a list of their input's type.
-LIST_AGGREGATIONS: frozenset[str] = frozenset({"collect"})
+LIST_AGGREGATIONS: frozenset[str] = frozenset({"collect", "array_agg"})
+# List aggregations whose value over no rows is the empty list (any other is NULL).
+EMPTY_LIST_AGGREGATIONS: frozenset[str] = frozenset({"collect"})
 
 # Named once so classifier, planner and renderer agree.
 RANKED_AGGREGATIONS = ("first", "last")
@@ -627,16 +669,17 @@ _NUMERIC_AGGREGATIONS: frozenset[str] = frozenset({
     "sum_distinct", "avg_distinct", "median", "weighted_avg", "percentile", "percentile_disc", "percentile_approx",
     "first", "last",
     "stddev_samp", "stddev_pop", "var_samp", "var_pop",
-    "corr", "covar_samp", "covar_pop", "collect",
+    "corr", "covar_samp", "covar_pop", "collect", "array_agg",
 })
 _ORDERED_AGGREGATIONS: frozenset[str] = frozenset({
     "count", "count_distinct", "count_distinct_approx", "first", "last", "min", "max", "percentile_disc", "collect",
+    "array_agg",
 })
 
 _AGGREGATIONS_BY_KIND: dict[TypeKind, frozenset[str]] = {
-    # INT and DOUBLE share the same numeric aggregation set — the type
-    # narrowing is for CAST emission, not for what's aggregable.
+    # The numeric kinds share one aggregation set.
     TypeKind.INT: _NUMERIC_AGGREGATIONS,
+    TypeKind.DECIMAL: _NUMERIC_AGGREGATIONS,
     TypeKind.DOUBLE: _NUMERIC_AGGREGATIONS,
     TypeKind.TEXT: _ORDERED_AGGREGATIONS,
     # A boolean is its integer inside a numeric aggregation.
@@ -654,7 +697,7 @@ DEFAULT_AGGREGATIONS_BY_TYPE: dict[DataType, frozenset[str]] = {
     t: _AGGREGATIONS_BY_KIND[t.kind] for t in DataType if t.kind in _AGGREGATIONS_BY_KIND
 }
 
-# A sole primary key is restricted to counting, min/max and collect, regardless of data type.
+# A sole primary key is restricted to counting, min/max and the list aggregations, regardless of data type.
 PRIMARY_KEY_AGGREGATIONS: frozenset[str] = frozenset({
-    "count", "count_distinct", "count_distinct_approx", "min", "max", "collect",
+    "count", "count_distinct", "count_distinct_approx", "min", "max", "collect", "array_agg",
 })

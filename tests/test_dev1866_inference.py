@@ -95,7 +95,7 @@ class TestSelection:
         choice = await infer_population(
             query=SlayerQuery(
                 dimensions=["customers.region"],
-                filter=["orders.status = 'ok'"],
+                filters=["orders.status = 'ok'"],
             ),
             storage=storage,
         )
@@ -106,7 +106,7 @@ class TestSelection:
         choice = await infer_population(
             query=SlayerQuery(
                 dimensions=["customers.region"],
-                filter=["sum(orders.amount) > 100"],
+                filters=["sum(orders.amount) > 100"],
             ),
             storage=storage,
         )
@@ -117,7 +117,7 @@ class TestSelection:
         choice = await infer_population(
             query=SlayerQuery(
                 dimensions=["customers.region"],
-                filter=["orders.revenue > 100"],
+                filters=["orders.revenue > 100"],
             ),
             storage=storage,
         )
@@ -130,7 +130,7 @@ class TestSelection:
         choice = await infer_population(
             query=SlayerQuery(
                 dimensions=["tickets.subject"],
-                filter=["tickets.reporter.handled > 0"],
+                filters=["tickets.reporter.handled > 0"],
             ),
             storage=storage,
         )
@@ -179,7 +179,7 @@ class TestSelection:
         choice = await infer_population(
             query=SlayerQuery(
                 dimensions=["customers.region"],
-                filter=["sum(orders.amount) = 100"],
+                filters=["sum(orders.amount) = 100"],
             ),
             storage=storage,
         )
@@ -208,7 +208,7 @@ class TestDeterminationItems:
     def test_field_filters_never_participate(self) -> None:
         items = self._items(SlayerQuery(
             dimensions=["customers.region"],
-            filter=["orders.status = 'ok'"],
+            filters=["orders.status = 'ok'"],
         ))
         assert items == {"customers.region"}
 
@@ -245,7 +245,7 @@ class TestDeterminationItems:
     def test_saved_measure_filter_ref_dropped(self) -> None:
         items = self._items(SlayerQuery(
             dimensions=["customers.region"],
-            filter=["orders.revenue > 100"],
+            filters=["orders.revenue > 100"],
         ))
         assert items == {"customers.region"}
 
@@ -254,7 +254,7 @@ class TestDeterminationItems:
         items = set(determination_items(
             SlayerQuery(
                 dimensions=["tickets.subject"],
-                filter=["tickets.reporter.handled > 0"],
+                filters=["tickets.reporter.handled > 0"],
             ),
             datasets_by_name=named_datasets_by_name(),
         ))
@@ -265,7 +265,7 @@ class TestDeterminationItems:
         items = set(determination_items(
             SlayerQuery(
                 dimensions=["tickets.subject"],
-                filter=["tickets.reporter.score > 0"],
+                filters=["tickets.reporter.score > 0"],
             ),
             datasets_by_name=named_datasets_by_name(),
         ))
@@ -274,7 +274,7 @@ class TestDeterminationItems:
     def test_aggregation_filter_dropped(self) -> None:
         items = self._items(SlayerQuery(
             dimensions=["customers.region"],
-            filter=["sum(orders.amount) > 100"],
+            filters=["sum(orders.amount) > 100"],
         ))
         assert items == {"customers.region"}
 
@@ -314,7 +314,7 @@ class TestDeterminationItems:
         items = determination_items(
             SlayerQuery(
                 dimensions=["customers.region"],
-                filter=["customers.region = 'North'"],
+                filters=["customers.region = 'North'"],
             ),
             datasets_by_name=chain_datasets_by_name(),
         )
@@ -323,14 +323,14 @@ class TestDeterminationItems:
     def test_unresolved_variable_is_masked_not_a_ref(self) -> None:
         items = self._items(SlayerQuery(
             dimensions=["customers.region"],
-            filter=["customers.region = {reg}"],
+            filters=["customers.region = {reg}"],
         ))
         assert items == {"customers.region"}
 
     def test_ref_introduced_only_by_variable_value_does_not_participate(self) -> None:
         items = self._items(SlayerQuery(
             dimensions=["customers.region"],
-            filter=["customers.region = {reg}"],
+            filters=["customers.region = {reg}"],
             variables={"reg": "customers.tier"},
         ))
         assert items == {"customers.region"}
@@ -340,7 +340,7 @@ class TestDeterminationItems:
         items = self._items(
             SlayerQuery(
                 dimensions=["customers.region"],
-                filter=["customers.region = {reg}"],
+                filters=["customers.region = {reg}"],
             ),
         )
         assert items == {"customers.region"}

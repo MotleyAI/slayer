@@ -8,7 +8,7 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
-from graphql import FieldNode
+from graphql import FieldNode, Undefined, value_from_ast_untyped
 from pydantic import BaseModel
 
 from slayer.core.enums import DataType
@@ -21,6 +21,7 @@ from slayer.core.syntax import (
     Literal,
     ParsedExpr,
     Placeholder,
+    Ref,
     ScalarCall,
     TupleLit,
     UnaryOp,
@@ -29,10 +30,10 @@ from slayer.core.syntax import (
     parse_expr,
 )
 from slayer.core.time_zones import check_zone
-from slayer.graphql.catalog import AGGREGATE, DatasetEntry, Resolved
-from slayer.graphql.members import COUNT, Member
+from slayer.graphql.catalog import AGGREGATE, Call, DatasetEntry, DatasetSpec, Resolved, SchemaPath, function_input
+from slayer.graphql.members import COUNT, Member, function_text
 from slayer.graphql.scalars import SCALARS
-from slayer.graphql.selection import Fragments, Path, collect
+from slayer.graphql.selection import Fragments, collect
 from slayer.graphql.types import scalar_of
 
 # A filter folds to a ``core.syntax`` node, or to ``True`` / ``False`` when it is constant.
@@ -50,10 +51,11 @@ class QueryRefused(ValueError):
 
 
 class Selected(BaseModel):
-    """What a root field selects: each leaf, and each nested object, by schema field names in first-seen order."""
+    """What a root field selects: each leaf, and each nested object, by schema field names in first-seen order. A
+    function field is named by its ``Call``, so two calls of one function stay two."""
 
-    leaves: list[Path]
-    objects: list[Path]
+    leaves: list[SchemaPath]
+    objects: list[SchemaPath]
 
 
 class Translated(BaseModel):
@@ -62,19 +64,29 @@ class Translated(BaseModel):
 
     query: SlayerQuery
     variables: dict[str, Any]
-    columns: dict[str, Path]
+    columns: dict[str, SchemaPath]
     names: dict[str, str]
+
+
+def _segment(field: FieldNode, *, prefix: SchemaPath, variables: Mapping[str, Any]) -> str | Call:
+    """The path segment of a selected field: its name, or for a function field its ``Call``, its arguments read on
+    the coerced ``variables``."""
+    name = field.name.value
+    if prefix[-1:] != (AGGREGATE,) or name == COUNT:
+        return name
+    given = {a.name.value: value_from_ast_untyped(a.value, dict(variables)) for a in field.arguments or ()}
+    return Call.of(name, arguments={k: v for k, v in given.items() if v is not Undefined})
 
 
 def selected(nodes: list[FieldNode], *, fragments: Fragments, variables: Mapping[str, Any]) -> Selected:
     """The leaves and nested objects a root field's merged ``nodes`` select, through fragments and directives."""
-    seen: dict[tuple[Path, bool], None] = {}
+    seen: dict[tuple[SchemaPath, bool], None] = {}
 
-    def walk(field: FieldNode, prefix: Path) -> None:
+    def walk(field: FieldNode, prefix: SchemaPath) -> None:
         for inner in collect(field.selection_set, fragments=fragments, variables=variables):
             if inner.name.value.startswith("__"):
                 continue
-            path = (*prefix, inner.name.value)
+            path = (*prefix, _segment(inner, prefix=prefix, variables=variables))
             seen[(path, inner.selection_set is None)] = None
             walk(inner, path)
 
@@ -84,16 +96,41 @@ def selected(nodes: list[FieldNode], *, fragments: Fragments, variables: Mapping
     return Selected(leaves=[p for p, leaf in found if leaf], objects=[p for p, leaf in found if not leaf])
 
 
-def order_leaves(entry: Mapping[str, Any], *, prefix: Path = ()) -> list[tuple[Path, str]]:
-    """Every member path an ``orderBy`` entry names, with its direction."""
-    found: list[tuple[Path, str]] = []
-    for key, value in entry.items():
+def order_leaves(
+    item: Mapping[str, Any], *, entry: DatasetEntry, prefix: tuple[str, ...] = (),
+) -> list[tuple[SchemaPath, str]]:
+    """Every member path an ``orderBy`` entry names, with its direction. A parameter key of a function is no leaf:
+    it is part of the call that the function's field keys name."""
+    spec = entry.spec_at(prefix)
+    found: list[tuple[SchemaPath, str]] = []
+    for key, value in item.items():
         if value is None:
             continue
-        if isinstance(value, Mapping):
-            found.extend(order_leaves(value, prefix=(*prefix, key)))
+        if key == AGGREGATE:
+            found.extend(_aggregate_leaves(value, spec=spec, prefix=(*prefix, key)))
+        elif key in spec.hops:
+            found.extend(order_leaves(value, entry=entry, prefix=(*prefix, key)))
+        elif isinstance(value, Mapping):
+            found.extend(((*prefix, key, grain), direction) for grain, direction in value.items()
+                         if direction is not None)
         else:
             found.append(((*prefix, key), value))
+    return found
+
+
+def _aggregate_leaves(
+    value: Mapping[str, Any], *, spec: DatasetSpec, prefix: tuple[str, ...],
+) -> list[tuple[SchemaPath, str]]:
+    """The leaves of an ``orderBy`` entry's ``aggregate`` object: each function's field keys under its call."""
+    found: list[tuple[SchemaPath, str]] = []
+    for function, inner in value.items():
+        if isinstance(inner, Mapping):
+            arguments, fields = function_input(inner, parameters=spec.parameters.get(function, []))
+            call = Call.of(function, arguments=arguments)
+            found.extend(((*prefix, call, field), direction) for field, direction in fields.items()
+                         if direction is not None)
+        elif inner is not None:
+            found.append(((*prefix, function), inner))
     return found
 
 
@@ -150,9 +187,11 @@ def _bound(value: Any) -> Any:
     return str(value) if isinstance(value, decimal.Decimal) else value
 
 
-def wording(path: Path, *, grain: str | None) -> str:
-    """How a GraphQL client names the member at ``path``: dotted, with a granularity in braces."""
-    return f"{'.'.join(path[:-1])} {{ {path[-1]} }}" if grain is not None else ".".join(path)
+def wording(path: SchemaPath, *, grain: str | None) -> str:
+    """How a GraphQL client names the member at ``path``: dotted, with a granularity in braces; a call is named by
+    its function."""
+    names = [segment.function if isinstance(segment, Call) else segment for segment in path]
+    return f"{'.'.join(names[:-1])} {{ {names[-1]} }}" if grain is not None else ".".join(names)
 
 
 class _Builder:
@@ -162,22 +201,44 @@ class _Builder:
         self.entry = entry
         self.variables: dict[str, Any] = {}
         self.operands: dict[str, str] = {}
+        self._calls: dict[tuple[tuple[str, ...], Call], tuple[tuple[str, Any], ...]] = {}
 
-    def resolve(self, path: Path) -> Resolved:
+    def resolve(self, path: SchemaPath, *, site: str | None = None) -> Resolved:
+        """The member ``path`` names; ``site`` is the GraphQL path of the function where an input names it."""
         found = self.entry.resolve(path)
         if found is None:
-            raise QueryRefused(f"{'.'.join(path)!r} is not a field of {self.entry.dataset}.")
+            raise QueryRefused(f"{wording(path, grain=None)!r} is not a field of {self.entry.dataset}.")
+        if found.call is None:
+            return found
+        return found.model_copy(update={"site": site or wording(path[:-1], grain=None)})
+
+    def _arguments(self, resolved: Resolved, *, call: Call) -> tuple[tuple[str, Any], ...]:
+        """The arguments of ``call`` as syntax nodes, in parameter order: a number in a number slot, a field as a
+        reference. Equal calls of one function at one relationship path share their variables."""
+        arguments = dict(call.arguments)
+        given = [(p, arguments[p.name]) for p in resolved.parameters if p.name in arguments]
+        key = (resolved.tokens, call)
+        found = self._calls.get(key)
+        if found is None:
+            found = self._calls[key] = tuple(
+                (p.name, self.slot(value, as_text=False, at=f"{resolved.site}.{p.name}") if p.kind == "number"
+                 else Ref(name=str(value))) for p, value in given)
         return found
 
     def text(self, resolved: Resolved) -> str:
-        """The member's qualified text: read from the root dataset along its relationship path."""
-        return metric_text_at_path(resolved.member.expression, path=(self.entry.dataset, *resolved.tokens))
+        """The member's qualified text: read from the root dataset along its relationship path; a call is written
+        with its arguments."""
+        expression, call = resolved.member.expression, resolved.call
+        if call is not None and call.arguments and resolved.field is not None:
+            expression = function_text(resolved.field, function=call.function,
+                                       arguments=self._arguments(resolved, call=call))
+        return metric_text_at_path(expression, path=(self.entry.dataset, *resolved.tokens))
 
     def operand(self, resolved: Resolved) -> ParsedExpr:
         node = parse_expr(self.text(resolved))
         return node if resolved.grain is None else DateTrunc(unit=resolved.grain, value=node)
 
-    def key(self, resolved: Resolved, *, names: dict[str, str], path: Path) -> str:
+    def key(self, resolved: Resolved, *, names: dict[str, str], path: SchemaPath) -> str:
         """The member's qualified text, which orders by it; ``names`` learns the GraphQL wording of the text and, for
         a time bucket, of the text relative to the root dataset, which warnings use."""
         key = canonical_metric_text(self.operand(resolved))
@@ -225,7 +286,7 @@ class _Builder:
         text = _binds_as_text(resolved.member, grain=resolved.grain, value=value)
         return Cmp(op=_COMPARISONS[op], left=left, right=self.slot(value, as_text=text, at=at))
 
-    def where(self, where: Mapping[str, Any], *, prefix: Path = (), at: str = "where") -> Condition:
+    def where(self, where: Mapping[str, Any], *, prefix: tuple[str, ...] = (), at: str = "where") -> Condition:
         """The condition a ``where`` input sets at the relationship path ``prefix``: every entry holds."""
         spec = self.entry.spec_at(prefix)
         parts: list[Condition] = []
@@ -240,7 +301,7 @@ class _Builder:
             elif key == "not":
                 parts.append(_negated(self.where(value, prefix=prefix, at=here)))
             elif key == AGGREGATE:
-                parts.append(self._aggregate(value, prefix=prefix, at=here))
+                parts.append(self._aggregate(value, prefix=prefix, at=here, parameters=spec.parameters))
             elif key in spec.hops:
                 parts.append(self.where(value, prefix=(*prefix, key), at=here))
             elif spec.members[key].is_time:
@@ -250,15 +311,23 @@ class _Builder:
                 parts.append(self.leaf(self.resolve((*prefix, key)), ops=value, at=here))
         return _all(parts)
 
-    def _aggregate(self, where: Mapping[str, Any], *, prefix: Path, at: str) -> Condition:
+    def _aggregate(
+        self, where: Mapping[str, Any], *, prefix: tuple[str, ...], at: str, parameters: Mapping[str, Any],
+    ) -> Condition:
+        """The conditions under ``aggregate``: on the row count, and on each field key of a function, whose
+        parameter keys are the arguments of the call."""
         parts: list[Condition] = []
         for function, value in where.items():
             if value is None:
                 continue
-            tails = [((COUNT,), value)] if function == COUNT else [
-                ((function, field), ops) for field, ops in value.items() if ops is not None]
-            parts.extend(self.leaf(self.resolve((*prefix, AGGREGATE, *tail)), ops=ops, at=".".join((at, *tail)))
-                         for tail, ops in tails)
+            if function == COUNT:
+                parts.append(self.leaf(self.resolve((*prefix, AGGREGATE, COUNT)), ops=value, at=f"{at}.{COUNT}"))
+                continue
+            arguments, fields = function_input(value, parameters=parameters.get(function, []))
+            call = Call.of(function, arguments=arguments)
+            parts.extend(self.leaf(self.resolve((*prefix, AGGREGATE, call, field), site=f"{at}.{function}"),
+                                   ops=ops, at=f"{at}.{function}.{field}")
+                         for field, ops in fields.items() if ops is not None)
         return _all(parts)
 
 
@@ -299,6 +368,7 @@ def translate(
     limit: int | None,
     offset: int | None,
     time_zone: str | None = None,
+    variables: Mapping[str, Any] | None = None,
 ) -> Translated:
     """The query a root field of ``entry`` runs, columns aliased to their paths and ordered by member text. With
     ``orderBy``, the selected dimensions that are not lists follow its entries, in document order, to break ties. An unknown ``time_zone``
@@ -308,9 +378,9 @@ def translate(
     dimensions: list[dict[str, str]] = []
     time_dimensions: list[dict[str, str]] = []
     metrics: list[dict[str, str]] = []
-    columns: dict[str, Path] = {}
+    columns: dict[str, SchemaPath] = {}
     names: dict[str, str] = {}
-    key_by_path: dict[Path, str] = {}
+    key_by_path: dict[SchemaPath, str] = {}
     tie_breakers: list[str] = []
     for path in selection.leaves:
         resolved = builder.resolve(path)
@@ -325,7 +395,7 @@ def translate(
         metrics.append({"metric": metric_text_at_path(f"{COUNT}(*)", path=(entry.dataset,)), "alias": "_m0"})
     order: list[dict[str, str]] = []
     for item in order_by or []:
-        ((path, direction),) = order_leaves(item)
+        ((path, direction),) = order_leaves(item, entry=entry)
         key = key_by_path.get(path) or builder.key(builder.resolve(path), names=names, path=path)
         order.append({"field": key, "direction": direction})
     if order:
@@ -336,13 +406,14 @@ def translate(
         "dimensions": dimensions or None,
         "time_dimensions": time_dimensions or None,
         "metrics": metrics,
-        "filter": _filters(builder.where(where or {})),
+        "filters": _filters(builder.where(where or {})),
         "order": order or None,
         "limit": limit,
         "offset": offset,
         "time_zone": time_zone,
     })
-    return Translated(query=query, variables=builder.variables, columns=columns,
+    given = {name: value for name, value in (variables or {}).items() if value is not None}
+    return Translated(query=query, variables={**given, **builder.variables}, columns=columns,
                       names={**names, **builder.operands})
 
 
@@ -372,12 +443,14 @@ def in_graphql_terms(value: Any, *, names: Mapping[str, str]) -> Any:
     return rewrite(value)
 
 
-def shape(rows: list[dict[str, Any]], *, columns: dict[str, Path], objects: list[Path]) -> list[dict[str, Any]]:
+def shape(
+    rows: list[dict[str, Any]], *, columns: dict[str, SchemaPath], objects: list[SchemaPath],
+) -> list[dict[str | Call, Any]]:
     """Flat result rows as nested objects keyed by schema field names; each selected object is present, if empty.
     A row without one of ``columns`` raises ``KeyError``."""
-    shaped: list[dict[str, Any]] = []
+    shaped: list[dict[str | Call, Any]] = []
     for row in rows:
-        out: dict[str, Any] = {}
+        out: dict[str | Call, Any] = {}
         for path in objects:
             node = out
             for segment in path:
