@@ -386,11 +386,32 @@ def test_tree_tested_passes_only_on_a_recorded_tree_or_a_full_pass(env: dict[str
 PUSH_GUARD = "!cancelled() && (github.event_name == 'pull_request' || needs.tiers.outputs.recorded != 'true')"
 PUSH_GUARDED = ("lint", "type-check", "bigquery-gate")
 ALWAYS_RUN = {"tiers", "tree-tested"}
-TIER_OUTPUT_REF = "needs.tiers.outputs."
+#: `tiers` outputs that are 'false' on a recorded tree.
+TIER_SWITCHES = ("full", "fast", "py314")
 
 
 def condition(job: dict[str, Any]) -> str:
     return bare(str(job.get("if", "")))
+
+
+def conjuncts(cond: str) -> set[str]:
+    """The top-level `&&` terms of a condition, outer parentheses stripped."""
+    terms, depth, quoted, start = [], 0, False, 0
+    for i, char in enumerate(cond):
+        if char == "'":
+            quoted = not quoted
+        elif not quoted and char in "()":
+            depth += 1 if char == "(" else -1
+        elif not quoted and depth == 0 and cond.startswith("&&", i):
+            terms.append(cond[start:i])
+            start = i + 2
+    terms.append(cond[start:])
+    stripped = set()
+    for term in (t.strip() for t in terms):
+        while term.startswith("(") and term.endswith(")") and len(conjuncts(term[1:-1])) == 1:
+            term = term[1:-1].strip()
+        stripped.add(term)
+    return stripped
 
 
 def classify(jobs: dict[str, dict[str, Any]]) -> dict[str, str | None]:
@@ -407,13 +428,13 @@ def classify(jobs: dict[str, dict[str, Any]]) -> dict[str, str | None]:
         for job_id, job in jobs.items():
             if found[job_id] is not None:
                 continue
-            cond = condition(job)
-            gated = {j for j, c in found.items() if c == "tier-gated"}
-            reads_tier = "tiers" in needs(job) and (
-                TIER_OUTPUT_REF in cond or any(f"needs.{j}.result" in cond for j in gated)
-            )
-            under_gated = bool(needs(job)) and all(found.get(j) in ("push-guarded", "tier-gated") for j in needs(job))
-            if reads_tier or (under_gated and not any(term in cond for term in STATUS_FUNCTIONS)):
+            cond, needed = condition(job), needs(job)
+            skipping = [j for j in needed if found.get(j) in ("push-guarded", "tier-gated")]
+            required = {f"needs.{j}.result == 'success'" for j in skipping if found[j] == "tier-gated"}
+            if "tiers" in needed:
+                required |= {f"needs.tiers.outputs.{switch} == 'true'" for switch in TIER_SWITCHES}
+            implicit_success = not any(term in cond for term in STATUS_FUNCTIONS)
+            if conjuncts(cond) & required or (skipping and implicit_success):
                 found[job_id] = "tier-gated"
                 changed = True
     return found
@@ -461,11 +482,18 @@ def test_the_classifier_rejects_unguarded_jobs() -> None:
         "after-free": {"needs": "free"},
         "always-after-gated": {"needs": "gated", "if": "always()"},
         "half-guard": {"needs": "tiers", "if": "github.event_name == 'pull_request'"},
+        "after-gated-and-free": {"needs": ["gated", "free"]},
+        "inverted-switch": {"needs": "tiers", "if": "needs.tiers.outputs.full != 'true'"},
+        "or-switch": {"needs": "tiers", "if": "needs.tiers.outputs.full == 'true' || github.event_name == 'push'"},
+        "reads-key": {"needs": "tiers", "if": "needs.tiers.outputs.key != ''"},
+        "reads-skipped-result": {"needs": ["tiers", "gated"], "if": "always() && needs.gated.result == 'skipped'"},
+        "always-and-switch": {"needs": "tiers", "if": "always() && (needs.tiers.outputs.py314 == 'true')"},
     }
     assert classify(jobs) == {
         "tiers": "always-run", "reads-gated-result": "tier-gated", "gated": "tier-gated", "guarded": "push-guarded",
-        "after-gated": "tier-gated",
+        "after-gated": "tier-gated", "after-gated-and-free": "tier-gated", "always-and-switch": "tier-gated",
         "free": None, "after-free": None, "always-after-gated": None, "half-guard": None,
+        "inverted-switch": None, "or-switch": None, "reads-key": None, "reads-skipped-result": None,
     }
 
 
