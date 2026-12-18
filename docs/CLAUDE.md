@@ -55,6 +55,19 @@ the model pages.
 - Use the same demo query on every intro page.
 - No internals, no class names, no feature lists, no arguments against other tools.
 
+## Upgrade pages
+
+`docs/upgrading/stored-format.md` is the model page. The reader has an older SLayer and wants to know what to do.
+
+1. **Who must read it.** Name the releases it applies to, and say when a reader can skip the page.
+2. **What to do.** Numbered steps, each one command. Say what happens if they wait, and whether a rerun is safe.
+3. **What changes.** A before-and-after table of what they will see in their files, commands and results.
+4. **What you can rely on**, when the release makes a promise.
+5. **What you may notice** and **What you may need to change.** One short entry per change, with the fix.
+6. **Rolling back.**
+
+Leave out how the upgrade works inside: format version numbers, write order, how conflicts are detected.
+
 ## The reader's point of view
 
 Every sentence answers one question: what does this mean for the reader and their use case? Say what they can rely
