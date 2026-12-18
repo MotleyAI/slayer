@@ -143,7 +143,7 @@ This shape SHALL NOT change without a new payload version that every later relea
 - **THEN** both load with no upgrade warning and the meaning of their minimal forms, and their fingerprints verify
 
 ### Requirement: Names are stored as written
-Every name SHALL be stored exactly as written, as any non-empty string, with no length limit, and SHALL load live (`queries/identifier-case` › Any non-empty string is a name). The one name SLayer cannot reference yet is a dataset, field, metric or relationship name starting with `__slayer_`: it SHALL load inert, with a structured load warning naming it, visible on `inspect` and `datasets_summary`: no query reads it, search does not list it, the rest of its model loads, and its text round-trips. A save SLayer authors that adds such a name SHALL be refused with a typed error naming it.
+Every name SHALL be stored exactly as written, as any non-empty string, with no length limit, and SHALL load live (`queries/identifier-case` › Any non-empty string is a name). A dataset, field, metric or relationship name starting with `__slayer_` SHALL be no exception: it SHALL load with no warning, queries SHALL read it, search SHALL list it, and a save SLayer authors that adds one SHALL succeed.
 
 #### Scenario: A dotted field name round-trips
 - **WHEN** an Ossie document declares a field named `amount.usd` beside a field `amount`
@@ -154,12 +154,12 @@ Every name SHALL be stored exactly as written, as any non-empty string, with no 
 - **THEN** each store returns every name exactly as written, with no warning
 
 #### Scenario: A reserved-prefix name loads inert
-- **WHEN** an Ossie document declares a field named `__slayer_x` beside a field `amount`
-- **THEN** the document loads with a warning naming `__slayer_x`, a query of `sum(orders.amount)` succeeds, and exporting reproduces `__slayer_x` unchanged
+- **WHEN** an Ossie document declares a dataset `__slayer_ds`, a field `__slayer_x`, a metric `__slayer_m` and a relationship `__slayer_r`
+- **THEN** the document loads with no warning, `inspect` and `datasets_summary` show no warning for any of them, search lists the dataset, field and metric, a query of `sum(orders.__slayer_x)` succeeds, and exporting reproduces each name unchanged
 
 #### Scenario: Authoring a reserved-prefix name is refused
-- **WHEN** a dataset tool adds a field named `__slayer_x`
-- **THEN** the save fails with the typed error naming it, and nothing is stored
+- **WHEN** a dataset tool adds a field named `__slayer_x`, a metric named `__slayer_m` and a relationship named `__slayer_r`, and a dataset named `__slayer_ds` is saved
+- **THEN** each save succeeds and the stored document declares each name
 
 ### Requirement: Every stored model is Ossie-valid
 For every model a store holds, its resolved document SHALL pass the vendored `ossie-schema.json` and upstream `validation/validate.py`, and each of its dataset documents' `dataset` SHALL pass the vendored schema's `Dataset` definition. Every model document SLayer writes SHALL pass Ossie's split-model schema (`ossie-split-model-schema.json`), and every dataset document SLayer writes SHALL pass Ossie's dataset-document schema (`ossie-dataset-schema.json`), both as vendored from apache/ossie PR 827.

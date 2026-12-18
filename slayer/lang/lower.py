@@ -7,6 +7,7 @@ from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
 
 from pydantic import BaseModel, ConfigDict
 
+from slayer.core.minting import mint
 from slayer.core.deprecation import deprecated_input
 from slayer.core.enums import Conformance, DataType
 from slayer.core.errors import (
@@ -14,7 +15,7 @@ from slayer.core.errors import (
     SlayerSqlParameterError, SlayerSqlRelationError, UnsupportedSlayerSqlError,
 )
 from slayer.core.ossie_conformance import read_expression
-from slayer.core.names import is_regular_name
+from slayer.core.names import text_words, is_regular_name
 from slayer.core.query import merged_key
 from slayer.core.spine_names import TIME_SPINE_DATASET, TIME_SPINE_FIELD
 from slayer.core.syntax import (
@@ -283,10 +284,6 @@ def _source_problem(source: Any, *, strict: bool) -> None:
         _structural_problem(source.query, strict=strict)
 
 
-#: A ``SELECT`` of constants without ``FROM``: its population until the statement names the dataset it is pinned to.
-_UNIT = "__slayer_unit"
-
-
 def _stage_source(stage: str, *, names: Sequence[str], keys: Sequence[str]) -> Source:
     return Source(population=stage, columns=[Column(name=n, value=DottedRef(parts=(stage, k)))
                                              for n, k in zip(names, keys)])
@@ -352,6 +349,9 @@ class Lowering:
         self._datasets: Dict[Tuple[str, str], CatalogDataset] = {}
         self._keys = 0
         self._relationships = 0
+        #: A ``SELECT`` of constants without ``FROM``: its population until the statement names the dataset it is
+        #: pinned to; minted against the statement's names.
+        self.unit = mint("unit", taken=())
 
     def mark(self) -> Tuple[Any, ...]:
         """What lowering a query adds to the statement, to roll back to."""
@@ -421,12 +421,13 @@ class Lowering:
 
     async def statement(self, query: SqlQuery) -> Conversion:
         _structural_problem(query, strict=self.strict)
+        self.unit = mint("unit", taken=text_words(query.model_dump_json()))
         try:
             final, outputs = await self.query(query, scope=(), top=True)
         except CorrelationRefused as refused:
             raise refused.error from None
         assert final is not None
-        if self.anchor is None and any(e.get("population") == _UNIT for e in [*self.stages, final]):
+        if self.anchor is None and any(e.get("population") == self.unit for e in [*self.stages, final]):
             await self.unit_anchor()
         guards = [g.model_copy(update={"queries": self.pinned(g.queries)}) for g in self.guards]
         return Conversion(queries=self.pinned([*self.stages, final]), columns=outputs, data_source=self.data_source,
@@ -435,9 +436,9 @@ class Lowering:
     def pinned(self, entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """``entries`` with each ``SELECT`` of constants without ``FROM`` pinned to the statement's first dataset:
         dimensionless, it is one row whatever that dataset holds."""
-        if all(e.get("population") != _UNIT for e in entries):
+        if all(e.get("population") != self.unit for e in entries):
             return entries
-        return [{**e, "population": self.anchor} if e.get("population") == _UNIT else e for e in entries]
+        return [{**e, "population": self.anchor} if e.get("population") == self.unit else e for e in entries]
 
     async def unit_anchor(self) -> None:
         """A statement reading no dataset: any dataset of its one datasource anchors it."""
@@ -956,7 +957,7 @@ class _SelectLowering:
     def settle_literals(self) -> None:
         """A root-less statement of literals only is one row: each item a metric, over the dataset it is pinned to."""
         if self.source.population is None and all(i.kind == "value" and not _reads_column(i.tree) for i in self.items):
-            self.source = self.source.model_copy(update={"population": _UNIT})
+            self.source = self.source.model_copy(update={"population": self.owner.unit})
             for item in self.items:
                 item.kind = "aggregate"
 

@@ -30,6 +30,8 @@ pytestmark = pytest.mark.integration
 EXAMPLES_DIR = Path(__file__).resolve().parent.parent.parent / "docs" / "examples"
 JAFFLE_DATA_DIR = NOTEBOOK_DEMO_DIR
 JAFFLE_MODELS_DIR = JAFFLE_DATA_DIR / "slayer_datasets"
+LIGHTNING_TALK_NOTEBOOK = EXAMPLES_DIR / "09_lightning_talk" / "lightning_talk_nb.ipynb"
+LIGHTNING_TALK_STORE = LIGHTNING_TALK_NOTEBOOK.parent / "slayer_datasets"
 
 # Discover all .ipynb files, excluding checkpoints
 _NOTEBOOKS = sorted(
@@ -96,6 +98,8 @@ def notebook_path(request, _jaffle_datasets_template):
     # ensure_jaffle_shop() call reuses them instead of re-ingesting.
     if JAFFLE_MODELS_DIR.exists():
         shutil.rmtree(JAFFLE_MODELS_DIR)
+    if request.param == LIGHTNING_TALK_NOTEBOOK and LIGHTNING_TALK_STORE.exists():
+        shutil.rmtree(LIGHTNING_TALK_STORE)
     rel = str(request.param.relative_to(EXAMPLES_DIR))
     if rel not in _INGEST_DEMO_NOTEBOOKS:
         shutil.copytree(_jaffle_datasets_template, JAFFLE_MODELS_DIR)
@@ -232,6 +236,28 @@ def test_notebook_demo_promotions_fall_inside_its_order_dates(_ensure_jaffle_db)
     assert stamp is not None
     assert stamp.years == NOTEBOOK_DEMO_YEARS == 3
     assert first <= early <= late <= last
+
+
+@pytest.fixture
+def _stale_lightning_talk_store():
+    """Files a previous run could leave in the lightning-talk store; removed again afterwards."""
+    stale = [
+        LIGHTNING_TALK_STORE / "models" / "jaffle_shop" / "stale_probe.yaml",
+        LIGHTNING_TALK_STORE / "datasources" / "stale_probe.yaml",
+        LIGHTNING_TALK_STORE / ".stale_probe",
+    ]
+    for path in stale:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("version: 32\n")
+    yield
+    for path in stale:
+        path.unlink(missing_ok=True)
+
+
+@pytest.mark.parametrize("notebook_path", [LIGHTNING_TALK_NOTEBOOK], indirect=True, ids=["09_lightning_talk"])
+def test_the_lightning_talk_store_is_gone_when_its_notebook_starts(_stale_lightning_talk_store, notebook_path):
+    assert notebook_path == LIGHTNING_TALK_NOTEBOOK
+    assert not LIGHTNING_TALK_STORE.exists()
 
 
 def test_notebook_runs_without_errors(notebook_path, request):

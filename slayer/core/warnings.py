@@ -366,17 +366,16 @@ class UnloadableDocumentWarning(SlayerWarning):
 
 
 class IgnoredStoredEntityWarning(SlayerWarning):
-    """A stored entity loads inert: ``entity_kind`` ``name`` of ``data_source`` is kept as written but not read."""
+    """A stored dataset document ``name`` of ``data_source`` is kept as written but not read."""
 
     kind: Literal["ignored_stored_entity"] = "ignored_stored_entity"
-    entity_kind: Literal["dataset_document", "dataset", "field", "metric", "relationship"]
+    entity_kind: Literal["dataset_document"] = "dataset_document"
     data_source: str
     name: str
     reason: str
 
     def human_message(self) -> str:
-        what = "dataset document" if self.entity_kind == "dataset_document" else self.entity_kind
-        return _single_line(f"stored {what} {self.name!r} of datasource {self.data_source!r} is ignored: "
+        return _single_line(f"stored dataset document {self.name!r} of datasource {self.data_source!r} is ignored: "
                             f"{self.reason}")
 
 

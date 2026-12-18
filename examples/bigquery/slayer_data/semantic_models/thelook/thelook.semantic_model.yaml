@@ -1,0 +1,11 @@
+version: 0.3.0.dev0
+name: thelook
+datasets:
+- name: order_items
+  iri: order_items.dataset.yaml
+- name: orders
+  iri: orders.dataset.yaml
+- name: products
+  iri: products.dataset.yaml
+- name: users
+  iri: users.dataset.yaml

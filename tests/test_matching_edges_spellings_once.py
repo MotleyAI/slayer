@@ -8,6 +8,7 @@ import pytest
 
 from slayer.core import relationship_walker as rw
 from slayer.core.enums import JoinType, RelationshipCardinality
+from slayer.core.keys import SPINE_TOKEN
 
 
 def _edge(to: str, *, name: str | None = None, aliases: tuple[str, ...] = ()) -> rw.OrientedRelationship:
@@ -45,6 +46,6 @@ def test_once_per_edge_on_a_late_hit(spellings: list[Any]) -> None:
 def test_updated_copy_respells() -> None:
     edge = _edge("time_spine", name="when")
     assert rw.matching_edges([edge], "when") == [edge]
-    respelled = edge.model_copy(update={"spelling": "__spine__"})
-    assert rw.matching_edges([respelled], "__spine__") == [respelled]
+    respelled = edge.model_copy(update={"spelling": SPINE_TOKEN})
+    assert rw.matching_edges([respelled], SPINE_TOKEN) == [respelled]
     assert rw.matching_edges([respelled], "when") == []

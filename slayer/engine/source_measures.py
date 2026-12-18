@@ -6,7 +6,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from slayer.core.errors import MeasureReadError
-from slayer.core.models import SlayerDataset, read_by_reader
+from slayer.core.models import SlayerDataset
 from slayer.core.source_measures import MeasureRelation
 from slayer.engine.field_dependency import field_reads_measure, filter_reads_measure
 from slayer.engine.key_metadata import bundle_dialect
@@ -57,7 +57,7 @@ def _check_dataset_reads(
         found = field_reads_measure(field, host=dataset, measures=measured, dialect=dialect) if field is not None else None
         if found is not None:
             entity = (f"A metric of {dataset.spelling!r} reading source.{found}"
-                      if read_by_reader(field_name) is not None else f"Field {dataset.spelling}.{field_name}")
+                      if field is not None and field.role is not None else f"Field {dataset.spelling}.{field_name}")
             raise MeasureReadError(entity=entity, measure=found)
     for text in dataset.filters or []:
         found = filter_reads_measure(text, host=dataset, measures=measured, dialect=dialect)

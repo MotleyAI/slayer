@@ -16,7 +16,7 @@ from collections.abc import AsyncGenerator, Mapping, Sequence
 from datetime import datetime
 from functools import partial
 from zoneinfo import ZoneInfo
-from typing import Any, Callable, Coroutine, Dict, FrozenSet, Iterator, List, Optional, Protocol, Set, Tuple, TypeVar, Unpack
+from typing import Any, Callable, Coroutine, Dict, FrozenSet, Iterable, Iterator, List, Optional, Protocol, Set, Tuple, TypeVar, Unpack
 
 from sqlglot import exp
 from sqlglot.expressions.core import Expr
@@ -29,6 +29,7 @@ from pydantic import (
     model_validator,
 )
 
+from slayer.sql.minted_columns import minted_in
 from slayer.async_utils import run_sync
 from slayer.core import probes
 from slayer.core.deprecation import outside_stacklevel
@@ -56,7 +57,6 @@ from slayer.core.errors import (
     DatasetSqlValidationError,
     PopulationInferenceError,
     QueryBackedCycleError,
-    ReservedQueryVariableError,
     VariableError,
     SchemaDriftError,
     SlayerError,
@@ -100,7 +100,6 @@ from slayer.core.query import (
     mode_a_texts,
     refine_query,
     render_probe_text,
-    reserved_query_variable,
 )
 from slayer.core.relationship_search import blocking_pairs, shortest_routes, unreachable_target
 from slayer.core.relationship_walker import relationship_graph_memo
@@ -195,7 +194,7 @@ from slayer.lang import OutputColumn
 from slayer.engine.population.anchors import anchor_route, unknown_metric, unqualified_count
 from slayer.engine.population.home_reading import collect_read_notices
 from slayer.core.names import qualified_reference, spelled_name
-from slayer.core.keys import AggregateKey, CastKey, FieldKey, FieldSqlKey, ListSetKey, TimeTruncKey, ValueKey
+from slayer.core.keys import PathToken, display_token, KeyPath, AggregateKey, CastKey, FieldKey, FieldSqlKey, ListSetKey, TimeTruncKey, ValueKey
 from slayer.ir.planned import (
     PlannedQuery,
     _iter_plans_with_producers,
@@ -234,7 +233,7 @@ from slayer.ir.source_bundle import (
     dataset_from_stage_schema,
 )
 from slayer.engine.stage_ordering import (
-    localize_stages, set_stand_ins, stage_identity, topologically_order_stages, with_sets,
+    localize_stages, set_stand_ins, stage_identities, topologically_order_stages, with_sets,
 )
 from slayer.engine.statement_reads import StatementReads, statement_reads, time_of_day_construct
 from slayer.engine.binding import collect_bind_records
@@ -383,7 +382,7 @@ class _ResolvedItem(BaseModel):
 
 def _anchored_route(
     *, root: SlayerDataset, dataset: str, datasets_by_name: Dict[str, SlayerDataset],
-) -> Optional[Tuple[str, ...]]:
+) -> Optional[KeyPath]:
     """The route a query rooted at ``root`` takes to the anchor ``dataset``; ``None`` when it refuses it."""
     anchor = datasets_by_name.get(dataset)
     if anchor is None:
@@ -396,14 +395,14 @@ def _anchored_route(
 
 def _attachment_route(
     *, root: SlayerDataset, item: "_ResolvedItem", routed: Dict[str, Any], datasets_by_name: Dict[str, SlayerDataset],
-) -> Tuple[str, ...]:
+) -> KeyPath:
     """An attachment's route from ``root``: the anchor's route, else the tie-break-best route."""
     anchored = _anchored_route(root=root, dataset=item.dataset, datasets_by_name=datasets_by_name)
     return anchored if anchored is not None else routed[item.dataset].tokens
 
 
 def _emit_recommend_path(
-    hops: list[str], item: "_ResolvedItem", *, root: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
+    hops: Sequence[PathToken], item: "_ResolvedItem", *, root: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
 ) -> str:
     """``item`` as written when a query rooted at ``root`` reads it along ``hops``, else its explicit route from the
     root, re-aggregated functionally."""
@@ -413,7 +412,7 @@ def _emit_recommend_path(
             return item.input_item
         core = _leaf_reference(item.dataset, leaf=item.leaf)  # a datasource prefix is no query reference
         return core if item.suffix is None else functional_agg_text(source=core, suffix=item.suffix)
-    core = _leaf_reference(root.spelling, *hops, leaf=item.leaf)
+    core = _leaf_reference(root.spelling, *map(display_token, hops), leaf=item.leaf)
     return core if item.suffix is None else functional_agg_text(source=core, suffix=item.suffix)
 
 
@@ -483,7 +482,7 @@ def _auto_root(
 def _build_recommend_coverage(
     all_names: list[str],
     items: list["_ResolvedItem"],
-    reach_by_candidate: dict[str, dict[str, tuple[str, ...]]],
+    reach_by_candidate: dict[str, dict[str, KeyPath]],
     *,
     force_include: set[str] | None = None,
 ) -> list[CandidateCoverage]:
@@ -581,9 +580,13 @@ def _stored_rows(bundle: ResolvedSourceBundle) -> ResolvedSourceBundle:
     supplies: Dict[Tuple[str, str], RowSupply] = {}
     anchors: Dict[Tuple[str, str], StageAnchor] = {}
     datasets = bundle.datasets_by_name
+    taken = {*datasets, *bundle.query_backed}
+    stored_identities: Dict[str, Dict[str, str]] = {}
     for name, dataset in bundle.query_backed.items():
         stages = topologically_order_stages(list(dataset.source_queries or []))
-        identities = {s.name: stage_identity(name=s.name, dataset=name) for s in stages[:-1] if s.name}
+        identities = stored_identities[name] = stage_identities(
+            [s.name for s in stages[:-1] if s.name], dataset=name, taken=taken)
+        taken |= set(identities.values())
         for stage in query_stages(stages):
             siblings = {n: i for n, i in identities.items() if n != stage.name}
             found = _stored_stage_rows(stage, datasets_by_name=datasets, siblings=siblings)
@@ -592,7 +595,8 @@ def _stored_rows(bundle: ResolvedSourceBundle) -> ResolvedSourceBundle:
                 supplies[key], anchor = found
                 if anchor is not None:
                     anchors[key] = anchor
-    return bundle.model_copy(update={"stored_supplies": supplies, "stored_anchors": anchors})
+    return bundle.model_copy(update={"stored_supplies": supplies, "stored_anchors": anchors,
+                                     "stored_identities": stored_identities})
 
 
 def _stored_stage_rows(
@@ -2037,7 +2041,9 @@ class SlayerQueryEngine:
         it reads; warnings come from the stages the statement emits. ``result_order`` marks a
         request's result (default-ordered); ``type_probe`` bounds it as a type probe."""
         # Stage names are query-local: mint identities before anything resolves a name.
-        entries, stage_displays = localize_stages([*named_queries.values(), query])
+        entries, stage_displays = localize_stages([*named_queries.values(), query],
+                                                  taken=await self._stage_taken(named_queries.values())
+                                                  | set(splice_chain))
         # A set query is planned from its inputs' schemas; until then a stand-in resolves its population.
         localized, sets = set_stand_ins(entries)
         localized, respelled_spine = await self._respell_spine(
@@ -3439,8 +3445,8 @@ class SlayerQueryEngine:
         mentioned = {r.dataset for r in resolved}
         # Fields: the population probe; attachments: the shortest route. ``lenient`` adds the
         # fan-out-free path of an item blocked only by ambiguity (used when nothing is viable, or by a hint).
-        strict: dict[str, dict[str, tuple[str, ...]]] = {}
-        lenient: dict[str, dict[str, tuple[str, ...]]] = {}
+        strict: dict[str, dict[str, KeyPath]] = {}
+        lenient: dict[str, dict[str, KeyPath]] = {}
         # With determination items, an attachment no relationship path reaches meets the root as a product.
         unrelated: dict[str, set[str]] = {}
         for name in all_names:
@@ -3456,7 +3462,7 @@ class SlayerQueryEngine:
             }
             paths.update({item: (datasets_by_name[r.dataset].spelling,) for r in attach
                           if (item := r.input_item) in unrelated[name]})
-            fallback: dict[str, tuple[str, ...]] = {}
+            fallback: dict[str, KeyPath] = {}
             for r in det:
                 item = qualified_reference(r.dataset, r.leaf)
                 path = determined_path(root=name, item=item, datasets_by_name=datasets_by_name)
@@ -3467,7 +3473,7 @@ class SlayerQueryEngine:
             strict[name] = paths
             lenient[name] = {**paths, **fallback}
 
-        def valid_under(reach: dict[str, dict[str, tuple[str, ...]]], root: str) -> bool:
+        def valid_under(reach: dict[str, dict[str, KeyPath]], root: str) -> bool:
             return all(r.input_item in reach[root] for r in resolved)
 
         reach = strict if any(valid_under(strict, n) for n in all_names) else lenient
@@ -3918,8 +3924,11 @@ class SlayerQueryEngine:
         cols = [exp.column(c) if isinstance(c, exp.Identifier) else c for c in key_cols]
         if any(c.find(exp.Window) is not None for c in cols):
             # A windowed key is computed over the table's rows first; every key is then read as a column.
-            names = [f"__slayer_key_{i}" for i in range(len(cols))]
-            tbl = exp.select(*(exp.alias_(c.copy(), n) for c, n in zip(cols, names))).from_(tbl).subquery("__slayer_t")
+            names: list[str] = []
+            for i in range(len(cols)):
+                names.append(minted_in(f"key_{i}", tbl, *cols, taken=names))
+            inner = exp.select(*(exp.alias_(c.copy(), n) for c, n in zip(cols, names))).from_(tbl)
+            tbl = inner.subquery(minted_in("t", inner))
             cols = [exp.column(n) for n in names]
         predicate = None
         for col in cols:
@@ -4137,6 +4146,7 @@ class SlayerQueryEngine:
             dialect=dialect,
             aliases=projection_result_keys(root_planned=root_planned),
             exempt=_user_authored_exemptions(bundle=bundle, dialect=dialect),
+            minted=rendered.built.minted,
         )
         return expansion.virtual_dataset(sql=wrapped_sql)
 
@@ -4293,11 +4303,6 @@ class SlayerQueryEngine:
         # Save preserves the author's expression spelling — no slack
         # rewriting; both aggregation spellings are first-class parser input.
         prior_data_source = await self._prior_data_source(dataset)
-        reserved = reserved_query_variable(dataset)
-        if reserved is not None:
-            raise ReservedQueryVariableError(
-                f"Dataset {dataset.name!r}: query variable {reserved!r} must not start with '__slayer_'; "
-                f"that prefix is reserved for SLayer-internal identifiers.")
         # Fail fast before any trial run / expansion; storage re-checks in the saved dialect.
         _reject_expressions_unparseable_everywhere(dataset)
         if dataset.source_queries:
@@ -4548,6 +4553,12 @@ class SlayerQueryEngine:
             "data_source": virtual.data_source,
         })
 
+    async def _stage_taken(self, stages: Iterable[Any]) -> frozenset[str]:
+        """The dataset names a statement's stage identities must differ from: every saved one, when it names a stage."""
+        if not any(getattr(s, "name", None) for s in stages):
+            return frozenset()
+        return frozenset(await self.storage.dataset_names())
+
     async def _pin_populations(self, *, dataset: SlayerDataset, prefer_data_source: Optional[str]) -> SlayerDataset:
         """``dataset`` with each rootless stage's dimension anchor written as its ``population``, marked
         ``population_inferred`` (a unit or undefined anchor stays unpinned)."""
@@ -4557,7 +4568,7 @@ class SlayerQueryEngine:
                 isinstance(stage, SetQuery) or stage.population is not None for stage in stages):
             return dataset
         ordered = topologically_order_stages(stages, expressions=False)
-        entries, displays = localize_stages(ordered)
+        entries, displays = localize_stages(ordered, taken=await self._stage_taken(ordered[:-1]) | {dataset.name})
         localized, sets = set_stand_ins(entries)
         localized, _ = await self._respell_spine(
             queries=localized, stage_names={d.name for d in displays.values()}, data_source=prefer_data_source,

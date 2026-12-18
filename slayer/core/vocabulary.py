@@ -168,9 +168,9 @@ def method_twin(new: str, *, arguments: Mapping[str, str] | None = None) -> Call
     return decorate
 
 
-def attribute_used(owner: object, *, old: str, new: str) -> None:
-    """Report a read or write of the pre-2.0 attribute ``old`` of ``owner``."""
-    _deprecation(f"{type(owner).__name__}.{old}", f"{type(owner).__name__}.{new}")
+def attribute_used(owner: object, *, old: str, new: str, new_owner: str | None = None) -> None:
+    """Report a read or write of the pre-2.0 attribute ``old`` of ``owner``; ``new`` lives on ``new_owner`` if given."""
+    _deprecation(f"{type(owner).__name__}.{old}", f"{new_owner or type(owner).__name__}.{new}")
 
 
 def renamed_name(
