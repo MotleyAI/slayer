@@ -1209,7 +1209,7 @@ def test_the_corpus_vendors_the_spec_text_and_expression_fixtures() -> None:
 
 
 def test_ci_runs_the_agg_shape_tests_on_the_newest_sqlglot() -> None:
-    workflow = yaml.safe_load((drift_check.ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+    workflow = yaml.safe_load((drift_check.ROOT / ".github" / "workflows" / "nightly.yml").read_text(encoding="utf-8"))
     steps = workflow["jobs"]["sqlglot-latest"]["steps"]
     commands = [step.get("run", "") for step in steps]
     assert any("pip install --upgrade" in c and "sqlglot[c]" in c for c in commands)

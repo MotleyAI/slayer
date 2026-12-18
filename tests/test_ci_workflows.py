@@ -380,6 +380,123 @@ def test_tree_tested_passes_only_on_a_recorded_tree_or_a_full_pass(env: dict[str
     assert (done.returncode == 0) is passes, done.stdout
 
 
+# --- the push run on main ------------------------------------------------------------------------------------------
+
+#: Runs a job on a PR always, on a push only when `tiers` found no record; a failed `tiers` runs it (fails open).
+PUSH_GUARD = "!cancelled() && (github.event_name == 'pull_request' || needs.tiers.outputs.recorded != 'true')"
+PUSH_GUARDED = ("lint", "type-check", "bigquery-gate")
+ALWAYS_RUN = {"tiers", "tree-tested"}
+#: `tiers` outputs that are 'false' on a recorded tree.
+TIER_SWITCHES = ("full", "fast", "py314")
+
+
+def condition(job: dict[str, Any]) -> str:
+    return bare(str(job.get("if", "")))
+
+
+def conjuncts(cond: str) -> set[str]:
+    """The top-level `&&` terms of a condition, outer parentheses stripped."""
+    terms, depth, quoted, start = [], 0, False, 0
+    for i, char in enumerate(cond):
+        if char == "'":
+            quoted = not quoted
+        elif not quoted and char in "()":
+            depth += 1 if char == "(" else -1
+        elif not quoted and depth == 0 and cond.startswith("&&", i):
+            terms.append(cond[start:i])
+            start = i + 2
+    terms.append(cond[start:])
+    stripped = set()
+    for term in (t.strip() for t in terms):
+        while term.startswith("(") and term.endswith(")") and len(conjuncts(term[1:-1])) == 1:
+            term = term[1:-1].strip()
+        stripped.add(term)
+    return stripped
+
+
+def classify(jobs: dict[str, dict[str, Any]]) -> dict[str, str | None]:
+    """Each job's class: always-run, push-guarded or tier-gated; ``None`` when it could run on a recorded push."""
+    found: dict[str, str | None] = {job_id: None for job_id in jobs}
+    for job_id in ALWAYS_RUN & set(jobs):
+        found[job_id] = "always-run"
+    for job_id, job in jobs.items():
+        if found[job_id] is None and "tiers" in needs(job) and condition(job) == PUSH_GUARD:
+            found[job_id] = "push-guarded"
+    changed = True
+    while changed:
+        changed = False
+        for job_id, job in jobs.items():
+            if found[job_id] is not None:
+                continue
+            cond, needed = condition(job), needs(job)
+            skipping = [j for j in needed if found.get(j) in ("push-guarded", "tier-gated")]
+            required = {f"needs.{j}.result == 'success'" for j in skipping if found[j] == "tier-gated"}
+            if "tiers" in needed:
+                required |= {f"needs.tiers.outputs.{switch} == 'true'" for switch in TIER_SWITCHES}
+            implicit_success = not any(term in cond for term in STATUS_FUNCTIONS)
+            if conjuncts(cond) & required or (skipping and implicit_success):
+                found[job_id] = "tier-gated"
+                changed = True
+    return found
+
+
+def test_ci_runs_on_a_push_to_main_and_on_pull_requests_only() -> None:
+    on = triggers(load("ci.yml"))
+    assert set(on) == {"push", "pull_request"}
+    assert on["push"] == {"branches": ["main"]}
+
+
+@pytest.mark.parametrize("job_id", PUSH_GUARDED)
+def test_a_non_tier_job_runs_on_a_push_only_for_an_unrecorded_tree(job_id: str) -> None:
+    job = load("ci.yml")["jobs"][job_id]
+    assert needs(job) == ["tiers"]
+    assert condition(job) == PUSH_GUARD
+
+
+@pytest.mark.parametrize("job_id", PUSH_GUARDED)
+def test_the_push_guard_survives_a_failed_tiers_job(job_id: str) -> None:
+    cond = condition(load("ci.yml")["jobs"][job_id])
+    assert "!cancelled()" in cond
+    assert "needs.tiers.outputs.recorded != 'true'" in cond
+
+
+def test_a_skipped_bigquery_gate_skips_the_example() -> None:
+    job = load("ci.yml")["jobs"]["bigquery-example"]
+    assert needs(job) == ["bigquery-gate"]
+    assert not any(term in condition(job) for term in STATUS_FUNCTIONS)
+
+
+@pytest.mark.parametrize("job_id", list(load("ci.yml")["jobs"]))
+def test_no_ci_job_runs_unguarded_on_a_recorded_push(job_id: str) -> None:
+    assert classify(load("ci.yml")["jobs"])[job_id] is not None
+
+
+def test_the_classifier_rejects_unguarded_jobs() -> None:
+    jobs: dict[str, dict[str, Any]] = {
+        "tiers": {},
+        "reads-gated-result": {"needs": ["tiers", "gated"], "if": "always() && needs.gated.result == 'success'"},
+        "gated": {"needs": "tiers", "if": "needs.tiers.outputs.full == 'true'"},
+        "guarded": {"needs": "tiers", "if": f"${{{{ {PUSH_GUARD} }}}}"},
+        "after-gated": {"needs": ["gated", "guarded"]},
+        "free": {},
+        "after-free": {"needs": "free"},
+        "always-after-gated": {"needs": "gated", "if": "always()"},
+        "half-guard": {"needs": "tiers", "if": "github.event_name == 'pull_request'"},
+        "after-gated-and-free": {"needs": ["gated", "free"]},
+        "inverted-switch": {"needs": "tiers", "if": "needs.tiers.outputs.full != 'true'"},
+        "or-switch": {"needs": "tiers", "if": "needs.tiers.outputs.full == 'true' || github.event_name == 'push'"},
+        "reads-key": {"needs": "tiers", "if": "needs.tiers.outputs.key != ''"},
+        "reads-skipped-result": {"needs": ["tiers", "gated"], "if": "always() && needs.gated.result == 'skipped'"},
+        "always-and-switch": {"needs": "tiers", "if": "always() && (needs.tiers.outputs.py314 == 'true')"},
+    }
+    assert classify(jobs) == {
+        "tiers": "always-run", "reads-gated-result": "tier-gated", "gated": "tier-gated", "guarded": "push-guarded",
+        "after-gated": "tier-gated", "after-gated-and-free": "tier-gated", "always-and-switch": "tier-gated",
+        "free": None, "after-free": None, "always-after-gated": None, "half-guard": None,
+        "inverted-switch": None, "or-switch": None, "reads-key": None, "reads-skipped-result": None,
+    }
+
+
 # --- the reusable full tier ----------------------------------------------------------------------------------------
 
 
@@ -812,11 +929,62 @@ def test_the_named_gate_paths_are_watched(path: str) -> None:
     assert path in (WORKFLOWS / NIGHTLY).read_text()
 
 
-def test_the_hang_watchdog_group_watches_the_full_tier() -> None:
-    script = step_running(load(NIGHTLY)["jobs"]["changes"], "gate hang-watchdog")["run"]
-    match = re.search(r"gate hang-watchdog((?:[^\n]*\\\n)*[^\n]*)", script)
+def gate_paths(group: str) -> list[str]:
+    script = step_running(load(NIGHTLY)["jobs"]["changes"], f"gate {group}")["run"]
+    match = re.search(rf"gate {group}((?:[^\n]*\\\n)*[^\n]*)", script)
     assert match, script
-    assert ".github/workflows/full-tier.yml" in match.group(1).split()
+    return [token for token in match.group(1).split() if token != "\\"]
+
+
+def test_the_hang_watchdog_group_watches_the_full_tier() -> None:
+    assert ".github/workflows/full-tier.yml" in gate_paths("hang-watchdog")
+
+
+#: Every reader of sqlglot's AGG(...) parse shape, its tests, and the dependency files.
+SQLGLOT_LATEST_PATHS = (
+    "slayer/core/ossie_validity.py", "slayer/storage/declared_aggregations.py", "slayer/storage/semantic_models.py",
+    "slayer/storage/model_metric_rules.py", "tests/test_dev2394_agg_shapes.py", "tests/test_dev2394_validity.py",
+    "tests/_dev2394_fixtures.py", "pyproject.toml", "poetry.lock",
+)
+
+
+def sqlglot_latest() -> dict[str, Any]:
+    return load(NIGHTLY)["jobs"]["sqlglot-latest"]
+
+
+def test_sqlglot_latest_left_ci() -> None:
+    assert "sqlglot-latest" not in load("ci.yml")["jobs"]
+
+
+def test_sqlglot_latest_runs_on_schedule_dispatch_or_its_paths() -> None:
+    workflow = load(NIGHTLY)
+    job = sqlglot_latest()
+    assert "changes" in needs(job)
+    cond = condition(job)
+    for term in (
+        "github.event_name == 'schedule'", "github.event_name == 'workflow_dispatch'",
+        "needs.changes.outputs.sqlglot-latest == 'true'",
+    ):
+        assert term in cond, cond
+    assert workflow["jobs"]["changes"]["outputs"]["sqlglot-latest"] == "${{ steps.paths.outputs.sqlglot-latest }}"
+
+
+def test_sqlglot_latest_upgrades_sqlglot_without_a_bound() -> None:
+    upgrades = [s["run"] for s in sqlglot_latest()["steps"] if "pip install --upgrade" in s.get("run", "")]
+    assert len(upgrades) == 1
+    assert re.search(r'"sqlglot\[c\]"(\s|$)', upgrades[0]), upgrades[0]
+
+
+def test_sqlglot_latest_runs_the_agg_shape_and_validity_tests_outside_the_nightly_marker() -> None:
+    [command] = pytest_commands(sqlglot_latest())
+    assert {"tests/test_dev2394_agg_shapes.py", "tests/test_dev2394_validity.py"} <= set(command.split())
+    assert "nightly" not in command
+    assert "sqlglot-latest" not in NIGHTLY_GROUPS
+
+
+def test_sqlglot_latest_watches_every_reader_of_the_agg_shape() -> None:
+    assert sorted(gate_paths("sqlglot-latest")) == sorted(SQLGLOT_LATEST_PATHS)
+    assert all((ROOT / path).is_file() for path in SQLGLOT_LATEST_PATHS)
 
 
 # --- the CI description --------------------------------------------------------------------------------------------
