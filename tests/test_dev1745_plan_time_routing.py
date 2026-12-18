@@ -6,9 +6,9 @@ The decisive test is that the plan's mask list is AUTHORITATIVE: clear it, and
 the outer WHERE disappears. A generator that re-walked the filters on its own
 would keep emitting it and the test fails — exactly the coupling removed.
 
-``frame_bound_columns`` and the windowed ``_src`` residuals
-(``SrcFilterRewrite``) are already plan-side; the guards here pin that so the
-migration does not quietly re-introduce a render-time derivation.
+``frame_bound_columns`` and the windowed ``_src`` filter ids are already
+plan-side; the guards here pin that so the migration does not quietly
+re-introduce a render-time derivation.
 """
 
 from __future__ import annotations

@@ -72,7 +72,6 @@ class TestKernelSynthesis:
         assert isinstance(bucket.key, TimeTruncKey)
         assert bucket.key.granularity == "month"
         assert kern.src_where_filter_ids == []
-        assert kern.src_filter_rewrites == []
 
     def test_plain_partitioned_attaches_default_to_plain_kernel(self) -> None:
         planned = _plan(q(
@@ -85,8 +84,8 @@ class TestKernelSynthesis:
             assert isinstance(attach.kernel, PlainProducerKernel), attach.alias_hint
 
     def test_windowed_kernel_inherits_src_filters_minus_frame_bounds(self) -> None:
-        """A wholly-frame-bound filter is excluded from the ``_src`` ids; a
-        partly-frame-bound one keeps its id and gains the population residual."""
+        """A conjunction splits into flat conjuncts: its frame bound leaves the ``_src`` ids, its residual keeps its
+        own id."""
         planned = _plan(q(
             dimensions=["orders.region"], time_dimensions=month_td(),
             metrics=[QueryMetric(metric="sum(orders.amount, window='90d')", alias="w")],
@@ -96,8 +95,6 @@ class TestKernelSynthesis:
         kern = attach.kernel
         assert isinstance(kern, TrailingWindowProducerKernel)
         assert len(kern.src_where_filter_ids) == 1
-        (rewrite,) = kern.src_filter_rewrites
-        assert rewrite.filter_id in kern.src_where_filter_ids
 
     def test_wholly_frame_bound_filter_is_excluded_from_src(self) -> None:
         planned = _plan(q(
@@ -107,7 +104,6 @@ class TestKernelSynthesis:
         ))
         (attach,) = _combined_attaches(planned)
         assert attach.kernel.src_where_filter_ids == []
-        assert attach.kernel.src_filter_rewrites == []
 
     def test_cross_model_windowed_attach_carries_trailing_window_kernel(self) -> None:
         planned = _plan(q(
