@@ -16,6 +16,7 @@ from slayer.core.granularity import CustomGranularity
 from slayer.core.query import extract_dataset_variables
 from slayer.core.syntax import variable_names
 from slayer.graphql.names import (
+    hop_token,
     TIME_VALUE_FIELD,
     AdjustedName,
     GraphQLNames,
@@ -26,7 +27,7 @@ from slayer.graphql.names import (
     nameable_variable,
 )
 from slayer.core.models import SlayerDataset
-from slayer.core.relationship_walker import OrientedRelationship, canonical_token, provably_to_one
+from slayer.core.relationship_walker import OrientedRelationship, provably_to_one
 from slayer.graphql.members import (
     COUNT,
     Member,
@@ -147,6 +148,8 @@ class DatasetSpec(BaseModel):
     # Each function's fields that its ``where`` and ``orderBy`` inputs leave out for a parameter of their name.
     shadowed: dict[str, set[str]] = Field(default_factory=dict)
     variables: dict[str, Variable] = Field(default_factory=dict)
+    #: Every query variable the dataset declares or reads, a GraphQL client can name it or not.
+    query_variables: set[str] = Field(default_factory=set)
     parameter_descriptions: dict[str, dict[str, str]] = Field(default_factory=dict)
     hops: dict[str, Hop] = Field(default_factory=dict)
     count: Member = Field(default_factory=row_count)
@@ -343,7 +346,9 @@ def _spec(
     returned: dict[str, ReturnedType], granularities: list[CustomGranularity], defined: list[CustomGranularity],
 ) -> DatasetSpec:
     """The dataset's members, functions under ``aggregate`` and relationships, less what GraphQL leaves out."""
-    spec = DatasetSpec(name=dataset.name, description=dataset.description, variables=dataset_variables(dataset))
+    read = extract_dataset_variables(dataset)
+    spec = DatasetSpec(name=dataset.name, description=dataset.description, variables=dataset_variables(dataset),
+                       query_variables={*dataset.query_variables, *read.required, *read.optional})
     for kind, members in (("field", dimensions(dataset, granularities=granularities, defined=defined)),
                           ("metric", saved_metrics(dataset, returned=returned))):
         spec.members.update({m.name: m for m in members if (kind, m.name) not in left_out})
@@ -353,7 +358,7 @@ def _spec(
     _parameters(spec, dataset=dataset, offered=offered)
     spec.shadowed = {fn: fields for fn, fields in shadowed.items() if fn in spec.functions}
     for edge in graphql_hops(dataset, universe=universe, exposed=datasets):
-        token = canonical_token(edge)
+        token = hop_token(edge)
         if ("relationship", token) not in left_out:
             to_one = provably_to_one(edge=edge, target_dataset=datasets[edge.to])
             spec.hops[hop_field_name(edge)] = Hop(token=token, target=edge.to, to_one=to_one,

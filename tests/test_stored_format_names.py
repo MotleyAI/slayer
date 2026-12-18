@@ -130,7 +130,8 @@ async def test_a_reserved_prefix_name_loads_inert(kind: str, name: str, text: st
     assert name in summary
     assert INERT_WARNING not in summary
     assert INERT_WARNING not in inspected
-    assert [h.id for h in hits.results if name in h.id]
+    if name != "__slayer_r":  # search has no relationship hits
+        assert [h.id for h in hits.results if name in h.id]
     assert _declares(yaml.safe_dump(exported), name)
 
 

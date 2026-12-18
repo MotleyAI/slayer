@@ -11,6 +11,7 @@ from slayer.core.granularity import CustomGranularity
 from slayer.core.keys import (
     REGROUP_LEAF_PREFIX,
     AttachedKey,
+    KeyPath,
     display_token,
     MIRRORED_TIME_POINT_OP,
     spelled_key_field,
@@ -255,7 +256,7 @@ def _fragment_display(key: SqlFragmentKey) -> str:
     return text
 
 
-def field_display(path: tuple[str, ...], leaf: str) -> str:
+def field_display(path: KeyPath, leaf: str) -> str:
     """A field reference as written: its path then its leaf."""
     return ".".join((*map(display_token, path), leaf))
 

@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from slayer.core.keys import KeyPath
 from slayer.core.enums import DataType, RelationshipCardinality
 from slayer.core.errors import PopulationInferenceError, SlayerError, UnresolvableDimensionRelationshipError
 from slayer.core.models import DatasetField, DatasetMetric, DatasetRelationship, RelationshipOrigin, SlayerDataset
@@ -424,7 +425,7 @@ def _by_name(*datasets: SlayerDataset) -> dict[str, SlayerDataset]:
     return {d.name: d for d in datasets}
 
 
-def _route(datasets: dict[str, SlayerDataset], *, reader: str, anchor: str) -> tuple[str, ...]:
+def _route(datasets: dict[str, SlayerDataset], *, reader: str, anchor: str) -> KeyPath:
     return anchor_route(reader=datasets[reader], anchor=datasets[anchor], datasets_by_name=datasets).route
 
 

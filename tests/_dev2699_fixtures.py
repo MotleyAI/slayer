@@ -237,10 +237,12 @@ def recorded_mints(door: Callable[..., str]) -> Generator[list[str]]:
         if event == "return" and frame.f_code is code and isinstance(arg, str):
             found.append(arg)
 
+    # Python 3.12+ reaches running threads too; 3.11 only those started in the block.
+    set_threads = getattr(threading, "setprofile_all_threads", threading.setprofile)
     sys.setprofile(profile)
-    threading.setprofile_all_threads(profile)
+    set_threads(profile)
     try:
         yield found
     finally:
-        threading.setprofile_all_threads(prior_threads)
+        set_threads(prior_threads)
         sys.setprofile(prior_sys)

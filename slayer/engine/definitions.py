@@ -4,7 +4,7 @@ own SQL through Mode B), the deprecated field ``sql`` converted, and the runtime
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from typing import Any
+from typing import Any, Literal
 
 import hashlib
 import re
@@ -19,15 +19,16 @@ from slayer.core.errors import AggInFieldError, FieldExpressionError, QueryTypeE
 from slayer.core.field_expression import (
     ExpressionObject, column_reading, dialect_entries, portable_text, running_form, unquoted_identifier,
 )
-from slayer.core.keys import FieldKey, FieldSqlKey, Phase
+from slayer.core.keys import FieldKey, FieldSqlKey, Phase, display_token
+from slayer.core.minting import mint
 from slayer.core.models import (
-    SOURCE_READER_PREFIX,
     DatasetField,
+    FieldRole,
     SlayerDataset,
+    declared_columns,
     is_source_qualifier as _is_source_qualifier,
-    measure_reader_name,
+    reader_base,
     source_reader,
-    source_reader_name,
 )
 from slayer.core.source_measures import MeasureRelation
 from slayer.core.relationship_walker import dataset_field_element, dataset_field_type
@@ -42,11 +43,8 @@ from slayer.sql.ossie_source import measure_relation_of
 from slayer.sql.render.row_expr import render_row_expression
 from slayer.sql.window_detect import holds_window
 
-#: Name prefix of a field filter's windowed column (reserved ``__slayer_`` space).
-WINDOW_FIELD_PREFIX = "__slayer_window_"
-
 __all__ = [
-    "SOURCE_READER_PREFIX", "ColumnTypes", "check_metric_forms", "check_portable_fields", "needs_live_types",
+    "ColumnTypes", "check_metric_forms", "check_portable_fields", "needs_live_types",
     "portable_columns",
     "portable_native", "resolved_dataset", "source_reader",
 ]
@@ -156,11 +154,6 @@ def _dotted(parts: Sequence[str]) -> SqlExpression:
     return exp.Dot.build([exp.column(quals[1], table=quals[0]), *(exp.to_identifier(p) for p in (*quals[2:], leaf))])
 
 
-_READER_PREFIX = "__slayer_column_"
-#: A reader's name in a message, double-quoted or bare.
-_READER_NAME = re.compile(rf'"({_READER_PREFIX}\d+)"|\b({_READER_PREFIX}\d+)\b')
-
-
 class _Translation:
     """One portable definition's references, bound against ``dataset`` with its source columns as typed readers."""
 
@@ -168,23 +161,26 @@ class _Translation:
         self.dataset = dataset
         self.live = live
         self.readers: dict[tuple[str, bool], DatasetField] = {}
+        self._taken = declared_columns(dataset)
 
     def written(self, text: str) -> str:
-        """``text`` with each reader's name as its source column is written."""
+        """``text`` with each reader's name, double-quoted or bare, as its source column is written."""
         columns = {r.name: (c, q) for (c, q), r in self.readers.items()}
+        if not columns:
+            return text
+        names = "|".join(re.escape(n) for n in sorted(columns, key=len, reverse=True))
+        pattern = re.compile(rf'"({names})"|(?<!\w)({names})(?!\w)')
 
         def column(m: re.Match[str]) -> str:
-            name = m.group(1) or m.group(2)
-            if name not in columns:
-                return m.group(0)
-            spelled, quoted = columns[name]
+            spelled, quoted = columns[m.group(1) or m.group(2)]
             return '"' + spelled.replace('"', '""') + '"' if quoted else spelled
-        return _READER_NAME.sub(column, text)
+        return pattern.sub(column, text)
 
     def reader_ref(self, column: str, *, quoted: bool) -> Ref:
         key = (column, quoted)
         if key not in self.readers:
-            name = f"{_READER_PREFIX}{len(self.readers)}"
+            name = mint(f"column_{len(self.readers)}", taken=self._taken)
+            self._taken.add(name)
             self.readers[key] = _reader(self.dataset, name=name, column=column, quoted=quoted, live=self.live)
         return Ref(name=self.readers[key].name)
 
@@ -204,7 +200,7 @@ class _Translation:
         reader = next((r for r in self.readers.values() if r.name == leaf), None)
         if not ref.path and reader is not None:
             return exp.column(exp.to_identifier(reader.physical_name, quoted=reader.physical_quoted))
-        return _dotted((*(ref.path or (self.dataset.name,)), leaf))
+        return _dotted((*map(display_token, ref.path or (self.dataset.name,)), leaf))
 
 
 class _BoundPortable(BaseModel):
@@ -324,16 +320,19 @@ def _metric_readers(dataset: SlayerDataset, *, live: ColumnTypes, ds_type: str |
     relation, a measure reader too per ``AGG(source.column)``."""
     dialect = dialect_for_ds_type(ds_type)
     measured = isinstance(measure_relation_of(dataset, dialect=dialect), MeasureRelation)
-    taken = {c.name for c in dataset.fields}
-    out: dict[str, DatasetField] = {}
+    taken = declared_columns(dataset)
+    out: dict[FieldRole, DatasetField] = {}
     for column, quoted, in_agg in _metric_source_columns(dataset):
-        name = source_reader_name(column, quoted=quoted)
-        names = [name, measure_reader_name(name)] if in_agg and measured else [name]
+        kinds: list[Literal["source", "measure"]] = ["source", "measure"] if in_agg and measured else ["source"]
         exact = column if quoted else dialect.unquoted_identifier(column)
         native = exp.column(exp.to_identifier(exact, quoted=True)).sql(dialect=dialect.sqlglot_name)
-        for reader in names:
-            if reader not in taken and reader not in out:
-                out[reader] = _reader(dataset, name=reader, column=exact, quoted=True, live=live, native=native)
+        for kind in kinds:
+            role = FieldRole(kind=kind, column=column, quoted=quoted)
+            if role in out:
+                continue
+            name = mint(reader_base(kind=kind, column=column, quoted=quoted), taken=taken)
+            taken.add(name)
+            out[role] = _reader(dataset, name=name, column=exact, quoted=True, live=live, native=native).with_role(role)
     return list(out.values())
 
 
@@ -346,14 +345,17 @@ def resolved_dataset(
     check_metric_forms(dataset, ds_type=ds_type)
     fields = [_resolved_field(c, dataset=dataset, datasets=datasets, ds_type=ds_type, live=live)
               for c in dataset.fields]
-    fields = _filter_windows(fields, dataset=dataset.name, dialect=dialect_for_ds_type(ds_type).sqlglot_name)
-    return dataset.model_copy(update={"fields": [*fields, *_metric_readers(dataset, live=live, ds_type=ds_type)]})
+    readers = _metric_readers(dataset, live=live, ds_type=ds_type)
+    fields = _filter_windows(fields, dataset=dataset.name, dialect=dialect_for_ds_type(ds_type).sqlglot_name,
+                             taken=declared_columns(dataset) | {r.name for r in readers})
+    return dataset.model_copy(update={"fields": [*fields, *readers]})
 
 
-def _filter_windows(fields: list[DatasetField], *, dataset: str, dialect: str) -> list[DatasetField]:
+def _filter_windows(fields: list[DatasetField], *, dataset: str, dialect: str, taken: set[str]) -> list[DatasetField]:
     """Each window in a field's ``filter`` read as a windowed column of ``dataset``: a hidden field running it as
     written (the database's own NULL placement), the filter masking on that column."""
     extra: dict[str, DatasetField] = {}
+    taken = set(taken)
     out: list[DatasetField] = []
     for field in fields:
         if not field.filter or not holds_window(field.filter, dialect=dialect):
@@ -364,10 +366,12 @@ def _filter_windows(fields: list[DatasetField], *, dataset: str, dialect: str) -
             if not isinstance(node, exp.Window):
                 return node
             native = node.sql(dialect=dialect)
-            name = WINDOW_FIELD_PREFIX + hashlib.sha256(native.encode()).hexdigest()[:16]
-            extra.setdefault(name, DatasetField.model_construct(name=name, hidden=True).with_native(
-                native, windowed=True))
-            return exp.column(name, table=dataset)
+            if native not in extra:
+                name = mint("window_" + hashlib.sha256(native.encode()).hexdigest()[:16], taken=taken)
+                taken.add(name)
+                extra[native] = DatasetField.model_construct(name=name, hidden=True).with_native(
+                    native, windowed=True).with_role(FieldRole(kind="window"))
+            return exp.column(extra[native].name, table=dataset)
 
         masked = sqlglot.parse_one(field.filter, dialect=dialect).transform(column)
         out.append(field.model_copy(update={"filter": masked.sql(dialect=dialect)}))

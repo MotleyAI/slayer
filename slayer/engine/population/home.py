@@ -11,7 +11,9 @@ from __future__ import annotations
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
 from slayer.core.keys import (
+    KeyPath,
     anchor_token,
+    display_token,
     is_framed_path,
     is_ranked,
     is_reaggregation_key,
@@ -51,7 +53,7 @@ from slayer.ir.prebound import walk_key_path
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.ir.terms import AggregateHome, AggregateHomes, HomeKind, HomelessOperand, RowExpressionHome
 
-Path = Tuple[str, ...]
+Path = KeyPath
 
 
 def _longest_common_prefix(paths: List[Path]) -> Path:
@@ -412,16 +414,16 @@ def _crossing(*, root: SlayerDataset, path: Path, universe: Dict[str, SlayerData
     """Whether ``path`` crosses a provably fanning hop, and its first hop neither provably to-one nor fanning."""
     chain = follow(root=root, path=path, datasets_by_name=universe)
     if chain is None:
-        return False, path[0] if path else None
+        return False, display_token(path[0]) if path else None
     fans = False
     for token, edge in zip(path, chain):
         target = universe.get(edge.to)
         if target is None:
-            return fans, token
+            return fans, display_token(token)
         if provably_to_one(edge=edge, target_dataset=target):
             continue
         if not provably_fans(edge=edge, target_dataset=target):
-            return fans, token
+            return fans, display_token(token)
         fans = True
     return fans, None
 
@@ -433,7 +435,7 @@ def _operand_display(key: ValueKey, *, host_dataset: SlayerDataset) -> str:
 
 
 def _first_unsafe_hop(*, root: SlayerDataset, path: Path, universe: Dict[str, SlayerDataset]) -> Optional[str]:
-    return next((path[i - 1] for i in range(1, len(path) + 1)
+    return next((display_token(path[i - 1]) for i in range(1, len(path) + 1)
                  if not safe_reachable(root=root, path=path[:i], datasets_by_name=universe)), None)
 
 
@@ -483,7 +485,7 @@ def population_crossing(
         )
         if closure is None:
             return key_display(leaf), None
-        hop = next((p[-1] for p in closure
+        hop = next((display_token(p[-1]) for p in closure
                     if p and not safe_reachable(root=population, path=p, datasets_by_name=universe)
                     and not _crosses_unrelated(root=population, path=p, datasets_by_name=universe)), None)
         if hop is not None:

@@ -13,6 +13,7 @@ from typing import AbstractSet, Any, Callable, Dict, Hashable, List, Mapping, No
 
 from pydantic import BaseModel, Field
 
+from slayer.core.minting import mint
 from slayer.core.errors import QueryBackedCycleError
 from slayer.core.names import match_name
 from slayer.core.relationship_walker import observe_traversals
@@ -40,7 +41,6 @@ from slayer.engine.joined import (
 from slayer.engine.normalization import normalize_query
 from slayer.engine.cardinality.unrelated import stamp_unrelated
 from slayer.engine.stage_ordering import (
-    JOINED_PREFIX,
     localize_stages,
     stage_sibling_reads,
     stages_in_read_order,
@@ -352,7 +352,9 @@ class _StagePlanner:
                 self.ensure(name, chain=chain, explicit=True)
         extended = apply_query_extensions(query=query, bundle=self.bundle)
         index = sum(1 for p in self.state.planned if p.relation is not None and p.relation.kind == "joined")
-        name = f"{JOINED_PREFIX}{index}"
+        taken = {*self.bundle.datasets_by_name, *self.bundle.query_backed, *self.state.schemas, *self.state.displays}
+        name = mint(f"joined_{index}", taken=taken)
+        taken.add(name)
 
         def lookup(operand: str) -> Optional[SlayerDataset]:
             if operand in self.state.schemas:
@@ -362,7 +364,8 @@ class _StagePlanner:
             return extended.datasets_by_name.get(operand)
 
         joined = joined_population(
-            relation=relation, name=name, alias_names=lambda alias: f"{name}__{alias}", lookup=lookup,
+            relation=relation, name=name, alias_names=lambda alias: mint(f"joined_{index}__{alias}", taken=taken),
+            lookup=lookup,
             sibling=lambda operand: operand in self.state.schemas, bundle=extended, data_source=self.data_source,
         )
         self.state.planned.extend(joined.planned)
@@ -385,7 +388,8 @@ class _StagePlanner:
                     self.state.displays[name].name if name in self.state.displays else name, scope_kind="set query",
                     scope_summary=f"an input names another entry of the query list ({', '.join(spelled) or 'none'})")
             schemas.append(schema)
-        relation = f"{query.name}__set" if query.name else "__slayer_set"
+        relation = f"{query.name}__set" if query.name else mint("set", taken={
+            *self.bundle.datasets_by_name, *self.bundle.query_backed, *self.state.schemas, *self.state.displays})
         public = [[f for f in s.fields if not f.hidden] for s in schemas]
         types = _set_types(query, fields=public, null_only=[self._null_fields(s) for s in schemas])
         fields = [f.model_copy(update={"datatype": t, "granularity": f.granularity if all(
@@ -698,7 +702,8 @@ class _StagePlanner:
         self, name: str, *, dataset: SlayerDataset, chain: Tuple[str, ...], context: Dict[str, Any],
     ) -> None:
         stored = topologically_order_stages(list(dataset.source_queries or []))
-        stages, displays = localize_stages(stored, dataset=name)
+        stages, displays = localize_stages(stored, dataset=name, identities=self.bundle.stored_identities.get(name),
+                                           taken={*self.bundle.datasets_by_name, *self.bundle.query_backed})
         self.state.displays.update(displays)
         record = _Splice(
             dataset=name, context=context, identities=[q.name for q in stages if q.name],

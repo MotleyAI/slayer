@@ -1858,8 +1858,8 @@ class StorageBackend(ABC):
                            if read is not held and name not in index.upgraded]
         index.failures.extend(failures)
         _adopt_standalone(index, standalone=standalone, data_source=data_source)
-        index.ignored += [Ignored(kind="dataset_document", name=file, reason="no semantic model references it from "
-                                  "its datasets") for file in layout.datasets if file not in layout.referenced]
+        index.ignored += [Ignored(name=file, reason="no semantic model references it from its datasets")
+                          for file in layout.datasets if file not in layout.referenced]
         read = await self._qualify_document_stages(index)
         if read is not None:
             cache[data_source] = (folder, key, read, index)
@@ -1868,22 +1868,19 @@ class StorageBackend(ABC):
         return index
 
     def _warn_ignored(self, data_source: str, ignored: list[Ignored]) -> None:
-        """One structured warning per entity loaded inert, per storage instance."""
+        """One structured warning per ignored dataset document, per storage instance."""
         for item in ignored:
-            if _mark_shown(self, "_ignored_warned", (data_source, item.kind, item.dataset, item.name)):
-                reason = item.reason if item.kind == "dataset_document" else item.message()
+            if _mark_shown(self, "_ignored_warned", (data_source, item.name)):
                 warnings.warn(SlayerIgnoredStoredEntityWarning(IgnoredStoredEntityWarning(
-                    entity_kind=item.kind, data_source=data_source, name=item.name, reason=reason)),  # type: ignore[arg-type]
-                    stacklevel=outside_stacklevel())
+                    data_source=data_source, name=item.name, reason=item.reason)), stacklevel=outside_stacklevel())
 
     async def ignored_entities(self, data_source: str) -> list[str]:
-        """Why each entity of ``data_source`` SLayer keeps as written but does not load is ignored."""
+        """Why each dataset document of ``data_source`` SLayer keeps as written but does not load is ignored."""
         if not self._supports_stored_format() and not self._supports_semantic_models():
             return []
         index = await self._document_index(data_source)
-        return [IgnoredStoredEntityWarning(entity_kind=i.kind, data_source=data_source, name=i.name,  # type: ignore[arg-type]
-                                           reason=i.reason if i.kind == "dataset_document" else i.message()
-                                           ).human_message() for i in index.ignored]
+        return [IgnoredStoredEntityWarning(data_source=data_source, name=i.name, reason=i.reason).human_message()
+                for i in index.ignored]
 
     def _unsupported(self) -> SemanticModelsUnsupportedError:
         return SemanticModelsUnsupportedError(backend=type(self).__name__)
@@ -2971,6 +2968,10 @@ class StorageBackend(ABC):
     @abstractmethod
     async def _list_all_dataset_identities(self) -> list[tuple[str, str]]:
         """Every saved ``(data_source, name)`` pair (backends pick the cheapest enumeration)."""
+
+    async def dataset_names(self) -> set[str]:
+        """Every saved dataset's name, in any datasource."""
+        return {name for _, name in await self._list_all_dataset_identities()}
 
     @abstractmethod
     async def get_dataset(

@@ -64,6 +64,7 @@ from slayer.core.errors import (
 from slayer.core.granularity import CustomGranularity, Granularity, nests_into, unknown_granularity_message
 from slayer.core.window_duration import parse_window_duration
 from slayer.core.keys import (
+    Hop,
     Phase,
     filters_rows,
     is_row_leaf,
@@ -1128,7 +1129,10 @@ def _unrelated_read_remedy(field: ValueKey, *, ref: str, population: SlayerDatas
     aggregate = f"Aggregate it, e.g. max({ref})."
     if not isinstance(field, (FieldKey, FieldSqlKey)):
         return aggregate
-    flat = peek_dataset_field(dataset=population, name="__".join((*field_path(field), field_leaf(field))))
+    path = field_path(field)
+    if any(isinstance(t, Hop) for t in path):
+        return aggregate
+    flat = peek_dataset_field(dataset=population, name="__".join((*map(display_token, path), field_leaf(field))))
     if flat is None:
         return aggregate
     return f"Read the population's field {flat.name!r}, or aggregate it, e.g. max({ref})."
@@ -2655,7 +2659,7 @@ def _check_window_operands(k: WindowKey, *, grain: Grain, root: Optional[str], w
 def _window_operand_display(c: ValueKey, *, root: Optional[str]) -> str:
     """``c`` spelled from its anchor, else qualified by the query root."""
     if isinstance(c, (FieldKey, FieldSqlKey)) and c.anchor is not None:
-        return ".".join((*c.anchor, field_leaf(c)))
+        return ".".join((*map(display_token, c.anchor), field_leaf(c)))
     if root is not None and isinstance(c, (FieldKey, FieldSqlKey)) and not c.path:
         return f"{root}.{dotted_key_display(c)}"
     return dotted_key_display(c)

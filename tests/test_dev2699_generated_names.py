@@ -14,6 +14,7 @@ import pytest
 
 from slayer.core.enums import DataType
 from slayer.core.models import DatasetField, SlayerDataset
+from slayer.core.query import SlayerQuery
 from tests._dev2699_fixtures import (
     BACKENDS,
     DOOR,
@@ -168,7 +169,7 @@ async def test_datasets_named_like_generated_identities(backend: str) -> None:
     lists = backend == "duckdb"
     named = [regions_dataset(STAGE), *([regions_dataset(LIST_CHILD)] if lists else [])]
     count = "count(facts.tags.*)" if lists else "count(facts.*)"
-    stages = [{"name": "s", "population": "facts", "dimensions": ["facts.grp"],
+    stages: list[SlayerQuery | dict[Any, Any]] = [{"name": "s", "population": "facts", "dimensions": ["facts.grp"],
                "metrics": [{"metric": count, "alias": "n"}]},
               {"population": "s", "metrics": [{"metric": "sum(s.n)", "alias": "t"}]}]
     async with engine_over(backend, [facts_dataset(declared=False, backend=backend), *named]) as eng:
@@ -219,17 +220,17 @@ def _corpus(backend: str) -> dict[str, Any]:
         "window-field": {"population": "facts", "dimensions": ["facts.id", "facts.running"]},
         "mask-field": {"population": "orders", "dimensions": ["orders.status"],
                        "metrics": [{"metric": "sum(orders.amount)", "alias": "s"}], "filters": ["orders.amount > 60"]},
-        "regroup-cell": {"population": "orders", "dimensions": [{
-            "field": "CASE WHEN sum(orders.amount, partition_by=orders.status) > 250 THEN 'big' ELSE 'small' END",
-            "alias": "band"}], "metrics": [{"metric": "count(orders.*)", "alias": "n"}]},
+        "regroup-cell": {"population": "orders", "dimensions": ["customers.region"], "to_many_handling": "associate",
+                         "metrics": [{"metric": "avg(sum(orders.amount, partition_by=orders.status))", "alias": "a"}]},
         "source-reader": {"population": "facts", "metrics": ["facts.src_total"]},
         "portable-reader": {"population": "facts", "dimensions": ["facts.id", "facts.doubled"]},
         "stage": [{"name": "s", "population": "facts", "dimensions": ["facts.grp"],
                    "metrics": [{"metric": "count(facts.*)", "alias": "n"}]},
                   {"population": "s", "metrics": [{"metric": "sum(s.n)", "alias": "t"}]}],
-        "window-columns": {"population": "orders",
-                           "time_dimensions": [{"field": "orders.ordered_at", "granularity": "month"}],
-                           "metrics": [{"metric": "cumsum(sum(orders.amount))", "alias": "c"}]},
+        "window-columns": {"population": "orders", "distinct_dimension_values": False, "filters": ["orders.amount > 60"],
+                           "dimensions": [{"field": "orders.order_id", "alias": "id"},
+                                          {"field": "LAG(LAG(orders.amount) OVER (ORDER BY orders.order_id)) "
+                                                    "OVER (ORDER BY orders.order_id)", "alias": "v0"}]},
         "spine": {"time_dimensions": [{"field": "time_spine.timestamp", "granularity": "month",
                                        "date_range": ["2025-01-01", "2025-04-30"]}],
                   "metrics": [{"metric": "sum(orders.amount)", "alias": "o"}]},

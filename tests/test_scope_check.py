@@ -578,7 +578,8 @@ FROM (
 
 class TestSpellingMismatch:
     def test_a_quoted_definition_read_unquoted_is_a_leak_on_snowflake(self) -> None:
-        result = check_scope_closed(SQL_WINDOW_LAYER.format(read="__slayer_w_0"), dialect="snowflake")
+        result = check_scope_closed(SQL_WINDOW_LAYER.format(read="__slayer_w_0"), dialect="snowflake",
+                                    minted_columns=frozenset({"__slayer_w_0"}))
         assert [leak.kind for leak in result.leaks] == ["unprojected_column"]
 
     def test_a_quoted_definition_read_quoted_is_closed_on_snowflake(self) -> None:
@@ -713,9 +714,10 @@ def _alike(dialect: str, d: str, r: str) -> bool:
     return rule(*_spelled(d)) == rule(*_spelled(r))
 
 
-def _verdicts(template: str, spellings: list[str], dialect: str) -> dict[tuple[str, str], bool]:
+def _verdicts(template: str, spellings: list[str], dialect: str,
+              minted: frozenset[str] = frozenset()) -> dict[tuple[str, str], bool]:
     return {(d, r): check_scope_closed(sqlglot.transpile(template.format(d=d, r=r), read="duckdb", write=dialect)[0],
-                                       dialect=dialect).closed
+                                       dialect=dialect, minted_columns=minted).closed
             for d, r in _pairs(spellings, dialect)}
 
 
@@ -724,7 +726,8 @@ class TestDialectResolution:
     def test_a_reference_resolves_as_the_database_resolves_it(self, form: str, dialect: str) -> None:
         template, spellings, _ = FORMS[form]
         want = {(d, r): _alike(dialect, d, r) for d, r in _pairs(spellings, dialect)}
-        assert _verdicts(template, spellings, dialect) == want
+        minted = frozenset({"__slayer_w_0"}) if form == "star_reserved" else frozenset()
+        assert _verdicts(template, spellings, dialect, minted) == want
 
     @pytest.mark.parametrize("dialect", STAR_EXCEPT_DIALECTS)
     def test_a_star_excludes_a_name_as_the_database_resolves_it(self, dialect: str) -> None:

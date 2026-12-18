@@ -12,6 +12,8 @@ from typing import Dict, Iterable, Iterator, List, Optional, Tuple, TypeVar
 from pydantic import BaseModel
 
 from slayer.core.keys import (
+    display_token,
+    KeyPath,
     AggregateKey,
     StarKey,
     TransformKey,
@@ -47,7 +49,7 @@ __all__ = [
 _KeyT = TypeVar("_KeyT", bound=ValueKey)
 
 #: An aggregation's frame and its home's path from it.
-Frame = Tuple[SlayerDataset, Tuple[str, ...]]
+Frame = Tuple[SlayerDataset, KeyPath]
 
 
 class ReadNotice(BaseModel):
@@ -72,13 +74,13 @@ def collect_read_notices() -> Generator[Dict[Tuple[str, str], ReadNotice], None,
         _read_notices.reset(token)
 
 
-def anchored_spelling(key: FieldKey | FieldSqlKey, *, reader: SlayerDataset) -> Tuple[str, ...]:
+def anchored_spelling(key: FieldKey | FieldSqlKey, *, reader: SlayerDataset) -> KeyPath:
     """A reference's anchor name and canonical route (Principle 1), read by ``reader``."""
     return key.anchor if key.anchor is not None else (reader.name, *key.path)
 
 
 def home_frame(
-    home_path: Tuple[str, ...], *, host: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
+    home_path: KeyPath, *, host: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
 ) -> Optional[Frame]:
     """The frame an aggregation homed at ``home_path`` (from ``host``) is read from, and the home's path from it."""
     framed = token_anchor(home_path[0]) if home_path else None
@@ -114,7 +116,7 @@ def _read_leaf(
 
 def _read_through_frame(
     r: FieldKey | FieldSqlKey, *, home: SlayerDataset, host: SlayerDataset, anchor: SlayerDataset,
-    spelling: Tuple[str, ...], frame: Optional[Frame], datasets_by_name: Dict[str, SlayerDataset],
+    spelling: KeyPath, frame: Optional[Frame], datasets_by_name: Dict[str, SlayerDataset],
 ) -> Optional[ValueKey]:
     """``r``, anchored away from the home and the spine, read by ``frame`` and reached back from the home; the home's
     own route where no relationship path leads back to the frame."""
@@ -146,7 +148,7 @@ def _home_chain(frame: Frame, datasets_by_name: Dict[str, SlayerDataset]) -> Opt
 
 
 def _read_back_by_tokens(
-    r: FieldKey | FieldSqlKey, *, frame: Frame, spelling: Tuple[str, ...], datasets_by_name: Dict[str, SlayerDataset],
+    r: FieldKey | FieldSqlKey, *, frame: Frame, spelling: KeyPath, datasets_by_name: Dict[str, SlayerDataset],
 ) -> ValueKey:
     """``r`` anchored at a frame the home is not reached from by relationships alone: back along the source's written
     path to the frame, then forward; a reference at or beyond the home reads the home row itself."""
@@ -167,7 +169,7 @@ class _FrameAmbiguity(UnresolvableDimensionRelationshipError):
 
 
 def _read_own(
-    r: FieldKey | FieldSqlKey, *, home: SlayerDataset, anchor: SlayerDataset, spelling: Tuple[str, ...],
+    r: FieldKey | FieldSqlKey, *, home: SlayerDataset, anchor: SlayerDataset, spelling: KeyPath,
     datasets_by_name: Dict[str, SlayerDataset],
 ) -> Optional[ValueKey]:
     """``r`` read by ``home``'s own route to its anchor."""
@@ -176,9 +178,9 @@ def _read_own(
 
 
 def _own_route(
-    home: SlayerDataset, *, anchor: SlayerDataset, spelling: Tuple[str, ...], leaf: str,
+    home: SlayerDataset, *, anchor: SlayerDataset, spelling: KeyPath, leaf: str,
     datasets_by_name: Dict[str, SlayerDataset],
-) -> Optional[Tuple[str, ...]]:
+) -> Optional[KeyPath]:
     reached = anchor_route(reader=home, anchor=anchor, datasets_by_name=datasets_by_name, rest=(*spelling[1:], leaf))
     if reached.unrelated and anchor.name not in home.unrelated_datasets:
         return None
@@ -186,15 +188,16 @@ def _own_route(
 
 
 def _anchor_of(
-    spelling: Tuple[str, ...], *, host: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
+    spelling: KeyPath, *, host: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
 ) -> Optional[SlayerDataset]:
-    return host if spelling[0] == host.name else datasets_by_name.get(spelling[0])
+    head = spelling[0]
+    return host if head == host.name else datasets_by_name.get(head) if isinstance(head, str) else None
 
 
 def _back_then_forward(
-    reader: SlayerDataset, *, back: List[OrientedRelationship], forward: Tuple[str, ...],
+    reader: SlayerDataset, *, back: List[OrientedRelationship], forward: KeyPath,
     datasets_by_name: Dict[str, SlayerDataset],
-) -> Tuple[Tuple[str, ...], int]:
+) -> Tuple[KeyPath, int]:
     """The path from the home (reached from ``reader`` by ``back``) to what ``reader`` reaches by ``forward``, and how
     many of its hops walk back: the home row when ``forward`` passes through the home, else back to the last shared
     relationship (in orientation) whose reverse is provably to-one, then forward (``a.b.a ≡ a``)."""
@@ -216,7 +219,7 @@ def _back_to_one(edge: OrientedRelationship, datasets_by_name: Dict[str, SlayerD
 
 def _announce(
     r: FieldKey | FieldSqlKey, *, home: SlayerDataset, host: SlayerDataset, anchor: SlayerDataset,
-    spelling: Tuple[str, ...], path: Tuple[str, ...], back_hops: int, frame: Frame,
+    spelling: KeyPath, path: KeyPath, back_hops: int, frame: Frame,
     datasets_by_name: Dict[str, SlayerDataset],
 ) -> None:
     """Record the notice of a reading whose former path (the home's own route, or the full back-read of a reference
@@ -232,7 +235,7 @@ def _announce(
         if route[:len(home_path)] == home_path:
             return
         chain = follow(root=reader, path=home_path, datasets_by_name=datasets_by_name) or []
-        former: Optional[Tuple[str, ...]] = (*(reverse_token(e) for e in reversed(chain)), *route)
+        former: Optional[KeyPath] = (*(reverse_token(e) for e in reversed(chain)), *route)
         former_back = len(chain)
     else:
         try:
@@ -245,7 +248,7 @@ def _announce(
     then = follow(root=home, path=former, datasets_by_name=datasets_by_name)
     if now is None or then is None or one_path(Route(edges=tuple(now)), Route(edges=tuple(then))):
         return
-    reference = ".".join((*spelling, leaf))
+    reference = ".".join((*map(display_token, spelling), leaf))
     path_text, former_text = _path_text(home, now, back=back_hops), _path_text(home, then, back=former_back)
     message = scheduled_notice(
         f"An aggregation over {home.spelling!r} reads `{reference}` along {path_text}, through {reader.spelling!r}, "
@@ -269,7 +272,7 @@ def _path_text(home: SlayerDataset, chain: List[OrientedRelationship], *, back: 
 
 def product_anchors(
     keys: Iterable[ValueKey], *, home: SlayerDataset, host: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
-    path: Optional[Tuple[str, ...]] = None,
+    path: Optional[KeyPath] = None,
 ) -> frozenset[str]:
     """The anchors of ``keys``' references that ``home`` (homed at ``path`` from ``host``) meets only as a product
     (semantics Axiom 3.1)."""
@@ -300,7 +303,7 @@ def _product_anchor(
 
 
 def _frame_of(
-    path: Optional[Tuple[str, ...]], *, home: SlayerDataset, host: SlayerDataset,
+    path: Optional[KeyPath], *, home: SlayerDataset, host: SlayerDataset,
     datasets_by_name: Dict[str, SlayerDataset],
 ) -> Optional[Frame]:
     """The frame of an aggregation homed at ``path`` from ``host``; ``None`` across a product hop or without a path."""
@@ -319,7 +322,7 @@ def reads_the_spine(key: ValueKey, *, host: SlayerDataset, datasets_by_name: Dic
 
 def _spine_route(
     home: SlayerDataset, *, datasets_by_name: Dict[str, SlayerDataset], leaf: str, fanning: bool = False,
-) -> Optional[Tuple[str, ...]]:
+) -> Optional[KeyPath]:
     """``home``'s route to the spine (across its nearest fanning axis when ``fanning``); equal-length routes fail
     spelled from the spine."""
     hops = [e for e in neighbors(dataset=home, datasets_by_name=datasets_by_name)
@@ -392,7 +395,7 @@ def home_read(
 
 def home_reach(
     key: _KeyT, *, home: SlayerDataset, host: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
-    path: Optional[Tuple[str, ...]] = None, fanning: bool = False, source: Optional[ValueKey] = None,
+    path: Optional[KeyPath] = None, fanning: bool = False, source: Optional[ValueKey] = None,
 ) -> Optional[_KeyT]:
     """``key`` as ``home`` (homed at ``path`` from ``host``) reaches it, its axis hops lowered: the one reading of what
     a home determines or associates (semantics Axiom 12.3). A home met across a product hop shares no frame with the

@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from pydantic import BaseModel, ConfigDict
 
+from slayer.core.keys import KeyPath
 from slayer.core.enums import DataType, stored_datatype
 from slayer.core.errors import AmbiguousReferenceError, UnconvertibleStoredQueryError
 from slayer.core.models import SlayerDataset
@@ -187,7 +188,7 @@ class _Stage:
                 raise UnconvertibleStoredQueryError(f"an extension relationship of {owner!r} keyed on an extension field")
 
     # -- resolution ----------------------------------------------------------
-    def _hit(self, ref: Any, *, root: Optional[SlayerDataset]) -> Optional[Tuple[Tuple[str, ...], Key]]:
+    def _hit(self, ref: Any, *, root: Optional[SlayerDataset]) -> Optional[Tuple[KeyPath, Key]]:
         """The qualifying path and extension field a reference resolves to; ``None`` for anything else."""
         parts, quoted = _parts(ref), _quoting(ref)
         hops, leaf = tuple(parts[:-1]), parts[-1]

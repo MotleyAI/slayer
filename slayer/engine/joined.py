@@ -65,7 +65,7 @@ def _identity_field(name: str) -> DatasetField:
 
 def _readable(dataset: SlayerDataset) -> List[DatasetField]:
     """The fields of ``dataset`` a joined relation projects: all but internal ones and an alias's identity."""
-    return [f for f in dataset.fields if not f.name.startswith("__slayer_") and f.name != dataset.alias_key]
+    return [f for f in dataset.fields if f.role is None and f.name != dataset.alias_key]
 
 
 class _Builder:

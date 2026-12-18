@@ -159,11 +159,8 @@ A valid document can hold entities SLayer cannot evaluate yet:
 
 Such an entity loads with a warning shown by `inspect`, `datasets_summary`, search and the import report.
 
-Names are stored as written, any non-empty string, and load live: a reference double-quotes a name that is not a
-regular identifier (`"My Orders"."Order Total"`). A dataset, field, metric or relationship whose name starts with the
-reserved `__slayer_` loads inert: no query reads it, search
-does not list it, an `ignored_stored_entity` warning names it, `inspect` and `datasets_summary` show it, and its text
-round-trips through every save and export. SLayer refuses to author such a name. A query reading it fails with a typed error naming the entity and the reason; nothing else is affected. SLayer refuses to author such an entity itself.
+Names are stored as written, any non-empty string (one starting with `__slayer_` included), and load live: a
+reference double-quotes a name that is not a regular identifier (`"My Orders"."Order Total"`).
 
 A query without a population whose metrics read no dataset (`NOW()`) fails with `NoRowSourceError`.
 

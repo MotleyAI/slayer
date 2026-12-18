@@ -40,7 +40,9 @@ from slayer.cube.models import (
     CubeView,
     CubeViewCubeRef,
 )
-from slayer.cube.refs import CubeSql, ForeignRef, JoinSide, classify_cube_refs, parse_join_keys, translate_cube_refs
+from slayer.cube.refs import (
+    CubeSql, ForeignRef, JoinSide, MarkerPrefixes, classify_cube_refs, parse_join_keys, translate_cube_refs,
+)
 from slayer.cube.report import (
     CubeConversionIssue,
     CubeConversionReport,
@@ -310,6 +312,8 @@ class _CubeBuild(BaseModel):
     primary_key: list[str] = Field(default_factory=list)
     metrics: list[DatasetMetric] = Field(default_factory=list)
     info: dict[str, _MeasureInfo] = Field(default_factory=dict)
+    #: The prefixes of its markers, none beginning a word of the cube's SQL.
+    prefixes: MarkerPrefixes
     markers: dict[str, str] = Field(default_factory=dict)  # marker -> source member
     foreign: dict[str, ForeignRef] = Field(default_factory=dict)  # marker -> a joined cube's physical column
     foreign_sql: dict[str, str] = Field(default_factory=dict)  # marker -> `other.column`
@@ -451,6 +455,7 @@ class CubeToSlayerConverter:
         meta, unmapped = self._build_meta_and_unmapped(cube, refs, report)
         dims, measure_names, segment_names = self._reserve_names(cube)
         build = _CubeBuild(cube=cube, names=_Names(), emitted={**segment_names, **measure_names, **dims},
+                           prefixes=MarkerPrefixes.of(cube.model_dump_json()),
                            measure_names=measure_names, segment_names=segment_names, source=source, meta=meta,
                            unmapped=unmapped, fp_refs=refs, fp_required=self._active_required)
         build.names.used.update([*dims.values(), *measure_names.values(), *segment_names.values()])
@@ -749,7 +754,7 @@ class CubeToSlayerConverter:
 
     def _refs(self, build: _CubeBuild, text: str) -> CubeSql:
         """``text``'s Cube refs classified, its markers recorded on ``build``."""
-        found = classify_cube_refs(text, cube=build.cube.name, members=build.emitted,
+        found = classify_cube_refs(text, cube=build.cube.name, members=build.emitted, prefixes=build.prefixes,
                                    start=len(build.markers) + len(build.foreign))
         build.markers.update(found.members)
         build.foreign.update(found.foreign)

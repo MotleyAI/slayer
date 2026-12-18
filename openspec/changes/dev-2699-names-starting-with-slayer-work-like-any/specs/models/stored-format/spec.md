@@ -13,7 +13,7 @@ Every name SHALL be stored exactly as written, as any non-empty string, with no 
 
 #### Scenario: A reserved-prefix name loads inert
 - **WHEN** an Ossie document declares a dataset `__slayer_ds`, a field `__slayer_x`, a metric `__slayer_m` and a relationship `__slayer_r`
-- **THEN** the document loads with no warning, `inspect` and `datasets_summary` show no warning for any of them, search lists them, a query of `sum(orders.__slayer_x)` succeeds, and exporting reproduces each name unchanged
+- **THEN** the document loads with no warning, `inspect` and `datasets_summary` show no warning for any of them, search lists the dataset, field and metric, a query of `sum(orders.__slayer_x)` succeeds, and exporting reproduces each name unchanged
 
 #### Scenario: Authoring a reserved-prefix name is refused
 - **WHEN** a dataset tool adds a field named `__slayer_x`, a metric named `__slayer_m` and a relationship named `__slayer_r`, and a dataset named `__slayer_ds` is saved

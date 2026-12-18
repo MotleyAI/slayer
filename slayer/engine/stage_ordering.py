@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import AbstractSet, Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Set, Tuple
 
+from slayer.core.minting import mint
 from slayer.core.names import match_name
 from slayer.core.models import DatasetRelationship, SlayerDataset
 from slayer.core.query import (
@@ -19,11 +20,8 @@ from slayer.core.relationship_walker import resolve_hop
 from slayer.core.scope import StageDisplay
 from slayer.engine.extensions import extend_datasets, query_reference_parts, query_references
 
-#: Minted identity prefixes; dataset names never carry them (``__slayer_`` is reserved).
-USER_STAGE_PREFIX = "__slayer_stage_"
-SPLICED_STAGE_PREFIX = "__slayer_qb__"
-#: A joined population's relation; its aliases' rows append ``__<alias>``.
-JOINED_PREFIX = "__slayer_joined_"
+#: A stage identity's prefix where no dataset takes it.
+USER_STAGE_PREFIX = mint("stage_", taken=())
 
 
 def stage_sibling_reads(
@@ -131,11 +129,16 @@ def _written_names(
     return out
 
 
-def stage_identity(*, name: str, dataset: Optional[str] = None) -> str:
-    """The minted identity of stage ``name`` (of stored query-backed ``dataset``, if spliced)."""
-    if dataset is None:
-        return f"{USER_STAGE_PREFIX}{name}"
-    return f"{SPLICED_STAGE_PREFIX}{dataset}__{name}"
+def stage_identities(names: Iterable[str], *, dataset: Optional[str] = None,
+                     taken: AbstractSet[str] = frozenset()) -> Dict[str, str]:
+    """The minted identity of each stage of ``names`` (of stored query-backed ``dataset``, if spliced): distinct from
+    ``taken`` (the dataset names the statement can meet) and from each other."""
+    out: Dict[str, str] = {}
+    used = set(taken)
+    for name in names:
+        out[name] = mint(f"stage_{name}" if dataset is None else f"qb__{dataset}__{name}", taken=used)
+        used.add(out[name])
+    return out
 
 
 def _respelled(name: str, rename: Dict[str, str]) -> str:
@@ -188,16 +191,20 @@ def with_sets(queries: List[SlayerQuery], sets: "Mapping[Optional[str], SetQuery
 
 
 def localize_stages(
-    queries: "List[SlayerQuery | SetQuery]", *, dataset: Optional[str] = None,
+    queries: "List[SlayerQuery | SetQuery]", *, dataset: Optional[str] = None, taken: AbstractSet[str] = frozenset(),
+    identities: Optional[Mapping[str, str]] = None,
 ) -> "Tuple[List[SlayerQuery | SetQuery], Dict[str, StageDisplay]]":
-    """Give every named non-root stage a minted identity and respell the references the
+    """Give every named non-root stage a minted identity (``identities``' when given, else distinct from ``taken``)
+    and respell the references the
     list itself writes (sources, extended datasets, extension relationship targets); stored
     definitions are untouched. Under ``dataset`` (a spliced stored query-backed dataset)
     the final stage takes the dataset's name. Returns the stages and ``{identity: display}``."""
     if not queries:
         return [], {}
     rest, root = queries[:-1], queries[-1]
-    rename = {q.name: stage_identity(name=q.name, dataset=dataset) for q in rest if q.name}
+    names = [q.name for q in rest if q.name]
+    rename = ({n: identities[n] for n in names} if identities is not None and all(n in identities for n in names)
+              else stage_identities(names, dataset=dataset, taken=taken))
     displays = {ident: StageDisplay(name=name, dataset=dataset) for name, ident in rename.items()}
     out: "List[SlayerQuery | SetQuery]" = []
     for q in queries:
@@ -395,14 +402,12 @@ def stages_by_name(queries: List[Any]) -> Dict[str, Any]:
 
 
 __all__ = [
-    "JOINED_PREFIX",
-    "SPLICED_STAGE_PREFIX",
     "USER_STAGE_PREFIX",
     "hop_reads",
     "localize_stages",
     "set_stand_ins",
     "with_sets",
-    "stage_identity",
+    "stage_identities",
     "stage_sibling_reads",
     "stages_by_name",
     "stages_in_read_order",

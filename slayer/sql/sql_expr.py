@@ -34,6 +34,8 @@ from typing import Optional
 import sqlglot
 from sqlglot import exp
 
+from slayer.core.names import text_words
+from slayer.core.minting import mint
 from slayer.core.enums import DataType
 from slayer.sql.dialects import get_dialect
 from slayer.sql.dialects.base import cast_target, cast_type_of
@@ -60,7 +62,7 @@ def _parse_inner(text: str, *, dialect: Optional[str]) -> exp.Expression:
     form handles both predicates and expressions uniformly.
     """
     try:
-        select = sqlglot.parse_one(f"SELECT ({text}) AS __slayer_inner__", dialect=dialect)
+        select = sqlglot.parse_one(f"SELECT ({text}) AS {mint('inner__', taken=text_words(text))}", dialect=dialect)
     except Exception as e:
         raise ValueError(f"Invalid Mode-A SQL expression {text!r}: {e}")
     expressions = select.args.get("expressions") or []

@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, InstanceOf
 from sqlglot import exp
 from sqlglot.expressions.core import Expression
 
+from slayer.core.keys import display_token, KeyPath
 from slayer.core.enums import DataType
 from slayer.core.models import DatasetField, SlayerDataset
 from slayer.core.time_spine import is_spine
@@ -55,7 +56,7 @@ class ReadSite(_SharedOnCopy):
     dataset: InstanceOf[SlayerDataset]
     field: Optional[InstanceOf[DatasetField]] = None
     column: str
-    path: tuple[str, ...] = ()
+    path: KeyPath = ()
     context: Context = VALUE
     #: Without a zone, an instant read here reads as the dialect's naive type (not inside a definition or a key).
     reads_naive: bool = True
@@ -93,7 +94,7 @@ def _warn_undeclared(site: ReadSite, *, zone: str) -> None:
     name = site.field.name if site.field is not None else site.column
     key = (site.dataset.name, name, site.path)
     if sink is not None and key not in sink:
-        sink[key] = TimeZoneUndeclaredWarning(dataset=site.dataset.name, field=name, path=list(site.path),
+        sink[key] = TimeZoneUndeclaredWarning(dataset=site.dataset.name, field=name, path=list(map(display_token, site.path)),
                                               time_zone=zone)
 
 
