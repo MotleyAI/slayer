@@ -19,13 +19,15 @@ from slayer.engine.query_engine import SlayerQueryEngine
 from tests._dev2446_required_manifest import NO_REGEX, ROWS, Row
 from tests._dev2501_fixtures import self_join
 from tests._ossie_gate import mark_cell, multiset_problem, selected_servers
-from tests._ossie_gate_fixtures import Table, layer1_engine, mixed_case_engine, odd_names_engine, query_engine
+from tests._ossie_gate_fixtures import (
+    Table, exact_engine, layer1_engine, mixed_case_engine, odd_names_engine, query_engine,
+)
 from tests._ossie_gate_fixtures import wide_table_engines as open_wide_table_engines
 from tests._ossie_gate_suite import (
     MIXED_CASE_QUERY, MIXED_CASE_ROWS, ODD_NAMES_COLUMNS, ODD_NAMES_QUERY, ODD_NAMES_ROWS, QUERY_CONFORMANCES,
     ROOTED_QUERY, ROOTED_ROWS, QueryCase, case_state, cases, check_case_under_strict, check_layer1, check_layer1_value,
-    check_named_rows, check_query_case, check_row_case_under_the_default, check_rows, check_seeded, query_cases,
-    row_cases, seeded_tables, WideCase,
+    check_exact_aggregates, check_named_rows, check_query_case, check_row_case_under_the_default, check_rows,
+    check_seeded, exact_aggregates_state, query_cases, row_cases, seeded_tables, WideCase,
 )
 from tests._ossie_l2_differential import GeneratedQuery, check_generated_and_closure, generated_queries, generated_state
 from tests.integration._ossie_gate_servers import SQLSERVER_2025, ServerProvider, server_provider, sqlserver_provider
@@ -85,6 +87,12 @@ async def scott(provider: ServerProvider, tmp_path_factory: pytest.TempPathFacto
 async def appendix_a(provider: ServerProvider,
                      tmp_path_factory: pytest.TempPathFactory) -> AsyncGenerator[SlayerQueryEngine]:
     async with appendix.appendix_engine(provider, tmp_path_factory.mktemp("appendix")) as engine:
+        yield engine
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def exact(provider: ServerProvider, tmp_path_factory: pytest.TempPathFactory) -> AsyncGenerator[SlayerQueryEngine]:
+    async with exact_engine(provider, tmp_path_factory.mktemp("exact")) as engine:
         yield engine
 
 
@@ -206,6 +214,15 @@ async def test_appendix_example(request: pytest.FixtureRequest, provider: Server
                                 appendix_a: SlayerQueryEngine, example: appendix.Example, conformance: str) -> None:
     mark_cell(request, appendix.example_state(example.name, provider.engine))
     await appendix.check_example(appendix_a, example, conformance=conformance, engine_name=provider.engine)
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("conformance", QUERY_CONFORMANCES)
+async def test_exact_aggregates(request: pytest.FixtureRequest, provider: ServerProvider, exact: SlayerQueryEngine,
+                                conformance: str) -> None:
+    """Spec scenario: The exact-aggregates case runs on every server database."""
+    mark_cell(request, exact_aggregates_state(provider.engine))
+    await check_exact_aggregates(exact, conformance=conformance)
 
 
 @MODULE_LOOP

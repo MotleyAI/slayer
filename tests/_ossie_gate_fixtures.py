@@ -31,7 +31,7 @@ from slayer.storage.sqlite_conn import transaction as sqlite_transaction
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._dev1737_fixtures import TableSpec
 from tests._dev2215_fixtures import DS_FIELDS, NOW, TABLES, dev2215_datasets
-from tests._dev2243_fixtures import store_document
+from tests._dev2243_fixtures import dataset, document_text, field, metric, store_document
 from tests._engine_helpers import owned_query_engine
 from tests._ossie_case_scripts import cases, fixture_inventory, fixture_sql, model_entry
 from tests._time_points_fixtures import PinnedClock
@@ -42,6 +42,7 @@ WIDE_TABLE_DS = "wide_table"
 MIXED_CASE_DS = "mixed"
 ODD_NAMES_DS = "odd"
 QUERY_DS = "query"
+EXACT_DS = "exact"
 
 
 class Table(BaseModel):
@@ -53,6 +54,12 @@ class Table(BaseModel):
     name: str
     columns: tuple[tuple[str, Kind], ...]
     rows: tuple[tuple[Any, ...], ...] = ()
+    #: SQLite has no decimal type: its DECIMAL columns hold decimal text, keeping every digit.
+    sqlite_decimal_text: bool = False
+
+    def stored(self, kind: Kind, engine: str) -> Kind:
+        """The kind ``engine`` stores a ``kind`` column of this table as."""
+        return "TEXT" if kind == "DECIMAL" and engine == "sqlite" and self.sqlite_decimal_text else kind
 
 
 # --------------------------------------------------------------------------- #
@@ -203,6 +210,21 @@ APPENDIX_TABLES = (
           rows=((1, "NORTH"), (2, "SOUTH"), (3, "WEST"))),
 )
 
+#: Amounts no double tells apart, for the exact-aggregates case (synthetic data).
+EXACT_SCHEMA = "exact"
+EXACT_AMOUNTS = (Decimal("12345678901234.5678"), Decimal("12345678901234.5679"), Decimal("12345678901234.5681"))
+LEDGER = Table(schema_name=EXACT_SCHEMA, name="ledger", columns=(("id", "INT"), ("amount", "DECIMAL")),
+               rows=tuple(enumerate(EXACT_AMOUNTS, start=1)), sqlite_decimal_text=True)
+EXACT_MODEL_NAME = "exact_model"
+
+
+def exact_model(datatype: str = "Decimal") -> str:
+    """A plain Ossie document over ``LEDGER``: ``amount`` typed ``datatype`` with no database type."""
+    return document_text(name=EXACT_MODEL_NAME, datasets=[
+        dataset("ledger", source=f"{EXACT_SCHEMA}.ledger", primary_key=["id"],
+                fields=[field("id", datatype="Integer"), field("amount", datatype=datatype)],
+                metrics=[metric("total", "SUM(amount)")])])
+
 
 @functools.cache
 def fixture_tables(name: str) -> tuple[Table, ...]:
@@ -220,10 +242,11 @@ def model_text(name: str) -> str:
 
 
 def gate_tables() -> dict[str, tuple[Table, ...]]:
-    """Every seeded fixture: Layer 1, every fixture the case scripts connect to, Appendix A, mixed case."""
+    """Every seeded fixture: Layer 1, every fixture the case scripts connect to, Appendix A, exact aggregates,
+    mixed case."""
     connected = dict.fromkeys(e.connect for e in fixture_inventory())
     return {"layer1": tuple(from_table_spec(t) for t in TABLES), **{name: fixture_tables(name) for name in connected},
-            "appendix": APPENDIX_TABLES, "mixed_case": (CUSTOMER, INVOICE), "odd_names": (ODD_ORDERS,)}
+            "appendix": APPENDIX_TABLES, "exact": (LEDGER,), "mixed_case": (CUSTOMER, INVOICE), "odd_names": (ODD_ORDERS,)}
 
 
 # --------------------------------------------------------------------------- #
@@ -309,6 +332,17 @@ def literal(value: Any, kind: Kind, engine: str) -> str:
     return f"N{quoted}" if engine == "tsql" else quoted
 
 
+def _stored_literal(table: Table, value: Any, kind: Kind, engine: str) -> str:
+    stored = table.stored(kind, engine)
+    return literal(str(value) if stored != kind and value is not None else value, stored, engine)
+
+
+def read_back(table: Table, row: Sequence[Any], *, engine: str) -> tuple[Any, ...]:
+    """A row as read from ``engine``, its decimal-text cells as decimals."""
+    return tuple(Decimal(v) if isinstance(v, str) and table.stored(k, engine) != k else v
+                 for v, (_, k) in zip(row, table.columns))
+
+
 def schema_statements(placement: Placement, name: str) -> list[str]:
     ident = placement.ident(placement.schema(name))
     if placement.engine == "sqlite":
@@ -322,12 +356,12 @@ def schema_statements(placement: Placement, name: str) -> list[str]:
 
 def table_statements(placement: Placement, table: Table) -> list[str]:
     engine = placement.engine
-    columns = ", ".join(f"{placement.ident(c)} {TYPES[engine][k]}" for c, k in table.columns)
+    columns = ", ".join(f"{placement.ident(c)} {TYPES[engine][table.stored(k, engine)]}" for c, k in table.columns)
     suffix = " ENGINE = MergeTree ORDER BY tuple()" if engine == "clickhouse" else ""
     out = [f"CREATE TABLE {placement.ref(table)} ({columns}){suffix}"]
     if table.rows:
-        values = ", ".join("(" + ", ".join(literal(v, k, engine) for v, (_, k) in zip(row, table.columns)) + ")"
-                           for row in table.rows)
+        values = ", ".join("(" + ", ".join(_stored_literal(table, v, k, engine) for v, (_, k) in zip(row, table.columns))
+                           + ")" for row in table.rows)
         out.append(f"INSERT INTO {placement.ref(table)} VALUES {values}")
     return out
 
@@ -509,4 +543,12 @@ async def mixed_case_engine(provider: Provider, base: Path) -> AsyncGenerator[Sl
 @contextlib.asynccontextmanager
 async def odd_names_engine(provider: Provider, base: Path) -> AsyncGenerator[SlayerQueryEngine]:
     async with gate_engine(provider, base, data_source=ODD_NAMES_DS, documents=[ODD_NAMES_MODEL]) as engine:
+        yield engine
+
+
+@contextlib.asynccontextmanager
+async def exact_engine(provider: Provider, base: Path, *, datatype: str = "Decimal") -> AsyncGenerator[SlayerQueryEngine]:
+    """An engine over the exact-aggregates model, placed on ``provider``'s tables."""
+    model = placed_model(exact_model(datatype), provider.placement)
+    async with gate_engine(provider, base, data_source=EXACT_DS, documents=[model]) as engine:
         yield engine

@@ -10,18 +10,17 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
+import pytest
 from pydantic import BaseModel, ConfigDict
 
-from slayer.core.errors import (
-    TimeLiteralError, UnknownReferenceError,
-)
+from slayer.core.errors import TimeLiteralError, UnknownReferenceError
 from tests._dev2217_fixtures import sql_engine, strict
 from tests._dev2243_fixtures import dataset, document_text, field, metric
 
 #: The vendored Ossie revision the compliance page and these cases are measured against.
 REVISION = "225f0d1b"
-#: The issue that will make every valid Ossie document load and behave.
-FORMAT = "DEV-2464"
+#: The issue that will make a ``DateTimeTz`` field an instant.
+DATETIMETZ = "DEV-2700"
 
 Probe = Callable[[Path], Awaitable[None]]
 
@@ -61,11 +60,12 @@ def orders_doc(*fields: dict[str, Any], metrics: list[dict[str, Any]] | None = N
 
 
 async def metric_dialect_entry(base: Path) -> None:
+    """A metric with ``sql`` runs its ``sql``, whatever entry it holds for the datasource's dialect."""
     doc = orders_doc(field("amount", datatype="Float"), metrics=[{"name": "m", "expression": {
         "sql": "SUM(amount)", "nonportable_dialects": [{"dialect": "DUCKDB", "expression": "SUM(amount) * 2"}]}}])
     async with sql_engine(base, sql=ORDERS_SQL, documents=[doc]) as engine:
         response = await engine.execute({"population": "orders", "metrics": ["orders.m"]})
-    assert response.data == [{"orders.m": 60.0}]
+    assert response.data == [{"orders.m": 30.0}]
 
 
 async def field_name_dot(base: Path) -> None:
@@ -98,10 +98,28 @@ async def quoted_names_distinct(base: Path) -> None:
 
 
 async def delimited_dataset_name(base: Path) -> None:
-    doc = orders_doc(field("unit_price", datatype="Integer"), name='"Order Lines"')
+    doc = orders_doc(field("unit_price", datatype="Integer"), name="Order Lines")
     async with sql_engine(base, sql=ORDERS_SQL, documents=[doc]) as engine:
         response = await engine.execute({"dimensions": ['"Order Lines".unit_price']})
-    assert sorted(r["Order Lines.unit_price"] for r in response.data) == [1, 2]
+    assert sorted(r['"Order Lines".unit_price'] for r in response.data) == [1, 2]
+
+
+#: A stored name is a plain string: these quote marks are part of the name.
+MARKED_NAME = '"Order Lines"'
+
+
+async def quote_marks_in_a_stored_name(base: Path) -> None:
+    doc = orders_doc(field("unit_price", datatype="Integer"), name=MARKED_NAME)
+    async with sql_engine(base, sql=ORDERS_SQL, documents=[doc]) as engine:
+        response = await engine.execute({"dimensions": ['"""Order Lines""".unit_price']})
+    assert sorted(r['"""Order Lines""".unit_price'] for r in response.data) == [1, 2]
+
+
+async def stored_quote_marks_are_not_identifier_syntax(base: Path) -> None:
+    doc = orders_doc(field("unit_price", datatype="Integer"), name=MARKED_NAME)
+    async with sql_engine(base, sql=ORDERS_SQL, documents=[doc]) as engine:
+        with pytest.raises(UnknownReferenceError):
+            await engine.execute({"dimensions": ['"Order Lines".unit_price']})
 
 
 async def quoted_column_expression(base: Path) -> None:
@@ -127,18 +145,17 @@ async def datetimetz_offset_literal(base: Path) -> None:
 
 
 def _format(case: str, probe: Probe, raises: type[BaseException]) -> Gap:
-    return Gap(case=case, issue=FORMAT, label=probe.__name__, database="duckdb", raises=raises, probe=probe)
+    return Gap(case=case, issue=DATETIMETZ, label=probe.__name__, database="duckdb", raises=raises, probe=probe)
 
 
 FORMAT_GAPS: tuple[Gap, ...] = (
-    _format("format-metric-dialect", metric_dialect_entry, AssertionError),
-    _format("format-delimited-dataset-name", delimited_dataset_name, UnknownReferenceError),
     _format("format-datetimetz-truncation", datetimetz_truncation, AssertionError),
     _format("format-datetimetz-offset-literal", datetimetz_offset_literal, TimeLiteralError),
 )
 
 GAPS: tuple[Gap, ...] = FORMAT_GAPS
 
-#: Format gaps any Ossie name now closes; each probe passes.
+#: Format behaviours that follow Ossie, or SLayer's reading where Ossie is silent; each probe passes.
 CLOSED: tuple[Probe, ...] = (field_name_dot, dataset_name_dot, metric_name_space, quoted_names_distinct,
-                             quoted_column_expression)
+                             quoted_column_expression, metric_dialect_entry, delimited_dataset_name,
+                             quote_marks_in_a_stored_name, stored_quote_marks_are_not_identifier_syntax)

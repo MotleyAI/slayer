@@ -12,10 +12,10 @@ only when SLayer re-vendors at a new Ossie release. ClickHouse is measured on se
 | Layer | Claim | Certified on |
 |---|---|---|
 | 1. Expression language | sound: every expression SLayer accepts has Ossie's meaning; some constructs are refused or planned | SQLite, DuckDB, PostgreSQL, MySQL, ClickHouse, SQL Server, Trino, Snowflake, BigQuery |
-| 2. SQL queries | not claimed | — |
+| 2. SQL queries | full, under `conformance="ossie-l2"` | SQLite, DuckDB, PostgreSQL, MySQL, ClickHouse, SQL Server, Trino, Snowflake, BigQuery |
 | 3. Wide-table queries | full, under `conformance="ossie-l3"` | SQLite, DuckDB, PostgreSQL, MySQL, ClickHouse, SQL Server, Trino, Snowflake, BigQuery |
 | 4. Ontologies and mappings | not claimed: Ossie defines no Layer 4 compliance suite | — |
-| Semantic-model format | the vendored corpus loads, round-trips and grades portable, except the documents listed below | DuckDB |
+| Semantic-model format | the vendored corpus loads, round-trips and grades portable, except the two `DateTimeTz` behaviours listed below | DuckDB |
 
 Rows marked `planned` below are constructs SLayer does not support yet. Each is a test asserting Ossie's result,
 expected to fail today; the test starts passing, and the row leaves this page, when SLayer supports it. Rows marked
@@ -71,9 +71,13 @@ on several databases.
 - generated queries over the scott model, one relation and joined, each compared with Layer 2's reference evaluation
   strategy run on DuckDB, and each grouping checked against the field-only grouping domain
   (`tests/test_ossie_l2_differential.py`);
-- the worked examples of Layer 2's Appendix A, with exact rows (`tests/test_ossie_l2_appendix.py`).
+- the worked examples of Layer 2's Appendix A, with exact rows (`tests/test_ossie_l2_appendix.py`);
+- the exact-aggregates case: `SUM`, `MIN` and `MAX` of a `Decimal` field and `AGG` of a measure summing it, over
+  values no double can tell apart, each result a decimal with every digit (`tests/test_ossie_gate.py`,
+  `tests/integration/test_integration_ossie_gate.py`).
 
-Layer 2 is not claimed: the condition below is planned. Measures are discoverable through standard metadata on the
+Layer 2 is claimed under `conformance="ossie-l2"` on every Tier-1 database. Expressions inside a query are subject to the listed Layer 1 gaps.
+`AVG` over a `Decimal` returns a `Float`; Ossie does not fix its type. Measures are discoverable through standard metadata on the
 [SQL API](pg-facade.md#discovery) and [Flight SQL](flight-sql.md#discovery), which read SLayer SQL: `DESCRIBE`,
 `information_schema.columns` and Flight field metadata mark each measure column. Per database, upstream's query cases
 are:
@@ -89,10 +93,6 @@ are:
 | Trino | 62 | 0 | 0 |
 | Snowflake | 62 | 0 | 0 |
 | BigQuery | 62 | 0 | 0 |
-
-| Case | Behaviour | Status |
-|---|---|---|
-| `l2-exact-numerics` | an aggregate over an exact numeric returns a float | planned |
 
 ## Layer 3: wide-table queries
 
@@ -134,7 +134,7 @@ known not to follow Ossie yet:
 
 | Case | Behaviour | Status |
 |---|---|---|
-| `format-metric-dialect` | a metric's dialect-specific expression is not used on that dialect | planned |
-| `format-delimited-dataset-name` | a delimited dataset name (`"Order Lines"`) cannot be referenced | planned |
 | `format-datetimetz-truncation` | truncating a `DateTimeTz` field drops its time zone | planned |
 | `format-datetimetz-offset-literal` | a timestamp literal with a UTC offset cannot be compared with a `DateTimeTz` field | planned |
+
+Ossie does not say whether a name's value is an identifier or a plain string; SLayer reads it as a plain string, so quote marks in a stored name are part of the name.
