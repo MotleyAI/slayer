@@ -1,6 +1,7 @@
 """Pytest plugin: a test module that reads tracked ``docs/`` paths or ``zensical.toml`` must be in ``DOCS_READERS``.
 
 Sees ``open``, ``os.scandir`` and ``os.listdir`` in this process; not ``stat`` calls, native opens or child processes.
+Directory listings by the import system's ``sys.path`` scans are not reads.
 """
 
 from __future__ import annotations
@@ -17,6 +18,9 @@ import pytest
 from scripts import expensive_ci_gate as gate
 
 WATCHED_EVENTS = frozenset({"open", "os.scandir", "os.listdir"})
+IMPORT_SCANNERS = frozenset(
+    {"_frozen_importlib_external", "importlib._bootstrap_external", "importlib.metadata", "importlib_metadata"}
+)
 SHOWN_PATHS = 5
 
 
@@ -121,8 +125,11 @@ _AUDITING: list[bool] = []
 
 
 def _audit(event: str, args: tuple[Any, ...]) -> None:
-    if event in WATCHED_EVENTS and _GUARDS:
-        _GUARDS[-1].saw(args[0] if args else None)
+    if event not in WATCHED_EVENTS or not _GUARDS:
+        return
+    if event != "open" and sys._getframe(1).f_globals.get("__name__") in IMPORT_SCANNERS:
+        return
+    _GUARDS[-1].saw(args[0] if args else None)
 
 
 def pytest_configure(config: pytest.Config) -> None:

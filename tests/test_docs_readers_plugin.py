@@ -70,6 +70,7 @@ def project(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> pytes
     files = {
         "docs/a.md": "a\n",
         "docs/sub/b.md": "b\n",
+        "docs/sub/helper_mod.py": "VALUE = 1\n",
         "zensical.toml": "[project]\n",
         "other/c.txt": "c\n",
         ".gitignore": "docs/generated/\n",
@@ -125,3 +126,21 @@ def test_a_session_fixture_set_up_by_a_listed_module_still_fails_an_unlisted_one
 )
 def test_an_unlisted_module_may_read_ignored_docs_and_other_paths(project: pytest.Pytester, source: str) -> None:
     run(project, {UNLISTED: source}).assert_outcomes(passed=1)
+
+
+_PUTS_DOCS_ON_PATH = "import sys\n\nsys.path.insert(0, os.path.abspath('docs/sub'))\n\n\n"
+
+
+def test_import_scans_of_a_docs_directory_on_sys_path_are_not_reads(project: pytest.Pytester) -> None:
+    listed = _PUTS_DOCS_ON_PATH + "def test_it():\n    pass\n"
+    unlisted = (
+        "import importlib\nimport importlib.metadata\n\n\n"
+        "def test_it():\n    importlib.import_module('tabnanny')\n    list(importlib.metadata.distributions())\n"
+    )
+    run(project, {LISTED: listed, UNLISTED: unlisted}).assert_outcomes(passed=2)
+
+
+def test_importing_a_module_from_docs_is_a_read(project: pytest.Pytester) -> None:
+    result = run(project, {UNLISTED: _PUTS_DOCS_ON_PATH + "def test_it():\n    import helper_mod\n"})
+    result.assert_outcomes(failed=1)
+    result.stdout.fnmatch_lines(["*docs/sub/helper_mod.py*"])

@@ -80,6 +80,7 @@ DOCS_READERS: tuple[str, ...] = (
     "tests/test_functional_emission.py",
     "tests/test_mcp_server_runtime.py",
     "tests/test_metricflow_setup.py",
+    "tests/test_notebook_network_guard.py",
     "tests/test_osi_roundtrip.py",
     "tests/test_osi_schema.py",
     "tests/test_slayer_sql_round_trip.py",
