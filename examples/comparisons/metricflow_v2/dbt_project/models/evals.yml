@@ -1,0 +1,24 @@
+# C31: a local eval run, `dbtsl eval --target eval` (see the README). Not run by run_metricflow_v2.py.
+agents:
+  - name: claude
+    type: claude_code
+    ai_model: anthropic/claude-haiku-5-5
+    reasoning_effort: low
+
+evals:
+  - name: revenue_questions
+    description: Questions about order revenue.
+    config:
+      agents: [claude]
+      trials: 1
+    cases:
+      - name: north_revenue
+        question: What is the total order revenue of customers in the North region?
+        columns:
+          - name: revenue
+            description: The total order revenue.
+        assertions:
+          - name: matches_truth
+            type: data_test
+            sql: |
+              select 1 from {{ this }} having count(*) <> 1 or abs(max(revenue) - 705) > 0.001

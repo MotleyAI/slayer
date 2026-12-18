@@ -19,7 +19,25 @@ TOOL_KEYS = ["slayer", "malloy", "cube", "metricflow", "metricflow_v2"]
 NEW_ROWS = {"Q28": "Query semantics", "Q29": "Query semantics", "Q30": "Query semantics",
             "Q31": "Query semantics", "C30": "Beyond query semantics"}
 # Rows no runnable MetricFlow v2 check can cover; each entry needs a reason comment.
-NO_V2_PROBE: frozenset = frozenset()
+NO_V2_PROBE: frozenset = frozenset({
+    "Q31",  # no ontologies to query
+    "C1",  # rendering: a UI concern
+    "C2",  # pre-aggregation: not in open source
+    "C4",  # other warehouses: only DuckDB runs here
+    "C5",  # authoring workflow, not a query
+    "C6",  # document indexes: dbt platform only
+    "C10",  # BI endpoint: dbt platform only
+    "C13",  # UI components
+    "C16",  # cross-database: one DuckDB file
+    "C23",  # no interchange export
+    "C24",  # MCP: dbt platform only
+    "C25",  # no agent memory
+    "C26",  # search: a CLI command, not a query
+    "C27",  # no ingestion
+    "C28",  # no model-editing API
+    "C30",  # no telemetry export
+    "C31",  # evals need an LLM run (checked once, see README)
+})
 
 
 def _load(name: str, path: Path):

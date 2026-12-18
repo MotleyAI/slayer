@@ -34,6 +34,7 @@ STATUSES = (PASS, KNOWN, FIXED, FAIL)
 SQL_USER = SQL_PASSWORD = "cube"
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}([ T]00:00:00(\.0+)?Z?)?$")
 _NUM_RE = re.compile(r"^-?\d+(\.\d+)?([eE][-+]?\d+)?$")
+_TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(\.\d+)?Z?$")
 
 
 class Compare(BaseModel):
@@ -136,6 +137,8 @@ def canon(v: Any) -> Any:
     if isinstance(v, str):
         if _DATE_RE.match(v):
             return v[:10]
+        if _TS_RE.match(v):
+            return f"{v[:10]}T{v[11:19]}"
         if _NUM_RE.match(v):
             return canon(float(v))
     return v
@@ -444,6 +447,10 @@ def run_probe(server: CubeServer, p: Probe, planner: str, truth: Dict, verbose: 
     return outcome
 
 
+def cube_version() -> str:
+    return json.loads((SERVER.parent.parent / "package.json").read_text())["version"]
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--row", help="only probes of this matrix row, e.g. Q4")
@@ -468,7 +475,7 @@ def main() -> int:
         seed(db_path)
         truth = compute_truth(db_path, probes)
         for planner in planners:
-            print(f"=== Cube Core 1.7.46, {planner} planner ===")
+            print(f"=== Cube Core {cube_version()}, {planner} planner ===")
             results = run_planner(planner, probes, truth, tmp, db_path, args)
             query_only = [(p, o) for p, o in results if p.id not in declared]
             print_summary(f"Summary (Cube, {planner}, query-only)", query_only)

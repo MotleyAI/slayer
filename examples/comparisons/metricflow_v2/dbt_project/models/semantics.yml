@@ -1,0 +1,179 @@
+# Baseline semantic layer: datasets with keys and relationships, one aggregate calculation per measure,
+# the `customer` entity, and the `sales` constellation over the three facts.
+models:
+  - name: stg_regions
+    columns: [{name: id}, {name: name}]
+  - name: stg_customers
+    columns:
+      - {name: id}
+      - {name: name}
+      - {name: region_id}
+      - {name: city}
+      - {name: tier}
+      - {name: credit}
+      - {name: discount}
+      - {name: tags}
+  - name: stg_orders
+    columns: [{name: id}, {name: customer_id}, {name: amount}, {name: status}, {name: order_date}]
+  - name: stg_returns
+    columns: [{name: id}, {name: customer_id}, {name: amount}, {name: return_date}]
+  - name: stg_events
+    columns: [{name: id}, {name: amount}, {name: event_ts}]
+  - name: stg_customer_tags
+    columns: [{name: id}, {name: customer_id}, {name: region_id}, {name: tag}]
+  - name: stg_orders_flat
+    columns:
+      - {name: id}
+      - {name: customer_id}
+      - {name: amount}
+      - {name: status}
+      - {name: order_date}
+      - {name: region}
+      - {name: city}
+      - {name: tier}
+      - {name: credit}
+      - {name: discount}
+  - name: calendar
+    columns: [{name: day}, {name: fiscal_year_start}]
+
+knowledge:
+  datasets:
+    - name: orders_flat
+      source: ref('stg_orders_flat')
+      primary_key: [id]
+      calculations:
+        - {name: revenue, expr: SUM(amount)}
+        - {name: order_count, expr: COUNT(id)}
+      relationships:
+        - name: order_day
+          target: calendar
+          key: [{name: day, expr: order_date}]
+          always_matches: true
+
+    - name: calendar
+      source: ref('calendar')
+      primary_key: [day]
+
+    - name: regions
+      source: ref('stg_regions')
+      primary_key: [id]
+      calculations:
+        - {name: region_count, expr: COUNT(id)}
+      relationships:
+        - name: customers
+          target: customers
+          key: [{name: region_id, expr: id}]
+
+    - name: customers
+      source: ref('stg_customers')
+      primary_key: [id]
+      calculations:
+        - {name: customer_count, expr: COUNT(id)}
+        - {name: credit_total, expr: SUM(credit)}
+      relationships:
+        - name: region
+          target: regions
+          key: [{name: id, expr: region_id}]
+        - name: orders
+          target: orders
+          key: [{name: customer_id, expr: id}]
+        - name: returns
+          target: returns
+          key: [{name: customer_id, expr: id}]
+        - name: customer_tags
+          target: customer_tags
+          key: [{name: customer_id, expr: id}]
+
+    - name: orders
+      source: ref('stg_orders')
+      primary_key: [id]
+      calculations:
+        - {name: revenue, expr: SUM(amount)}
+        - {name: order_count, expr: COUNT(id)}
+        - {name: ordering_customers, expr: COUNT(DISTINCT customer_id)}
+      relationships:
+        - name: customer
+          target: customer
+          key: [{name: id, expr: customer_id}]
+        - name: order_day
+          target: calendar
+          key: [{name: day, expr: order_date}]
+          always_matches: true
+
+    - name: returns
+      source: ref('stg_returns')
+      primary_key: [id]
+      calculations:
+        - {name: return_amount, expr: SUM(amount)}
+      relationships:
+        - name: customer
+          target: customer
+          key: [{name: id, expr: customer_id}]
+        - name: return_day
+          target: calendar
+          key: [{name: day, expr: return_date}]
+          always_matches: true
+
+    # No relationship to customers or regions (Q26).
+    - name: events
+      source: ref('stg_events')
+      primary_key: [id]
+      calculations:
+        - {name: event_count, expr: COUNT(id)}
+      relationships:
+        - name: event_day
+          target: calendar
+          key: [{name: day, expr: CAST(event_ts AS DATE)}]
+          always_matches: true
+
+    - name: customer_tags
+      source: ref('stg_customer_tags')
+      primary_key: [id]
+      calculations:
+        - {name: tagged_customers, expr: COUNT(DISTINCT customer_id)}
+        - {name: distinct_tags, expr: COUNT(DISTINCT tag)}
+      relationships:
+        - name: customer
+          target: customer
+          key: [{name: id, expr: customer_id}]
+
+  entities:
+    - name: customer
+      key: [{name: id}]
+      primary_source: customers
+      sources:
+        - dataset: customers
+          on: id = :id
+      attributes:
+        - {name: name, expr: customers.name}
+        - {name: city, expr: customers.city}
+        - {name: tier, expr: customers.tier}
+        - {name: credit, expr: customers.credit}
+        - {name: discount, expr: customers.discount}
+        - {name: tags, expr: customers.tags}
+        - {name: region_id, expr: customers.region_id}
+        - {name: region_name, expr: customers.region.name}
+
+  constellations:
+    - name: sales
+      roles:
+        - {name: date, datatype: DATE}
+        - {name: customer, datatype: REF(customer)}
+      metrics:
+        - {name: revenue, expr: AGG(orders.revenue)}
+        - {name: order_count, expr: AGG(orders.order_count)}
+        - {name: ordering_customers, expr: AGG(orders.ordering_customers)}
+        - {name: return_amount, expr: AGG(returns.return_amount)}
+        - {name: event_count, expr: AGG(events.event_count)}
+      facts:
+        - dataset: orders
+          roles:
+            - {name: date, expr: order_date}
+            - {name: customer, expr: customer}
+        - dataset: returns
+          roles:
+            - {name: date, expr: return_date}
+            - {name: customer, expr: customer}
+        - dataset: events
+          roles:
+            - {name: date, expr: CAST(event_ts AS DATE)}

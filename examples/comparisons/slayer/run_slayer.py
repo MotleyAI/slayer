@@ -20,8 +20,12 @@ from typing import Any, Dict, List, Literal, Optional, Tuple
 import duckdb
 import sqlalchemy as sa
 import yaml
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from slayer import otel
 from slayer.async_utils import run_sync
 from slayer.core.granularity import CustomGranularity
 from slayer.core.models import DatasourceConfig, SlayerDataset
@@ -133,7 +137,11 @@ class Step(BaseModel):
 class SlayerBlock(BaseModel):
     model_config = ConfigDict(extra="forbid")
     query: Dict[str, Any] | List[Dict[str, Any]] | None = None
+    # A SLayer SQL statement.
+    sql: Optional[str] = None
     run_by_name: Optional[str] = None
+    # Run `query` / `sql` under an in-memory OTel tracer; the output is the recorded spans, one JSON line each.
+    otel: bool = False
     # An MCP session on a private copy of the database; the last step must be a tool call.
     steps: List[Step] = Field(default_factory=list)
     # Runs `query`, if given, on the re-imported store.
@@ -157,13 +165,15 @@ class SlayerBlock(BaseModel):
         if self.osi_roundtrip is not None:
             if self.run_by_name is not None or self.steps:
                 raise ValueError("osi_roundtrip combines only with query")
-        elif sum(x is not None for x in (self.query, self.run_by_name, self.steps or None)) != 1:
-            raise ValueError("a slayer block needs exactly one of query / run_by_name / steps / osi_roundtrip")
+        elif sum(x is not None for x in (self.query, self.sql, self.run_by_name, self.steps or None)) != 1:
+            raise ValueError("a slayer block needs exactly one of query / sql / run_by_name / steps / osi_roundtrip")
+        if self.otel and self.query is None and self.sql is None:
+            raise ValueError("otel applies only to query / sql")
         if self.refine is not None and self.run_by_name is None:
             raise ValueError("refine applies only to run_by_name")
         if self.steps and self.steps[-1].tool is None:
             raise ValueError("the last step must be a tool call")
-        if "policy" in self.options and (self.steps or self.osi_roundtrip is not None):
+        if "policy" in self.options and (self.steps or self.osi_roundtrip is not None or self.otel):
             raise ValueError("options.policy applies only to query / run_by_name")
         return self
 
@@ -172,7 +182,8 @@ class SlayerBlock(BaseModel):
         ex = self.expect if isinstance(self.expect, SlayerExpect) else SlayerExpect()
         if ex.same_datasets and (self.osi_roundtrip is None or self.query is not None):
             raise ValueError("same_datasets needs osi_roundtrip without query")
-        rows = self.query is not None or self.run_by_name is not None or (self.steps and self.steps[-1].returns_rows)
+        rows = not self.otel and (self.query is not None or self.sql is not None or self.run_by_name is not None
+                                  or (self.steps and self.steps[-1].returns_rows))
         if (ex.contains or ex.lacks) and rows:
             raise ValueError("contains / lacks check a report or tool output, not query rows")
         return self
@@ -342,6 +353,8 @@ def run_query(engine: SlayerQueryEngine, block: SlayerBlock) -> Tuple[Optional[S
         if block.run_by_name is not None:
             refine = {**(block.refine or {}), **({"to_many_handling": handling} if handling else {})}
             return engine.execute_sync(block.run_by_name, refine=refine or None), None
+        if block.sql is not None:
+            return engine.execute_slayer_sql_sync(block.sql), None
         query: Any = block.query
         if handling:
             query = {**query, "to_many_handling": handling}
@@ -416,6 +429,22 @@ def run_session(block: SlayerBlock, base_db: Path, workdir: Path) -> SessionResu
         if server is not None:
             run_sync(server._slayer_engine.aclose())
     return SessionResult(text=text, resp=as_response(text) if block.steps[-1].returns_rows else None)
+
+
+def run_traced(engine: SlayerQueryEngine, block: SlayerBlock) -> SessionResult:
+    """Run the block's query under an in-memory tracer; the text is each finished span as a JSON line."""
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    otel.instrument(tracer_provider=provider)
+    try:
+        resp, err = run_query(engine, block)
+    finally:
+        otel.uninstrument()
+        provider.shutdown()
+    spans = [json.dumps({"name": s.name, "attributes": dict(s.attributes or {})}, default=str, sort_keys=True)
+             for s in exporter.get_finished_spans()]
+    return SessionResult(text="\n".join(spans), resp=None, err=err if resp is None else None)
 
 
 def run_cli(args: List[str], phase: str) -> str:
@@ -619,6 +648,10 @@ def run_probe(
     if p.slayer.steps or p.slayer.osi_roundtrip is not None:
         run = run_session if p.slayer.steps else run_roundtrip
         res = run(block=p.slayer, base_db=tmp / DB_FILE, workdir=tmp / p.id)
+        resp, err, text = res.resp, res.err, res.text
+        outcome = evaluate_session(p=p, res=res, truth=truth)
+    elif p.slayer.otel:
+        res = run_traced(engine, p.slayer)
         resp, err, text = res.resp, res.err, res.text
         outcome = evaluate_session(p=p, res=res, truth=truth)
     else:
