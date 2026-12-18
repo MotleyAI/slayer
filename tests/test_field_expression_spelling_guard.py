@@ -154,6 +154,7 @@ ALLOWLIST: list[AllowlistEntry] = [
     }),
     *_allow("test_stored_upgrade_filter_literals.py", _STORED, {"<module>": 2}),
     *_allow("test_dev2547_stored_format.py", _STORED, {"_v2_field_sql": 1}),
+    *_allow("test_stored_entry_spellings.py", _CONVERSION, {"<module>": 1}),
 ]
 
 
