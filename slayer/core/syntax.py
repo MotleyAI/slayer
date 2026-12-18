@@ -2507,13 +2507,7 @@ def _metric_refs(node: Any, *, scope: _MetricScope) -> Tuple[set, Optional[str]]
         return refs, problem or _inputs_problem([node.condition], reader="FILTER", scope=scope)
     keys = [i.source if is_sort_item(i) else i for i in order_by_items(node)] if isinstance(node, TransformCall) else []
     if keys:
-        refs, problem = _metric_refs(keys[0], scope=scope)
-        for key in keys[1:]:
-            if problem is not None:
-                break
-            found, problem = _tie_break_refs(key, scope=scope, declared=declared)
-            refs |= found
-        return refs, problem
+        return _sort_key_refs(keys, scope=scope, declared=declared)
     refs: set = set()
     for child in _metric_children(node):
         found, problem = _metric_refs(child, scope=scope)
@@ -2542,6 +2536,17 @@ def _not_a_metric(name: str, *, scope: _MetricScope) -> str:
         f"'{name}' is not a saved metric.{hint} Reference a saved metric by its bare name, or "
         f"aggregate a field (e.g., 'sum({name})'). For COUNT(*), use 'count(*)'."
     )
+
+
+def _sort_key_refs(keys: List[Any], *, scope: _MetricScope, declared: set[str]) -> Tuple[set, Optional[str]]:
+    """A rank's sort keys' peer metrics and first problem: the first key judged like a positional input."""
+    refs, problem = _metric_refs(keys[0], scope=scope)
+    for key in keys[1:]:
+        if problem is not None:
+            break
+        found, problem = _tie_break_refs(key, scope=scope, declared=declared)
+        refs |= found
+    return refs, problem
 
 
 def _tie_break_refs(node: Any, *, scope: _MetricScope, declared: set[str]) -> Tuple[set, Optional[str]]:
