@@ -23,21 +23,22 @@ aggregates of joined datasets and aggregates of aggregates. The syntax is on the
 4. **Start every reference at its dataset and never write joins yourself.**
    `orders.amount`, `orders.revenue` (a saved metric), `customers.regions.name`: the
    engine routes each to the population. A bare name is an alias of the query, else a
-   model-scoped metric of a semantic model (`memory:help.datasets`).
+   model-scoped metric of a semantic model (`help:datasets`).
 
 ## Deep dives
 
 Read several at once with
-`inspect(reference=["memory:help.<topic>", ...], entity_type="memory")`:
+`inspect(reference=["help:<topic>", ...], entity_type="help")`;
+list them all with `inspect(entity_type="help")`:
 
-- `memory:help.aggregations` — every aggregation, empty-input values, `partition_by`,
+- `help:aggregations` — every aggregation, empty-input values, `partition_by`,
   `window`, nesting.
-- `memory:help.transforms` — every transform, the time axis, ranking.
-- `memory:help.time` — time points, `date_range` and look-back, running totals,
+- `help:transforms` — every transform, the time axis, ranking.
+- `help:time` — time points, `date_range` and look-back, running totals,
   granularities.
-- `memory:help.relationships` — dotted paths, choosing the root, joined aggregates,
+- `help:relationships` — dotted paths, choosing the root, joined aggregates,
   anti-joins.
-- `memory:help.queries` — query shapes, stages, raw rows, variables, debugging.
-- `memory:help.workflow` — method, filter literals, verifying a result, error decoder.
-- `memory:help.datasets` — authoring datasets: fields, saved metrics, semantic models and
+- `help:queries` — query shapes, stages, raw rows, variables, debugging.
+- `help:workflow` — method, filter literals, verifying a result, error decoder.
+- `help:datasets` — authoring datasets: fields, saved metrics, semantic models and
   model-scoped metrics, relationships, filters, query-backed datasets.

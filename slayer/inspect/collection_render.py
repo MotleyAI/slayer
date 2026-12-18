@@ -17,6 +17,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from slayer.core.keys import display_token
 from slayer.core.ossie_content import AIContext, ai_instructions
 from slayer.core.relationship_walker import addressable_token, neighbors
 from slayer.core.models import SlayerDataset, field_type_text, listed
@@ -111,7 +112,7 @@ def _relationship_targets(
         if token is None:
             ambiguous.add(hop.to)
         else:
-            tokens.add(token)
+            tokens.add(display_token(token))
     return sorted(tokens) + [f"{t} (ambiguous: name the edges)" for t in sorted(ambiguous)]
 
 

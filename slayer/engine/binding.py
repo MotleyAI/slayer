@@ -70,7 +70,7 @@ from slayer.core.vocabulary import deprecated_spelling, renamed_arguments
 from slayer.core.field_expression import portable_text
 from slayer.core.ossie_validity import distinct_source_agg
 from slayer.core.source_measures import catalog_measure
-from slayer.core.keys import FieldTypeFn, AttachedKey, aggregate_frame, split_top_level_and, unanchored_leaves, unframed_aggregate, without_condition, present_rows, substitute_value_keys, anchor_token, compose_frame, framed_aggregate, interior_unanchored, filters_rows, input_masked, is_ranked, source_anchor_path, DATE_ADD_COUNT_ARG, DATE_OPERAND_ARGS, DIGITS_SCALARS, MIRRORED_TIME_POINT_OP, SCALAR_FUNCTIONS, cast_type_parts, check_scalar_arity, type_date_values, AggregateKey, AggregateSource, ArithmeticKey, ArrayLiteralKey, CastKey, FieldKey, FieldSqlKey, Grain, InKey, LiteralKey, ScalarCallKey, SqlFragmentKey, StarKey, TimePointCmpKey, TimePointOp, TimeTruncKey, TransformKey, VALUE_KEY_TYPES, ValueKey, boolean_valued, field_leaf, field_path, is_attached_source, normalize_scalar, temporal_type, walk_value_keys, TEXT_RESULT_SCALARS, integer_text_valued, integer_valued, list_valued, numeric_valued, WindowFrameSpec, WindowKey, SPINE_TOKEN, value_type, SourceMeasureKey
+from slayer.core.keys import display_token, KeyPath, FieldTypeFn, AttachedKey, aggregate_frame, split_top_level_and, unanchored_leaves, unframed_aggregate, without_condition, present_rows, substitute_value_keys, anchor_token, compose_frame, framed_aggregate, interior_unanchored, filters_rows, input_masked, is_ranked, source_anchor_path, DATE_ADD_COUNT_ARG, DATE_OPERAND_ARGS, DIGITS_SCALARS, MIRRORED_TIME_POINT_OP, SCALAR_FUNCTIONS, cast_type_parts, check_scalar_arity, type_date_values, AggregateKey, AggregateSource, ArithmeticKey, ArrayLiteralKey, CastKey, FieldKey, FieldSqlKey, Grain, InKey, LiteralKey, ScalarCallKey, SqlFragmentKey, StarKey, TimePointCmpKey, TimePointOp, TimeTruncKey, TransformKey, VALUE_KEY_TYPES, ValueKey, boolean_valued, field_leaf, field_path, is_attached_source, normalize_scalar, temporal_type, walk_value_keys, TEXT_RESULT_SCALARS, integer_text_valued, integer_valued, list_valued, numeric_valued, WindowFrameSpec, WindowKey, SPINE_TOKEN, value_type, SourceMeasureKey
 from slayer.core.relationship_walker import (
     canonical_token,
     observe_read,
@@ -86,14 +86,12 @@ from slayer.core.relationship_walker import (
 )
 from slayer.core.names import match_name, match_path, qualified_reference, spelled_name
 from slayer.core.models import (
-    SOURCE_READER_PREFIX,
     VALUE_PLACEHOLDER,
     Aggregation,
     SlayerDataset,
     aggregation_definition,
     builtin_semantics,
-    measure_reader_name,
-    read_by_reader,
+    measure_reader,
     reserved_value_param_message,
     shadows_library_function,
     source_reader,
@@ -461,7 +459,7 @@ def _terminal_field(
     terminal = _terminal_dataset_for_path(path=field_path(col), scope=scope, bundle=bundle)
     if terminal is None:
         # Defensive: _resolve_ref / _resolve_dotted would already have raised.
-        name = qualified_reference(*(*field_path(col), field_leaf(col)))
+        name = qualified_reference(*map(display_token, field_path(col)), field_leaf(col))
         raise UnknownReferenceError(
             name=name,
             scope_kind="DatasetScope",
@@ -511,7 +509,7 @@ def _bucketed_leaves(
     for leaf in _provenance_fields(source):
         field_type, upstream = _field_facts(leaf, scope=scope, bundle=bundle)
         if upstream is not None and field_type in TEMPORAL_DATATYPES:
-            out.setdefault(qualified_reference(*(*field_path(leaf), field_leaf(leaf))), upstream)
+            out.setdefault(qualified_reference(*map(display_token, field_path(leaf)), field_leaf(leaf)), upstream)
     return tuple(out.items())
 
 
@@ -537,7 +535,7 @@ def _bucketed_zones(
         if _field_facts(leaf, scope=scope, bundle=bundle)[1] is not None:
             zone = _bucket_zone(leaf, scope=scope, bundle=bundle)
             if zone is not None:
-                out.setdefault(qualified_reference(*(*field_path(leaf), field_leaf(leaf))), zone)
+                out.setdefault(qualified_reference(*map(display_token, field_path(leaf)), field_leaf(leaf)), zone)
     return tuple(out.items())
 
 
@@ -558,13 +556,13 @@ def _canonical_if_routed(
         return leaf if not field_path(key) and leaf != parsed.name else None
     if not isinstance(parsed, DottedRef):
         return None
-    canonical = (*field_path(key), field_leaf(key))
+    canonical = (*map(display_token, field_path(key)), field_leaf(key))
     return None if tuple(parsed.parts) == canonical else qualified_reference(*canonical)
 
 
 def _terminal_dataset_for_path(
     *,
-    path: Tuple[str, ...],
+    path: KeyPath,
     scope: DatasetScope,
     bundle: ResolvedSourceBundle,
 ) -> Optional[SlayerDataset]:
@@ -725,7 +723,7 @@ def _window_function(
 
 def _window_anchor(
     key: WindowKey, *, parsed: WindowCall, scope: DatasetScope, bundle: ResolvedSourceBundle,
-) -> Optional[Tuple[str, ...]]:
+) -> Optional[KeyPath]:
     """The route from the reading dataset to the one a row-level window's references meet at: the common prefix of
     each bound reference's route to its anchor (an alias's is its definition's; a dotted star's is its spelling's,
     which its key does not keep); ``None`` when it names no dataset (a time-spine reference names none)."""
@@ -748,7 +746,7 @@ def _window_anchor(
     return prefix
 
 
-def _anchor_route(leaf: FieldKey | FieldSqlKey | StarKey) -> Optional[Tuple[str, ...]]:
+def _anchor_route(leaf: FieldKey | FieldSqlKey | StarKey) -> Optional[KeyPath]:
     """The route from the reader to the dataset ``leaf`` is anchored at; ``None`` for a time-spine reference."""
     path = tuple(leaf.path or ())
     if path and path[0] in (TIME_SPINE_DATASET, SPINE_TOKEN):  # NOSONAR(S6466) — guarded by `path and`
@@ -761,7 +759,7 @@ def _anchor_route(leaf: FieldKey | FieldSqlKey | StarKey) -> Optional[Tuple[str,
 
 def _star_anchor_route(
     node: DottedRef, *, reader: SlayerDataset, scope: DatasetScope, bundle: ResolvedSourceBundle,
-) -> Optional[Tuple[str, ...]]:
+) -> Optional[KeyPath]:
     """The route from ``reader`` to the dataset a dotted star is anchored at; ``None`` for the time spine."""
     quoted = dotted_quoting(node)
     anchor = find_anchor(node.parts[0], quoted=bool(quoted) and quoted[0], reader=reader,
@@ -854,14 +852,14 @@ def _source_measure(
     """``AGG(source.x)`` on a measure relation: the engine's measure ``x`` (a catalog read showing ``x`` is no measure
     refuses it); ``None`` for any other ``AGG``."""
     host = scope.population
-    if not isinstance(key, FieldSqlKey) or key.path or host is None or not key.field_name.startswith(
-            SOURCE_READER_PREFIX):
+    if not isinstance(key, FieldSqlKey) or key.path or host is None:
         return None
-    reader = host.get_field(measure_reader_name(key.field_name), exact=True)
-    written = read_by_reader(key.field_name)
-    if reader is None or written is None:
+    source = host.get_field(key.field_name, exact=True)
+    role = source.role if source is not None else None
+    reader = measure_reader(host, source) if source is not None else None
+    if reader is None or role is None or role.column is None:
         return None
-    read = written[0] if written[1] else bundle_dialect(bundle).unquoted_identifier(written[0])
+    read = role.column if role.quoted else bundle_dialect(bundle).unquoted_identifier(role.column)
     catalog = bundle.measure_columns.get(host.name)
     if catalog is not None and catalog_measure([c.name for c in catalog if c.is_measure], read) is None:
         owner = f"Metric {metric_ctx.chain[-1][1]!r}: " if metric_ctx.chain else ""
@@ -1195,7 +1193,7 @@ def _joined_field(parts: Tuple[str, ...], *, host: SlayerDataset,
     return None if field is None else _field_key(field, dataset=host, path=())
 
 
-def _field_key(field: DatasetField, *, dataset: SlayerDataset, path: Tuple[str, ...]) -> FieldKey | FieldSqlKey:
+def _field_key(field: DatasetField, *, dataset: SlayerDataset, path: KeyPath) -> FieldKey | FieldSqlKey:
     """``field`` of ``dataset`` (reached by ``path``) as a key: through its definition when it needs expanding (the
     path keeps the planner routing it), else its bare column."""
     if field.needs_expansion:
@@ -1234,7 +1232,7 @@ def _anchor_of(parts: Tuple[str, ...], *, scope: DatasetScope, bundle: ResolvedS
 
 def _anchored_parts(
     parts: Tuple[str, ...], *, scope: DatasetScope, bundle: ResolvedSourceBundle, quoted: Tuple[bool, ...],
-) -> Tuple[Tuple[str, ...], Tuple[str, ...], Tuple[bool, ...]]:
+) -> Tuple[KeyPath, Tuple[str, ...], Tuple[bool, ...]]:
     """``(route, rest, flags)``: the reading dataset's canonical route to ``parts``' anchor, then the written rest and
     its quoting."""
     host = scope.population
@@ -1248,7 +1246,7 @@ def _anchored_parts(
     return tuple(reached.route), tuple(parts[1:]), tuple(quoted[1:])
 
 
-def _with_anchor(key: ValueKey, *, anchor: SlayerDataset, rest: Tuple[str, ...], host: SlayerDataset) -> ValueKey:
+def _with_anchor(key: ValueKey, *, anchor: SlayerDataset, rest: KeyPath, host: SlayerDataset) -> ValueKey:
     """A query reference keyed by its anchor and canonical route when the reading dataset is not its anchor
     (Principle 1)."""
     if anchor.name == host.name or is_spine(anchor) or not isinstance(key, (FieldKey, FieldSqlKey)):
@@ -1284,7 +1282,7 @@ def _anchored_saved_metric(
     if not isinstance(metric, DatasetMetric):
         return None
 
-    def host_path() -> Tuple[str, ...]:
+    def host_path() -> KeyPath:
         if back_at_host:
             return ()
         route, rest, flags = _anchored_parts(parts, scope=scope, bundle=bundle, quoted=quoted)
@@ -1300,7 +1298,7 @@ def _anchored_saved_metric(
 
 
 def _announce_changed_reference(
-    parts: Tuple[str, ...], *, host: SlayerDataset, anchor: SlayerDataset, route: Tuple[str, ...],
+    parts: Tuple[str, ...], *, host: SlayerDataset, anchor: SlayerDataset, route: KeyPath,
     datasets: Dict[str, SlayerDataset], quoted: bool,
 ) -> None:
     """Record the notice of a dataset-first reference whose direct relationship from ``host`` is not its path."""
@@ -1315,8 +1313,8 @@ def _announce_changed_reference(
     if direct is None or direct.to != anchor.name or route == (canonical_token(direct),):
         return
     reference = ".".join(parts)
-    path = " → ".join((host.spelling, *route))
-    spelling = ".".join((host.spelling, canonical_token(direct), *parts[1:]))
+    path = " → ".join((host.spelling, *map(display_token, route)))
+    spelling = ".".join((host.spelling, display_token(canonical_token(direct)), *parts[1:]))
     message = scheduled_notice(
         f"`{reference}` reads {anchor.spelling!r} along {path}, its only to-one path; before 2.0 it read the direct "
         f"relationship, which `{spelling}` names.",
@@ -1335,7 +1333,7 @@ def _dataset_label(dataset: SlayerDataset, *, bundle: ResolvedSourceBundle) -> s
 
 def _walk_relationship_chain(
     *,
-    hop_path: Tuple[str, ...],
+    hop_path: KeyPath,
     host,
     bundle: ResolvedSourceBundle,
     parts: Tuple[str, ...],
@@ -1345,7 +1343,7 @@ def _walk_relationship_chain(
     original_quoted: Tuple[bool, ...] = (),
     routes_short_form: bool = True,
     anchor: Optional[str] = None,
-    via: Tuple[str, ...] = (),
+    via: KeyPath = (),
 ):
     """Walk ``hop_path`` relationship hops from ``host``, after its canonical route ``via``, through the shared
     bidirectional walker; returns ``(terminal_dataset, canonical effective_hop_path)``. Each token
@@ -1405,7 +1403,7 @@ def _walk_relationship_chain(
         )
     try:
         return _route_edgeless_hop(
-            host=host, hop=miss.token, leaf=leaf, parts=parts,
+            host=host, hop=display_token(miss.token), leaf=leaf, parts=parts,
             datasets_by_name=datasets_by_name, quoted=bool(hop_quoted) and hop_quoted[0],
         )
     except UnresolvableDimensionRelationshipError:
@@ -1425,9 +1423,9 @@ def _quoted_segment(name: str, *, quoted: bool) -> str:
 
 
 def _walk_prefix(
-    *, host: SlayerDataset, via: Tuple[str, ...], hop_path: Tuple[str, ...], k: int,
+    *, host: SlayerDataset, via: KeyPath, hop_path: KeyPath, k: int,
     datasets_by_name: Dict[str, SlayerDataset], quoted: Tuple[bool, ...],
-) -> Optional[Tuple[SlayerDataset, Tuple[str, ...]]]:
+) -> Optional[Tuple[SlayerDataset, KeyPath]]:
     """:func:`walk_terminal` of the first ``k`` hops of the route ``via`` then ``hop_path``."""
     n = min(k, len(via))
     return walk_terminal(root=host, via=via[:n], path=hop_path[:k - n], datasets_by_name=datasets_by_name,
@@ -1437,14 +1435,14 @@ def _walk_prefix(
 def _flat_spelling_refusal(
     *,
     host: SlayerDataset,
-    hop_path: Tuple[str, ...],
+    hop_path: KeyPath,
     leaf: str,
     spelled: Tuple[str, ...],
     written: Tuple[str, ...],
     quoted: Tuple[bool, ...],
     datasets_by_name: Dict[str, SlayerDataset],
     anchor: Optional[str] = None,
-    via: Tuple[str, ...] = (),
+    via: KeyPath = (),
 ) -> Optional[UnknownReferenceError]:
     """The refusal of a failed walk whose remaining tokens, joined with ``__``, name a field of a dataset on its walked
     prefix (nearest the root first); ``written`` is the dropped root qualifier, if any; ``anchor`` is an anchored
@@ -1462,25 +1460,39 @@ def _flat_spelling_refusal(
             return None
         dataset = walked[0]
         exact = any(flags[k:])
-        col = peek_dataset_field(dataset=dataset, name="__".join(tokens[k:]), quoted=exact)
+        rest = tokens[k:]
+        names = [t for t in rest if isinstance(t, str)]
+        col = peek_dataset_field(dataset=dataset, name="__".join(names), quoted=exact) if len(names) == len(rest) \
+            else None
         if col is not None:
-            segments = tuple(_quoted_segment(t, quoted=q) for t, q in zip(full[:k], flags))
-            if anchor is None:
-                prefix = (*written, *segments)
-            else:
-                prefix = (anchor, *segments[len(via):]) if k >= len(via) else (spelled_name(dataset.spelling),)
-            flat = ".".join((*prefix, _quoted_segment(col.name, quoted=exact)))
-            reference = ".".join(spelled)
-            return UnknownReferenceError(
-                name=reference, scope_kind="DatasetScope",
-                scope_summary=f"dataset {dataset.spelling!r} fields: {[c.name for c in dataset.fields]}",
-                suggestion=f"{reference!r} spells the flattened field {col.name!r}; read it by its flat name {flat!r}.",
-            )
+            segments = tuple(_quoted_segment(display_token(t), quoted=q) for t, q in zip(full[:k], flags))
+            prefix = _flat_prefix(segments, written=written, anchor=anchor, depth=k, via_len=len(via),
+                                  dataset=dataset)
+            return _flattened_field_refusal(dataset=dataset, field=col.name, spelled=spelled,
+                                            flat=".".join((*prefix, _quoted_segment(col.name, quoted=exact))))
     return None
 
 
+def _flat_prefix(segments: Tuple[str, ...], *, written: Tuple[str, ...], anchor: Optional[str], depth: int,
+                 via_len: int, dataset: SlayerDataset) -> Tuple[str, ...]:
+    """The hint's qualifier of a flat name found on ``dataset`` ``depth`` hops in, those hops spelled ``segments``."""
+    if anchor is None:
+        return (*written, *segments)
+    return (anchor, *segments[via_len:]) if depth >= via_len else (spelled_name(dataset.spelling),)
+
+
+def _flattened_field_refusal(*, dataset: SlayerDataset, field: str, spelled: Tuple[str, ...], flat: str,
+                             ) -> UnknownReferenceError:
+    reference = ".".join(spelled)
+    return UnknownReferenceError(
+        name=reference, scope_kind="DatasetScope",
+        scope_summary=f"dataset {dataset.spelling!r} fields: {[c.name for c in dataset.fields]}",
+        suggestion=f"{reference!r} spells the flattened field {field!r}; read it by its flat name {flat!r}.",
+    )
+
+
 def _reject_opaque_elements(
-    *, host: SlayerDataset, via: Tuple[str, ...], hop_path: Tuple[str, ...], index: int, parts: Tuple[str, ...],
+    *, host: SlayerDataset, via: KeyPath, hop_path: KeyPath, index: int, parts: Tuple[str, ...],
     datasets_by_name: Dict[str, SlayerDataset], quoted: Tuple[bool, ...],
 ) -> None:
     """A hop (``index`` into ``via`` then ``hop_path``) naming a list of opaque elements: they have no element access."""
@@ -1488,7 +1500,9 @@ def _reject_opaque_elements(
                           quoted=quoted)
     flags = (*(False for _ in via), *quoted)
     hop_quoted = index < len(flags) and flags[index]
-    field = walked[0].get_field((*via, *hop_path)[index], quoted=hop_quoted) if walked is not None else None
+    token = (*via, *hop_path)[index]
+    field = (walked[0].get_field(token, quoted=hop_quoted)
+             if walked is not None and isinstance(token, str) else None)
     if field is not None and field.datatype is DataType.ARRAY:
         raise UnknownReferenceError(
             name=".".join(parts), scope_kind="DatasetScope",
@@ -1508,7 +1522,7 @@ def _route_edgeless_hop(
     parts: Tuple[str, ...],
     datasets_by_name: Dict[str, SlayerDataset],
     quoted: bool = False,
-) -> Tuple[SlayerDataset, Tuple[str, ...]]:
+) -> Tuple[SlayerDataset, KeyPath]:
     """A single-hop short form with no incident edge auto-routes to its datasource-scoped path."""
     found = match_name(name=hop, declared=datasets_by_name, quoted=quoted)
     if found is None and quoted:
@@ -1535,8 +1549,8 @@ def _target_not_in_bundle(*, parts: Tuple[str, ...], target: str) -> UnknownRefe
 def _broken_chain_error(
     *,
     host: SlayerDataset,
-    via: Tuple[str, ...],
-    hop_path: Tuple[str, ...],
+    via: KeyPath,
+    hop_path: KeyPath,
     leaf: str,
     parts: Tuple[str, ...],
     miss: WalkMiss,
@@ -1547,7 +1561,7 @@ def _broken_chain_error(
     auto-repaired. Names the dataset the hop leaves and its fields; suggests the short form ``Target.leaf`` when its
     target (its last hop) is itself uniquely routable."""
     full = (*via, *hop_path)
-    target = full[-1]
+    target = display_token(full[-1])
     routable = dimension_routing.short_form_route_or_none(
         root=host, target_dataset=target, datasets_by_name=datasets_by_name,
     )
@@ -1558,7 +1572,8 @@ def _broken_chain_error(
         reference=".".join(parts),
         root_dataset=host.spelling,
         reason=(
-            f"'{'.'.join(full)}' is not a valid relationship chain: hop {miss.token!r} does not resolve from dataset "
+            f"'{'.'.join(map(display_token, full))}' is not a valid relationship chain: hop "
+            f"{display_token(miss.token)!r} does not resolve from dataset "
             f"{left[0].spelling!r}, whose fields are {[c.name for c in left[0].fields]}."
         ),
         suggested_path=f"{target}.{leaf}" if routable is not None else None,
@@ -1675,7 +1690,7 @@ def _resolve_terminal_leaf(
     *,
     current: SlayerDataset,
     leaf: str,
-    hop_path: Tuple[str, ...],
+    hop_path: KeyPath,
     original_parts: Tuple[str, ...],
     scope: DatasetScope,
     bundle: ResolvedSourceBundle,
@@ -1772,7 +1787,7 @@ def _resolve_saved_metric(
     scope: DatasetScope,
     bundle: ResolvedSourceBundle,
     metric_ctx: MetricResolutionCtx,
-    host_path: Tuple[str, ...] | Callable[[], Tuple[str, ...]],
+    host_path: KeyPath | Callable[[], KeyPath],
 ) -> ValueKey:
     """Resolve a saved ``DatasetMetric`` into a bound ``ValueKey``, in any position. ``host_path``
     is the host→terminal relationship path (``()`` for bare/local); a cross-dataset
@@ -2386,7 +2401,7 @@ class _FilterDistribution(BaseModel):
         def leaf(k: ValueKey) -> ValueKey:
             if isinstance(k, (FieldKey, FieldSqlKey)):
                 anchor, hops = (k.anchor[0], k.anchor[1:]) if k.anchor else (writer.name, k.path)
-                if anchor not in datasets or is_spine(datasets[anchor]):
+                if not isinstance(anchor, str) or anchor not in datasets or is_spine(datasets[anchor]):
                     return k
                 route = anchor_route(reader=reader, anchor=datasets[anchor], datasets_by_name=datasets).route
                 return k.model_copy(update={"path": (*route, *hops), "anchor": None})

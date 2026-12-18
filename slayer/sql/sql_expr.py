@@ -50,17 +50,17 @@ __all__ = [
 def _parse_inner(text: str, *, dialect: Optional[str]) -> exp.Expression:
     """Parse ``text`` as a scalar expression / predicate.
 
-    Wraps as ``SELECT (<text>) AS _`` before parsing so dialect-specific
+    Wraps as ``SELECT (<text>)`` before parsing so dialect-specific
     keyword conflicts (notably ``REPLACE`` on SQLite / MySQL, which
     sqlglot otherwise falls back to a ``Command`` node) resolve to
     function calls. The wrapper paren is stripped on extraction.
 
     Mirrors the precedent in ``slayer/sql/generator.py`` which uses
-    ``SELECT 1 WHERE ...`` for predicate parsing; the ``SELECT (...) AS _``
+    ``SELECT 1 WHERE ...`` for predicate parsing; the ``SELECT (...)``
     form handles both predicates and expressions uniformly.
     """
     try:
-        select = sqlglot.parse_one(f"SELECT ({text}) AS __slayer_inner__", dialect=dialect)
+        select = sqlglot.parse_one(f"SELECT ({text})", dialect=dialect)
     except Exception as e:
         raise ValueError(f"Invalid Mode-A SQL expression {text!r}: {e}")
     expressions = select.args.get("expressions") or []

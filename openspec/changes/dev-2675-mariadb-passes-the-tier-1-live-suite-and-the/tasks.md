@@ -52,7 +52,7 @@
 - [x] 3.1 New `.github/workflows/integration-mariadb.yml`: `schedule` + `workflow_dispatch` only, `SLAYER_REQUIRE_LIVE_ENV`,
   runs `tests/integration/test_integration_mariadb.py -m integration`. Verify: the workflow has no `pull_request` /
   `push` trigger.
-- [ ] 3.2 `ossie-compliance.yml` server matrix and `.github/actions/engine-setup` accept `mariadb`. Verify: by-hand
+- [x] 3.2 `ossie-compliance.yml` server matrix and `.github/actions/engine-setup` accept `mariadb`. Verify: by-hand
   dispatch of the gate on MariaDB is green.
 - [x] 3.3 `--ignore=tests/integration/test_integration_mariadb.py` in `full-tier.yml` and both `CLAUDE.md`
   integration commands; a row in `.github/workflows/README.md`. Verify: the full tier does not collect the MariaDB

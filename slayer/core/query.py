@@ -50,7 +50,7 @@ from slayer.core.models import (
     SlayerDataset,
 )
 from slayer.core.names import (
-    RESERVED_NAME_PREFIX, check_name, match_name, name_taken, qualified_reference, quoted_name, spelled_name,
+    check_name, match_name, name_taken, qualified_reference, quoted_name, spelled_name,
     written_name,
 )
 from slayer.core.strict_flag import strict_flag, without_strict
@@ -561,13 +561,6 @@ def extract_dataset_variables(dataset: SlayerDataset, *, fields: bool = True) ->
     return DatasetVariables(
         required=sorted(required), optional=sorted(optional)
     )
-
-
-def reserved_query_variable(dataset: SlayerDataset) -> str | None:
-    """The first of ``dataset``'s query variables, declared or referenced, that starts with ``__slayer_``."""
-    referenced = extract_dataset_variables(dataset)
-    names = sorted({*dataset.query_variables, *referenced.required, *referenced.optional})
-    return next((name for name in names if name.startswith(RESERVED_NAME_PREFIX)), None)
 
 
 def declared_variable_specs(dataset: SlayerDataset) -> dict[str, dict]:
@@ -1733,7 +1726,7 @@ class SlayerQuery(QueryInput):
             "result's columns with dotted paths flattened to __: an inner dimension "
             "customers.regions.name is customers__regions__name outside; a metric keeps its "
             "name. More: "
-            'inspect(reference=["memory:help.queries"], entity_type="memory").'
+            'inspect(reference=["help:queries"], entity_type="help").'
         ),
     )
     population: PopulationSpec | None = Field(
@@ -1835,8 +1828,8 @@ class SlayerQuery(QueryInput):
             "time dimension), with an unrelated_dataset warning: rooted at customers, "
             "count(events.id) / count(customers.*).\n"
             "More (every aggregation, empty-input values, nesting and transform rules): "
-            'inspect(reference=["memory:help.aggregations", "memory:help.transforms"], '
-            'entity_type="memory").'
+            'inspect(reference=["help:aggregations", "help:transforms"], '
+            'entity_type="help").'
         ),
     )
 
@@ -1967,8 +1960,8 @@ class SlayerQuery(QueryInput):
             "order_date in '2025-Q1' is inside it. A date '2025-03-01' is its midnight; "
             "created_at in '2025-03-01' is the whole day.\n"
             "- {variable} placeholders take literal values from variables.\n"
-            'More: inspect(reference=["memory:help.time", "memory:help.relationships"], '
-            'entity_type="memory").'
+            'More: inspect(reference=["help:time", "help:relationships"], '
+            'entity_type="help").'
         ),
     )
     # The effective variables a whole-``IN`` placeholder left unwritten by binding reads (``parse_bound_expr``).

@@ -84,6 +84,7 @@ class BM25Retriever(Retriever):
         ranked = bm25_rank(
             memories=augmented, query_entities=query_entities,
         )
+        memory_ranking = [mem.id for mem, _ in ranked]
         return RetrievalResult(
-            memory_ranking=[mem.id for mem, _ in ranked],
+            memory_ranking=memory_ranking, ranking=[f"{_MEMORY_PREFIX}{i}" for i in memory_ranking],
         )

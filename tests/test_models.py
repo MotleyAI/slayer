@@ -456,9 +456,8 @@ class TestSlayerModel:
         model = SlayerDataset(name="my__dataset", source="t", data_source="test")
         assert model.name == "my__dataset"
 
-    def test_model_name_rejects_reserved_slayer_prefix(self) -> None:
-        with pytest.raises(ValueError, match="__slayer_"):
-            SlayerDataset(name="__slayer_x", source="t", data_source="test")
+    def test_model_name_accepts_the_slayer_prefix(self) -> None:
+        assert SlayerDataset(name="__slayer_x", source="t", data_source="test").name == "__slayer_x"
 
     def test_dimension_name_allows_double_underscore(self) -> None:
         """__ is allowed in dimension names — used for flattened relationship paths in virtual datasets."""
@@ -475,9 +474,8 @@ class TestSlayerModel:
         q = SlayerQuery(name="my__query", population="orders")
         assert q.name == "my__query"
 
-    def test_query_name_rejects_reserved_slayer_prefix(self) -> None:
-        with pytest.raises(ValueError, match="__slayer_"):
-            SlayerQuery(name="__slayer_x", population="orders")
+    def test_query_name_accepts_the_slayer_prefix(self) -> None:
+        assert SlayerQuery(name="__slayer_x", population="orders").name == "__slayer_x"
 
     def test_model_name_single_underscore_allowed(self) -> None:
         model = SlayerDataset(name="my_dataset", source="t", data_source="test")

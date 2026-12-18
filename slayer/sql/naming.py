@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -26,6 +27,8 @@ from slayer.core.enums import (
 from slayer.core.errors import IdentifierCollisionError
 from slayer.core.granularity import CustomGranularity
 from slayer.core.keys import (
+    PathToken,
+    KeyPath,
     VALUE_KEY_TYPES,
     display_token,
     AggregateKey,
@@ -53,7 +56,9 @@ from slayer.core.keys import (
     source_anchor_path,
     unmasked,
 )
-from slayer.core.models import DatasetField, JoinedColumns, SlayerDataset, aggregation_definition
+from slayer.core.minting import mint
+from slayer.sql.minted_columns import record_minted
+from slayer.core.models import DatasetField, FieldRole, JoinedColumns, SlayerDataset, aggregation_definition, declared_columns
 from slayer.core.names import match_name, qualified_reference
 from slayer.core.syntax import (
     SUBQUERY_NODES,
@@ -129,7 +134,7 @@ class AliasAllocator(BaseModel):
     _val_seq: int = PrivateAttr(default=0)  # NOSONAR(S5890)
     _scope_seq: int = PrivateAttr(default=0)  # NOSONAR(S5890)
     # Join-alias registry memoized by (root, path); keyed by root so scopes are independent.
-    _join_alias_memo: dict[Tuple[str, Tuple[str, ...]], str] = PrivateAttr(default_factory=dict)  # NOSONAR(S5890)
+    _join_alias_memo: dict[Tuple[str, KeyPath], str] = PrivateAttr(default_factory=dict)  # NOSONAR(S5890)
     _join_alias_used: dict[str, set[str]] = PrivateAttr(default_factory=dict)  # NOSONAR(S5890)
 
     def _fold(self, name: str) -> str:
@@ -163,7 +168,7 @@ class AliasAllocator(BaseModel):
         return self.allocate(preferred)
 
     def alias_for(
-        self, *, root: str, path: Tuple[str, ...], limit: Optional[int] = None,
+        self, *, root: str, path: KeyPath, limit: Optional[int] = None,
     ) -> str:
         """JOIN alias for cumulative ``path`` under ``root``, memoized so a chain leaf
         (``("a","b")``→``a__b``) stays distinct from a dataset literally named ``a__b``."""
@@ -198,7 +203,7 @@ class AliasAllocator(BaseModel):
 # Final-stage keys are DOTTED; inner-stage bind names are ``__``-joined; these owners keep them apart.
 
 
-def result_key(*, source_relation: str, path: Tuple[str, ...] = (), leaf: str) -> str:
+def result_key(*, source_relation: str, path: KeyPath = (), leaf: str) -> str:
     """Final-stage key ``source_relation`` . ``path`` . ``leaf``, each name spelled as a reference segment; the
     shared time axis keys from the spine itself."""
     path = tuple(display_token(t) for t in path)
@@ -222,7 +227,7 @@ def internal_result_key(*, source_relation: str, name: str) -> str:
 def time_trunc_result_key(
     *,
     source_relation: str,
-    path: Tuple[str, ...],
+    path: KeyPath,
     leaf: str,
     granularity: object,
     declared_name: str,
@@ -235,7 +240,7 @@ def time_trunc_result_key(
     return f"{base}{suffix}" if declared_name.endswith(suffix) else base
 
 
-def _joined_row_path(slot: "ValueSlot") -> Optional[Tuple[Tuple[str, ...], str]]:
+def _joined_row_path(slot: "ValueSlot") -> Optional[Tuple[KeyPath, str]]:
     """``(path, leaf)`` of a ROW slot reading a joined field, else ``None``."""
     if slot.phase != Phase.ROW:
         return None
@@ -301,8 +306,8 @@ def flat_name(dotted: str, *, strip_relation: Optional[str] = None, aliases: Ite
 
 OUTER_WRAP_ALIAS = "_outer"
 STAGE_INNER_ALIAS = "_stage_inner"
-#: A keyless association home's per-query row number (``__slayer_`` is reserved at save time: no dataset field collides).
-ROW_IDENTITY_FIELD = "__slayer_row_id"
+#: The row number's name on a dataset none of whose columns takes it.
+ROW_IDENTITY_FIELD = mint("row_id", taken=())
 #: The shortest identifier ceiling of the dialects, so a materialised column's name fits every one.
 _WINDOWED_COLUMN_BYTES = 63
 
@@ -334,46 +339,70 @@ def joined_columns(alias: str, fields: Sequence[str], *, taken: set[str]) -> Joi
                          identity=_joined_column(alias, identity_token(fields), taken=taken))
 
 
-def windowed_column(field: str) -> str:
-    """The column a windowed field is materialised as in its dataset's relation (reserved ``__slayer_`` prefix)."""
-    return fit_identifier(f"__slayer_w_{field}", limit=_WINDOWED_COLUMN_BYTES)
+def windowed_column(field: str, *, dataset: SlayerDataset) -> str:
+    """The column a windowed field is materialised as in ``dataset``'s relation: distinct from its fields' columns
+    and from each other's."""
+    taken = declared_columns(dataset)
+    for f in dataset.fields:
+        if f.windowed:
+            name = _windowed_name(f.name, taken=taken)
+            if f.name == field:
+                return record_minted(name)
+            taken.add(name)
+    return record_minted(_windowed_name(field, taken=taken))
 
 
-def layer_window_column(i: int) -> str:
-    """The ``i``-th query window's column in the layer beneath its plan."""
-    return f"__slayer_w_{i}"
+def _windowed_name(field: str, *, taken: set[str]) -> str:
+    return mint(f"w_{field}", taken=taken, fit=functools.partial(fit_identifier, limit=_WINDOWED_COLUMN_BYTES))
 
 
-def nested_window_column(i: int) -> str:
-    """The ``i``-th nested query window's column in that layer."""
-    return f"__slayer_wn_{i}"
+def layer_window_columns(n: int, *, population: SlayerDataset) -> list[str]:
+    """The columns of ``n`` query windows in the layer beneath their plan, distinct from ``population``'s columns."""
+    return _minted_series("w_", n, taken=declared_columns(population))
 
 
-def producer_identity_name(i: int) -> str:
-    """The ``i``-th identity column of a window producer."""
-    return f"__slayer_id_{i}"
+def nested_window_columns(n: int, *, taken: Iterable[str]) -> list[str]:
+    """The columns of ``n`` nested query windows in that layer, distinct from ``taken``."""
+    return _minted_series("wn_", n, taken=set(taken))
 
 
-def producer_window_name(i: int) -> str:
-    """The ``i``-th window column of a window producer."""
-    return f"__slayer_w_{i}"
+def producer_column_names(identities: int, windows: int, *, home: SlayerDataset) -> list[str]:
+    """A window producer's identity then window columns, distinct from ``home``'s columns."""
+    taken = declared_columns(home)
+    ids = _minted_series("id_", identities, taken=taken)
+    return [*ids, *_minted_series("w_", windows, taken=taken | set(ids))]
+
+
+def _minted_series(prefix: str, n: int, *, taken: set[str]) -> list[str]:
+    out: list[str] = []
+    for i in range(n):
+        out.append(record_minted(mint(f"{prefix}{i}", taken=taken)))
+        taken = taken | {out[-1]}
+    return out
+
+
+def row_identity_field(dataset: SlayerDataset) -> str:
+    """The name of ``dataset``'s per-query row number: its own, else distinct from every column its fields take."""
+    own = next((f for f in dataset.fields if f.role is not None and f.role.kind == "row_identity"), None)
+    return own.name if own is not None else mint("row_id", taken=declared_columns(dataset))
 
 
 def with_row_identity(dataset: SlayerDataset) -> SlayerDataset:
     """``dataset`` keyed by its per-query row number, which the relation door mints."""
-    row_id = DatasetField.model_construct(name=ROW_IDENTITY_FIELD, datatype=DataType.INTEGER)
+    name = row_identity_field(dataset)
+    if dataset.get_field(name, exact=True) is not None:
+        return dataset
+    row_id = DatasetField.model_construct(name=name, datatype=DataType.INTEGER).with_role(
+        FieldRole(kind="row_identity"))
     numbered = dataset.model_copy(update={"fields": [*dataset.fields, row_id],
-                                          "primary_key": [*dataset.primary_key, ROW_IDENTITY_FIELD]})
-    return numbered.with_constructed_keys([*dataset.constructed_keys, [ROW_IDENTITY_FIELD]])
-
-
-def is_row_identity(key: ValueKey) -> bool:
-    return isinstance(key, FieldKey) and not key.path and key.leaf == ROW_IDENTITY_FIELD
+                                          "primary_key": [*dataset.primary_key, name]})
+    return numbered.with_constructed_keys([*dataset.constructed_keys, [name]])
 
 
 def with_list_position(child: SlayerDataset) -> SlayerDataset:
     """List child ``child`` with each element's position in its list, which its positioned relation emits."""
-    position = DatasetField.model_construct(name=LIST_POSITION, datatype=DataType.INTEGER)
+    position = DatasetField.model_construct(name=LIST_POSITION, datatype=DataType.INTEGER).with_role(
+        FieldRole(kind="list_position"))
     return child.model_copy(update={"fields": [*child.fields, position],
                                     "primary_key": [*child.primary_key, LIST_POSITION]})
 
@@ -385,13 +414,14 @@ def identified_datasets(
     ``entity_keys`` read; the parent is listed only when numbered."""
     reads = {(tuple(k.path), k.leaf) for k in entity_keys if isinstance(k, FieldKey)}
     if root.list_of is None:
-        return (with_row_identity(root) if ((), ROW_IDENTITY_FIELD) in reads else root), []
+        return (with_row_identity(root) if ((), row_identity_field(root)) in reads else root), []
     parent_name, list_field = root.list_of
     if ((), LIST_POSITION) in reads:
         root = with_list_position(root)
-    if ((list_field,), ROW_IDENTITY_FIELD) not in reads:
+    parent = datasets_by_name[parent_name]
+    if ((list_field,), row_identity_field(parent)) not in reads:
         return root, []
-    return root, [with_row_identity(datasets_by_name[parent_name])]
+    return root, [with_row_identity(parent)]
 
 
 # Written out, not ``\W``: Python's ``\W`` is Unicode-aware and would let non-ASCII letters into a bare ASCII identifier.
@@ -780,14 +810,14 @@ def name_of_key(key: ValueKey) -> str:
 
 #: An aggregation's declared parameter names, when its definition is known (``None``: unknown).
 #: Called with the aggregation and its source's written route.
-AggParams = Callable[[str, Tuple[str, ...]], Optional[Sequence[str]]]
+AggParams = Callable[[str, KeyPath], Optional[Sequence[str]]]
 
 
-def _no_custom_params(_agg: str, _route: Tuple[str, ...]) -> Optional[Sequence[str]]:
+def _no_custom_params(_agg: str, _route: KeyPath) -> Optional[Sequence[str]]:
     return None
 
 
-def _source_route(source: object) -> Tuple[str, ...]:
+def _source_route(source: object) -> KeyPath:
     """The written route of ``source``'s first reference (``()``: bare or none)."""
     if isinstance(source, DottedRef):
         return tuple(source.parts[:-1])
@@ -814,7 +844,7 @@ def _param_tree(value: object, *, agg_params: AggParams) -> NameNode:
 
 
 def _agg_parameters(
-    agg: str, *, route: Tuple[str, ...], agg_params: AggParams,
+    agg: str, *, route: KeyPath, agg_params: AggParams,
 ) -> Tuple[Optional[List[str]], List[str]]:
     """``agg``'s keyword names (``None``: any) and its positional parameter names."""
     if agg in BUILTIN_AGGREGATIONS:
@@ -991,9 +1021,9 @@ def name_of_parsed(parsed: object, *, agg_params: AggParams = _no_custom_params)
     return name_of(parsed_tree(parsed, agg_params=agg_params))
 
 
-def _route_owner(route: Sequence[str], datasets_by_name: Dict[str, SlayerDataset]) -> Optional[SlayerDataset]:
+def _route_owner(route: Sequence[PathToken], datasets_by_name: Dict[str, SlayerDataset]) -> Optional[SlayerDataset]:
     """The dataset ``route`` (an anchor, then relationships) reaches; ``None`` when it does not resolve."""
-    root = datasets_by_name.get(route[0]) if route else None
+    root = datasets_by_name.get(route[0]) if route and isinstance(route[0], str) else None
     if root is None:
         return None
     try:
@@ -1009,7 +1039,7 @@ def dataset_agg_params(datasets: Iterable[SlayerDataset], *, prefix: Sequence[st
     owners = list(datasets)
     by_name = {d.name: d for d in reversed(owners)}
 
-    def params(agg: str, route: Tuple[str, ...]) -> Optional[Sequence[str]]:
+    def params(agg: str, route: KeyPath) -> Optional[Sequence[str]]:
         owner = _route_owner((*prefix, *route), by_name)
         for candidate in [owner] if owner is not None else owners:
             definition = aggregation_definition(owner=candidate, agg=agg)
@@ -1074,7 +1104,7 @@ AggAliasProfile = Literal[
 _PROFILES_WITHOUT_RELATION = ("cte_schema", "declared_name", "stage_expression")
 
 
-def _strip_anchor(key: ValueKey, anchor: Tuple[str, ...]) -> ValueKey:
+def _strip_anchor(key: ValueKey, anchor: KeyPath) -> ValueKey:
     """``key`` with ``anchor`` removed from its row-level field paths; attached constituents untouched."""
     if isinstance(key, (AggregateKey, TransformKey)):
         return key
