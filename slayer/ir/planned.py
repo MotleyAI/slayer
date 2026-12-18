@@ -743,10 +743,8 @@ class PlannedQuery(BaseModel):
     regroup_attach_plans: List["RegroupAttachPlan"] = Field(default_factory=list)
     combined_expression_slots: List[ValueSlot] = Field(default_factory=list)
     transform_layers: List[TransformLayer] = Field(default_factory=list)
-    # Typed filter conjuncts over hidden slots; the first ``n_date_range_masks``
-    # are synthesized date-range bounds.
+    # Typed filter conjuncts over hidden slots.
     masks: List[MaskEntry] = Field(default_factory=list)
-    n_date_range_masks: int = Field(default=0, ge=0)
     projection: List[SlotId] = Field(default_factory=list)
     #: ``projection``'s columns with their per-column metadata; derived bare when a plan is built without them.
     columns: List[ProjectionColumn] = Field(default_factory=list)

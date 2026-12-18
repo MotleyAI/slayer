@@ -46,11 +46,11 @@ cases needing one (1.6) use a fixture of their own and leave the shop seed untou
 
 ## 2. One spelling of inherited filters
 
-- [ ] 2.1 One function gives a producer its inherited filters as top-level conjuncts in population order, a
+- [x] 2.1 One function gives a producer its inherited filters as top-level conjuncts in population order, a
   `row_restriction` filter kept whole and in place, no deduplication; apply it at both `PreboundQuery` constructors
   in `slayer/engine/compile/stages.py` (`_regroup_producer_prebound`, `_window_producer`). Verify 1.2 and the
   spelling cases of 1.3 pass.
-- [ ] 2.2 Remove `n_date_range_masks` from `PlannedQuery` (`slayer/ir/planned.py`) and the pass-along counts
+- [x] 2.2 Remove `n_date_range_masks` from `PlannedQuery` (`slayer/ir/planned.py`) and the pass-along counts
   (`_PopulationMask.is_date_range`, `_PopulationMasks.n_date_range`, `_ShiftedFrame.n_date_range`,
   `MovedFrame.n_frame`, the `n_date_range` parameters of `_regroup_producer_prebound`, `moved_frame`,
   `windowed_frame`, `_axis_frame`); `_plan_src_row_filters` recognises frame bounds by `strip_frame_bounds` alone.
@@ -59,27 +59,27 @@ cases needing one (1.6) use a fixture of their own and leave the shop seed untou
 
 ## 3. Sharing sees final bodies
 
-- [ ] 3.1 In `slayer/sql/generator.py`, read untrusted hops through their distinct projection before
+- [x] 3.1 In `slayer/sql/generator.py`, read untrusted hops through their distinct projection before
   `share_relations`, on the single-stage (`_build_single_stage_ast`) and multi-stage (`_build_planned_stages_ast`)
   paths; `build_planned_statement` returns the shared statement. Verify 1.8 passes and
   `tests/test_law_one_relation_per_statement.py` and `tests/test_dev2541_shared_relations.py` stay green.
 
 ## 4. Cells restrict the rows they read keys through
 
-- [ ] 4.1 `_cells_filters` disposes its general-branch conjuncts by the association producer's rule through one
+- [x] 4.1 `_cells_filters` disposes its general-branch conjuncts by the association producer's rule through one
   shared function: inline on the joined rows when the conjunct reads a dataset the cells read a key through,
   `EXISTS` otherwise. Its spine, product-crossing, linkage and witness branches are untouched. Verify 1.5 and 1.6
   pass.
-- [ ] 4.2 Verify 1.1, 1.9 and the route cases of 1.3 pass: the cells' nested producer now inherits the same filters
+- [x] 4.2 Verify 1.1, 1.9 and the route cases of 1.3 pass: the cells' nested producer now inherits the same filters
   and interns with the other two.
 
 ## 5. Goldens, docs, gates
 
-- [ ] 5.1 Re-bless the golden SQL and pinned rows that change, each file named to the user first (standing
+- [x] 5.1 Re-bless the golden SQL and pinned rows that change, each file named to the user first (standing
   condition 1). Verify every diff is an `EXISTS` becoming an inline predicate, a flattened conjunction, a dropped
   duplicate CTE, or a spurious row removed.
-- [ ] 5.2 Docs: no page changes unless a documented example's output moves; verify with
+- [x] 5.2 Docs: no page changes unless a documented example's output moves; verify with
   `tests/test_doc_examples.py` and the notebook tests in the local test scope.
-- [ ] 5.3 Run the local test scope (`la-affected-tests --base main` plus the golden, law and row-supply suites this
+- [x] 5.3 Run the local test scope (`la-affected-tests --base main` plus the golden, law and row-supply suites this
   change reaches), `poetry run ruff check slayer/ tests/`, `poetry run basedpyright`, `poetry run la-arch-check` and
   `npx -y likec4@1.47.0 validate architecture`. Verify all pass.

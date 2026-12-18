@@ -8521,7 +8521,8 @@ def _build_planned_stages_ast(
     assert root_final is not None
     seeds.update(e.name for e in root_entries)
     shared = share_relations(
-        entries=[*stage_entries, *root_entries], final=root_final, stage_relations=generator._gen_stage_relations,
+        entries=_hops_projected([*stage_entries, *root_entries]), final=project_untrusted_hops(root_final),
+        stage_relations=generator._gen_stage_relations,
     )
     root_final = shared.final
     entries = reachable_cte_entries(
@@ -8569,8 +8570,15 @@ def _build_single_stage_ast(planned: PlannedQuery, *, bundle, dialect: "str | Sq
         top, final = single._split_top_ctes(statement)
     if not top:
         return final
-    shared = share_relations(entries=top, final=final)
+    shared = share_relations(entries=_hops_projected(top), final=project_untrusted_hops(final))
     return assemble_with_chain(entries=shared.entries, final=shared.final)
+
+
+def _hops_projected(entries: List[CteEntry]) -> List[CteEntry]:
+    """``entries`` with every untrusted hop read through its distinct projection, so sharing compares final bodies."""
+    for entry in entries:
+        project_untrusted_hops(entry.query)
+    return entries
 
 
 def _kept_stage_relations(
