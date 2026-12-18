@@ -32,6 +32,20 @@ Keep the concept apart from recipes. A concept page says what a thing is and how
 it or generate it is a recipe: give it a short section near the end, or a link to the page that covers it. Never put a
 recipe in the first paragraph.
 
+## Home and Get started pages
+
+These pages must make the product feel as simple as it is. `docs/index.md` and `docs/getting-started/index.md` are
+the model pages.
+
+- One sentence carries the product: you describe your tables once, your agent asks for numbers, SLayer writes the SQL.
+- Show the smallest thing that works: a dataset, a query, the rows. Add power one line at a time, in two or three steps.
+- One path and no choices: MCP with the demo first, your own database second. Other interfaces are links at the end.
+- Every step is one command and what the reader should see. No flags explained, no alternatives. Link to the reference.
+- Use only these terms: dataset, query, metric, dimension. Everything else gets one line under "When you need more".
+- The quickstart includes one edit to a dataset, so the reader sees that they define terms and the agent uses them.
+- Use the same demo query on every intro page.
+- No internals, no class names, no feature lists, no arguments against other tools.
+
 ## Density
 
 Dense prose is the enemy. Prefer a list, a table or an example to a paragraph.
