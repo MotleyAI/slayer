@@ -58,9 +58,9 @@ All in `tests/test_ci_workflows.py` unless named. They read the workflow YAML; n
       and whatever else `la-affected-tests --base main` prints; verify all pass.
 - [x] 4.2 Run `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` and `poetry run la-arch-check`;
       verify no new finding.
-- [ ] 4.3 After the push, check this PR's own runs: `lint`, `type-check` and `bigquery-gate` start after `tiers`
+- [x] 4.3 After the push, check this PR's own runs: `lint`, `type-check` and `bigquery-gate` start after `tiers`
       and run; `sqlglot-latest` runs in the `Nightly tier` workflow (the PR changes `nightly.yml`) and is absent
       from `CI`.
-- [ ] 4.4 Before the PR is opened and again before archive, merge `origin/main`; if DEV-2715 has landed, resolve
+- [x] 4.4 Before the PR is opened and again before archive, merge `origin/main`; if DEV-2715 has landed, resolve
       `ci.yml`, the README and `tests/test_ci_workflows.py` so its jobs fit the classes of 1.4 (design.md
       decision 11).
