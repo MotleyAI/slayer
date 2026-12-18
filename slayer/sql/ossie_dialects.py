@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Sequence, Set as AbstractSet
+from collections.abc import Callable, Iterable, Sequence
 from typing import Any, Protocol, TypeVar
 
 import sqlglot
@@ -10,10 +10,8 @@ from pydantic import BaseModel
 from sqlglot import exp
 from sqlglot.errors import SqlglotError
 
-from slayer.core.enums import BUILTIN_AGGREGATIONS, GRANULARITY_NAMES, normalize_aggregation_name
-from slayer.core.errors import UnknownFunctionError
 from slayer.core.ossie_expression import OSIExpression
-from slayer.core.syntax import AggCall, parse_expr, walk_parsed
+from slayer.core.syntax import parse_expr, unknown_calls, unknown_calls_reason
 from slayer.sql.dialects import SQLGLOT_NAMES, ossie_token
 
 __all__ = ["ANSI_SQL", "OSSIE_SQL", "PORTABLE_READER", "Candidate", "Translation", "expression_digest",
@@ -128,13 +126,6 @@ def field_translation(entries: Sequence[_Dialected], *, target: str) -> Translat
     return _translate([e for e in entries if _token(e.dialect) != _token(target)], target=target, check=check)
 
 
-def _unknown_aggregations(parsed: Any, *, declared: AbstractSet[str]) -> list[str]:
-    return list(dict.fromkeys(
-        n.agg for n in walk_parsed(parsed) if isinstance(n, AggCall) and n.library_error is None
-        and normalize_aggregation_name(n.agg) not in BUILTIN_AGGREGATIONS and n.agg.lower() not in GRANULARITY_NAMES
-        and n.agg.casefold() not in declared))
-
-
 def metric_translation(entries: Sequence[_Dialected], *, target: str | None = None,
                        aggregations: Iterable[str] = ()) -> Translation:
     """The portable text a load gives a metric with no ``sql``: ``ANSI_SQL`` or the ``target`` entry as written, else
@@ -145,15 +136,13 @@ def metric_translation(entries: Sequence[_Dialected], *, target: str | None = No
     def check(candidate: Candidate, tree: exp.Expr) -> tuple[str | None, str | None]:
         verbatim = candidate.dialect == ANSI_SQL or (target is not None and candidate.dialect == _token(target))
         text = candidate.text if verbatim else render(candidate, tree, target=PORTABLE_READER)
+        unknown = unknown_calls_reason(unknown_calls(text, declared=declared))
+        if unknown is not None:
+            return None, unknown
         try:
-            parsed = parse_expr(text)
-        except UnknownFunctionError as exc:
-            return None, f"calls {exc.name}, which SLayer does not know"
+            parse_expr(text)
         except ValueError as exc:
             return None, f"is not an expression SLayer reads: {exc}"
-        unknown = _unknown_aggregations(parsed, declared=declared)
-        if unknown:
-            return None, f"calls {', '.join(unknown)}, which SLayer does not know"
         return text, None
 
     return _translate(entries, target=target, check=check)
