@@ -11,6 +11,7 @@ gate run against MariaDB 11.4 with `type: mariadb`, found exactly these divergen
 | Construct | MariaDB behaviour |
 |---|---|
 | `REGEXP` | PCRE; follows the collation's case (default case-insensitive: 10.x `utf8mb4_general_ci`, 11.x `utf8mb4_uca1400_ai_ci`); `(?-i)` / `(?i)` override; `$` matches before a trailing newline, `\z` does not; `(?i)` is Unicode-aware |
+| `REGEXP_INSTR` | two arguments; > 0 exactly when `REGEXP` matches (probed 10.6, 11.8); NULL on NULL input |
 | `REGEXP_SUBSTR` | two arguments; `''` on no match, NULL on NULL input |
 | `REGEXP_REPLACE` | three arguments, replaces every match; groups `\N` (`$N` is literal); `&` literal |
 | no `REGEXP_LIKE`, no `REGEXP_COUNT` | — |
@@ -67,11 +68,12 @@ gate run against MariaDB 11.4 with `type: mariadb`, found exactly these divergen
    engine error (MariaDB can run the filter correctly). (default)
 9. **Regex: a PCRE flavour** in `patterns.py` — inline flags, with the case-sensitive form clearing `i` explicitly
    (`(?s-i)`, a new flavour field) so a case-insensitive collation never decides; end anchor `\z`; groups `\N`; `&`
-   literal. `regexp_like` → `x REGEXP p`; `regexp_extract` → `CASE WHEN x REGEXP p THEN REGEXP_SUBSTR(x, p) END`
+   literal. `regexp_like` → `REGEXP_INSTR(x, p) > 0` (the compiled sqlglot cannot build the `REGEXP` operator as
+   AST); `regexp_extract` → `CASE WHEN REGEXP_INSTR(x, p) > 0 THEN REGEXP_SUBSTR(x, p) END`
    (NULL on no match, `''` for a group that did not take part), a group re-read from the match by an anchored
    `REGEXP_REPLACE(…, '\N')`; `regexp_replace` → `REGEXP_REPLACE(x, p, r)`. (default)
 10. **Numeric `TRY_CAST`** keeps MySQL's lowering — validity grammar, integer range check, decimal precision check —
-    with the grammar guard written `REGEXP`. (default, codex)
+    with the grammar guard written `REGEXP_INSTR(…) > 0`. (default, codex)
 11. **`json_value`** keeps MySQL's lowering (JSON validity and array-parent guards); a JSON boolean reads as `true` /
     `false` through `JSON_TYPE = 'BOOLEAN'`, and the `RETURNING` / fraction paths use MariaDB's `JSON_TYPE` names.
     (default)

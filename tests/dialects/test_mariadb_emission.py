@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+from contextlib import closing
 from decimal import Decimal
 from typing import Any, Optional
 
@@ -52,8 +53,13 @@ def _text(node: Optional[exp.Expr]) -> Optional[str]:
     return node.this if isinstance(node, exp.Literal) and node.is_string else None
 
 
+def _is_match(node: exp.Expr) -> bool:
+    """``REGEXP_INSTR(x, p) > 0``: MariaDB's match test."""
+    return isinstance(node, exp.GT) and isinstance(node.this, exp.RegexpInstr) and node.expression.sql() == "0"
+
+
 def _like_patterns(tree: exp.Expr) -> list[Optional[str]]:
-    return [_text(node.expression) for node in tree.find_all(exp.RegexpLike)]
+    return [_text(node.this.expression) for node in tree.find_all(exp.GT) if _is_match(node)]
 
 
 def _set_args(node: exp.Expr) -> set[str]:
@@ -61,7 +67,7 @@ def _set_args(node: exp.Expr) -> set[str]:
 
 
 # --------------------------------------------------------------------------- #
-# Regex: PCRE through REGEXP, REGEXP_SUBSTR and REGEXP_REPLACE
+# Regex: PCRE through REGEXP_INSTR, REGEXP_SUBSTR and REGEXP_REPLACE
 # --------------------------------------------------------------------------- #
 class TestRegexMatch:
     @pytest.mark.parametrize(("expr", "pattern"), [
@@ -69,7 +75,7 @@ class TestRegexMatch:
         ("regexp_like(lib.word, '^paid$', 'i')", "(?si)^paid\\z"),
         ("lib.word ~ '^ad'", "(?s-i)^ad"),
         ("lib.word ~* '^ad'", "(?si)^ad"),
-        ("regexp_like(lib.code, '^ab\\n?$')", "(?s-i)^ab\\n?\\z"),
+        ("regexp_like(lib.code, '^ab\\n?$')", "(?s-i)^ab\n?\\z"),
     ])
     async def test_a_match_is_regexp_with_inline_flags(self, expr: str, pattern: str) -> None:
         sql = await _mariadb(filter=[expr])
@@ -79,7 +85,7 @@ class TestRegexMatch:
     @pytest.mark.parametrize("expr", ["lib.word !~ '^ad'", "lib.word !~* '^ad'"])
     async def test_a_negated_match_is_not_regexp(self, expr: str) -> None:
         tree = _tree(await _mariadb(filter=[expr]))
-        [match] = list(tree.find_all(exp.RegexpLike))
+        [match] = [node for node in tree.find_all(exp.GT) if _is_match(node)]
         assert match.find_ancestor(exp.Not) is not None, tree.sql("mysql")
 
     async def test_case_insensitivity_is_the_inline_flag_never_a_folded_operand(self) -> None:
@@ -98,7 +104,7 @@ class TestRegexExtract:
         tree = _tree(await _mariadb("regexp_extract(lib.code, '[a-z]+')"))
         [case] = [c for c in tree.find_all(exp.Case) if c.find(exp.RegexpSubstr)]
         [branch] = case.args["ifs"]
-        assert isinstance(branch.this, exp.RegexpLike) and _text(branch.this.expression) == "(?s-i)[a-z]+"
+        assert _is_match(branch.this) and _text(branch.this.this.expression) == "(?s-i)[a-z]+", case.sql("mysql")
         assert isinstance(branch.args["true"], exp.RegexpSubstr), case.sql("mysql")
         assert _set_args(branch.args["true"]) == {"this", "expression"}, case.sql("mysql")
         assert _text(branch.args["true"].expression) == "(?s-i)[a-z]+"
@@ -172,7 +178,7 @@ class TestNumericTryCast:
     async def test_the_grammar_guard_is_regexp(self, expr: str) -> None:
         sql = await _mariadb(expr)
         assert "REGEXP_LIKE" not in sql.upper(), sql
-        assert " REGEXP " in sql.upper(), sql
+        assert "REGEXP_INSTR(" in sql.upper(), sql
 
     async def test_a_number_guard_is_the_number_grammar(self) -> None:
         tree = _tree(await _mariadb("TRY_CAST(lib.num_txt AS DOUBLE)"))
@@ -371,7 +377,7 @@ class TestVarianceOverDouble:
 # A non-recursive integer sequence
 # --------------------------------------------------------------------------- #
 def _run_on_sqlite(select: exp.Select) -> list[int]:
-    with sqlite3.connect(":memory:") as connection:
+    with closing(sqlite3.connect(":memory:")) as connection:
         return sorted(int(row[0]) for row in connection.execute(select.sql(dialect="sqlite")).fetchall())
 
 

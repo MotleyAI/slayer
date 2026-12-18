@@ -30,7 +30,7 @@
 
 - [ ] 2.1 PCRE `RegexFlavour` and MariaDB regex lowerings; `library_functions = PORTABLE_LIBRARY - {"regexp_count"}`.
   Verify: 1.4 regex tests and the live portable-library check pass on MariaDB.
-- [ ] 2.2 Numeric `TRY_CAST` guard via `REGEXP`, MySQL range checks kept. Verify: 1.4 `TRY_CAST` tests and the live
+- [ ] 2.2 Numeric `TRY_CAST` guard via `REGEXP_INSTR`, MySQL range checks kept. Verify: 1.4 `TRY_CAST` tests and the live
   cast checks pass.
 - [ ] 2.3 `json_value` and spellings with JSON booleans as `true` / `false`. Verify: 1.4 JSON tests and the live
   `json_value` and native-JSON checks pass.
