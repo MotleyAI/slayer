@@ -18,13 +18,16 @@ from slayer.core.enums import DataType
 from slayer.core.errors import (
     DatasetSourceError, FieldExpressionError, GivenEntryError, OssieDocumentInvalidError, OssieErrorCode,
     StoredDocumentLoadError,
+    UnknownFunctionError,
     UnreadableDocumentError,
 )
 from slayer.core.field_expression import (
     DialectEntry, Expression, ExpressionObject, portable_text, running_form,
 )
 from slayer.core.granularity import CustomGranularity, granularity_key
-from slayer.core.syntax import WindowCall, parse_expr, unwindowable_function, unwindowable_reason, walk_parsed
+from slayer.core.syntax import (
+    WindowCall, parse_expr, unknown_calls_reason, unwindowable_function, unwindowable_reason, walk_parsed,
+)
 from slayer.core import slayer_extension as ext
 from slayer.core.models import DatasetField, DatasetMetric, ExtensionNote, SlayerDataset, name_problem
 from slayer.core.ossie_validity import (
@@ -50,7 +53,7 @@ from slayer.storage.document_extensions import (
 )
 from slayer.storage.stored_layout import listed_datasets
 from slayer.storage.declared_aggregations import (
-    AggregateCalls, keyword_argument, undeclared_dataset_metric_call,
+    AggregateCalls, keyword_argument, undeclared_dataset_metric_call, unknown_call_problem,
 )
 from slayer.storage.model_metric_rules import (
     aggregate_window_key, chain_warning, document_names, unevaluable_chain, unresolved_metrics, unresolved_references,
@@ -120,12 +123,16 @@ def checked_document(*, text: str, name: str) -> SemanticModelDocument:
     return SemanticModelDocument.model_validate(data)
 
 
-def _unparseable(text: str | None) -> str | None:
-    """Why SLayer's expression reader rejects ``text``, else ``None``."""
+def _unparseable(text: str | None, *, metric: bool = False) -> str | None:
+    """Why SLayer's expression reader rejects ``text``, else ``None``; a ``metric``'s unknown call by its own reason."""
     if text is None:
         return None
     try:
         parse_expr(text)
+    except UnknownFunctionError as exc:
+        if metric:
+            return unknown_calls_reason([exc.name])
+        return f"is not an expression SLayer can parse: {exc}"
     except ValueError as exc:
         return f"is not an expression SLayer can parse: {exc}"
     return None
@@ -273,7 +280,8 @@ def _foreign_reason(metric: Any, expression: Expression, *, names: set[str]) -> 
 
 def _metric(metric: Any, *, target: str, names: set[str], aggregations: Sequence[str]) -> DatasetMetric:
     expression, problem = runnable_metric(metric.expression, target=target, aggregations=aggregations)
-    warning = problem or _foreign_reason(metric, expression, names=names) or _unparseable(portable_text(expression))
+    warning = problem or _foreign_reason(metric, expression, names=names) or _unparseable(portable_text(expression),
+                                                                                          metric=True)
     return DatasetMetric(name=metric.name, expression=expression, description=metric.description,
                          datatype=_OSSIE_TYPES[metric.datatype] if metric.datatype else None, load_warning=warning,
                          **metadata_attributes(metric))
@@ -464,7 +472,7 @@ def _entry_aggregations(dataset: OssieDataset, *, reader: str) -> list[str]:
 
 
 def _dataset_metrics_owned(datasets: dict[str, SlayerDataset]) -> None:
-    """Warn each dataset metric calling an aggregation its value's owner does not declare."""
+    """Warn each dataset metric calling an aggregation its value's owner does not declare, or an unknown function."""
     for dataset in datasets.values():
         for i, metric in enumerate(dataset.metrics):
             warning = None if metric.load_warning is not None else undeclared_dataset_metric_call(
@@ -529,7 +537,7 @@ def _decomposed_data(data: Any, *, name: str, data_source: str, ds_type: str | N
             name=m.name, semantic_model=doc.name, data_source=data_source, expression=expression,
             description=m.description, ai_context=m.ai_context,
             datatype=_OSSIE_TYPES[m.datatype] if m.datatype else None,
-            load_warning=problem or _unparseable(portable_text(expression)), **metadata_attributes(m),
+            load_warning=problem or _unparseable(portable_text(expression), metric=True), **metadata_attributes(m),
         ))
     documented = len(metrics)
     if entry is not None:
@@ -538,6 +546,9 @@ def _decomposed_data(data: Any, *, name: str, data_source: str, ds_type: str | N
                                       ai_context=m.ai_context, slayer_held=True, label=m.label, hidden=bool(m.hidden),
                                       group_labels=m.group_labels, desired_direction=m.desired_direction)
                     for m in entry.payload.metrics]
+    for metric in metrics:
+        if metric.load_warning is None:
+            metric.load_warning = unknown_call_problem(portable_text(metric.expression), home=None, datasets=datasets)
     _analyse(metrics, ossie={m.name for m in metrics[:documented]} - restored_names, datasets=list(datasets.values()))
     chained = warn_unevaluable_dependents(metrics, datasets=list(datasets.values()))
     return Decomposition(name=doc.name, data_source=data_source, datasets=list(datasets.values()), metrics=metrics,

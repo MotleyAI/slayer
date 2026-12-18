@@ -227,6 +227,15 @@ async def test_a_value_reading_several_datasets_still_gets_the_unknown_reason(ba
         assert (await model_warnings(engine))["mmulti"] == REASON
 
 
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_a_value_qualified_by_its_own_dataset_or_source_gets_the_unknown_reason(backend: str) -> None:
+    held = [DatasetMetric(name="own", expression="foo(orders.amount)"),
+            DatasetMetric(name="src", expression="foo(source.amount)")]
+    async with document_engine(backend=backend, documents=(shop_doc(backend, orders_held=held),)) as engine:
+        warnings = await orders_warnings(engine)
+    assert (warnings["own"], warnings["src"]) == (REASON, REASON)
+
+
 def crossing_docs(backend: str) -> tuple[str, str]:
     """``ext_doc``'s ``ext`` (over the ``orders`` table) declares ``foo``; ``shop_doc``'s ``orders`` relates to it
     through its ``SLAYER`` entry and holds ``x = foo(ext.amount)``."""

@@ -24,7 +24,7 @@ from slayer.core.models import SlayerDataset
 from slayer.core.semantic_model import ModelScopedMetric
 from slayer.core.syntax import WindowCall, parse_expr, unwindowable_function, unwindowable_reason, walk_parsed
 from slayer.sql.ossie_dialects import metric_translation
-from slayer.storage.declared_aggregations import AggregateCalls, keyword_argument
+from slayer.storage.declared_aggregations import AggregateCalls, keyword_argument, unknown_call_problem
 
 __all__ = ["DocumentScope", "aggregate_window_key", "chain_warning", "check_model_metric",
            "metric_cycle", "metric_references", "unevaluable_chain", "unresolved_metrics", "unresolved_references",
@@ -210,6 +210,9 @@ def check_model_metric(*, name: str, text: str, scope: DocumentScope) -> bool:
     tree, problem = parse_slayer_reading(text, _OSSIE_SQL)
     if tree is None:
         raise ModelMetricReferenceError(metric=name, reference=text, reason=f"it does not parse ({problem})")
+    unknown = unknown_call_problem(text, home=None, datasets=scope.datasets)
+    if unknown is not None:
+        raise UnevaluableEntityError(entity=f"Metric {name!r}", reason=unknown)
     _check_windows(name, text=text)
     for _call, args in agg_calls(tree):
         _check_agg(args, text=text, scope=scope)

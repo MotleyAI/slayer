@@ -7,19 +7,19 @@
 
 ## 2. Core predicate
 
-- [ ] 2.1 Move `_unknown_aggregations` and its reason text from `slayer/sql/ossie_dialects.py` into `core` beside the reader, folding in parse-time `UnknownFunctionError`. `metric_translation` uses it; verify `tests/test_dialect_translation.py` and `tests/test_osi_dialect_tokens.py` pass unchanged
+- [x] 2.1 Move `_unknown_aggregations` and its reason text from `slayer/sql/ossie_dialects.py` into `core` beside the reader, folding in parse-time `UnknownFunctionError`. `metric_translation` uses it; verify `tests/test_dialect_translation.py` and `tests/test_osi_dialect_tokens.py` pass unchanged
 
 ## 3. Dataset metrics
 
-- [ ] 3.1 Generalise `undeclared_dataset_metric_call` (`slayer/storage/declared_aggregations.py`) into the per-call classifier (ownership | unknown | no verdict for a value reading outside the scope); drop the early "nothing declared" return. Verify with the 1.1 dataset-metric load scenarios
-- [ ] 3.2 Save: `refuse_undeclared_aggregations` raises `UnevaluableEntityError` with the unknown reason for added or changed metrics. Verify with the 1.2 dataset save scenarios
+- [x] 3.1 Generalise `undeclared_dataset_metric_call` (`slayer/storage/declared_aggregations.py`) into the per-call classifier (ownership | unknown | no verdict for a value reading outside the scope); drop the early "nothing declared" return. Verify with the 1.1 dataset-metric load scenarios
+- [x] 3.2 Save: `refuse_undeclared_aggregations` raises `UnevaluableEntityError` with the unknown reason for added or changed metrics. Verify with the 1.2 dataset save scenarios
 
 ## 4. Model-scoped metrics
 
-- [ ] 4.1 Load: run the predicate on every model-scoped metric's final expression (core, restored, `SLAYER`-held) before `_analyse`; `_unparseable` maps parse-time unknowns to the same reason. Verify with the 1.1 model-scoped scenarios
-- [ ] 4.2 Save: `check_model_metric` runs the predicate first, before the aggregate, ownership and column checks. Verify with the 1.2 `edit_semantic_model` scenario
+- [x] 4.1 Load: run the predicate on every model-scoped metric's final expression (core, restored, `SLAYER`-held) before `_analyse`; `_unparseable` maps parse-time unknowns to the same reason. Verify with the 1.1 model-scoped scenarios
+- [x] 4.2 Save: `check_model_metric` runs the predicate first, before the aggregate, ownership and column checks. Verify with the 1.2 `edit_semantic_model` scenario
 
 ## 5. Docs and gates
 
-- [ ] 5.1 Update every `docs/` page that lists not-evaluable entities or load warnings (grep "not evaluable" / "load warning") with the unknown-function case
-- [ ] 5.2 Run the local test scope, `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs the baseline) and `la-arch-check`, all green
+- [x] 5.1 Update every `docs/` page that lists not-evaluable entities or load warnings (grep "not evaluable" / "load warning") with the unknown-function case
+- [x] 5.2 Run the local test scope, `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs the baseline) and `la-arch-check`, all green
