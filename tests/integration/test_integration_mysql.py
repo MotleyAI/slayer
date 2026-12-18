@@ -2770,19 +2770,19 @@ _PARITY_DDL = [
 
 
 def _parity_datasets() -> list[SlayerDataset]:
-    customers = SlayerDataset(name="customers", sql_table="customers", data_source="testmysql", fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+    customers = SlayerDataset(name="customers", source="customers", data_source="testmysql", primary_key=["id"], fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER),
         DatasetField(name="tier", datatype=DataType.STRING)])
-    orders = SlayerDataset(name="orders", sql_table="orders", data_source="testmysql", fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+    orders = SlayerDataset(name="orders", source="orders", data_source="testmysql", primary_key=["id"], fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER),
         DatasetField(name="region", datatype=DataType.STRING),
         DatasetField(name="amount", datatype=DataType.FLOAT, db_type="DECIMAL(10,2)"),
         DatasetField(name="customer_id", datatype=DataType.INTEGER),
         DatasetField(name="status", datatype=DataType.STRING)],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"],
                                            cardinality=RelationshipCardinality.MANY_TO_ONE)])
-    codes = SlayerDataset(name="codes", sql_table="codes", data_source="testmysql", fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+    codes = SlayerDataset(name="codes", source="codes", data_source="testmysql", primary_key=["id"], fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER),
         DatasetField(name="code", datatype=DataType.STRING),
         DatasetField(name="payload", datatype=DataType.STRING)])
     return [customers, orders, codes]

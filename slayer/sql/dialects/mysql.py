@@ -694,16 +694,16 @@ class MariadbDialect(MysqlDialect):
 
     def finish_window(self, key: WindowKey, window: exp.Window, *, frame: Optional[WindowFrameSpec]) -> Expression:
         """``LAG`` / ``LEAD`` with a default (a syntax error here) as a ``CASE`` on whether the offset row exists."""
-        window = super().finish_window(key, window, frame=frame)
-        offset = window.this if isinstance(window, exp.Window) else None
+        finished = super().finish_window(key, window, frame=frame)
+        offset = finished.this if isinstance(finished, exp.Window) else None
         if not isinstance(offset, (exp.Lag, exp.Lead)) or offset.args.get("default") is None:
-            return window
+            return finished
         default = offset.args["default"]
         bare = offset.copy()
         bare.set("default", None)
         one = bare.copy()
         one.set("this", lit(1))
-        read, probe = window.copy(), window.copy()
+        read, probe = finished.copy(), finished.copy()
         read.set("this", bare)
         probe.set("this", one)
         return case((exp.Is(this=probe, expression=exp.Null()), default.copy()), default=read)

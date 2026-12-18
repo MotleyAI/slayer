@@ -258,7 +258,8 @@ async def test_mariadb_spine_under_the_membership_lowering(name: str, monkeypatc
     _membership_on(monkeypatch, "mariadb")
     flat = await _emit(SHAPES["first-level"].model_copy(update={"query": _spend("orders.status = 'ok'")}),
                        dialect="mariadb")
-    assert not list(flat.find_all(exp.Exists)) and list(flat.find_all(exp.In)), flat.sql()
+    assert not list(flat.find_all(exp.Exists)), flat.sql()
+    assert list(flat.find_all(exp.In)), flat.sql()
     _assert_constant_spine(await _emit(SHAPES[name], dialect="mariadb"), shape=SHAPES[name])
 
 

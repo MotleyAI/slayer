@@ -96,7 +96,8 @@ class TestRegexMatch:
     async def test_the_end_anchor_never_matches_before_a_trailing_newline(self) -> None:
         [pattern] = _like_patterns(_tree(await _mariadb(filters=["regexp_like(lib.code, '^ab$|^a1$')"])))
         assert pattern is not None
-        assert "$" not in pattern and pattern.count("\\z") == 2, pattern
+        assert "$" not in pattern, pattern
+        assert pattern.count("\\z") == 2, pattern
 
 
 class TestRegexExtract:
@@ -104,7 +105,8 @@ class TestRegexExtract:
         tree = _tree(await _mariadb("regexp_extract(lib.code, '[a-z]+')"))
         [case] = [c for c in tree.find_all(exp.Case) if c.find(exp.RegexpSubstr)]
         [branch] = case.args["ifs"]
-        assert _is_match(branch.this) and _text(branch.this.this.expression) == "(?s-i)[a-z]+", case.sql("mysql")
+        assert _is_match(branch.this), case.sql("mysql")
+        assert _text(branch.this.this.expression) == "(?s-i)[a-z]+", case.sql("mysql")
         assert isinstance(branch.args["true"], exp.RegexpSubstr), case.sql("mysql")
         assert _set_args(branch.args["true"]) == {"this", "expression"}, case.sql("mysql")
         assert _text(branch.args["true"].expression) == "(?s-i)[a-z]+"
@@ -116,9 +118,12 @@ class TestRegexExtract:
         group = case.args["ifs"][0].args["true"]
         assert isinstance(group, exp.RegexpReplace), case.sql("mysql")
         assert _set_args(group) == {"this", "expression", "replacement"}, case.sql("mysql")
-        assert isinstance(group.this, exp.RegexpSubstr) and _set_args(group.this) == {"this", "expression"}
+        assert isinstance(group.this, exp.RegexpSubstr)
+        assert _set_args(group.this) == {"this", "expression"}
         anchored = _text(group.expression)
-        assert anchored is not None and anchored.startswith("(?s-i)^") and anchored.endswith("\\z"), anchored
+        assert anchored is not None, anchored
+        assert anchored.startswith("(?s-i)^"), anchored
+        assert anchored.endswith("\\z"), anchored
         assert _text(group.args["replacement"]) == "\\1"
 
     @pytest.mark.parametrize("expr", [
@@ -127,7 +132,8 @@ class TestRegexExtract:
     ], ids=["absent-group", "zero-length", "several-captures"])
     async def test_every_extract_shape_renders(self, expr: str) -> None:
         sql = await _mariadb(expr)
-        assert "REGEXP_LIKE" not in sql.upper() and "REGEXP_SUBSTR" in sql.upper(), sql
+        assert "REGEXP_LIKE" not in sql.upper(), sql
+        assert "REGEXP_SUBSTR" in sql.upper(), sql
 
 
 class TestRegexReplace:
@@ -276,12 +282,15 @@ class TestOffsetDefault:
     async def test_a_default_is_a_case_over_the_same_window(self, expr: str, offset: int, default: str) -> None:
         tree = _tree(await _mariadb(expr))
         calls = [w for w in tree.find_all(exp.Window) if isinstance(w.this, _OFFSETS)]
-        assert calls and not [w for w in calls if w.this.args.get("default") is not None], tree.sql("mysql")
+        assert calls, tree.sql("mysql")
+        assert not [w for w in calls if w.this.args.get("default") is not None], tree.sql("mysql")
         [case] = [c for c in tree.find_all(exp.Case) if c.find(exp.Window)]
         [branch] = case.args["ifs"]
         probe, read = branch.this, case.args["default"]
-        assert isinstance(probe, exp.Is) and isinstance(probe.expression, exp.Null), case.sql("mysql")
-        assert isinstance(probe.this, exp.Window) and isinstance(read, exp.Window), case.sql("mysql")
+        assert isinstance(probe, exp.Is), case.sql("mysql")
+        assert isinstance(probe.expression, exp.Null), case.sql("mysql")
+        assert isinstance(probe.this, exp.Window), case.sql("mysql")
+        assert isinstance(read, exp.Window), case.sql("mysql")
         assert probe.this.this.this.sql("mysql") == "1", case.sql("mysql")
         assert int(probe.this.this.args["offset"].to_py()) == int(read.this.args["offset"].to_py()) == offset
         assert branch.args["true"].sql("mysql") == default
@@ -326,7 +335,8 @@ class TestAggregateNullKey:
 
     async def test_mysql_keeps_the_alias(self) -> None:
         [operand] = _null_keys(await _emit(_ordered("sum(lib.d)", "asc", "last"), dialect="mysql"))
-        assert isinstance(operand, exp.Column) and operand.name == "s", operand.sql("mysql")
+        assert isinstance(operand, exp.Column), operand.sql("mysql")
+        assert operand.name == "s", operand.sql("mysql")
 
 
 # --------------------------------------------------------------------------- #
@@ -354,19 +364,22 @@ class TestVarianceOverDouble:
     async def test_an_aggregate_reads_its_input_as_double(self, fn: str) -> None:
         tree = _tree(await _emit({"metrics": [{"metric": f"{fn}(lib.d)", "alias": "v"}]}))
         stats = _statistics(tree)
-        assert stats and all(_is_double(_argument(s)) for s in stats), tree.sql("mysql")
+        assert stats, tree.sql("mysql")
+        assert all(_is_double(_argument(s)) for s in stats), tree.sql("mysql")
 
     @pytest.mark.parametrize("fn", ["corr", "covar_pop", "covar_samp"])
     async def test_the_decomposition_reads_its_inputs_as_double(self, fn: str) -> None:
         tree = _tree(await _emit({"metrics": [{"metric": f"{fn}(lib.d, lib.e)", "alias": "v"}]}))
         stats = _statistics(tree)
-        assert stats and all(_is_double(_argument(s)) for s in stats), tree.sql("mysql")
+        assert stats, tree.sql("mysql")
+        assert all(_is_double(_argument(s)) for s in stats), tree.sql("mysql")
 
     @pytest.mark.parametrize("fn", ["VAR_POP", "STDDEV_SAMP", "VARIANCE"])
     async def test_a_window_reads_its_input_as_double(self, fn: str) -> None:
         tree = _tree(await _mariadb(f"{fn}(lib.d) OVER (PARTITION BY lib.tag)"))
         stats = _statistics(tree)
-        assert stats and all(_is_double(_argument(s)) for s in stats), tree.sql("mysql")
+        assert stats, tree.sql("mysql")
+        assert all(_is_double(_argument(s)) for s in stats), tree.sql("mysql")
 
     async def test_mysql_reads_an_exact_numeric_as_it_is(self) -> None:
         tree = _tree(await _emit({"metrics": [{"metric": "var_pop(lib.d)", "alias": "v"}]}, dialect="mysql"))
@@ -457,8 +470,8 @@ class TestVersionGates:
 @pytest.mark.parametrize("dialect", ["mysql", "mariadb"])
 @pytest.mark.parametrize("word", MARIADB_RESERVED)
 async def test_a_mariadb_reserved_word_is_quoted(word: str, dialect: str) -> None:
-    kw = SlayerDataset(name="kw", sql_table="kw", data_source="test", fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+    kw = SlayerDataset(name="kw", source="kw", data_source="test", primary_key=["id"], fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER),
         DatasetField(name=word, datatype=DataType.STRING)])
     query = SlayerQuery.model_validate({"population": "kw", "dimensions": [f"kw.{word}"]})
     sql = await emit(query, dialect=dialect, datasets=[kw])

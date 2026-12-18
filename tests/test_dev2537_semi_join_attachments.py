@@ -171,7 +171,7 @@ def _attach_joins(subquery: exp.Expr) -> list[exp.Join]:
             if isinstance(j.this, exp.Table) and j.this.name.lower().startswith("_cm_")]
 
 
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", [d for d in TIER1 if d != "mariadb"])  # MariaDB's shape: test_mariadb_semi_join_spine
 async def test_no_attachment_join_in_the_subquery_reads_the_outer_row(
     dialect: str, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

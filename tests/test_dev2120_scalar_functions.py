@@ -487,8 +487,9 @@ class TestMariaDBTranslatesTheLibrary:
         assert "REGEXP_LIKE" not in sql.upper(), sql
 
     async def test_regexp_count_is_refused(self) -> None:
+        query = lib_query("regexp_count(lib.word, 'a')")
         with pytest.raises(UnsupportedServerFunctionError, match="(?s)regexp_count.*MariaDB"):
-            await emit_lib(lib_query("regexp_count(lib.word, 'a')"), dialect="mariadb")
+            await emit_lib(query, dialect="mariadb")
 
     @pytest.mark.parametrize("expr", ["starts_with(lib.word, 'a')", "TRY_CAST(lib.word AS BOOLEAN)", "upper(lib.word)"])
     async def test_the_rest_renders_as_mysql(self, expr: str) -> None:

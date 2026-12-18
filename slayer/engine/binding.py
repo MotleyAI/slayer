@@ -944,11 +944,12 @@ def _bind_cast(
             summary=f"TRY_CAST to the array type {parsed.type_text} is not supported.",
             suggestion="use CAST(x AS <type>[]), whose invalid input is the database's own.",
         )
+    dialect = bundle_dialect(bundle)
     try:
-        build_cast_type(parsed.type_text, dialect=bundle.dialect)
+        build_cast_type(parsed.type_text, dialect=dialect)
     except ValueError as e:
         raise CastTypeError(summary=str(e), suggestion="cast to a type this database has.") from None
-    data_type, element_type = cast_slayer_type(parsed.type_text, dialect=bundle.dialect)
+    data_type, element_type = cast_slayer_type(parsed.type_text, dialect=dialect)
     field_type = scope_field_type(scope=scope, bundle=bundle)
     temporal_source = _time_cast_source(parsed, source=source, data_type=data_type, field_type=field_type)
     if parsed.try_ and data_type in NUMERIC_DATATYPES and boolean_valued(source, field_type=field_type):

@@ -28,45 +28,45 @@
 
 ## 2. Dialect (pr-implement)
 
-- [ ] 2.1 PCRE `RegexFlavour` and MariaDB regex lowerings; `library_functions = PORTABLE_LIBRARY - {"regexp_count"}`.
+- [x] 2.1 PCRE `RegexFlavour` and MariaDB regex lowerings; `library_functions = PORTABLE_LIBRARY - {"regexp_count"}`.
   Verify: 1.4 regex tests and the live portable-library check pass on MariaDB.
-- [ ] 2.2 Numeric `TRY_CAST` guard via `REGEXP_INSTR`, MySQL range checks kept. Verify: 1.4 `TRY_CAST` tests and the live
+- [x] 2.2 Numeric `TRY_CAST` guard via `REGEXP_INSTR`, MySQL range checks kept. Verify: 1.4 `TRY_CAST` tests and the live
   cast checks pass.
-- [ ] 2.3 `json_value` and spellings with JSON booleans as `true` / `false`. Verify: 1.4 JSON tests and the live
+- [x] 2.3 `json_value` and spellings with JSON booleans as `true` / `false`. Verify: 1.4 JSON tests and the live
   `json_value` and native-JSON checks pass.
-- [ ] 2.4 `LAG` / `LEAD` default rewrite, aggregate-alias NULL key, variance family over `DOUBLE`. Verify: 1.4 tests,
+- [x] 2.4 `LAG` / `LEAD` default rewrite, aggregate-alias NULL key, variance family over `DOUBLE`. Verify: 1.4 tests,
   the live window matrix and Ossie Appendix A.2 on MariaDB pass.
-- [ ] 2.5 Non-recursive integer sequence; no `SET_VAR` hint on MariaDB. Verify: 1.4 sequence tests and the live
+- [x] 2.5 Non-recursive integer sequence; no `SET_VAR` hint on MariaDB. Verify: 1.4 sequence tests and the live
   >1000-bucket spine pass.
-- [ ] 2.6 Semi-join capability and the MariaDB spine shape (`slayer/sql/dialects/base.py`, `slayer/sql/generator.py`).
+- [x] 2.6 Semi-join capability and the MariaDB spine shape (`slayer/sql/dialects/base.py`, `slayer/sql/generator.py`).
   Verify: 1.4 spine tests, the live null-extended filter, and the scope-closure validator pass.
-- [ ] 2.7 MariaDB version gates (set operations only; `profile_needed` override). Verify: 1.4 set-operation tests and
+- [x] 2.7 MariaDB version gates (set operations only; `profile_needed` override). Verify: 1.4 set-operation tests and
   `tests/test_set_operation_emulation.py` pass.
-- [ ] 2.8 MariaDB reserved words in the `mysql` set; re-bless MySQL goldens that quote them. Verify: the live
+- [x] 2.8 MariaDB reserved words in the `mysql` set; re-bless MySQL goldens that quote them. Verify: the live
   reserved-alias probe passes on MariaDB and MySQL.
-- [ ] 2.9 Rewrite the `MariadbDialect` docstring (no refusals, no DEV-1975 reference). Verify: grep finds no
+- [x] 2.9 Rewrite the `MariadbDialect` docstring (no refusals, no DEV-1975 reference). Verify: grep finds no
   `DEV-1975` in `slayer/`.
 
 ## 3. CI
 
-- [ ] 3.1 New `.github/workflows/integration-mariadb.yml`: `schedule` + `workflow_dispatch` only, `SLAYER_REQUIRE_LIVE_ENV`,
+- [x] 3.1 New `.github/workflows/integration-mariadb.yml`: `schedule` + `workflow_dispatch` only, `SLAYER_REQUIRE_LIVE_ENV`,
   runs `tests/integration/test_integration_mariadb.py -m integration`. Verify: the workflow has no `pull_request` /
   `push` trigger.
 - [ ] 3.2 `ossie-compliance.yml` server matrix and `.github/actions/engine-setup` accept `mariadb`. Verify: by-hand
   dispatch of the gate on MariaDB is green.
-- [ ] 3.3 `--ignore=tests/integration/test_integration_mariadb.py` in `full-tier.yml` and both `CLAUDE.md`
+- [x] 3.3 `--ignore=tests/integration/test_integration_mariadb.py` in `full-tier.yml` and both `CLAUDE.md`
   integration commands; a row in `.github/workflows/README.md`. Verify: the full tier does not collect the MariaDB
   module.
 
 ## 4. Docs
 
-- [ ] 4.1 `docs/database-support.md`: MariaDB Tier-1 row (live test on 10.6 and 11.8, example "—"); the semi-join
+- [x] 4.1 `docs/database-support.md`: MariaDB Tier-1 row (live test on 10.6 and 11.8, example "—"); the semi-join
   sentence adds MariaDB; the library table's MariaDB column ✓ except `regexp_count`; the MariaDB caveat paragraph
   rewritten to the real differences. Verify: the library-matrix doc check passes.
-- [ ] 4.2 `docs/concepts/references.md` drops the MariaDB refusal clauses; `docs/getting-started/index.md` lists
+- [x] 4.2 `docs/concepts/references.md` drops the MariaDB refusal clauses; `docs/getting-started/index.md` lists
   MariaDB on its own row. Verify: grep finds no "MariaDB … refuse" in `docs/`.
 
 ## 5. Finish
 
-- [ ] 5.1 Run locally: the PR's local test scope, the MariaDB module on both versions, the gate with
+- [x] 5.1 Run locally: the PR's local test scope, the MariaDB module on both versions, the gate with
   `SLAYER_GATE_ENGINES=mariadb`, ruff, basedpyright, `la-arch-check`. Verify: all green.

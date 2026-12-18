@@ -18,6 +18,7 @@ from slayer.engine.binding import bind_expr
 from slayer.engine.key_metadata import SlotTyping
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.ir.source_bundle import ResolvedSourceBundle
+from slayer.sql.dialects import dialect_for_ds_type
 from tests._cast_fixtures import check_array_cast, duckdb_tags_engine
 from tests._dev2101_fixtures import TIER1, customers_dataset, emit, orders_dataset, q
 
@@ -48,7 +49,7 @@ async def _refused(expr: str, *, dialect: str, needle: str) -> None:
         await emit(query, dialect=dialect)
     msg = str(info.value)
     assert needle.replace(" ", "").lower() in msg.replace(" ", "").lower(), msg
-    assert dialect in msg.lower(), msg
+    assert dialect_for_ds_type(dialect).database_name.lower() in msg.lower(), msg
 
 
 def _bind(text: str, *, dialect: str) -> ValueKey:
