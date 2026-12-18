@@ -100,9 +100,9 @@ def test_a_dialect_only_metric_names_the_datasets_it_reads() -> None:
 async def test_a_dataset_moved_into_a_document_keeps_its_dialect_entry(tmp_path: Path) -> None:
     half = native("DUCKDB", "amount / 2")
     orders = SlayerDataset.model_validate({
-        "name": "orders", "sql_table": "orders", "data_source": DS, "fields": [
-            {"name": "order_id", "datatype": "String", "primary_key": True},
-            {"name": "amount", "datatype": "Float"}, {"name": "half", "datatype": "Float", "expression": half}]})
+        "name": "orders", "source": "orders", "data_source": DS, "fields": [
+            {"name": "order_id", "datatype": "String"},
+            {"name": "amount", "datatype": "Float"}, {"name": "half", "datatype": "Float", "expression": half}], "primary_key": ['order_id']})
     async with document_engine(documents=(), base=tmp_path) as engine:
         await engine.save_dataset(orders)
         await engine.storage.create_semantic_model(data_source=DS, name="sales", datasets=["orders"])
@@ -120,9 +120,9 @@ async def test_another_dialects_entry_exports_verbatim(tmp_path: Path) -> None:
     triple = {"sql": "amount * 3", NEW: [entry("SNOWFLAKE", "amount * 3::NUMBER")]}
     env = await make_env(tmp_path)
     await save(env, SlayerDataset.model_validate({
-        "name": "orders", "sql_table": "orders", "data_source": DATASOURCE, "fields": [
-            {"name": "id", "expression": "o_orderkey", "datatype": "Integer", "primary_key": True},
-            {"name": "amount"}, {"name": "triple", "expression": triple}]}))
+        "name": "orders", "source": "orders", "data_source": DATASOURCE, "fields": [
+            {"name": "id", "expression": "o_orderkey", "datatype": "Integer"},
+            {"name": "amount"}, {"name": "triple", "expression": triple}], "primary_key": ['id']}))
     exported = exported_field(exported_dataset((await export(env)).document, "orders"), "triple")
     assert exported is not None
     assert exported["expression"] == triple
@@ -141,8 +141,8 @@ def test_a_dialect_only_expression_renders_each_entry() -> None:
 @pytest.mark.parametrize("raw", [False, True], ids=["typed", "raw-dict"])
 def test_an_over_limit_name_in_a_dialect_entry_passes_through_unfitted(raw: bool) -> None:
     long_field = {"name": "wide", "expression": native("POSTGRES", f"{LONG} + 1")}
-    plain = SlayerDataset.model_validate({"name": "orders", "sql_table": "orders", "data_source": "pg",
-                                          "fields": [{"name": "id", "primary_key": True}]})
+    plain = SlayerDataset.model_validate({"name": "orders", "source": "orders", "data_source": "pg",
+                                          "fields": [{"name": "id"}], "primary_key": ['id']})
     fields = [*plain.fields, long_field if raw else DatasetField.model_validate(long_field)]
     bundle = ResolvedSourceBundle.model_construct(
         dialect="postgres", population=plain.model_copy(update={"fields": fields}), referenced_datasets=[],

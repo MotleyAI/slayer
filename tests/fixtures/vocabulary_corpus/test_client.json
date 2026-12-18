@@ -738,7 +738,7 @@
     "metrics": [
      "count(*)"
     ],
-    "filter": [
+    "filters": [
      "status = '{status}'"
     ]
    }
@@ -775,7 +775,7 @@
     "metrics": [
      "count(*)"
     ],
-    "filter": [
+    "filters": [
      "status = '{status}'"
     ],
     "variables": {

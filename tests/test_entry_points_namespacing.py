@@ -63,9 +63,9 @@ def http_client(storage):
 def _dataset(name: str, data_source: str) -> SlayerDataset:
     return SlayerDataset(
         name=name,
-        sql_table=name,
+        source=name,
         data_source=data_source,
-        fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True)],
+        fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT)], primary_key=['id'],
     )
 
 

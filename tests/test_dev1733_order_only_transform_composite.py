@@ -138,32 +138,32 @@ def _hidden_order_alias(sql: str, *, dialect: str = "postgres") -> str:
 # Fixtures — orders -> customers / suppliers.
 async def _save_datasets(storage: YAMLStorage) -> None:
     await storage.save_dataset(SlayerDataset(
-        name="customers", sql_table="customers", data_source="test",
+        name="customers", source="customers", data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="region", expression="region", datatype=DataType.STRING),
             DatasetField(name="revenue", expression="lifetime_revenue", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     ))
     await storage.save_dataset(SlayerDataset(
-        name="suppliers", sql_table="suppliers", data_source="test",
+        name="suppliers", source="suppliers", data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="region", expression="region", datatype=DataType.STRING),
             DatasetField(name="revenue", expression="supplier_revenue", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     ))
     await storage.save_dataset(SlayerDataset(
-        name="orders", sql_table="orders", data_source="test",
+        name="orders", source="orders", data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", expression="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="supplier_id", expression="supplier_id", datatype=DataType.INTEGER),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
             DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             DatasetField(name="fee", expression="fee", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[
             DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"]),
             DatasetRelationship(to="suppliers", from_columns=["supplier_id"], to_columns=["id"]),
@@ -284,11 +284,11 @@ class TestOrderItemEntryPoint:
             DatasourceConfig(name="test", type="sqlite", database=":memory:"),
         )
         await storage.save_dataset(SlayerDataset(
-            name="odd", sql_table="odd", data_source="test",
+            name="odd", source="odd", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="_expr_pending", expression="weird_col", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         ))
         eng = SlayerQueryEngine(storage=storage)
         query = SlayerQuery(
@@ -379,7 +379,7 @@ class TestOrderOnlyTransform:
             population="orders",
             time_dimensions=_MONTH,
             metrics=[QueryMetric(metric="cumsum(sum(orders.amount))", alias="cs")],
-            filter=["cs > 5"],
+            filters=["cs > 5"],
             order=[OrderItem.model_validate({"field": "rank(sum(orders.amount), direction='desc')", "direction": "desc"})],
         )
         sql = await _sql(engine, query)
@@ -811,7 +811,7 @@ class TestWindowedOrderOnly:
                 date_range=["2025-02-01", "2025-02-28"],
             )],
             metrics=[QueryMetric(metric="count(orders.id)")],
-            filter=["orders.status = 'paid'"],
+            filters=["orders.status = 'paid'"],
             order=[OrderItem.model_validate({"field": "sum(orders.amount, window='90d')", "direction": "desc"})],
         )
         sql = await _sql(engine, query)
@@ -840,7 +840,7 @@ class TestWindowedOrderOnly:
             population="orders",
             time_dimensions=_MONTH,
             metrics=[QueryMetric(metric="sum(orders.amount, window='90d')", alias="w90")],
-            filter=["w90 > 0"],
+            filters=["w90 > 0"],
             order=[OrderItem.model_validate({"field": "sum(orders.amount, window='90d')", "direction": "desc"})],
         )
         sql = await _sql(engine, query)

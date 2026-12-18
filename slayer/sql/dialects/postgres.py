@@ -20,6 +20,7 @@ from slayer.core.json_path import JsonPath
 from slayer.core.keys import CastKey, ScalarCallKey
 from slayer.core.regex_pattern import RegexPattern, RegexReplacement, parse_regex
 from slayer.sql.dialects.base import (
+    ArrayAggOrder,
     LIST_ELEMENT,
     CONSTANT_INPUT,
     PORTABLE_LIBRARY,
@@ -119,7 +120,7 @@ _PROFILED_FUNCTIONS = frozenset({"json_value", "regexp_count"})
 #: The element-set subquery's one relation: a fixed name, so every copy of the expression reads alike.
 _SET_RELATION = "__slayer_s"
 _CANONICAL_ARRAYS_BY_KIND = {
-    TypeKind.TEXT: "TEXT[]", TypeKind.INT: "BIGINT[]", TypeKind.DOUBLE: "DOUBLE PRECISION[]",
+    TypeKind.TEXT: "TEXT[]", TypeKind.INT: "BIGINT[]", TypeKind.DECIMAL: "NUMERIC[]", TypeKind.DOUBLE: "DOUBLE PRECISION[]",
     TypeKind.BOOLEAN: "BOOLEAN[]", TypeKind.DATE: "DATE[]", TypeKind.TIMESTAMP: "TIMESTAMP[]",
 }
 _CANONICAL_ARRAYS = {t: _CANONICAL_ARRAYS_BY_KIND[t.kind] for t in DataType if t.kind in _CANONICAL_ARRAYS_BY_KIND}
@@ -409,6 +410,10 @@ class PostgresDialect(SqlDialect):
         read = exp.Cast(this=exact, to=exp.DataType.build("DOUBLE PRECISION"))
         return self._valid_json(value, case((exp.And(this=number, expression=fits), read)), native=native)
 
+    def build_round(self, value: Expression, digits: Expression, *, floating: bool) -> Optional[Expression]:
+        """A DOUBLE takes the exact-tie form: its ``numeric`` cast keeps only 15 digits."""
+        return self.exact_tie_round(value, digits) if floating else None
+
     def round_half_away(self, value: Expression, digits: int) -> Expression:
         """``round(double precision)`` breaks a tie to even, and a double reaches ``numeric`` through 15 digits:
         to an integer, the fraction is compared exactly; to digits, through ``numeric``."""
@@ -482,6 +487,12 @@ class PostgresDialect(SqlDialect):
 
     def build_collect(self, value: Expression, element: Optional[DataType]) -> Expression:
         return self.filtered_collect(value)
+
+    def build_array_agg(
+        self, value: Expression, element: Optional[DataType], *, distinct: bool, order: Sequence[ArrayAggOrder],
+        mask: Optional[Expression],
+    ) -> Expression:
+        return self.native_array_agg(value, distinct=distinct, order=order, mask=mask)
 
     def current_catalog_sql(self) -> str | None:
         return "SELECT current_database()"

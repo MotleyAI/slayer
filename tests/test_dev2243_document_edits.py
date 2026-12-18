@@ -352,7 +352,6 @@ _SLAYER_ONLY: list[Any] = [
                  None, id="custom-aggregation"),
     pytest.param({"format": NumberFormat(type=NumberFormatType.CURRENCY, precision=2, symbol="$")}, "format", "amount",
                  id="field-format"),
-    pytest.param({"hidden": True}, "hidden", "amount", id="field-hidden"),
 ]
 
 
@@ -388,6 +387,22 @@ async def test_slayer_only_content_is_written_to_a_slayer_entry(
 
 
 @pytest.mark.parametrize("kind", STORAGES)
+async def test_a_hidden_field_is_written_to_its_core_extended_metadata(tmp_path: Path, kind: str) -> None:
+    storage = make_storage(kind, tmp_path)
+    await store_document(storage, SALES)
+    [f_before] = [f for f in entry(await doc_of(storage), "orders")["fields"] if f["name"] == "amount"]
+    orders = await must_get(storage, "orders")
+    await storage.save_dataset(orders.model_copy(update={"fields": [
+        f.model_copy(update={"hidden": True}) if f.name == "amount" else f for f in orders.fields]}))
+    [f_after] = [f for f in entry(await doc_of(storage), "orders")["fields"] if f["name"] == "amount"]
+    assert core(f_after) == {**core(f_before), "extended_metadata": {"hidden": True}}
+    assert "hidden" not in slayer_text(f_after)
+    [f_reread] = [f for f in (await must_get(storage, "orders")).fields if f.name == "amount"]
+    assert f_reread.hidden is True
+    assert not in_datasource_model(kind, tmp_path, "orders")
+
+
+@pytest.mark.parametrize("kind", STORAGES)
 async def test_reading_a_patched_document_yields_the_dataset_as_written(tmp_path: Path, kind: str) -> None:
     storage = make_storage(kind, tmp_path)
     await store_document(storage, SALES)
@@ -408,7 +423,7 @@ async def test_reading_a_patched_document_yields_the_dataset_as_written(tmp_path
 async def test_create_dataset_with_a_semantic_model_adds_it_to_the_document(tmp_path: Path, kind: str) -> None:
     storage = make_storage(kind, tmp_path)
     await store_document(storage, SALES)
-    await mcp_text(storage, "create_dataset", name="returns", sql_table="returns", data_source=DS,
+    await mcp_text(storage, "create_dataset", name="returns", source="returns", data_source=DS,
                    fields=[{"name": "return_id", "datatype": "String"}, {"name": "amount", "datatype": "Float"}],
                    semantic_model="sales")
     assert "returns" in {d["name"] for d in (await doc_of(storage))["datasets"]}
@@ -420,7 +435,7 @@ async def test_create_dataset_with_a_semantic_model_adds_it_to_the_document(tmp_
 async def test_create_dataset_without_a_semantic_model_joins_the_datasource_model(tmp_path: Path, kind: str) -> None:
     storage = make_storage(kind, tmp_path)
     await store_document(storage, SALES)
-    await mcp_text(storage, "create_dataset", name="returns", sql_table="returns", data_source=DS,
+    await mcp_text(storage, "create_dataset", name="returns", source="returns", data_source=DS,
                    fields=[{"name": "return_id", "datatype": "String"}])
     assert await storage.semantic_model_owner("returns", data_source=DS) == DS
     assert dataset_file(kind, tmp_path, "returns")
@@ -1440,8 +1455,8 @@ async def test_a_fields_ai_context_reaches_inspect_and_search(tmp_path: Path, ki
     orders = await must_get(storage, "orders")
     amount = orders.get_field("amount")
     assert amount is not None
-    assert amount.meta is not None
-    assert amount.meta["osi_nonportable_extensions"] == [{"vendor_name": "SNOWFLAKE", "data": {"unit": "usd"}}]
+    assert amount.ai_context == {"instructions": "Gross order value.", "synonyms": ["revenue", "gross"]}
+    assert amount.nonportable_extensions == [{"vendor_name": "SNOWFLAKE", "data": {"unit": "usd"}}]
     await storage.save_dataset(orders)
     assert await text_of(storage) == AI_AMOUNT
     await storage.save_dataset(orders.model_copy(update={"description": "One row per order."}))

@@ -46,16 +46,16 @@ def _home_path(expression: str, *, dimensions: list[str] | None = None) -> tuple
 def _parallel_edge_datasets() -> list[SlayerDataset]:
     """A dataset with two NAMED relationships to the same target (parallel edges)."""
     tickets = SlayerDataset(
-        name="tk", data_source="test", sql_table="tk",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        name="tk", data_source="test", source="tk",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
                  DatasetField(name="opened_by", datatype=DataType.INTEGER),
-                 DatasetField(name="closed_by", datatype=DataType.INTEGER)],
+                 DatasetField(name="closed_by", datatype=DataType.INTEGER)], primary_key=['id'],
         relationships=[DatasetRelationship(to="ag", from_columns=["opened_by"], to_columns=["id"], name="opener"),
                DatasetRelationship(to="ag", from_columns=["closed_by"], to_columns=["id"], name="closer")])
     ag = SlayerDataset(
-        name="ag", data_source="test", sql_table="ag",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                 DatasetField(name="score", datatype=DataType.FLOAT)])
+        name="ag", data_source="test", source="ag",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                 DatasetField(name="score", datatype=DataType.FLOAT)], primary_key=['id'])
     return [tickets, ag]
 
 

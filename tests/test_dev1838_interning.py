@@ -67,7 +67,7 @@ def _band_wm_query(*windows: str, filters=None):
         QueryMetric(metric=f"sum(orders.amount, window='{w}')", alias=f"w{w[:-1]}")
         for w in windows
     ]
-    kw = {"filter": filters} if filters else {}
+    kw = {"filters": filters} if filters else {}
     return q(dimensions=["orders.region", BAND], time_dimensions=month_td(),
              metrics=measures, **kw)
 
@@ -255,7 +255,7 @@ class TestProducersThatMustStaySeparate:
         ), bundle=bundle)
         filtered = plan.plan_query(query=q(
             dimensions=["orders.region", BAND],
-            metrics=[M], filter=["orders.status = 'ok'"],
+            metrics=[M], filters=["orders.status = 'ok'"],
         ), bundle=bundle)
         (attach_a,) = base.regroup_attach_plans
         (attach_b,) = filtered.regroup_attach_plans
@@ -279,7 +279,7 @@ class TestWarningsUnchangedBySharing:
         resp = await engine.execute(q(
             dimensions=[{"field": SPEND_BAND, "alias": "sband"}],
             metrics=[M, QueryMetric(metric="sum(customers.spend)", alias="cm")],
-            filter=["orders.city = 'CityA' OR customers.tier = '__none__'"],
+            filters=["orders.city = 'CityA' OR customers.tier = '__none__'"],
         ))
         pushed = pushed_filter_infos(resp)
         assert len({w.metric for w in pushed}) == 2, pushed
@@ -301,7 +301,7 @@ class TestWarningsUnchangedBySharing:
             metrics=[M, QueryMetric(
                 metric="sum(customers.spend, partition_by=customers.tier)",
                 alias="rt")],
-            filter=["orders.city = 'CityA' OR customers.tier = '__none__'"],
+            filters=["orders.city = 'CityA' OR customers.tier = '__none__'"],
         ))
         pushed = pushed_filter_infos(resp)
         assert len(pushed) == 1, [w.metric for w in pushed]

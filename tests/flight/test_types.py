@@ -54,7 +54,7 @@ def test_supported_datatypes_covers_every_enum_value() -> None:
         (pa.float16(), DataType.FLOAT),
         (pa.float32(), DataType.FLOAT),
         (pa.float64(), DataType.FLOAT),
-        (pa.decimal128(precision=18, scale=4), DataType.FLOAT),
+        (pa.decimal128(precision=18, scale=4), DataType.DECIMAL),
         (pa.bool_(), DataType.BOOLEAN),
         (pa.date32(), DataType.DATE),
         (pa.date64(), DataType.DATE),

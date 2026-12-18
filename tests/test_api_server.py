@@ -83,7 +83,7 @@ class TestModels:
     def test_create_and_get(self, client: TestClient) -> None:
         model = {
             "name": "orders",
-            "sql_table": "public.orders",
+            "source": "public.orders",
             "data_source": "test",
             "fields": [
                 {"name": "id", "expression": "id", "datatype": "number"},
@@ -101,27 +101,27 @@ class TestModels:
         assert len(body["fields"]) == 2
 
     def test_list_after_create(self, client: TestClient) -> None:
-        client.post("/datasets", json={"name": "a", "sql_table": "t", "data_source": "test"})
-        client.post("/datasets", json={"name": "b", "sql_table": "t", "data_source": "test"})
+        client.post("/datasets", json={"name": "a", "source": "t", "data_source": "test"})
+        client.post("/datasets", json={"name": "b", "source": "t", "data_source": "test"})
         resp = client.get("/datasets")
         names = sorted(m["name"] for m in resp.json())
         assert names == ["a", "b"]
 
     def test_list_includes_description(self, client: TestClient) -> None:
-        client.post("/datasets", json={"name": "orders", "sql_table": "t", "data_source": "test", "description": "Order data"})
+        client.post("/datasets", json={"name": "orders", "source": "t", "data_source": "test", "description": "Order data"})
         resp = client.get("/datasets")
         entry = resp.json()[0]
         assert entry["name"] == "orders"
         assert entry["description"] == "Order data"
 
     def test_update(self, client: TestClient) -> None:
-        client.post("/datasets", json={"name": "orders", "sql_table": "t", "data_source": "test"})
-        client.put("/datasets/orders", json={"name": "orders", "sql_table": "t", "data_source": "test", "description": "Updated"})
+        client.post("/datasets", json={"name": "orders", "source": "t", "data_source": "test"})
+        client.put("/datasets/orders", json={"name": "orders", "source": "t", "data_source": "test", "description": "Updated"})
         resp = client.get("/datasets/orders")
         assert resp.json()["description"] == "Updated"
 
     def test_delete(self, client: TestClient) -> None:
-        client.post("/datasets", json={"name": "orders", "sql_table": "t", "data_source": "test"})
+        client.post("/datasets", json={"name": "orders", "source": "t", "data_source": "test"})
         resp = client.delete("/datasets/orders")
         assert resp.status_code == 200
         resp = client.get("/datasets/orders")
@@ -136,8 +136,8 @@ class TestModels:
         assert resp.status_code == 404
 
     def test_hidden_model_excluded_from_list(self, client: TestClient) -> None:
-        client.post("/datasets", json={"name": "visible", "sql_table": "t", "data_source": "test"})
-        client.post("/datasets", json={"name": "secret", "sql_table": "t", "data_source": "test", "hidden": True})
+        client.post("/datasets", json={"name": "visible", "source": "t", "data_source": "test"})
+        client.post("/datasets", json={"name": "secret", "source": "t", "data_source": "test", "hidden": True})
         resp = client.get("/datasets")
         names = [m["name"] for m in resp.json()]
         assert "visible" in names
@@ -146,7 +146,7 @@ class TestModels:
     def test_hidden_columns_excluded_from_get(self, client: TestClient) -> None:
         model = {
             "name": "orders",
-            "sql_table": "t",
+            "source": "t",
             "data_source": "test",
             "fields": [
                 {"name": "id", "expression": "id", "datatype": "number"},
@@ -167,7 +167,7 @@ class TestModels:
         """
         model = {
             "name": "orders",
-            "sql_table": "t",
+            "source": "t",
             "data_source": "test",
             "fields": [{"name": "amount", "expression": "amount", "datatype": "number"}],
             "metrics": [
@@ -287,7 +287,7 @@ class TestQuery:
     def test_query_missing_datasource(self, client: TestClient, storage: YAMLStorage) -> None:
         run_sync(storage.save_dataset(SlayerDataset(
             name="orders",
-            sql_table="t",
+            source="t",
             data_source="missing_ds",
             fields=[DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT)],
         )))
@@ -361,7 +361,7 @@ class TestQueryBackedModelsAPI:
         )
         run_sync(
             storage.save_dataset(SlayerDataset(
-                name="upstream", sql_table="t", data_source="ds",
+                name="upstream", source="t", data_source="ds",
                 fields=[DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT)],
             ))
         )
@@ -393,7 +393,7 @@ class TestQueryBackedModelsAPI:
         )
         run_sync(
             storage.save_dataset(SlayerDataset(
-                name="upstream", sql_table="t", data_source="ds",
+                name="upstream", source="t", data_source="ds",
                 fields=[DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT)],
             ))
         )
@@ -518,7 +518,7 @@ class TestRunByNameRefine:
     def test_openapi_shows_query_refinement(self, client: TestClient) -> None:
         schemas = client.get("/openapi.json").json()["components"]["schemas"]
         assert "QueryRefinement" in schemas
-        assert {"dimensions", "metrics", "filter", "limit"} <= set(schemas["QueryRefinement"]["properties"])
+        assert {"dimensions", "metrics", "filters", "limit"} <= set(schemas["QueryRefinement"]["properties"])
         assert "population" not in schemas["QueryRefinement"]["properties"]
 
 
@@ -541,7 +541,7 @@ class TestQueryListBody:
         resp = client.post("/datasets", json={
             "name": "orders",
             "data_source": "ds_list",
-            "sql_table": "orders",
+            "source": "orders",
             "fields": [
                 {"name": "amount", "expression": "amount", "datatype": "Float"},
                 {"name": "status", "expression": "status", "datatype": "String"},
@@ -635,7 +635,7 @@ class TestQueryInlineSourceModel:
         resp = client.post("/datasets", json={
             "name": "orders",
             "data_source": "ds_inline",
-            "sql_table": "orders",
+            "source": "orders",
             "fields": [
                 {"name": "amount", "expression": "amount", "datatype": "Float"},
             ],
@@ -667,7 +667,7 @@ class TestQueryInlineSourceModel:
         resp = client.post("/query", json={
             "population": {
                 "name": "ad_hoc",
-                "sql_table": "things",
+                "source": "things",
                 "data_source": "ds_adhoc",
                 "columns": [{"name": "x", "expression": "x", "type": "DOUBLE"}],
             },
@@ -737,7 +737,7 @@ class TestOpenAPI400Documentation:
             DatasourceConfig(name="ds", type="sqlite", database=":memory:")
         ))
         run_sync(storage.save_dataset(SlayerDataset(
-            name="upstream", sql_table="t", data_source="ds",
+            name="upstream", source="t", data_source="ds",
             fields=[DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT)],
         )))
         # Save a query-backed dataset whose stage does NOT have dry_run set.
@@ -790,7 +790,7 @@ class TestSaveTimeSqlValidation:
     ) -> None:
         self._register_live_ds(client, tmp_path)
         resp = client.post("/datasets", json={
-            "name": "good_dataset", "sql": "SELECT id FROM orders",
+            "name": "good_dataset", "source": "SELECT id FROM orders",
             "data_source": "livedb",
             "fields": [{"name": "id", "expression": "id", "datatype": "number"}],
         })
@@ -801,7 +801,7 @@ class TestSaveTimeSqlValidation:
     def test_invalid_sql_model_returns_400(self, client: TestClient, tmp_path) -> None:
         self._register_live_ds(client, tmp_path)
         resp = client.post("/datasets", json={
-            "name": "bad_dataset", "sql": "SELECT nope FROM ghosts",
+            "name": "bad_dataset", "source": "SELECT nope FROM ghosts",
             "data_source": "livedb",
             "fields": [{"name": "id", "expression": "id", "datatype": "number"}],
         })
@@ -813,14 +813,14 @@ class TestSaveTimeSqlValidation:
     ) -> None:
         self._register_live_ds(client, tmp_path)
         assert client.post("/datasets", json={
-            "name": "upd", "sql": "SELECT id FROM orders",
+            "name": "upd", "source": "SELECT id FROM orders",
             "data_source": "livedb",
             "fields": [{"name": "id", "expression": "id", "datatype": "number"}],
         }).status_code == 200
         resp = client.put("/datasets/upd", json={
-            "name": "upd", "sql": "SELECT nope FROM ghosts",
+            "name": "upd", "source": "SELECT nope FROM ghosts",
             "data_source": "livedb",
             "fields": [{"name": "id", "expression": "id", "datatype": "number"}],
         })
         assert resp.status_code == 400
-        assert client.get("/datasets/upd").json()["sql"] == "SELECT id FROM orders"
+        assert client.get("/datasets/upd").json()["source"] == "SELECT id FROM orders"

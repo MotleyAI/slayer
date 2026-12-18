@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from zoneinfo import ZoneInfo
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, ClassVar, Optional
 
 import sqlalchemy as sa
@@ -18,7 +19,7 @@ from slayer.core.json_path import JsonPath, json_path_text
 from slayer.core.regex_pattern import RegexPattern, RegexReplacement
 from slayer.sql import connection_policy
 from slayer.sql.dialects.base import (
-    LIST_POSITION, PORTABLE_LIBRARY,
+    ArrayAggOrder, LIST_POSITION, PORTABLE_LIBRARY,
     NativeFn, ListRelation, SqlDialect, TrimFn, anon, any_null, case, element_lambda, is_not_null, lit,
     non_null_elements, text_try_cast, unnest_elements,
     as_text,
@@ -82,6 +83,7 @@ Trino.Generator.TRANSFORMS.pop(exp.AtTimeZone, None)
 class PrestoFamilyDialect(SqlDialect):
     """Grammar and portable library shared by Trino, Presto and Athena."""
     enforces_unique_keys: ClassVar[bool] = False
+    round_keeps_scale: ClassVar[bool] = True
     system_schemas_any_case: ClassVar[frozenset[str]] = frozenset({"information_schema"})
 
     sqlglot_name: str = "presto"
@@ -193,6 +195,12 @@ class PrestoFamilyDialect(SqlDialect):
         kept = exp.Filter(this=exp.ArrayAgg(this=exp.Distinct(expressions=[value.copy()])),
                           expression=exp.Where(this=is_not_null(value)))
         return exp.Coalesce(this=anon("ARRAY_SORT", kept), expressions=[self.empty_list()])
+
+    def build_array_agg(
+        self, value: Expression, element: Optional[DataType], *, distinct: bool, order: Sequence[ArrayAggOrder],
+        mask: Optional[Expression],
+    ) -> Expression:
+        return self.native_array_agg(value, distinct=distinct, order=order, mask=mask)
 
     _EXTRACT_FIELDS: ClassVar[dict[DatePart, str]] = {
         **SqlDialect._EXTRACT_FIELDS,

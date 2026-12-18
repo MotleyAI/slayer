@@ -64,26 +64,26 @@ async def engine() -> AsyncIterator[Tuple[SlayerQueryEngine, str]]:
     await storage.save_dataset(
         SlayerDataset(
             name="customers",
-            sql_table="customers",
+            source="customers",
             data_source="prod",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="region", datatype=DataType.STRING),
                 DatasetField(name="revenue", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
     )
     await storage.save_dataset(
         SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="prod",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="customer_id", datatype=DataType.INTEGER),
                 DatasetField(name="status", datatype=DataType.STRING),
                 DatasetField(name="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             relationships=[
                 DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"]),
             ],

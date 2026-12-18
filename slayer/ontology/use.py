@@ -620,13 +620,9 @@ def _dataset(mapped: _Mapped, name: str) -> SlayerDataset | None:
 
 
 def _identifier_suggestion(dataset: SlayerDataset, fields: list[str]) -> str:
-    primary = [f.name for f in dataset.fields if f.primary_key]
-    if not primary:
+    if not dataset.primary_key:
         return f"declare {', '.join(fields)} the primary key of dataset '{dataset.name}'"
-    if len(fields) == 1:
-        return f"mark field '{fields[0]}' of dataset '{dataset.name}' unique"
-    return (f"a composite unique key ({', '.join(fields)}) beside the primary key ({', '.join(primary)}) cannot be "
-            "declared yet")
+    return f"declare [{', '.join(fields)}] a unique key of dataset '{dataset.name}' (in unique_keys)"
 
 
 def _identifier_findings(mapped: _Mapped, *, data_source: str) -> Iterator[OntologyFinding]:
@@ -640,8 +636,7 @@ def _identifier_findings(mapped: _Mapped, *, data_source: str) -> Iterator[Ontol
         if dataset is None or key in seen:
             continue
         seen.add(key)
-        keys = [[f.name for f in dataset.fields if f.primary_key], *([f.name] for f in dataset.fields if f.unique),
-                *dataset.enforced_keys]
+        keys = [*dataset.key_sets, *dataset.enforced_keys]
         if is_key_set_unique(key_fields=fields[1], unique_key_sets=keys):
             continue
         yield OntologyFinding(check="identifier", data_source=data_source, mapping=mapped.name,
@@ -774,8 +769,8 @@ def _value_plan(mapped: _Mapped, *, leaf: Leaf, check: RequiresCheck, text: str,
     filters = [*mapped_at.conditions(), written(UnaryOp(op="not", operand=holds))]
     return CheckPlan(
         finding=finding, width=1,
-        count={"population": dataset, "filter": filters, "metrics": [counted(dataset)]},
-        sample={"population": dataset, "filter": filters, "dimensions": [{"field": mapped_at.value, "alias": "s0"}],
+        count={"population": dataset, "filters": filters, "metrics": [counted(dataset)]},
+        sample={"population": dataset, "filters": filters, "dimensions": [{"field": mapped_at.value, "alias": "s0"}],
                 "limit": SAMPLE_SIZE})
 
 
@@ -784,7 +779,7 @@ def _stage(name: str, mapped_object: ObjectMap, *, extra: list[ObjectMap]) -> di
     values = [mapped_value(leaf.expression) for leaf in mapped_object.leaves]
     conditions = [c for leaf in [*mapped_object.leaves, *(lf for o in extra for lf in o.leaves)]
                   for c in mapped_value(leaf.expression).conditions()]
-    return {"name": name, "population": dataset, "filter": conditions,
+    return {"name": name, "population": dataset, "filters": conditions,
             "dimensions": [{"field": v.value, "alias": f"k{i}"} for i, v in enumerate(values)]}
 
 
@@ -793,7 +788,7 @@ def _link_plan(producer: ObjectMap, linkers: list[Link], finding: OntologyFindin
     names = [f"{LINK_STAGE}{i}" for i in range(len(linkers))]
     stages = [_stage(OBJECTS_STAGE, producer, extra=[]),
               *(_stage(name, link.subject, extra=link.roles) for name, link in zip(names, linkers))]
-    main: dict[str, Any] = {"population": OBJECTS_STAGE, "filter": [
+    main: dict[str, Any] = {"population": OBJECTS_STAGE, "filters": [
         written(Cmp(op="is", left=DottedRef(parts=(name, "k0")), right=LiteralNode(value=None))) for name in names]}
     if linkers:
         main["extensions"] = [{"dataset": OBJECTS_STAGE, "relationships": [

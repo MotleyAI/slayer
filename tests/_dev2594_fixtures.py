@@ -11,10 +11,10 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from tests._dev2474_fixtures import concept, dump, mapping_text, ontology_text, rel
+from tests._dev2474_fixtures import concept, dump, example, mapping_text, ontology_text, rel
 from tests._dev2475_fixtures import ontology_findings
 from tests._dev2476_fixtures import (
-    FLIGHT_ROWS, FLIGHT_TABLES, FORMULA_FIXTURES, Documents, flights,
+    FLIGHT_ROWS, FLIGHT_TABLES, Documents, flights,
 )
 
 #: The flights ``requires`` entries no check reads before this change.
@@ -65,18 +65,14 @@ def with_rows(documents: Documents, table: str, *rows: tuple[Any, ...]) -> Docum
 # The People example (Employee.reports_to requires Employee <> manager)
 # --------------------------------------------------------------------------- #
 HR_DS = "hr"
-_HR = FORMULA_FIXTURES / "ossie" / "examples"
 
 
 def hr(*employees: tuple[Any, ...]) -> Documents:
     """The vendored People example over unqualified tables holding ``employees`` (id, status, department, manager)."""
-    def text(name: str) -> str:
-        return (_HR / name).read_text(encoding="utf-8")
-
     return Documents(
-        data_source=HR_DS, ontology=("people", text("people.ontology.yaml")),
-        model=("people_hr", text("people.semantic_model.yaml").replace('"hr.', '"')),
-        mappings=[("people_mapping", text("people.mapping.yaml"))],
+        data_source=HR_DS, ontology=("people", example("people.ontology.yaml")),
+        model=("people_hr", example("people.semantic_model.yaml").replace('"hr.', '"')),
+        mappings=[("people_mapping", example("people.mapping.yaml"))],
         tables={"employee": [("EMPLOYEE_ID", "VARCHAR"), ("STATUS", "VARCHAR"), ("DEPARTMENT_CODE", "VARCHAR"),
                              ("MANAGER_ID", "VARCHAR")],
                 "department": [("DEPARTMENT_CODE", "VARCHAR"), ("DEPARTMENT_NAME", "VARCHAR")],

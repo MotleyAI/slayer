@@ -126,7 +126,7 @@ async def test_the_type_probe_reads_a_shared_statement(dev2006_engine) -> None:
 
 async def test_a_correlated_semi_join_reads_a_shared_statement(dev1840_engine) -> None:
     payload = q1840(dimensions=[{"field": SPEND_BAND_170, "alias": "sband"}],
-                    metrics=[QueryMetric(metric="sum(orders.amount)", alias="m")], filter=["orders.channel = 'app'"])
+                    metrics=[QueryMetric(metric="sum(orders.amount)", alias="m")], filters=["orders.channel = 'app'"])
     resp = await dev1840_engine.execute(payload)
     # app orders' customers: gold c1, c3 (spend 160) and silver c2, c5 (230)
     assert {r["sband"]: r["m"] for r in resp.data} == {"lo": 25.0, "hi": 40.0}
@@ -176,7 +176,7 @@ async def test_a_spine_stages_row_supply_shares_the_stages_host_rows(exec_engine
             "population": "sp", "dimensions": ["sp.region"],
             "metrics": [{"metric": "count(sp.*)", "alias": "n"}, {"metric": "sum(sp.amt)", "alias": "s"},
                         {"metric": "sum(sp.amt, partition_by=[])", "alias": "grand"}],
-            "filter": ["sp.amt > avg(sp.amt, partition_by=sp.region)"]}),
+            "filters": ["sp.amt > avg(sp.amt, partition_by=sp.region)"]}),
     ]
     assert table1997(await exec_engine.execute(payload)) == [{"sp.region": "North", "n": 1, "s": 70.0, "grand": 70.0}]
     await _no_twins(exec_engine, payload)

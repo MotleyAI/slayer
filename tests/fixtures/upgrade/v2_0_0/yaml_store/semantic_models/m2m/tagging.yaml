@@ -1,0 +1,72 @@
+version: 0.3.0.dev0
+name: tagging
+datasets:
+- name: orders
+  source: orders
+  primary_key:
+  - order_id
+  fields:
+  - name: order_id
+    expression:
+      sql: order_id
+    datatype: String
+  - name: customer_id
+    expression:
+      sql: customer_id
+    datatype: String
+  - name: amount
+    expression:
+      sql: amount
+    datatype: Integer
+  - name: status
+    expression:
+      sql: status
+    datatype: String
+  metrics:
+  - name: total_revenue
+    expression:
+      sql: SUM(amount)
+- name: tags
+  source: tags
+  primary_key:
+  - tag
+  fields:
+  - name: tag
+    expression:
+      sql: tag
+    datatype: String
+  - name: status
+    expression:
+      sql: status
+    datatype: String
+  metrics:
+  - name: tag_count
+    expression:
+      sql: COUNT(tag)
+relationships:
+- name: orders_to_tags
+  from: orders
+  to: tags
+  from_columns:
+  - status
+  to_columns:
+  - status
+  nonportable_extensions:
+  - vendor_name: SLAYER
+    data:
+      version: 3
+      entity: orders_to_tags
+      fingerprint: d7331d71ef11149384ee8be63db792402db8e4591ec2904fdc02202af7ada267
+      kind: relationship
+      declarations:
+      - dataset: orders
+        relationship:
+          to: tags
+          from_columns:
+          - status
+          to_columns:
+          - status
+          join_type: left
+          cardinality: many_to_many
+          trusted: false
+          name: orders_to_tags

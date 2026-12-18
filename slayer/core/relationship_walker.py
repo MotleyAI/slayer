@@ -80,7 +80,6 @@ __all__ = [
     "terminal_dataset",
     "trusted_to_one",
     "cancelling_revisit",
-    "unique_key_sets",
     "WalkMiss",
     "walk",
     "walk_cancelling",
@@ -324,15 +323,9 @@ def _product_edge(dataset: SlayerDataset) -> OrientedRelationship:
 OrientedLike = OrientedRelationship | DatasetRelationship
 
 
-def unique_key_sets(dataset: SlayerDataset) -> list[list[str]]:
-    """``dataset``'s unique key-sets by field name: its (composite) PK, then each solo-unique field."""
-    pk = [c.name for c in dataset.fields if c.primary_key]
-    return ([pk] if pk else []) + [[c.name] for c in dataset.fields if c.unique]
-
-
 def _to_one(*, cardinality: RelationshipCardinality | None, target_keys: list[str], target: SlayerDataset) -> bool:
     return cardinality in (RelationshipCardinality.MANY_TO_ONE, RelationshipCardinality.ONE_TO_ONE) or is_key_set_unique(
-        key_fields=target_keys, unique_key_sets=unique_key_sets(target),
+        key_fields=target_keys, unique_key_sets=target.key_sets,
     )
 
 
@@ -373,7 +366,7 @@ def ossie_step(*, edge: OrientedRelationship, datasets_by_name: dict[str, Slayer
     directions = ossie_step_directions(
         declaring=declaring.name, to=other.name, cardinality=cardinality, declaring_keys=[p[0] for p in pairs],
         to_keys=[p[1] for p in pairs],
-        keyed=lambda name, keys: is_key_set_unique(key_fields=list(keys), unique_key_sets=unique_key_sets(datasets[name])),
+        keyed=lambda name, keys: is_key_set_unique(key_fields=list(keys), unique_key_sets=datasets[name].key_sets),
     )
     return (source.name, target.name) in directions
 
@@ -471,9 +464,9 @@ def list_child(*, parent: SlayerDataset, field: DatasetField) -> SlayerDataset:
     name = list_child_name(parent=parent.name, field=field.name)
     # Built valid, then renamed: the name validator refuses the reserved prefix. Never a relation of its own.
     child = SlayerDataset(
-        name="list_child", sql_table="list_child", data_source=parent.data_source or "list_child",
+        name="list_child", source="list_child", data_source=parent.data_source or "list_child",
         fields=[DatasetField(name=LIST_ELEMENT_FIELD, datatype=field.element_type or DataType.OPAQUE)],
-    ).model_copy(update={"name": name, "sql_table": name, "data_source": parent.data_source})
+    ).model_copy(update={"name": name, "source": name, "data_source": parent.data_source})
     child._list_of = (parent.name, field.name)
     return parent._list_children.setdefault(key, child)
 

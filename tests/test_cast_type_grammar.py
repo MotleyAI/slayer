@@ -229,8 +229,8 @@ class TestArrayTyping:
     def test_vendor_type_names(self, dialect: str, type_text: str, expected: DataType) -> None:
         assert _planned_type(f"CAST(amount AS {type_text})", dialect=dialect) is expected
 
-    def test_unsigned_decimal_is_a_double(self) -> None:
-        assert _planned_type("CAST(amount AS DECIMAL(10,2) UNSIGNED)", dialect="mysql") is DataType.FLOAT
+    def test_unsigned_decimal_is_a_decimal(self) -> None:
+        assert _planned_type("CAST(amount AS DECIMAL(10,2) UNSIGNED)", dialect="mysql") is DataType.DECIMAL
 
     def test_zoned_timestamp_is_a_timestamp(self) -> None:
         assert _planned_type("CAST(created_at AS TIMESTAMP(6) WITH TIME ZONE)", dialect="postgres") \

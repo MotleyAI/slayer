@@ -245,7 +245,7 @@ def test_an_empty_statement_in_the_simple_protocol(servers: Servers, sql: str) -
 
 #: Statements whose native query fails the native model's validation.
 NATIVE_INVALID = (
-    f'WITH EXTEND emp (METRIC "a b" AS max(sal)) SELECT AGG("a b") AS n FROM {EMP}',
+    f'WITH EXTEND emp (METRIC "__slayer_x" AS max(sal)) SELECT AGG("__slayer_x") AS n FROM {EMP}',
     f"SELECT hiredate, AGG(emp_count) FROM {EMP} GROUP BY hiredate WITH (to_many_handling = 'nope')",
     f"SELECT hiredate, AGG(emp_count) FROM {EMP} GROUP BY hiredate WITH (time_zone = 'Nope/Zone')",
 )

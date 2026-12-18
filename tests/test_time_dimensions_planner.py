@@ -56,15 +56,15 @@ def _orders_dataset() -> SlayerDataset:
     return SlayerDataset(
         name="orders",
         data_source="prod",
-        sql_table="orders",
+        source="orders",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT),
             DatasetField(name="created_at", datatype=DataType.DATETIME),
             DatasetField(name="reviewed_at", datatype=DataType.DATE),
             DatasetField(name="status", datatype=DataType.STRING),  # non-temporal
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -72,12 +72,12 @@ def _customers_dataset() -> SlayerDataset:
     return SlayerDataset(
         name="customers",
         data_source="prod",
-        sql_table="customers",
+        source="customers",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="signed_up_at", datatype=DataType.DATETIME),
             DatasetField(name="name", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -85,13 +85,13 @@ def _orders_with_customers_relationship() -> SlayerDataset:
     return SlayerDataset(
         name="orders",
         data_source="prod",
-        sql_table="orders",
+        source="orders",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT),
             DatasetField(name="created_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
         relationships=[
             DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"]),
         ],
@@ -102,13 +102,13 @@ def _customers_with_regions_relationship() -> SlayerDataset:
     return SlayerDataset(
         name="customers",
         data_source="prod",
-        sql_table="customers",
+        source="customers",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="region_id", datatype=DataType.INTEGER),
             DatasetField(name="signed_up_at", datatype=DataType.DATETIME),
             DatasetField(name="name", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
         relationships=[
             DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"]),
         ],
@@ -119,12 +119,12 @@ def _regions_dataset() -> SlayerDataset:
     return SlayerDataset(
         name="regions",
         data_source="prod",
-        sql_table="regions",
+        source="regions",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING),
             DatasetField(name="opened_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -140,16 +140,16 @@ def _orders_with_derived_temporal() -> SlayerDataset:
     return SlayerDataset(
         name="orders",
         data_source="prod",
-        sql_table="orders",
+        source="orders",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="created_at", datatype=DataType.DATETIME),
             DatasetField(
                 name="created_day",
                 expression="date_trunc('day', created_at)",
                 datatype=DataType.DATETIME,
             ),
-        ],
+        ], primary_key=['id'],
     )
 
 

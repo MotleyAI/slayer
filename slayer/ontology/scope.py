@@ -15,7 +15,11 @@ def check_mapping(data: dict[str, Any], *, scope: DatasourceScope) -> MappingRes
     references: list[MappingProblem] = []
     ontology_name = str((data.get("ontology_ref") or {}).get("name"))
     ontology = scope.ontologies.get(ontology_name)
-    if ontology is None:
+    unloadable = scope.unloadable_ontologies.get(ontology_name)
+    if unloadable is not None:
+        references.append(MappingProblem(path="ontology_ref", message=(
+            f"the stored ontology {ontology_name!r} cannot be loaded: {unloadable}")))
+    elif ontology is None:
         references.append(MappingProblem(path="ontology_ref", message=f"no stored ontology is named {ontology_name!r}"))
     model_name = str((data.get("semantic_model_ref") or {}).get("name"))
     model = scope.model_of(model_name)

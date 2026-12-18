@@ -33,6 +33,7 @@ from slayer.storage.stored_layout import JOURNAL, FolderWrite, file_name
 from tests._cli_inprocess import run_cli_in_process
 from tests._dataset_access_fixtures import mcp_text
 from tests._dev2243_fixtures import SALES, dataset, document_engine, document_text, error, field, store_document
+from tests._dev2698_fixtures import ai
 from tests._dev2277_fixtures import by, customers_dataset, orders_dataset, returns_dataset, stores_dataset
 from tests._stored_format_fixtures import (
     DS, STORAGES, dataset_documents, dataset_file, folder, inline, legacy_folder, legacy_rows, make_storage,
@@ -130,7 +131,7 @@ async def embedded(storage: StorageBackend) -> set[str]:
 async def test_a_standalone_dataset_is_a_dataset_document(tmp_path: Path) -> None:
     """Spec scenario: A standalone dataset is a dataset document."""
     storage = make_storage("yaml", tmp_path)
-    await mcp_text(storage, "create_dataset", name="orders", sql_table="orders", data_source=DS,
+    await mcp_text(storage, "create_dataset", name="orders", source="orders", data_source=DS,
                    fields=[{"name": "order_id", "datatype": "String"}, {"name": "amount", "datatype": "Float"}])
     path = folder(tmp_path) / "orders.dataset.yaml"
     assert path.is_file()
@@ -151,7 +152,7 @@ async def test_sqlite_holds_the_same_texts(tmp_path: Path) -> None:
     for kind in STORAGES:
         (tmp_path / kind).mkdir()
         storage = make_storage(kind, tmp_path / kind)
-        await mcp_text(storage, "create_dataset", name="orders", sql_table="orders", data_source=DS,
+        await mcp_text(storage, "create_dataset", name="orders", source="orders", data_source=DS,
                        fields=[{"name": "order_id", "datatype": "String"}])
         written[kind] = texts(kind, tmp_path / kind)
     assert written["sqlite"] == written["yaml"]
@@ -212,7 +213,7 @@ async def test_a_dataset_without_a_document_joins_the_datasource_model(tmp_path:
     """Spec scenario: A dataset without a document joins the datasource model."""
     storage = make_storage(kind, tmp_path)
     await store_document(storage, SALES)
-    await mcp_text(storage, "create_dataset", name="returns", sql_table="returns", data_source=DS,
+    await mcp_text(storage, "create_dataset", name="returns", source="returns", data_source=DS,
                    fields=[{"name": "return_id", "datatype": "String"}])
     assert await storage.semantic_model_owner("returns", data_source=DS) == DS
     assert await storage.get_semantic_model_text("sales", data_source=DS) == SALES
@@ -308,12 +309,12 @@ async def test_a_document_named_like_the_datasource_creates_its_datasource_model
     storage = make_storage(kind, tmp_path)
     await store_document(storage, document_text(name=DS, datasets=[dataset("customers", fields=[field("customer_id")])]))
     assert await storage.list_semantic_models(data_source=DS) == [(DS, DS)]
-    await mcp_text(storage, "create_dataset", name="orders", sql_table="orders", data_source=DS,
+    await mcp_text(storage, "create_dataset", name="orders", source="orders", data_source=DS,
                    fields=[{"name": "order_id", "datatype": "String"}])
     assert await storage.semantic_model_owner("orders", data_source=DS) == DS
     doc = model_documents(kind, tmp_path)[DS]
-    assert inline(doc) == ["customers"]
-    assert refs(doc) == [dataset_file(kind, tmp_path, "orders")]
+    assert inline(doc) == ["customers", "orders"]
+    assert refs(doc) == []
 
 
 async def test_a_same_named_2_0_document_is_the_datasource_model(tmp_path: Path) -> None:
@@ -325,8 +326,8 @@ async def test_a_same_named_2_0_document_is_the_datasource_model(tmp_path: Path)
     assert await storage.list_semantic_models(data_source=DS) == [(DS, DS)]
     assert model_file("yaml", tmp_path, DS) == f"{DS}.yaml"
     doc = model_documents("yaml", tmp_path)[DS]
-    assert inline(doc) == ["customers"]
-    assert refs(doc) == ["orders.dataset.yaml"]
+    assert inline(doc) == ["customers", "orders"]
+    assert refs(doc) == []
 
 
 # --------------------------------------------------------------------------- #
@@ -624,8 +625,20 @@ async def test_a_merged_import_keeps_a_crossing_relationships_ossie_content(tmp_
     result = await import_osi(storage=storage, path=path, data_source=DS)
     assert result.refused == []
     [rel] = (await must_get(storage, "tickets")).relationships
-    assert (rel.meta or {}).get("osi_ai_context") == "Each ticket's order."
-    assert (rel.meta or {}).get("osi_nonportable_extensions") == [foreign]
+    assert ai(rel) == "Each ticket's order."
+    assert rel.nonportable_extensions == [foreign]
+
+
+@pytest.mark.parametrize("context", ["", {}], ids=["string", "object"])
+async def test_a_merged_import_keeps_a_documents_empty_ai_context(tmp_path: Path, context: Any) -> None:
+    storage = await store_with_datasource("yaml", tmp_path)
+    merged = _merged_export(rest="orders")
+    merged["nonportable_extensions"][0]["data"]["documents"][0]["ai_context"] = context
+    path = tmp_path / "in" / "export.yaml"
+    path.parent.mkdir()
+    path.write_text(yaml.safe_dump(merged, sort_keys=False), encoding="utf-8")
+    assert (await import_osi(storage=storage, path=path, data_source=DS)).refused == []
+    assert model_documents("yaml", tmp_path)["support"]["ai_context"] == context
 
 
 async def test_a_merged_import_reports_the_datasource_model_stored(tmp_path: Path) -> None:

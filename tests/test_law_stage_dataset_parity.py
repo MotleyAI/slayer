@@ -18,7 +18,6 @@ from slayer.core.errors import PopulationInferenceError
 from slayer.core.models import DatasetField, SlayerDataset, is_key_set_unique
 from slayer.core.ossie_steps import ossie_step_directions
 from slayer.core.query import SetQuery, SlayerQuery
-from slayer.core.relationship_walker import unique_key_sets
 from slayer.engine.stage_ordering import USER_STAGE_PREFIX
 from tests._dev2219_fixtures import DS, ext, m, orders, q, rel, relationship_to, shop, with_datasets
 
@@ -77,7 +76,7 @@ CASES: dict[str, _Case] = {
         q(name="b", population="a", dimensions=["a.CID"], metrics=[m("sum(a.revenue)", "rev_b")])]),
     "set_query": _Case(target="u", stages=[
         _stage("s1", dimensions=["orders.customer_id"], metrics=[]),
-        _stage("s2", dimensions=["orders.customer_id"], metrics=[], filter=["orders.amount > 10"]),
+        _stage("s2", dimensions=["orders.customer_id"], metrics=[], filters=["orders.amount > 10"]),
         SetQuery.model_validate({"name": "u", "operation": "union", "inputs": ["s1", "s2"]})]),
     "renamed_pass_through_key": _Case(target="s", key="cid", datasets=with_datasets(_renamed_orders()),
                                       stages=[_stage(dimensions=["orders.cid"])]),
@@ -116,7 +115,7 @@ def _facts(dataset: SlayerDataset) -> tuple:
     relationships = sorted(
         (r.to, tuple(map(tuple, r.column_pairs)), r.cardinality, r.name, r.inherited_from)
         for r in dataset.relationships)
-    return (sorted(unique_key_sets(dataset)), sorted(dataset.constructed_keys), dataset.singleton,
+    return (sorted(dataset.key_sets), sorted(dataset.constructed_keys), dataset.singleton,
             relationships)
 
 
@@ -194,7 +193,7 @@ async def test_an_extension_edge_without_cardinality_on_the_grain_steps_both_way
         directions = ossie_step_directions(
             declaring=stage.name, to="customers", cardinality=edge.cardinality,
             declaring_keys=[a for a, _ in edge.column_pairs], to_keys=[b for _, b in edge.column_pairs],
-            keyed=lambda name, keys: is_key_set_unique(key_fields=list(keys), unique_key_sets=unique_key_sets(view[name])))
+            keyed=lambda name, keys: is_key_set_unique(key_fields=list(keys), unique_key_sets=view[name].key_sets))
         assert set(directions) == {(stage.name, "customers"), ("customers", stage.name)}
 
 
@@ -202,7 +201,7 @@ async def test_a_grain_with_a_time_dimension_is_a_key_set(readings: _Readings) -
     """Spec scenario: A grain with a time dimension is a key set."""
     stage = _stage(dimensions=["orders.customer_id"], time_dimensions=[{"field": "orders.ordered_at", "granularity": "month"}])
     for dataset, _ in await _both_readings(readings, stage, extensions=[]):
-        keys = unique_key_sets(dataset)
+        keys = dataset.key_sets
         assert [sorted(k) for k in keys] == [["customer_id", "ordered_at"]]
         assert not is_key_set_unique(key_fields=["customer_id"], unique_key_sets=keys)
         assert not is_key_set_unique(key_fields=["ordered_at"], unique_key_sets=keys)

@@ -17,7 +17,7 @@ from slayer.core.warnings import NameCollisionWarning
 
 def spine_field() -> DatasetField:
     """The spine's one field: a column of SLayer's own bucket series, so exactly spelled."""
-    return DatasetField(name=TIME_SPINE_FIELD, datatype=TIME_SPINE_FIELD_TYPE, primary_key=True).exactly_spelled()
+    return DatasetField(name=TIME_SPINE_FIELD, datatype=TIME_SPINE_FIELD_TYPE).exactly_spelled()
 
 
 def spine_dataset(*, data_source: str, wired: Optional[Sequence[SlayerDataset]] = None) -> SlayerDataset:
@@ -42,7 +42,7 @@ def spine_dataset(*, data_source: str, wired: Optional[Sequence[SlayerDataset]] 
             "buckets." + (f" Wired: {', '.join(axes)}." if axes else " No dataset is wired to it yet.")
         )
     return SlayerDataset(
-        name=TIME_SPINE_DATASET, data_source=data_source, sql_table=TIME_SPINE_DATASET,
+        name=TIME_SPINE_DATASET, data_source=data_source, source=TIME_SPINE_DATASET, primary_key=[TIME_SPINE_FIELD],
         description=status + details,
         fields=[spine_field()],
     )
@@ -127,8 +127,8 @@ def respell_spine(query: SlayerQuery, *, keep: Callable[[str], bool]) -> Tuple[S
             td.model_copy(update={"field": r.text(td.field)}) for td in query.time_dimensions]
     if query.metrics is not None:
         update["metrics"] = [r.metric(m) for m in query.metrics]
-    if query.filter is not None:
-        update["filter"] = map_filter(query.filter, r.text)
+    if query.filters is not None:
+        update["filters"] = map_filter(query.filters, r.text)
     if query.order is not None:
         update["order"] = [r.order(o) for o in query.order]
     if query.main_time_dimension is not None:
@@ -148,10 +148,22 @@ def default_time_field(dataset: SlayerDataset) -> Optional[DatasetField]:
 
 
 def check_default_time_dimension(dataset: SlayerDataset) -> None:
-    """A declared ``default_time_dimension`` must name a date or timestamp field: it is the dataset's time axis."""
+    """A declared ``default_time_dimension`` must name an axis candidate: it is the dataset's time axis."""
     field = default_time_field(dataset)
-    if field is not None and field.datatype is not None and field.datatype not in TEMPORAL_DATATYPES:
-        raise DefaultTimeDimensionTypeError(dataset=dataset.name, field=field.name, field_type=field.datatype)
+    if field is None or field.axis_candidate:
+        return
+    is_time = field.dimension.is_time if field.dimension is not None else None
+    if field.datatype is None and is_time is not False:
+        return
+    reason = None
+    if field.datatype in TEMPORAL_DATATYPES or field.datatype is None:
+        reason = ("is marked dimension.is_time: false, so it is not a time dimension; remove the default_time_dimension "
+                  "or the is_time flag.")
+    elif field.time_role:
+        reason = (f"has the time role but no calendar type ({field.datatype}); define a Date field over it and name "
+                  "that one instead.")
+    raise DefaultTimeDimensionTypeError(dataset=dataset.name, field=field.name, field_type=field.datatype or "unset",
+                                        reason=reason)
 
 
 def axis_relationship(dataset: SlayerDataset) -> Optional[DatasetRelationship]:

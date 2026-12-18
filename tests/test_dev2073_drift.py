@@ -117,10 +117,10 @@ _ROUTE_FKS = {"subscription_id": "subscription", "customer_id": "customer", "con
 def _route_datasets() -> list[SlayerDataset]:
     return [
         SlayerDataset(
-            name=table, data_source=DS, sql_table=table,
-            fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            name=table, data_source=DS, source=table,
+            fields=[DatasetField(name="id", datatype=DataType.INTEGER),
                      DatasetField(name="email", datatype=DataType.STRING),
-                     *(DatasetField(name=fk, datatype=DataType.INTEGER) for fk in fks)],
+                     *(DatasetField(name=fk, datatype=DataType.INTEGER) for fk in fks)], primary_key=['id'],
             relationships=[relationship_to([[fk, "id"]], target=_ROUTE_FKS[fk]) for fk in fks],
         )
         for table, fks in _ROUTE_TABLES.items()
@@ -160,14 +160,14 @@ class TestNonParallelDropReportsTheTarget:
     async def test_sole_join_drop_reports_the_target(self) -> None:
         async with live(LIVE_WITHOUT_BILLING) as lv:
             customers = SlayerDataset(
-                name="customers", data_source=DS, sql_table="customers",
-                fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                         DatasetField(name="name", datatype=DataType.STRING)],
+                name="customers", data_source=DS, source="customers",
+                fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                         DatasetField(name="name", datatype=DataType.STRING)], primary_key=['id'],
             )
             orders = SlayerDataset(
-                name="orders", data_source=DS, sql_table="orders",
-                fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                         DatasetField(name="customer_id", datatype=DataType.INTEGER)],
+                name="orders", data_source=DS, source="orders",
+                fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                         DatasetField(name="customer_id", datatype=DataType.INTEGER)], primary_key=['id'],
                 relationships=[relationship_to([["customer_id", "id"]], target="customers")],
             )
             for model in (customers, orders):

@@ -78,23 +78,23 @@ class TestRegexMatch:
         ("regexp_like(lib.code, '^ab\\n?$')", "(?s-i)^ab\n?\\z"),
     ])
     async def test_a_match_is_regexp_with_inline_flags(self, expr: str, pattern: str) -> None:
-        sql = await _mariadb(filter=[expr])
+        sql = await _mariadb(filters=[expr])
         assert "REGEXP_LIKE" not in sql.upper(), sql
         assert _like_patterns(_tree(sql)) == [pattern], sql
 
     @pytest.mark.parametrize("expr", ["lib.word !~ '^ad'", "lib.word !~* '^ad'"])
     async def test_a_negated_match_is_not_regexp(self, expr: str) -> None:
-        tree = _tree(await _mariadb(filter=[expr]))
+        tree = _tree(await _mariadb(filters=[expr]))
         [match] = [node for node in tree.find_all(exp.GT) if _is_match(node)]
         assert match.find_ancestor(exp.Not) is not None, tree.sql("mysql")
 
     async def test_case_insensitivity_is_the_inline_flag_never_a_folded_operand(self) -> None:
-        sql = await _mariadb(filter=["regexp_like(lib.word, 'ä', 'i')"])
+        sql = await _mariadb(filters=["regexp_like(lib.word, 'ä', 'i')"])
         assert not re.search(r"\b(LOWER|UPPER|LCASE|UCASE)\s*\(", sql, flags=re.I), sql
         assert _like_patterns(_tree(sql)) == ["(?si)ä"], sql
 
     async def test_the_end_anchor_never_matches_before_a_trailing_newline(self) -> None:
-        [pattern] = _like_patterns(_tree(await _mariadb(filter=["regexp_like(lib.code, '^ab$|^a1$')"])))
+        [pattern] = _like_patterns(_tree(await _mariadb(filters=["regexp_like(lib.code, '^ab$|^a1$')"])))
         assert pattern is not None
         assert "$" not in pattern and pattern.count("\\z") == 2, pattern
 
@@ -210,7 +210,7 @@ class TestNumericTryCast:
 
     @pytest.mark.parametrize("expr", ["lib.num_txt > 100", "lib.num_txt IN (1, 2)", "lib.num_txt BETWEEN 1 AND 10"])
     async def test_text_to_number_coercion_runs(self, expr: str) -> None:
-        sql = await _mariadb(filter=[expr])
+        sql = await _mariadb(filters=[expr])
         assert NUMBER_TEXT_PATTERN in _like_patterns(_tree(sql)), sql
 
 
@@ -418,7 +418,7 @@ class TestIntegerSequence:
 # --------------------------------------------------------------------------- #
 def _set_query(operation: str) -> list[SlayerQuery | dict]:
     stage = {"population": "lib", "dimensions": ["lib.id", "lib.word"], "distinct_dimension_values": False}
-    return [{"name": "a", **stage}, {"name": "b", **stage, "filter": ["lib.id > 0"]},
+    return [{"name": "a", **stage}, {"name": "b", **stage, "filters": ["lib.id > 0"]},
             {"name": "u", "operation": operation, "all": True, "inputs": ["a", "b"]}]
 
 

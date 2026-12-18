@@ -462,6 +462,10 @@ class MysqlDialect(SqlDialect):
             return node
         return tree.transform(_fix)
 
+    def build_round(self, value: Expression, digits: Expression, *, floating: bool) -> Optional[Expression]:
+        """``ROUND`` breaks a DOUBLE tie to even: a DOUBLE takes the exact-tie form."""
+        return self.exact_tie_round(value, digits) if floating else None
+
     def true_division(self, quotient: Expression) -> Expression:
         """The dividend as a ``DOUBLE``: MySQL's ``/`` keeps only ``div_precision_increment`` extra decimal digits."""
         dividend = quotient

@@ -211,7 +211,7 @@ class TestWindowedAssociation:
 
     @pytest.mark.parametrize("population", SPELLINGS)
     async def test_axis_filter_binds_to_the_in_frame_related_row(self, same_row_engine, population) -> None:
-        resp = await same_row_engine.execute(_ordered(population, metrics=[WIN], filter=[OK]))
+        resp = await same_row_engine.execute(_ordered(population, metrics=[WIN], filters=[OK]))
         got = by_month(resp, "w")
         assert got == {**SAME_ROW_C8_BUCKET, **WINDOW_OK_BY_ORDER_MONTH}
         assert all(got[k] != v for k, v in SAME_ROW_SPLIT_DEFECT.items())
@@ -381,7 +381,7 @@ class TestRankedPositions:
     async def test_measure_filter(self, engine) -> None:
         base = await engine.execute(query(population="orders", dimensions=["orders.status"], metrics=[AMT]))
         resp = await engine.execute(query(population="orders", dimensions=["orders.status"], metrics=[AMT, LAST],
-                                          filter=["last(customers.spend, customers.signup_at) > 35"]))
+                                          filters=["last(customers.spend, customers.signup_at) > 35"]))
         assert by_status(resp, "l") == {"new": LAST_BY_STATUS["new"]}
         assert by_status(resp, "amt") == {"new": by_status(base, "amt")["new"]}
 
@@ -400,7 +400,7 @@ class TestRankedPositions:
 
     @pytest.mark.parametrize("mode", MODES)
     async def test_dice_slice(self, engine, mode) -> None:
-        sliced = await engine.execute(query(mode, population="orders", metrics=[LAST], filter=[OK]))
+        sliced = await engine.execute(query(mode, population="orders", metrics=[LAST], filters=[OK]))
         grouped = await engine.execute(query(mode, population="orders", dimensions=["orders.status"],
                                              metrics=[LAST]))
         assert num(sliced.data[0]["l"]) == by_status(grouped, "l")["ok"] == LAST_BY_STATUS["ok"]
@@ -431,7 +431,7 @@ class TestWindowedPositions:
         assert not associated_warnings(resp)
 
     async def test_measure_filter(self, engine) -> None:
-        resp = await engine.execute(self._by_signup(WIN, filter=["sum(customers.spend, window='1y') > 260"]))
+        resp = await engine.execute(self._by_signup(WIN, filters=["sum(customers.spend, window='1y') > 260"]))
         expected = {k: v for k, v in ORDERS_WINDOW_BY_STATUS_SIGNUP.items() if v > 260}
         assert by_status_month(resp, "w") == expected
 
@@ -448,7 +448,7 @@ class TestWindowedPositions:
 
     @pytest.mark.parametrize("mode", MODES)
     async def test_dice_slice(self, engine, mode) -> None:
-        sliced = await engine.execute(_ordered("orders", mode, metrics=[WIN], filter=[OK]))
+        sliced = await engine.execute(_ordered("orders", mode, metrics=[WIN], filters=[OK]))
         grouped = await engine.execute(_ordered("orders", mode, dimensions=["orders.status"], metrics=[WIN]))
         ok_cells = {month: v for (status, month), v in by_status_month(grouped, "w", td="orders.ordered_at").items()
                     if status == "ok"}

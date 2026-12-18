@@ -27,7 +27,7 @@ M2O = RelationshipCardinality.MANY_TO_ONE
 
 
 def _pk() -> DatasetField:
-    return DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)
+    return DatasetField(name="id", datatype=DataType.INTEGER)
 
 
 def _int(name: str) -> DatasetField:
@@ -36,8 +36,8 @@ def _int(name: str) -> DatasetField:
 
 def _m(name: str, *cols: DatasetField, relationships: list[DatasetRelationship] | None = None,
        filters: list[str] | None = None) -> SlayerDataset:
-    return SlayerDataset(name=name, data_source=DS, sql_table=name, fields=[_pk(), *cols],
-                       relationships=relationships or [], filters=filters or [])
+    return SlayerDataset(name=name, data_source=DS, source=name, fields=[_pk(), *cols],
+                       primary_key=["id"], relationships=relationships or [], filters=filters or [])
 
 
 def _j(target: str, src: str, *, tgt: str = "id", name: str | None = None,

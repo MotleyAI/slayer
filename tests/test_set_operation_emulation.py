@@ -24,7 +24,7 @@ NATIVE = ("duckdb", "postgres", "trino")
 VERSION_GATED = {"mysql": (8, 0, 31), "mariadb": (10, 5, 0)}
 OPERATIONS = {"intersect": exp.Intersect, "except": exp.Except}
 
-T = SlayerDataset(name="t", sql_table="t", data_source="shop", fields=[
+T = SlayerDataset(name="t", source="t", data_source="shop", fields=[
     DatasetField(name="k", datatype=DataType.INTEGER), DatasetField(name="v", datatype=DataType.STRING)])
 
 

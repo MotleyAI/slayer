@@ -4,7 +4,7 @@
 
 1. `inspect(entity_type="dataset")` — every dataset grouped by datasource, one line each.
 2. `inspect(reference="<dataset>", entity_type="dataset")` — fields, metrics, relationships,
-   sample rows (`num_rows`).
+   sample rows (`num_rows`), and the instructions of the dataset and its semantic model: follow them.
 3. `search(question="...")` — find datasets, fields, and saved learnings by meaning.
 
 ## Method

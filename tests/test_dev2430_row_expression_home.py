@@ -200,7 +200,7 @@ def _customers_with_tags(*fields: DatasetField) -> SlayerDataset:
     return _plus(customers_dataset(relationships=[rel]), *fields)
 
 
-TAGS = SlayerDataset(name="tags", sql_table="tags", data_source=customers_dataset().data_source, fields=[
+TAGS = SlayerDataset(name="tags", source="tags", data_source=customers_dataset().data_source, fields=[
     DatasetField(name="segment", datatype=DataType.STRING), DatasetField(name="tag", datatype=DataType.STRING)])
 TAG_STATEMENTS = (
     "CREATE TABLE tags (segment VARCHAR, tag VARCHAR)",
@@ -431,6 +431,6 @@ async def test_a_parent_and_child_order_key_is_still_wrapped_by_direction(
 async def test_a_field_filter_with_sibling_operands_still_restricts_by_association(backend: str) -> None:
     async with _engine(backend) as eng:
         resp = await run(eng, population="customers", dimensions=[R], metrics=[COUNT],
-                         filter=[f"{SIBLINGS} > 100"])
+                         filters=[f"{SIBLINGS} > 100"])
     assert table(resp, R, "m") == rows(("EAST", 1))
     assert kinds(resp, "semi_join_pushed")

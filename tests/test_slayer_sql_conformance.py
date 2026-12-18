@@ -303,6 +303,9 @@ async def test_a_native_refusal_keeps_its_native_error(scott: SlayerQueryEngine)
         await run(scott, "SELECT ename FROM scott_model.emp WHERE no_such_function(sal) > 1")
 
 
+DOUBLE_COLON = "SELECT ename FROM scott_model.emp WHERE sal::int > 2000"
+
+
 #: A non-Layer-1 construct in each clause and expression position → (construct, clause).
 class NotLayer1(BaseModel):
     """A statement with a SLayer-only construct: what ``ossie-l2`` names, and the rows ``slayer`` returns."""
@@ -322,6 +325,8 @@ NOT_LAYER1 = {
         construct="iif", clause="GROUP BY", rows=[(6,), (8,)]),
     "SELECT deptno, AGG(emp_count) AS n FROM scott_model.emp GROUP BY deptno HAVING iif(COUNT(*) > 3, 1, 0) = 1":
         NotLayer1(construct="iif", clause="HAVING", rows=[(20, 5), (30, 6)]),
+    DOUBLE_COLON: NotLayer1(
+        construct="::", clause="WHERE", rows=[(n,) for n in ("JONES", "BLAKE", "CLARK", "SCOTT", "KING", "FORD")]),
     "SELECT ename FROM scott_model.emp ORDER BY sal ** 2, ename LIMIT 3": NotLayer1(
         construct="**", clause="ORDER BY", rows=[("SMITH",), ("JAMES",), ("ADAMS",)], ordered=True),
     "SELECT AGG(emp_count) AS n, SUM(iif(sal > 0, sal, 0)) AS s FROM scott_model.emp": NotLayer1(
@@ -353,6 +358,13 @@ async def test_a_non_layer1_construct_runs_under_the_default(scott: SlayerQueryE
                                                              text: str) -> None:
     case = NOT_LAYER1[text]
     assert_rows(await run(scott, text, conformance=SLAYER), case.rows, backend=backend, ordered=case.ordered)
+
+
+@MODULE_LOOP
+async def test_a_double_colon_cast_reads_as_cast_under_the_default(scott: SlayerQueryEngine, backend: str) -> None:
+    """Spec scenario: A cast written with :: under ossie-l2 (its default half)."""
+    cast = result_rows(await run(scott, DOUBLE_COLON.replace("sal::int", "CAST(sal AS INT)"), conformance=SLAYER))
+    assert_rows(await run(scott, DOUBLE_COLON, conformance=SLAYER), cast, backend=backend, ordered=False)
 
 
 @MODULE_LOOP

@@ -1,0 +1,5 @@
+version: 0.3.0.dev0
+name: switched
+datasets:
+- name: vouchers
+  iri: vouchers.dataset.yaml

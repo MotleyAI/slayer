@@ -20,26 +20,26 @@ async def seed_warehouse_datasets(storage: StorageBackend) -> None:
     )
     await storage.save_dataset(SlayerDataset(
         name="orders",
-        sql_table="orders",
+        source="orders",
         data_source="warehouse",
         description="Checkout orders.",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="amount_paid", datatype=DataType.FLOAT,
                    description="Net paid in USD."),
             DatasetField(name="status", datatype=DataType.STRING,
                    description="paid|refunded|cancelled."),
-        ],
+        ], primary_key=['id'],
     ))
     await storage.save_dataset(SlayerDataset(
         name="customers",
-        sql_table="customers",
+        source="customers",
         data_source="warehouse",
         description="Customer master data.",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="email", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     ))
 
 

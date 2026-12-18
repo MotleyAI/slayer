@@ -85,8 +85,8 @@ class TestQueryRefinementModel:
         ]
 
     def test_window_filter_validates(self) -> None:
-        refinement = QueryRefinement.model_validate({"filter": ["sum(amount) OVER (PARTITION BY region) > 1"]})
-        assert refinement.filter == ["sum(amount) OVER (PARTITION BY region) > 1"]
+        refinement = QueryRefinement.model_validate({"filters": ["sum(amount) OVER (PARTITION BY region) > 1"]})
+        assert refinement.filters == ["sum(amount) OVER (PARTITION BY region) > 1"]
 
     def test_supplied_fields_recorded_including_null(self) -> None:
         assert QueryRefinement.model_validate({"limit": None}).model_fields_set == {"limit"}
@@ -247,16 +247,16 @@ class TestTimeDimensions:
 
 class TestFilters:
     def test_filters_and_together_in_order(self) -> None:
-        merged = merge(saved(metrics=[REVENUE], filter=["orders.status = 'paid'"]), filter=["orders.amount >= 50"])
-        assert merged.filter == ["orders.status = 'paid'", "orders.amount >= 50"]
+        merged = merge(saved(metrics=[REVENUE], filters=["orders.status = 'paid'"]), filters=["orders.amount >= 50"])
+        assert merged.filters == ["orders.status = 'paid'", "orders.amount >= 50"]
 
     def test_exact_duplicate_dropped(self) -> None:
-        merged = merge(saved(metrics=[REVENUE], filter=["orders.status = 'paid'"]),
-                       filter=["orders.status = 'paid'", "orders.amount >= 50"])
-        assert merged.filter == ["orders.status = 'paid'", "orders.amount >= 50"]
+        merged = merge(saved(metrics=[REVENUE], filters=["orders.status = 'paid'"]),
+                       filters=["orders.status = 'paid'", "orders.amount >= 50"])
+        assert merged.filters == ["orders.status = 'paid'", "orders.amount >= 50"]
 
     def test_added_to_query_without_filters(self) -> None:
-        assert merge(saved(metrics=[REVENUE]), filter=["amount >= 50"]).filter == ["amount >= 50"]
+        assert merge(saved(metrics=[REVENUE]), filters=["amount >= 50"]).filters == ["amount >= 50"]
 
 
 class TestReplacedSettings:
@@ -281,7 +281,7 @@ class TestReplacedSettings:
 
     def test_omitted_settings_kept(self) -> None:
         base = saved(**self.ORDERED)
-        merged = merge(base, filter=["amount >= 50"])
+        merged = merge(base, filters=["amount >= 50"])
         assert (merged.order, merged.limit, merged.offset) == (base.order, base.limit, base.offset)
 
     @pytest.mark.parametrize("field, saved_value, refined_value", [
@@ -293,7 +293,7 @@ class TestReplacedSettings:
     def test_scalar_replaced_only_when_supplied(self, field: str, saved_value: Any, refined_value: Any) -> None:
         base = saved(time_dimensions=[MONTH_TD], metrics=[REVENUE], **{field: saved_value})
         assert getattr(merge(base, **{field: refined_value}), field) == refined_value
-        assert getattr(merge(base, filter=["amount >= 50"]), field) == saved_value
+        assert getattr(merge(base, filters=["amount >= 50"]), field) == saved_value
 
     def test_distinct_dimension_values_replaced(self) -> None:
         base = saved(dimensions=["orders.region"])
@@ -306,7 +306,7 @@ class TestWholeQuery:
         base = SlayerQuery.model_validate({
             "name": "final", "population": "orders", "dimensions": ["orders.region"],
             "time_dimensions": [{**MONTH_TD, "date_range": ["2025-01-01", "2025-02-28"], "label": "Month"}],
-            "metrics": [REVENUE, "count(orders.*)"], "filter": ["orders.status = '{status}'"],
+            "metrics": [REVENUE, "count(orders.*)"], "filters": ["orders.status = '{status}'"],
             "variables": {"status": "paid"}, "order": [{"field": "revenue", "direction": "desc"}],
             "limit": 2, "offset": 1, "to_many_handling": "associate", "whole_periods_only": True,
         })
@@ -331,8 +331,8 @@ class TestWholeQuery:
             refine_query(saved=base, refinement=refinement)
 
     def test_inputs_not_mutated(self) -> None:
-        base = saved(dimensions=["orders.region"], metrics=[REVENUE], filter=["orders.status = 'paid'"])
-        refinement = QueryRefinement.model_validate({"dimensions": ["status"], "filter": ["amount > 1"]})
+        base = saved(dimensions=["orders.region"], metrics=[REVENUE], filters=["orders.status = 'paid'"])
+        refinement = QueryRefinement.model_validate({"dimensions": ["status"], "filters": ["amount > 1"]})
         base_before, refinement_before = base.model_dump(), refinement.model_dump()
         refine_query(saved=base, refinement=refinement)
         assert base.model_dump() == base_before

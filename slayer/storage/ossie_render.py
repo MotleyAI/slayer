@@ -18,10 +18,10 @@ from slayer.core.errors import (
 )
 from slayer.core.granularity import CustomGranularity
 from slayer.core.names import match_name
-from slayer.core.field_expression import OSSIE_SQL, ExpressionObject, dialect_entries, portable_text, token
+from slayer.core.field_expression import ExpressionObject, dialect_entries, portable_text, token
 from slayer.core.enums import RANKED_AGGREGATIONS, RelationshipCardinality, to_ossie_cardinality
 from slayer.core.relationship_walker import (
-    aggregation_owner, dataset_field_type, terminal_dataset, unique_key_sets, walk,
+    aggregation_owner, dataset_field_type, terminal_dataset, walk,
 )
 from slayer.core.time_points import parse_temporal_value
 from slayer.core.keys import (
@@ -38,6 +38,7 @@ from slayer.core.keys import (
     TransformKey,
     ValueKey,
     WindowKey,
+    filters_rows,
     aggregation_source_type,
     walk_value_keys,
 )
@@ -57,10 +58,10 @@ from slayer.core.models import (
 from slayer.core.syntax import DottedRef, Ref, reference_spans, walk_parsed_refs
 from slayer.engine.binding import bind_dataset_expression
 from slayer.core import slayer_extension as ext
-from slayer.sql.ossie_dialects import PORTABLE_READER, expression_digest, ossie_token, source_digest
+from slayer.sql.ossie_dialects import ANSI_SQL, PORTABLE_READER, expression_digest, ossie_token, source_digest
 from slayer.sql.ossie_source import ossie_source
 from slayer.core.ossie_content import explicit_description
-from slayer.core.ossie_content import TEMPORAL_DATATYPES
+from slayer.core.ossie_content import ai_context_data
 from slayer.core.ossie_content import OSSIE_DATATYPES
 from slayer.core.ossie_expression import OSIExpression
 from slayer.core.ossie_steps import ossie_step_directions
@@ -69,7 +70,7 @@ from slayer.core.portable_sql import portable_sql
 from slayer.sql.field_expansion import expand_field_definition_parts_sync, expand_derived_refs_sync
 from slayer.sql.root_scope import root_scope_field_ids
 from slayer.sql.dialects import dialect_for_ds_type
-from slayer.sql.dialects.base import SqlDialect
+from slayer.sql.dialects.base import ArrayAggOrder, SqlDialect
 from slayer.sql.dialects.ossie import OssieDialect
 from slayer.sql.render.aggregates import AggregateSpec, render_aggregate
 from slayer.sql.render.value_expr import AliasFacilities, CompositeFacilities, RenderContext, render_value_key
@@ -121,7 +122,7 @@ class RenderedDataset(BaseModel):
 
     dataset: SlayerDataset
     graph: SlayerDataset
-    source: str
+    source: str | dict[str, Any]
     structure: ext.SourceStructure
     osi_fields: dict[str, dict[str, Any]] = {}
     fields: dict[str, DatasetField] = {}
@@ -143,6 +144,8 @@ class RenderedMetric(BaseModel):
     dataset: str
     tree: exp.Expr
     portable: bool
+    #: Holds ``ARRAY_AGG``, which ``OSSIE_SQL_2026`` does not define: one ``ANSI_SQL`` entry.
+    ansi: bool = False
     name: str = ""
 
 
@@ -180,16 +183,15 @@ def _datatype(field: DatasetField) -> str | None:
     return field.datatype.value if field.datatype is not None and field.datatype.value in OSSIE_DATATYPES else None
 
 
-def _time_role(field: DatasetField) -> bool:
-    recorded = (field.meta or {}).get("osi_is_time")
-    if isinstance(recorded, bool):
-        return recorded
-    return field.datatype is not None and field.datatype.is_temporal
 
 
 _AGGREGATE_MARK = "slayer_rendered_aggregate"
 #: Aggregations with no portable Ossie value (approximate) or spelling (a DISTINCT average): dialect entries only.
 _DIALECT_ONLY_AGGREGATIONS = frozenset({"count_distinct_approx", "avg_distinct", "percentile_approx"})
+#: Aggregations whose standard-SQL form ``OSSIE_SQL_2026`` does not define: an ``ANSI_SQL`` entry only.
+_ANSI_ONLY_AGGREGATIONS = frozenset({"array_agg"})
+#: The sqlglot writer of an ``ANSI_SQL`` entry: standard SQL, as Mode B reads it.
+_ANSI_WRITER = ""
 
 
 #: Stands in for an ``AGG(d.m)`` operand while a model-scoped metric re-renders.
@@ -466,20 +468,22 @@ class OssieRenderer:
             if not isinstance(rendered, SlayerDataset):
                 raise _Refused(f"is query-backed and its query does not render ({rendered})",
                                "Fix the saved query so the dataset runs.")
-            assert rendered.sql is not None
-            return rendered.sql, ext.SourceStructure(
+            rendered_sql = rendered.source_query(self.dialect)
+            assert rendered_sql is not None
+            return rendered_sql, ext.SourceStructure(
                 source_queries=[q.model_dump(mode="json", exclude_none=True) for q in dataset.source_queries],
                 query_variables=dict(dataset.query_variables),
             )
-        structure = ext.SourceStructure(sql_table=dataset.sql_table, source_kind=dataset.source_kind, sql=dataset.sql,
+        table, query = dataset.source_table(self.dialect), dataset.source_query(self.dialect)
+        structure = ext.SourceStructure(sql_table=table, source_kind=dataset.source_kind, sql=query,
                                         filters=list(dataset.filters) or None)
-        base = ossie_source(dataset.sql_table, dialect=self.dialect) if dataset.sql_table else dataset.sql
+        base = ossie_source(table, dialect=self.dialect) if table else query
         if base is None:
             raise _Refused("has no source", "Give the dataset a table or SQL.")
         if not dataset.filters:
             return base, structure
         conditions = [exp.Paren(this=self._own_filter(dataset, f)) for f in dataset.filters]
-        relation = (exp.to_table(dataset.sql_table, dialect=self.target) if dataset.sql_table
+        relation = (exp.to_table(table, dialect=self.target) if table
                     else exp.Subquery(this=sqlglot.parse_one(base, read=self.target),
                                       alias=exp.TableAlias(this=exp.to_identifier("_src"))))
         query = exp.select("*").from_(relation).where(exp.and_(*conditions))
@@ -570,10 +574,11 @@ class OssieRenderer:
         portable = self._portable(ds.dataset, stored, seen=frozenset())
         others = [{"dialect": e.dialect, "expression": e.expression} for e in (
             stored.expression.nonportable_dialects or [] if isinstance(stored.expression, ExpressionObject) else [])
-            if token(e.dialect) not in (self.token, OSSIE_SQL)]
+            if token(e.dialect) != self.token]
         portable = _valid_portable(portable)
         out: dict[str, Any] = {"sql": portable} if portable is not None else {}
-        if portable is None or own or stored.sql is not None:
+        # A field only other dialects' entries define runs by a load's translation: no expansion is stored beside them.
+        if own or stored.sql is not None or (portable is None and not others):
             others.append({"dialect": self.token, "expression": native})
         if others:
             out["nonportable_dialects"] = others
@@ -619,36 +624,37 @@ class OssieRenderer:
 
     def _field(self, ds: RenderedDataset, field: DatasetField, tree: exp.Expr) -> dict[str, Any]:
         stored = ds.fields[field.name]
-        meta = stored.meta or {}
         osi_field: dict[str, Any] = {
             "name": field.name,
             "expression": self._expression(ds, field, tree),
         }
         datatype = _datatype(field)
-        if _time_role(stored) != (datatype in TEMPORAL_DATATYPES):
-            osi_field["dimension"] = {"is_time": _time_role(stored)}
+        is_time = stored.dimension.is_time if stored.dimension is not None else None
+        if is_time is not None:
+            osi_field["dimension"] = {"is_time": is_time}
         if stored.label:
             osi_field["label"] = stored.label
-        description = explicit_description(stored.description, meta.get("osi_ai_context"))
+        ai_context = ai_context_data(stored.ai_context)
+        description = explicit_description(stored.description, ai_context)
         if description:
             osi_field["description"] = description
         if datatype:
             osi_field["datatype"] = datatype
-        if meta.get("osi_ai_context"):
-            osi_field["ai_context"] = meta["osi_ai_context"]
+        if ai_context is not None:
+            osi_field["ai_context"] = ai_context
         payload = ext.FieldPayload(entity=field.name, field=ext.FieldContent(
             expression=field.expression, filter=field.filter, datatype=stored.datatype, hidden=stored.hidden,
             format=stored.format, granularity=stored.granularity, time_zone=stored.time_zone,
             allowed_aggregations=stored.allowed_aggregations, meta=slayer_meta(stored.meta),
         ))
-        self._extensions(osi_field, meta, payload=payload, dataset=ds.dataset.name,
+        self._extensions(osi_field, stored.nonportable_extensions, payload=payload, dataset=ds.dataset.name,
                          ossie=expression_digest(OSIExpression.model_validate(osi_field["expression"])))
         return osi_field
 
-    def _extensions(self, entity: dict[str, Any], meta: dict[str, Any], *, payload: Any, dataset: str,
+    def _extensions(self, entity: dict[str, Any], extensions: Any, *, payload: Any, dataset: str,
                     ossie: Any) -> None:
-        """Re-emit valid foreign extensions recorded in ``meta``, then this entity's ``SLAYER`` payload."""
-        out = self._foreign(meta.get("osi_nonportable_extensions"), owner=repr(entity["name"]), dataset=dataset)
+        """Re-emit the entity's valid foreign extensions, then its ``SLAYER`` payload."""
+        out = self._foreign(extensions, owner=repr(entity["name"]), dataset=dataset)
         if self.extensions:
             out.append(ext.encode(payload, ossie=ossie))
         if out:
@@ -677,33 +683,25 @@ class OssieRenderer:
 
     def _keys(self, name: str) -> None:
         ds = self.osi_datasets[name]
-        fields = ds.graph.fields
         plain = {n for n in ds.osi_fields if ds.fields[n].filter is None}
-        primary = [c.name for c in fields if c.primary_key]
+        primary = list(ds.graph.primary_key)
         if primary and self._key_ok(name, primary, plain, kind="primary key"):
             ds.primary_key = primary
-        raw = [[c.name] for c in fields if c.unique]
-        raw += [list(k) for k in (ds.dataset.meta or {}).get("osi_unique_keys") or [] if isinstance(k, list)]
-        seen: set[tuple[str, ...]] = set()
-        for key in raw:
-            if tuple(key) in seen or not key:
-                continue
-            seen.add(tuple(key))
-            if self._key_ok(name, key, plain, kind="unique key"):
-                ds.unique_keys.append(key)
+        for key in ds.graph.unique_keys:
+            if self._key_ok(name, list(key), plain, kind="unique key"):
+                ds.unique_keys.append(list(key))
 
     def _key_ok(self, name: str, key: list[str], plain: set[str], *, kind: str) -> bool:
         bad = [k for k in key if k not in plain]
         if bad:
-            self._report(f"The {kind} {key} of {name!r} names {bad}, which are not plain, unfiltered fields; "
-                         f"not exported.", severity="dropped", category="key",
-                         suggestion="Key on plain, unfiltered fields of the dataset.", dataset=name)
+            self._slayer_only(f"The {kind} {key} of {name!r} names {bad}, which are not plain, unfiltered fields",
+                              dataset=name)
         return not bad
 
     def _is_key(self, name: str, fields: list[str]) -> bool:
         """``fields`` hold a unique key of the dataset: one routing proves, or one the document exports."""
         ds = self.osi_datasets[name]
-        return is_key_set_unique(key_fields=fields, unique_key_sets=[*unique_key_sets(ds.graph), *ds.unique_keys])
+        return is_key_set_unique(key_fields=fields, unique_key_sets=[*ds.graph.key_sets, *ds.unique_keys])
 
     # ---- relationships ----
 
@@ -827,9 +825,13 @@ class OssieRenderer:
         readers += [self._field_reader(ds, leaf) for leaf in _window_key_leaves(key)]
         portable = not any(a.agg in _DIALECT_ONLY_AGGREGATIONS for a in aggregates) and not any(
             isinstance(k, TimeTruncKey) and isinstance(k.granularity, CustomGranularity) for k in walk_value_keys(key))
+        ansi = any(a.agg in _ANSI_ONLY_AGGREGATIONS for a in aggregates)
+        if ansi and not portable:
+            raise _Refused("uses ARRAY_AGG, which exports only as an ANSI_SQL entry, beside a construct only a "
+                           f"{self.token} entry holds", _RESTORE)
         scoped = len(set(readers)) == 1
         try:
-            tree = self._render(ds.graph, _instant_comparisons(key), scoped=scoped, portable=portable)
+            tree = self._render(ds.graph, _instant_comparisons(key), scoped=scoped, portable=portable or ansi)
         except Exception as exc:  # noqa: BLE001 — anything the shared renderer refuses stays SLayer-only
             raise _Refused(f"does not render as standard SQL ({exc})", _RESTORE) from exc
         if _nests_windows(tree):
@@ -837,7 +839,7 @@ class OssieRenderer:
         if not portable:
             self._check_dialect_entry(self.graph[readers[0]] if scoped else ds.graph, tree)
         return RenderedMetric(home=ds.dataset.name, metric=metric, scope="dataset" if scoped else "model",
-                       dataset=readers[0], tree=tree, portable=portable)
+                       dataset=readers[0], tree=tree, portable=portable and not ansi, ansi=ansi)
 
     def _check_dialect_entry(self, receiver: SlayerDataset, tree: exp.Expr) -> None:
         """Refuse a dialect entry SLayer cannot read back on ``receiver``, or that calls SLayer's own registered
@@ -855,7 +857,8 @@ class OssieRenderer:
     def _aggregate_reader(self, ds: RenderedDataset, agg: AggregateKey) -> str:
         """The one dataset ``agg`` reads, or refused."""
         _refuse_slayer_only(agg)
-        leaves = list(_row_leaves(agg.source)) + [leaf for _, v in agg.kwargs for leaf in _row_leaves(v)]
+        inputs = [agg.source, *(v for _, v in agg.kwargs), *agg.order, *([agg.filter] if agg.filter else [])]
+        leaves = [leaf for value in inputs for leaf in _row_leaves(value)]
         paths = {leaf.path for leaf in leaves} or {()}
         if len(paths) != 1:
             raise _Refused("has an aggregate reading several datasets", _RESTORE)
@@ -943,7 +946,12 @@ class OssieRenderer:
                 value=None if isinstance(agg.source, StarKey) else row(agg.source),
                 bindings={name: param(value) for name, value in agg.kwargs},
                 input_type=aggregation_source_type(agg.source, field_type=field_type),
-                expression=rendered_expression(agg=agg.agg, definition=definition),
+                expression=None if agg.distinct or agg.order else rendered_expression(agg=agg.agg,
+                                                                                       definition=definition),
+                distinct=agg.distinct,
+                order=tuple(ArrayAggOrder(value=row(o), descending=d, nulls_first=n)
+                            for o, d, n in zip(agg.order, agg.descending, agg.nulls_first)),
+                mask=row(agg.filter) if agg.filter is not None and filters_rows(agg) else None,
             ), dialect=dialect)
             rendered.meta[_AGGREGATE_MARK] = True
             return rendered
@@ -1019,7 +1027,7 @@ class OssieRenderer:
         try:
             key = bind_dataset_expression(text, dataset=home, datasets=list(self.graph.values()), dialect=self.target,
                                           granularities=self.granularities)
-            tree = self._render(home, _instant_comparisons(key), scoped=False, portable=metric.portable)
+            tree = self._render(home, _instant_comparisons(key), scoped=False, portable=metric.portable or metric.ansi)
         except Exception:  # noqa: BLE001 — the expanded form stands
             return None
         for literal in tree.find_all(exp.Literal):
@@ -1041,6 +1049,8 @@ class OssieRenderer:
     def _metric_expression(self, metric: RenderedMetric) -> dict[str, Any]:
         """The metric's Ossie expression: portable SQL where its rendering is portable, else its dialect entry."""
         tree = self._metric_tree(metric)
+        if metric.ansi:
+            return {"nonportable_dialects": [{"dialect": ANSI_SQL, "expression": tree.sql(dialect=_ANSI_WRITER)}]}
         portable = _valid_portable(tree.sql(dialect=PORTABLE_READER)) if metric.portable else None
         return {"sql": portable} if portable is not None else {
             "nonportable_dialects": [{"dialect": self.token, "expression": tree.sql(dialect=self.target)}]}
@@ -1052,19 +1062,19 @@ class OssieRenderer:
                 f"Metric {slayer_metric.name!r} on {metric.home!r} counts rows with * in a metric over several "
                 f"datasets, where Ossie's COUNT(*) names no dataset"))
             return
-        meta = slayer_metric.meta or {}
         expression = self._metric_expression(metric)
         entity: dict[str, Any] = {"name": metric.name, "expression": expression}
-        description = explicit_description(slayer_metric.description, meta.get("osi_ai_context"))
+        ai_context = ai_context_data(slayer_metric.ai_context)
+        description = explicit_description(slayer_metric.description, ai_context)
         if description:
             entity["description"] = description
         if slayer_metric.datatype is not None and slayer_metric.datatype.value in OSSIE_DATATYPES:
             entity["datatype"] = slayer_metric.datatype.value
-        if meta.get("osi_ai_context"):
-            entity["ai_context"] = meta["osi_ai_context"]
+        if ai_context is not None:
+            entity["ai_context"] = ai_context
         payload = ext.MetricPayload(entity=metric.name, dataset=metric.home, metric=slayer_metric.model_copy(
             update={"meta": slayer_meta(slayer_metric.meta)}))
-        self._extensions(entity, meta, payload=payload, dataset=metric.home,
+        self._extensions(entity, slayer_metric.nonportable_extensions, payload=payload, dataset=metric.home,
                          ossie=expression_digest(OSIExpression.model_validate(expression)))
         if metric.scope == "dataset":
             self.osi_datasets[metric.dataset].metrics.append(entity)
@@ -1082,17 +1092,17 @@ class OssieRenderer:
 
     def _dataset_entity(self, ds: RenderedDataset) -> dict[str, Any]:
         dataset = ds.dataset
-        meta = dataset.meta or {}
         entity: dict[str, Any] = {"name": dataset.name, "source": ds.source}
         if ds.primary_key:
             entity["primary_key"] = ds.primary_key
         if ds.unique_keys:
             entity["unique_keys"] = ds.unique_keys
-        description = explicit_description(dataset.description, meta.get("osi_ai_context"))
+        ai_context = ai_context_data(dataset.ai_context)
+        description = explicit_description(dataset.description, ai_context)
         if description:
             entity["description"] = description
-        if meta.get("osi_ai_context"):
-            entity["ai_context"] = meta["osi_ai_context"]
+        if ai_context is not None:
+            entity["ai_context"] = ai_context
         if ds.osi_fields:
             entity["fields"] = list(ds.osi_fields.values())
         if ds.metrics:
@@ -1105,8 +1115,11 @@ class OssieRenderer:
                      for c in ds.slayer_fields],
             metrics=ds.slayer_metrics,
             enforced_keys=[list(k) for k in dataset.enforced_keys],
+            # The keys core cannot hold (a member is not a plain, unfiltered core field).
+            primary_key=list(dataset.primary_key) if list(dataset.primary_key) != ds.primary_key else [],
+            unique_keys=[list(k) for k in dataset.unique_keys if list(k) not in ds.unique_keys],
         )
-        self._extensions(entity, meta, payload=payload, dataset=dataset.name,
+        self._extensions(entity, dataset.nonportable_extensions, payload=payload, dataset=dataset.name,
                          ossie=source_digest(ds.source, reader=self.target))
         return entity
 
@@ -1115,13 +1128,13 @@ class OssieRenderer:
                                   "from_columns": rel.from_columns, "to_columns": rel.to_columns}
         if rel.cardinality is not None:
             entity["cardinality"] = rel.cardinality
-        meta = rel.declaration.relationship.meta or {}
-        if meta.get("osi_ai_context"):
-            entity["ai_context"] = meta["osi_ai_context"]
         declared = rel.declaration.relationship
+        if (ai_context := ai_context_data(declared.ai_context)) is not None:
+            entity["ai_context"] = ai_context
         declaration = rel.declaration.model_copy(
             update={"relationship": declared.model_copy(update={"meta": slayer_meta(declared.meta)})})
-        self._extensions(entity, meta, payload=ext.RelationshipPayload(entity=rel.name, declarations=[declaration]),
+        self._extensions(entity, declared.nonportable_extensions,
+                         payload=ext.RelationshipPayload(entity=rel.name, declarations=[declaration]),
                          dataset=rel.from_dataset, ossie=ext.relationship_digest(
                              from_dataset=rel.from_dataset, to=rel.to, from_columns=rel.from_columns,
                              to_columns=rel.to_columns, cardinality=rel.cardinality))
@@ -1148,7 +1161,7 @@ class Admission(BaseModel):
     unique_keys: list[list[str]] = []
 
 
-def admission(dataset: SlayerDataset, *, config: DatasourceConfig, source: str, peers: Mapping[str, SlayerDataset],
+def admission(dataset: SlayerDataset, *, config: DatasourceConfig, source: str | dict[str, Any], peers: Mapping[str, SlayerDataset],
               stored: Mapping[str, dict[str, Any]]) -> Admission:
     """``dataset`` (stored with core ``source``) rendered among its datasource's other datasets ``peers``, those
     ``stored`` already as their stored entities; a peer is rendered only when the rendering reads it."""

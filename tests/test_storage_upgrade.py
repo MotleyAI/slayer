@@ -525,7 +525,7 @@ def test_datasource_writes_keep_the_runs_rename_table(backend: str, tmp_path: Pa
     report = asyncio.run(upgrade_store(storage))
     assert report.complete, report
     # The plans' read, one rename table, and (YAML; SQLite checks in its write transaction) each datasource write's
-    # unchanged-check.
+    # unchanged-check; a gated upgrade's stamp reads the config inside its write.
     assert len(calls) == 1 + 1 + (len(names) if backend == "yaml" else 0)
 
 

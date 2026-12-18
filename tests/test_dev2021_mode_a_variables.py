@@ -67,15 +67,16 @@ _BASE_FIELDS = (
 
 
 def _fields(*extra: DatasetField) -> list[DatasetField]:
-    return [DatasetField(name=n, datatype=t, primary_key=n == "id") for n, t in _BASE_FIELDS] + list(extra)
+    return [DatasetField(name=n, datatype=t) for n, t in _BASE_FIELDS] + list(extra)
 
 
 def _table_dataset(*, filters: list[str] | None = None, extra: tuple[DatasetField, ...] = (), name: str = "orders") -> SlayerDataset:
-    return SlayerDataset(name=name, sql_table="orders", data_source=DS, filters=filters or [], fields=_fields(*extra))
+    return SlayerDataset(name=name, source="orders", data_source=DS, filters=filters or [], primary_key=["id"],
+                         fields=_fields(*extra))
 
 
 def _sql_dataset(sql: str, *, name: str = "orders_sql") -> SlayerDataset:
-    return SlayerDataset(name=name, sql=sql, data_source=DS, fields=_fields())
+    return SlayerDataset(name=name, source=sql, data_source=DS, primary_key=["id"], fields=_fields())
 
 
 def _query(source: str, expression: str, *, variables: dict[str, Any] | None = None, **extra: Any) -> SlayerQuery:
@@ -194,7 +195,7 @@ class TestLiteralValuesBind:
 
     async def test_a_quote_inside_a_string_literal(self, env: _Env) -> None:
         resp = await env.run(_table_dataset(extra=(_TAGGED,)), SlayerQuery.model_validate({
-            "population": "orders", "dimensions": ["orders.id", "orders.tagged"], "filter": ["orders.id = 1"],
+            "population": "orders", "dimensions": ["orders.id", "orders.tagged"], "filters": ["orders.id = 1"],
             "variables": {"suffix": "O'Brien"},
         }))
         assert [r["orders.tagged"] for r in resp.data] == ["AnnO'Brien"]

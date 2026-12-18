@@ -1,0 +1,15 @@
+document:
+  version: 0.3.0.dev0
+  name: o
+  concepts:
+  - name: Order
+    type: EntityType
+    relationships:
+    - name: purchased_on
+      roles:
+      - concept: String
+      - concept: Date
+      multiplicity: OneToOne
+      verbalizes:
+      - '{Order} purchased {String} on {Date}'
+files: {}

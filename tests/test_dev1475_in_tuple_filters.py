@@ -157,7 +157,7 @@ class TestParserGuards:
         )
         engine, _ = _make_engine_with_orders()
         query = SlayerQuery.model_validate({
-            "population": "orders", "metrics": [{"metric": "count(orders.*)"}], "filter": ["orders.status in 'a'"],
+            "population": "orders", "metrics": [{"metric": "count(orders.*)"}], "filters": ["orders.status in 'a'"],
         })
         with pytest.raises(DateOperandTypeError, match="status"):
             engine.execute_sync(query=query, dry_run=True)
@@ -186,35 +186,35 @@ class TestParserGuards:
 def _make_orders_with_status() -> SlayerDataset:
     return SlayerDataset(
         name="orders",
-        sql_table="orders",
+        source="orders",
         data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
 def _make_orders_joined_to_stores() -> tuple[SlayerDataset, SlayerDataset]:
     stores = SlayerDataset(
         name="stores",
-        sql_table="stores",
+        source="stores",
         data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="name", expression="name", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
     orders = SlayerDataset(
         name="orders",
-        sql_table="orders",
+        source="orders",
         data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="store_id", expression="store_id", datatype=DataType.INTEGER),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[
             DatasetRelationship(
                 to="stores",
@@ -297,7 +297,7 @@ class TestSQLEmission:
         query = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["orders.status in ('completed', 'pending')"],
+            "filters": ["orders.status in ('completed', 'pending')"],
         })
         sql = engine.execute_sync(query=query, dry_run=True).sql
 
@@ -312,7 +312,7 @@ class TestSQLEmission:
         query = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["orders.status not in ('cancelled', 'expired')"],
+            "filters": ["orders.status not in ('cancelled', 'expired')"],
         })
         sql = engine.execute_sync(query=query, dry_run=True).sql
 
@@ -334,7 +334,7 @@ class TestSQLEmission:
         query = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": [
+            "filters": [
                 "orders.status in ('completed', 'pending') and orders.amount > 100",
             ],
         })
@@ -354,7 +354,7 @@ class TestSQLEmission:
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
             "dimensions": ["stores.name"],
-            "filter": ["stores.name in ('Brooklyn', 'Philadelphia')"],
+            "filters": ["stores.name in ('Brooklyn', 'Philadelphia')"],
         })
         sql = engine.execute_sync(query=query, dry_run=True).sql
 

@@ -42,19 +42,6 @@
   {
    "kind": "query",
    "old": {
-    "filters": [
-     "sum(orders.amount) > 100"
-    ]
-   },
-   "new": {
-    "filter": [
-     "sum(orders.amount) > 100"
-    ]
-   }
-  },
-  {
-   "kind": "query",
-   "old": {
     "dimensions": [
      "customers.region"
     ],
@@ -74,25 +61,6 @@
       "metric": "sum(s1.total)",
       "alias": "t"
      }
-    ]
-   }
-  },
-  {
-   "kind": "query",
-   "old": {
-    "dimensions": [
-     "customers.region"
-    ],
-    "filters": [
-     "customers.region = 's1.total'"
-    ]
-   },
-   "new": {
-    "dimensions": [
-     "customers.region"
-    ],
-    "filter": [
-     "customers.region = 's1.total'"
     ]
    }
   }

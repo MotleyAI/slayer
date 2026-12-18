@@ -41,6 +41,7 @@ from slayer.core.errors import (
     DatasetFieldCycleError,
     DatasetFilterCycleError,
     QueryBackedCycleError,
+    VariableError,
     UnknownReferenceError,
 )
 from slayer.core.enums import RANK_FAMILY_TRANSFORMS
@@ -50,7 +51,7 @@ from slayer.core.granularity import bucket_type as granularity_bucket_type
 from slayer.core.time_spine import TIME_SPINE_FIELD, is_spine, spine_field
 from slayer.core.time_bounds import is_frame_bound
 from slayer.core.time_zones import CIVIL
-from slayer.core.keys import split_top_level_and, restricts_own_rows, BOOL_CONNECTIVE_OPS, KIND_POLICY, REGROUP_LEAF_PREFIX, is_slot_composite, is_query_window, TEMPORAL_TYPES, VALUE_KEY_TYPES, AggregateKey, AttachedKey, ArithmeticKey, CastKey, FieldKey, FieldSqlKey, FieldTypeFn, InKey, ListSetKey, LiteralKey, Phase, ScalarCallKey, StarKey, TimePointCmpKey, TimeTruncKey, TransformKey, TRANSFORM_KINDS, ValueKey, WindowKey, aggregation_source_type, display_token, is_ranked, field_path, date_add_type, is_boolean_shaped, parameter_row_leaves, shift_offset_of, source_anchor_path, substitute_value_keys, list_valued, literal_type, value_type, walk_value_keys, TEXT_RESULT_SCALARS
+from slayer.core.keys import split_top_level_and, filters_rows, restricts_own_rows, BOOL_CONNECTIVE_OPS, KIND_POLICY, REGROUP_LEAF_PREFIX, is_slot_composite, is_query_window, TEMPORAL_TYPES, VALUE_KEY_TYPES, AggregateKey, SourceMeasureKey, AttachedKey, ArithmeticKey, CastKey, FieldKey, FieldSqlKey, FieldTypeFn, InKey, ListSetKey, LiteralKey, Phase, ScalarCallKey, StarKey, TimePointCmpKey, TimeTruncKey, TransformKey, TRANSFORM_KINDS, ValueKey, WindowKey, aggregation_source_type, display_token, is_ranked, field_path, date_add_type, is_boolean_shaped, parameter_row_leaves, shift_offset_of, source_anchor_path, substitute_value_keys, list_valued, literal_type, value_type, walk_value_keys, TEXT_RESULT_SCALARS
 from slayer.core.relationship_walker import (
     OrientedRelationship,
     aggregation_owner,
@@ -118,7 +119,7 @@ from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.sql._identifier_fit import fit_identifier, overlimit_tokens
 from slayer.sql import staged_plan
 from slayer.sql.dialects import SqlDialect, get_dialect
-from slayer.sql.dialects.base import COMPARISON_NODES, LIST_POSITION, bare_comparands, stating_nulls
+from slayer.sql.dialects.base import COMPARISON_NODES, LIST_POSITION, ArrayAggOrder, bare_comparands, stating_nulls
 from slayer.sql.untrusted_projection import mark_carried, mark_untrusted, project_untrusted_hops
 from slayer.sql.naming import (
     OUTER_WRAP_ALIAS,
@@ -272,8 +273,17 @@ class AggRenderSpec(BaseModel):
     #: An expression source's rendered value, never re-parsed from text.
     value: Optional[Expression] = None
 
+    #: The engine's ``AGG`` of a source measure (``SourceMeasureKey``).
+    measure: bool = False
+
     #: A list aggregation's element type (the input's type).
     element_type: Optional[DataType] = None
+
+    #: ``ARRAY_AGG``'s ``DISTINCT``, rendered ``ORDER BY`` keys and ``FILTER`` condition, and its value as written.
+    distinct: bool = False
+    order: Tuple[ArrayAggOrder, ...] = ()
+    mask: Optional[Expression] = None
+    argument: Optional[str] = None
 
 
 def _is_spine_bucket(key: Any, *, spine: SpineFactor) -> bool:
@@ -312,7 +322,6 @@ class _WindowedEmission(BaseModel):
     other_time_dimension_slot_ids: List[str]
     grain_slot_ids: List[str]
     where_filter_ids: List[str]
-    src_filter_rewrites: List[Any]
     #: Set for a windowed first/last: the interval-row ranking key (_w_rank).
     ranking_time_key: Any = None
     #: Reference-bearing parameters read per interval row as _src._w_p<i>.
@@ -495,7 +504,6 @@ def _windowed_emission_from_kernel(*, planned_query, kernel) -> _WindowedEmissio
         other_time_dimension_slot_ids=other_tds,
         grain_slot_ids=grain,
         where_filter_ids=list(kernel.src_where_filter_ids),
-        src_filter_rewrites=list(kernel.src_filter_rewrites),
         ranking_time_key=kernel.ranking_time_key,
         picked_params=list(kernel.picked_params),
         cell_time=kernel.cell_time,
@@ -904,28 +912,6 @@ def _walk_cp_predicate(*, op: str, key, connective_operand: bool) -> None:
         _walk_cp_predicate(op=op, key=key.field, connective_operand=False)
     elif isinstance(key, (CastKey, ListSetKey)):
         _walk_cp_predicate(op=op, key=key.source, connective_operand=False)
-
-
-def _effective_src_filters(*, lowered_filters, plan) -> list:
-    """The lowered filter entries as the windowed ``_src`` scope sees them"""
-    rewrites = getattr(plan, "src_filter_rewrites", None)
-    if not rewrites:
-        return list(lowered_filters)
-    by_id = {r.filter_id: r.expression for r in rewrites}
-    return [
-        fp if fp.id not in by_id
-        else fp.model_copy(update={"expression": by_id[fp.id]})
-        for fp in lowered_filters
-    ]
-
-
-
-
-
-
-
-
-
 
 
 # A bare-identifier DatasetField.sql renames a physical column; dots are rejected (a dotted ref is a crossing, not a column
@@ -1550,12 +1536,18 @@ class SQLGenerator:
             value=None if is_star else self._resolve_value_ast(spec),
             # A parameter is read like the aggregated value (a boolean as its integer).
             bindings={
-                name: aggregate_input(value=kwarg.value, aggregation=spec.aggregation, input_type=kwarg.input_type)
+                name: aggregate_input(value=kwarg.value, aggregation=spec.aggregation, input_type=kwarg.input_type,
+                                      dialect=self._dialect)
                 for name, kwarg in spec.agg_kwargs.items()
             },
             input_type=spec.input_type,
             element_type=spec.element_type,
             expression=spec.expression,
+            distinct=spec.distinct,
+            order=spec.order,
+            mask=spec.mask,
+            argument=spec.argument,
+            measure=spec.measure,
         )
 
     def _build_median(self, inner: Expression) -> Expression:
@@ -2315,6 +2307,8 @@ class SQLGenerator:
         def _resolve_filter(key) -> None:
             if key.filter is not None:
                 scope.resolve(key.filter)
+            for o in key.order:
+                scope.resolve(o)
 
         _for_each_local_agg(_resolve_source)
         _for_each_local_agg(_resolve_kwargs)
@@ -3024,6 +3018,11 @@ class SQLGenerator:
                 key=key, expression=expression, resolved=picked_kwarg_exprs, scope=src_scope,
             ),
             input_type=value_type,
+            # An ARRAY_AGG (its window= form takes no DISTINCT or ORDER BY) reads only the interval's rows: an empty
+            # interval's unmatched row is no NULL element.
+            **({"argument": key_display(key.source),
+                "mask": exp.Not(this=exp.Is(this=_src_col("_w_time"), expression=exp.Null()))}
+               if filters_rows(key) else {}),
         )
         agg_expr, _ = self._build_agg(level2_spec)
         if definition is not None and definition.expression is not None:
@@ -3055,18 +3054,14 @@ class SQLGenerator:
     ) -> exp.Select:
         """A windowed producer's interval rows over its source dataset: its row attaches joined, its row filters minus
         their frame bounds applied."""
-        # One effective filter list feeds both relationship-path discovery and rendering so they can't disagree.
-        lowered_src = _lower_positions(planned_query).filters
-        skip_for_src = {fp.id for fp in lowered_src} - set(plan.where_filter_ids)
-        src_filters = _effective_src_filters(lowered_filters=lowered_src, plan=plan)
+        skip_for_src = {fp.id for fp in _lower_positions(planned_query).filters} - set(plan.where_filter_ids)
         self._resolve_where_filter_relationships_via_scope(
-            planned_query=planned_query, scope=scope,
-            skip_filter_ids=skip_for_src, filters_override=src_filters,
+            planned_query=planned_query, scope=scope, skip_filter_ids=skip_for_src,
         )
         src_where, _src_having = self._build_where_having_from_planned(
             planned_query=planned_query, source_relation=source_relation,
             source_dataset=source_dataset, bundle=bundle,
-            skip_filter_ids=skip_for_src, filters_override=src_filters, regroup_env=regroup_env,
+            skip_filter_ids=skip_for_src, regroup_env=regroup_env,
         )
         regroup_attach_conditions = self._resolve_regroup_attach_conditions(
             regroup_join_specs=regroup_join_specs, scope=scope,
@@ -3663,7 +3658,8 @@ class SQLGenerator:
 
         is_star = isinstance(agg_slot.key.source, StarKey)
         null_safe = getattr(kernel, "null_safe", False)
-        if agg_slot.key.filter is not None and not null_safe:
+        excludes_rows = filters_rows(agg_slot.key)
+        if agg_slot.key.filter is not None and not null_safe and not excludes_rows:
             raise RuntimeError(
                 f"{key_display(agg_slot.key)}: a key-carried FILTER reached an association producer; it renders "
                 f"only on a local star count, a ranked pick or an operand's cells, and restricts a non-built-in's "
@@ -3681,8 +3677,9 @@ class SQLGenerator:
         # A FILTER over an operand's cells masks a built-in's picked inputs; it restricts the cells a ranked pick or
         # a non-built-in reads.
         cell_filter = agg_slot.key.filter
-        masks = cell_filter is not None and agg_slot.key.builtin and ranking_key is None
-        restriction = None if cell_filter is None or masks else render_value_key(key=cell_filter, ctx=ctx)
+        masks = cell_filter is not None and agg_slot.key.builtin and ranking_key is None and not excludes_rows
+        restriction = None if cell_filter is None or masks or excludes_rows else render_value_key(key=cell_filter,
+                                                                                                  ctx=ctx)
 
         def masked(value: Expression) -> Expression:
             return self._passing_value(cell_filter, value=value, scope=scope) if masks else value
@@ -3766,6 +3763,11 @@ class SQLGenerator:
                 input_type=_picked_type,
             )
 
+        array_parts = self._picked_array_agg_parts(
+            agg_slot.key, ctx=ctx, field_type=scope.field_type, inner_cols=inner_cols, table="_base", prefix="_",
+            pick=lambda value, input_type: pick(value, input_type=input_type),
+        ) if excludes_rows else {}
+
         driving = _driving_relation(planned_query, regroup_join_specs=regroup_join_specs)
         if driving is not None:
             # A re-aggregation reads its operand's cells as its own rows (semantics Axiom 2.4).
@@ -3836,6 +3838,8 @@ class SQLGenerator:
                 # explicit-kwarg / definition-default resolution.
                 agg_kwargs={**spec.agg_kwargs, **picked_kwarg_exprs},
                 expression=spec.expression,
+                element_type=spec.element_type,
+                **array_parts,
             )
         agg_expr, _ = self._build_agg(level2_spec)
         agg_expr = _wrap_cast_for_type(dialect=self._dialect, expr=agg_expr, dt=slot_cast_type(agg_slot, dialect=self._dialect))
@@ -5852,7 +5856,7 @@ class SQLGenerator:
             )
 
         if op == "cumsum":
-            return _over(exp.Sum(this=metric), order=time_order)
+            return _over(self._dialect.build_sum(metric, data_type=slot.type), order=time_order)
         if op == "lag":
             n = abs(_normalise_periods(kwarg_map.get("periods", 1)))
             return _over(
@@ -6428,7 +6432,7 @@ class SQLGenerator:
         when ``None``)."""
         if is_spine(dataset):
             return self._spine_relation(alias=alias)
-        windowed = [c for c in dataset.fields if c.windowed] if windows is None or windows else []
+        windowed = _bound_windows(dataset=dataset, windows=windows)
         outer_alias, alias = alias, (dataset.name if windowed else alias)
         filters = list(dataset.filters or [])
         if not filters:
@@ -6449,7 +6453,7 @@ class SQLGenerator:
                 )
             finally:
                 self._gen_filter_stack = self._gen_filter_stack[:-1]
-        if dataset.sql_table not in self._gen_stage_relations:
+        if dataset.source_table(self._dialect) not in self._gen_stage_relations:
             relation = _stamp_dataset(relation, dataset=dataset)
         if windowed:
             relation = self._materialised_windows(
@@ -6604,26 +6608,28 @@ class SQLGenerator:
         ).from_(relation)
         return exp.Subquery(this=rows, alias=exp.TableAlias(this=exp.to_identifier(alias)))
 
-    def _backing_relation(self, *, dataset, alias: str) -> Expression:
+    def _backing_relation(self, *, dataset: SlayerDataset, alias: str) -> Expression:
         """``dataset``'s rows before its filters; a stage relation must be one the statement declared it reads."""
         if dataset.list_of is not None:
             raise ValueError(f"List child {dataset.name!r} is read inside its parent's rows, never as a relation.")
-        if dataset.sql_table:
-            if dataset.sql_table in self._gen_stage_relations and dataset.sql_table not in self._gen_stage_reads:
+        table = dataset.source_table(self._dialect)
+        if table is not None:
+            if table in self._gen_stage_relations and table not in self._gen_stage_reads:
                 raise ValueError(
-                    f"stage relation {dataset.sql_table!r} is emitted by a statement that "
+                    f"stage relation {table!r} is emitted by a statement that "
                     f"does not declare reading it (declared: {sorted(self._gen_stage_reads)})"
                 )
-            return self._to_table(dataset.sql_table, alias=alias)
-        if dataset.sql:
-            return self._embed_dataset_sql(sql=dataset.sql, alias=alias)
+            return self._to_table(table, alias=alias)
+        query = dataset.source_query(self._dialect)
+        if query is not None:
+            return self._embed_dataset_sql(sql=query, alias=alias)
         if dataset.name in self._gen_splice_failures:
             raise self._gen_splice_failures[dataset.name]
         if dataset.name in self._gen_splice_chain:
             chain = self._gen_splice_chain
             raise QueryBackedCycleError(path=[*chain[chain.index(dataset.name):], dataset.name])
         raise ValueError(
-            f"Dataset {dataset.name!r} has neither sql_table nor sql: a query-backed "
+            f"Dataset {dataset.name!r} has no source table or query: a query-backed "
             f"dataset reaches the renderer only as its spliced stages."
         )
 
@@ -6896,16 +6902,11 @@ class SQLGenerator:
     def _resolve_where_filter_relationships_via_scope(
         self, *, planned_query, scope: ScopeFrame,
         skip_filter_ids: Optional[Set[str]] = None,
-        filters_override: "Optional[List[Any]]" = None,
     ) -> None:
         """Register into ``scope.relationship_paths`` the relationship paths every WHERE-phase filter"""
 
         skip = skip_filter_ids or set()
-        filters = (
-            _lower_positions(planned_query).filters
-            if filters_override is None else filters_override
-        )
-        for fp in filters:
+        for fp in _lower_positions(planned_query).filters:
             if fp.phase != Phase.ROW or fp.id in skip:
                 continue
             for p in self._value_key_relationship_paths(
@@ -6978,6 +6979,10 @@ class SQLGenerator:
         src_leaf: str,
     ):
         """Look up the dataset-level ``Aggregation`` definition for ``key.agg``,"""
+        if isinstance(key, SourceMeasureKey):
+            return None
+        if key.distinct or key.order:
+            return None  # SQL's ARRAY_AGG, whatever the owner defines
         agg_def = aggregation_definition(owner=source_dataset, agg=key.agg)
         if agg_def is None and key.agg not in _BUILTIN_BAREARG_AGGS_LOCAL_SLICE:
             raise AggregationNotAllowedError(
@@ -7212,6 +7217,7 @@ class SQLGenerator:
             return AggRenderSpec(
                 name=col.name,
                 sql=sql_text,
+                measure=isinstance(key, SourceMeasureKey),
                 aggregation=key.agg,
                 alias=full_alias,
                 dataset_name=source_relation,
@@ -7225,6 +7231,7 @@ class SQLGenerator:
                 ),
                 expression=expression,
                 time_field=None,
+                **self._array_agg_parts(key, scope=param_scope),
             )
         if isinstance(source, _AGGREGATED_EXPRESSIONS):
             # Same-dataset expression source — render the row-level
@@ -7257,10 +7264,49 @@ class SQLGenerator:
                 ),
                 expression=expression,
                 time_field=None,
+                **self._array_agg_parts(key, scope=param_scope),
             )
         raise NotImplementedError(
             f"AggregateKey source {type(source).__name__} not supported.",
         )
+
+    def _picked_array_agg_parts(
+        self, key: AggregateKey, *, ctx: RenderContext, field_type: FieldTypeFn, inner_cols: List[Expr], table: str,
+        prefix: str, pick: Callable[[Expression, Optional[DataType]], Expression],
+    ) -> Dict[str, Any]:
+        """An ``ARRAY_AGG``'s order keys and ``FILTER`` condition picked once per row of ``table`` beside its value
+        (appended to ``inner_cols``), as the reducer over ``table`` reads them."""
+        def column(alias: str) -> exp.Column:
+            return exp.Column(this=exp.to_identifier(alias), table=exp.to_identifier(table))
+
+        order: List[ArrayAggOrder] = []
+        for i, (o, d, n) in enumerate(zip(key.order, key.descending, key.nulls_first)):
+            alias = f"{prefix}o{i}"
+            if not key.distinct:  # a DISTINCT orders by its argument
+                inner_cols.append(pick(render_value_key(key=o, ctx=ctx), aggregation_source_type(
+                    o, field_type=field_type)).as_(exp.to_identifier(alias)))
+            order.append(ArrayAggOrder(value=column(alias), descending=d, nulls_first=n))
+        mask = None
+        if key.filter is not None:
+            alias = f"{prefix}m"
+            passing = exp.Case(ifs=[exp.If(this=render_value_key(key=key.filter, ctx=ctx), true=exp.Literal.number(1))],
+                               default=exp.Literal.number(0))
+            inner_cols.append(pick(passing, DataType.INTEGER).as_(exp.to_identifier(alias)))
+            mask = exp.EQ(this=column(alias), expression=exp.Literal.number(1))
+        return {"distinct": key.distinct, "order": tuple(order), "mask": mask, "argument": key_display(key.source)}
+
+    def _array_agg_parts(self, key: AggregateKey, *, scope: ScopeFrame) -> Dict[str, Any]:
+        """An ``ARRAY_AGG``'s render-spec parts: its ``DISTINCT``, ``ORDER BY`` keys and row-excluding ``FILTER``."""
+        if not filters_rows(key):
+            return {}
+        ctx = RenderContext(scope=scope, dialect=self._dialect)
+        return {
+            "distinct": key.distinct,
+            "order": tuple(ArrayAggOrder(value=render_value_key(key=o, ctx=ctx), descending=d, nulls_first=n)
+                           for o, d, n in zip(key.order, key.descending, key.nulls_first)),
+            "mask": None if key.filter is None else render_value_key(key=key.filter, ctx=ctx),
+            "argument": key_display(key.source),
+        }
 
     def _passing_value(self, condition, *, value: Expression, scope: ScopeFrame) -> exp.Case:
         """``CASE WHEN <condition> THEN <value> END``: ``value`` on the rows a FILTER keeps."""
@@ -7469,12 +7515,10 @@ class SQLGenerator:
         bundle,
         skip_filter_ids: Optional[Set[str]] = None,
         aliases_by_slot_id: Optional[Dict[str, List[str]]] = None,
-        filters_override: "Optional[List[Any]]" = None,
         regroup_env: Optional[Dict[Any, Expression]] = None,
         dimension_values: Optional[Dict[Any, Expression]] = None,
     ):
-        """``filters_override`` replaces the plan's lowered entries; HAVING renders
-        over the grouped SELECT's ``dimension_values`` (``None``: no HAVING)."""
+        """HAVING renders over the grouped SELECT's ``dimension_values`` (``None``: no HAVING)."""
 
         skip = skip_filter_ids or set()
         slot_by_key: Dict[Any, Any] = {
@@ -7487,11 +7531,7 @@ class SQLGenerator:
         }
         where_parts: List[Expression] = []
         having_parts: List[Expression] = []
-        filters = (
-            _lower_positions(planned_query).filters
-            if filters_override is None else filters_override
-        )
-        for fp in filters:
+        for fp in _lower_positions(planned_query).filters:
             if fp.id in skip:
                 continue
             if fp.phase == Phase.POST:
@@ -7914,10 +7954,9 @@ def _finish_statement(
     d = _as_dialect(dialect)
     _refuse_unsafe_window_reads(statement)
     _prune_window_layers(statement)
-    text = d.fit_emitted(
-        d.masked(d.rewrite_statement(project_untrusted_hops(statement)).sql(dialect=d.sqlglot_name, pretty=pretty)),
-        aliases=aliases, exempt=exempt,
-    )
+    rewritten, encoded = d.encode_names(d.rewrite_statement(project_untrusted_hops(statement)), exempt=exempt)
+    text = d.fit_emitted(d.masked(rewritten.sql(dialect=d.sqlglot_name, pretty=pretty)), aliases=aliases,
+                         exempt=exempt | encoded)
     maybe_validate_scopes(text.sql, dialect=d.sqlglot_name, allow_rls_correlation=policy_scoped)
     d.assert_fits(text, exempt=exempt)
     return text.sql
@@ -7958,7 +7997,7 @@ def _user_authored_exemptions(
         *bundle.stage_source_datasets.values(),
     ]
     for dataset in datasets:
-        surfaces.extend(s for s in (dataset.sql, dataset.sql_table) if s)
+        surfaces.extend(s for s in (dataset.source,) if s)
         surfaces.extend(dataset.filters)
         for col in dataset.fields:
             surfaces.extend(_col_surfaces(col))
@@ -7972,6 +8011,21 @@ def _user_authored_exemptions(
             )
         )
     return frozenset(tokens)
+
+
+def _bound_windows(*, dataset: SlayerDataset, windows: Optional[AbstractSet[str]]) -> List[DatasetField]:
+    """The windowed fields ``_emit_relation`` materialises for ``windows`` (all when ``None``); raises the dataset's
+    binding error, or a demanded field's."""
+    if dataset.binding_error is not None:
+        raise dataset.binding_error
+    if windows is not None and not windows:
+        return []
+    windowed = [c for c in dataset.fields if c.windowed]
+    failed = next((c.binding_error for c in windowed if c.binding_error is not None and c.name in (windows or ())),
+                  None)
+    if failed is not None:
+        raise failed
+    return [c for c in windowed if c.binding_error is None]
 
 
 def _stage_relation(*, planned, is_root: bool) -> Optional[str]:
@@ -8331,6 +8385,47 @@ def _renamed_stage_entry(planned: PlannedQuery, *, relation: str, body: exp.Sele
     )
 
 
+def _stamped_stage_bundle(planned: PlannedQuery):
+    """A multi-stage plan's per-stage bundle."""
+    if planned.stage_bundle is None:
+        raise ValueError(
+            f"stage {planned.source_relation!r} carries no stamped per-stage bundle; "
+            "multi-stage plans come from plan_stages",
+        )
+    return planned.stage_bundle
+
+
+def _raise_failed_read(planned: PlannedQuery, *, unbuilt: Dict[str, VariableError]) -> None:
+    """Raise the failure of a stage ``planned`` reads, so a stage over a failed stage fails with it."""
+    failed = next((unbuilt[r] for r in planned.stage_reads if r in unbuilt), None)
+    if failed is not None:
+        raise failed
+
+
+def _non_root_stage_entries(
+    generator: "SQLGenerator", planned: PlannedQuery, *, relation: str, bundle, dialect: "str | SqlDialect",
+    seeds: Set[str],
+) -> List[CteEntry]:
+    """A non-root stage's CTE entries; adds the relations the statement reads from it to ``seeds``."""
+    if planned.relation is not None:
+        with generator._stage_scope(relation):
+            body = generator._joined_stage(planned, bundle=bundle)
+        return [CteEntry(name=relation, query=body, depends_on=list(planned.stage_reads))]
+    with generator._stage_scope(relation), generator._in_zone(bundle):
+        statement = generator._build_from_planned(planned, bundle=bundle, reuse_allocator=True)
+        hoisted, body = generator._split_ast_ctes(statement)
+    if not is_spliced(planned):
+        seeds.update([relation, *(h.name for h in hoisted)])
+    return [
+        *_with_stage_reads(entries=hoisted, reads=planned.stage_reads),
+        _renamed_stage_entry(
+            planned, relation=relation, body=body, bundle=bundle, dialect=dialect,
+            depends_on=_merged_deps([h.name for h in hoisted], generator._reuse_deps_of(relation),
+                                    planned.stage_reads),
+        ),
+    ]
+
+
 def _build_planned_stages_ast(
     planned_queries: List[PlannedQuery], *, bundle, dialect: "str | SqlDialect", kept_stages: "Optional[Set[str]]" = None,
 ) -> exp.Select:
@@ -8366,54 +8461,43 @@ def _build_planned_stages_ast(
     root_entries: List[CteEntry] = []
     root_final: Optional[exp.Select] = None
     seeds: Set[str] = set(planned_queries[-1].stage_reads)
+    unbuilt: Dict[str, VariableError] = {}
     for planned in planned_queries:
         relation = _stage_relation(planned=planned, is_root=planned is planned_queries[-1])
-        stage_bundle = planned.stage_bundle
-        if stage_bundle is None:
-            raise ValueError(
-                f"stage {planned.source_relation!r} carries no stamped per-stage bundle; "
-                "multi-stage plans come from plan_stages",
-            )
+        stage_bundle = _stamped_stage_bundle(planned)
         if planned.set_relation is not None:
             stage_entries.append(_set_relation_entry(planned.set_relation, dialect=_as_dialect(dialect)))
         generator._gen_stage_reads = frozenset(planned.stage_reads)
         generator._gen_splice_chain = stage_bundle.splice_chain
         generator._gen_splice_failures = stage_bundle.splice_failures
-        spliced = is_spliced(planned)
-        if planned.relation is not None:
-            assert relation is not None
-            with generator._stage_scope(relation):
-                body = generator._joined_stage(planned, bundle=stage_bundle)
-            stage_entries.append(CteEntry(name=relation, query=body, depends_on=list(planned.stage_reads)))
-            continue
-        with generator._stage_scope(relation), generator._in_zone(stage_bundle):
-            statement = generator._build_from_planned(
-                planned, bundle=stage_bundle, reuse_allocator=True,
-            )
-            if relation is None:
+        if relation is None:
+            _raise_failed_read(planned, unbuilt=unbuilt)
+            with generator._stage_scope(None), generator._in_zone(stage_bundle):
+                statement = generator._build_from_planned(planned, bundle=stage_bundle, reuse_allocator=True)
                 root_entries, root_final = generator._split_root_ctes(statement)
                 root_entries = _with_stage_reads(entries=root_entries, reads=planned.stage_reads)
-                continue
-            hoisted, body = generator._split_ast_ctes(statement)
-        if not spliced:
-            seeds.update([relation, *(h.name for h in hoisted)])
-        stage_entries.extend(_with_stage_reads(entries=hoisted, reads=planned.stage_reads))
-        stage_entries.append(_renamed_stage_entry(
-            planned, relation=relation, body=body, bundle=stage_bundle, dialect=dialect,
-            depends_on=_merged_deps([h.name for h in hoisted], generator._reuse_deps_of(relation),
-                                    planned.stage_reads),
-        ))
+            continue
+        rendered = dict(generator._gen_rendered_producers or {})
+        try:
+            _raise_failed_read(planned, unbuilt=unbuilt)
+            stage_entries.extend(_non_root_stage_entries(
+                generator, planned, relation=relation, bundle=stage_bundle, dialect=dialect, seeds=seeds,
+            ))
+        except VariableError as exc:
+            generator._gen_rendered_producers = rendered  # a dropped stage's producers are not emitted
+            unbuilt[relation] = exc  # raised only if the root reads this stage
 
     assert root_final is not None
     seeds.update(e.name for e in root_entries)
     shared = share_relations(
-        entries=[*stage_entries, *root_entries], final=root_final, stage_relations=generator._gen_stage_relations,
+        entries=_hops_projected([*stage_entries, *root_entries]), final=project_untrusted_hops(root_final),
+        stage_relations=generator._gen_stage_relations,
     )
     root_final = shared.final
     entries = reachable_cte_entries(
         entries=shared.entries, seeds={shared.survivor.get(s, s) for s in seeds},
     )
-    kept = _kept_stage_relations(
+    kept =_kept_stage_relations(
         planned_queries, emitted={e.name for e in entries},
         stage_relations=generator._gen_stage_relations, survivor=shared.survivor,
     )
@@ -8455,8 +8539,15 @@ def _build_single_stage_ast(planned: PlannedQuery, *, bundle, dialect: "str | Sq
         top, final = single._split_top_ctes(statement)
     if not top:
         return final
-    shared = share_relations(entries=top, final=final)
+    shared = share_relations(entries=_hops_projected(top), final=project_untrusted_hops(final))
     return assemble_with_chain(entries=shared.entries, final=shared.final)
+
+
+def _hops_projected(entries: List[CteEntry]) -> List[CteEntry]:
+    """``entries`` with every untrusted hop read through its distinct projection, so sharing compares final bodies."""
+    for entry in entries:
+        project_untrusted_hops(entry.query)
+    return entries
 
 
 def _kept_stage_relations(

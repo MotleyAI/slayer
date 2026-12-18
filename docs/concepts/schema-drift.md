@@ -30,7 +30,7 @@ Use `validate_datasets` to inspect drift; use `slayer validate-datasets
 
 Drift is computed per source mode:
 
-* **`sql_table`** — open the datasource via SQLAlchemy `Inspector`, read
+* **A table `source`** — open the datasource via SQLAlchemy `Inspector`, read
   live columns, types, primary keys, and foreign keys. Compare against
   `dataset.fields` and `dataset.relationships`. Live types are mapped through SLayer's
   coarse buckets (`number` / `string` / `boolean` / `temporal`):
@@ -56,7 +56,7 @@ connected to, gets no verdict rather than a drop.
 An [enforced key](datasets.md#trusted-relationships) that the live table no longer carries as a primary or unique
 key is reported as `enforced_key:<fields>` and removed on apply (`remove.enforced_keys`), as is every enforced key
 on a database that enforces none. Only the enforcement record goes; the declared key, the relationships and their
-`trusted` flags stay as they are.
+`trusted` flags stay as they are. A field whose column is gone takes every key it is a member of with it, the whole key, reported beside the field (`primary_key:<fields>`, `unique_key:<fields>`).
 
 ## Cascade rules
 
@@ -159,7 +159,7 @@ endpoints) is idempotent by default — re-runs are safe. For each
 in-scope live table:
 
 * No persisted dataset with that name → ingest from scratch.
-* Existing `sql_table`-mode dataset → append new fields and relationships;
+* Existing table-backed dataset → append new fields and relationships;
   *never* overwrite description, label, format, meta, or
   `allowed_aggregations` on existing entries.
 * Existing `sql`-mode or `source_queries`-mode dataset with the matching

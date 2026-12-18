@@ -34,8 +34,8 @@ ISO_INSTANT = re.compile(r"^\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}:\d{2}(\.\d+)?)?$")
 NUMBER = re.compile(r"^-?\d+(\.\d+)?$")
 LIMIT = re.compile(r"\bLIMIT\s+(\d+)\s*;?\s*$", re.IGNORECASE)
 #: Each ``udt_name`` the wire lists → the type name SQLAlchemy reflects it as.
-REFLECTED = {"int8": "BIGINT", "float8": "DOUBLE", "bool": "BOOLEAN", "text": "TEXT", "date": "DATE",
-             "timestamp": "TIMESTAMP", "time": "TIME"}
+REFLECTED = {"int8": "BIGINT", "float8": "DOUBLE", "numeric": "NUMERIC", "bool": "BOOLEAN", "text": "TEXT",
+             "date": "DATE", "timestamp": "TIMESTAMP", "time": "TIME"}
 
 
 # --------------------------------------------------------------------------- #
@@ -274,7 +274,7 @@ def test_each_table_carries_its_primary_and_foreign_keys(
     # read at the statement SQLAlchemy sent for it.
     keys = {name: [column for (column,) in _pg_rows(superset_e2e_env, _primary_key_query(superset_e2e_env, name))]
             for name in created.tables}
-    assert keys == {name: [f.name for f in stored[name].fields if f.primary_key] for name in created.tables}
+    assert keys == {name: [f.name for f in stored[name].fields if f.name in stored[name].primary_key] for name in created.tables}
     assert (("customer_id",), "customers", ("id",)) in foreign["orders"]
     for name, references in foreign.items():
         for _, target, columns in references:

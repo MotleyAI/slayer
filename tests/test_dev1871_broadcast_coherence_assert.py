@@ -15,13 +15,13 @@ from slayer.ir.source_bundle import ResolvedSourceBundle
 
 def _bundle() -> ResolvedSourceBundle:
     return ResolvedSourceBundle(dialect="postgres", population=SlayerDataset(
-        name="orders", data_source="coh_ds", sql_table="orders",
+        name="orders", data_source="coh_ds", source="orders",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="status", datatype=DataType.STRING),
             DatasetField(name="tier", datatype=DataType.STRING),
             DatasetField(name="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     ))
 
 

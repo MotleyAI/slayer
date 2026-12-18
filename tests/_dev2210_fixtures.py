@@ -57,7 +57,7 @@ def seed(dialect: str, db_path: str, statements: Sequence[str] = DDL) -> None:
 
 
 def _id(**kw: Any) -> DatasetField:
-    return DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True, **kw)
+    return DatasetField(name="id", datatype=DataType.INTEGER, **kw)
 
 
 def _order_fields() -> list[DatasetField]:
@@ -69,7 +69,7 @@ def _order_fields() -> list[DatasetField]:
 
 def _returns(name: str, *, relationships: list[DatasetRelationship], extra: Sequence[DatasetField] = (), **kw: Any) -> SlayerDataset:
     return SlayerDataset(
-        name=name, data_source="test", sql_table="returns",
+        name=name, data_source="test", source="returns", primary_key=["id"],
         fields=[_id(), DatasetField(name="order_id", datatype=DataType.INTEGER), DatasetField(name="reason", datatype=DataType.STRING), *extra],
         relationships=relationships, **kw,
     )
@@ -80,7 +80,7 @@ def _to(target: str, *, pairs: tuple[str, str] = ("order_id", "id"), **kw: Any) 
 
 
 def _orders(name: str, **kw: Any) -> SlayerDataset:
-    return SlayerDataset(name=name, data_source="test", sql_table="orders", fields=_order_fields(), **kw)
+    return SlayerDataset(name=name, data_source="test", source="orders", primary_key=["id"], fields=_order_fields(), **kw)
 
 
 def table_datasets() -> list[SlayerDataset]:
@@ -93,10 +93,10 @@ def table_datasets() -> list[SlayerDataset]:
         _orders("ups_or_big_orders", relationships=to_shipments, filters=["shipments.carrier = 'ups' or amount > 350"]),
         _orders("split_entry_orders", relationships=to_shipments, filters=["shipments.id = 20", "shipments.id = 21"]),
         _orders("joint_entry_orders", relationships=to_shipments, filters=["shipments.id = 20 and shipments.id = 21"]),
-        SlayerDataset(name="shipments", data_source="test", sql_table="shipments", fields=[
+        SlayerDataset(name="shipments", data_source="test", source="shipments", primary_key=["id"], fields=[
             _id(), DatasetField(name="order_ref", datatype=DataType.INTEGER), DatasetField(name="carrier", datatype=DataType.STRING),
         ]),
-        SlayerDataset(name="carriers", data_source="test", sql_table="carriers", fields=[
+        SlayerDataset(name="carriers", data_source="test", source="carriers", primary_key=["id"], fields=[
             _id(), DatasetField(name="name", datatype=DataType.STRING),
         ]),
         _returns("returns", relationships=[_to("done_orders"), _to("ups_orders")],
@@ -104,7 +104,7 @@ def table_datasets() -> list[SlayerDataset]:
         _returns("late_returns", relationships=[_to("orders")], filters=["reason = 'late'"]),
         _returns("returns_of_done", relationships=[_to("done_orders")], filters=["done_orders.id is not null"]),
         _returns("returns_inner", relationships=[_to("done_orders", join_type=JoinType.INNER)]),
-        SlayerDataset(name="done_orders_sql", data_source="test", sql="SELECT id, status FROM orders",
+        SlayerDataset(name="done_orders_sql", data_source="test", source="SELECT id, status FROM orders", primary_key=["id"],
                     fields=[_id(), DatasetField(name="status", datatype=DataType.STRING)], filters=["status = 'done'"]),
         _returns("returns_sql", relationships=[_to("done_orders_sql")]),
         _returns("returns_qb", relationships=[_to("done_orders_qb")]),

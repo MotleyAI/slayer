@@ -32,9 +32,9 @@ def _entry(dialect: str, text: str) -> dict[str, str]:
 
 def _orders_dataset(*fields: dict[str, Any]) -> SlayerDataset:
     return SlayerDataset.model_validate({
-        "name": "orders", "sql_table": "orders", "data_source": ORDERS_DS,
-        "fields": [{"name": "id", "expression": "o_orderkey", "datatype": "Integer", "primary_key": True},
-                   *fields]})
+        "name": "orders", "source": "orders", "data_source": ORDERS_DS,
+        "fields": [{"name": "id", "expression": "o_orderkey", "datatype": "Integer"},
+                   *fields], "primary_key": ['id']})
 
 
 def _identifiers(sql: str) -> set[str]:

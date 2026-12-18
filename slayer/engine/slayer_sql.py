@@ -186,9 +186,10 @@ def _fields(dataset: SlayerDataset, *, datasets: Mapping[str, SlayerDataset]) ->
     return list(final_stage_names(dataset.source_queries, datasets=datasets, data_source=dataset.data_source).outputs)
 
 
-def _listed(field: DatasetField) -> CatalogField:
+def _listed(field: DatasetField, *, dataset: SlayerDataset) -> CatalogField:
     return CatalogField(name=field.name, datatype=field.datatype.value if field.datatype else None, label=field.label,
-                        description=field.description, hidden=field.hidden, primary_key=field.primary_key)
+                        description=field.description, hidden=field.hidden,
+                        primary_key=field.name in dataset.primary_key)
 
 
 def catalog_dataset(dataset: SlayerDataset, *, model: str, data_source: str, model_metrics: Sequence[str] = (),
@@ -199,8 +200,8 @@ def catalog_dataset(dataset: SlayerDataset, *, model: str, data_source: str, mod
     relationships = dataset.relationships or []
     return CatalogDataset(
         model=model, name=dataset.name, data_source=data_source, fields=_fields(dataset, datasets=datasets or {}),
-        listed=[_listed(f) for f in dataset.fields], description=dataset.description,
-        hidden=dataset.hidden, view=dataset.sql is not None,
+        listed=[_listed(f, dataset=dataset) for f in dataset.fields], description=dataset.description,
+        hidden=dataset.hidden, view=dataset.source_query() is not None,
         relationships=[CatalogRelationship(
             name=r.name or r.to, to=r.to, model=(targets or {}).get(r.to, model), from_columns=list(r.from_columns),
             to_columns=list(r.to_columns), cardinality=r.cardinality.value if r.cardinality else None,
@@ -208,7 +209,8 @@ def catalog_dataset(dataset: SlayerDataset, *, model: str, data_source: str, mod
         types={f.name: _CAST_TYPES[f.datatype] for f in dataset.fields if f.datatype is not None
                and f.datatype in _CAST_TYPES},
         measures=[CatalogMeasure(name=m.name, expression=portable_text(m.expression), label=m.label,
-                                 description=m.description, datatype=m.datatype.value if m.datatype else None)
+                                 description=m.description, datatype=m.datatype.value if m.datatype else None,
+                                 hidden=m.hidden)
                   for m in dataset.metrics or []],
         paths=[*(r.to for r in relationships), *(r.name for r in relationships if r.name)],
         model_metrics=list(model_metrics),

@@ -43,11 +43,11 @@ def _agg(expression: str, *, name: str = "agg", **defaults: str) -> Aggregation:
 
 def _orders(*aggs: Aggregation) -> SlayerDataset:
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source="test",
+        name="orders", source="orders", data_source="test",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         aggregations=list(aggs),
     )
 

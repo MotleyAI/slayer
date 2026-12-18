@@ -25,6 +25,7 @@ from slayer.storage.yaml_storage import YAMLStorage
 from tests._deprecated_input_helpers import deprecated_in, deprecations, recorded
 from tests._dev2175_fixtures import (
     BACKENDS,
+    DS,
     TOKEN,
     assert_refused,
     by_id,
@@ -87,10 +88,20 @@ class TestDialectSelection:
             assert await by_id(engine, field="n") == expected
 
     @BACKEND
-    async def test_an_ossie_dialect_entry_stands_in_for_sql(self, dialect: str) -> None:
+    async def test_an_ossie_dialect_entry_runs_from_a_document_and_is_refused_by_the_tools(self, dialect: str) -> None:
         n = {"nonportable_dialects": [entry("OSSIE_SQL_2026", "amount * 2")]}
-        async with engine_with(dialect=dialect, docs=[orders_doc(fld("n", n))]) as (engine, _, _):
+        document = {"version": "0.3.0.dev0", "name": "sales", "datasets": [{
+            "name": "orders", "source": "orders", "primary_key": ["id"], "fields": [
+                {"name": "id", "expression": {"sql": "id"}, "datatype": "Integer"},
+                {"name": "n", "expression": n, "datatype": "Integer"}]}]}
+        async with engine_with(dialect=dialect) as (engine, storage, _):
+            await storage.save_semantic_model_text(data_source=DS, name="sales", text=json.dumps(document))
             assert await by_id(engine, field="n") == [20, 40, 10]
+        refused = dataset(orders_doc(fld("n", n)))
+        async with engine_with(dialect=dialect) as (engine, _, _):
+            with pytest.raises(SlayerError) as caught:
+                await engine.save_dataset(refused)
+        assert_refused(caught.value, "n", "OSSIE_SQL_2026", "`sql`")
 
     async def test_a_token_matches_whatever_its_case(self) -> None:
         n = {"nonportable_dialects": [entry("duckdb", "amount + 1")]}
@@ -178,7 +189,7 @@ class TestRowDefinitionNames:
 
     @BACKEND
     async def test_a_valid_ossie_dataset_keeps_ossie_meaning(self, dialect: str) -> None:
-        doc = {"name": "lines", "sql_table": "lines", "data_source": "shop", "fields": [
+        doc = {"name": "lines", "source": "lines", "data_source": "shop", "fields": [
             fld("id", primary_key=True, datatype="Integer"),
             fld("amount", {"sql": "o_totalprice"}), fld("total", {"sql": "amount * 2"})]}
         async with engine_with(dialect=dialect, docs=[doc]) as (engine, _, _):
@@ -400,8 +411,8 @@ class TestFieldSqlWaitsForItsDialect:
             doubled = DatasetField(name="doubled", sql="amount * 2")
         assert len([w for w in caught if issubclass(w.category, FutureWarning)]) == 1
         assert doubled.sql == "amount * 2"
-        ds = SlayerDataset(name="orders", sql_table="orders", data_source="shop",
-                           fields=[DatasetField(name="id", primary_key=True), doubled])
+        ds = SlayerDataset(name="orders", source="orders", data_source="shop",
+                           fields=[DatasetField(name="id"), doubled], primary_key=['id'])
         async with engine_with(dialect="duckdb") as (engine, storage, _):
             await engine.save_dataset(ds)
             stored = await storage.get_dataset("orders")
@@ -412,8 +423,8 @@ class TestFieldSqlWaitsForItsDialect:
     async def test_saved_where_no_dialect_is_known(self) -> None:
         with recorded():
             doubled = DatasetField(name="doubled", sql="amount * 2")
-        ds = SlayerDataset(name="orders", sql_table="orders", data_source="shop",
-                           fields=[DatasetField(name="id", primary_key=True), doubled])
+        ds = SlayerDataset(name="orders", source="orders", data_source="shop",
+                           fields=[DatasetField(name="id"), doubled], primary_key=['id'])
         with tempfile.TemporaryDirectory() as tmp:
             db_path = os.path.join(tmp, "shop.duckdb")
             seed(db_path, dialect="duckdb")

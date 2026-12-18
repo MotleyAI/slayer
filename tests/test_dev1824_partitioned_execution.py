@@ -214,7 +214,7 @@ class TestFilterOnPartitioned:
         )), "orders.region", "orders.city")
         resp = await exec_engine.execute(q(
             dimensions=["orders.region", "orders.city"],
-            filter=["sum(orders.amount, partition_by=orders.region) > 50"],
+            filters=["sum(orders.amount, partition_by=orders.region) > 50"],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")],
         ))
         by = rows_by(resp, "orders.region", "orders.city")
@@ -227,12 +227,12 @@ class TestFilterOnPartitioned:
     async def test_conjunction_splits_by_scope(self, exec_engine) -> None:
         combined = await exec_engine.execute(q(
             dimensions=["orders.region", "orders.city"],
-            filter=["sum(orders.amount, partition_by=orders.region) > 50 and orders.city != 'CityB'"],
+            filters=["sum(orders.amount, partition_by=orders.region) > 50 and orders.city != 'CityB'"],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")],
         ))
         separate = await exec_engine.execute(q(
             dimensions=["orders.region", "orders.city"],
-            filter=["sum(orders.amount, partition_by=orders.region) > 50", "orders.city != 'CityB'"],
+            filters=["sum(orders.amount, partition_by=orders.region) > 50", "orders.city != 'CityB'"],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")],
         ))
         key = lambda resp: {  # noqa: E731
@@ -248,7 +248,7 @@ class TestFilterOnPartitioned:
     async def test_mixed_with_plain_aggregate_is_legal(self, exec_engine) -> None:
         resp = await exec_engine.execute(q(
             dimensions=["orders.region", "orders.city"],
-            filter=["sum(orders.amount, partition_by=orders.region) > 50 and sum(orders.amount) > 25"],
+            filters=["sum(orders.amount, partition_by=orders.region) > 50 and sum(orders.amount) > 25"],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")],
         ))
         by = rows_by(resp, "orders.region", "orders.city")
@@ -263,11 +263,11 @@ class TestFilterOnPartitioned:
         # The partitioned aggregate broadcasts onto each row, so the OR masks rows like its computed dimension.
         predicate = "sum(orders.amount, partition_by=orders.region) > 50 or orders.status == 'ok'"
         metrics = [QueryMetric(metric="sum(orders.amount)", alias="s")]
-        got = await exec_engine.execute(q(dimensions=["orders.region", "orders.city"], filter=[predicate], metrics=metrics))
+        got = await exec_engine.execute(q(dimensions=["orders.region", "orders.city"], filters=[predicate], metrics=metrics))
         via = await exec_engine.execute(q(
             dimensions=["orders.region", "orders.city",
                         {"field": f"CASE WHEN {predicate} THEN 1 ELSE 0 END", "alias": "above"}],
-            filter=["above = 1"], metrics=metrics,
+            filters=["above = 1"], metrics=metrics,
         ))
         assert got.data
         assert sorted(map(repr, got.data)) == sorted(
@@ -278,13 +278,13 @@ class TestFilterOnPartitioned:
     ) -> None:
         keep_all = await exec_engine.execute(q(
             dimensions=["orders.region", "orders.city"],
-            filter=["sum(orders.amount, partition_by=[]) > 100"],
+            filters=["sum(orders.amount, partition_by=[]) > 100"],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")],
         ))
         assert len(keep_all.data) == len(RC_GROUPS)
         keep_none = await exec_engine.execute(q(
             dimensions=["orders.region", "orders.city"],
-            filter=["sum(orders.amount, partition_by=[]) > 300"],
+            filters=["sum(orders.amount, partition_by=[]) > 300"],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")],
         ))
         assert keep_none.data == []

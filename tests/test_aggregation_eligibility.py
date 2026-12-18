@@ -1,4 +1,4 @@
-"""The aggregations a dataset offers with no argument from the caller are exactly ones the engine binds."""
+"""The aggregations a dataset offers are exactly ones the engine binds, given a value for each required parameter."""
 
 from __future__ import annotations
 
@@ -8,9 +8,16 @@ import pytest
 import yaml
 
 from slayer.async_utils import run_sync
-from slayer.core.aggregation_eligibility import AggregationEligibility, custom_aggregations, offered_aggregations
+from slayer.core.aggregation_eligibility import (
+    AggregationEligibility,
+    aggregation_parameters,
+    custom_aggregations,
+    offered_aggregations,
+    parameter_fields,
+)
 from slayer.core.enums import DataType
 from slayer.core.models import Aggregation, AggregationParam, DatasetField, SlayerDataset
+from slayer.engine.param_binding import aggregation_parameter_names
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.storage.base import StorageBackend
 from slayer.storage.yaml_storage import YAMLStorage
@@ -36,9 +43,31 @@ def _with_custom_aggregations(tmp_path: Path) -> YAMLStorage:
     return storage
 
 
-def _pairs(storage: StorageBackend) -> list[tuple[str, str, str]]:
+def _call(dataset: SlayerDataset, *, agg: str, field: str, data_source_type: str | None) -> str | None:
+    """``agg`` of ``field`` with a value for each parameter the dataset gives no default; ``None`` when a required
+    field parameter has no field to take."""
+    names = aggregation_parameter_names(dataset, agg=agg, data_source_type=data_source_type)
+    given = ""
+    for p in aggregation_parameters(dataset, agg=agg, names=names):
+        if not p.required:
+            continue
+        if p.kind == "number":
+            given += f", {p.name}=0.5"
+            continue
+        fields = parameter_fields(dataset, kind=p.kind)
+        if not fields:
+            return None
+        given += f", {p.name}={dataset.name}.{fields[0]}"
+    return f"{agg}({dataset.name}.{field}{given})"
+
+
+def _pairs(storage: StorageBackend) -> list[tuple[str, str]]:
     datasets, _ = run_sync(storage.load_datasets())
-    return [(d.name, agg, field) for d in datasets for field, aggs in offered_aggregations(d).items() for agg in aggs]
+    sources = {name: run_sync(storage.get_datasource(name)) for name in run_sync(storage.list_datasources())}
+    types = {name: source.type if source else None for name, source in sources.items()}
+    calls = [(d.name, _call(d, agg=agg, field=field, data_source_type=types.get(d.data_source or "")))
+             for d in datasets for field, aggs in offered_aggregations(d).items() for agg in aggs]
+    return [(dataset, call) for dataset, call in calls if call is not None]
 
 
 @pytest.mark.parametrize("source", ["demo", "custom"])
@@ -47,10 +76,9 @@ def test_every_offered_pair_binds(source: str, doc_demo_storage: YAMLStorage, tm
     engine = SlayerQueryEngine(storage=storage)
     pairs = _pairs(storage)
     assert pairs
-    for dataset, agg, field in pairs:
-        response = run_sync(engine.execute(
-            {"population": dataset, "metrics": [f"{agg}({dataset}.{field})"]}, dry_run=True))
-        assert response.sql, (dataset, agg, field)
+    for dataset, call in pairs:
+        response = run_sync(engine.execute({"population": dataset, "metrics": [call]}, dry_run=True))
+        assert response.sql, (dataset, call)
 
 
 def test_custom_aggregations_follow_the_gates(tmp_path: Path) -> None:
@@ -58,10 +86,10 @@ def test_custom_aggregations_follow_the_gates(tmp_path: Path) -> None:
     offered = offered_aggregations(next(d for d in datasets if d.name == "orders"))
     assert offered["capped"] == ["sum", "geomean"]
     assert {"geomean", "trimmed", "weighted_avg"} <= set(offered["amount"])
-    assert offered["id"] == ["collect", "count_distinct", "count_distinct_approx", "max", "min"]
+    assert offered["id"] == ["array_agg", "collect", "count_distinct", "count_distinct_approx", "max", "min"]
     assert {"first", "last"} <= set(offered["note"])
     assert "count" not in {agg for aggs in offered.values() for agg in aggs}
-    assert not {"percentile", "corr", "covar_samp", "covar_pop"} & set(offered["amount"])
+    assert {"percentile", "corr", "covar_samp", "covar_pop"} <= set(offered["amount"])
 
 
 def test_a_field_allows_an_aggregation_its_dataset_declares(tmp_path: Path) -> None:

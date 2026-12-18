@@ -14,7 +14,7 @@ from slayer.core.errors import (
     SlayerSqlParameterError, SlayerSqlRelationError, UnsupportedSlayerSqlError,
 )
 from slayer.core.ossie_conformance import read_expression
-from slayer.core.names import NAME_PATTERN
+from slayer.core.names import is_regular_name
 from slayer.core.query import merged_key
 from slayer.core.spine_names import TIME_SPINE_DATASET, TIME_SPINE_FIELD
 from slayer.core.syntax import (
@@ -1009,7 +1009,7 @@ class _SelectLowering:
             if item.alias is None or item.written:
                 continue
             clash = item.alias.casefold() in held
-            item.native = item.alias if NAME_PATTERN.match(item.alias) and not clash else _alias_from(item.alias,
+            item.native = item.alias if is_regular_name(item.alias) and not clash else _alias_from(item.alias,
                                                                                                     taken=taken)
             taken.add(item.native.casefold())
             held.add(item.native.casefold())

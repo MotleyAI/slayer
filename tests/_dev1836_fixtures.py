@@ -81,12 +81,12 @@ from tests._engine_helpers import _engine_generate
 # --------------------------------------------------------------------------- #
 def regions_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="regions", data_source="test", sql_table="regions",
+        name="regions", data_source="test", source="regions",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING),
             DatasetField(name="pop", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -94,7 +94,7 @@ def segments_dataset() -> SlayerDataset:
     # `code` is the relationship target but carries NO primary_key/unique claim:
     # the customers → segments hop is deliberately unproven.
     return SlayerDataset(
-        name="segments", data_source="test", sql_table="segments",
+        name="segments", data_source="test", source="segments",
         fields=[
             DatasetField(name="code", datatype=DataType.STRING),
             DatasetField(name="label", datatype=DataType.STRING),
@@ -105,9 +105,9 @@ def segments_dataset() -> SlayerDataset:
 
 def customers_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="customers", data_source="test", sql_table="customers",
+        name="customers", data_source="test", source="customers",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="region_id", datatype=DataType.INTEGER),
             DatasetField(name="segment_code", datatype=DataType.STRING),
             DatasetField(name="tier", datatype=DataType.STRING),
@@ -120,7 +120,7 @@ def customers_dataset() -> SlayerDataset:
             DatasetField(name="seg_label", datatype=DataType.STRING, expression="segments.label"),
             DatasetField(name="vip_spend", datatype=DataType.FLOAT, expression="spend",
                    filter="segments.label = 'Alpha'"),
-        ],
+        ], primary_key=['id'],
         relationships=[
             DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"]),
             DatasetRelationship(to="segments",
@@ -131,16 +131,16 @@ def customers_dataset() -> SlayerDataset:
 
 def orders_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="orders", data_source="test", sql_table="orders",
+        name="orders", data_source="test", source="orders",
         default_time_dimension="ordered_at",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="status", datatype=DataType.STRING),
             DatasetField(name="channel", datatype=DataType.STRING),
             DatasetField(name="amount", datatype=DataType.FLOAT),
             DatasetField(name="ordered_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
         relationships=[
             DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"]),
         ],
@@ -150,12 +150,12 @@ def orders_dataset() -> SlayerDataset:
 def inventory_dataset() -> SlayerDataset:
     """Composite-PK target for the F6 predicate tests (never seeded)."""
     return SlayerDataset(
-        name="inventory", data_source="test", sql_table="inventory",
+        name="inventory", data_source="test", source="inventory",
         fields=[
-            DatasetField(name="wh", datatype=DataType.STRING, primary_key=True),
-            DatasetField(name="sku", datatype=DataType.STRING, primary_key=True),
+            DatasetField(name="wh", datatype=DataType.STRING),
+            DatasetField(name="sku", datatype=DataType.STRING),
             DatasetField(name="qty", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['wh', 'sku'],
     )
 
 

@@ -275,15 +275,15 @@ class TestBeltCaseFolding:
 def _vehicle_dataset() -> SlayerDataset:
     return SlayerDataset(
         name="orders",
-        sql_table="public.orders",
+        source="public.orders",
         data_source="test",
         default_time_dimension="created_at",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
             DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
             DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
     )
 
@@ -292,13 +292,13 @@ def _customers_dataset() -> SlayerDataset:
     """Grandfathered case-only field pair over two physical columns (saved unvalidated)."""
     return SlayerDataset(
         name="customers",
-        sql_table="public.customers",
+        source="public.customers",
         data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="Rev", expression="revx", datatype=DataType.FLOAT),
             DatasetField(name="rev", expression="revy", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 

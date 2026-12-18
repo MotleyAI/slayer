@@ -35,13 +35,13 @@ MONTHLY_REVENUE: Dict[str, Any] = {
     "population": "orders",
     "time_dimensions": [MONTH_TD],
     "metrics": [REVENUE],
-    "filter": ["orders.status = 'paid'"],
+    "filters": ["orders.status = 'paid'"],
 }
 MONTHLY_REVENUE_Q1: Dict[str, Any] = {
     "population": "orders",
     "time_dimensions": [{**MONTH_TD, "date_range": Q1_RANGE}],
     "metrics": [REVENUE],
-    "filter": ["orders.status = 'paid'"],
+    "filters": ["orders.status = 'paid'"],
     "order": [{"field": "revenue", "direction": "desc"}],
     "limit": 2,
 }
@@ -49,13 +49,13 @@ AVG_CUSTOMER_REVENUE: List[Dict[str, Any]] = [
     {
         "name": "per_customer", "population": "orders",
         "dimensions": ["orders.customer_id", "orders.region"], "metrics": [REVENUE],
-        "filter": ["orders.status = 'paid'"],
+        "filters": ["orders.status = 'paid'"],
     },
     {"population": "per_customer", "metrics": [{"metric": "avg(per_customer.revenue)", "alias": "avg_revenue"}]},
 ]
 REVENUE_BY_STATUS: Dict[str, Any] = {
     "population": "orders", "dimensions": ["orders.region"], "metrics": [REVENUE],
-    "filter": ["orders.status = '{status}'"],
+    "filters": ["orders.status = '{status}'"],
 }
 
 MONTHLY = {"2025-01": 100.0, "2025-02": 105.0, "2025-03": 50.0}
@@ -64,16 +64,16 @@ BY_REGION_MONTH = {("US", "2025-01"): 100.0, ("EU", "2025-02"): 105.0, ("US", "2
 
 def orders_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="orders", data_source="test", sql_table="orders",
+        name="orders", data_source="test", source="orders",
         default_time_dimension="ordered_at",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.STRING),
             DatasetField(name="region", datatype=DataType.STRING),
             DatasetField(name="status", datatype=DataType.STRING),
             DatasetField(name="amount", datatype=DataType.FLOAT),
             DatasetField(name="ordered_at", datatype=DataType.DATE),
-        ],
+        ], primary_key=['id'],
     )
 
 

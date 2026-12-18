@@ -38,7 +38,7 @@
     "dimensions": [
      "id"
     ],
-    "filter": [
+    "filters": [
      "contractors.skills.value = 'sql'"
     ]
    }

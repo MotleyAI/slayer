@@ -1,6 +1,6 @@
 [project]
 name = "motley-slayer"
-version = "2.3.0"
+version = "2.4.0"
 description = "An expressive, embeddable semantic layer for AI agents and humans"
 requires-python = ">=3.11"
 license = "MIT"
@@ -61,8 +61,7 @@ sqlalchemy-bigquery = {version = ">=1.11", optional = true, python = "<3.15"}
 google-cloud-bigquery = {version = ">=3.31", optional = true, python = "<3.15"}
 # DuckDB + jafgen are core deps so the bundled `slayer datasources create demo`
 # works after a single `pip install motley-slayer`. 1.1 is the first catalog with every key column ingestion reads.
-# 2.0 drops relation fetch methods and changes an emulated percentile; DEV-2482 lifts the cap.
-duckdb = ">=1.1,<2.0"
+duckdb = ">=1.1,<3.0"
 duckdb-engine = ">=0.13"
 # The demo data (and the count the docs show) depends on this exact jafgen version.
 jafgen = "0.4.14"
@@ -147,7 +146,7 @@ psycopg2-binary = "^2.9.11"
 asyncpg = ">=0.27"
 aiomysql = ">=0.2"
 pytest-benchmark = "^5.2.3"
-duckdb = ">=1.1,<2.0"
+duckdb = ">=1.1,<3.0"
 duckdb-engine = ">=0.13"
 nbclient = ">=0.10"
 nbformat = ">=5.10"
@@ -205,11 +204,13 @@ typeCheckingMode = "basic"
 pythonVersion = "3.11"
 reportDeprecated = "error"
 include = ["slayer", "tests"]
-exclude = ["slayer/flight/_flight_sql_pb2.py", "tests/fixtures/upgrade/*/generate.py", "tests/fixtures/ossie_corpus", "tests/fixtures/ossie_formula"]
+exclude = ["slayer/flight/_flight_sql_pb2.py", "tests/fixtures/upgrade/*/generate.py", "tests/fixtures/upgrade/release_1x.py", "tests/fixtures/upgrade/release_2x.py", "tests/fixtures/ossie_corpus", "tests/fixtures/ossie_formula"]
 
 [tool.ruff]
 target-version = "py311"
 line-length = 120
+# Vendored upstream files, byte-identical: never linted, and no cache written beside a ruff.toml they ship.
+extend-exclude = ["tests/fixtures/ossie_corpus", "tests/fixtures/ossie_formula"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["E402"]

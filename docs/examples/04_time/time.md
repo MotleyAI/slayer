@@ -39,7 +39,7 @@ Here is a complete example query on the demo for “monthly revenue for the last
     "granularity": "month",
     "date_range": "last 12 months"
   }],
-  "filter": ["last(cumsum(sum(orders.order_total))) > 10000"]
+  "filters": ["last(cumsum(sum(orders.order_total))) > 10000"]
 }
 ```
 

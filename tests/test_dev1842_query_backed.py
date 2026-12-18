@@ -35,7 +35,7 @@ def _backing() -> SlayerQuery:
 async def _orders_engine(storage: YAMLStorage) -> SlayerQueryEngine:
     await storage.save_datasource(DatasourceConfig(name="ds", type="sqlite", database=":memory:"))
     await storage.save_dataset(SlayerDataset(
-        name="orders", sql_table="orders", data_source="ds",
+        name="orders", source="orders", data_source="ds",
         fields=[DatasetField(name="status", datatype=DataType.STRING),
                 DatasetField(name="amount", datatype=DataType.FLOAT)],
     ))
@@ -66,7 +66,7 @@ class TestQueryBackedMetrics:
         """The rejection is scoped to query-backed datasets — an ordinary
         table-backed dataset keeps declaring metrics."""
         m = SlayerDataset(
-            name="ok", data_source="ds", sql_table="ok",
+            name="ok", data_source="ds", source="ok",
             fields=[DatasetField(name="amount", datatype=DataType.FLOAT)],
             metrics=[DatasetMetric(name="live", expression="sum(amount)")],
         )
@@ -83,7 +83,7 @@ class TestExtensionMeasuresOverQueryBacked:
                 DatasourceConfig(name="ds", type="sqlite", database=":memory:")
             )
             await storage.save_dataset(SlayerDataset(
-                name="orders", sql_table="orders", data_source="ds",
+                name="orders", source="orders", data_source="ds",
                 fields=[
                     DatasetField(name="status", datatype=DataType.STRING),
                     DatasetField(name="amount", datatype=DataType.FLOAT),
@@ -115,7 +115,7 @@ class TestExtensionMeasuresOverQueryBacked:
         expression end-to-end — the overlay metric participates in binder
         resolution exactly like a dataset metric."""
         base = SlayerDataset(
-            name="t", data_source="ds", sql_table="t",
+            name="t", data_source="ds", source="t",
             fields=[DatasetField(name="amount", datatype=DataType.FLOAT)],
         )
         query = SlayerQuery.model_validate({
@@ -161,7 +161,7 @@ class TestSameNameExtensionRejected:
 
     async def test_same_name_overlay_is_rejected(self) -> None:
         base = SlayerDataset(
-            name="t", data_source="ds", sql_table="t",
+            name="t", data_source="ds", source="t",
             fields=[DatasetField(name="amount", datatype=DataType.FLOAT)],
             metrics=[DatasetMetric(name="sh", expression="sum(amount)")],
         )
@@ -185,7 +185,7 @@ class TestOverlayNamespaceDisjoint:
 
     def test_overlay_measure_colliding_with_base_column_rejected(self) -> None:
         base = SlayerDataset(
-            name="t", data_source="ds", sql_table="t",
+            name="t", data_source="ds", source="t",
             fields=[DatasetField(name="amount", datatype=DataType.FLOAT)],
         )
         ext = DatasetExtension(
@@ -208,7 +208,7 @@ class TestStageExtensionMeasuresOverQueryBacked:
                 DatasourceConfig(name="ds", type="sqlite", database=":memory:")
             )
             await storage.save_dataset(SlayerDataset(
-                name="orders", sql_table="orders", data_source="ds",
+                name="orders", source="orders", data_source="ds",
                 fields=[
                     DatasetField(name="status", datatype=DataType.STRING),
                     DatasetField(name="amount", datatype=DataType.FLOAT),

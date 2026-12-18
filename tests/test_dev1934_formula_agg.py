@@ -63,15 +63,15 @@ def _squash(sql: str) -> str:
 
 def _orders(aggs: tuple[Aggregation, ...] = ()) -> SlayerDataset:
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source="test",
+        name="orders", source="orders", data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="price", expression="price", datatype=DataType.FLOAT),
             DatasetField(name="discount", expression="discount", datatype=DataType.FLOAT),
             DatasetField(name="netd", expression="price - discount", datatype=DataType.FLOAT),
             DatasetField(name="quantity", expression="quantity", datatype=DataType.FLOAT),
             DatasetField(name="q2", expression="quantity + 1"),
-        ],
+        ], primary_key=['id'],
         aggregations=list(aggs),
     )
 
@@ -89,11 +89,11 @@ async def _sql(
 
 async def _joined_sql(*, agg: Aggregation, expression: str, validate: bool = True) -> str:
     customers = SlayerDataset(
-        name="customers", sql_table="customers", data_source="test",
+        name="customers", source="customers", data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="weight", expression="weight", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
     host = _orders((agg,)).model_copy(
         update={"relationships": [DatasetRelationship(to="customers", from_columns=["id"], to_columns=["id"])]},
@@ -559,15 +559,15 @@ _COUNT_K = Aggregation(
 
 async def _star_sql(expression: str, *, filters: list[str] | None = None) -> str:
     query = SlayerQuery(
-        population="orders", metrics=[QueryMetric(metric=expression, alias="m")], filter=filters,
+        population="orders", metrics=[QueryMetric(metric=expression, alias="m")], filters=filters,
     )
     return " ".join((await _engine_generate(query=query, dataset=_orders((_COUNT_K,)))).split())
 
 
 async def _associated_star_sql(expression: str) -> str:
     customers = SlayerDataset(
-        name="customers", sql_table="customers", data_source="test", aggregations=[_COUNT_K],
-        fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True)],
+        name="customers", source="customers", data_source="test", aggregations=[_COUNT_K],
+        fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT)], primary_key=['id'],
     )
     host = _orders().model_copy(update={"relationships": [DatasetRelationship(to="customers", from_columns=["id"], to_columns=["id"])]})
     query = SlayerQuery(

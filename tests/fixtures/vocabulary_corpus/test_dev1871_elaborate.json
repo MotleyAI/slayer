@@ -36,7 +36,7 @@
       "alias": "rev"
      }
     ],
-    "filter": [
+    "filters": [
      "status = 'ok'",
      "sum(amount) > 5"
     ],
@@ -103,7 +103,7 @@
       "alias": "rev"
      }
     ],
-    "filter": [
+    "filters": [
      "sum(amount) > 5"
     ]
    }
@@ -142,7 +142,7 @@
       "alias": "rev"
      }
     ],
-    "filter": [
+    "filters": [
      "sum(amount) > 5"
     ],
     "order": [

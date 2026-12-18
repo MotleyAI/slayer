@@ -9,7 +9,7 @@ from __future__ import annotations
 from pydantic import BaseModel, Field
 
 from slayer.core.enums import RelationshipCardinality, StrEnum
-from slayer.core.models import is_identifier
+from slayer.core.models import DatasetField, SlayerDataset
 
 
 # ---------------------------------------------------------------------------
@@ -17,9 +17,9 @@ from slayer.core.models import is_identifier
 # ---------------------------------------------------------------------------
 
 
-def declares_solo_unique(*, fields, field) -> bool:
-    """Does ``field`` ALONE carry a declared uniqueness among ``fields``?"""
-    return field.unique or is_identifier(field=field, fields=fields)
+def declares_solo_unique(*, dataset: SlayerDataset, field: DatasetField) -> bool:
+    """Is ``field`` alone one of ``dataset``'s keys?"""
+    return [field.name] in dataset.key_sets
 
 
 def classify_cardinality(

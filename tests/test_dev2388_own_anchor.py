@@ -48,6 +48,7 @@ from slayer.core.models import (
     SlayerDataset,
 )
 from slayer.core.query import SlayerQuery
+from slayer.core.source_names import ossie_spelling
 from slayer.engine.query_engine import SlayerQueryEngine
 
 from tests._dev1737_fixtures import TableSpec, seed_backend
@@ -86,9 +87,10 @@ def _ds(name: str, pk: Optional[str], *cols: str, rels: tuple[DatasetRelationshi
         numeric: tuple[str, ...] = (), **extra: Any) -> SlayerDataset:
     def dtype(c: str) -> DataType:
         return DataType.DATE if c == "ordered_at" else DataType.FLOAT if c in numeric else DataType.STRING
-    fields = [*([DatasetField(name=pk, datatype=DataType.STRING, primary_key=True)] if pk else []),
+    fields = [*([DatasetField(name=pk, datatype=DataType.STRING)] if pk else []),
               *(DatasetField(name=c, datatype=dtype(c)) for c in cols)]
-    return SlayerDataset(name=name, sql_table=name, data_source=DS, fields=fields, relationships=list(rels), **extra)
+    return SlayerDataset(name=name, source=ossie_spelling(name, read=None), data_source=DS,
+                         primary_key=[pk] if pk else [], fields=fields, relationships=list(rels), **extra)
 
 
 @contextlib.asynccontextmanager
@@ -155,7 +157,7 @@ async def test_a_named_population_with_two_routes_measures_from_the_home(two_rou
 
 
 async def test_a_named_population_with_two_routes_filters_by_the_aggregate(two_route) -> None:
-    resp = await run(two_route, population="regions", dimensions=[NAME], filter=["sum(orders.amount) > 200"])
+    resp = await run(two_route, population="regions", dimensions=[NAME], filters=["sum(orders.amount) > 200"])
     assert table(resp, NAME) == rows(("South",))
 
 
@@ -331,7 +333,7 @@ async def test_a_restricted_stage_restricts_a_home_only_along_the_homes_own_path
 
 async def test_a_home_reaching_a_restricted_stage_through_an_inherited_reverse_edge(backend: str) -> None:
     stage = q(name="s", population="customers", dimensions=["customers.customer_id", R],
-              filter=["customers.region <> 'WEST'"], metrics=[_m("count(customers.*)", "n")])
+              filters=["customers.region <> 'WEST'"], metrics=[_m("count(customers.*)", "n")])
     async with seed_engine(backend) as eng:
         grouped = await eng.execute([stage, q(population="s", dimensions=["s.region"],
                                               metrics=[_m("sum(orders.amount)")])])
@@ -421,7 +423,7 @@ async def test_keyless_duplicate_rows_associate_per_row(backend: str, population
 ])
 async def test_a_named_populations_filter_is_judged_per_home(backend: str, condition: str, expected: list) -> None:
     async with seed_engine(backend) as eng:
-        resp = await run(eng, population="customers", dimensions=[R], metrics=[REV, RET], filter=[condition])
+        resp = await run(eng, population="customers", dimensions=[R], metrics=[REV, RET], filters=[condition])
     assert table(resp, R, REV, RET) == rows(*expected)
 
 
@@ -484,7 +486,7 @@ MA_DATASETS = [
         rels=(_rel("orders", "order_id"), _rel("products", "product_id"))),
     _ds("Tickets", "ticket_id", "customer_id", "manager_id",
         rels=(_rel("customers", "customer_id"), _rel("managers", "manager_id"))).model_copy(
-        update={"sql_table": "tickets"}),
+        update={"source": "tickets"}),
     _ds("widgets", "widget_id", "weight", numeric=("weight",)),
 ]
 

@@ -49,12 +49,19 @@ def test_mysql_interpolation_equals_percentile_cont(p: str, grouped: bool, where
     assert _rows(split.sql(dialect="duckdb")) == _rows(query)
 
 
+# Exact values: native DuckDB truncates a DECIMAL interpolation to the operand's scale.
+_DESCENDING = {
+    "0.25": {("a", 32.5, 4), ("b", 6.5, 3), ("c", None, 1), ("d", 9.0, 1)},
+    "0.9": {("a", 13.0, 4), ("b", 5.2, 3), ("c", None, 1), ("d", 9.0, 1)},
+}
+
+
 @pytest.mark.parametrize("dialect", [MysqlDialect(), TrinoDialect()], ids=["mysql", "trino"])
 @pytest.mark.parametrize("p", ["0.25", "0.9"])
 def test_a_descending_order_keeps_its_direction(dialect, p: str) -> None:
     query = _percentile_query(p, grouped=True).replace("ORDER BY t.x)", "ORDER BY t.x DESC)")
     split = dialect.rewrite_statement(_parsed(query))
-    assert _rows(split.sql(dialect="duckdb")) == _rows(query)
+    assert _rows(split.sql(dialect="duckdb")) == _DESCENDING[p]
 
 
 @pytest.mark.parametrize("dialect", [MysqlDialect(), TrinoDialect(), BigqueryDialect()], ids=["mysql", "trino", "bigquery"])

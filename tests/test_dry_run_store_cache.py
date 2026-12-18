@@ -25,17 +25,17 @@ def _uniq() -> str:
 
 
 def _orders(ds: str, *, extra: list[DatasetField] | None = None) -> SlayerDataset:
-    return SlayerDataset(name="orders", sql_table="orders", data_source=ds, fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+    return SlayerDataset(name="orders", source="orders", data_source=ds, fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER),
         DatasetField(name="amount", datatype=DataType.FLOAT),
         DatasetField(name="status", datatype=DataType.STRING),
         *(extra or []),
-    ])
+    ], primary_key=['id'])
 
 
 def _customers(ds: str) -> SlayerDataset:
-    return SlayerDataset(name="customers", sql_table="customers", data_source=ds, fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)])
+    return SlayerDataset(name="customers", source="customers", data_source=ds, fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'])
 
 
 async def test_same_key_builds_one_store() -> None:

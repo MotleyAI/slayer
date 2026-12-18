@@ -14,6 +14,8 @@ from slayer.core import vocabulary
 from slayer.core.document_text import edit_text, parse_document_text
 from slayer.core.enums import to_ossie_cardinality
 from slayer.core.errors import UnreadableDocumentError
+from slayer.core.models import DatasetMetric
+from slayer.core.semantic_model import METRIC_METADATA
 from slayer.core.warnings import DeprecatedInputWarning
 from slayer.core.ossie_expression import OSIExpression
 from slayer.sql.ossie_dialects import expression_digest, source_digest
@@ -111,9 +113,22 @@ def _entry(kind: str, entity: dict[str, Any], *, reader: str) -> None:
     except (ValueError, KeyError):
         payload, matched = None, False
     if payload is not None and matched:
+        if isinstance(payload, ext.MetricPayload):
+            _lift_metric_metadata(entity, payload.metric)
         set_slayer(entity, ext.encode(payload, ossie=_entity_digest(kind, entity, reader=reader)))
     else:
         set_slayer(entity, {"vendor_name": ext.VENDOR, "data": ext.renamed_expression_keys(data)})
+
+
+def _lift_metric_metadata(entity: dict[str, Any], metric: DatasetMetric) -> None:
+    """Move a payload's metric label and extended metadata (an earlier writer kept them there) into core ``entity``
+    where core holds none, since re-encoding leaves them out of the payload."""
+    if metric.label and not entity.get("display_name"):
+        entity["display_name"] = metric.label
+    held = dict(entity.get("extended_metadata") or {})
+    held.update({k: v for k in METRIC_METADATA if k not in held and (v := getattr(metric, k)) not in (None, False, [])})
+    if held:
+        entity["extended_metadata"] = held
 
 
 def _entries(doc: dict[str, Any], *, reader: str) -> None:
@@ -159,25 +174,27 @@ def _relocated(dataset: dict[str, Any], declaration: ext.RelationshipDeclaration
     return True
 
 
+def _upgraded_relationship(rel: Any, *, datasets: dict[str, dict[str, Any]], reader: str) -> list[Any] | None:
+    """What replaces ``rel`` in the core list (empty once relocated); ``None`` when it is current."""
+    declaration = _released_declaration(rel, datasets=datasets) if isinstance(rel, dict) else None
+    if declaration is None:
+        return None
+    declared = declaration.relationship
+    if to_ossie_cardinality(declared.cardinality) is None:
+        return [] if _relocated(datasets[declaration.dataset], declaration, reader=reader) else None
+    return [relationship_entity(owner=declaration.dataset, relationship=declared, rel_name=rel["name"], held=rel)]
+
+
 def _relationships(doc: dict[str, Any], *, reader: str) -> None:
     rels = doc.get("relationships")
     if not isinstance(rels, list):
         return
     datasets = {d["name"]: d for d in _items(doc, "datasets") if isinstance(d.get("name"), str)
                 and isinstance(d.get("source"), str)}
-    kept: list[Any] = []
-    for rel in rels:
-        declaration = _released_declaration(rel, datasets=datasets) if isinstance(rel, dict) else None
-        if declaration is None:
-            kept.append(rel)
-            continue
-        declared = declaration.relationship
-        if to_ossie_cardinality(declared.cardinality) is None:
-            if not _relocated(datasets[declaration.dataset], declaration, reader=reader):
-                kept.append(rel)
-            continue
-        kept.append(relationship_entity(owner=declaration.dataset, relationship=declared, rel_name=rel["name"],
-                                        held=rel))
+    replaced = [_upgraded_relationship(rel, datasets=datasets, reader=reader) for rel in rels]
+    if all(r is None for r in replaced):
+        return
+    kept = [item for rel, r in zip(rels, replaced) for item in ([rel] if r is None else r)]
     if kept:
         doc["relationships"] = kept
     else:

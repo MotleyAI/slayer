@@ -1,0 +1,9 @@
+version: 0.3.0.dev0
+name: shop
+datasets:
+- name: orders
+  iri: orders.dataset.yaml
+- name: paid_by_status
+  iri: paid_by_status.dataset.yaml
+- name: positive
+  iri: positive.dataset.yaml

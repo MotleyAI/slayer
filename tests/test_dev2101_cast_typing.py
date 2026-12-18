@@ -29,7 +29,7 @@ TYPE_CASES = [
     ("INT", DataType.INTEGER), ("INTEGER", DataType.INTEGER), ("BIGINT", DataType.INTEGER), ("SMALLINT", DataType.INTEGER),
     ("TINYINT", DataType.INTEGER),
     ("FLOAT", DataType.FLOAT), ("DOUBLE", DataType.FLOAT), ("DOUBLE PRECISION", DataType.FLOAT),
-    ("REAL", DataType.FLOAT), ("DECIMAL(10,2)", DataType.FLOAT), ("NUMERIC", DataType.FLOAT),
+    ("REAL", DataType.FLOAT), ("DECIMAL(10,2)", DataType.DECIMAL), ("NUMERIC", DataType.DECIMAL),
     ("TEXT", DataType.STRING), ("VARCHAR(3)", DataType.STRING), ("CHAR(2)", DataType.STRING),
     ("BOOLEAN", DataType.BOOLEAN),
     ("DATE", DataType.DATE),

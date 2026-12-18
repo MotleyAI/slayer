@@ -35,7 +35,9 @@ from slayer.facade.pg_relations import (
 )
 from slayer.facade.rows import FacadeColumn, RowBatch
 from slayer.pg_facade.identity import PG_SERVER_VERSION, PG_SERVER_VERSION_NUM
-from slayer.pg_facade.protocol import OID_BOOL, OID_DATE, OID_FLOAT8, OID_INT8, OID_TEXT, OID_TIME, OID_TIMESTAMP
+from slayer.pg_facade.protocol import (
+    OID_BOOL, OID_DATE, OID_FLOAT8, OID_INT8, OID_NUMERIC, OID_TEXT, OID_TIME, OID_TIMESTAMP,
+)
 from slayer.pg_facade.types import datatype_to_oid
 
 logger = logging.getLogger(__name__)
@@ -73,6 +75,7 @@ _TYPE_META: dict[int, tuple[str, int, str]] = {
     OID_INT8: ("int8", 8, "N"),
     OID_TEXT: ("text", -1, "S"),
     OID_FLOAT8: ("float8", 8, "N"),
+    OID_NUMERIC: ("numeric", -1, "N"),
     OID_DATE: ("date", 4, "D"),
     OID_TIMESTAMP: ("timestamp", 8, "D"),
     OID_TIME: ("time", 8, "D"),
@@ -91,6 +94,7 @@ _UDT_NAME_BY_KIND: dict[TypeKind, str] = {
     TypeKind.BOOLEAN: "bool",
     TypeKind.INT: "int8",
     TypeKind.TEXT: "text",
+    TypeKind.DECIMAL: "numeric",
     TypeKind.DOUBLE: "float8",
     TypeKind.DATE: "date",
     TypeKind.TIMESTAMP: "timestamp",
@@ -1346,8 +1350,8 @@ _DUCKDB_TO_DATATYPE: dict[str, DataType] = {
     "INT8": DataType.INTEGER,
     "BIGINT[]": DataType.STRING,  # arrays fall back to TEXT
     "REAL": DataType.FLOAT, "FLOAT": DataType.FLOAT,
-    "DOUBLE": DataType.FLOAT, "DECIMAL": DataType.FLOAT,
-    "NUMERIC": DataType.FLOAT, "FLOAT4": DataType.FLOAT,
+    "DOUBLE": DataType.FLOAT, "DECIMAL": DataType.DECIMAL,
+    "NUMERIC": DataType.DECIMAL, "FLOAT4": DataType.FLOAT,
     "FLOAT8": DataType.FLOAT,
     "BOOLEAN": DataType.BOOLEAN, "BOOL": DataType.BOOLEAN,
     "DATE": DataType.DATE,
@@ -1505,6 +1509,7 @@ def _duckdb_typename_to_datatype(typename: str) -> DataType:
 
 _KIND_TO_DUCKDB_CREATE: dict[TypeKind, str] = {
     TypeKind.INT: "BIGINT",
+    TypeKind.DECIMAL: "DECIMAL(38, 9)",
     TypeKind.DOUBLE: "DOUBLE",
     TypeKind.TEXT: "VARCHAR",
     TypeKind.BOOLEAN: "BOOLEAN",
@@ -1617,9 +1622,10 @@ class CatalogSqlExecutor:
             "CREATE MACRO _slayer_col_description(p_oid, p_attnum) AS "
             "    (SELECT description FROM pg_description "
             "     WHERE objoid = p_oid AND objsubid = p_attnum LIMIT 1)",
-            # One row per element: ``(stub).x`` the element, ``(stub).n`` its 1-based position.
+            # One row per element: ``(stub).x`` the element, ``(stub).n`` its 1-based position. A comprehension, as
+            # DuckDB 2 rejects the ``->`` lambda and 1.1–1.2 lack ``lambda i:``.
             "CREATE MACRO _slayer_pg_expandarray(p_arr) AS "
-            "    UNNEST(list_transform(range(1, len(p_arr) + 1), i -> struct_pack(x := p_arr[i], n := i)))",
+            "    UNNEST([struct_pack(x := p_arr[i], n := i) FOR i IN range(1, len(p_arr) + 1)])",
         ]
         for sql in macros:
             self._conn.execute(sql)

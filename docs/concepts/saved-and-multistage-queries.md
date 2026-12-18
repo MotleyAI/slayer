@@ -86,8 +86,8 @@ An inherited edge keeps its name, its target and (for a stored relationship) its
 
 ```json
 [
-  {"name": "clerks", "population": "emp", "dimensions": [{"field": "emp.deptno", "alias": "deptno"}], "filter": ["emp.job = 'CLERK'"]},
-  {"name": "analysts", "population": "emp", "dimensions": [{"field": "emp.deptno", "alias": "deptno"}], "filter": ["emp.job = 'ANALYST'"]},
+  {"name": "clerks", "population": "emp", "dimensions": [{"field": "emp.deptno", "alias": "deptno"}], "filters": ["emp.job = 'CLERK'"]},
+  {"name": "analysts", "population": "emp", "dimensions": [{"field": "emp.deptno", "alias": "deptno"}], "filters": ["emp.job = 'ANALYST'"]},
   {"operation": "union", "inputs": ["clerks", "analysts"], "order": [{"field": "deptno"}]}
 ]
 ```
@@ -115,7 +115,7 @@ await engine.execute("monthly_revenue", variables={"region": "EU"})
 
 This loads the dataset, runs its `source_queries` stages with the merged variables, and returns the final-stage result. Calling `execute(str)` on a non-query-backed dataset raises a clear error directing the user to wrap it in a `SlayerQuery` instead.
 
-REST equivalent: `POST /query` with `{"name": "<dataset>", "variables": {...}}`. Run-by-name also accepts `dry_run`, `explain` and `refine`; query-defining fields (`population`, `metrics`, `dimensions`, `filter`, `time_dimensions`, `order`, `limit`, `offset`) are not allowed next to `name` — put them in `refine`.
+REST equivalent: `POST /query` with `{"name": "<dataset>", "variables": {...}}`. Run-by-name also accepts `dry_run`, `explain` and `refine`; query-defining fields (`population`, `metrics`, `dimensions`, `filters`, `time_dimensions`, `order`, `limit`, `offset`) are not allowed next to `name` — put them in `refine`.
 
 CLI equivalent: `slayer query <dataset_name> [--refine JSON|@file] [--variables k=v ...] [--dry-run] [--explain]` — when the positional argument doesn't look like JSON (doesn't start with `{` or `[`) and isn't a `@file` reference, it's interpreted as a dataset name.
 
@@ -127,13 +127,13 @@ MCP equivalent: `query(query="<dataset>", refine={...}, variables={...}, dry_run
 
 ```python
 await engine.execute("monthly_revenue", refine={"dimensions": ["orders.region"]})  # extra group-by
-await engine.execute("monthly_revenue", refine={"filter": "orders.amount >= 50"})  # ANDed with the saved filter
+await engine.execute("monthly_revenue", refine={"filters": "orders.amount >= 50"})  # ANDed with the saved filter
 await engine.execute("monthly_revenue", refine={"order": [{"field": "revenue", "direction": "desc"}], "limit": 1})
 ```
 
 - `dimensions` and `metrics` are appended; an entry identical to a saved one (`orders.region`, or its pre-2.0 spelling `region`) collapses, and a same-named entry that differs raises `RefinementConflictError`.
 - `time_dimensions` merge per (field, granularity): a refinement may add a `date_range` or `label` the saved one lacks, but a different value conflicts — narrow a saved window with a filter on the time field instead.
-- `filter` conditions are appended to the saved ones, skipping any the saved filter already has (the merged filter is then a list); `order`, `limit`, `offset`, `main_time_dimension`, `whole_periods_only`, `distinct_dimension_values`, `to_many_handling` and `time_zone` replace the saved value (`{"limit": null}` clears a saved limit, `{"time_zone": null}` a saved zone; a null `to_many_handling` keeps the saved mode).
+- `filters` conditions are appended to the saved ones, skipping any the saved filter already has (the merged filter is then a list); `order`, `limit`, `offset`, `main_time_dimension`, `whole_periods_only`, `distinct_dimension_values`, `to_many_handling` and `time_zone` replace the saved value (`{"limit": null}` clears a saved limit, `{"time_zone": null}` a saved zone; a null `to_many_handling` keeps the saved mode).
 - `population`, `name` and `variables` are not refinable; `refine` with a query object or list is an error.
 
 For a multi-stage saved query only the final stage is refined, so it can use only what the earlier stages project: refining `[{"name": "per_customer", ...}, {"population": "per_customer", "metrics": [{"metric": "avg(per_customer.revenue)", "alias": "avg_revenue"}]}]` with `{"dimensions": ["per_customer.region"]}` averages per region, provided `per_customer` projects `region`.

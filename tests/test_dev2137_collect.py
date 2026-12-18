@@ -38,7 +38,7 @@ class TestValues:
 
     async def test_all_inputs_null(self, engine) -> None:
         resp = await engine.execute(query(metrics=[metric("collect(contractors.city)", "c")],
-                                          filter=["contractors.team = 'A' AND contractors.city IS NULL"]))
+                                          filters=["contractors.team = 'A' AND contractors.city IS NULL"]))
         assert as_list(resp.data[0]["c"]) == []
 
     async def test_a_cell_without_rows_is_empty(self, engine) -> None:
@@ -86,7 +86,7 @@ class TestEligibility:
 
 class TestListResults:
     async def test_filtering_on_a_collected_list(self, engine) -> None:
-        got = await _collected(engine, "collect(contractors.skills.value)", filter=["contains(collect(contractors.skills.value), 'sql')"])
+        got = await _collected(engine, "collect(contractors.skills.value)", filters=["contains(collect(contractors.skills.value), 'sql')"])
         assert set(got) == {"A"}
 
     async def test_list_function_in_a_formula(self, engine) -> None:

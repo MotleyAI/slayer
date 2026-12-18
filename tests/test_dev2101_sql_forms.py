@@ -74,7 +74,7 @@ async def _pred_dimensions(engine: SlayerQueryEngine, *, indices: list[int]) -> 
 class TestPredicateInEveryPosition:
     @pytest.mark.parametrize(("pred", "expected"), PREDICATES, ids=PRED_IDS)
     async def test_filter(self, engine: SlayerQueryEngine, pred: str, expected: frozenset[int]) -> None:
-        resp = await engine.execute(q(dimensions=["orders.id"], filter=[pred]))
+        resp = await engine.execute(q(dimensions=["orders.id"], filters=[pred]))
         assert ids(resp) == expected
 
     async def test_measure(self, engine: SlayerQueryEngine) -> None:
@@ -123,13 +123,13 @@ class TestValueInEveryPosition:
 
     @pytest.mark.parametrize(("expr", "values"), VALUES, ids=VALUE_IDS)
     async def test_filter(self, engine: SlayerQueryEngine, expr: str, values: dict[int, Any]) -> None:
-        resp = await engine.execute(q(dimensions=["orders.id"], filter=[f"{expr} IS NOT NULL"]))
+        resp = await engine.execute(q(dimensions=["orders.id"], filters=[f"{expr} IS NOT NULL"]))
         assert ids(resp) == {k for k, v in values.items() if v is not None}
 
     @pytest.mark.parametrize(("expr", "values"), VALUES, ids=VALUE_IDS)
     async def test_order_target(self, engine: SlayerQueryEngine, expr: str, values: dict[int, Any]) -> None:
         resp = await engine.execute(q(
-            dimensions=["orders.id"], distinct_dimension_values=False, filter=[f"{expr} IS NOT NULL"],
+            dimensions=["orders.id"], distinct_dimension_values=False, filters=[f"{expr} IS NOT NULL"],
             order=[{"field": expr, "direction": "desc"}, {"field": "orders.id"}],
         ))
         present = {k: _norm(v) for k, v in values.items() if v is not None}
@@ -146,12 +146,12 @@ class TestAggregateForms:
 
     async def test_count_distinct_in_post_aggregate_filter(self, engine: SlayerQueryEngine) -> None:
         resp = await engine.execute(q(dimensions=["orders.status"], metrics=[m("count(orders.*)")],
-                                      filter=["count(distinct orders.region) > 1"]))
+                                      filters=["count(distinct orders.region) > 1"]))
         assert set(by_key(resp, "status")) == {"paid"}
 
     async def test_sql_spelled_post_aggregate_filter(self, engine: SlayerQueryEngine) -> None:
         resp = await engine.execute(q(dimensions=["orders.region"], metrics=[m("sum(orders.amount)")],
-                                      filter=["sum(orders.amount) BETWEEN 25 AND 75", "orders.region IS NOT NULL"]))
+                                      filters=["sum(orders.amount) BETWEEN 25 AND 75", "orders.region IS NOT NULL"]))
         assert {k: num(v) for k, v in by_key(resp, "region").items()} == {"EU": 30.0, "US": 70.0}
 
     async def test_sql_predicate_in_measure(self, engine: SlayerQueryEngine) -> None:
@@ -176,7 +176,7 @@ class TestAggregateForms:
 class TestExpressionGrammarScenarios:
     async def test_same_between_text_in_filter_measure_and_order(self, engine: SlayerQueryEngine) -> None:
         pred = "orders.amount BETWEEN 10 AND 20"
-        filtered = await engine.execute(q(dimensions=["orders.id"], filter=[pred]))
+        filtered = await engine.execute(q(dimensions=["orders.id"], filters=[pred]))
         measured = await engine.execute(q(metrics=[m(f"sum(iif({pred}, 1, 0))")]))
         ordered = await engine.execute(q(dimensions=["orders.id"], distinct_dimension_values=False,
                                          order=[{"field": f"iif({pred}, 0, 1)"}, {"field": "orders.id"}]))
@@ -185,8 +185,8 @@ class TestExpressionGrammarScenarios:
         assert ordered_ids(ordered)[:2] == [1, 2]
 
     async def test_boolean_tests_partition_the_rows(self, engine: SlayerQueryEngine) -> None:
-        kept = ids(await engine.execute(q(dimensions=["orders.id"], filter=["(orders.amount > 15) IS TRUE"])))
-        rest = ids(await engine.execute(q(dimensions=["orders.id"], filter=["(orders.amount > 15) IS NOT TRUE"])))
+        kept = ids(await engine.execute(q(dimensions=["orders.id"], filters=["(orders.amount > 15) IS TRUE"])))
+        rest = ids(await engine.execute(q(dimensions=["orders.id"], filters=["(orders.amount > 15) IS NOT TRUE"])))
         assert kept | rest == ALL_IDS
         assert not kept & rest
         assert 5 in rest
@@ -209,23 +209,23 @@ class TestExpressionGrammarScenarios:
         assert num(single(await engine.execute(q(metrics=[m("sum(orders.amount) ** 2")])))) == pytest.approx(10000.0)
 
     async def test_not_binds_looser_than_comparison(self, engine: SlayerQueryEngine) -> None:
-        resp = await engine.execute(q(dimensions=["orders.id"], filter=["NOT orders.amount > 15 AND orders.status = 'paid'"]))
+        resp = await engine.execute(q(dimensions=["orders.id"], filters=["NOT orders.amount > 15 AND orders.status = 'paid'"]))
         assert ids(resp) == {1}
 
     async def test_concatenation_binds_tighter_than_comparison(self, engine: SlayerQueryEngine) -> None:
-        resp = await engine.execute(q(dimensions=["orders.id"], filter=["orders.status || 'x' = 'paidx'"]))
+        resp = await engine.execute(q(dimensions=["orders.id"], filters=["orders.status || 'x' = 'paidx'"]))
         assert ids(resp) == {1, 2, 4}
 
     async def test_like_over_nested_call(self, engine: SlayerQueryEngine) -> None:
-        resp = await engine.execute(q(dimensions=["orders.id"], filter=["lower(trim(orders.status)) LIKE 'pa%'"]))
+        resp = await engine.execute(q(dimensions=["orders.id"], filters=["lower(trim(orders.status)) LIKE 'pa%'"]))
         assert ids(resp) == {1, 2, 4}
 
     async def test_ilike_case_insensitive(self, engine: SlayerQueryEngine) -> None:
-        resp = await engine.execute(q(dimensions=["orders.id"], filter=["orders.status ILIKE 'PA%'"]))
+        resp = await engine.execute(q(dimensions=["orders.id"], filters=["orders.status ILIKE 'PA%'"]))
         assert ids(resp) == {1, 2, 4}
 
     async def test_like_inside_a_string_is_text(self, engine: SlayerQueryEngine) -> None:
-        resp = await engine.execute(q(dimensions=["orders.id"], filter=["orders.note = 'we like cats'"]))
+        resp = await engine.execute(q(dimensions=["orders.id"], filters=["orders.note = 'we like cats'"]))
         assert ids(resp) == {1}
 
     async def test_substring_and_position_equal_their_calls(self, engine: SlayerQueryEngine) -> None:
@@ -245,7 +245,7 @@ class TestExpressionGrammarScenarios:
         assert by_key(resp, "customers.Region", dataset=None) == {"North": 2, "South": 2, None: 1}
 
     async def test_double_quoted_string_hint(self, engine: SlayerQueryEngine) -> None:
-        query = q(dimensions=["orders.id"], filter=['orders.status = orders."paid"'])
+        query = q(dimensions=["orders.id"], filters=['orders.status = orders."paid"'])
         with pytest.raises(UnknownReferenceError) as info:
             await engine.execute(query)
         msg = str(info.value)
@@ -253,14 +253,14 @@ class TestExpressionGrammarScenarios:
         assert "single quote" in msg.lower(), msg
 
     async def test_doubled_quote(self, engine: SlayerQueryEngine) -> None:
-        assert ids(await engine.execute(q(dimensions=["orders.id"], filter=["orders.customer_name = 'O''Brien'"]))) == {1}
+        assert ids(await engine.execute(q(dimensions=["orders.id"], filters=["orders.customer_name = 'O''Brien'"]))) == {1}
 
     async def test_backslash_is_literal(self, engine: SlayerQueryEngine) -> None:
-        assert ids(await engine.execute(q(dimensions=["orders.id"], filter=["orders.path = 'C:\\temp'"]))) == {1}
+        assert ids(await engine.execute(q(dimensions=["orders.id"], filters=["orders.path = 'C:\\temp'"]))) == {1}
 
     async def test_python_and_sql_spellings_render_identical_sql(self, engine: SlayerQueryEngine) -> None:
-        py = await engine.execute(q(dimensions=["orders.id"], filter=["orders.status == 'paid' and orders.region is not None"]), dry_run=True)
-        sql = await engine.execute(q(dimensions=["orders.id"], filter=["orders.status = 'paid' AND orders.region IS NOT NULL"]), dry_run=True)
+        py = await engine.execute(q(dimensions=["orders.id"], filters=["orders.status == 'paid' and orders.region is not None"]), dry_run=True)
+        sql = await engine.execute(q(dimensions=["orders.id"], filters=["orders.status = 'paid' AND orders.region IS NOT NULL"]), dry_run=True)
         assert py.sql == sql.sql
 
     async def test_comparison_inside_scalar_call(self, engine: SlayerQueryEngine) -> None:
@@ -275,7 +275,7 @@ _EMIT_CHUNK = 8
 async def _predicates_emit(*, dialect: str, indices: list[int]) -> None:
     preds = [PRED_IDS[i] for i in indices]
     await emit(q(dimensions=["orders.id", *({"field": p, "alias": f"p{i}"} for i, p in zip(indices, preds))],
-                 filter=preds), dialect=dialect)
+                 filters=preds), dialect=dialect)
 
 
 async def _values_emit(*, dialect: str, indices: list[int]) -> None:
@@ -299,14 +299,14 @@ class TestEmission:
 
     @pytest.mark.parametrize("dialect", TIER1)
     async def test_ilike_is_case_insensitive_everywhere(self, dialect: str) -> None:
-        sql = await emit(q(dimensions=["orders.id"], filter=["orders.status ILIKE 'PA%'"]), dialect=dialect)
+        sql = await emit(q(dimensions=["orders.id"], filters=["orders.status ILIKE 'PA%'"]), dialect=dialect)
         tree = sqlglot.parse_one(sql, dialect=sqlglot_name(dialect))
         native = tree.find(exp.ILike) is not None or (dialect == "sqlite" and " LIKE " in sql.upper())
         assert native or "LOWER(" in sql.upper(), sql
 
     @pytest.mark.parametrize("dialect", TIER1)
     async def test_null_safe_comparison_everywhere(self, dialect: str) -> None:
-        sql = await emit(q(dimensions=["orders.id"], filter=["orders.region IS NOT DISTINCT FROM NULL"]), dialect=dialect)
+        sql = await emit(q(dimensions=["orders.id"], filters=["orders.region IS NOT DISTINCT FROM NULL"]), dialect=dialect)
         upper = sql.upper()
         assert any(form in upper for form in ("IS NULL", "DISTINCT FROM", "DISTINCTFROM", "<=>", "EQUAL_NULL")), sql
 

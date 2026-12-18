@@ -74,16 +74,16 @@ def shop_ds(request, tmp_path) -> Iterator[DatasourceConfig]:
 
 def customers(name: str = "Customers", *, data_source: str = "test", tags: tuple[str, ...] = ()) -> SlayerDataset:
     return SlayerDataset(
-        name=name, sql_table="customers", data_source=data_source, access_tags=list(tags),
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name="name", datatype=DataType.STRING)],
+        name=name, source="customers", data_source=data_source, access_tags=list(tags),
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER), DatasetField(name="name", datatype=DataType.STRING)], primary_key=['id'],
     )
 
 
 def orders(target: str = "customers", *, tags: tuple[str, ...] = ()) -> SlayerDataset:
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source="test", access_tags=list(tags),
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                 DatasetField(name="customer_id", datatype=DataType.INTEGER)],
+        name="orders", source="orders", data_source="test", access_tags=list(tags),
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                 DatasetField(name="customer_id", datatype=DataType.INTEGER)], primary_key=['id'],
         relationships=[DatasetRelationship(to=target, name="buyer", from_columns=["customer_id"], to_columns=["id"])],
     )
 

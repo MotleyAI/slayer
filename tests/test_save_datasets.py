@@ -159,7 +159,7 @@ async def test_warnings_come_in_the_same_sequence(kind: str, tmp_path: Path) -> 
 @pytest.mark.parametrize("kind", STORAGES)
 async def test_edits_of_stored_datasets_and_adds_in_one_batch(kind: str, tmp_path: Path) -> None:
     renamed = _customers().model_copy(update={"description": "edited", "fields": [
-        DatasetField(name="id", primary_key=True), DatasetField(name="name"), DatasetField(name="email")]})
+        DatasetField(name="id"), DatasetField(name="name"), DatasetField(name="email")]})
     got, expected = await _compare(kind, tmp_path, [
         _related("orders", "customers"), renamed, _related("items", "orders"),
         _related("orders", "customers", description="saved twice")], legacy=True)

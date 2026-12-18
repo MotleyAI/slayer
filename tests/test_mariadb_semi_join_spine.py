@@ -77,7 +77,7 @@ class Shape(BaseModel):
 
 
 def _spend(predicate: str) -> dict[str, Any]:
-    return {"population": "customers", "metrics": [SPEND], "filter": [predicate]}
+    return {"population": "customers", "metrics": [SPEND], "filters": [predicate]}
 
 
 def _filtered_customers() -> list[SlayerDataset]:
@@ -108,16 +108,16 @@ SHAPES: dict[str, Shape] = {
     "two-hops-two-outer-keys": _dev1900(NEW_OR_EVENT, first_level=("orders", "regions"), oracle=NEW_OR_EVENT_SPEND),
     "composite-key": Shape(
         query={"population": "stores", "metrics": [{"metric": "sum(stores.rent)", "alias": "r"}],
-               "filter": ["stores.city = 'SF' or orders.status = 'new'"]},
+               "filters": ["stores.city = 'SF' or orders.status = 'new'"]},
         datasets=dev1900_datasets, outer="stores", first_level=("orders",), seed=seed_dev1900, keys=("r",),
         oracle=rows((SF_OR_NEW_RENT,))),
     "computed-key": Shape(
         query={"population": "customers", "metrics": [{"metric": "sum(customers.credit)", "alias": "cr"}],
-               "filter": ["customers.name = 'Bob' or orders.status = 'new'"]},
+               "filters": ["customers.name = 'Bob' or orders.status = 'new'"]},
         datasets=lambda: [_k_customers(computed_pk=True), _k_orders()], outer="customers", first_level=("orders",),
         seed=_seed_keys, keys=("cr",), oracle=rows((BOB_OR_NEW_CREDIT,))),
     "attached-value": Shape(
-        query={"dimensions": [REGION], "metrics": ["returns.total_returns"], "filter": [ABOVE_REGION_AVG]},
+        query={"dimensions": [REGION], "metrics": ["returns.total_returns"], "filters": [ABOVE_REGION_AVG]},
         # The attachment's ON reads the outer row itself; the restricting hop may be the FROM or a join.
         datasets=seed_datasets, outer="customers", first_level=("_sj_attached",),
         seed=_seed_2212, keys=(REGION, "returns.total_returns"), oracle=rows(("EAST", 25))),
@@ -129,12 +129,12 @@ SHAPES: dict[str, Shape] = {
 LIST_SHAPES: dict[str, Shape] = {
     "list-under-first-level": Shape(
         query={"population": "contractors", "metrics": [metric("count(contractors.*)", "n")],
-               "filter": ["contractors.name = 'Bob' or assignments.id = 3 or contractors.skills.value = 'go'"]},
+               "filters": ["contractors.name = 'Bob' or assignments.id = 3 or contractors.skills.value = 'go'"]},
         datasets=lambda: [contractors_dataset(data_source="pg"), assignments_dataset(data_source="pg")],
         outer="contractors", first_level=("assignments",), keys=("n",)),
     "list-under-a-to-one-hop": Shape(
         query={"population": "assignments", "metrics": [metric("count(assignments.*)", "n")],
-               "filter": ["assignments.id = 6 or contractors.skills.value = 'sql' or contractors.name = 'Eve'"]},
+               "filters": ["assignments.id = 6 or contractors.skills.value = 'sql' or contractors.name = 'Eve'"]},
         datasets=lambda: [assignments_dataset(data_source="pg"), contractors_dataset(data_source="pg")],
         outer="assignments", first_level=("contractors",), keys=("n",)),
 }

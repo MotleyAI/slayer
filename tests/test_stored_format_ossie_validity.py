@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import os
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
@@ -13,7 +14,8 @@ import pytest
 import yaml
 
 from slayer.storage.base import StorageBackend
-from tests._dev2243_fixtures import CORPUS, SALES, store_document, upstream_validate
+from tests._dev2243_fixtures import SALES, store_document, upstream_validate
+from tests._ossie_gate import CORPUS_ENV, corpus_root
 from tests._stored_format_fixtures import (
     DS, PR827, STORAGES, dataset_documents, link, model_documents, reference, refs, store_with_datasource,
     table_dataset, texts, validate_dataset, validate_dataset_document, validate_document, validate_split_model,
@@ -115,17 +117,22 @@ def test_the_split_model_schema_takes_references_in_datasets_only() -> None:
             validate_split_model(bad)
 
 
+@pytest.mark.skipif(bool(os.environ.get(CORPUS_ENV)),
+                    reason="pins the vendored revision; another corpus root may have no provenance")
 def test_the_vendored_multi_file_schemas_match_their_provenance() -> None:
     provenance = yaml.safe_load((PR827 / "provenance.yaml").read_text(encoding="utf-8"))
     assert provenance["repository"] == "apache/ossie"
     assert provenance["pull_request"] == 827
-    assert provenance["commit"] == "724d6f5a98a0d45d28cbe335b8396b4203bb07f4"
-    assert sorted(provenance["files"]) == ["core-spec/ossie-dataset-schema.json",
-                                           "core-spec/ossie-split-model-schema.json"]
+    assert provenance["commit"] == "bb216abe3ac7915e30b87e5a4626edbe7f09606c"
+    assert sorted(provenance["files"]) == sorted(str(p.relative_to(PR827)) for p in PR827.rglob("*")
+                                                 if p.is_file() and p.name != "provenance.yaml")
+    assert {"core-spec/ossie-dataset-schema.json", "core-spec/ossie-split-model-schema.json",
+            "examples/tpcds_semantic_model.yaml", "examples/tpcds_split/tpcds.semantic_model.yaml"} <= set(
+        provenance["files"])
     for path, sha in provenance["files"].items():
         data = (PR827 / path).read_bytes()
         assert hashlib.sha1(b"blob %d\0" % len(data) + data, usedforsecurity=False).hexdigest() == sha, path
-    core = yaml.safe_load((CORPUS / "provenance.yaml").read_text(encoding="utf-8"))
+    core = yaml.safe_load((corpus_root() / "provenance.yaml").read_text(encoding="utf-8"))
     assert not [f for f in core["files"] if "split-model" in f or "dataset-schema" in f]
 
 

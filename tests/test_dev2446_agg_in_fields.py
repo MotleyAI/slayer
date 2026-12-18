@@ -26,9 +26,9 @@ AMOUNTS = {1: 10.0, 2: 20.0, 3: 30.0, 4: 40.0, 5: 50.0, 6: 60.0}
 
 def orders(*extra: dict[str, Any]) -> SlayerDataset:
     return SlayerDataset.model_validate({
-        "name": "orders", "sql_table": "orders", "data_source": DS,
-        "fields": [{"name": "order_id", "datatype": "Integer", "primary_key": True},
-                   {"name": "amount", "datatype": "Float"}, *extra],
+        "name": "orders", "source": "orders", "data_source": DS,
+        "fields": [{"name": "order_id", "datatype": "Integer"},
+                   {"name": "amount", "datatype": "Float"}, *extra], "primary_key": ['order_id'],
     })
 
 

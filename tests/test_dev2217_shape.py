@@ -32,11 +32,10 @@ NATIVE_ONLY_PARTS: dict[str, Any] = {
     "whole_periods_only": False,
     "main_time_dimension": "orders.order_id",
     "name": "q",
-    "filters": ["orders.amount > 100"],
 }
 
 MALFORMED: dict[str, Any] = {
-    "null filter": {**BASE, "filter": None},
+    "null filters": {**BASE, "filters": None},
     "null metrics": {"metrics": None},
     "null dimensions": {**BASE, "dimensions": None},
     "null entry": {"metrics": [None]},
@@ -45,8 +44,9 @@ MALFORMED: dict[str, Any] = {
     "metrics not a list": {"metrics": REVENUE},
     "metric entry an object of the wrong kind": {"metrics": [{"field": REVENUE}]},
     "dimension entry an object of the wrong kind": {"dimensions": [{"metric": "customers.region"}]},
-    "filter not a string": {**BASE, "filter": 5},
-    "filter a list": {**BASE, "filter": ["orders.amount > 100"]},
+    "filters a number": {**BASE, "filters": 5},
+    "filters a string": {**BASE, "filters": "orders.amount > 100"},
+    "singular filter": {**BASE, "filter": "orders.amount > 100"},
     "dimension entry with another property": {"dimensions": [{"field": "customers.region", "alias": "r", "label": "R"}]},
     "metric entry with another property": {"metrics": [{"metric": REVENUE, "label": "Revenue"}]},
     "metric entry without its reference": {"metrics": [{"alias": "r"}]},
@@ -59,7 +59,7 @@ MALFORMED: dict[str, Any] = {
     "alias starting with a digit": {"metrics": [{"metric": REVENUE, "alias": "1st"}]},
     "empty alias": {"metrics": [{"metric": REVENUE, "alias": ""}]},
     "alias not a string": {"metrics": [{"metric": REVENUE, "alias": 1}]},
-    "filter that does not parse": {**BASE, "filter": "orders.amount >"},
+    "filters entry that does not parse": {**BASE, "filters": ["orders.amount >"]},
     # Raw inputs native conversion would rewrite or reject with a Pydantic error.
     "legacy measures key": {"measures": [REVENUE]},
     "legacy source_model key": {**BASE, "source_model": "orders"},
@@ -89,7 +89,7 @@ async def test_every_native_only_part_is_malformed(engine: SlayerQueryEngine, pa
 
 async def test_a_null_value_is_malformed(engine: SlayerQueryEngine) -> None:
     """A null value is malformed."""
-    await strict_error(engine, {**BASE, "filter": None}, "E_INVALID_QUERY")
+    await strict_error(engine, {**BASE, "filters": None}, "E_INVALID_QUERY")
 
 
 async def test_an_expression_in_metric_position_is_malformed(engine: SlayerQueryEngine) -> None:
@@ -100,7 +100,7 @@ async def test_an_expression_in_metric_position_is_malformed(engine: SlayerQuery
 async def test_a_list_of_queries_or_of_filters_is_malformed(engine: SlayerQueryEngine) -> None:
     """A list of queries or of filters is malformed."""
     await strict_error(engine, [{"name": "s", **BASE}, BASE], "E_INVALID_QUERY")
-    await strict_error(engine, {**BASE, "filter": ["orders.amount > 100"]}, "E_INVALID_QUERY")
+    await strict_error(engine, {**BASE, "filters": "orders.amount > 100"}, "E_INVALID_QUERY")
 
 
 async def test_an_alias_must_be_an_identifier(engine: SlayerQueryEngine) -> None:
@@ -119,17 +119,17 @@ async def test_malformed_inputs(engine: SlayerQueryEngine, name: str) -> None:
 async def test_a_python_query_object_is_judged_by_the_parts_it_sets(engine: SlayerQueryEngine) -> None:
     await strict_error(engine, SlayerQuery.model_validate({**BASE, "limit": 10}), "E_INVALID_QUERY")
     response = await strict(engine, SlayerQuery.model_validate(BASE))
-    assert response.data == [{"total_revenue": 650}]
+    assert response.data == [{"orders.total_revenue": 650}]
 
 
 async def test_object_entries_with_and_without_alias(engine: SlayerQueryEngine) -> None:
     response = await strict(engine, {"dimensions": [{"field": "customers.region"}], "metrics": [{"metric": REVENUE}]})
-    assert response.columns == ["region", "total_revenue"]
+    assert response.columns == ["customers.region", "orders.total_revenue"]
 
 
 @pytest.mark.parametrize("query", [
     pytest.param({}, id="no parts"),
-    pytest.param({"filter": "TRUE"}, id="filter only"),
+    pytest.param({"filters": ["TRUE"]}, id="filters only"),
     pytest.param({"dimensions": [], "metrics": []}, id="empty lists"),
     pytest.param({"dimensions": []}, id="empty dimensions"),
 ])

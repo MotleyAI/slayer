@@ -53,7 +53,7 @@ class TestFilterRoutingIntoAssociation:
         association before the per-cell distinct-entity aggregation."""
         _, engine = exec_backend
         resp = await engine.execute(assoc_q(
-            dimensions=["orders.status"], metrics=[CM], filter=["orders.channel = 'app'"]))
+            dimensions=["orders.status"], metrics=[CM], filters=["orders.channel = 'app'"]))
         by = status_key(resp)
         for status, spend in ASSOC_APP_SPEND_BY_STATUS.items():
             assert float(by[(status,)]["cm"]) == pytest.approx(spend)
@@ -66,7 +66,7 @@ class TestFilterRoutingIntoAssociation:
         _, engine = exec_backend_weak
         resp = await engine.execute(assoc_q(
             dimensions=["orders.status"], metrics=[CM],
-            filter=["customers.plans.level = 'basic'"]))
+            filters=["customers.plans.level = 'basic'"]))
         by = status_key(resp)
         for status, spend in ASSOC_BASIC_SPEND_BY_STATUS.items():
             assert float(by[(status,)]["cm"]) == pytest.approx(spend)
@@ -81,7 +81,7 @@ class TestFilterRoutingIntoAssociation:
         _, engine = exec_backend_weak
         resp = await engine.execute(assoc_q(
             dimensions=["orders.status"], metrics=[CM],
-            filter=["customers.plans.level != 'pro'"]))
+            filters=["customers.plans.level != 'pro'"]))
         by = status_key(resp)
         assert float(by[("ok",)]["cm"]) == pytest.approx(240.0)
         assert float(by[("ok",)]["cm"]) != pytest.approx(270.0)
@@ -95,7 +95,7 @@ class TestFilterRoutingIntoAssociation:
         _, engine = exec_backend
         resp = await engine.execute(assoc_q(
             dimensions=["orders.status"], metrics=[CM],
-            filter=["customers.tier = 'gold' OR orders.channel = 'app'"]))
+            filters=["customers.tier = 'gold' OR orders.channel = 'app'"]))
         by = status_key(resp)
         for status, spend in {"ok": 270.0, "new": 250.0}.items():
             assert float(by[(status,)]["cm"]) == pytest.approx(spend), status

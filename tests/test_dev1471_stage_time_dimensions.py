@@ -347,7 +347,7 @@ class TestStageReBucketExecuted:
         outer = SlayerQuery.model_validate({
             "population": "s1",
             "time_dimensions": [TimeDimension(field=f"s1.{col}", granularity=TG.MONTH)],
-            "filter": [f"s1.{col} >= '2025-01-01'"],
+            "filters": [f"s1.{col} >= '2025-01-01'"],
             "metrics": [{"metric": "count(s1.*)", "alias": "cohort_size"}],
         })
         with tempfile.TemporaryDirectory() as tmp:

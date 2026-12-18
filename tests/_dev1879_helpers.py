@@ -27,10 +27,10 @@ def mart_dataset(
     return SlayerDataset(
         name="mart",
         data_source="test",
-        sql_table="mart",
+        source="mart",
         default_time_dimension="created_at",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="target_id", datatype=DataType.INTEGER),
             DatasetField(name="region", datatype=DataType.STRING),
             DatasetField(name="logo_churn", datatype=DataType.FLOAT),
@@ -39,7 +39,7 @@ def mart_dataset(
             *extra_fields,
             DatasetField(name="price", datatype=DataType.FLOAT),
             DatasetField(name="created_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
         relationships=[
             DatasetRelationship(to="targets", from_columns=["target_id"], to_columns=["id"]),
         ],
@@ -51,11 +51,11 @@ def targets_dataset() -> SlayerDataset:
     return SlayerDataset(
         name="targets",
         data_source="test",
-        sql_table="targets",
+        source="targets",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="goal", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 

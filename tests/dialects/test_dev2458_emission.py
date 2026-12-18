@@ -19,9 +19,9 @@ from tests._engine_helpers import _engine_generate
 from tests._ossie_gate import TIER1
 
 ORDERS = SlayerDataset(
-    name="orders", sql_table="orders", data_source="test",
+    name="orders", source="orders", data_source="test",
     fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        DatasetField(name="id", datatype=DataType.INTEGER),
         DatasetField(name="amount", datatype=DataType.FLOAT),
         DatasetField(name="qty", datatype=DataType.INTEGER),
         DatasetField(name="price", datatype=DataType.DECIMAL),
@@ -29,7 +29,7 @@ ORDERS = SlayerDataset(
         DatasetField(name="order_date", datatype=DataType.DATE),
         DatasetField(name="created_at", datatype=DataType.DATETIME),
         DatasetField(name="is_paid", datatype=DataType.BOOLEAN),
-    ],
+    ], primary_key=['id'],
 )
 
 

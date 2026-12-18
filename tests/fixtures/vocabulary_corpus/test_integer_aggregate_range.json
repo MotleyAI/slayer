@@ -34,13 +34,12 @@
    "new": {
     "name": "orders",
     "data_source": "test",
-    "sql_table": "orders",
+    "source": "orders",
     "default_time_dimension": "created_at",
     "fields": [
      {
       "name": "id",
-      "datatype": "Integer",
-      "primary_key": true
+      "datatype": "Integer"
      },
      {
       "name": "amount",
@@ -57,6 +56,9 @@
       "expression": "sum(amount)",
       "datatype": "Integer"
      }
+    ],
+    "primary_key": [
+     "id"
     ]
    }
   },

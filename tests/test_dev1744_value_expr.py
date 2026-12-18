@@ -99,38 +99,38 @@ from tests._ossie_gate import TIER1, sqlglot_name
 
 def _regions() -> SlayerDataset:
     return SlayerDataset(
-        name="regions", sql_table="regions", data_source="test",
+        name="regions", source="regions", data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="name", expression="name", datatype=DataType.STRING),
             DatasetField(name="population", expression="population", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
 def _customers() -> SlayerDataset:
     return SlayerDataset(
-        name="customers", sql_table="customers", data_source="test",
+        name="customers", source="customers", data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="region_id", expression="region_id", datatype=DataType.FLOAT),
             DatasetField(name="balance", expression="balance", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
     )
 
 
 def _orders() -> SlayerDataset:
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source="test",
+        name="orders", source="orders", data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             DatasetField(name="label", expression="label", datatype=DataType.STRING),
             DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
             DatasetField(name="net", expression="amount - 1", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
     )
 
@@ -811,7 +811,8 @@ class TestB5ScalarCallPolicy:
         Unifying must not lose it."""
         key = ScalarCallKey(
             name="round",
-            args=(FieldKey(leaf="amount"), LiteralKey(value=Decimal(0))),
+            args=(CastKey(source=FieldKey(leaf="amount"), type_text="DECIMAL(18, 2)", data_type=DataType.DECIMAL),
+                  LiteralKey(value=Decimal(0))),
         )
         out = _sql(render_value_key(key=key, ctx=_filter_ctx("postgres")), "postgres")
         assert "CAST" in out.upper(), out
@@ -1035,18 +1036,18 @@ async def _e2e_engine(*, base_dir: str, dialect: str = "sqlite") -> SlayerQueryE
     await storage.save_dataset(
         SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="prod",
             # first/last needs a resolvable ranking time field.
             default_time_dimension="created_at",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="status", datatype=DataType.STRING),
                 DatasetField(name="amount", datatype=DataType.FLOAT),
                 DatasetField(name="disc", datatype=DataType.FLOAT),
                 DatasetField(name="qty", datatype=DataType.FLOAT),
                 DatasetField(name="created_at", datatype=DataType.DATETIME),
-            ],
+            ], primary_key=['id'],
             # Exercises the expression-template dispatch mechanism through the
             # registry — a CUSTOM aggregation, not a builtin.
             aggregations=[
@@ -1072,7 +1073,7 @@ class TestMigratedCallSitesEndToEnd:
                 population="orders",
                 dimensions=[QueryDimension(field="orders.status")],
                 metrics=[QueryMetric(metric="count(orders.*)")],
-                filter=["ifnull(orders.disc, 0) > 1"],
+                filters=["ifnull(orders.disc, 0) > 1"],
             )
         )
         assert len(resp.data) == 1
@@ -1130,7 +1131,7 @@ class TestMigratedCallSitesEndToEnd:
                 population="orders",
                 dimensions=[QueryDimension(field="orders.status")],
                 metrics=[QueryMetric(metric="sum(orders.qty)", alias="q")],
-                filter=["sum(orders.qty) > 5"],
+                filters=["sum(orders.qty) > 5"],
             )
         )
         assert [r["orders.status"] for r in resp.data] == ["new"]
@@ -1209,19 +1210,19 @@ class TestOuterWrapperAndShiftedCteFamilies:
         )
         await storage.save_dataset(
             SlayerDataset(
-                name="regions", sql_table="regions", data_source="prod",
+                name="regions", source="regions", data_source="prod",
                 fields=[
-                    DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                    DatasetField(name="id", datatype=DataType.INTEGER),
                     DatasetField(name="tier", datatype=DataType.STRING),
-                ],
+                ], primary_key=['id'],
             )
         )
         await storage.save_dataset(
             SlayerDataset(
-                name="orders", sql_table="orders", data_source="prod",
+                name="orders", source="orders", data_source="prod",
                 default_time_dimension="created_at",
                 fields=[
-                    DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                    DatasetField(name="id", datatype=DataType.INTEGER),
                     DatasetField(name="region_id", datatype=DataType.INTEGER),
                     DatasetField(name="status", datatype=DataType.STRING),
                     DatasetField(name="amount", datatype=DataType.FLOAT),
@@ -1234,7 +1235,7 @@ class TestOuterWrapperAndShiftedCteFamilies:
                         datatype=DataType.FLOAT,
                         filter="regions.tier = 'gold'",
                     ),
-                ],
+                ], primary_key=['id'],
                 relationships=[
                     DatasetRelationship(
                         to="regions",
@@ -1258,7 +1259,7 @@ class TestOuterWrapperAndShiftedCteFamilies:
                 population="orders",
                 dimensions=[QueryDimension(field="orders.status")],
                 metrics=[QueryMetric(metric="sum(orders.gold_amount)", alias="g")],
-                filter=["sum(orders.gold_amount) > 100"],
+                filters=["sum(orders.gold_amount) > 100"],
             )
         )
         assert [r["orders.status"] for r in resp.data] == ["new"]
@@ -1274,7 +1275,7 @@ class TestOuterWrapperAndShiftedCteFamilies:
                 population="orders",
                 dimensions=[QueryDimension(field="orders.status")],
                 metrics=[QueryMetric(metric="sum(orders.gold_amount)", alias="g")],
-                filter=["ifnull(sum(orders.gold_amount), 0) > 100"],
+                filters=["ifnull(sum(orders.gold_amount), 0) > 100"],
             )
         )
         assert [r["orders.status"] for r in resp.data] == ["new"]
@@ -1300,7 +1301,7 @@ class TestOuterWrapperAndShiftedCteFamilies:
                 population="orders",
                 dimensions=[QueryDimension(field="orders.status")],
                 metrics=[QueryMetric(metric="sum(orders.gold_amount)", alias="g")],
-                filter=["ifnull(sum(orders.gold_amount), 0) > 100"],
+                filters=["ifnull(sum(orders.gold_amount), 0) > 100"],
             ),
             dry_run=True,
         )
@@ -1332,7 +1333,7 @@ class TestOuterWrapperAndShiftedCteFamilies:
                         alias="prev",
                     ),
                 ],
-                filter=["orders.status = 'new'"],
+                filters=["orders.status = 'new'"],
             )
         )
         rows = sorted(resp.data, key=lambda r: str(r["orders.created_at"]))
@@ -1767,7 +1768,7 @@ class TestScalarArity:
 
     @pytest.mark.parametrize(
         "name,argc",
-        [("round", 1), ("round", 2), ("lower", 1), ("substr", 2), ("substr", 3),
+        [("round", 1), ("lower", 1), ("substr", 2), ("substr", 3),
          ("replace", 3), ("coalesce", 1), ("coalesce", 4), ("concat", 3)],
     )
     def test_accepted_arities_still_render(self, name, argc) -> None:
@@ -1814,7 +1815,7 @@ class TestNewlyAdmittedScalars:
             SlayerQuery(
                 population="orders",
                 metrics=[QueryMetric(metric="count(orders.*)", alias="n")],
-                filter=[predicate],
+                filters=[predicate],
             ),
         )
         assert expected_fragment in (resp.sql or ""), resp.sql
@@ -1887,7 +1888,7 @@ class TestArityIsRejectedAtBindTime:
             population="orders",
             dimensions=[QueryDimension(field="orders.status")],
             metrics=[QueryMetric(metric="count(orders.*)", alias="n")],
-            filter=[predicate],
+            filters=[predicate],
         )
 
     async def test_round_with_three_args_is_rejected(self, e2e) -> None:
@@ -1908,7 +1909,7 @@ class TestArityIsRejectedAtBindTime:
                 population="orders",
                 dimensions=[QueryDimension(field="orders.status")],
                 metrics=[QueryMetric(metric="count(orders.*)", alias="n")],
-                filter=["round(orders.amount, 2) > 1"],
+                filters=["round(orders.amount, 2) > 1"],
             ),
             dry_run=True,
         )
@@ -2005,7 +2006,7 @@ class TestIifDirectRender:
             population="orders",
             dimensions=[QueryDimension(field="orders.status")],
             metrics=[QueryMetric(metric="count(orders.*)", alias="n")],
-            filter=[predicate],
+            filters=[predicate],
         )
 
     async def test_bind_time_rejects_null_in_list(self, e2e) -> None:
@@ -2027,7 +2028,7 @@ class TestIifDirectRender:
                 population="orders",
                 dimensions=[QueryDimension(field="orders.status")],
                 metrics=[QueryMetric(metric="count(orders.*)", alias="n")],
-                filter=["orders.status in ('new', 'missing')"],
+                filters=["orders.status in ('new', 'missing')"],
             )
         )
         assert [r["orders.status"] for r in resp.data] == ["new"]

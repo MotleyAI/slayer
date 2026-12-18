@@ -17,6 +17,7 @@ import sqlglot
 from sqlglot import exp
 
 from slayer.core.enums import DataType
+from slayer.core.errors import VariableError
 from slayer.core.models import (
     Aggregation,
     DatasetField,
@@ -99,15 +100,15 @@ class TestModelFiltersSubstitution:
     def _dataset(self, **kw) -> SlayerDataset:
         return SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="ds",
             filters=["region = '{region}'"],
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="region", expression="region", datatype=DataType.STRING),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             **kw,
         )
 
@@ -146,13 +147,13 @@ class TestColumnSqlSubstitution:
     def _dataset(self) -> SlayerDataset:
         return SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="ds",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
                 DatasetField(name="scaled", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="amount * {mult}")]), datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
 
     async def test_column_sql_var_scales(self) -> None:
@@ -190,10 +191,10 @@ class TestColumnFilterSubstitution:
     def _dataset(self) -> SlayerDataset:
         return SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="ds",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="region", expression="region", datatype=DataType.STRING),
                 DatasetField(
                     name="region_amount",
@@ -201,7 +202,7 @@ class TestColumnFilterSubstitution:
                     filter="orders.region = '{region}'",
                     datatype=DataType.FLOAT,
                 ),
-            ],
+            ], primary_key=['id'],
         )
 
     async def test_column_filter_var_windowed_sum(self) -> None:
@@ -228,16 +229,16 @@ class TestModelSqlSubstitution:
         return SlayerDataset(
             name="floored",
             data_source="ds",
-            sql=(
+            source=(
                 "SELECT id, region, amount, {floor} AS floor_val "
                 "FROM orders WHERE amount >= {floor}"
             ),
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="region", expression="region", datatype=DataType.STRING),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
                 DatasetField(name="floor_val", expression="floor_val", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
 
     async def test_model_sql_var_where(self) -> None:
@@ -277,15 +278,15 @@ class TestPrecedence:
     def _dataset(self) -> SlayerDataset:
         return SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="ds",
             filters=["region = '{region}'"],
             query_variables={"region": "US"},  # lowest-priority default
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="region", expression="region", datatype=DataType.STRING),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
 
     async def test_model_default_used_when_nothing_supplied(self) -> None:
@@ -332,14 +333,14 @@ class TestMissingVariable:
     def _dataset(self) -> SlayerDataset:
         return SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="ds",
             filters=["region = '{region}'"],
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="region", expression="region", datatype=DataType.STRING),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
 
     async def test_undefined_var_raises_on_execute(self) -> None:
@@ -415,14 +416,14 @@ class TestEscapingEndToEnd:
         # Mode-A: SlayerModel.filters.
         model = SlayerDataset(
             name="t",
-            sql_table="t",
+            source="t",
             data_source="ds",
             filters=["status = '{v}'"],
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         engine, tmp = await _engine_with_tricky_status(model)
         try:
@@ -440,7 +441,7 @@ class TestEscapingEndToEnd:
         """A backslash in a string value round-trips through SQLite."""
         model = SlayerDataset(
             name="t",
-            sql_table="t",
+            source="t",
             data_source="ds",
             fields=[
                 pk(),
@@ -453,7 +454,7 @@ class TestEscapingEndToEnd:
             q = SlayerQuery.model_validate({
                 "population": "t",
                 "metrics": [{"metric": "sum(t.amount)"}],
-                "filter": ["t.status = '{v}'"],
+                "filters": ["t.status = '{v}'"],
                 "variables": {"v": "a\\b"},
             })
             resp = await engine.execute(q)
@@ -466,10 +467,10 @@ class TestEscapingEndToEnd:
     async def test_mode_b_query_filter_matches_only_its_row(
         self, value: str, expected: float
     ) -> None:
-        # Mode-B: SlayerQuery.filter bind the value as a literal; quote values round-trip.
+        # Mode-B: SlayerQuery.filters bind the value as a literal; quote values round-trip.
         model = SlayerDataset(
             name="t",
-            sql_table="t",
+            source="t",
             data_source="ds",
             fields=[
                 pk(),
@@ -482,7 +483,7 @@ class TestEscapingEndToEnd:
             q = SlayerQuery.model_validate({
                 "population": "t",
                 "metrics": [{"metric": "sum(t.amount)"}],
-                "filter": ["t.status = '{v}'"],
+                "filters": ["t.status = '{v}'"],
                 "variables": {"v": value},
             })
             resp = await engine.execute(q)
@@ -495,14 +496,14 @@ class TestEscaping:
     async def test_single_quote_value_escaped_and_matches(self) -> None:
         model = SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="ds",
             filters=["status = '{status}'"],
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         engine, tmp = await _engine_with(model)
         try:
@@ -528,12 +529,12 @@ class TestBraceLiterals:
         brace literal (Postgres-array-style) survives to the DB verbatim."""
         model = SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="ds",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="j", expression="'{1,2,3}'", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         )
         engine, tmp = await _engine_with(model)
         try:
@@ -543,36 +544,26 @@ class TestBraceLiterals:
         finally:
             tmp.cleanup()
 
-    async def test_placeholder_shaped_literal_in_variable_free_model_not_raised(
+    async def test_placeholder_shaped_literal_in_variable_free_model_is_refused(
         self,
     ) -> None:
-        """Empty-map contract: raise-on-missing applies only once a
-        variable is in play. A dataset with an {identifier}-shaped placeholder in
-        a string literal but NO variables anywhere (no query_variables, no
-        caller vars) treats it as a literal — it is NOT substituted and does NOT
-        raise 'Undefined variable'. `status = '{status}'` matches no seeded row,
-        so SUM is NULL; the point is that it executes cleanly (literal), and a
-        subsequent query that DOES supply a variable would raise on a missing
-        one (covered by TestMissingVariable)."""
+        """An ``{identifier}`` with no value is refused even when no variable is in play."""
         model = SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="ds",
             filters=["status = '{status}'"],
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         engine, tmp = await _engine_with(model)
         try:
-            resp = await engine.execute(
-                SlayerQuery.model_validate({"population": "orders", "metrics": [{"metric": "sum(orders.amount)"}]})
-            )
-            # No raise (literal, not a missing-variable error); no row has the
-            # literal status '{status}', so the aggregate is NULL.
-            assert resp.data[0]["orders.amount_sum"] is None
+            q = SlayerQuery.model_validate({"population": "orders", "metrics": [{"metric": "sum(orders.amount)"}]})
+            with pytest.raises(VariableError, match="Undefined variable 'status'"):
+                await engine.execute(q)
         finally:
             tmp.cleanup()
 
@@ -581,15 +572,15 @@ class TestBraceLiterals:
         model = SlayerDataset(
             name="floored",
             data_source="ds",
-            sql=(
+            source=(
                 "SELECT id, amount, '{{tag}}' AS tag_val "
                 "FROM orders WHERE amount >= {floor}"
             ),
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
                 DatasetField(name="tag_val", expression="tag_val", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         )
         engine, tmp = await _engine_with(model)
         try:
@@ -614,23 +605,23 @@ class TestCrossModelConsistency:
         # No declared reverse relationship: the orders → customers edge traverses both ways.
         customers = SlayerDataset(
             name="customers",
-            sql_table="customers",
+            source="customers",
             data_source="ds",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="name", expression="name", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         )
         orders = SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="ds",
             filters=["amount >= {floor}"],
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             relationships=[{"to": "customers", "from_columns": ["customer_id"], "to_columns": ["id"]}],
         )
         return [customers, orders]
@@ -712,23 +703,23 @@ class TestDeferredScope:
         """A {var} in a relationship-target dataset's field SQL binds the query's variable."""
         customers = SlayerDataset(
             name="customers",
-            sql_table="customers",
+            source="customers",
             data_source="ds",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="name", expression="name", datatype=DataType.STRING),
                 DatasetField(name="scaled", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="id * {mult}")]), datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         orders = SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="ds",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             relationships=[{"to": "customers", "from_columns": ["customer_id"], "to_columns": ["id"]}],
         )
         tmp = tempfile.TemporaryDirectory()
@@ -772,11 +763,11 @@ class TestInspectShowsTemplate:
         model = SlayerDataset(
             name="floored",
             data_source="ds",
-            sql="SELECT id, amount FROM orders WHERE amount >= {floor}",
+            source="SELECT id, amount FROM orders WHERE amount >= {floor}",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         engine, tmp = await _engine_with(model)
         try:
@@ -799,7 +790,7 @@ class TestInspectShowsTemplate:
 
 def _bind(*, template: str, variables: dict, dialect=None) -> str:
     """``template`` as a dataset filter, bound by the engine entry; returns the bound filter."""
-    model = SlayerDataset(name="m", sql_table="t", data_source="ds", filters=[template])
+    model = SlayerDataset(name="m", source="t", data_source="ds", filters=[template])
     out = _substitute_dataset_sql_surfaces(
         dataset=model, variables=variables, dialect=dialect or SqliteDialect()
     )
@@ -906,7 +897,7 @@ class TestSubstituteHelperScope:
         model = SlayerDataset(
             name="m",
             data_source="ds",
-            sql="SELECT * FROM t WHERE r = '{region}'",
+            source="SELECT * FROM t WHERE r = '{region}'",
             filters=["a >= {floor}"],
             fields=[
                 DatasetField(name="scaled", expression="amount * {mult}", datatype=DataType.FLOAT),
@@ -933,7 +924,7 @@ class TestSubstituteHelperScope:
             dialect=SqliteDialect(),
         )
         # The four Mode-A surfaces are substituted (hidden field included):
-        assert _literals(out.sql) == ["US"]
+        assert _literals(out.source_query()) == ["US"]
         assert len(out.filters) == 1
         assert _literals(out.filters[0]) == [5]
         assert _literals(_col(out, "scaled").definition_sql) == [2]
@@ -943,7 +934,7 @@ class TestSubstituteHelperScope:
         assert _literals(out.metrics[0].text) == [2]
         assert out.aggregations[0].expression == "SUM({expr}) * {mult}"
         # Input dataset is NOT mutated — every Mode-A surface stays templated:
-        assert model.sql == "SELECT * FROM t WHERE r = '{region}'"
+        assert model.source_query() == "SELECT * FROM t WHERE r = '{region}'"
         assert model.filters == ["a >= {floor}"]
         assert _col(model, "scaled").expression == "amount * {mult}"
         assert model.get_field("flt").filter == "r = '{region}'"
@@ -953,7 +944,7 @@ class TestSubstituteHelperScope:
 
         model = SlayerDataset(
             name="m",
-            sql_table="t",
+            source="t",
             data_source="ds",
             fields=[DatasetField(name="j", expression="json_extract(x, '$.a')", datatype=DataType.FLOAT)],
         )
@@ -968,7 +959,7 @@ class TestSubstituteHelperScope:
         model = SlayerDataset(
             name="m",
             data_source="ds",
-            sql="SELECT * FROM t WHERE region IN ({regions})",
+            source="SELECT * FROM t WHERE region IN ({regions})",
             filters=["region IN ({regions})"],
             fields=[
                 DatasetField(name="in_flag", expression=ExpressionObject(
@@ -984,7 +975,7 @@ class TestSubstituteHelperScope:
         out = _substitute_dataset_sql_surfaces(
             dataset=model, variables={"regions": ["US", "CA"]}, dialect=SqliteDialect()
         )
-        assert _in_values(out.sql) == ["US", "CA"]
+        assert _in_values(out.source_query()) == ["US", "CA"]
         assert len(out.filters) == 1
         assert _in_values(out.filters[0]) == ["US", "CA"]
         assert _in_values(_col(out, "in_flag").native_texts[0]) == ["US", "CA"]
@@ -998,7 +989,7 @@ class TestQueryFilterRegression:
     def _dataset(self) -> SlayerDataset:
         return SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="ds",
             fields=[
                 pk(),
@@ -1014,7 +1005,7 @@ class TestQueryFilterRegression:
             q = SlayerQuery.model_validate({
                 "population": "orders",
                 "metrics": [{"metric": "sum(orders.amount)"}],
-                "filter": ["orders.region = '{region}'"],
+                "filters": ["orders.region = '{region}'"],
                 "variables": {"region": "EU"},
             })
             resp = await engine.execute(q)
@@ -1028,7 +1019,7 @@ class TestQueryFilterRegression:
             q = SlayerQuery.model_validate({
                 "population": "orders",
                 "metrics": [{"metric": "sum(orders.amount)"}],
-                "filter": ["orders.status = '{status}'"],
+                "filters": ["orders.status = '{status}'"],
                 "variables": {"status": "O'Brien"},
             })
             resp = await engine.execute(q)
@@ -1049,14 +1040,14 @@ class TestModelImmutabilityAcrossExecutes:
         the shared cached object)."""
         model = SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="ds",
             filters=["region = '{region}'"],
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="region", expression="region", datatype=DataType.STRING),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         engine, tmp = await _engine_with(model)
         try:
@@ -1102,7 +1093,7 @@ class TestMissingVariablePerSurface:
     async def test_missing_var_in_column_sql_raises(self) -> None:
         model = SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="ds",
             fields=[
                 pk(),
@@ -1127,11 +1118,11 @@ class TestMissingVariablePerSurface:
         model = SlayerDataset(
             name="floored",
             data_source="ds",
-            sql="SELECT id, amount FROM orders WHERE amount >= {floor}",
+            source="SELECT id, amount FROM orders WHERE amount >= {floor}",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         engine, tmp = await _engine_with(model)
         try:
@@ -1157,14 +1148,14 @@ class TestGetResultColumnTypesDefaults:
         {} degradation."""
         model = SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="ds",
             query_variables={"mult": 2},
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
                 DatasetField(name="scaled", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="amount * {mult}")]), datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         engine, tmp = await _engine_with(model)
         try:
@@ -1179,7 +1170,7 @@ class TestGetResultColumnTypesDefaults:
         pre-existing degradation is preserved, not a raise)."""
         model = SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="ds",
             fields=[
                 pk(),
@@ -1200,7 +1191,7 @@ class TestGetResultColumnTypesDefaults:
         graceful-failure boundary so the public result is still {} (F1)."""
         model = SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="ds",
             query_variables={"mult": 2},  # 'floor' intentionally missing
             filters=["amount >= {floor}"],
@@ -1223,15 +1214,15 @@ class TestGetResultColumnTypesDefaults:
         returns real column types instead of the ``{}`` degradation."""
         model = SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="ds",
             query_variables={"regions": ["US", "CA"]},
             filters=["region IN ({regions})"],
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="region", expression="region", datatype=DataType.STRING),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         engine, tmp = await _engine_with(model)
         try:
@@ -1345,14 +1336,14 @@ class TestListModeAEndToEnd:
     def _dataset(self, **kw) -> SlayerDataset:
         return SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="ds",
             filters=["region IN ({regions})"],
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="region", expression="region", datatype=DataType.STRING),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             **kw,
         )
 
@@ -1450,7 +1441,7 @@ class TestListModeBEndToEnd:
     def _dataset(self) -> SlayerDataset:
         return SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="ds",
             fields=[
                 pk(),
@@ -1466,7 +1457,7 @@ class TestListModeBEndToEnd:
             q = SlayerQuery.model_validate({
                 "population": "orders",
                 "metrics": [{"metric": "sum(orders.amount)"}],
-                "filter": ["orders.region in ({regions})"],
+                "filters": ["orders.region in ({regions})"],
                 "variables": {"regions": ["US", "CA"]},
             })
             resp = await engine.execute(q)
@@ -1482,7 +1473,7 @@ class TestListModeBEndToEnd:
             q = SlayerQuery.model_validate({
                 "population": "orders",
                 "metrics": [{"metric": "sum(orders.amount)"}],
-                "filter": ["orders.region in ({regions})"],
+                "filters": ["orders.region in ({regions})"],
                 "variables": {"regions": ["EU"]},
             })
             resp = await engine.execute(q)
@@ -1496,7 +1487,7 @@ class TestListModeBEndToEnd:
             q = SlayerQuery.model_validate({
                 "population": "orders",
                 "metrics": [{"metric": "sum(orders.amount)"}],
-                "filter": ["orders.region not in ({regions})"],
+                "filters": ["orders.region not in ({regions})"],
                 "variables": {"regions": ["US"]},
             })
             resp = await engine.execute(q)
@@ -1513,7 +1504,7 @@ class TestListModeBEndToEnd:
             q = SlayerQuery.model_validate({
                 "population": "orders",
                 "metrics": [{"metric": "sum(orders.amount)"}],
-                "filter": ["orders.region in ({regions})"],
+                "filters": ["orders.region in ({regions})"],
                 "variables": {"regions": ["EU", "CA"]},
             })
             resp = await engine.execute(q, variables={"regions": ["US"]})
@@ -1529,7 +1520,7 @@ class TestListModeBEndToEnd:
             q = SlayerQuery.model_validate({
                 "population": "orders",
                 "metrics": [{"metric": "sum(orders.amount)"}],
-                "filter": ["orders.status in ({statuses})"],
+                "filters": ["orders.status in ({statuses})"],
                 "variables": {"statuses": ["O'Brien"]},
             })
             resp = await engine.execute(q)
@@ -1666,7 +1657,7 @@ class TestSubstituteModelSqlSurfacesDialect:
         return SlayerDataset(
             name="m",
             data_source="ds",
-            sql="SELECT * FROM t WHERE r = '{region}'",
+            source="SELECT * FROM t WHERE r = '{region}'",
             fields=[DatasetField(name="a", expression="amount", datatype=DataType.FLOAT)],
         )
 
@@ -1676,7 +1667,7 @@ class TestSubstituteModelSqlSurfacesDialect:
         out = _substitute_dataset_sql_surfaces(
             dataset=self._dataset(), variables={"region": "a\\'b"}, dialect=d,
         )
-        assert _literals(out.sql, dialect=d) == ["a\\'b"]
+        assert _literals(out.source_query(), dialect=d) == ["a\\'b"]
 
     def test_standard_dialect_value_roundtrips(self) -> None:
 
@@ -1684,7 +1675,7 @@ class TestSubstituteModelSqlSurfacesDialect:
             dataset=self._dataset(), variables={"region": "a\\'b"},
             dialect=SqliteDialect(),
         )
-        assert _literals(out.sql) == ["a\\'b"]
+        assert _literals(out.source_query()) == ["a\\'b"]
 
     def test_dialect_is_required(self) -> None:
 
@@ -1728,14 +1719,14 @@ class TestEngineDialectThreadingEndToEnd:
         )
         model = SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="ds",
             filters=["status = '{v}'"],
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         await storage.save_dataset(model)
         engine = SlayerQueryEngine(storage=storage)
@@ -1774,7 +1765,7 @@ class TestProbeModelDialectThreading:
         return SlayerDataset(
             name="m",
             data_source="ds",
-            sql="SELECT * FROM t WHERE r = '{region}'",
+            source="SELECT * FROM t WHERE r = '{region}'",
             query_variables={"region": "a\\'b"},
             fields=[DatasetField(name="a", expression="amount", datatype=DataType.FLOAT)],
         )
@@ -1783,12 +1774,12 @@ class TestProbeModelDialectThreading:
 
         d = MysqlDialect()
         out = _render_probe_dataset(self._template_dataset(), dialect=d)
-        assert _literals(out.sql, dialect=d) == ["a\\'b"]
+        assert _literals(out.source_query(), dialect=d) == ["a\\'b"]
 
     def test_probe_uses_standard_dialect(self) -> None:
 
         out = _render_probe_dataset(self._template_dataset(), dialect=SqliteDialect())
-        assert _literals(out.sql) == ["a\\'b"]
+        assert _literals(out.source_query()) == ["a\\'b"]
 
     def test_probe_dialect_required(self) -> None:
 
@@ -1833,13 +1824,13 @@ class TestModeBControlCharsEndToEnd:
     def _dataset(self) -> SlayerDataset:
         return SlayerDataset(
             name="t",
-            sql_table="t",
+            source="t",
             data_source="ds",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
 
     @pytest.mark.parametrize(
@@ -1854,7 +1845,7 @@ class TestModeBControlCharsEndToEnd:
             q = SlayerQuery.model_validate({
                 "population": "t",
                 "metrics": [{"metric": "sum(t.amount)"}],
-                "filter": ["t.status = '{v}'"],
+                "filters": ["t.status = '{v}'"],
                 "variables": {"v": value},
             })
             resp = await engine.execute(q)

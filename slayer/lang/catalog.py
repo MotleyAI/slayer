@@ -16,6 +16,8 @@ class CatalogMeasure(BaseModel):
     label: Optional[str] = None
     description: Optional[str] = None
     datatype: Optional[str] = None
+    #: Left out of listings, still queryable.
+    hidden: bool = False
 
 
 class CatalogField(BaseModel):

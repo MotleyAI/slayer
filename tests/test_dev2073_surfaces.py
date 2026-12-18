@@ -109,9 +109,9 @@ class TestWireCatalogListsNamedEdges:
 
 def _customers() -> SlayerDataset:
     return SlayerDataset(
-        name="customers", data_source=DS, sql_table="customers",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                 DatasetField(name="name", datatype=DataType.STRING)],
+        name="customers", data_source=DS, source="customers",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                 DatasetField(name="name", datatype=DataType.STRING)], primary_key=['id'],
     )
 
 

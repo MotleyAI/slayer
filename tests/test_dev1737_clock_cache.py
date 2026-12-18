@@ -46,7 +46,7 @@ def data_calls(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 def _q(filters: list[str], **kw) -> SlayerQuery:
     return SlayerQuery.model_validate({
-        "population": "orders", "metrics": [{"metric": "count(orders.*)", "alias": "n"}], "filter": filters, **kw,
+        "population": "orders", "metrics": [{"metric": "count(orders.*)", "alias": "n"}], "filters": filters, **kw,
     })
 
 
@@ -72,7 +72,7 @@ class TestClockBypass:
     async def test_clock_inside_a_stage_never_cached(self, engine, data_calls) -> None:
         inner = SlayerQuery.model_validate({
             "name": "recent_orders", "population": "orders", "dimensions": ["orders.status"],
-            "metrics": [{"metric": "count(orders.*)", "alias": "n"}], "filter": ["orders.created_at <= now()"],
+            "metrics": [{"metric": "count(orders.*)", "alias": "n"}], "filters": ["orders.created_at <= now()"],
         })
         outer = SlayerQuery.model_validate({"population": "recent_orders", "metrics": ["sum(recent_orders.n)"]})
         await engine.execute([inner, outer], cache=True)
@@ -97,7 +97,7 @@ class TestClockBypass:
         assert engine.cache_size == 1
 
         await engine.save_dataset(SlayerDataset(name="obs", source_queries=[SlayerQuery.model_validate({
-            **plain, "filter": ["orders.created_at <= now()"],
+            **plain, "filters": ["orders.created_at <= now()"],
         })]))
         clock.t += 200
         await engine.refresh()

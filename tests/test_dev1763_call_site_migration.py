@@ -67,10 +67,10 @@ from slayer.ir.planned import ValueSlot
 # ===========================================================================
 def _orders() -> SlayerDataset:
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source="test",
+        name="orders", source="orders", data_source="test",
         default_time_dimension="created_at",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.FLOAT),
             DatasetField(name="status", datatype=DataType.STRING),
             DatasetField(name="amount", datatype=DataType.FLOAT),
@@ -86,7 +86,7 @@ def _orders() -> SlayerDataset:
             # shifted-CTE WHERE path, which stringifies without a re-parse
             # (byte-parity risk register / Codex F15).
             DatasetField(name="MixedCol", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
         aggregations=[Aggregation(name="sum_sq", expression="SUM({value} * {value})")],
     )
@@ -94,25 +94,25 @@ def _orders() -> SlayerDataset:
 
 def _customers() -> SlayerDataset:
     return SlayerDataset(
-        name="customers", sql_table="customers", data_source="test",
+        name="customers", source="customers", data_source="test",
         fields=[
-            DatasetField(name="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", datatype=DataType.FLOAT),
             DatasetField(name="region_id", datatype=DataType.FLOAT),
             DatasetField(name="spend", datatype=DataType.FLOAT),
             DatasetField(name="deep_pop", expression="regions.population", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
     )
 
 
 def _regions() -> SlayerDataset:
     return SlayerDataset(
-        name="regions", sql_table="regions", data_source="test",
+        name="regions", source="regions", data_source="test",
         fields=[
-            DatasetField(name="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", datatype=DataType.FLOAT),
             DatasetField(name="population", datatype=DataType.FLOAT),
             DatasetField(name="tier", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -144,19 +144,19 @@ _FILTER_SHAPES = {
         population="orders",
         dimensions=[QueryDimension(field="status")],
         metrics=[QueryMetric(metric="count(*)")],
-        filter=["ifnull(disc, 0) > 1"],
+        filters=["ifnull(disc, 0) > 1"],
     ),
     "host_where_derived": SlayerQuery(
         population="orders",
         dimensions=[QueryDimension(field="status")],
         metrics=[QueryMetric(metric="count(*)")],
-        filter=["net > 5"],
+        filters=["net > 5"],
     ),
     "host_having_aggregate": SlayerQuery(
         population="orders",
         dimensions=[QueryDimension(field="status")],
         metrics=[QueryMetric(metric="sum(qty)", alias="q")],
-        filter=["sum(qty) > 5"],
+        filters=["sum(qty) > 5"],
     ),
     "shifted_cte_where": SlayerQuery(
         population="orders",
@@ -165,7 +165,7 @@ _FILTER_SHAPES = {
             QueryMetric(metric="sum(orders.amount)", alias="amt"),
             QueryMetric(metric="time_shift(sum(orders.amount), -1, 'month')", alias="prev"),
         ],
-        filter=["status = 'new'"],
+        filters=["status = 'new'"],
     ),
     "shifted_cte_where_mixed_case": SlayerQuery(
         population="orders",
@@ -174,7 +174,7 @@ _FILTER_SHAPES = {
             QueryMetric(metric="sum(orders.amount)", alias="amt"),
             QueryMetric(metric="time_shift(sum(orders.amount), -1, 'month')", alias="prev"),
         ],
-        filter=["orders.MixedCol > 5"],
+        filters=["orders.MixedCol > 5"],
     ),
 }
 

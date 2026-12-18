@@ -192,7 +192,7 @@ class TestGate:
         storage, base = await _store(tmp_path, backend=backend, legacy=["left"])
         assert (await upgrade_store(storage)).complete
         stored = _stored_datasource(backend=backend, base=base)
-        assert stored["version"] == RECORDED_DATASOURCE_VERSION
+        assert stored["version"] == CURRENT_VERSIONS["DatasourceConfig"]
         assert [(g["name"], g.get("renamed_from")) for g in stored["granularities"]] == [("left_granularity", "left")]
         await write_raw_store(backend=backend, base=base, datasources=[],
                               datasets=[query_backed_doc(name="late", stage=bucket_stage("left"))])

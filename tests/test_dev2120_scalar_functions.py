@@ -9,12 +9,15 @@ from slayer.core.enums import DataType
 from slayer.core.errors import SlayerError, UnknownFunctionError, UnsupportedServerFunctionError
 from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.models import DatasetField
+from slayer.core.query import SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine
-from slayer.sql.dialects import get_dialect
+from slayer.sql.dialects import SQLGLOT_NAMES, SqlDialect, dialect_for_ds_type, get_dialect
 from slayer.sql.dialects.base import ServerProfile
+from slayer.sql.render.value_expr import render_scalar_call
 from tests._dev2120_fixtures import (
     EXEC_BACKENDS,
     TIER1,
+    derived_type,
     emit_lib,
     lib_engine,
     lib_dataset,
@@ -32,7 +35,7 @@ async def engine(request):
 
 
 async def _value(engine: SlayerQueryEngine, expr: str, *, row: int = 1):
-    return lib_values(await engine.execute(lib_query(expr, filter=[f"lib.id = {row}"])))[row]
+    return lib_values(await engine.execute(lib_query(expr, filters=[f"lib.id = {row}"])))[row]
 
 
 async def _rejected(engine: SlayerQueryEngine, expr: str, *needles: str) -> str:
@@ -52,7 +55,7 @@ class TestPostgresMeaning:
     async def test_non_ascii_characters(self, engine: SlayerQueryEngine) -> None:
         resp = await engine.execute(lib_query({"field": "reverse(lib.s)", "alias": "v1"},
                                               {"field": "ascii(lib.s)", "alias": "v2"},
-                                              {"field": "left(lib.s, 1)", "alias": "v3"}, filter=["lib.id = 2"]))
+                                              {"field": "left(lib.s, 1)", "alias": "v3"}, filters=["lib.id = 2"]))
         row = resp.data[0]
         assert (row["v1"], int(row["v2"]), row["v3"]) == ("é€", 8364, "€")
 
@@ -63,19 +66,19 @@ class TestPostgresMeaning:
         resp = await engine.execute(lib_query({"field": "split_part(lib.s, '/', 2)", "alias": "v1"},
                                               {"field": "split_part(lib.s, '/', -1)", "alias": "v2"},
                                               {"field": "split_part(lib.s, '/', 9)", "alias": "v3"},
-                                              filter=["lib.id = 3"]))
+                                              filters=["lib.id = 3"]))
         row = resp.data[0]
         assert (row["v1"], row["v2"], row["v3"]) == ("b", "c", "")
 
     async def test_lpad_truncates(self, engine: SlayerQueryEngine) -> None:
-        values = lib_values(await engine.execute(lib_query("lpad(lib.s, 3, '0')", filter=["lib.id IN (1, 8)"])))
+        values = lib_values(await engine.execute(lib_query("lpad(lib.s, 3, '0')", filters=["lib.id IN (1, 8)"])))
         assert values == {1: "ABC", 8: "0ab"}
 
     async def test_concat_ws_skips_nulls(self, engine: SlayerQueryEngine) -> None:
         assert await _value(engine, "concat_ws('-', 'x', lib.p, 'z')", row=10) == "x-z"
 
     async def test_plain_text_containment(self, engine: SlayerQueryEngine) -> None:
-        assert lib_ids(await engine.execute(lib_query(filter=["contains(lib.tag, '5%')"]))) == {6}
+        assert lib_ids(await engine.execute(lib_query(filters=["contains(lib.tag, '5%')"]))) == {6}
 
     @pytest.mark.parametrize(("expr", "expected"), [
         ("div(7, 2)", 3), ("div(-7, 2)", -3), ("div(7, -2)", -3), ("div(-7, -2)", 3),
@@ -93,13 +96,94 @@ class TestPostgresMeaning:
         assert await _value(engine, "div(lib.i, lib.m)", row=3) is None
 
     async def test_asin_column_out_of_domain(self, engine: SlayerQueryEngine) -> None:
-        values = lib_values(await engine.execute(lib_query("asin(lib.x)", filter=["lib.id IN (1, 2)"])))
+        values = lib_values(await engine.execute(lib_query("asin(lib.x)", filters=["lib.id IN (1, 2)"])))
         assert values[2] is None
         assert float(values[1]) == pytest.approx(0.5235987755982989)
 
-    async def test_greatest_ignores_nulls_in_any_position(self, engine: SlayerQueryEngine) -> None:
-        values = lib_values(await engine.execute(lib_query("greatest(lib.a, lib.b, lib.c)", filter=["lib.id IN (1, 2, 3, 4)"])))
-        assert {k: (None if v is None else int(v)) for k, v in values.items()} == {1: 2, 2: 3, 3: 2, 4: None}
+
+def _ints(values: dict[int, object]) -> dict[int, object]:
+    return {k: (None if v is None else int(str(v))) for k, v in values.items()}
+
+
+class TestGreatestLeastNull:
+    """``(a, b, c)`` rows: 1 ``(NULL, 2, 1)``, 2 ``(3, NULL, 1)``, 3 ``(1, 2, NULL)``, 4 all NULL, 6 ``(-1, 0, 1)``."""
+
+    @pytest.mark.parametrize(("fn", "last"), [("greatest", 1), ("least", -1)])
+    async def test_null_in_any_position(self, engine: SlayerQueryEngine, fn: str, last: int) -> None:
+        values = lib_values(await engine.execute(lib_query(f"{fn}(lib.a, lib.b, lib.c)",
+                                                           filters=["lib.id IN (1, 2, 3, 4, 6)"])))
+        assert _ints(values) == {1: None, 2: None, 3: None, 4: None, 6: last}
+
+    async def test_a_null_result_is_not_counted(self, engine: SlayerQueryEngine) -> None:
+        resp = await engine.execute(SlayerQuery.model_validate({
+            "population": "lib", "metrics": [{"metric": "count(greatest(lib.a, lib.b))", "alias": "n"}],
+            "filters": ["lib.id IN (2, 3, 5, 7)"]}))
+        assert int(resp.data[0]["n"]) == 2, resp.sql
+
+    async def test_in_a_filter(self, engine: SlayerQueryEngine) -> None:
+        assert lib_ids(await engine.execute(lib_query(filters=["least(lib.a, lib.b) IS NULL"]))) == {1, 2, 4, 7, 8}
+
+    async def test_in_a_metric_argument(self, engine: SlayerQueryEngine) -> None:
+        resp = await engine.execute(SlayerQuery.model_validate({
+            "population": "lib", "dimensions": ["lib.id"],
+            "metrics": [{"metric": "max(greatest(lib.a, lib.b))", "alias": "g"}], "filters": ["lib.id IN (1, 3)"]}))
+        assert {int(r["lib.id"]): (None if r["g"] is None else int(r["g"])) for r in resp.data} == {1: None, 3: 2}
+
+    async def test_in_a_field_definition(self) -> None:
+        dataset = lib_dataset()
+        dataset.fields.append(DatasetField(name="gab", expression="greatest(a, b)", datatype=DataType.INTEGER))
+        for backend in EXEC_BACKENDS:
+            async with lib_engine(backend, datasets=[dataset]) as engine:
+                values = lib_values(await engine.execute(lib_query("lib.gab", filters=["lib.id IN (1, 3, 5)"])))
+            assert _ints(values) == {1: None, 3: 2, 5: 5}, backend
+
+
+class TestGreatestLeastKeepTheirType:
+    @pytest.mark.parametrize(("expr", "expected"), [
+        ("greatest(lib.d, lib.g)", DataType.DECIMAL), ("least(lib.d, lib.g)", DataType.DECIMAL),
+        ("greatest(lib.x, lib.y)", DataType.FLOAT), ("least(lib.x, lib.y)", DataType.FLOAT),
+        ("greatest(lib.a, lib.b)", DataType.INTEGER),
+        ("greatest(CAST(lib.ts AS DATE), DATE '2025-03-10')", DataType.DATE),
+        ("least(CAST(lib.ts AS DATE), lib.ts)", DataType.DATETIME),
+        ("greatest(TIME '10:00:00', TIME '11:00:00')", DataType.TIME),
+        ("least(lib.num_txt, 5)", DataType.FLOAT),
+    ])
+    @pytest.mark.parametrize("dialect", TIER1)
+    def test_logical_type(self, dialect: str, expr: str, expected: DataType | None) -> None:
+        assert derived_type(expr, dialect=dialect, decimal=("d", "g")) == expected
+
+
+#: Dialect class → how its native ``GREATEST`` / ``LEAST`` treat a NULL argument.
+NATIVE_PROPAGATES = {
+    "SqliteDialect": True, "MysqlDialect": True, "MariadbDialect": True, "SnowflakeDialect": True,
+    "BigqueryDialect": True, "TrinoDialect": True, "PrestoDialect": True, "AthenaDialect": True, "OracleDialect": True,
+    "PostgresDialect": False, "DuckdbDialect": False, "MotherDuckDialect": False, "ClickhouseDialect": False,
+    "TsqlDialect": False, "RedshiftDialect": False, "DatabricksDialect": False, "SparkDialect": False,
+}
+
+
+def _registered() -> list[SqlDialect]:
+    return [*(get_dialect(n) for n in SQLGLOT_NAMES), *(dialect_for_ds_type(t) for t in ("mariadb", "athena", "motherduck"))]
+
+
+def _flat(sql: str) -> str:
+    return " ".join(sql.upper().split())
+
+
+class TestEveryDialectPropagatesNull:
+    def test_every_registered_dialect_is_classified(self) -> None:
+        assert sorted(type(d).__name__ for d in _registered()) == sorted(NATIVE_PROPAGATES)
+
+    @pytest.mark.parametrize("fn", ["greatest", "least"])
+    @pytest.mark.parametrize("args", [("a", "b"), ("a", "b", "c")])
+    @pytest.mark.parametrize("dialect", _registered(), ids=lambda d: type(d).__name__)
+    def test_emitted_form(self, dialect: SqlDialect, fn: str, args: tuple[str, ...]) -> None:
+        name = ("MAX" if fn == "greatest" else "MIN") if dialect.sqlglot_name == "sqlite" else fn
+        native = f"{name}({', '.join(args)})"
+        null_check = " OR ".join(f"{a} IS NULL" for a in args)
+        expected = native if NATIVE_PROPAGATES[type(dialect).__name__] else f"CASE WHEN {null_check} THEN NULL ELSE {native} END"
+        node = render_scalar_call(name=fn, args=[exp.column(a) for a in args], dialect=dialect)
+        assert _flat(node.sql(dialect=dialect.sqlglot_name)) == _flat(expected)
 
 
 class TestLiteralOutOfDomain:
@@ -201,14 +285,11 @@ class TestVersionGating:
 
 
 class TestGreatestLeastLowering:
-    @pytest.mark.parametrize("dialect", ["sqlite", "mysql", "bigquery"])
-    async def test_null_propagating_engines_coalesce(self, dialect: str) -> None:
-        sql = await emit_lib(lib_query("greatest(lib.a, lib.b, lib.c)"), dialect=dialect)
-        assert "COALESCE(" in sql.upper(), sql
-
-    async def test_snowflake_ignores_nulls_natively(self) -> None:
-        sql = await emit_lib(lib_query("greatest(lib.a, lib.b, lib.c)"), dialect="snowflake")
-        assert "GREATEST_IGNORE_NULLS(" in sql.upper(), sql
+    @pytest.mark.parametrize("dialect", TIER1)
+    async def test_no_dialect_skips_nulls(self, dialect: str) -> None:
+        sql = (await emit_lib(lib_query("greatest(lib.a, lib.b, lib.c)"), dialect=dialect)).upper()
+        assert "COALESCE(" not in sql, sql
+        assert "IGNORE_NULLS" not in sql, sql
 
 
 class TestLogLowering:
@@ -276,7 +357,7 @@ class TestFloorDivisionHint:
         query = lib_query("i // m")
         with pytest.raises(ValueError, match=r"div\(a, b\)"):
             await engine.execute(query)
-        values = lib_values(await engine.execute(lib_query("div(lib.i, lib.m)", filter=["lib.id = 1"])))
+        values = lib_values(await engine.execute(lib_query("div(lib.i, lib.m)", filters=["lib.id = 1"])))
         assert int(values[1]) == 3
 
 

@@ -41,11 +41,11 @@ async def storage() -> AsyncIterator[StorageBackend]:
             DatasourceConfig(name="mydb", type="sqlite", database=":memory:")
         )
         await s.save_dataset(SlayerDataset(
-            name="orders", sql_table="orders", data_source="mydb",
+            name="orders", source="orders", data_source="mydb",
             fields=[
-                DatasetField(name="id", expression="id", primary_key=True),
+                DatasetField(name="id", expression="id"),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         ))
         yield s
     finally:
@@ -61,11 +61,11 @@ def yaml_storage() -> Generator[YAMLStorage, None, None]:
             DatasourceConfig(name="mydb", type="sqlite", database=":memory:")
         ))
         asyncio.run(s.save_dataset(SlayerDataset(
-            name="orders", sql_table="orders", data_source="mydb",
+            name="orders", source="orders", data_source="mydb",
             fields=[
-                DatasetField(name="id", expression="id", primary_key=True),
+                DatasetField(name="id", expression="id"),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )))
         yield s
     finally:

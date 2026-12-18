@@ -21,7 +21,7 @@ from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
 
 
 def _m(name: str, cols: list[str], relationships: list[DatasetRelationship] | None = None) -> SlayerDataset:
-    return SlayerDataset(name=name, data_source="ds", sql_table=name,
+    return SlayerDataset(name=name, data_source="ds", source=name,
                        fields=[DatasetField(name=c) for c in cols], relationships=relationships or [])
 
 

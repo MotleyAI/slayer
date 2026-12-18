@@ -95,17 +95,17 @@ def funds_dataset() -> SlayerDataset:
     """Mirrors the ``exchange_traded_funds.funds`` shape from the original repros."""
     return SlayerDataset(
         name="funds",
-        sql_table="funds",
+        source="funds",
         data_source="test",
         default_time_dimension="created_at",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="geozone", expression="geozone", datatype=DataType.STRING),
             DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
             DatasetField(name="expensenet", expression="expensenet", datatype=DataType.FLOAT),
             DatasetField(name="benchmarkexp", expression="benchmarkexp", datatype=DataType.FLOAT),
             DatasetField(name="average_daily_value_traded_3m", expression="adv3m", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -114,18 +114,18 @@ def orders_dataset() -> SlayerDataset:
     """Generic orders dataset used by edge-case tests."""
     return SlayerDataset(
         name="orders",
-        sql_table="public.orders",
+        source="public.orders",
         data_source="test",
         default_time_dimension="created_at",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
             DatasetField(name="region", expression="region", datatype=DataType.STRING),
             DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
             DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
             DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT),
             DatasetField(name="quantity", expression="quantity", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -144,14 +144,14 @@ async def orders_customers_engine(tmp_path):
     storage = YAMLStorage(base_dir=str(tmp_path))
     await _save_test_datasource(storage)
     await storage.save_dataset(SlayerDataset(
-        name="customers", sql_table="customers", data_source="test",
+        name="customers", source="customers", data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="revenue", expression="lifetime_revenue", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     ))
     orders = SlayerDataset(
-        name="orders", sql_table="orders", data_source="test",
+        name="orders", source="orders", data_source="test",
         default_time_dimension="created_at",
         fields=[
             pk(),
@@ -538,7 +538,7 @@ class TestResponseAttributesAlignment:
                 granularity=TimeGranularity.MONTH,
             )],
             metrics=[QueryMetric(metric="sum(orders.revenue)", alias="total")],
-            filter=["change(sum(orders.revenue)) > 0"],
+            filters=["change(sum(orders.revenue)) > 0"],
         )
         resp = await engine.execute(query=query, dry_run=True)
         all_attr_keys = set(resp.attributes.dimensions) | set(resp.attributes.metrics)
@@ -613,7 +613,7 @@ class TestEdgeCases:
                 granularity=TimeGranularity.MONTH,
             )],
             metrics=[QueryMetric(metric="sum(orders.revenue)", alias="total")],
-            filter=["change(sum(orders.revenue)) > 0"],
+            filters=["change(sum(orders.revenue)) > 0"],
         )
         sql = await _generate(query, orders_dataset)
         outer_cols = _outer_select_columns(sql)
@@ -857,7 +857,7 @@ class TestProvenance:
             dimensions=[QueryDimension(field="orders.status")],
             metrics=[QueryMetric(metric="sum(orders.revenue)", alias="total")],
             order=[OrderItem.model_validate({"field": "sum(orders.quantity)", "direction": "desc"})],
-            filter=["change(sum(orders.revenue)) > 0"],
+            filters=["change(sum(orders.revenue)) > 0"],
             time_dimensions=[TimeDimension(
                 field="orders.created_at",
                 granularity=TimeGranularity.MONTH,
@@ -1051,7 +1051,7 @@ class TestWrapperLayering:
                 granularity=TimeGranularity.MONTH,
             )],
             metrics=[QueryMetric(metric="sum(orders.revenue)", alias="total")],
-            filter=["change(sum(orders.revenue)) > 0"],
+            filters=["change(sum(orders.revenue)) > 0"],
             order=[OrderItem(field="sum(orders.revenue)", direction="desc")],
             limit=5,
         )

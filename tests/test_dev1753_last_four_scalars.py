@@ -4,14 +4,12 @@ Closes the parser/binder allowlist divergence pinned by
 ``tests/test_dev1744_value_expr.py::TestParserAndBinderScalarSetsAgree``. After
 this change ``SCALAR_PASSTHROUGH - SCALAR_FUNCTIONS == set()``.
 
-Ratified decisions (decision trail, git history):
-* ``greatest`` / ``least`` — ignore NULL arguments on every backend: a
-  NULL-propagating form (SQLite scalar ``MAX`` / ``MIN``, MySQL, ClickHouse,
-  BigQuery) takes one ``COALESCE`` per argument, Snowflake ``..._IGNORE_NULLS``.
+* ``greatest`` / ``least`` — NULL when any argument is NULL: native where the engine propagates NULL,
+  else ``CASE WHEN a IS NULL OR … THEN NULL ELSE GREATEST(…) END``.
 * ``trunc`` — 1-arg only; the 2-arg form silently drops the digits on SQLite.
 * ``mod`` — routed through the ``%`` composer so complex operands are
   parenthesised correctly; a raw ``exp.Mod`` mis-groups ``mod(a+b, c)``.
-* 2-arg strip form of ``ltrim`` / ``rtrim`` stays OUT (deferred to DEV-1793).
+* 2-arg strip form of ``ltrim`` / ``rtrim`` stays OUT.
 """
 
 from __future__ import annotations
@@ -99,8 +97,7 @@ class TestArityBoundaries:
             assert check_scalar_arity(name=name, argc=5) is None, name
 
     def test_ltrim_rtrim_stay_one_arg(self) -> None:
-        """DEV-1793 deferral guard: a 2-arg strip form must still be rejected so
-        a later widen is a deliberate edit, not a silent drift."""
+        """A 2-arg strip form must still be rejected so a later widen is a deliberate edit, not a silent drift."""
         assert SCALAR_FUNCTION_ARITY["ltrim"] == (1, 1)
         assert SCALAR_FUNCTION_ARITY["rtrim"] == (1, 1)
         assert check_scalar_arity(name="ltrim", argc=2) is not None
@@ -112,29 +109,30 @@ class TestArityBoundaries:
 # ===========================================================================
 
 
+_CASE = "CASE WHEN a IS NULL OR b IS NULL THEN NULL ELSE {}(a, b) END"
 _GREATEST_EXPECTED = {
-    "sqlite": "MAX(COALESCE(a, b), COALESCE(b, a))",
-    "postgres": "GREATEST(a, b)",
-    "duckdb": "GREATEST(a, b)",
-    "mysql": "GREATEST(COALESCE(a, b), COALESCE(b, a))",
-    "mariadb": "GREATEST(COALESCE(a, b), COALESCE(b, a))",
-    "clickhouse": "greatest(COALESCE(a, b), COALESCE(b, a))",
-    "tsql": "GREATEST(a, b)",
-    "trino": "GREATEST(COALESCE(a, b), COALESCE(b, a))",
-    "snowflake": "GREATEST_IGNORE_NULLS(a, b)",
-    "bigquery": "GREATEST(COALESCE(a, b), COALESCE(b, a))",
+    "sqlite": "MAX(a, b)",
+    "postgres": _CASE.format("GREATEST"),
+    "duckdb": _CASE.format("GREATEST"),
+    "mysql": "GREATEST(a, b)",
+    "mariadb": "GREATEST(a, b)",
+    "clickhouse": _CASE.format("GREATEST"),
+    "tsql": _CASE.format("GREATEST"),
+    "trino": "GREATEST(a, b)",
+    "snowflake": "GREATEST(a, b)",
+    "bigquery": "GREATEST(a, b)",
 }
 _LEAST_EXPECTED = {
-    "sqlite": "MIN(COALESCE(a, b), COALESCE(b, a))",
-    "postgres": "LEAST(a, b)",
-    "duckdb": "LEAST(a, b)",
-    "mysql": "LEAST(COALESCE(a, b), COALESCE(b, a))",
-    "mariadb": "LEAST(COALESCE(a, b), COALESCE(b, a))",
-    "clickhouse": "least(COALESCE(a, b), COALESCE(b, a))",
-    "tsql": "LEAST(a, b)",
-    "trino": "LEAST(COALESCE(a, b), COALESCE(b, a))",
-    "snowflake": "LEAST_IGNORE_NULLS(a, b)",
-    "bigquery": "LEAST(COALESCE(a, b), COALESCE(b, a))",
+    "sqlite": "MIN(a, b)",
+    "postgres": _CASE.format("LEAST"),
+    "duckdb": _CASE.format("LEAST"),
+    "mysql": "LEAST(a, b)",
+    "mariadb": "LEAST(a, b)",
+    "clickhouse": _CASE.format("LEAST"),
+    "tsql": _CASE.format("LEAST"),
+    "trino": "LEAST(a, b)",
+    "snowflake": "LEAST(a, b)",
+    "bigquery": "LEAST(a, b)",
 }
 _TRUNC_EXPECTED = {
     "sqlite": "TRUNC(x)",
@@ -155,12 +153,12 @@ class TestPerDialectEmission:
     @pytest.mark.parametrize("dialect", TIER1)
     def test_greatest(self, dialect) -> None:
         args = [exp.column("a"), exp.column("b")]
-        assert _emit("greatest", args, dialect) == _GREATEST_EXPECTED[dialect]
+        assert _emit("greatest", args, dialect).upper() == _GREATEST_EXPECTED[dialect].upper()
 
     @pytest.mark.parametrize("dialect", TIER1)
     def test_least(self, dialect) -> None:
         args = [exp.column("a"), exp.column("b")]
-        assert _emit("least", args, dialect) == _LEAST_EXPECTED[dialect]
+        assert _emit("least", args, dialect).upper() == _LEAST_EXPECTED[dialect].upper()
 
     @pytest.mark.parametrize("dialect", TIER1)
     def test_trunc(self, dialect) -> None:
@@ -267,14 +265,14 @@ async def _engine(base_dir: str, *, dialect: str = "sqlite") -> SlayerQueryEngin
     )
     await storage.save_dataset(
         SlayerDataset(
-            name="orders", sql_table="orders", data_source="prod",
+            name="orders", source="orders", data_source="prod",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="status", datatype=DataType.STRING),
                 DatasetField(name="amount", datatype=DataType.FLOAT),
                 DatasetField(name="disc", datatype=DataType.FLOAT),
                 DatasetField(name="qty", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
     )
     return SlayerQueryEngine(storage=storage)
@@ -299,7 +297,7 @@ class TestEndToEndBinding:
                     population="orders",
                     dimensions=[QueryDimension(field="orders.status")],
                     metrics=[QueryMetric(metric="count(orders.*)", alias="n")],
-                    filter=[predicate],
+                    filters=[predicate],
                 ),
                 dry_run=True,
             )
@@ -312,7 +310,7 @@ class TestEndToEndBinding:
             SlayerQuery(
                 population="orders",
                 metrics=[QueryMetric(metric="count(orders.*)", alias="n")],
-                filter=["mod(orders.amount + orders.qty, 3) == 0"],
+                filters=["mod(orders.amount + orders.qty, 3) == 0"],
             )
         )
         assert resp.data[0]["n"] == 2
@@ -331,16 +329,15 @@ class TestEndToEndBinding:
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="count(orders.*)", alias="n")],
-            filter=[predicate],
+            filters=[predicate],
         )
         with pytest.raises(ValueError, match=func):
             await engine.execute(query, dry_run=True)
 
 
 class TestGreatestLeastNullSemanticsSqlite:
-    """Witnessed live on SQLite (the default store): NULL arguments are ignored, NULL only
-    when every argument is NULL. Grouped by ``id`` so each aggregate is over one row,
-    isolating the scalar's NULL behavior."""
+    """Witnessed live on SQLite (the default store): NULL when any argument is NULL. Grouped by ``id`` so each
+    aggregate is over one row, isolating the scalar's NULL behavior."""
 
     async def _values(self, engine, expression):
         resp = await engine.execute(
@@ -352,10 +349,10 @@ class TestGreatestLeastNullSemanticsSqlite:
         )
         return {int(r["orders.id"]): r["g"] for r in resp.data}
 
-    async def test_greatest_ignores_null(self, engine) -> None:
+    async def test_greatest_is_null_on_a_null_argument(self, engine) -> None:
         got = await self._values(engine, "greatest(max(orders.amount), max(orders.disc))")
-        assert got == {1: 10.0, 2: 20.0, 3: 30.0, 4: None}
+        assert got == {1: None, 2: 20.0, 3: None, 4: None}
 
-    async def test_least_ignores_null(self, engine) -> None:
+    async def test_least_is_null_on_a_null_argument(self, engine) -> None:
         got = await self._values(engine, "least(max(orders.amount), max(orders.disc))")
-        assert got == {1: 10.0, 2: 5.0, 3: 30.0, 4: None}
+        assert got == {1: None, 2: 5.0, 3: None, 4: None}

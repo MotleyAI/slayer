@@ -24,20 +24,23 @@ from slayer.osi.exporter import export_osi
 from slayer.storage.base import StorageBackend
 from tests._dev1737_fixtures import TableSpec, seed_backend
 from tests._dev2243_fixtures import (
-    CORPUS, DS, SALES, STORAGES, dataset, document_text, error, field, importer_module, make_storage, metric,
+    DS, SALES, STORAGES, dataset, document_text, error, field, importer_module, make_storage, metric,
     relationship, upstream_validate,
 )
 from tests._dev2277_fixtures import SEED_TABLES
 from tests._engine_helpers import owned_query_engine
 from tests._osi_export_fixtures import BASIC_METRICS, DATASOURCE as EXPORT_DS, EXPORT_DDL, customers, orders, \
     orders_fields
+from tests._ossie_gate import corpus_root
 
-EXAMPLES = CORPUS / "examples"
+EXAMPLES = corpus_root() / "examples"
 SHOP_EXAMPLE = Path(__file__).parent.parent / "docs" / "examples" / "13_osi_import" / "shop.osi.yaml"
-CORE_EXAMPLES = ["flights.semantic_model.yaml", "minimal.json", "minimal.yaml", "renamed_fields.yaml",
-                 "sap_business_partner.semantic_model.yaml", "tpcds_semantic_model.yaml"]
-ONTOLOGY_EXAMPLES = ["flights.yaml", "flights.ontology.yaml", "flights.mapping.yaml",
-                     "sap_business_partner.ontology.yaml", "sap_business_partner.mapping.yaml", "foaf_owl_import.yaml"]
+CORE_EXAMPLES = ["dataset_sources.yaml", "flights.semantic_model.yaml", "minimal.json", "minimal.yaml",
+                 "people.semantic_model.yaml", "renamed_fields.yaml", "sap_business_partner.semantic_model.yaml",
+                 "tpcds_semantic_model.yaml"]
+ONTOLOGY_EXAMPLES = ["flights.yaml", "flights.ontology.yaml", "flights.mapping.yaml", "people.ontology.yaml",
+                     "people.mapping.yaml", "sap_business_partner.ontology.yaml", "sap_business_partner.mapping.yaml",
+                     "foaf_owl_import.yaml"]
 
 RENAMED_DDL = [
     "CREATE SCHEMA public",
@@ -399,6 +402,19 @@ async def test_unqualified_legacy_metrics_are_qualified(tmp_path: Path, declared
         assert await scalar(engine, {"metrics": ["total_amount"]}, "total_amount") == pytest.approx(650.0)
         assert rewritten(result, name="total_amount", qualified="orders.amount")
         assert not [e for e in kinds(result, "not_evaluable") if mentions(e, "total_amount")]
+
+
+async def test_a_legacy_metric_written_only_in_ossie_sql_2026_is_qualified(tmp_path: Path) -> None:
+    metric = {"name": "total_amount",
+              "expression": {"nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "SUM(amount)"}]}}
+    model = {"name": "a", "datasets": [{"name": "orders", "source": "orders",
+                                        "fields": [legacy_field("order_id"), legacy_field("amount")]}],
+             "metrics": [metric]}
+    wrapper = {"version": "0.2.0.dev0", "semantic_model": [model]}
+    async with seeded(tmp_path) as engine:
+        result = await run_import(engine.storage, write_yaml(tmp_path / "legacy.yaml", wrapper), engine=engine)
+        assert await scalar(engine, {"metrics": ["total_amount"]}, "total_amount") == pytest.approx(650.0)
+    assert not [e for e in kinds(result, "not_evaluable") if mentions(e, "total_amount")]
 
 
 @pytest.mark.parametrize(("sql", "offender"), [
@@ -876,11 +892,11 @@ MEMORY_QUERY = {"population": "orders", "metrics": ["orders.total_revenue"]}
 def converted_1x() -> list[SlayerDataset]:
     """The standalone datasets a 1.x import stored from ``sales``, plus SLayer-only additions made since."""
     orders_1x = SlayerDataset(
-        name="orders", sql_table="orders", data_source=DS, meta=_DOC_META,
-        fields=[DatasetField(name="order_id", primary_key=True), DatasetField(name="customer_id"),
+        name="orders", source="orders", data_source=DS, meta=_DOC_META,
+        fields=[DatasetField(name="order_id"), DatasetField(name="customer_id"),
                 DatasetField(name="amount", datatype=DataType.FLOAT,
                              format=NumberFormat(type=NumberFormatType.CURRENCY, precision=2)),
-                DatasetField(name="status", allowed_aggregations=["count"])],
+                DatasetField(name="status", allowed_aggregations=["count"])], primary_key=['order_id'],
         metrics=[DatasetMetric(name="total_revenue", expression="sum(amount)"),
                  DatasetMetric(name="revenue_per_customer",
                                expression="sum(amount) / count_distinct(customers.customer_id)",
@@ -891,8 +907,8 @@ def converted_1x() -> list[SlayerDataset]:
                                            cardinality=RelationshipCardinality.MANY_TO_ONE)],
     )
     customers_1x = SlayerDataset(
-        name="customers", sql_table="customers", data_source=DS, meta=_DOC_META,
-        fields=[DatasetField(name="customer_id", primary_key=True), DatasetField(name="region")],
+        name="customers", source="customers", data_source=DS, meta=_DOC_META,
+        fields=[DatasetField(name="customer_id"), DatasetField(name="region")], primary_key=['customer_id'],
     )
     return [customers_1x, orders_1x]
 
@@ -964,6 +980,26 @@ async def test_reimport_carries_slayer_only_content_into_slayer_entries(legacy_1
     assert "max_amount" in {m.name for m in orders_ds.metrics}
     assert await scalar(legacy_1x, {"population": "orders", "metrics": ["orders.max_amount"]},
                         "orders.max_amount") == pytest.approx(300.0)
+
+
+async def test_reimport_carries_a_hidden_flag_into_core(legacy_1x: SlayerQueryEngine, tmp_path: Path) -> None:
+    storage = legacy_1x.storage
+    orders_1x = await storage.get_dataset("orders", data_source=DS)
+    assert orders_1x is not None
+    customer_id = orders_1x.get_field("customer_id")
+    assert customer_id is not None
+    customer_id.hidden = True
+    await storage.save_dataset(orders_1x)
+    await _reimport(legacy_1x, tmp_path)
+    orders_ds = await storage.get_dataset("orders", data_source=DS)
+    assert orders_ds is not None
+    reread = orders_ds.get_field("customer_id")
+    assert reread is not None
+    assert reread.hidden is True
+    doc = yaml.safe_load(await storage.get_semantic_model_text("sales", DS) or "")
+    [orders_doc] = [d for d in doc["datasets"] if d["name"] == "orders"]
+    [stored] = [f for f in orders_doc["fields"] if f["name"] == "customer_id"]
+    assert stored["extended_metadata"] == {"hidden": True}
 
 
 async def test_reimport_lists_content_naming_undeclared_entities(legacy_1x: SlayerQueryEngine, tmp_path: Path) -> None:

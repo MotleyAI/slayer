@@ -30,6 +30,7 @@ from testcontainers.trino import TrinoContainer
 from slayer.core.models import DatasourceConfig
 from slayer.database import engine_factory
 from tests._engine_helpers import disposable_engine
+from tests.integration._container_memory import TRINO_MEMORY
 from tests._ossie_gate import unavailable
 from tests._ossie_gate_fixtures import Placement, gate_schemas, run_token, seed_statements
 
@@ -185,7 +186,7 @@ def trino_provider() -> Generator[ServerProvider]:
     _require_docker("trino")
     token = run_token()
     schema = f"gate_{token}"
-    with TrinoContainer("trinodb/trino:483", container_start_timeout=180) as container:
+    with TrinoContainer("trinodb/trino:483", container_start_timeout=180, mem_limit=TRINO_MEMORY) as container:
         host, port = container.get_container_host_ip(), int(container.get_exposed_port(8080))
 
         def execute(statements: Sequence[str]) -> None:

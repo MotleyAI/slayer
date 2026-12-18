@@ -34,7 +34,7 @@ class TestFieldMaskRestrictsPopulation:
         # aggregate is then computed over the passing rows only.
         by = rows_by(await exec_engine.execute(q(
             dimensions=["orders.region", "orders.city"],
-            filter=["orders.status = 'ok'"],
+            filters=["orders.status = 'ok'"],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")],
         )), "orders.region", "orders.city")
         expected = {**CITY_TOTAL, ("South", "CityC"): 25.0}
@@ -47,7 +47,7 @@ class TestFieldMaskRestrictsPopulation:
         # South's region total drops from 50 to 25 (the hold row is gone).
         by = rows_by(await exec_engine.execute(q(
             dimensions=["orders.region", "orders.city"],
-            filter=["orders.status = 'ok'"],
+            filters=["orders.status = 'ok'"],
             metrics=[QueryMetric(metric="sum(orders.amount, partition_by=orders.region)", alias="part")],
         )), "orders.region", "orders.city")
         ok_region_total = {"North": 100.0, "South": 25.0, None: 60.0}
@@ -65,7 +65,7 @@ class TestFieldMaskRestrictsPopulation:
         ))).data}
         filtered = {_bucket_key(r): r for r in (await exec_engine.execute(q(
             dimensions=["orders.region"], time_dimensions=month_td(),
-            filter=["orders.status = 'ok'"], metrics=[win],
+            filters=["orders.status = 'ok'"], metrics=[win],
         ))).data}
         for key, row in filtered.items():
             assert float(row["w"]) <= float(unfiltered[key]["w"]) + 1e-9
@@ -85,7 +85,7 @@ class TestFieldMaskRestrictsPopulation:
             dimensions=["customers.tier"], metrics=[total],
         ))).data
         filtered = (await exec_engine.execute(q(
-            dimensions=["customers.tier"], filter=["orders.channel = 'app'"], metrics=[total],
+            dimensions=["customers.tier"], filters=["orders.channel = 'app'"], metrics=[total],
         ))).data
         assert all(float(r["total"]) == pytest.approx(350.0) for r in unfiltered)
         assert filtered
@@ -99,7 +99,7 @@ class TestFieldWinsTieBreak:
         # population — North drops CityB (40) and its NULL-city row, leaving 30.
         by = rows_by(await exec_engine.execute(q(
             dimensions=["orders.region", "orders.city"],
-            filter=["orders.city != 'CityB'"],
+            filters=["orders.city != 'CityB'"],
             metrics=[QueryMetric(metric="sum(orders.amount, partition_by=orders.region)", alias="part")],
         )), "orders.region", "orders.city")
         assert float(by[("North", "CityA")]["part"]) == pytest.approx(30.0)
@@ -112,7 +112,7 @@ class TestMeasureFilterKeepsGrandTotal:
         # cells and the grand total keeps its unfiltered value.
         by = rows_by(await exec_engine.execute(q(
             dimensions=["orders.region", "orders.city", {"field": BAND35, "alias": "band"}],
-            filter=["sum(orders.amount, partition_by=orders.city) > 45"],
+            filters=["sum(orders.amount, partition_by=orders.city) > 45"],
             metrics=[
                 QueryMetric(metric="sum(orders.amount)", alias="s"),
                 QueryMetric(metric="sum(orders.amount, partition_by=[])", alias="grand"),
@@ -130,7 +130,7 @@ class TestMeasureMaskPrunesCellsOnly:
     async def test_surviving_cells_keep_their_values(self, exec_engine) -> None:
         by = rows_by(await exec_engine.execute(q(
             dimensions=["orders.region"],
-            filter=["sum(orders.amount) > 55"],
+            filters=["sum(orders.amount) > 55"],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")],
         )), "orders.region")
         expected = {k: v for k, v in REGION_TOTAL.items() if v > 55}
@@ -144,7 +144,7 @@ class TestHiddenPositionsAddNoColumns:
         resp = await exec_engine.execute(q(
             dimensions=["orders.region"],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")],
-            filter=["count(orders.*) > 0"],
+            filters=["count(orders.*) > 0"],
             order=[{"field": "max(orders.amount)", "direction": "desc"}],
         ))
         assert resp.columns == ["orders.region", "s"]

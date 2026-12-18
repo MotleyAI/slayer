@@ -61,39 +61,39 @@ ORDER_TOTALS_SQL = "SELECT customer_id, SUM(amount) AS total FROM orders GROUP B
 def rls_datasets(*, data_source: str = "test") -> list[SlayerDataset]:
     """``regions`` ← ``customers`` ← ``orders`` ← ``items``, plus a sql-mode ``order_totals``."""
     return [
-        SlayerDataset(name="regions", sql_table="regions", data_source=data_source, fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        SlayerDataset(name="regions", source="regions", data_source=data_source, fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING),
-        ]),
-        SlayerDataset(name="customers", sql_table="customers", data_source=data_source, fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        ], primary_key=['id']),
+        SlayerDataset(name="customers", source="customers", data_source=data_source, fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING),
             DatasetField(name="region_id", datatype=DataType.INTEGER),
             DatasetField(name=TENANT, datatype=DataType.STRING),
-        ], relationships=[
+        ], primary_key=['id'], relationships=[
             DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"]),
             DatasetRelationship(to="orders", from_columns=["id"], to_columns=["customer_id"]),
         ]),
-        SlayerDataset(name="orders", sql_table="orders", data_source=data_source,
+        SlayerDataset(name="orders", source="orders", data_source=data_source,
                     default_time_dimension="created_at", fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="status", datatype=DataType.STRING),
             DatasetField(name="amount", datatype=DataType.FLOAT),
             DatasetField(name="created_at", datatype=DataType.DATETIME),
             DatasetField(name=TENANT, datatype=DataType.STRING),
             DatasetField(name="tags", datatype=DataType.ARRAY, element_type=DataType.STRING),
-        ]),
-        SlayerDataset(name="items", sql_table="items", data_source=data_source, fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        ], primary_key=['id']),
+        SlayerDataset(name="items", source="items", data_source=data_source, fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="order_id", datatype=DataType.INTEGER),
             DatasetField(name="qty", datatype=DataType.FLOAT),
             DatasetField(name=TENANT, datatype=DataType.STRING),
-        ], relationships=[DatasetRelationship(to="orders", from_columns=["order_id"], to_columns=["id"])]),
-        SlayerDataset(name="order_totals", sql=ORDER_TOTALS_SQL, data_source=data_source, fields=[
-            DatasetField(name="customer_id", datatype=DataType.INTEGER, primary_key=True),
+        ], primary_key=['id'], relationships=[DatasetRelationship(to="orders", from_columns=["order_id"], to_columns=["id"])]),
+        SlayerDataset(name="order_totals", source=ORDER_TOTALS_SQL, data_source=data_source, fields=[
+            DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="total", datatype=DataType.FLOAT),
-        ]),
+        ], primary_key=['customer_id']),
     ]
 
 

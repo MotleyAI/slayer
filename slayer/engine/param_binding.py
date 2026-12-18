@@ -40,6 +40,7 @@ from slayer.core.models import (
     Aggregation,
     SlayerDataset,
     aggregation_definition,
+    builtin_semantics,
     rendered_expression,
     reserved_window_param_message,
 )
@@ -52,10 +53,10 @@ from slayer.ir.prebound import walk_key_path
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.sql.field_expansion import (
     raise_if_legacy_split_alias,
-    reference_sites,
     root_scope_field_ids,
 )
-from slayer.sql.dialects import get_dialect
+from slayer.sql.root_scope import reference_sites
+from slayer.sql.dialects import dialect_for_ds_type, get_dialect
 from slayer.sql.reserved_keywords import prequote_reserved_identifiers
 from slayer.sql.sql_template import SqlTemplateError, sql_template
 
@@ -190,13 +191,29 @@ def _reads(
     *, agg: str, definition: Optional[Aggregation], bundle: ResolvedSourceBundle,
 ) -> frozenset[str]:
     """The parameters ``agg`` reads, its expression parsed (an invalid one fails here)."""
+    return frozenset(_ordered_reads(agg=agg, definition=definition, dialect=bundle.dialect))
+
+
+def _ordered_reads(*, agg: str, definition: Optional[Aggregation], dialect: str) -> Tuple[str, ...]:
+    """The names ``agg`` reads in the order each first appears: a built-in builder's own parameters, else its
+    expression's placeholders on ``dialect``."""
     expression = rendered_expression(agg=agg, definition=definition)
     if expression is None:
-        return frozenset(BUILTIN_AGGREGATION_PARAM_ORDER.get(agg, ()))
+        return tuple(BUILTIN_AGGREGATION_PARAM_ORDER.get(agg, ()))
     try:
-        return sql_template(text=expression, dialect=bundle.dialect).placeholder_names
+        return sql_template(text=expression, dialect=dialect).ordered_placeholder_names
     except SqlTemplateError as e:
         raise SqlTemplateError(f"Aggregation '{agg}': {e}") from e
+
+
+def aggregation_parameter_names(dataset: SlayerDataset, *, agg: str, data_source_type: Optional[str]) -> List[str]:
+    """The parameters a call of ``agg`` on ``dataset`` takes on the dialect of ``data_source_type``, as the binder
+    reads them: a built-in's own order, else the declared ones then the placeholders as they first appear; never
+    ``value`` or ``window``. An expression the dialect cannot read raises ``SqlTemplateError``."""
+    definition = aggregation_definition(owner=dataset, agg=agg)
+    reads = _ordered_reads(agg=agg, definition=definition, dialect=dialect_for_ds_type(data_source_type).sqlglot_name)
+    declared = [] if definition is None or builtin_semantics(definition) else [p.name for p in definition.params]
+    return [n for n in dict.fromkeys([*declared, *reads]) if n not in (VALUE_PLACEHOLDER, WINDOW_PARAM)]
 
 
 class _Ctx:

@@ -884,7 +884,7 @@
    "new": {
     "name": "events",
     "data_source": "ds",
-    "sql_table": "events",
+    "source": "events",
     "fields": [
      {
       "name": "created_at",

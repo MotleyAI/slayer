@@ -17,10 +17,10 @@ from pydantic import BaseModel, ConfigDict
 
 from slayer.core.enums import (
     AMBIGUOUS_WEEKDAY_NAMES, BUILTIN_AGGREGATIONS, DATE_PART_ALIASES, PART_ONLY_WORDS, SHADOWABLE_PART_CALLS,
-    Conformance, SqlConformance,
+    Conformance, ResultBinding, SqlConformance,
     normalize_aggregation_name,
 )
-from slayer.core.errors import UnknownConformanceError
+from slayer.core.errors import ResultBindingError, UnknownConformanceError
 from slayer.core.keys import SCALAR_SPECS, SCALAR_SPELLING_REGISTRY, SCALAR_SPELLINGS
 from slayer.core.legacy_spellings import LegacySpan
 from slayer.core.syntax import (
@@ -30,8 +30,8 @@ from slayer.core.syntax import (
     statement_expression_reading, unwindowable_function, variable_names, walk_parsed,
 )
 
-__all__ = ["FilterReading", "is_iso_temporal", "parse_conformance", "parse_sql_conformance", "read_expression",
-           "read_filter"]
+__all__ = ["FilterReading", "is_iso_temporal", "parse_conformance", "parse_result_binding", "parse_sql_conformance",
+           "read_expression", "read_filter"]
 
 #: Ossie's comparison operators (``is`` / ``is not`` only against NULL).
 OSSIE_COMPARISONS = frozenset({"==", "!=", "<", "<=", ">", ">=", "in", "not in", "is", "is not", "is distinct from",
@@ -105,6 +105,20 @@ def parse_conformance(value: Any) -> Conformance:
         return Conformance(value)
     except ValueError:
         raise UnknownConformanceError(value) from None
+
+
+def parse_result_binding(value: Any, *, conformance: Conformance) -> Optional[ResultBinding]:
+    """``value`` as the run's result binding (``json`` under ``ossie-l3`` when omitted, ``None`` under ``slayer``);
+    raises ``ResultBindingError`` for an unknown value or one given under ``slayer``."""
+    if value is None:
+        return ResultBinding.JSON if conformance is Conformance.OSSIE_L3 else None
+    try:
+        binding = ResultBinding(value)
+    except ValueError:
+        raise ResultBindingError(value) from None
+    if conformance is not Conformance.OSSIE_L3:
+        raise ResultBindingError(value, misplaced=True)
+    return binding
 
 
 def parse_sql_conformance(value: Any) -> SqlConformance:

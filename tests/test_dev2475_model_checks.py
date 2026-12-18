@@ -101,10 +101,13 @@ async def test_a_unique_singleton_inside_a_compound_identifier_agrees(tmp_path: 
         assert identifier(await ran(engine), concept="Runway", dataset="RUNWAY") == []
 
 
-async def test_a_compound_identifier_beside_another_primary_key_cannot_be_declared(tmp_path: Path) -> None:
+async def test_a_compound_identifier_beside_another_primary_key_is_suggested_a_unique_key(tmp_path: Path) -> None:
     async with flights_engine("yaml", tmp_path, model=flights_model(RUNWAY=["shape"])) as engine:
         [found] = identifier(await validate(engine), concept="Runway", dataset="RUNWAY")
-    assert "cannot" in found.suggestion
+    assert "cannot" not in found.suggestion
+    assert "unique key" in found.suggestion
+    assert "designator" in found.suggestion
+    assert "airport_code" in found.suggestion
 
 
 async def test_an_enforced_composite_key_agrees(tmp_path: Path) -> None:

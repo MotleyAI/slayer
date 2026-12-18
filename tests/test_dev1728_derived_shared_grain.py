@@ -212,7 +212,7 @@ class TestForwardDerivedGrainShape:
             population="orders_x",
             dimensions=["customers_v2.deep_pop"],
             metrics=[QueryMetric(metric="sum(customers_v2.lifetime_value)")],
-            filter=["customers_v2.deep_pop > 50"],
+            filters=["customers_v2.deep_pop > 50"],
         )
         sql = await _gen(query)
         assert_scope_closed(sql)
@@ -502,7 +502,7 @@ class TestUnchangedBehaviourGuards:
         query = SlayerQuery(
             population="orders_x",
             metrics=[QueryMetric(metric="sum(customers_v2.lifetime_value)")],
-            filter=["customers_v2.deep_pop > 1"],
+            filters=["customers_v2.deep_pop > 1"],
         )
         sql = await _gen(query)
         assert_scope_closed(sql)
@@ -572,31 +572,31 @@ def _sqlite_datasets() -> "list[SlayerDataset]":
     """SQLite-shaped datasets (no schema qualifier, no sql= on base fields)."""
     return [
         SlayerDataset(
-            name="regions", sql_table="regions", data_source="test",
+            name="regions", source="regions", data_source="test",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="name", datatype=DataType.STRING),
                 DatasetField(name="population", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         ),
         SlayerDataset(
-            name="customers_v2", sql_table="customers", data_source="test",
+            name="customers_v2", source="customers", data_source="test",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="region_id", datatype=DataType.INTEGER),
                 DatasetField(name="lifetime_value", datatype=DataType.FLOAT),
                 DatasetField(name="signup_at", datatype=DataType.DATETIME),
                 DatasetField(name="ltv_x2", expression="lifetime_value * 2", datatype=DataType.FLOAT),
                 DatasetField(name="ltv_third", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="lifetime_value / 3.0")]), datatype=DataType.INTEGER),
                 DatasetField(name="deep_pop", expression="regions.population", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
             default_time_dimension="signup_at",
         ),
         SlayerDataset(
-            name="orders_x", sql_table="orders", data_source="test",
+            name="orders_x", source="orders", data_source="test",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="customer_id", datatype=DataType.INTEGER),
                 DatasetField(name="amount", datatype=DataType.FLOAT),
                 DatasetField(name="created_at", datatype=DataType.DATETIME),
@@ -604,7 +604,7 @@ def _sqlite_datasets() -> "list[SlayerDataset]":
                 # isolation (used by the filtered-local + derived-grain test).
                 DatasetField(name="amt_hi", expression="amount", datatype=DataType.FLOAT,
                        filter="customers_v2.lifetime_value > 15"),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="customers_v2", from_columns=["customer_id"], to_columns=["id"])],
             default_time_dimension="created_at",
         ),
@@ -750,7 +750,7 @@ class TestDerivedGrainExecution:
             population="orders_x",
             dimensions=["customers_v2.deep_pop"],
             metrics=[QueryMetric(metric="last(customers_v2.lifetime_value, customers_v2.signup_at)")],
-            filter=["customers_v2.lifetime_value < 25"],
+            filters=["customers_v2.lifetime_value < 25"],
         ))
         by_pop = {r["customers_v2.deep_pop"]: r for r in resp.data}
         key = "customers_v2.lifetime_value_last_signup_at"

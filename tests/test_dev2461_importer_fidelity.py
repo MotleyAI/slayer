@@ -1,5 +1,5 @@
-"""Ossie importer fidelity: CASE and scalars around aggregates, ARRAY_AGG(DISTINCT x), FIRST_VALUE / LAST_VALUE,
-quoted names and SQLite typing of untyped fields.
+"""Ossie importer fidelity: CASE and scalars around aggregates, ARRAY_AGG(DISTINCT x) with SQL's meaning,
+FIRST_VALUE / LAST_VALUE, quoted names and SQLite typing of untyped fields.
 
 Spec: models/semantic-model-documents, queries/identifier-case.
 
@@ -14,6 +14,7 @@ from __future__ import annotations
 import contextlib
 import importlib
 import importlib.util
+import re
 import shutil
 import sys
 from collections.abc import AsyncGenerator, Callable
@@ -29,7 +30,7 @@ from slayer.core.enums import DataType, JoinType
 from slayer.core.errors import (
     AmbiguousHopError,
     AmbiguousReferenceError,
-    ListTypeError,
+    SlayerError,
     UnknownReferenceError,
 )
 from slayer.core.models import DatasetField, DatasetMetric, DatasetRelationship, DatasourceConfig, SlayerDataset
@@ -44,11 +45,13 @@ from slayer.osi.exporter import export_osi
 from slayer.osi.importer import OsiImportResult, import_osi
 from slayer.sql.dialects.sqlite import PROBE_SCAN_CAP
 from slayer.storage.sqlite_conn import transaction
+from tests._array_agg_fixtures import multiset
 from tests._dev1737_fixtures import TableSpec, seed_backend
 from tests._dev2215_fixtures import BACKENDS, dev2215_datasets, dev2215_engine, m, num, q, single, sorted_rows
 from tests._dev2217_fixtures import fixture_engine, rows, strict, strict_error
-from tests._dev2243_fixtures import CORPUS, DS, STORAGES, dataset, document_text, field, make_storage, metric
+from tests._dev2243_fixtures import DS, STORAGES, dataset, document_text, field, make_storage, metric
 from tests._engine_helpers import owned_query_engine
+from tests._ossie_gate import corpus_root
 
 TYPINGS = ("typed", "untyped")
 
@@ -249,28 +252,33 @@ async def test_a_case_field_evaluates_per_row(tmp_path: Path, backend: str, typi
 
 
 # --------------------------------------------------------------------------- #
-# ARRAY_AGG(DISTINCT x) keeps collect's NULL conventions
+# ARRAY_AGG(DISTINCT x) keeps SQL's meaning
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("typing", TYPINGS)
-async def test_array_agg_distinct_follows_collect_on_duckdb(tmp_path: Path, typing: str) -> None:
-    """Spec: ARRAY_AGG DISTINCT follows collect's NULL conventions (DuckDB)."""
+async def test_array_agg_distinct_keeps_a_null_element_on_duckdb(tmp_path: Path, typing: str) -> None:
+    """Spec: ARRAY_AGG DISTINCT keeps SQL's meaning."""
     seed_backend("duckdb", str(seed_path(tmp_path, "duckdb")), TABLES)
     async with imported(tmp_path, backend="duckdb", text=fidelity_document(typing)) as (engine, result):
         assert not_evaluable(result) == []
         whole = await engine.execute({"population": "tickets", "metrics": [m("tickets.statuses", "s")]})
-        assert list(single(whole, "s")) == ["open", "paid"]
+        assert multiset(single(whole, "s")) == ["open", "paid", None]
         grouped = await engine.execute({"population": "tickets", "dimensions": [{"field": "tickets.grp", "alias": "g"}],
                                         "metrics": [m("tickets.statuses", "s")]})
-        assert {r["g"]: list(r["s"]) for r in grouped.data} == {"a": ["open", "paid"], "b": []}
+        # b's one input row has a NULL status: one NULL element.
+        assert {r["g"]: multiset(r["s"]) for r in grouped.data} == {"a": ["open", "paid"], "b": [None]}
 
 
-async def test_array_agg_distinct_is_a_typed_list_error_on_sqlite(tmp_path: Path) -> None:
-    """Spec: ARRAY_AGG DISTINCT follows collect's NULL conventions (SQLite has no lists)."""
+async def test_array_agg_distinct_is_refused_on_sqlite(tmp_path: Path) -> None:
+    """Spec: ARRAY_AGG DISTINCT keeps SQL's meaning."""
     seed_backend("sqlite", str(seed_path(tmp_path, "sqlite")), TABLES)
     query = {"population": "tickets", "metrics": [m("tickets.statuses", "s")]}
     async with imported(tmp_path, backend="sqlite", text=fidelity_document("typed")) as (engine, _):
-        with pytest.raises(ListTypeError):
+        with pytest.raises(SlayerError) as refused:
             await engine.execute(query)
+    message = str(refused.value)
+    assert "array_agg" in message.lower(), message
+    assert "SQLite" in message, message
+    assert re.search(r"collect\((tickets\.)?status\)", message), message
 
 
 # --------------------------------------------------------------------------- #
@@ -308,19 +316,19 @@ async def test_imported_first_and_last_windows_keep_their_window_form(tmp_path: 
 # --------------------------------------------------------------------------- #
 @pytest.fixture(params=BACKENDS)
 async def engine(request: pytest.FixtureRequest) -> AsyncGenerator[SlayerQueryEngine]:
-    twins = SlayerDataset(name="twins", sql_table="ledger", data_source="test", fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+    twins = SlayerDataset(name="twins", source="ledger", data_source="test", fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER),
         DatasetField(name="AMOUNT", expression="rev_a", datatype=DataType.FLOAT),
         DatasetField(name="amount", expression="rev_b", datatype=DataType.FLOAT),
-    ])
-    spaced = SlayerDataset(name="spaced", sql_table="orders", data_source="test", fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+    ], primary_key=['id'])
+    spaced = SlayerDataset(name="spaced", source="orders", data_source="test", fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER),
         DatasetField(name="order total", expression="amount", datatype=DataType.FLOAT),
-    ])
-    shared = SlayerDataset(name="shared", sql_table="ledger", data_source="test", fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+    ], primary_key=['id'])
+    shared = SlayerDataset(name="shared", source="ledger", data_source="test", fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER),
         DatasetField(name="amount", expression="rev_b", datatype=DataType.FLOAT),
-    ], metrics=[DatasetMetric(name="AMOUNT", expression="sum(amount) * 2")])
+    ], primary_key=['id'], metrics=[DatasetMetric(name="AMOUNT", expression="sum(amount) * 2")])
     async with dev2215_engine(request.param, datasets=[*dev2215_datasets(), twins, spaced, shared]) as eng:
         yield eng
 
@@ -429,10 +437,10 @@ async def test_a_quoted_reference_round_trips_with_its_quotes(tmp_path: Path, ki
         assert (await export_osi(engine=eng, datasource=DS)).text == text
         assert num(single(await eng.execute({"population": "orders", "metrics": [m("orders.total")]}))) == 60.75
 
-        native = SlayerDataset(name="native_orders", sql_table="orders", data_source=DS, fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        native = SlayerDataset(name="native_orders", source="orders", data_source=DS, fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT),
-        ], metrics=[DatasetMetric(name="total", expression='sum("AMOUNT")')])
+        ], primary_key=['id'], metrics=[DatasetMetric(name="total", expression='sum("AMOUNT")')])
         await eng.storage.save_dataset(native)
         read_back = await eng.storage.get_dataset("native_orders", data_source=DS)
         assert read_back is not None
@@ -453,7 +461,7 @@ def upstream_validator(tmp_path_factory: pytest.TempPathFactory) -> ModuleType:
     """The vendored upstream ``validate.py``, loaded from a copy (it writes beside its loader)."""
     copy = tmp_path_factory.mktemp("ossie_validator")
     for part in ("validation", "core-spec", "python"):
-        shutil.copytree(CORPUS / part, copy / part)
+        shutil.copytree(corpus_root() / part, copy / part)
     spec = importlib.util.spec_from_file_location("ossie_upstream_validate", copy / "validation" / "validate.py")
     assert spec is not None
     assert spec.loader is not None
@@ -479,7 +487,7 @@ def test_normalized_forms_follow_ossie_validator(upstream_validator: ModuleType,
 # --------------------------------------------------------------------------- #
 def test_an_exact_lookup_never_takes_the_normalized_form() -> None:
     """Internal lookups and Mode-A leaves name a field exactly."""
-    ds = SlayerDataset(name="t", sql_table="t", data_source="test",
+    ds = SlayerDataset(name="t", source="t", data_source="test",
                        fields=[DatasetField(name="amount", datatype=DataType.FLOAT)])
     assert match_name(name="AMOUNT", declared=["amount"], quoted=True) == "amount"
     assert match_name(name="AMOUNT", declared=["amount"], quoted=True, exact=True) is None
@@ -489,8 +497,9 @@ def test_an_exact_lookup_never_takes_the_normalized_form() -> None:
 
 
 def test_a_quoted_segment_prefers_the_exact_spelling() -> None:
-    assert match_path(parts=("X", "AMOUNT"), declared=["x.AMOUNT", "x.amount"], quoted=(False, True)) == "x.AMOUNT"
-    assert match_path(parts=("X", "AMOUNT"), declared=["x.amount"], quoted=(False, True)) == "x.amount"
+    assert match_path(parts=("X", "AMOUNT"), declared=[("x", "AMOUNT"), ("x", "amount")],
+                      quoted=(False, True)) == ("x", "AMOUNT")
+    assert match_path(parts=("X", "AMOUNT"), declared=[("x", "amount")], quoted=(False, True)) == ("x", "amount")
 
 
 def _edge(*, to: str, name: str | None = None) -> OrientedRelationship:
@@ -507,8 +516,8 @@ def test_a_quoted_hop_takes_an_exact_spelling_before_a_normalized_one() -> None:
 def _hop_clash_datasets() -> dict[str, SlayerDataset]:
     """``orders`` has the edge ``CUSTOMERS`` into ``plans`` and an unnamed edge into ``customers``."""
     def ds(name: str, *relationships: DatasetRelationship) -> SlayerDataset:
-        return SlayerDataset(name=name, sql_table=name, data_source=DS, relationships=list(relationships),
-                             fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)])
+        return SlayerDataset(name=name, source=name, data_source=DS, relationships=list(relationships),
+                             fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'])
 
     def rel(to: str, name: str | None = None) -> DatasetRelationship:
         return DatasetRelationship(to=to, name=name, from_columns=["id"], to_columns=["id"])
@@ -622,7 +631,7 @@ async def resolved_in_memory(tmp: Path, *, fields: list[DatasetField], sql_table
                              sql: str | None = None) -> dict[str, DataType | None]:
     """Each of ``fields``' resolved type, on an in-memory dataset over ``tmp/seed.db``."""
     async with stored(tmp, text=document_text(name="anchor", datasets=[dataset("anchor", fields=[field("id")])])) as eng:
-        ds = SlayerDataset(name="probe", data_source=DS, fields=fields, sql_table=sql_table, sql=sql)
+        ds = SlayerDataset(name="probe", data_source=DS, fields=fields, source=sql or sql_table)
         typed = await UnknownTypes().resolve(ds, storage=eng.storage, client_for=eng.client_for)
         return {f.name: f.datatype for f in typed.fields}
 
@@ -636,7 +645,7 @@ async def test_a_failed_probe_is_not_cached(tmp_path: Path, monkeypatch: pytest.
 
     async with stored(tmp_path, text=document_text(name="anchor", datasets=[dataset("anchor", fields=[field("id")])])) as eng:
         assert await eng.storage.graph_fingerprint() is not None
-        ds = SlayerDataset(name="probe", data_source=DS, fields=[DatasetField(name="v", datatype=None)], sql_table="probe")
+        ds = SlayerDataset(name="probe", data_source=DS, fields=[DatasetField(name="v", datatype=None)], source="probe")
         types = UnknownTypes()
         monkeypatch.setattr(SlayerSQLClient, "get_result_column_types", unreachable)
         assert (await types.resolve(ds, storage=eng.storage, client_for=eng.client_for)).fields[0].datatype is None

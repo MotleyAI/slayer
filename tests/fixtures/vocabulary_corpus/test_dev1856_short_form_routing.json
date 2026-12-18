@@ -49,7 +49,7 @@
     "dimensions": [
      "tgt_grp"
     ],
-    "filter": [
+    "filters": [
      "Target.aov > 0"
     ],
     "distinct_dimension_values": false

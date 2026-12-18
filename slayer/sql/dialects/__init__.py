@@ -120,7 +120,7 @@ def dialect_for_ds_type(ds_type: str | None) -> SqlDialect:
 
 def ossie_token(ds_type: str | None) -> str:
     """The Ossie dialect token of a datasource type's own SQL: its sqlglot name, upper-cased."""
-    return dialect_for_ds_type(ds_type).sqlglot_name.upper()
+    return dialect_for_ds_type(ds_type).ossie_token
 
 
 def dialect_for_sa_backend(backend: str | None) -> SqlDialect:

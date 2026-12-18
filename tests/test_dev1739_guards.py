@@ -111,7 +111,7 @@ class TestDeferredShapeGuards:
         # values: tests/test_dev1824_partitioned_execution.py::TestFilterOnPartitioned.)
         q = _q(
             dimensions=["orders.region", "orders.city"],
-            filter=["sum(orders.amount, partition_by=orders.region) > 50"],
+            filters=["sum(orders.amount, partition_by=orders.region) > 50"],
             metrics=[QueryMetric(metric="sum(orders.amount)")],
         )
         assert "__regroup__" not in await gen(q)
@@ -241,14 +241,14 @@ class TestCanonicalAliasSuffix:
 class TestNamingCollision:
     async def test_colliding_auto_names_raise(self) -> None:
         model = SlayerDataset(
-            name="t", data_source="test", sql_table="t",
+            name="t", data_source="test", source="t",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="amount", datatype=DataType.FLOAT),
                 DatasetField(name="region", datatype=DataType.STRING),
                 DatasetField(name="channel", datatype=DataType.STRING),
                 DatasetField(name="channel_region", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         )
         q = SlayerQuery(
             population="t",

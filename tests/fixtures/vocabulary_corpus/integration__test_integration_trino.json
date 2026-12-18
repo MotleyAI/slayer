@@ -87,7 +87,7 @@
       "metric": "count(*)"
      }
     ],
-    "filter": [
+    "filters": [
      "status == 'completed'"
     ]
    }
@@ -112,7 +112,7 @@
       "metric": "count(*)"
      }
     ],
-    "filter": [
+    "filters": [
      "total > 100"
     ]
    }
@@ -137,7 +137,7 @@
       "metric": "count(*)"
      }
     ],
-    "filter": [
+    "filters": [
      "status == 'completed' or status == 'pending'"
     ]
    }
@@ -928,7 +928,7 @@
     "dimensions": [
      "name"
     ],
-    "filter": [
+    "filters": [
      "rn <= 3"
     ]
    }

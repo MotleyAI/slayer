@@ -12,7 +12,7 @@ import json
 import re
 import threading
 from collections import OrderedDict
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import Any
 from urllib.parse import quote, unquote
 
@@ -23,15 +23,18 @@ from slayer.core.document_text import edit_text, parse_document_text
 from slayer.core.ossie_validity import MISSING, Memo
 from slayer.core.errors import ModelResolutionError, UnreadableDocumentError
 
-__all__ = ["DATASET_SUFFIX", "JOURNAL", "MODEL_SUFFIX", "Folder", "FolderWrite", "Layout", "ModelEdit", "Ref",
+__all__ = ["DATASET_SUFFIX", "JOURNAL", "LAYOUTS", "MODEL_SUFFIX", "Folder", "FolderWrite", "Layout", "ModelEdit", "Ref",
            "Resolved", "Workspace", "applied", "classify", "dump", "file_name", "file_of", "files_datasets",
-           "folder_layout", "held_dataset_names", "iri_of", "is_split", "journal_text", "listed_datasets",
+           "folder_layout", "held_dataset_names", "iri_of", "is_split", "journal_text", "listed_datasets", "merged",
            "model_document", "parsed",
-           "pending_journal", "readable_stem", "referenced_files", "resolve", "rewritten", "shared_model"]
+           "pending_journal", "readable_stem", "referenced_files", "resolve", "rewritten", "shared_model",
+           "upgraded_first"]
 
 MODEL_SUFFIX = ".semantic_model.yaml"
 DATASET_SUFFIX = ".dataset.yaml"
 JOURNAL = ".journal.json"
+#: The layouts a stored model is written in.
+LAYOUTS = ("flat", "split")
 DOCUMENT_SUFFIXES = (".yaml", ".yml", ".json")
 _STEM_BYTES = 120
 _DEVICES = frozenset({"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)),
@@ -172,6 +175,8 @@ class Folder(BaseModel):
     legacy_files: list[str] = []
     #: The raw stored dicts of the 2.0 standalone datasets a write asked for, read under its serialisation.
     legacy: dict[str, Any] = {}
+    #: The datasource's raw stored config, read under a write's serialisation; ``None`` on a read.
+    datasource: dict[str, Any] | None = None
 
     def entries(self) -> set[str]:
         return set(self.texts) | set(self.problems)
@@ -432,7 +437,9 @@ class _Resolution:
             return
         if not _is_reference(entry):
             iri = entry.get("iri") if isinstance(entry, dict) else None
-            self.reasons.append(f"{label} ({iri!r}) is not a reference: exactly a non-empty name and an iri")
+            extra = sorted(set(entry) - {"name", "iri"}) if isinstance(entry, dict) else []
+            also = f"; it also holds {', '.join(map(repr, extra))}" if extra else ""
+            self.reasons.append(f"{label} ({iri!r}) is not a reference: exactly a non-empty name and an iri{also}")
             return
         found = _referenced_dataset(self.folder, ref=entry, version=self.version, involved=self.involved,
                                     files=self.files)
@@ -540,27 +547,39 @@ class FolderWrite(BaseModel):
     model_writes: dict[str, str] = {}
     deletes: list[str] = []
     retired: list[str] = []
+    #: The datasource's stored config to write last (its version stamped), when the write upgrades it.
+    datasource: dict[str, Any] | None = None
 
     def ordered_writes(self) -> list[tuple[str, str]]:
         return [*self.writes.items(), *self.model_writes.items()]
 
     def steps(self) -> int:
-        return len(self.writes) + len(self.model_writes) + len(self.deletes) + len(self.retired)
+        return (len(self.writes) + len(self.model_writes) + len(self.deletes) + len(self.retired)
+                + (self.datasource is not None))
 
     def empty(self) -> bool:
         return self.steps() == 0
 
+    def against(self, folder: Folder) -> FolderWrite:
+        """This write without the documents ``folder`` already holds as written (a 2.0 document file still moves)."""
+
+        def changed(writes: dict[str, str]) -> dict[str, str]:
+            return {f: t for f, t in writes.items() if folder.texts.get(f) != t or f in folder.legacy_files}
+
+        return self.model_copy(update={"writes": changed(self.writes), "model_writes": changed(self.model_writes)})
+
 
 def journal_text(write: FolderWrite) -> str:
-    return json.dumps({"writes": dict(write.ordered_writes()), "deletes": write.deletes, "retired": write.retired},
-                      ensure_ascii=False)
+    return json.dumps({"writes": dict(write.ordered_writes()), "deletes": write.deletes, "retired": write.retired,
+                       "datasource": write.datasource}, ensure_ascii=False)
 
 
 def pending_journal(text: str) -> FolderWrite | None:
     """A journal's write; ``None`` when it does not read (a crash while writing it leaves no journal)."""
     try:
         data = json.loads(text)
-        return FolderWrite(writes=dict(data["writes"]), deletes=list(data["deletes"]), retired=list(data["retired"]))
+        return FolderWrite(writes=dict(data["writes"]), deletes=list(data["deletes"]), retired=list(data["retired"]),
+                           datasource=data.get("datasource"))
     except (ValueError, KeyError, TypeError):
         return None
 
@@ -573,6 +592,31 @@ def applied(folder: Folder, write: FolderWrite) -> Folder:
     problems = {f: p for f, p in folder.problems.items() if f not in texts and f not in write.deletes}
     return folder.model_copy(update={"texts": texts, "problems": problems,
                                      "retired": sorted({*folder.retired, *write.retired})})
+
+
+def merged(first: FolderWrite, then: FolderWrite) -> FolderWrite:
+    """``first`` then ``then`` as one write: a file either writes is written as ``then`` leaves it, and ``then``'s
+    deletions, retirements and datasource config win."""
+    gone = set(then.deletes)
+    return FolderWrite(
+        writes={**{f: t for f, t in first.writes.items() if f not in gone and f not in then.model_writes},
+                **then.writes},
+        model_writes={**{f: t for f, t in first.model_writes.items() if f not in gone and f not in then.writes},
+                      **then.model_writes},
+        deletes=then.deletes, retired=[*first.retired, *then.retired],
+        datasource=then.datasource if then.datasource is not None else first.datasource)
+
+
+def upgraded_first(plan: Callable[[Folder], FolderWrite], *,
+                   upgrade: Callable[[Folder], FolderWrite]) -> Callable[[Folder], FolderWrite]:
+    """``plan`` run on the folder as ``upgrade`` leaves it, both in one write, ``upgrade``'s datasource config
+    stamped last."""
+
+    def planned(folder: Folder) -> FolderWrite:
+        first = upgrade(folder)
+        return merged(first, plan(applied(folder, first)).model_copy(update={"datasource": first.datasource}))
+
+    return planned
 
 
 class ModelEdit:
@@ -609,6 +653,17 @@ class ModelEdit:
         inline = folded in self.inline
         self.inline.discard(folded)
         return entry, self.refs.pop(folded, None), inline
+
+    def set_layout(self, layout: str) -> None:
+        """Store every dataset inline (``flat``) or as its own dataset document (``split``), from the next plan on."""
+        if layout not in LAYOUTS:
+            raise ValueError(f"layout {layout!r} is not one of {', '.join(LAYOUTS)}")
+        self.split = layout == "split"
+        if self.split:
+            self.inline = set()
+        else:
+            self.refs = {}
+            self.inline = {str(d.get("name")).casefold() for d in self.datasets()}
 
     def give(self, entry: dict[str, Any], *, ref: Ref | None, inline: bool) -> None:
         """Add a dataset moved from another model, stored as it was there."""
@@ -655,8 +710,7 @@ class Workspace:
         if name in self._deleted or name not in self.layout.models:
             return None
         resolved = shared_model(self.folder, self.layout.models[name])
-        found = ModelEdit(resolved=resolved, name=name, version="",
-                          split=resolved.split or name == self.folder.data_source)
+        found = ModelEdit(resolved=resolved, name=name, version="", split=resolved.split)
         self._models[name] = found
         return found
 

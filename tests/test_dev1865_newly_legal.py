@@ -40,7 +40,7 @@ class TestCrossModelPartitionedFilter:
         unfiltered = rows_by(await exec_engine.execute(base), RK_REGION, RK_TIER)
         filtered = rows_by(await exec_engine.execute(q(
             dimensions=["customers.regions.name", "customers.tier"],
-            filter=["sum(customers.spend, partition_by=customers.regions.name) > 100"],
+            filters=["sum(customers.spend, partition_by=customers.regions.name) > 100"],
             metrics=[QueryMetric(metric="sum(customers.spend)", alias="sp")],
         )), RK_REGION, RK_TIER)
         # RegN partition total 300 > 100 survives; RegS total 50 does not.
@@ -67,7 +67,7 @@ class TestCrossModelPartitionedFilter:
         unfiltered = rows_by(await exec_engine.execute(base), RK_REGION, RK_TIER)
         filtered = rows_by(await exec_engine.execute(q(
             dimensions=["customers.regions.name", "customers.tier"],
-            filter=["sum(customers.spend, partition_by=customers.regions.name) > 100"],
+            filters=["sum(customers.spend, partition_by=customers.regions.name) > 100"],
             metrics=[
                 QueryMetric(metric="sum(customers.spend)", alias="sp"),
                 QueryMetric(
@@ -98,7 +98,7 @@ class TestLocalPartitionedFilter:
         unfiltered = rows_by(await exec_engine.execute(base), "orders.region", "orders.city")
         filtered = rows_by(await exec_engine.execute(q(
             dimensions=["orders.region", "orders.city"],
-            filter=["sum(orders.amount, partition_by=orders.region) > 50"],
+            filters=["sum(orders.amount, partition_by=orders.region) > 50"],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")],
         )), "orders.region", "orders.city")
         # North (100) and NULL-region (60) qualify; South (50) does not.
@@ -114,12 +114,12 @@ class TestLocalPartitionedFilter:
 
         combined = await exec_engine.execute(q(
             dimensions=["orders.region", "orders.city"],
-            filter=["sum(orders.amount, partition_by=orders.region) > 50 and orders.city != 'CityB'"],
+            filters=["sum(orders.amount, partition_by=orders.region) > 50 and orders.city != 'CityB'"],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")],
         ))
         separate = await exec_engine.execute(q(
             dimensions=["orders.region", "orders.city"],
-            filter=["sum(orders.amount, partition_by=orders.region) > 50", "orders.city != 'CityB'"],
+            filters=["sum(orders.amount, partition_by=orders.region) > 50", "orders.city != 'CityB'"],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")],
         ))
         assert key(combined) == key(separate)
@@ -138,7 +138,7 @@ class TestComputedDimAggregateMixing:
         )), "orders.region", "orders.city")
         filtered = rows_by(await exec_engine.execute(q(
             dimensions=dims,
-            filter=["band == 1 or orders.channel == 'app'"],
+            filters=["band == 1 or orders.channel == 'app'"],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")],
         )), "orders.region", "orders.city")
         # Row mask keeps a row iff its city total > 35 OR its channel is app.
@@ -159,7 +159,7 @@ class TestComputedDimAggregateMixing:
         )), "orders.region", "orders.city")
         filtered = rows_by(await exec_engine.execute(q(
             dimensions=dims,
-            filter=["sum(orders.amount, partition_by=orders.city) > 45 or sum(orders.amount) > 55"],
+            filters=["sum(orders.amount, partition_by=orders.city) > 45 or sum(orders.amount) > 55"],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")],
         )), "orders.region", "orders.city")
         expected = {k for k, v in CITY_TOTAL.items() if v > 45}
@@ -182,7 +182,7 @@ class TestComputedDimOwnAggregateIsField:
         )), "orders.region", "orders.city")
         filtered = rows_by(await exec_engine.execute(q(
             dimensions=dims,
-            filter=["sum(orders.amount, partition_by=orders.city) > 45"],
+            filters=["sum(orders.amount, partition_by=orders.city) > 45"],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")],
         )), "orders.region", "orders.city")
         expected = {k for k, v in CITY_TOTAL.items() if v > 45}

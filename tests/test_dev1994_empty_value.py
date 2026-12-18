@@ -171,7 +171,7 @@ class TestPositions:
 
     async def test_measure_filter_keeps_childless(self, dialect) -> None:
         resp = await _run(dialect, population="customers", dimensions=["customers.name"],
-                          filter=["count(orders.id) = 0"])
+                          filters=["count(orders.id) = 0"])
         assert sorted(_names(resp)) == sorted(CHILDLESS)
 
     async def test_order_only_key(self, dialect) -> None:
@@ -192,7 +192,7 @@ class TestPositions:
         resp = await _run(dialect, population="customers", dimensions=[
             "customers.name", {"field": "count(orders.id, partition_by=[customers.id]) == 0", "alias": "none"}],
             metrics=[m("count(orders.id) * 2", "c2")],
-            filter=["count(orders.id) = 0"],
+            filters=["count(orders.id) = 0"],
             order=[{"field": "count(orders.id)", "direction": "asc"},
                    {"field": "customers.name", "direction": "asc"}])
         assert _names(resp) == list(CHILDLESS)
@@ -300,12 +300,12 @@ class TestOverrides:
 class TestNegatedJoinedFilter:
     async def test_negation_requires_a_matching_child(self, dialect) -> None:
         resp = await _run(dialect, population="customers", dimensions=["customers.name"],
-                          filter=["not orders.status = 'bad'"])
+                          filters=["not orders.status = 'bad'"])
         assert sorted(_names(resp)) == sorted(HAS_NON_BAD_ORDER)
 
     async def test_or_id_is_null_includes_childless(self, dialect) -> None:
         resp = await _run(dialect, population="customers", dimensions=["customers.name"],
-                          filter=["not orders.status = 'bad' or orders.id is null"])
+                          filters=["not orders.status = 'bad' or orders.id is null"])
         assert sorted(_names(resp)) == sorted([*HAS_NON_BAD_ORDER, *CHILDLESS])
 
 

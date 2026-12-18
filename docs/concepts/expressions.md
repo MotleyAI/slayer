@@ -21,10 +21,11 @@ corr(orders.price, other=orders.quantity)  — Pearson correlation between two f
 covar_samp(orders.price, other=orders.quantity)  — sample covariance (Bessel-corrected)
 covar_pop(orders.price, other=orders.quantity)   — population covariance
 avg(customers.score)  — cross-dataset: AVG of "score" from the joined "customers" dataset
-collect(customers.name)      — the names as a list
+collect(customers.name)      — the distinct names as a sorted list
+ARRAY_AGG(orders.status ORDER BY orders.placed)  — SQL's ARRAY_AGG: every status, NULLs kept, in order
 ```
 
-Aggregations are used everywhere metrics appear: in `metrics`, in arithmetic expressions, in transform function arguments, and in filters. The same call is valid in every position, with the author's text preserved on save. The `first`/`last` disambiguation rules are in [Reference semantics → Aggregation syntax](references.md#aggregation-syntax). `count(distinct x)` is the same as `count_distinct(x)`. `collect` is specified in [List fields](filters.md#list-fields). The pre-2.0 colon spelling of aggregations and granularities is refused with its functional twin; stored text written in it is upgraded on load.
+Aggregations are used everywhere metrics appear: in `metrics`, in arithmetic expressions, in transform function arguments, and in filters. The same call is valid in every position, with the author's text preserved on save. The `first`/`last` disambiguation rules are in [Reference semantics → Aggregation syntax](references.md#aggregation-syntax). `count(distinct x)` is the same as `count_distinct(x)`; `array_agg(distinct x)` is SQL's `ARRAY_AGG`, not `collect(x)`. `collect` and `ARRAY_AGG` are specified in [List fields](filters.md#list-fields). The pre-2.0 colon spelling of aggregations and granularities is refused with its functional twin; stored text written in it is upgraded on load.
 
 A metric may combine query-dimension values with aggregates (`orders.quantity * count(orders.*)` by `orders.quantity`, `iif(orders.region == 'North', sum(orders.amount), 0)` by `orders.region`), reading each dimension's value per result row; a row-level field that is not a query dimension (`orders.amount + sum(orders.amount)` by `orders.region`) is a typing error.
 
@@ -297,6 +298,7 @@ A metric's alias is a [name of its query](queries.md#names-in-a-query): another 
 Parentheses work as expected: `"(sum(orders.revenue) - sum(orders.cost)) / count(orders.*)"`, nested up to 32 deep (function calls included). Division by zero is NULL on every backend, and `/` is true division even between integers (`5 / 2` is `2.5`).
 
 Precedence, tightest first: `::`, `**`, unary `-` / `+`, `*` / `/` / `%`, `+` / `-`, `||` / `->` / `->>`, comparisons (`=`, `<`, `IN`, `BETWEEN`, `LIKE`, `IS`, `~`, …), `NOT`, `AND`, `OR` — so `NOT a = b` is `NOT (a = b)` and `'a' || 'b' = 'ab'` is true.
+Comparisons do not chain: `a = b = c` and `x IS NOT NULL = TRUE` are refused; parenthesize each, as in `(a = b) = c`.
 `**` is right-associative and binds tighter than a sign (`2 ** 3 ** 2` is 512, `-2 ** 2` is -4), and `%` takes the sign of its left operand (`-7 % 3` is -1, `7 % -3` is 1).
 
 Every reference in a query expression starts at its dataset (`count(orders.*)` counts rows), joined datasets included: `"avg(customers.score)"`, or with an explicit route: `"sum(customers.regions.population)"`. The population reaches each dataset by walking the relationship graph. See [Cross-Dataset Metrics](cross-dataset-queries.md#cross-dataset-metrics).
@@ -443,7 +445,7 @@ The rank family — `rank`, `percent_rank`, `dense_rank`, `ntile` — are timele
 Combine with a filter to get "top N" (or `direction='asc'` for "bottom N"):
 
 ```json
-{"filter": ["rank(sum(orders.revenue), direction='desc') <= 10"]}
+{"filters": ["rank(sum(orders.revenue), direction='desc') <= 10"]}
 ```
 
 A row whose inner value is NULL gets a NULL result from all four, takes no rank position or `ntile` bucket, and does not count in `percent_rank`'s denominator; the other rows rank as if it were absent, on every database. A `rank(...) <= N` filter therefore drops NULL-valued rows.
@@ -490,7 +492,7 @@ A window whose arguments and keys hold no aggregate is **row-level**: read as a 
   "population": "orders",
   "distinct_dimension_values": false,
   "dimensions": ["orders.id", {"field": "ROW_NUMBER() OVER (PARTITION BY orders.region ORDER BY orders.ordered_at)", "alias": "rn"}],
-  "filter": ["orders.id > 1"]
+  "filters": ["orders.id > 1"]
 }
 ```
 
@@ -556,7 +558,7 @@ Any scalar function can wrap aggregates as the **top-level** form of a query met
 "round(sum(orders.revenue) / count(orders.*), 2)"
 ```
 
-On Postgres, 2-argument `round` over a floating-point value is automatically cast to `numeric` so it executes (Postgres has no `round(double precision, integer)` overload). SQLite and DuckDB round `DOUBLE` natively. A DECIMAL tie rounds away from zero (`round(2.5)` is `3`, `round(-0.125, 2)` is `-0.13`); a floating-point tie is rounded as the database rounds it, since a binary value is rarely an exact tie.
+`round` breaks a tie away from zero on every database; see [its rule](references.md#scalar-functions-and-dialect-semantics).
 
 These are native on Postgres / DuckDB / MySQL / ClickHouse. SQLite doesn't have most of them in the standard build, so SLayer registers Python implementations on every connection (see `slayer/sql/dialects/sqlite.py`). NULL inputs always return NULL. Math-domain errors (`ln(0)`, `sqrt(-1)`, `pow(0, -1)`) propagate as `sqlite3.OperationalError` — matching Postgres's strict semantics rather than SQLite ≥3.35's silent-NULL built-in `log()`.
 

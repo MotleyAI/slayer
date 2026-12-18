@@ -41,14 +41,14 @@ async def storage_two_datasources() -> AsyncIterator[StorageBackend]:
             ))
             await storage.save_dataset(SlayerDataset(
                 name="orders",
-                sql_table="orders",
+                source="orders",
                 data_source=ds_name,
                 description=f"{ds_name} orders fact table",
                 fields=[
-                    DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                    DatasetField(name="id", datatype=DataType.INTEGER),
                     DatasetField(name="amount", datatype=DataType.FLOAT,
                            description=f"{ds_name} order amount"),
-                ],
+                ], primary_key=['id'],
             ))
         # Memories:
         #  m1 — only references prod

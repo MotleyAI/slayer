@@ -174,7 +174,7 @@
     "metrics": [
      "count(*)"
     ],
-    "filter": [
+    "filters": [
      "amount > 0"
     ]
    }
@@ -201,7 +201,7 @@
     "metrics": [
      "count(*)"
     ],
-    "filter": [
+    "filters": [
      "amount > 0"
     ]
    }
@@ -257,7 +257,7 @@
       "metric": "sum(amount)"
      }
     ],
-    "filter": [
+    "filters": [
      "sum(amount) > 100"
     ]
    }
@@ -343,7 +343,7 @@
     "metrics": [
      "count(*)"
     ],
-    "filter": [
+    "filters": [
      "grant.status == 'active'"
     ]
    }

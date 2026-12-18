@@ -149,9 +149,9 @@ def test_boolean_combinators_and_null(client: TestClient) -> None:
 
 
 def test_metric_filter(client: TestClient) -> None:
-    query = ("query($t: Float) { shop { orders(where: {revenue: {gt: $t}}, orderBy: [{customers: {region: ASC}}]) "
+    query = ("query($t: Decimal) { shop { orders(where: {revenue: {gt: $t}}, orderBy: [{customers: {region: ASC}}]) "
              "{ customers { region } } } }")
-    rows = _rows(gql(client, query, {"t": 40.5}), "shop", "orders")
+    rows = _rows(gql(client, query, {"t": "40.5"}), "shop", "orders")
     assert [r["customers"]["region"] for r in rows] == ["EU", "US"]
 
 

@@ -49,7 +49,7 @@
     "metrics": [
      "count(*)"
     ],
-    "filter": [
+    "filters": [
      "isodow(created_at, 1) = 1"
     ]
    }
@@ -70,7 +70,7 @@
     "metrics": [
      "count(*)"
     ],
-    "filter": [
+    "filters": [
      "extract(epoch from created_at) > 0"
     ]
    }
@@ -91,7 +91,7 @@
     "metrics": [
      "count(*)"
     ],
-    "filter": [
+    "filters": [
      "status == 'extract(day from x)'"
     ]
    }

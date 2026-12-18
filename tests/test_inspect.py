@@ -90,23 +90,23 @@ async def _seed_basic(storage: YAMLStorage) -> None:
     )
     await storage.save_dataset(SlayerDataset(
         name="customers",
-        sql_table="customers",
+        source="customers",
         data_source="mydb",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(
                 name="region", expression="region", datatype=DataType.STRING,
                 description="Customer billing region.",
             ),
-        ],
+        ], primary_key=['id'],
     ))
     await storage.save_dataset(SlayerDataset(
         name="orders",
-        sql_table="orders",
+        source="orders",
         data_source="mydb",
         description="One row per placed order.",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(
                 name="amount", expression="amount", datatype=DataType.FLOAT,
                 description="Order total in USD.",
@@ -117,7 +117,7 @@ async def _seed_basic(storage: YAMLStorage) -> None:
                 name="big", expression="amount", datatype=DataType.FLOAT,
                 description="Order amount, aliased.",
             ),
-        ],
+        ], primary_key=['id'],
         metrics=[
             DatasetMetric(
                 name="aov", expression="sum(amount) / count(*)",
@@ -333,9 +333,9 @@ class TestCollision:
         # Two aggregations share a name → entity_type cannot make it unique.
         await storage.save_dataset(SlayerDataset(
             name="dupes",
-            sql_table="dupes",
+            source="dupes",
             data_source="mydb",
-            fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True)],
+            fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER)], primary_key=['id'],
             aggregations=[
                 Aggregation(name="dup", expression="MAX({col})"),
                 Aggregation(name="dup", expression="MIN({col})"),
@@ -358,9 +358,9 @@ class TestCollision:
         # A metric and an aggregation share the name 'same'.
         await storage.save_dataset(SlayerDataset(
             name="ma",
-            sql_table="ma",
+            source="ma",
             data_source="mydb",
-            fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True)],
+            fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER)], primary_key=['id'],
             metrics=[DatasetMetric(name="same", expression="sum(id)")],
             aggregations=[Aggregation(name="same", expression="MAX({col})")],
         ))
@@ -410,10 +410,10 @@ class TestEntityTypeMismatch:
         # leaf is a kind mismatch, not a bare-name fallback.
         await storage.save_dataset(SlayerDataset(
             name="amount",  # collides with orders.amount leaf name
-            sql_table="amount",
+            source="amount",
             data_source="mydb",
             description="UNRELATED model named amount.",
-            fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True)],
+            fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER)], primary_key=['id'],
         ))
         svc = InspectService(storage=storage)
         out = await svc.inspect(
@@ -467,15 +467,15 @@ class TestHiddenRendered:
     async def test_hidden_column_renders(self, storage: YAMLStorage) -> None:
         await storage.save_dataset(SlayerDataset(
             name="withsecret",
-            sql_table="withsecret",
+            source="withsecret",
             data_source="mydb",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(
                     name="secret", expression="secret", datatype=DataType.STRING,
                     description="Hidden but inspectable.", hidden=True,
                 ),
-            ],
+            ], primary_key=['id'],
         ))
         svc = InspectService(storage=storage)
         out = await svc.inspect(
@@ -488,12 +488,12 @@ class TestHiddenRendered:
     async def test_hidden_model_renders(self, storage: YAMLStorage) -> None:
         await storage.save_dataset(SlayerDataset(
             name="hiddenmodel",
-            sql_table="hiddenmodel",
+            source="hiddenmodel",
             data_source="mydb",
             hidden=True,
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
-            ],
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
+            ], primary_key=['id'],
         ))
         svc = InspectService(storage=storage)
         out = await svc.inspect(
@@ -515,9 +515,9 @@ class TestDatasourceModelCollision:
         )
         await storage.save_dataset(SlayerDataset(
             name="shared",
-            sql_table="shared",
+            source="shared",
             data_source="mydb",
-            fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True)],
+            fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER)], primary_key=['id'],
         ))
 
     async def test_datasource_interpretation(self, storage: YAMLStorage) -> None:
@@ -808,12 +808,12 @@ class TestModelSamplesWithEngine:
             )
             await st.save_dataset(SlayerDataset(
                 name="orders",
-                sql_table="orders",
+                source="orders",
                 data_source="live",
                 fields=[
-                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                     DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-                ],
+                ], primary_key=['id'],
             ))
             engine = SlayerQueryEngine(storage=st)
             svc = InspectService(storage=st, engine=engine)
@@ -833,13 +833,13 @@ class TestCollectModelEntityPairsIncludeHidden:
     def _dataset(self) -> SlayerDataset:
         return SlayerDataset(
             name="m",
-            sql_table="m",
+            source="m",
             data_source="mydb",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="visible", expression="visible", datatype=DataType.STRING),
                 DatasetField(name="secret", expression="secret", datatype=DataType.STRING, hidden=True),
-            ],
+            ], primary_key=['id'],
         )
 
     def test_default_excludes_hidden_columns(self) -> None:
@@ -876,15 +876,15 @@ class TestHiddenStaysOutOfSearch:
     ) -> None:
         await storage.save_dataset(SlayerDataset(
             name="leaky",
-            sql_table="leaky",
+            source="leaky",
             data_source="mydb",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(
                     name="topsecret", expression="topsecret", datatype=DataType.STRING,
                     hidden=True,
                 ),
-            ],
+            ], primary_key=['id'],
         ))
         svc = SearchService(storage=storage)
         resp = await svc.search(question="topsecret", max_results=20)
@@ -903,15 +903,15 @@ def _orders_like_dataset() -> SlayerDataset:
     relationship. Used to unit-test the pure skeleton helpers."""
     return SlayerDataset(
         name="orders",
-        sql_table="orders",
+        source="orders",
         data_source="mydb",
         description="One row per placed order.",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             DatasetField(name="customer_id", expression="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="big", expression="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         metrics=[DatasetMetric(name="aov", expression="sum(amount) / count(*)")],
         aggregations=[Aggregation(name="big", expression="MAX({col})")],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
@@ -936,11 +936,11 @@ class TestModelSkeletonHelpers:
     def test_render_model_skeleton_empty_sections_render_none(self) -> None:
 
         bare = SlayerDataset(
-            name="customers", sql_table="customers", data_source="mydb",
+            name="customers", source="customers", data_source="mydb",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="region", expression="region", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         )
         md = render_dataset_skeleton(dataset=bare)
         lines = md.splitlines()
@@ -958,7 +958,7 @@ class TestModelSkeletonHelpers:
     def test_render_model_skeleton_hidden_only_columns_render_none(self) -> None:
 
         m = SlayerDataset(
-            name="m", sql_table="m", data_source="mydb",
+            name="m", source="m", data_source="mydb",
             fields=[
                 DatasetField(name="secret", expression="secret", datatype=DataType.STRING, hidden=True),
             ],
@@ -987,24 +987,24 @@ class TestModelSkeletonHelpers:
     def test_model_skeleton_fields_excludes_hidden_columns(self) -> None:
 
         m = SlayerDataset(
-            name="m", sql_table="m", data_source="mydb",
+            name="m", source="m", data_source="mydb",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="visible", expression="visible", datatype=DataType.STRING),
                 DatasetField(name="secret", expression="secret", datatype=DataType.STRING, hidden=True),
-            ],
+            ], primary_key=['id'],
         )
         assert dataset_skeleton_fields(dataset=m)["field_names"] == ["id", "visible"]
 
     def test_model_skeleton_fields_joins_sorted_deduped(self) -> None:
 
         m = SlayerDataset(
-            name="m", sql_table="m", data_source="mydb",
+            name="m", source="m", data_source="mydb",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="z_id", expression="z_id", datatype=DataType.INTEGER),
                 DatasetField(name="a_id", expression="a_id", datatype=DataType.INTEGER),
-            ],
+            ], primary_key=['id'],
             relationships=[
                 DatasetRelationship(to="zebra", from_columns=["z_id"], to_columns=["id"]),
                 DatasetRelationship(to="apple", from_columns=["a_id"], to_columns=["id"]),
@@ -1143,9 +1143,9 @@ class TestDatasourceCompactFalseSkeletons:
 
     async def test_hidden_model_excluded(self, storage: YAMLStorage) -> None:
         await storage.save_dataset(SlayerDataset(
-            name="hiddends", sql_table="hiddends", data_source="mydb",
+            name="hiddends", source="hiddends", data_source="mydb",
             hidden=True,
-            fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True)],
+            fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER)], primary_key=['id'],
         ))
         svc = InspectService(storage=storage)
         out = await svc.inspect(
@@ -1166,9 +1166,9 @@ class TestDatasourceCompactFalseSkeletons:
             description="Empty one.",
         ))
         await storage.save_dataset(SlayerDataset(
-            name="onlyhidden", sql_table="onlyhidden", data_source="emptyds",
+            name="onlyhidden", source="onlyhidden", data_source="emptyds",
             hidden=True,
-            fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True)],
+            fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER)], primary_key=['id'],
         ))
         svc = InspectService(storage=storage)
         outj = await svc.inspect(
@@ -1397,8 +1397,8 @@ class TestAmbiguousModelName:
             name="otherdb", type="sqlite", database=":memory:",
         ))
         await storage.save_dataset(SlayerDataset(
-            name="orders", sql_table="orders", data_source="otherdb",
-            fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True)],
+            name="orders", source="orders", data_source="otherdb",
+            fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER)], primary_key=['id'],
         ))
         await storage.set_datasource_priority([])
 
@@ -1447,12 +1447,12 @@ class TestAmbiguousModelName:
             name="otherdb", type="sqlite", database=":memory:",
         ))
         await storage.save_dataset(SlayerDataset(
-            name="shared", sql_table="shared", data_source="mydb",
-            fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True)],
+            name="shared", source="shared", data_source="mydb",
+            fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER)], primary_key=['id'],
         ))
         await storage.save_dataset(SlayerDataset(
-            name="shared", sql_table="shared", data_source="otherdb",
-            fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True)],
+            name="shared", source="shared", data_source="otherdb",
+            fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER)], primary_key=['id'],
         ))
         await storage.set_datasource_priority([])  # no dataset-leg winner
         svc = InspectService(storage=storage)

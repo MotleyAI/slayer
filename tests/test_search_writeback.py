@@ -93,12 +93,12 @@ async def test_refresh_samples_via_engine_helper(sqlite_table_setup: tuple[Stora
         name="ds", type="sqlite", database=db_file,
     ))
     await storage.save_dataset(SlayerDataset(
-        name="orders", sql_table="orders", data_source="ds",
+        name="orders", source="orders", data_source="ds",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT),
             DatasetField(name="status", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     ))
     engine = SlayerQueryEngine(storage=storage)
     errors = await refresh_all_table_backed_sampled(
@@ -124,7 +124,7 @@ async def test_edit_model_column_change_recomputes_only_that_column(
         name="ds", type="sqlite", database=db_file,
     ))
     model = SlayerDataset(
-        name="orders", sql_table="orders", data_source="ds",
+        name="orders", source="orders", data_source="ds",
         fields=[
             DatasetField(name="amount", datatype=DataType.FLOAT, sampled="OLD AMOUNT"),
             DatasetField(name="status", datatype=DataType.STRING, sampled="OLD STATUS"),
@@ -158,7 +158,7 @@ async def test_edit_model_model_level_change_recomputes_all_columns(
         name="ds", type="sqlite", database=db_file,
     ))
     model = SlayerDataset(
-        name="orders", sql_table="orders", data_source="ds",
+        name="orders", source="orders", data_source="ds",
         fields=[
             DatasetField(name="amount", datatype=DataType.FLOAT, sampled="OLD AMOUNT"),
             DatasetField(name="status", datatype=DataType.STRING, sampled="OLD STATUS"),
@@ -195,12 +195,12 @@ async def test_inspect_model_writes_back_on_sampled_miss(
         name="ds", type="sqlite", database=db_file,
     ))
     await storage.save_dataset(SlayerDataset(
-        name="orders", sql_table="orders", data_source="ds",
+        name="orders", source="orders", data_source="ds",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT),  # NOSONAR(S125) — sampled=None test annotation
             DatasetField(name="status", datatype=DataType.STRING),    # NOSONAR(S125) — sampled=None test annotation
-        ],
+        ], primary_key=['id'],
     ))
     mcp = create_mcp_server(storage=storage)
     # First call: sampled is None → live profile + writeback
@@ -225,7 +225,7 @@ async def test_inspect_model_reads_cached_sampled_without_recompute(
         name="ds", type="sqlite", database=db_file,
     ))
     await storage.save_dataset(SlayerDataset(
-        name="orders", sql_table="orders", data_source="ds",
+        name="orders", source="orders", data_source="ds",
         fields=[
             DatasetField(name="amount", datatype=DataType.FLOAT, sampled="cached value"),
         ],

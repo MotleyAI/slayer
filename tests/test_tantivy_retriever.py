@@ -30,14 +30,14 @@ from slayer.search.retrievers.tantivy import TantivyRetriever
 def _dataset(name: str = "orders") -> SlayerDataset:
     return SlayerDataset(
         name=name,
-        sql_table=name,
+        source=name,
         data_source="mydb",
         description=f"{name} fact table",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT,
                    description="line amount in cents"),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -137,7 +137,7 @@ async def test_two_kind_filtered_queries_run_sequentially() -> None:
     call_kind_filters: list[object] = []
 
     def fake_search_index(*, index, question, limit, kind_filter=None,
-                          exclude_kind=None, fields=None):
+                          exclude_kind=None, fields=None, field_boosts=None):
         call_kind_filters.append((kind_filter, exclude_kind))
         return []
 
@@ -173,7 +173,7 @@ async def test_two_queries_do_not_overlap_in_time() -> None:
     state = {"in_flight": 0, "overlap_seen": False}
 
     def fake_search_index(*, index, question, limit, kind_filter=None,
-                          exclude_kind=None, fields=None):
+                          exclude_kind=None, fields=None, field_boosts=None):
         state["in_flight"] += 1
         if state["in_flight"] > 1:
             state["overlap_seen"] = True
@@ -206,7 +206,7 @@ async def test_memory_hits_with_no_memory_id_are_skipped() -> None:
     corpus = _build_corpus()
 
     def fake_search_index(*, index, question, limit, kind_filter=None,
-                          exclude_kind=None, fields=None):
+                          exclude_kind=None, fields=None, field_boosts=None):
         if kind_filter == "memory":
             return [
                 IndexHit(

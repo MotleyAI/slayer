@@ -9,21 +9,21 @@ from slayer.live_schema.schema_drift import WholeDatasetDelete, field_dependents
 
 
 def _orders() -> SlayerDataset:
-    return SlayerDataset(name="orders", data_source="ds", sql_table="orders", fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+    return SlayerDataset(name="orders", data_source="ds", source="orders", fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER),
         DatasetField(name="amount", datatype=DataType.FLOAT),
         DatasetField(name="tax", datatype=DataType.FLOAT),
         DatasetField(name="status", datatype=DataType.STRING),
         DatasetField(name="buyer_ref", datatype=DataType.INTEGER),
-    ])
+    ], primary_key=['id'])
 
 
 def _customers() -> SlayerDataset:
-    return SlayerDataset(name="customers", data_source="ds", sql_table="customers", fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+    return SlayerDataset(name="customers", data_source="ds", source="customers", fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER),
         DatasetField(name="name", datatype=DataType.STRING),
-        DatasetField(name="code", datatype=DataType.STRING, unique=True),
-    ])
+        DatasetField(name="code", datatype=DataType.STRING),
+    ], primary_key=['id'], unique_keys=[['code']])
 
 
 def _qb(*, extension: DatasetExtension | None = None, **stage: object) -> SlayerDataset:
@@ -158,9 +158,9 @@ class TestInnerExtensionJoinRestriction:
         customers = _customers().model_copy(update={"fields": [
             *_customers().fields, DatasetField(name="region_id", datatype=DataType.INTEGER),
         ]})
-        regions = SlayerDataset(name="regions", data_source="ds", sql_table="regions", fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-        ])
+        regions = SlayerDataset(name="regions", data_source="ds", source="regions", fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER),
+        ], primary_key=['id'])
         ext = DatasetExtension(dataset="customers", relationships=[
             DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"], join_type=JoinType.INNER),
         ])

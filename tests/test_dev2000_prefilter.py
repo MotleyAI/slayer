@@ -91,7 +91,7 @@ async def test_not_on_frame_bounds_executes(backend: str) -> None:
     async with tz_engine(backend) as engine:
         resp = await engine.execute(q(
             time_zone=NY, time_dimensions=[{"field": "orders.ordered_at", "granularity": "month"}],
-            metrics=[m("sum(orders.amount, window='7d')", "w")], filter=_jan("ordered_at"),
+            metrics=[m("sum(orders.amount, window='7d')", "w")], filters=_jan("ordered_at"),
         ))
     assert resp.sql is not None
     assert LOW[:10] not in resp.sql, resp.sql
@@ -102,5 +102,5 @@ async def test_not_on_frame_bounds_executes(backend: str) -> None:
 async def test_a_bound_at_the_calendar_end_keeps_the_exact_filter(backend: str) -> None:
     async with tz_engine(backend) as engine:
         resp = await engine.execute(q(time_zone=NY, dimensions=["orders.id"],
-                                      filter=["orders.ordered_at >= '2025-01-01'", "orders.ordered_at < '9999-12-31'"]))
+                                      filters=["orders.ordered_at >= '2025-01-01'", "orders.ordered_at < '9999-12-31'"]))
     assert {int(r["orders.id"]) for r in resp.data} == {i for i in range(1, 5) if local(i, NY).year >= 2025}, resp.sql

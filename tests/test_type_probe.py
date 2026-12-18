@@ -250,10 +250,10 @@ def test_parse_query_refuses_what_is_not_a_read_only_query(sql: str) -> None:
 # ── engine dataset typing ─────────────────────────────────────────────────
 
 def _orders(sql_table: str = "orders") -> SlayerDataset:
-    return SlayerDataset(name="orders", sql_table=sql_table, data_source="test", fields=[
-        DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+    return SlayerDataset(name="orders", source=sql_table, data_source="test", fields=[
+        DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
         DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT),
-    ])
+    ], primary_key=['id'])
 
 
 async def _captured_engine_probe(ds_type: str) -> str:

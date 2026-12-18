@@ -167,20 +167,20 @@ class TestHostGrainOrderWrapUsesEmittedAlias:
 def _root_folding_datasets() -> tuple[SlayerDataset, SlayerDataset]:
     """``orders`` relating to ``customers`` by ``Orders`` (case-folds onto the root); ``customers`` has derived
     fields ``region_up`` and ``signed_up_day``."""
-    customers = SlayerDataset(name="customers", sql_table="customers", data_source="test", fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+    customers = SlayerDataset(name="customers", source="customers", data_source="test", fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER),
         DatasetField(name="region", datatype=DataType.STRING),
         DatasetField(name="signed_up_at", datatype=DataType.TIMESTAMP),
         DatasetField(name="region_up", datatype=DataType.STRING, expression="UPPER(region)"),
         DatasetField(name="signed_up_day", datatype=DataType.DATE, expression="CAST(signed_up_at AS DATE)"),
-    ])
+    ], primary_key=['id'])
     orders = SlayerDataset(
-        name="orders", sql_table="orders", data_source="test",
+        name="orders", source="orders", data_source="test",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(name="Orders", to="customers", from_columns=["customer_id"],
                                            to_columns=["id"])],
     )
