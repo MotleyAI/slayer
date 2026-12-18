@@ -511,7 +511,7 @@ class DatasetField(DatasetPart):
     @property
     @deprecated("a field's primary_key is deprecated; use the dataset's primary_key", category=None)
     def primary_key(self) -> bool:
-        attribute_used(self, old="primary_key", new="primary_key of its SlayerDataset")
+        attribute_used(self, old="primary_key", new="primary_key", new_owner="SlayerDataset")
         return self._in_primary_key()
 
     def _in_primary_key(self) -> bool:
@@ -521,7 +521,7 @@ class DatasetField(DatasetPart):
     @primary_key.setter
     @deprecated("a field's primary_key is deprecated; use the dataset's primary_key", category=None)
     def primary_key(self, value: bool) -> None:
-        attribute_used(self, old="primary_key", new="primary_key of its SlayerDataset")
+        attribute_used(self, old="primary_key", new="primary_key", new_owner="SlayerDataset")
         owner = self._keyed_by()
         if owner is None:
             self._key_flags = (bool(value), self._key_flags[1])
@@ -533,7 +533,7 @@ class DatasetField(DatasetPart):
     @property
     @deprecated("a field's unique is deprecated; use the dataset's unique_keys", category=None)
     def unique(self) -> bool:
-        attribute_used(self, old="unique", new="unique_keys of its SlayerDataset")
+        attribute_used(self, old="unique", new="unique_keys", new_owner="SlayerDataset")
         owner = self._keyed_by()
         if owner is None:
             return self._key_flags[1]
@@ -542,7 +542,7 @@ class DatasetField(DatasetPart):
     @unique.setter
     @deprecated("a field's unique is deprecated; use the dataset's unique_keys", category=None)
     def unique(self, value: bool) -> None:
-        attribute_used(self, old="unique", new="unique_keys of its SlayerDataset")
+        attribute_used(self, old="unique", new="unique_keys", new_owner="SlayerDataset")
         owner = self._keyed_by()
         if owner is None:
             self._key_flags = (self._key_flags[0], bool(value))

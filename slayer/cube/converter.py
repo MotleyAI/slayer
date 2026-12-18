@@ -64,7 +64,6 @@ from slayer.importers.metrics import metric_problems, unreachable_fields
 from slayer.importers.physical import (
     PhysicalIndex,
     UndecidableIdentifierCaseError,
-    finished_field,
     finished_fields,
     physical_identifier,
     raw_name,
@@ -1497,8 +1496,7 @@ class CubeToSlayerConverter:
         field = DatasetField(name=exported, datatype=col.datatype, label=col.label, description=col.description,
                              format=col.format)
         if not is_root:
-            fields.append(finished_field(field.model_copy(update={"expression": f"{cube.name}.{col.name}"}),
-                                         token=self._token))
+            fields.append(field.model_copy(update={"expression": f"{cube.name}.{col.name}"}))
             return
         definition = self._facade_definition(col, cube=cube.name, view=view.name)
         if definition["expression"] is None and definition["sql"] is None and exported != col.name:

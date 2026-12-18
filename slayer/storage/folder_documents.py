@@ -150,14 +150,15 @@ class Reading:
     def held(self, resolved: Resolved) -> list[SlayerDataset]:
         """A stored model's datasets as a load reads them; shared, never to be changed."""
         return document_decomposition(document=resolved.document, name=resolved.name, data_source=self.data_source,
-                                      ds_type=self.ds_type, granularities=self.granularities, shared=True).datasets
+                                      ds_type=self.ds_type, granularities=self.granularities, shared=True,
+                                      stored=True).datasets
 
     def datasets(self, edit: ModelEdit) -> dict[str, SlayerDataset]:
         """``edit``'s datasets as a load reads them, by case-folded name; shared, never to be changed."""
         if not edit.datasets():
             return {}
         decomposed = document_decomposition(document=edit.document, name=edit.name, data_source=self.data_source,
-                                            ds_type=self.ds_type, granularities=self.granularities)
+                                            ds_type=self.ds_type, granularities=self.granularities, stored=True)
         return {d.name.casefold(): d for d in decomposed.datasets}
 
 
