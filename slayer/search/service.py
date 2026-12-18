@@ -1224,9 +1224,7 @@ class SearchService:
             return found, [] if found else [f"entity {raw!r} dropped: no field or dataset you can see is mapped to "
                                             f"that concept or a subtype."]
         try:
-            result = await resolve_entity(
-                raw=raw, storage=self._storage,
-            )
+            result = await resolve_entity(raw=raw, storage=self._storage, help_catalog=self.help_catalog)
         except (EntityResolutionError, AmbiguousDatasetError) as exc:
             return [], [f"entity {raw!r} dropped: {exc}"]
         return list(result.canonical_forms), list(result.warnings)

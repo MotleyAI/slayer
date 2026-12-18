@@ -16,7 +16,7 @@ from slayer.storage.access_filtered import AccessFilteredStorage
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._dataset_access_fixtures import ACCESS_PARAMS, access_store
 from tests._deprecated_input_helpers import recorded
-from tests._help_fixtures import warehouse
+from tests._help_fixtures import host_catalog, warehouse
 
 
 def _deprecated(warnings: list[str], new: str) -> bool:
@@ -70,6 +70,13 @@ class TestFoundByTopic:
         assert response.resolved_input_entities == ["help:time"]
         assert [h.id for h in response.results if h.kind == "memory"] == ["kb.time"]
         assert _deprecated(response.warnings, "help:time"), response.warnings
+
+    async def test_a_host_topic_named_in_entities_resolves_against_the_service_catalog(self, tmp_path: Path) -> None:
+        storage = await warehouse(tmp_path)
+        await storage.save_memory(id="kb.host", learning="Decks.", entities=["help:motley.x"])
+        response = await SearchService(storage=storage, help_catalog=host_catalog()).search(entities=["help:motley.x"])
+        assert response.resolved_input_entities == ["help:motley.x"]
+        assert [h.id for h in response.results if h.kind == "memory"] == ["kb.host"]
 
 
 @pytest.fixture(params=ACCESS_PARAMS)
