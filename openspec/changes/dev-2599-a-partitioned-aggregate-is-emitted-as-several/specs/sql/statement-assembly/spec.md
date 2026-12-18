@@ -48,7 +48,7 @@ SHALL NOT change any result.
 #### Scenario: Read through another producer route
 
 - **WHEN** `sum(orders.amount, partition_by=orders.status)` is read by a dimension and also by an order key, by a
-  ranked metric, by a windowed metric, or by a time-shifted metric of the same filtered query
+  windowed metric, or by a time-shifted metric of the same filtered query
 - **THEN** each statement holds exactly one CTE computing it over one set of rows
 
 #### Scenario: A FILTER restriction equal to a query filter

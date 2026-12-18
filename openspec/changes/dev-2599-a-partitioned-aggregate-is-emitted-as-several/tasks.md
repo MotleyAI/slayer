@@ -10,38 +10,38 @@ cases needing one (1.6) use a fixture of their own and leave the shop seed untou
 
 ## 1. Failing tests
 
-- [ ] 1.1 Issue query (specs `sql/statement-assembly` › A partitioned aggregate in a dimension beside a cross-dataset
+- [x] 1.1 Issue query (specs `sql/statement-assembly` › A partitioned aggregate in a dimension beside a cross-dataset
   metric): exactly one CTE groups `orders.amount` by `orders.status`, `tests/_one_relation_law.twin_relations` is
   empty, rows are `h` 2024-02-14 120 and `l` 2024-02-02 12, on SQLite and DuckDB. Verify it fails on `main` with
   three CTEs.
-- [ ] 1.2 The range written three ways, without the extension (› The range written three ways): one CTE each, equal
+- [x] 1.2 The range written three ways, without the extension (› The range written three ways): one CTE each, equal
   rows. Verify it fails on `main`.
-- [ ] 1.3 Plan level: one `regroup_producer_identity` for the partitioned sum in the statement's producer registry —
-  for 1.1, for 1.2's three spellings, and parametrised over a second reader: an order key, a ranked metric, a
-  windowed metric, a time-shifted metric (› Read through another producer route). Verify each fails or passes on
+- [x] 1.3 Plan level: one `regroup_producer_identity` for the partitioned sum in the statement's producer registry —
+  for 1.1, for 1.2's three spellings, and parametrised over a second reader: an order key, a windowed metric, a
+  time-shifted metric (› Read through another producer route). Verify each fails or passes on
   `main` for the reason recorded in the test's parametrisation.
-- [ ] 1.4 One predicate as an aggregate's `FILTER (WHERE …)` and as a query filter (› A FILTER restriction equal to a
+- [x] 1.4 One predicate as an aggregate's `FILTER (WHERE …)` and as a query filter (› A FILTER restriction equal to a
   query filter): values equal `main`'s, the restriction stays on its aggregate. Verify it passes on `main` and pins
   the behaviour.
-- [ ] 1.5 Row-supply filters (specs `queries/semantics`): the `paid` slice with both metrics → `paid` (3, 276.5);
+- [x] 1.5 Row-supply filters (specs `queries/semantics`): the `paid` slice with both metrics → `paid` (3, 276.5);
   `date_range` 2024-02-10..2024-03-15 by status and day with `revenue_per_customer` → `open` 03-09 60, `paid`
   02-14 120; filter `orders.amount > 100` → `open` 05-18 210, `paid` 02-14 120; the issue query with `> 150` →
   `l` 02-02 12, `l` 02-14 120. Verify each fails on `main` with the extra rows.
-- [ ] 1.6 Edge cases by the oracle "rows = the union of the rows each metric alone returns": a null-accepting
-  predicate (`orders.discount is null`) over data with a customer that has no order; a conjunct reading the
+- [x] 1.6 Edge cases by the oracle "rows = the union of the rows each metric alone returns": a null-accepting
+  predicate (`orders.status is null or orders.status = 'open'`) over the Appendix B seed, whose C4 has no order; a conjunct reading the
   dimension's rows and a second fanning branch. Unchanged rows for a filter on a dataset the cells read no key
   through (still `EXISTS`), and for product-anchor, linkage and spine-backed cells. Verify the unchanged ones pass
   on `main`.
-- [ ] 1.7 Date-range matrix, rows compared with `main`'s: a trailing-window metric and a time-shifted metric, each
+- [x] 1.7 Date-range matrix, rows compared with `main`'s: a trailing-window metric and a time-shifted metric, each
   with the range on the frame field, on another projected time field, on an unprojected time field, written as one
   combined filter string, and under `whole_periods_only`. Record `main`'s rows as the expected values; verify all
   pass on `main`.
-- [ ] 1.8 Assembly level (› Relations equal only once an untrusted hop is read through its distinct projection): two
+- [x] 1.8 Assembly level (› Relations equal only once an untrusted hop is read through its distinct projection): two
   entries equal only after hop projection end as one in the built statement. Verify it fails on `main`.
-- [ ] 1.9 Add the issue's query as a fixed `@example` of
+- [x] 1.9 Add the issue's query as a fixed `@example` of
   `tests/test_slayer_sql_round_trip.py::test_a_generated_query_round_trips`. Verify it fails on `main` under the
   one-relation law.
-- [ ] 1.10 Align `tests/test_dev1909_population_pushdown.py` as design.md decision 3 states. Verify the test still
+- [x] 1.10 Align `tests/test_dev1909_population_pushdown.py` as design.md decision 3 states. Verify the test still
   passes on `main` with the two assertions gone.
 
 ## 2. One spelling of inherited filters

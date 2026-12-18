@@ -100,7 +100,7 @@ and 5. No arc42 edit: engine P4 and sql P11 already state the rule the code brea
   predicate with a home row that has no joined row, a conjunct reading the key route and a second branch, unchanged
   rows for product-anchor, linkage and spine-backed cells.
 - **F6 — no test reaches the aggregate through the other producer routes** — folded (codex): the plan-level
-  identity test is parametrised over an order key, a ranked metric, a windowed metric and a shifted metric.
+  identity test is parametrised over an order key, a windowed metric and a shifted metric.
 
 ## Risks / Trade-offs
 

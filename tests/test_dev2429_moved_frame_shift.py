@@ -297,10 +297,9 @@ def _moved(op: str, value: date, *, bucket: TimeGranularity, date_axis: bool,
     """``(op, literal)`` of each frame bound ``ordered_at <op> value`` moves to under a ``periods``-``bucket`` shift."""
     frame = moved_frame(
         filters=[bound_filter_from_key(ArithmeticKey(op=op, operands=(_AT, LiteralKey(value=value))))],
-        n_date_range=0, axis=TimeTruncKey(source=_AT, granularity=bucket), date_axis=date_axis, periods=periods,
+        axis=TimeTruncKey(source=_AT, granularity=bucket), date_axis=date_axis, periods=periods,
         unit=bucket,
     )
-    assert frame.n_frame == len(frame.filters)
     out = []
     for bf in frame.filters:
         assert isinstance(bf.value_key, ArithmeticKey)
