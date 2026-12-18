@@ -36,5 +36,6 @@ None. No spec covers CI tiers or example outputs, and no product behaviour chang
 - `scripts/expensive_ci_gate.py`, `.github/workflows/ci.yml`, `.github/workflows/README.md`.
 - `tests/_docs_readers.py` (new pytest plugin), `tests/conftest.py`, `tests/integration/test_notebooks.py`,
   `tests/test_expensive_ci_gate.py`, `tests/test_ci_workflows.py`, a new test module for the plugin.
-- Nothing under `slayer/` changes. DEV-2714 changes `ci.yml`, the workflows README and
+- `slayer/core/models.py` changes only the replacement named by two deprecation messages, and the Cube view
+  writer changes so a fresh Cube import reloads quietly. DEV-2714 changes `ci.yml`, the workflows README and
   `tests/test_ci_workflows.py` too; whichever PR merges second resolves the three files.

@@ -1503,7 +1503,7 @@ class StorageBackend(ABC):
 
         def patch(text: str) -> str:
             current = decompose(text=text, name=document, data_source=data_source, ds_type=ds_type,
-                                granularities=granularities)
+                                granularities=granularities, stored=True)
             return edit_text(text, lambda doc: written(doc, current.datasets))
 
         if self._supports_semantic_models() and await self.get_semantic_model_text(document, data_source=data_source) is None:
@@ -2547,7 +2547,8 @@ class StorageBackend(ABC):
         if text is not None:
             return decompose(text=text, name=name, data_source=data_source,
                              ds_type=datasource.type if datasource is not None else None,
-                             granularities=datasource.granularities if datasource is not None else []), adding
+                             granularities=datasource.granularities if datasource is not None else [],
+                             stored=True), adding
         if not self._supports_stored_format() or name != data_source:
             raise SemanticModelNotFoundError(name, data_source=data_source)
         index = await self._document_index(data_source)

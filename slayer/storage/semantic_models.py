@@ -44,6 +44,7 @@ from slayer.storage.document_mapping import (
     core_field_expression, core_source, named_as_unset, portable_form, validity_errors,
 )
 from slayer.storage.document_upgrade import expression_key_conflicts, upgraded_document
+from slayer.storage.migrations import migrating_document
 from slayer.storage.document_extensions import (
     Restored, apply_field_entry, dataset_values, digest as entry_digest, loadable_keys, metric_entry, read_entry,
     relocate_metrics, restore_metrics, restored_relationship, settle_restored,
@@ -412,13 +413,14 @@ def _built_dataset(d: OssieDataset, *, key: str, data_source: str, target: str, 
 
 @functools.lru_cache(maxsize=256)
 def _decomposed(text: str, name: str, data_source: str, ds_type: str | None,
-                granularities: tuple[str, ...]) -> Decomposition:
+                granularities: tuple[str, ...], stored: bool) -> Decomposition:
     """``granularities``: the datasource's custom granularities as JSON (a hashable cache key)."""
     try:
         data = parse_document_text(text)
     except UnreadableDocumentError as exc:
         raise OssieDocumentInvalidError(name=name, reasons=exc.reasons) from exc
-    return _decomposed_data(data, name=name, data_source=data_source, ds_type=ds_type, granularities=granularities)
+    return _decomposed_data(data, name=name, data_source=data_source, ds_type=ds_type, granularities=granularities,
+                            stored=stored)
 
 
 def _checked(data: Any, *, name: str) -> tuple[SemanticModelDocument, list[str]]:
@@ -492,7 +494,15 @@ def _in_model_scope(expression: Expression, *, home: SlayerDataset | None) -> Ex
 
 
 def _decomposed_data(data: Any, *, name: str, data_source: str, ds_type: str | None,
-                     granularities: tuple[str, ...]) -> Decomposition:
+                     granularities: tuple[str, ...], stored: bool) -> Decomposition:
+    """``data`` decomposed; ``stored``: read as a stored document, whose older spellings convert silently."""
+    with migrating_document(name, stored=stored):
+        return _decomposition_of(data, name=name, data_source=data_source, ds_type=ds_type,
+                                           granularities=granularities)
+
+
+def _decomposition_of(data: Any, *, name: str, data_source: str, ds_type: str | None,
+                                granularities: tuple[str, ...]) -> Decomposition:
     defined = {granularity_key(g.name): g for g in map(CustomGranularity.model_validate_json, granularities)}
     conflicts = expression_key_conflicts(data)
     if conflicts:
@@ -556,18 +566,18 @@ def _analyse(metrics: list[ModelScopedMetric], *, ossie: set[str], datasets: lis
 
 
 def decompose(*, text: str, name: str, data_source: str, ds_type: str | None,
-              granularities: Sequence[CustomGranularity]) -> Decomposition:
+              granularities: Sequence[CustomGranularity], stored: bool = False) -> Decomposition:
     """``text`` decomposed for a datasource of ``ds_type`` defining ``granularities``; raises
-    ``OssieDocumentInvalidError`` when invalid."""
+    ``OssieDocumentInvalidError`` when invalid. ``stored``: ``text`` is a stored document."""
     return shared_decomposition(text=text, name=name, data_source=data_source, ds_type=ds_type,
-                                granularities=granularities).model_copy(deep=True)
+                                granularities=granularities, stored=stored).model_copy(deep=True)
 
 
 def shared_decomposition(*, text: str, name: str, data_source: str, ds_type: str | None,
-                         granularities: Sequence[CustomGranularity]) -> Decomposition:
+                         granularities: Sequence[CustomGranularity], stored: bool = False) -> Decomposition:
     """``decompose``'s cached result itself, shared: callers never change it (a changed dataset is a copy)."""
     key = tuple(g.model_dump_json() for g in granularities)
-    return _decomposed(text, name, data_source, ds_type, key)
+    return _decomposed(text, name, data_source, ds_type, key, stored)
 
 
 #: Recent shared documents' decompositions, by the document's identity (a shared document is never changed).
@@ -575,15 +585,18 @@ _DOCUMENTS = Memo(64)
 
 
 def document_decomposition(*, document: dict[str, Any], name: str, data_source: str, ds_type: str | None,
-                           granularities: Sequence[CustomGranularity], shared: bool = False) -> Decomposition:
+                           granularities: Sequence[CustomGranularity], shared: bool = False,
+                           stored: bool = False) -> Decomposition:
     """A resolved model ``document`` decomposed, each dataset built once per content; never to be changed.
-    ``shared``: ``document`` is never changed either, so its decomposition is kept by its identity."""
+    ``shared``: ``document`` is never changed either, so its decomposition is kept by its identity; ``stored``: it is
+    a stored document."""
     key = tuple(g.model_dump_json() for g in granularities)
-    memo_key = (id(document), name, data_source, ds_type, key)
+    memo_key = (id(document), name, data_source, ds_type, key, stored)
     found: Any = _DOCUMENTS.get(memo_key) if shared else MISSING
     if found is not MISSING and found[0] is document:
         return found[1]
-    decomposed = _decomposed_data(document, name=name, data_source=data_source, ds_type=ds_type, granularities=key)
+    decomposed = _decomposed_data(document, name=name, data_source=data_source, ds_type=ds_type, granularities=key,
+                                  stored=stored)
     if shared:
         _DOCUMENTS.put(memo_key, (document, decomposed))
     return decomposed
@@ -852,9 +865,10 @@ def build_index(*, data_source: str, documents: Sequence[tuple[str, str | dict[s
         try:
             decomposed.append(document_decomposition(
                 document=content, name=name, data_source=data_source, ds_type=ds_type, granularities=granularities,
-                shared=True)
+                shared=True, stored=True)
                 if isinstance(content, dict) else shared_decomposition(
-                text=content, name=name, data_source=data_source, ds_type=ds_type, granularities=granularities))
+                text=content, name=name, data_source=data_source, ds_type=ds_type, granularities=granularities,
+                stored=True))
         except Exception as exc:  # noqa: BLE001 — one unloadable document never hides the others
             index.failures.append(StoredDocumentLoadError(kind="semantic_model", name=name, data_source=data_source,
                                                           cause=exc, datasets=listed_datasets(content)))

@@ -52,6 +52,7 @@ DB_SPECIFIC = frozenset(
 )
 ESCALATION_SHARE = 0.25
 DURATIONS_PATH = "tests/shard_durations.json"
+PYPROJECT = "pyproject.toml"
 DEPENDENCY_PATHS = ("poetry.lock", ".github/actions/poetry-env")
 
 DOCS, VERSION, OPENSPEC = "docs", "version", "openspec"
@@ -61,7 +62,7 @@ DOCS_READERS: tuple[str, ...] = (
     "tests/facade/test_bi_corpora.py",
     "tests/gql/test_demo.py",
     "tests/integration/test_notebooks.py",
-    "tests/test_contributing_guide.py",
+    CONTRACT_TEST,
     "tests/test_cube_import_example.py",
     "tests/test_demo_determinism.py",
     "tests/test_dev2169_dialect_library_support.py",
@@ -91,7 +92,7 @@ VERSION_READERS: tuple[str, ...] = (
     "tests/test_ci_workflows.py",
     "tests/test_cli_version.py",
     "tests/test_comparison_matrix.py",
-    "tests/test_contributing_guide.py",
+    CONTRACT_TEST,
     "tests/test_datasource_snowflake.py",
     "tests/test_dev2220_deprecation_catalogue.py",
     "tests/test_dialect_driver_facts.py",
@@ -336,7 +337,7 @@ def integration_subset(modules: Iterable[str]) -> list[str]:
 
 
 def decide_tiers(
-    *,
+    *,  # NOSONAR(S107) the tests drive the gate through these keyword inputs
     event_name: str,
     event: Json,
     full_jobs: Sequence[str],
@@ -493,7 +494,7 @@ def _light_kind(path: str, *, commit: str) -> str | None:
         return DOCS
     if _under(path, [OPENSPEC]):
         return OPENSPEC
-    if path == "pyproject.toml" and _version_only(commit=commit):
+    if path == PYPROJECT and _version_only(commit=commit):
         return VERSION
     return None
 
@@ -528,11 +529,11 @@ def deps_changed(*, event_name: str, commit: str, also: Sequence[str] = ()) -> b
     if event_name != "pull_request":
         return True
     parent = f"{commit}^1"
-    changed = _git("diff", "--name-only", parent, commit, "--", *DEPENDENCY_PATHS, *also, "pyproject.toml")
+    changed = _git("diff", "--name-only", parent, commit, "--", *DEPENDENCY_PATHS, *also, PYPROJECT)
     if changed is None:
         return None
     paths = set(changed.split())
-    if paths - {"pyproject.toml"}:
+    if paths - {PYPROJECT}:
         return True
     if not paths:
         return False

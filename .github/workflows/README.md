@@ -140,7 +140,7 @@ never runs Python 3.14. The `fast-tier` job runs it as it runs the fast set. Bot
   that needs every job of the tier and runs only when they all succeeded on a branch of this repository; a
   dependency PR's passing 3.14 call also records the `ci-full`/3.14 key, which the nightly 3.14 gate reads. A light
   pass records the merged tree's `ci-full`/3.11 key only when its first parent's tree has a live record
-  (`record-light`), since nothing outside the light change's readers can differ from that tree. Artifacts
+  (`record-light`): the merged tree then differs from a fully tested tree only in what the light set reads. Artifacts
   are readable across branches, unlike caches. A record counts only if it is not expired and its `workflow_run` has
   this repository's id as both `repository_id` and `head_repository_id`.
 

@@ -64,6 +64,13 @@
   `tests/integration/test_notebooks.py` passes.
 - [ ] 4.2 Repeat steps 3 to 6 of the procedure after the last merge of `main` before the pull request merges.
   Verify: as 4.1.
+- [ ] 4.3 Notebooks 02, 03 and 09 read the dataset's `primary_key`, not the deprecated field attribute; re-run them.
+  Verify: no output holds `DeprecatedInputFutureWarning`.
+- [ ] 4.4 The deprecation messages for a field's `primary_key` and `unique` name `SlayerDataset.primary_key` /
+  `SlayerDataset.unique_keys`. Verify: a test pins both messages.
+- [ ] 4.5 A fresh Cube import whose view holds a cross-dataset field reloads without `DeprecatedInputFutureWarning`.
+  Verify: a test imports such a project and loads it with warnings as errors, and a fresh Ossie document whose
+  SLAYER entry uses `sql` still warns.
 
 ## 5. Gates
 
