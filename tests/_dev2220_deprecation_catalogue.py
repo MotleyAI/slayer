@@ -596,9 +596,9 @@ MCP: tuple[Case, ...] = (
                new={"entity_type": "dataset", "reference": _SHOP_ORDERS, "compact": False, "sections": [new]})
       for old, new in (("columns", "fields"), ("measures", "metrics"), ("joins", "relationships"))),
     *(_inspect(f"help {old}", old={"entity_type": "memory", "reference": old, "compact": False},
-               new={"entity_type": "memory", "reference": new, "compact": False})
-      for old, new in (("memory:help.models", "memory:help.datasets"),
-                       ("memory:help.joins", "memory:help.relationships"))),
+               new={"entity_type": "help", "reference": new, "compact": False})
+      for old, new in (("memory:help.models", "help:datasets"),
+                       ("memory:help.joins", "help:relationships"))),
 )
 
 _QUESTION = "orders amount paid revenue customers email"
@@ -613,7 +613,7 @@ async def _search_agrees(ctx: Ctx, *, old: str, new: str, naive: bool = True) ->
     converted = await service.search(question=_QUESTION, max_results=50, cypher_filter=old)
     assert expected.results
     assert sorted(h.id for h in converted.results) == sorted(h.id for h in expected.results)
-    return Observed(warnings=[w for w in converted.warnings if "3.0" in w])
+    return Observed(warnings=[w for w in converted.warnings if "3.0" in w and "cypher_filter" not in w])
 
 
 def _label(old: str, new: str) -> Case:

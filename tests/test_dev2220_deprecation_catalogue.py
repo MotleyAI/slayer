@@ -15,7 +15,6 @@ from slayer.api.server import create_app
 from slayer.core.deprecation import DeprecatedInputFutureWarning
 from slayer.core.models import DatasetMetric
 from slayer.core.query import SlayerQuery
-from slayer.memories.help_seed import seed_help_memories
 from slayer.storage.base import resolve_storage
 from tests._deprecated_input_helpers import orders_engine, recorded
 from tests._dev2137_fixtures import list_engine
@@ -35,7 +34,6 @@ async def env(tmp_path_factory: pytest.TempPathFactory) -> AsyncGenerator[Env]:
     async with AsyncExitStack() as stack:
         shop_base = tmp_path_factory.mktemp("shop")
         shop = await seeded_shop(shop_base)
-        await seed_help_memories(shop)
         search = resolve_storage(str(tmp_path_factory.mktemp("search")))
         await seed_warehouse_datasets(search)
         warehouse_orders = await search.get_dataset("orders", data_source="warehouse")
