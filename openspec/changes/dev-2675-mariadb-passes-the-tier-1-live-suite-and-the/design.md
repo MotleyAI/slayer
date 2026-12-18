@@ -108,6 +108,9 @@ gate run against MariaDB 11.4 with `type: mariadb`, found exactly these divergen
 21. **Rejected (codex): the gate's MariaDB provider must adapt its JSON seeding.** The `CAST … AS JSON` failure was
     the MySQL suite's own JSON-cells test; the gate probe on 11.4 seeded and read back every fixture table, with 713
     cells passing. (rejected (codex))
+22. **Rebased on main's 0.3.0 gate.** The `compatibility/ossie-compliance` delta is main's text with MariaDB in the
+    Tier-1 list and "all ten" in the Layer 2 and Layer 3 claim scenarios. Re-probed after the merge: the gate on
+    MariaDB 11.8 passes (798 cells), and main's exact-decimals live test passes on 10.6 and 11.8. (user)
 
 ## Risks / Trade-offs
 
