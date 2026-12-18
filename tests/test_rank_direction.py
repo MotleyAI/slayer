@@ -227,7 +227,7 @@ class TestBinding:
         want = _bind(f"rank(sum(sales.amount), direction='{canonical}')")
         assert isinstance(got, TransformKey)
         assert got == want
-        assert ("direction", canonical) in got.kwargs
+        assert got.descending == (canonical == "desc",)
 
     def test_directions_are_distinct_values(self):
         assert _bind("rank(sum(amount), direction='asc')") != _bind("rank(sum(amount), direction='desc')")
@@ -255,7 +255,7 @@ _MISSING = [
                   "metrics": [_m("dense_rank(sum(sales.amount), partition_by=sales.region)")]},
                  "dense_rank", id="measure-dense-partitioned"),
     pytest.param({"dimensions": ["sales.region"], "metrics": [_m("sum(sales.amount)", "a")],
-                  "filter": ["rank(sum(sales.amount)) <= 2"]}, "rank", id="filter"),
+                  "filters": ["rank(sum(sales.amount)) <= 2"]}, "rank", id="filter"),
     pytest.param({"dimensions": ["sales.region"], "metrics": [_m("sum(sales.amount)", "a")],
                   "order": [{"field": "rank(sum(sales.amount))", "direction": "asc"}]},
                  "rank", id="order"),
@@ -289,6 +289,8 @@ class TestDirectionErrors:
         "rank(sum(sales.amount), direction=region)",
         "rank(sum(sales.amount), direction=1)",
         "dense_rank(sum(sales.amount), direction='')",
+        "ntile(sum(sales.amount), n=2, direction='sideways')",
+        "percent_rank(sum(sales.amount), direction=region)",
     ])
     async def test_unrecognised_or_non_literal(self, engine, formula):
         query = sales_q(dimensions=["sales.region"], metrics=[_m(formula)])
@@ -299,17 +301,18 @@ class TestDirectionErrors:
             assert word in msg, msg
 
     @pytest.mark.parametrize(("formula", "op"), [
-        ("ntile(sum(sales.amount), n=2, direction='desc')", "ntile"),
-        ("percent_rank(sum(sales.amount), direction='asc')", "percent_rank"),
+        ("ntile(n=2, order_by=[desc(sum(sales.amount))], direction='desc')", "ntile"),
+        ("percent_rank(order_by=[asc(sum(sales.amount))], direction='asc')", "percent_rank"),
     ])
     async def test_ntile_and_percent_rank_reject_direction(self, engine, formula, op):
         query = sales_q(dimensions=["sales.region"], metrics=[_m(formula)])
-        with pytest.raises(core_errors.TransformArgumentError) as ei:
-            await engine.execute(query)
-        msg = str(ei.value)
-        assert op in msg, msg
-        assert "ascending" in msg, msg
-        assert "direction" in msg, msg
+        for dry_run in (True, False):
+            with pytest.raises(core_errors.TransformArgumentError) as ei:
+                await engine.execute(query, dry_run=dry_run)
+            msg = str(ei.value)
+            assert op in msg, msg
+            assert "direction=" in msg, msg
+            assert "order_by=" in msg, msg
 
     @pytest.mark.parametrize("formula", [
         "lag(sum(sales.amount), periods=region)",
@@ -345,8 +348,7 @@ class TestImporterParity:
         "rank(sum(sales.amount))",
         "dense_rank(sum(sales.amount), partition_by=sales.region)",
         "rank(sum(sales.amount), direction='sideways')",
-        "ntile(sum(sales.amount), n=4, direction='asc')",
-        "percent_rank(sum(sales.amount), direction='desc')",
+        "ntile(sum(sales.amount), n=4, direction='up')",
     ])
     def test_parse_is_pure_syntax_and_the_binder_judges(self, formula):
         assert isinstance(parse_expr(formula), TransformCall)
@@ -358,7 +360,9 @@ class TestImporterParity:
         ("dense_rank(sum(sales.amount), partition_by=sales.region, direction='DESC')", "desc"),
     ])
     def test_accepts_and_normalises(self, formula, want):
-        assert dict(_bind(formula).kwargs)["direction"] == want  # type: ignore[union-attr]
+        key = _bind(formula)
+        assert isinstance(key, TransformKey)
+        assert key.descending == (want == "desc",)
 
     def test_ntile_keeps_no_direction(self):
         key = _bind("ntile(sum(sales.amount), n=4)")
@@ -420,7 +424,9 @@ _EMISSION = [
     pytest.param("dense_rank(sum(sales.amount), direction='asc')", "DENSERANK", False, id="dense-asc"),
     pytest.param("dense_rank(sum(sales.amount), direction='desc')", "DENSERANK", True, id="dense-desc"),
     pytest.param("ntile(sum(sales.amount), n=4)", "NTILE", False, id="ntile"),
+    pytest.param("ntile(sum(sales.amount), n=4, direction='desc')", "NTILE", True, id="ntile-desc"),
     pytest.param("percent_rank(sum(sales.amount))", "PERCENTRANK", False, id="percent-rank"),
+    pytest.param("percent_rank(sum(sales.amount), direction='desc')", "PERCENTRANK", True, id="percent-rank-desc"),
 ]
 
 
