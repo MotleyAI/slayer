@@ -5,32 +5,32 @@ block models load from the runner files as `run_slayer` does today, so `run_metr
 `metricflow-sql`, `dbt` or a running server (engine imports are deferred behind the run entry point; confirm with
 the user before placing any import below the top of the file).
 
-- [ ] 1.1 Tools: `export_matrix.TOOLS` keys are `slayer, malloy, cube, metricflow, metricflow_v2` in that order;
+- [x] 1.1 Tools: `export_matrix.TOOLS` keys are `slayer, malloy, cube, metricflow, metricflow_v2` in that order;
       `matrix.json`'s `tools` entries each have exactly `key`, `label`, `version`, `prerelease`; labels
       "MetricFlow v1" and "MetricFlow v2"; `prerelease` is true only for `metricflow_v2`. Verify: test fails on
       today's four-tool file.
-- [ ] 1.2 Every row of `matrix.yaml` has a cell for all five tools, and `matrix.json` `cells` has five keys per
+- [x] 1.2 Every row of `matrix.yaml` has a cell for all five tools, and `matrix.json` `cells` has five keys per
       row; a row missing one tool makes `validate` exit with the row id and tool. Verify: both tests.
-- [ ] 1.3 New rows exist with these ids, groups and origins: Q28–Q31 in "Query semantics" (origin SLayer), C30 in
+- [x] 1.3 New rows exist with these ids, groups and origins: Q28–Q31 in "Query semantics" (origin SLayer), C30 in
       "Beyond query semantics" (origin SLayer); C31, if present, origin "MetricFlow v2". `ORIGINS` accepts
       "MetricFlow v2". Each of Q28–Q31 and C30 has at least one `slayer` probe. Verify: test.
-- [ ] 1.4 "Verified needs a probe": `validate`/`export` exits naming the row and tool when a cell's `how`, `text`
+- [x] 1.4 "Verified needs a probe": `validate`/`export` exits naming the row and tool when a cell's `how`, `text`
       or `caveat` contains "verified" (any case) and no probe on that row has that tool's block; passes when one
       does. Verify: tests with a temp matrix and probes file, plus the real files pass.
-- [ ] 1.5 v2 coverage: the set of rows with no `metricflow_v2` probe equals an explicit set in the test (start
+- [x] 1.5 v2 coverage: the set of rows with no `metricflow_v2` probe equals an explicit set in the test (start
       empty; pr-implement may fill it only with rows where no runnable check is possible, each with a terse
       reason comment). Verify: test.
-- [ ] 1.6 Pins: each tool's `version` in `matrix.yaml` equals the pin in `malloy/package.json`,
+- [x] 1.6 Pins: each tool's `version` in `matrix.yaml` equals the pin in `malloy/package.json`,
       `cube/package.json`, `metricflow/requirements.txt` (`metricflow`), `metricflow_v2/requirements.txt`
       (`metricflow-sql`); SLayer's is the package version in `pyproject.toml`. Verify: test.
-- [ ] 1.7 `metricflow_v2` block validation (`run_metricflow_v2.py`): accepts `{sql}`, `{sql, model_declared}`,
+- [x] 1.7 `metricflow_v2` block validation (`run_metricflow_v2.py`): accepts `{sql}`, `{sql, model_declared}`,
       `{sql, keys, values, note}`, `expect: match | {error} | {known_bug, buggy_rows, buggy_row_count} |
       {known_bug, buggy_error}`; rejects unknown keys, a block without `sql`, `error` with any other expectation,
       `buggy_*` without `known_bug`, `buggy_error` with `buggy_rows` or `buggy_row_count`. Verify: parametrised
       tests, same style as the SLayer block tests.
-- [ ] 1.8 Every `metricflow_v2` block in `probes.yaml` validates, and every probe's row is in `matrix.yaml`.
+- [x] 1.8 Every `metricflow_v2` block in `probes.yaml` validates, and every probe's row is in `matrix.yaml`.
       Verify: test.
-- [ ] 1.9 The Q27 "probes on every engine" test covers five engines (it reads `export_matrix.ENGINES`; confirm it
+- [x] 1.9 The Q27 "probes on every engine" test covers five engines (it reads `export_matrix.ENGINES`; confirm it
       fails until Q27's probes carry `metricflow_v2` blocks). The `matrix.json` up-to-date and release-line link
       tests keep passing.
 

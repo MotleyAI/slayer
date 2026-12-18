@@ -12,7 +12,14 @@ import yaml
 from pydantic import ValidationError
 
 ROOT = Path(__file__).resolve().parent.parent
-SCRIPT = ROOT / "examples" / "comparisons" / "export_matrix.py"
+COMPARISONS = ROOT / "examples" / "comparisons"
+SCRIPT = COMPARISONS / "export_matrix.py"
+V2_RUNNER = COMPARISONS / "metricflow_v2" / "run_metricflow_v2.py"
+TOOL_KEYS = ["slayer", "malloy", "cube", "metricflow", "metricflow_v2"]
+NEW_ROWS = {"Q28": "Query semantics", "Q29": "Query semantics", "Q30": "Query semantics",
+            "Q31": "Query semantics", "C30": "Beyond query semantics"}
+# Rows no runnable MetricFlow v2 check can cover; each entry needs a reason comment.
+NO_V2_PROBE: frozenset = frozenset()
 
 
 def _load(name: str, path: Path):
@@ -26,6 +33,19 @@ def _load(name: str, path: Path):
 
 export_matrix = _load("export_matrix", SCRIPT)
 run_slayer = _load("run_slayer", ROOT / "examples" / "comparisons" / "slayer" / "run_slayer.py")
+
+
+@pytest.fixture(scope="module")
+def run_metricflow_v2():
+    return _load("run_metricflow_v2", V2_RUNNER)
+
+
+def _matrix() -> dict:
+    return yaml.safe_load(export_matrix.MATRIX.read_text())
+
+
+def _probes() -> list:
+    return yaml.safe_load(export_matrix.PROBES.read_text())["probes"]
 
 
 def test_matrix_json_is_up_to_date():
@@ -185,3 +205,192 @@ def test_output_checks_on_a_report_or_tool_output_are_accepted(source):
 
 def test_same_datasets_alone_on_a_roundtrip_is_accepted():
     run_slayer.SlayerBlock.model_validate({"osi_roundtrip": {}, "expect": {"same_datasets": True}})
+
+
+# ------------------------------------------------------------------ five tools
+
+
+def test_tools_are_the_five_engines_in_column_order():
+    assert [key for key, _ in export_matrix.TOOLS] == TOOL_KEYS
+    assert list(export_matrix.ENGINES) == TOOL_KEYS
+    assert [t["key"] for t in _matrix()["tools"]] == TOOL_KEYS
+
+
+def test_matrix_json_tools_carry_their_metadata():
+    tools = json.loads(export_matrix.OUT.read_text())["tools"]
+    assert [t["key"] for t in tools] == TOOL_KEYS
+    assert all(set(t) == {"key", "label", "version", "prerelease"} for t in tools)
+    by_key = {t["key"]: t for t in tools}
+    assert by_key["metricflow"]["label"] == "MetricFlow v1"
+    assert by_key["metricflow_v2"]["label"] == "MetricFlow v2"
+    assert [k for k, t in by_key.items() if t["prerelease"] is True] == ["metricflow_v2"]
+    assert all(t["prerelease"] is False for k, t in by_key.items() if k != "metricflow_v2")
+    assert tools == _matrix()["tools"]
+
+
+def test_every_row_has_a_cell_for_every_tool():
+    matrix = _matrix()
+    for row in matrix["rows"]:
+        assert all(key in row for key in TOOL_KEYS), row["id"]
+    for row in json.loads(export_matrix.OUT.read_text())["rows"]:
+        assert list(row["cells"]) == TOOL_KEYS, row["id"]
+
+
+def _pins() -> dict:
+    def pkg(name: str, dep: str) -> str:
+        return json.loads((COMPARISONS / name / "package.json").read_text())["dependencies"][dep]
+
+    def req(name: str, dep: str) -> str:
+        lines = (COMPARISONS / name / "requirements.txt").read_text().splitlines()
+        (pin,) = [line.split("==")[1].strip() for line in lines if line.split("==")[0].strip() == dep]
+        return pin
+
+    return {
+        "slayer": tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"],
+        "malloy": pkg("malloy", "@malloydata/malloy"),
+        "cube": pkg("cube", "@cubejs-backend/server"),
+        "metricflow": req("metricflow", "metricflow"),
+        "metricflow_v2": req("metricflow_v2", "metricflow-sql"),
+    }
+
+
+def test_tool_versions_equal_the_runner_pins():
+    assert {t["key"]: t["version"] for t in _matrix()["tools"]} == _pins()
+
+
+# ------------------------------------------------------------------ rows
+
+
+def test_new_rows_exist_with_group_origin_and_slayer_probes():
+    rows = {r["id"]: r for r in _matrix()["rows"]}
+    for row_id, group in NEW_ROWS.items():
+        assert rows[row_id]["group"] == group
+        assert rows[row_id]["origin"] == "SLayer"
+        assert any(p["row"] == row_id and "slayer" in p for p in _probes()), row_id
+    if "C31" in rows:
+        assert rows["C31"]["origin"] == "MetricFlow v2"
+    assert len(rows) == 61 + ("C31" in rows)
+    assert "MetricFlow v2" in export_matrix.ORIGINS
+
+
+def test_rows_without_a_v2_probe_are_the_listed_ones():
+    covered = {p["row"] for p in _probes() if "metricflow_v2" in p}
+    assert {r["id"] for r in _matrix()["rows"]} - covered == NO_V2_PROBE
+
+
+def test_every_v2_block_in_probes_validates(run_metricflow_v2):
+    row_ids = {r["id"] for r in _matrix()["rows"]}
+    blocks = [p for p in _probes() if "metricflow_v2" in p]
+    assert blocks
+    for probe in blocks:
+        assert probe["row"] in row_ids, probe["id"]
+        run_metricflow_v2.MfBlock.model_validate(probe["metricflow_v2"])
+
+
+# ------------------------------------------------------------------ exporter checks on a temp matrix
+
+
+def _cell(text: str = "x") -> dict:
+    return {"verdict": "yes", "text": text}
+
+
+def _row(row_id: str, **cells: dict) -> dict:
+    return {"id": row_id, "group": "Query semantics", "name": row_id, "intent": "i", "origin": "SLayer",
+            "comment": "c", **{key: cells.get(key, _cell()) for key in TOOL_KEYS}}
+
+
+def _write_matrix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rows: list, probes: list) -> None:
+    matrix = {
+        "tools": [{"key": key, "label": key, "version": "1", "prerelease": key == "metricflow_v2"}
+                  for key in TOOL_KEYS],
+        "groups": [{"name": "Query semantics", "note": "n"}],
+        "rows": rows,
+    }
+    (tmp_path / "matrix.yaml").write_text(yaml.safe_dump(matrix, sort_keys=False))
+    lines = ["probes:" if probes else "probes: []"]
+    for probe_id, row_id, engines in probes:
+        lines += [f"  - id: {probe_id}", f"    row: {row_id}", f"    title: {probe_id}"]
+        lines += [f"    {engine}: {{}}" for engine in engines]
+    (tmp_path / "probes.yaml").write_text("\n".join(lines) + "\n")
+    monkeypatch.setattr(export_matrix, "MATRIX", tmp_path / "matrix.yaml")
+    monkeypatch.setattr(export_matrix, "PROBES", tmp_path / "probes.yaml")
+
+
+def test_a_row_missing_a_tool_is_rejected(tmp_path, monkeypatch: pytest.MonkeyPatch):
+    row = _row("Q1")
+    del row["metricflow_v2"]
+    _write_matrix(tmp_path, monkeypatch, [row], [])
+    with pytest.raises(SystemExit, match=r"Q1\.metricflow_v2\b"):
+        export_matrix.export()
+
+
+@pytest.mark.parametrize("field", ["how", "text", "caveat"])
+@pytest.mark.parametrize("word", ["verified", "Verified", "VERIFIED"])
+def test_verified_without_a_probe_is_rejected(tmp_path, monkeypatch: pytest.MonkeyPatch, field, word):
+    cube = {"verdict": "partial", field: f"Works ({word})."}
+    _write_matrix(tmp_path, monkeypatch, [_row("Q1", cube=cube), _row("Q2")],
+                  [("p1", "Q1", ["slayer", "malloy"]), ("p2", "Q2", ["cube"])])
+    with pytest.raises(SystemExit, match=r"(?i)Q1\.cube:.*verified"):
+        export_matrix.export()
+
+
+@pytest.mark.parametrize("tool", TOOL_KEYS)
+def test_verified_with_a_probe_on_its_row_is_accepted(tmp_path, monkeypatch: pytest.MonkeyPatch, tool):
+    _write_matrix(tmp_path, monkeypatch, [_row("Q1", **{tool: _cell("Verified.")})], [("p1", "Q1", [tool])])
+    data = json.loads(export_matrix.export())
+    assert [t["key"] for t in data["tools"]] == TOOL_KEYS
+
+
+# ------------------------------------------------------------------ metricflow_v2 block validation
+
+_SQL = "SELECT AGG(revenue) FROM orders"
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        {"sql": _SQL},
+        {"sql": _SQL, "model_declared": True},
+        {"sql": _SQL, "keys": ["city"], "values": ["rev"], "note": "n"},
+        {"sql": _SQL, "expect": "match"},
+        {"sql": _SQL, "expect": {"error": "E"}},
+        {"sql": _SQL, "expect": {"known_bug": "b", "buggy_rows": [[1]], "buggy_row_count": 1}},
+        {"sql": _SQL, "expect": {"known_bug": "b", "buggy_row_count": 0}},
+        {"sql": _SQL, "expect": {"known_bug": "b", "buggy_error": "E"}},
+    ],
+)
+def test_v2_blocks_that_run_are_accepted(run_metricflow_v2, block):
+    run_metricflow_v2.MfBlock.model_validate(block)
+
+
+@pytest.mark.parametrize(
+    ("block", "match"),
+    [
+        ({}, "sql"),
+        ({"model_declared": True}, "sql"),
+        ({"sql": _SQL, "query": {"metrics": ["revenue"]}}, "query"),
+        ({"sql": _SQL, "expect": "nomatch"}, "expect"),
+        ({"sql": _SQL, "expect": {"warning": "w"}}, "warning"),
+    ],
+)
+def test_v2_blocks_with_unknown_or_missing_keys_are_rejected(run_metricflow_v2, block, match):
+    with pytest.raises(ValidationError, match=match):
+        run_metricflow_v2.MfBlock.model_validate(block)
+
+
+@pytest.mark.parametrize(
+    ("expect", "match"),
+    [
+        ({"error": "E", "known_bug": "b"}, "error: no other expectation"),
+        ({"error": "E", "buggy_rows": [[1]]}, "error: no other expectation"),
+        ({"error": "E", "buggy_error": "E2"}, "error: no other expectation"),
+        ({"buggy_rows": [[1]]}, "need known_bug"),
+        ({"buggy_row_count": 0}, "need known_bug"),
+        ({"buggy_error": "E"}, "need known_bug"),
+        ({"known_bug": "b", "buggy_error": "E", "buggy_rows": [[1]]}, "buggy_error excludes"),
+        ({"known_bug": "b", "buggy_error": "E", "buggy_row_count": 0}, "buggy_error excludes"),
+    ],
+)
+def test_v2_expectations_that_would_be_skipped_are_rejected(run_metricflow_v2, expect, match):
+    with pytest.raises(ValidationError, match=match):
+        run_metricflow_v2.MfBlock.model_validate({"sql": _SQL, "expect": expect})
