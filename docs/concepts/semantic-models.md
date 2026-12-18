@@ -147,6 +147,8 @@ A valid document can hold entities SLayer cannot evaluate yet:
   document declares is an aggregate; one named like a library function only over that dataset's values);
 - a metric calling an aggregation a dataset of the document declares where the dataset owning the aggregated value
   does not declare it, or declares it ambiguously by case, or a model-scoped metric applying one under `OVER`;
+- a metric calling a function SLayer does not know, neither built in, a library function nor an aggregation a dataset
+  of the document declares (`foo(amount)` warns `calls foo, which SLayer does not know`); SLayer refuses to save one;
 - a model-scoped aggregate naming no dataset, such as `COUNT(*)`;
 - a dataset-scoped metric evaluating a source measure with `AGG(source.measure)` where its source is no measure
   relation SLayer evaluates ([engine compliance](../interfaces/engine-compliance.md));
