@@ -118,7 +118,7 @@ It also prints any drift still pending.
 | CLI | `slayer validate-datasets` | `slayer validate-datasets --force-clean` |
 | MCP | `validate_datasets`, with optional `data_source` | Not available. |
 | REST | `POST /validate-datasets`, body `{"data_source": ...}` | Not available. |
-| [Python](../getting-started/python.md) | `engine.validate_datasets()` | `engine.apply_drift_deletes()` |
+| [Python](../reference/python-client.md#the-query-engine) | `engine.validate_datasets()` | `engine.apply_drift_deletes()` |
 
 MCP and REST only report. They never apply deletes.
 

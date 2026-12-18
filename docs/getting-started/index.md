@@ -19,8 +19,8 @@ This adds the `slayer` command. If your shell cannot find it, run `uv tool updat
 claude mcp add slayer -- slayer mcp --demo
 ```
 
-Your agent now starts SLayer by itself. `--demo` adds a small coffee-shop database, with datasets for its orders,
-customers and stores. Run `claude mcp list` to see `slayer` connected.
+Your agent now starts SLayer by itself. `--demo` adds a small coffee-shop
+[demo database](../configuration/datasources.md#the-demo-database), with datasets for its orders, customers and stores. Run `claude mcp list` to see `slayer` connected.
 
 ??? note "Another agent"
 

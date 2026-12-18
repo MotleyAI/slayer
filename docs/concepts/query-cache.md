@@ -161,6 +161,6 @@ SLayer runs the expression as you wrote it. It does not wrap it in `MAX`.
 
 ## See also
 
-- [Python](../getting-started/python.md): building a query engine.
+- [The query engine](../reference/python-client.md#the-query-engine): building a query engine in Python.
 - [Queries](queries.md): what you can cache.
 - [Query Cache notebook](../examples/12_query_cache/query_cache_nb.ipynb).

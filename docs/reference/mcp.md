@@ -189,7 +189,7 @@ Other agents, such as Claude Desktop and Cursor, take a JSON config:
 }
 ```
 
-Check it with `claude mcp list`. [Getting started with MCP](../getting-started/mcp.md) walks through the whole setup.
+Check it with `claude mcp list`. The [Quickstart](../getting-started/index.md) walks through a first session.
 
 ### Streamable HTTP (remote)
 
@@ -451,7 +451,7 @@ SLayer ships its help as memories. Your agent reads them with `inspect`, such as
 
 ## See also
 
-- [Getting started with MCP](../getting-started/mcp.md): set up your agent step by step.
+- [Quickstart](../getting-started/index.md): your agent's first session, step by step.
 - [Queries](../concepts/queries.md): what goes in the `query` argument.
 - [Search](../concepts/search.md) and [Memories](../concepts/memories.md): how your agent finds its way.
 - [REST API](rest-api.md), [Python client](python-client.md) and [CLI](cli.md): the same features for apps and people.

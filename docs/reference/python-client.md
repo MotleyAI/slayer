@@ -216,6 +216,38 @@ register_sqlite_udfs(connection)
 
 You need this to run SLayer's SQL for SQLite, such as the output of `sql_sync`, outside SLayer.
 
+## The query engine
+
+The client wraps a query engine. Use the engine itself for the tasks the client does not cover.
+
+```python
+from slayer.engine.query_engine import SlayerQueryEngine
+from slayer.storage.yaml_storage import YAMLStorage
+
+engine = SlayerQueryEngine(storage=YAMLStorage(base_dir="./slayer_data"))
+
+result = engine.execute_sync(query={"dimensions": ["orders.status"], "metrics": ["count(orders.*)"]})
+print(result.data)
+```
+
+| Task | Call |
+|------|------|
+| Run a query | `engine.execute_sync(query=...)`, or `await engine.execute(...)`. |
+| Run [SLayer SQL](../interfaces/slayer-sql.md) | `engine.execute_slayer_sql_sync(text)`, or `await engine.execute_slayer_sql(text)`. |
+| Draft datasets from a database | `engine.ingest_sync(datasource)`. Save each one with `storage.save_dataset`. See [Ingestion](../concepts/ingestion.md). |
+| Compare datasets with the database | `await engine.validate_datasets()`, then `await engine.apply_drift_deletes(...)`. See [Schema drift](../concepts/schema-drift.md). |
+| Limit every query to one tenant | `SlayerQueryEngine(storage=..., policy=...)`. See [Row-level security](../concepts/row-level-security.md). |
+| Use your own database client | `SlayerQueryEngine(storage=..., client_factory=...)`. See [SQL clients](../configuration/sql-clients.md). |
+| Serve REST or MCP from your process | `create_app(storage=...)` in `slayer.api.server`, and `create_mcp_server(storage=...)` in `slayer.mcp.server`. |
+
+Storage methods are async. In sync code, wrap them with `run_sync` from `slayer.async_utils`.
+
+`create_app` and `create_mcp_server` take `ingest_on_startup=True`, as the CLI does. `create_app` also takes
+`graphiql=True` to serve the GraphiQL page.
+
+Call `engine.close()` when you are done with an engine over an in-memory SQLite datasource. It frees the engine's own
+connection.
+
 ## Reference
 
 ### Methods
@@ -378,7 +410,7 @@ All are keywords. See [Search](../concepts/search.md) for what each does.
 
 ## See also
 
-- [Python quickstart](../getting-started/python.md): set up SLayer in Python, step by step.
+- [Python quickstart](../getting-started/python.md): install SLayer and run your first query from Python.
 - [Queries](../concepts/queries.md): what a query can ask for.
 - [REST API](rest-api.md): the server that remote mode calls.
 - [MCP](mcp.md): how your agent reaches SLayer.

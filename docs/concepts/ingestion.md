@@ -99,7 +99,7 @@ curl -X POST http://localhost:5143/ingest \
   -d '{"datasource": "shop", "include_tables": ["orders", "customers"]}'
 ```
 
-For Python, see [Python](../getting-started/python.md).
+For Python, see [the query engine](../reference/python-client.md#the-query-engine).
 
 <a id="idempotent-re-ingestion"></a>
 

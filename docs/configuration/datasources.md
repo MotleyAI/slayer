@@ -138,6 +138,16 @@ granularities:
 }
 ```
 
+### The demo database
+
+`slayer datasources create demo --ingest` builds a small coffee-shop database and a datasource named `jaffle_shop`.
+Every example in these docs runs on it.
+
+- It has ten datasets, such as `orders`, `customers`, `stores` and `products`, with descriptions and saved metrics.
+- It is a DuckDB file in your store, with two years of orders.
+- Every build has the same rows. Only the dates differ: they move with the day you build it.
+- `--years 4` builds more history. `--demo` on `slayer mcp` and `slayer serve` builds the demo when the server starts.
+
 ## Reference
 
 ### Keys

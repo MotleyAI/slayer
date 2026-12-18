@@ -136,7 +136,7 @@ WITH (variables = (floor = 50));
 |-----------|-----|
 | [SQL API](pg-facade.md) | `slayer pg-serve`. Any Postgres client or BI tool. |
 | [Flight SQL](flight-sql.md) | `slayer flight-serve`. ADBC and Flight SQL JDBC drivers. Results are Arrow tables. |
-| [Python](../getting-started/python.md) | `engine.execute_slayer_sql(text)`, or `execute_slayer_sql_sync`. |
+| [Python](../reference/python-client.md#the-query-engine) | `engine.execute_slayer_sql(text)`, or `execute_slayer_sql_sync`. |
 
 MCP, REST, GraphQL and the CLI do not take SLayer SQL.
 
@@ -284,7 +284,7 @@ Columns come back in select-list order.
 | `engine.describe_slayer_sql(text)` | Returns the result columns and their types. Reads no database. |
 | `slayer.lang.to_slayer_sql(query)` | Writes a JSON query, or a query list, as one SLayer SQL statement. |
 
-Each engine method has a `_sync` twin. See [Python](../getting-started/python.md).
+Each engine method has a `_sync` twin. See [Python](../reference/python-client.md#the-query-engine).
 
 ## Worth knowing
 
