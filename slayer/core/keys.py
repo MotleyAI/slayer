@@ -1730,6 +1730,7 @@ def compose_frame(
     if isinstance(key, TransformKey):
         return cast(_RerootableT, key.model_copy(update={
             "input": compose_frame(key.input, frame=frame, host_path=host_path),
+            "order": tuple(compose_frame(o, frame=frame, host_path=host_path) for o in key.order),
             "partition_keys": Grain.of(_composed_grain(p, frame=frame, host_path=host_path) for p in key.partition_keys),
             "time_key": None if key.time_key is None else _composed_grain(key.time_key, frame=frame, host_path=host_path),
         }))

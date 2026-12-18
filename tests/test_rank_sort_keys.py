@@ -12,7 +12,7 @@ from slayer.core import errors as core_errors
 from slayer.core.formula import _parse_formula
 from slayer.core.keys import FieldKey, TransformKey, ValueKey
 from slayer.core.models import Aggregation, DatasetMetric
-from slayer.core.query import QueryMetric
+from slayer.core.query import QueryMetric, SlayerQuery
 from slayer.core.scope import DatasetScope
 from slayer.core.syntax import parse_expr
 from slayer.engine.binding import bind_expr
@@ -78,6 +78,20 @@ def _sales_with(*, metric: str | None = None, aggregation: Aggregation | None = 
 @pytest.fixture(params=["sqlite", "duckdb"])
 async def saved_tie_engine(request):
     async for e in make_exec_engine(request=request, datasets=_sales_with(metric=TIE)):
+        yield e
+
+
+#: A customers metric whose first key ties every region, so the later key alone decides.
+CUSTOMER_TIE = ("rank(order_by=[asc(min(customers.region_id) / min(customers.region_id)), "
+                "desc(customers.region_id)])")
+
+
+@pytest.fixture(params=["sqlite", "duckdb"])
+async def saved_customer_tie_engine(request):
+    customers_model = customers_dataset()
+    customers_model.metrics = [DatasetMetric(name="saved_rank", expression=CUSTOMER_TIE)]
+    datasets = [sales_dataset(), regions_dataset(), customers_model, corders_dataset()]
+    async for e in make_exec_engine(request=request, datasets=datasets):
         yield e
 
 
@@ -260,6 +274,11 @@ class TestEveryPosition:
     async def test_saved_metric(self, saved_tie_engine):
         resp = await saved_tie_engine.execute(sales_q(dimensions=REGION_CITY, metrics=["sales.saved_rank"]))
         assert _by_cell(resp, "sales.saved_rank") == TIE_RANK_ASC_CITY
+
+    async def test_saved_metric_read_through_a_join(self, saved_customer_tie_engine):
+        resp = await saved_customer_tie_engine.execute(SlayerQuery(
+            population="corders", dimensions=["customers.region_id"], metrics=["customers.saved_rank"]))
+        assert {r["customers.region_id"]: r["customers.saved_rank"] for r in resp.data} == {1: 2, 2: 1}
 
     async def test_order_key(self, engine):
         resp = await engine.execute(sales_q(
