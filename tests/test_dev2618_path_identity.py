@@ -8,6 +8,7 @@ from typing import Any, Optional
 
 import pytest
 
+from slayer.core.keys import KeyPath
 from slayer.core import relationship_search
 from slayer.core.enums import DataType, JoinType, RelationshipCardinality
 from slayer.core.errors import UnresolvableDimensionRelationshipError
@@ -135,7 +136,7 @@ def _by_name(datasets: list[SlayerDataset]) -> dict[str, SlayerDataset]:
     return {d.name: d for d in datasets}
 
 
-def _tokens(found: list[Route]) -> list[tuple[str, ...]]:
+def _tokens(found: list[Route]) -> list[KeyPath]:
     return [r.tokens for r in found]
 
 
@@ -207,7 +208,7 @@ def _route(*edges: OrientedRelationship) -> Route:
 
 
 KEYED_AB = _edge("a", "b", pairs=[("k", "k")])
-CHILD = list_child_name(parent="b", field="tags")
+CHILD = list_child_name(parent="b", field="tags", datasets_by_name={})
 LATERAL = _edge("b", CHILD, name="tags", lateral="tags",
                 cardinality=RelationshipCardinality.ONE_TO_MANY)
 

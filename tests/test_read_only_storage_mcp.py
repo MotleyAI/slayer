@@ -1,5 +1,5 @@
 """A read-only MCP server lists only the read-only tools, names no other tool in what it tells agents, and serves the
-help topics from the bundle."""
+help topics from its catalog, ignoring stored help rows."""
 
 from __future__ import annotations
 
@@ -18,8 +18,8 @@ from slayer.api.server import create_app
 from slayer.core.errors import ReadOnlyStorageError
 from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
 from slayer.core.enums import DataType
+from slayer.help import builtin_catalog
 from slayer.mcp.server import MAX_TOOL_DESCRIPTION_CHARS, create_mcp_server
-from slayer.memories.help_seed import HELP_TOPICS, RETIRED_HELP_IDS
 from slayer.storage.base import StorageBackend
 from tests._read_only_storage_fixtures import (
     DS,
@@ -35,7 +35,9 @@ from tests.test_mcp_tool_metadata import TOOLS
 
 HIDDEN_TOOLS = set(TOOLS) - READ_ONLY_TOOLS
 _HIDDEN = re.compile(r"\b(" + "|".join(sorted(HIDDEN_TOOLS)) + r")\b")
-_HELP = {topic.id: topic for topic in HELP_TOPICS}
+_HELP = {topic.id: topic for topic in builtin_catalog().topics}
+#: Retired built-in topics an earlier version seeded.
+_RETIRED = "help.filters"
 
 
 @contextlib.asynccontextmanager
@@ -55,7 +57,7 @@ def _text(result: CallToolResult) -> str:
 
 
 def _tail(topic_id: str) -> str:
-    return _HELP[topic_id].learning.strip()[-60:]
+    return _HELP[topic_id].body.strip()[-60:]
 
 
 def _hidden_named(text: str) -> list[str]:
@@ -147,7 +149,7 @@ class TestAgentText:
         async with _client(read_only("yaml", seeded)) as client:
             instructions = client.instructions or ""
         assert len(instructions) <= MAX_TOOL_DESCRIPTION_CHARS
-        assert re.search(r"inspect\(reference=\[?'memory:help\.intro'", instructions)
+        assert re.search(r"inspect\(reference=\[?'help:intro'.*?entity_type='help'", instructions)
 
     async def test_describe_datasource_names_no_hidden_tool(self, seeded: Path) -> None:
         async with _client(read_only("yaml", seeded)) as client:
@@ -182,53 +184,49 @@ class TestAgentText:
 
 
 # --------------------------------------------------------------------------- #
-# Help topics come from the bundle
+# Help topics come from the catalog; stored help rows are ignored
 # --------------------------------------------------------------------------- #
 class TestHelpTopics:
     async def test_help_on_a_store_that_never_held_it(self, tmp_path: Path, seeded: Path) -> None:
         before = snapshot(store_root("yaml", tmp_path))
         async with _client(read_only("yaml", seeded)) as client:
-            text = _text(await client.call_tool("inspect", {"reference": "memory:help.intro",
-                                                            "entity_type": "memory"}))
-        assert _tail("help.intro") in text
+            text = _text(await client.call_tool("inspect", {"reference": "help:intro", "entity_type": "help"}))
+        assert _tail("intro") in text
         assert not (seeded / "memories" / "help.intro.md").exists()
         assert changed(before, snapshot(store_root("yaml", tmp_path))) == []
 
-    async def test_outdated_and_retired_help_are_shadowed(self, tmp_path: Path, seeded: Path) -> None:
-        retired = RETIRED_HELP_IDS[0]
+    async def test_outdated_and_retired_help_rows_are_ignored(self, tmp_path: Path, seeded: Path) -> None:
         storage = writable("yaml", seeded)
         await storage.save_memory(id="help.intro", learning="An outdated intro body.", description="old",
                                   entities=[])
-        await storage.save_memory(id=retired, learning="A retired topic body.", description="retired", entities=[])
+        await storage.save_memory(id=_RETIRED, learning="A retired topic body.", description="retired", entities=[])
         before = snapshot(store_root("yaml", tmp_path))
         async with _client(read_only("yaml", seeded)) as client:
-            intro = _text(await client.call_tool("inspect", {"reference": "memory:help.intro",
-                                                             "entity_type": "memory"}))
-            gone = await client.call_tool("inspect", {"reference": f"memory:{retired}", "entity_type": "memory"})
-        assert _tail("help.intro") in intro
+            intro = _text(await client.call_tool("inspect", {"reference": "help:intro", "entity_type": "help"}))
+            gone = await client.call_tool("inspect", {"reference": f"memory:{_RETIRED}", "entity_type": "memory"})
+            listed = _text(await client.call_tool("search", {"max_results": 50}))
+        assert _tail("intro") in intro
         assert "An outdated intro body." not in intro
         assert "A retired topic body." not in _text(gone)
+        assert "An outdated intro body." not in listed
+        assert _RETIRED not in listed
         assert changed(before, snapshot(store_root("yaml", tmp_path))) == []
 
-    async def test_an_unreadable_stored_topic_is_shadowed(self, tmp_path: Path, seeded: Path) -> None:
+    async def test_an_unreadable_stored_topic_is_ignored(self, tmp_path: Path, seeded: Path) -> None:
         (seeded / "memories" / "help.intro.md").write_text("---\nid: [unclosed\n---\nbody\n")
         before = snapshot(store_root("yaml", tmp_path))
         async with _client(read_only("yaml", seeded)) as client:
-            result = await client.call_tool("inspect", {"reference": "memory:help.intro", "entity_type": "memory"})
-        assert _tail("help.intro") in _text(result)
+            result = await client.call_tool("inspect", {"reference": "help:intro", "entity_type": "help"})
+        assert _tail("intro") in _text(result)
         assert changed(before, snapshot(store_root("yaml", tmp_path))) == []
 
-    async def test_every_bundled_topic_reads_and_no_retired_one(self, tmp_path: Path, seeded: Path) -> None:
-        retired = RETIRED_HELP_IDS[0]
-        await writable("yaml", seeded).save_memory(id=retired, learning="A retired topic body.",
-                                                   description="retired", entities=[])
+    async def test_every_topic_reads(self, tmp_path: Path, seeded: Path) -> None:
         before = snapshot(store_root("yaml", tmp_path))
         async with _client(read_only("yaml", seeded)) as client:
             text = _text(await client.call_tool("inspect", {
-                "reference": [f"memory:{topic_id}" for topic_id in [*_HELP, retired]], "entity_type": "memory"}))
+                "reference": [f"help:{topic_id}" for topic_id in _HELP], "entity_type": "help"}))
         for topic_id in _HELP:
             assert _tail(topic_id) in text, topic_id
-        assert "A retired topic body." not in text
         assert changed(before, snapshot(store_root("yaml", tmp_path))) == []
 
     async def test_search_without_an_embeddings_file(self, tmp_path: Path, seeded: Path) -> None:
@@ -241,12 +239,13 @@ class TestHelpTopics:
         assert not (seeded / "embeddings.db").exists()
         assert changed(before, snapshot(store_root("yaml", tmp_path))) == []
 
-    async def test_search_finds_a_bundled_topic(self, tmp_path: Path, seeded: Path) -> None:
+    async def test_search_finds_a_topic(self, tmp_path: Path, seeded: Path) -> None:
         before = snapshot(store_root("yaml", tmp_path))
         async with _client(read_only("yaml", seeded)) as client:
             text = _text(await client.call_tool("search", {
-                "question": "running total, period-over-period change, time shift, lag/lead, ranking"}))
-        assert "help.transforms" in text
+                "question": "running total, period-over-period change, time shift, lag/lead, ranking",
+                "kinds": ["help"]}))
+        assert "help:transforms" in text
         assert changed(before, snapshot(store_root("yaml", tmp_path))) == []
 
 

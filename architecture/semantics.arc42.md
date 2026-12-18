@@ -376,7 +376,7 @@ All code, old and new, MUST obey these.
 
 1. **Dotted-canonical references**: dots denote join paths in queries and model
    SQL; the legacy `__` split-alias input form is a hard error; `__` survives
-   only as an internal generated-SQL join alias (`__slayer_` prefix reserved).
+   only as an internal generated-SQL join alias.
    A query reference is **anchored** at its first segment, a dataset — a query
    stage by its name in its own query list, which precedes a same-named model;
    the rest is an explicit route. When the population is a joined

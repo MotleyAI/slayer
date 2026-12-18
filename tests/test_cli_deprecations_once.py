@@ -47,7 +47,7 @@ QUERY_DEPRECATIONS = {
 MEMORY_QUERY = json.dumps({"source_model": "orders", "measures": ["count(orders.*)"]})
 SEARCH_QUESTION = "orders amount paid revenue customers email"
 MODEL_LABEL = ("Model", "Dataset", "3.0")
-RENAMED_MEMORY = ("memory:help.joins", "memory:help.relationships", "3.0")
+RENAMED_MEMORY = ("memory:help.joins", "help:relationships", "3.0")
 
 
 def count(text: str, needles: tuple[str, ...]) -> int:

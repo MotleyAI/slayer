@@ -12,6 +12,7 @@ from datetime import time
 
 from slayer.core.enums import DataType
 from slayer.core.keys import (
+    KeyPath,
     AggregateKey, CastKey, FieldKey, FieldSqlKey, LiteralKey, ScalarCallKey, StarKey, ValueKey, walk_value_keys,
 )
 from slayer.core.models import SlayerDataset, aggregation_definition
@@ -105,7 +106,7 @@ def _add_key(reads: StatementReads, *, key: ValueKey, root: SlayerDataset, datas
             reads.aggregations.add((owner.name, definition.name))
 
 
-def _add_path(reads: StatementReads, *, path: tuple[str, ...], root: SlayerDataset, datasets: dict[str, SlayerDataset]) -> None:
+def _add_path(reads: StatementReads, *, path: KeyPath, root: SlayerDataset, datasets: dict[str, SlayerDataset]) -> None:
     """Every relationship ``path`` crosses, and its key fields on both sides."""
     try:
         chain = follow(root=root, path=path, datasets_by_name=datasets) or []

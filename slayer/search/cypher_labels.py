@@ -39,3 +39,15 @@ def renamed_labels(cypher: str) -> tuple[str, list[DeprecatedInputWarning]]:
     parts = _QUOTED.split(cypher)
     out = "".join(part if i % 2 else _LABEL.sub(respell, part) for i, part in enumerate(parts))
     return out, [deprecated_spelling(old, new) for old, new in found]
+
+
+def graph_labels(cypher: str) -> str:
+    """``cypher`` with the label ``Field``, which the graph stores as ``DatasetField``, spelled as stored."""
+    def respell(match: re.Match[str]) -> str:
+        word = match.group(1)
+        if word.lower() != "field":
+            return match.group(0)
+        return match.group(0)[: match.start(1) - match.start(0)] + _cased(old=word, new="DatasetField")
+
+    parts = _QUOTED.split(cypher)
+    return "".join(part if i % 2 else _LABEL.sub(respell, part) for i, part in enumerate(parts))

@@ -13,6 +13,7 @@ from sqlglot import exp
 from sqlglot.errors import ParseError
 from sqlglot.expressions.core import Expression
 
+from slayer.core.keys import display_token, KeyPath
 from slayer.core.errors import (
     AmbiguousRelationshipPathError,
     CircularRelationshipPathError,
@@ -57,7 +58,7 @@ __all__ = [
     "wrap_field_filter",
 ]
 
-Path = Tuple[str, ...]
+Path = KeyPath
 
 
 
@@ -75,7 +76,7 @@ def is_trivial_base(*, field: DatasetField) -> bool:
 class _PathSink(Protocol):
     """An insertion-ordered collector of relationship-path tuples."""
 
-    def add(self, path: Tuple[str, ...], /) -> None: ...
+    def add(self, path: KeyPath, /) -> None: ...
 
 
 #: The read path: a qualified column read at its site, as SLayer reads it there.
@@ -96,7 +97,7 @@ class ExpansionSinks(BaseModel):
 _NO_SINKS = ExpansionSinks()
 
 
-def _record(sink: Optional[_PathSink], path: Tuple[str, ...]) -> None:
+def _record(sink: Optional[_PathSink], path: KeyPath) -> None:
     if sink is not None:
         sink.add(path)
 
@@ -147,7 +148,7 @@ def _resolve_qualifiers(
     source_dataset: SlayerDataset,
     datasets_by_name: DatasetsByName,
     field: Optional[str] = None,
-) -> Optional[Tuple[str, ...]]:
+) -> Optional[KeyPath]:
     """Canonical path of a Mode-A qualifier chain read from its declaring dataset: ``()`` for that dataset, ``None``
     for an opaque qualifier. Fails closed on a split-alias, broken, ambiguous or revisiting hop."""
     path = drop_root_hop(qualifiers, source_dataset.spelling, head_quoted=True)
@@ -210,7 +211,7 @@ def raise_if_legacy_split_alias(
 
 def _raise_if_broken_relationship_walk(
     *,
-    path: Tuple[str, ...],
+    path: KeyPath,
     leaf: str,
     source_dataset: SlayerDataset,
     datasets_by_name: DatasetsByName,
@@ -223,12 +224,12 @@ def _raise_if_broken_relationship_walk(
     if miss is None:
         return
     raise UnresolvableDimensionRelationshipError(
-        reference=".".join((*path, leaf)),
+        reference=".".join((*map(display_token, path), leaf)),
         root_dataset=source_dataset.spelling,
         reason={
-            "no_edge": f"'{miss.token}' is not a joined dataset on the preceding hop.",
-            "unloaded": f"joined dataset '{miss.token}' is not in the resolved bundle.",
-            "spine": f"'{miss.token}' would cross the time spine, which a path may end at but never pass through.",
+            "no_edge": f"'{display_token(miss.token)}' is not a joined dataset on the preceding hop.",
+            "unloaded": f"joined dataset '{display_token(miss.token)}' is not in the resolved bundle.",
+            "spine": f"'{display_token(miss.token)}' would cross the time spine, which a path may end at but never pass through.",
         }[miss.kind],
     )
 
@@ -239,7 +240,7 @@ def _lenient_path(
     source_dataset: SlayerDataset,
     owner_alias: str,
     datasets_by_name: DatasetsByName,
-) -> Optional[Tuple[str, ...]]:
+) -> Optional[KeyPath]:
     """Non-raising qualifier resolution for the path scanner, which also sees internal ``__`` aliases; ``None`` skips."""
     quals = list(qualifiers)
     if quals and quals[0] in (owner_alias, source_dataset.name):
@@ -266,13 +267,13 @@ def collect_root_scope_joined_paths(
     source_dataset: SlayerDataset,
     source_relation: str,
     bundle: ResolvedSourceBundle,
-) -> List[Tuple[str, ...]]:
+) -> List[KeyPath]:
     """Ordered, de-duplicated relationship-path prefixes a fragment's root-scope references cross (lenient: it also
     scans expanded fragments with internal ``__`` aliases)."""
     root_ids = root_scope_field_ids(parsed=parsed)
     datasets_by_name = bundle.datasets_by_name
-    seen: Set[Tuple[str, ...]] = set()
-    ordered: List[Tuple[str, ...]] = []
+    seen: Set[KeyPath] = set()
+    ordered: List[KeyPath] = []
     for _node, quals, _leaf in reference_sites(parsed, root_ids):
         if quals and reads_source_column(quals, dataset=source_dataset):
             continue
@@ -294,16 +295,16 @@ def collect_root_scope_joined_paths(
 # Synchronous expansion over a pre-loaded ``ResolvedSourceBundle``.
 
 #: Root-relative path → collision-safe internal alias; ``None`` falls back to ``"__".join``.
-AliasResolver = Callable[[Tuple[str, ...]], str]
+AliasResolver = Callable[[KeyPath], str]
 
 
 def _alias_for_path(
-    full_path: Tuple[str, ...],
+    full_path: KeyPath,
     *,
     alias_resolver: Optional[AliasResolver],
 ) -> str:
     """The internal qualifier alias for a root-relative ``full_path``."""
-    return alias_resolver(full_path) if alias_resolver else "__".join(full_path)
+    return alias_resolver(full_path) if alias_resolver else "__".join(map(display_token, full_path))
 
 
 def _requalify(node: Expression, *, alias: str, leaf: str, field: Optional[DatasetField] = None) -> Expression:
@@ -330,8 +331,8 @@ def _requalify(node: Expression, *, alias: str, leaf: str, field: Optional[Datas
 
 def _locate_site_target(
     *,
-    path: Tuple[str, ...],
-    full_path: Tuple[str, ...],
+    path: KeyPath,
+    full_path: KeyPath,
     dataset: SlayerDataset,
     alias_path: str,
     datasets_by_name: DatasetsByName,
@@ -374,7 +375,7 @@ def _process_reference_site(
     leaf: str,
     dataset: SlayerDataset,
     alias_path: str,
-    owner_path: Tuple[str, ...],
+    owner_path: KeyPath,
     datasets_by_name: DatasetsByName,
     dialect: str,
     visited: Tuple[Tuple[str, str], ...],
@@ -442,7 +443,7 @@ def _expand_target_field(
     target_col: DatasetField,
     target_dataset: SlayerDataset,
     canonical_alias: str,
-    full_path: Tuple[str, ...],
+    full_path: KeyPath,
     datasets_by_name: DatasetsByName,
     dialect: str,
     visited: Tuple[Tuple[str, str], ...],
@@ -462,7 +463,7 @@ def _expand_target_field(
     value: Optional[Expression]
     if target_col.windowed:
         _record(sinks.reads, full_path)
-        value = windowed_column_ast(field=target_col, alias_path=canonical_alias)
+        value = windowed_column_ast(field=target_col, dataset=target_dataset, alias_path=canonical_alias)
     elif definition is None or is_trivial_base(field=target_col):
         # The target's own spelling, so a quoted self-identity keeps its quoting.
         _record(sinks.reads, full_path)
@@ -488,7 +489,7 @@ def expand_derived_refs_sync(
     datasets_by_name: DatasetsByName,
     dialect: str,
     visited: Optional[Tuple[Tuple[str, str], ...]] = None,
-    owner_path: Tuple[str, ...] = (),
+    owner_path: KeyPath = (),
     alias_resolver: Optional[AliasResolver] = None,
     crossed_paths: Optional[_PathSink] = None,
     site: Optional[Tuple[str, str]] = None,
@@ -514,7 +515,7 @@ def expand_derived_refs_ast(
     datasets_by_name: DatasetsByName,
     dialect: str,
     visited: Optional[Tuple[Tuple[str, str], ...]] = None,
-    owner_path: Tuple[str, ...] = (),
+    owner_path: KeyPath = (),
     alias_resolver: Optional[AliasResolver] = None,
     site: Optional[Tuple[str, str]] = None,
     sibling_first: bool = False,
@@ -587,7 +588,7 @@ def expand_field_definition_ast(
     alias_path: str,
     datasets_by_name: DatasetsByName,
     dialect: str,
-    owner_path: Tuple[str, ...] = (),
+    owner_path: KeyPath = (),
     alias_resolver: Optional[AliasResolver] = None,
     crossed_paths: Optional[_PathSink] = None,
     read: Optional[ReadHook] = None,
@@ -608,7 +609,7 @@ def expand_field_definition_sync(
     alias_path: str,
     datasets_by_name: DatasetsByName,
     dialect: str,
-    owner_path: Tuple[str, ...] = (),
+    owner_path: KeyPath = (),
     visited: Optional[Tuple[Tuple[str, str], ...]] = None,
     alias_resolver: Optional[AliasResolver] = None,
     crossed_paths: Optional[_PathSink] = None,
@@ -629,7 +630,7 @@ def expand_field_definition_parts_sync(
     alias_path: str,
     datasets_by_name: DatasetsByName,
     dialect: str,
-    owner_path: Tuple[str, ...] = (),
+    owner_path: KeyPath = (),
     visited: Optional[Tuple[Tuple[str, str], ...]] = None,
     alias_resolver: Optional[AliasResolver] = None,
     crossed_paths: Optional[_PathSink] = None,
@@ -649,7 +650,7 @@ def expand_field_definition_parts_ast(
     alias_path: str,
     datasets_by_name: DatasetsByName,
     dialect: str,
-    owner_path: Tuple[str, ...] = (),
+    owner_path: KeyPath = (),
     visited: Optional[Tuple[Tuple[str, str], ...]] = None,
     alias_resolver: Optional[AliasResolver] = None,
     crossed_paths: Optional[_PathSink] = None,
@@ -672,7 +673,7 @@ def expand_field_definition_parts_ast(
 
     definition = field.definition_sql
     if field.windowed:
-        value = windowed_column_ast(field=field, alias_path=alias_path)
+        value = windowed_column_ast(field=field, dataset=dataset, alias_path=alias_path)
     elif definition is None or is_trivial_base(field=field):
         value = _qualified_base_ast(field=field, dataset=dataset, alias_path=alias_path, dialect=dialect,
                                     path=owner_path, sinks=ExpansionSinks(read=read, context=context))
@@ -691,6 +692,6 @@ def _qualified_base_ast(
                  field=field, path=path)
 
 
-def windowed_column_ast(*, field: DatasetField, alias_path: str) -> Expression:
+def windowed_column_ast(*, field: DatasetField, dataset: SlayerDataset, alias_path: str) -> Expression:
     """A windowed field as the column its dataset's relation materialises it in: ``alias.<column>``."""
-    return exp.column(windowed_column(field.name), table=exp.to_identifier(alias_path))
+    return exp.column(windowed_column(field.name, dataset=dataset), table=exp.to_identifier(alias_path))

@@ -84,6 +84,12 @@ PINNED: dict[tuple[str, str], str] = {
     ("slayer/core/errors.py", "never raised"): "3.0",
     # `slayer serve`'s MCP SSE transport.
     ("slayer/api/server.py", "SSE"): "3.0",
+    # `cypher_filter`, replaced by `kinds`.
+    ("slayer/search/service.py", "cypher_filter"): "3.0",
+    ("slayer/cli.py", "--cypher-filter"): "3.0",
+    # The help seeding entry points, replaced by the help catalog.
+    ("slayer/memories/help_seed.py", "seed_help_memories"): "3.0",
+    ("slayer/memories/help_seed.py", "with_bundled_help"): "3.0",
 }
 
 

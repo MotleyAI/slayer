@@ -10,9 +10,9 @@ Schema (per ``tests/test_search_index.py``):
 * ``canonical`` — raw exact-match. Same value as ``id`` for entities;
   for memories, the stringified memory id. Lets agents search the
   literal canonical string and get the doc back.
-* ``text`` — analyzed with tantivy's ``en_stem`` (Porter stemmer + default
-  tokenizer, splits on punctuation including ``.`` and ``_``). Holds the
-  rendered text from ``slayer.search.render``.
+* ``text`` — analyzed with ``LEXICAL_ANALYZER`` (simple tokenizer splitting on
+  punctuation including ``.`` and ``_``, lower-casing, English stop words dropped,
+  Porter stemming). Holds the rendered text from ``slayer.search.render``.
 * ``synonyms`` — analyzed like ``text``: the entity's ``ai_context`` synonyms,
   searched with ``text`` and boosted by ``SYNONYM_BOOST``.
 
@@ -38,6 +38,18 @@ from slayer.search.render import (
 #: The fields a lexical question is parsed against, and the weight of a synonym match over a text match.
 LEXICAL_FIELDS = ["text", "synonyms"]
 SYNONYM_BOOST = 3.0
+#: ``en_stem`` with English stop words dropped; questions are parsed with it too.
+LEXICAL_ANALYZER = "en_stop_stem"
+_MAX_TOKEN_CHARS = 40
+
+
+def _lexical_analyzer() -> tantivy.TextAnalyzer:
+    return (tantivy.TextAnalyzerBuilder(tantivy.Tokenizer.simple())
+            .filter(tantivy.Filter.remove_long(_MAX_TOKEN_CHARS))
+            .filter(tantivy.Filter.lowercase())
+            .filter(tantivy.Filter.stopword("english"))
+            .filter(tantivy.Filter.stemmer("english"))
+            .build())
 
 
 # ---------------------------------------------------------------------------
@@ -68,8 +80,8 @@ def _build_schema() -> tantivy.Schema:
     builder.add_text_field("id", stored=True, tokenizer_name="raw")
     builder.add_text_field("kind", stored=True, tokenizer_name="raw")
     builder.add_text_field("canonical", stored=True, tokenizer_name="raw")
-    builder.add_text_field("text", stored=True, tokenizer_name="en_stem")
-    builder.add_text_field("synonyms", stored=False, tokenizer_name="en_stem")
+    builder.add_text_field("text", stored=True, tokenizer_name=LEXICAL_ANALYZER)
+    builder.add_text_field("synonyms", stored=False, tokenizer_name=LEXICAL_ANALYZER)
     return builder.build()
 
 
@@ -197,6 +209,7 @@ def build_in_memory_corpus(
     """
     schema = _build_schema()
     index = tantivy.Index(schema=schema)
+    index.register_tokenizer(LEXICAL_ANALYZER, _lexical_analyzer())
     # `num_threads=1` pins doc-id assignment to insertion order so the
     # tantivy tiebreak (lower internal doc id wins on equal scores) is
     # deterministic across rebuilds (DEV-1414). The default
@@ -274,7 +287,8 @@ def _apply_kind_filter(
         tantivy.Occur.Must if kind_filter is not None
         else tantivy.Occur.MustNot
     )
-    kind_term = tantivy.Query.term_query(schema, "kind", target)
+    # Unscored, so hits of the two kind-filtered queries compare by score.
+    kind_term = tantivy.Query.const_score_query(tantivy.Query.term_query(schema, "kind", target), 0.0)
     return tantivy.Query.boolean_query([
         (tantivy.Occur.Must, query),
         (occur, kind_term),

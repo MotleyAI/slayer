@@ -759,7 +759,7 @@ _BLOCK_SEP = "\n\n---\n\n"
 
 _UNSUPPORTED_MSG = (
     "Collection view (null reference) is only supported for entity_type "
-    "'dataset' or 'datasource'."
+    "'dataset', 'datasource' or 'help'."
 )
 
 
