@@ -46,8 +46,8 @@ async def test_edit_datasource_calls_refresh_datasource_with_new_description(
         description="old description",
     ))
     await yaml_storage.save_dataset(SlayerDataset(
-        name="orders", sql_table="orders", data_source="warehouse",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
+        name="orders", source="orders", data_source="warehouse",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'],
     ))
 
     refresh_calls: list = []

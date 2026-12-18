@@ -58,17 +58,17 @@ def _seed(storage_dir: str) -> None:
             storage.save_dataset(
                 SlayerDataset(
                     name="orders",
-                    sql_table="orders",
+                    source="orders",
                     data_source="mydb",
                     fields=[
                         DatasetField(
                             name="id", expression="id",
-                            datatype=DataType.FLOAT, primary_key=True,
+                            datatype=DataType.FLOAT,
                         ),
                         DatasetField(
                             name="amount", expression="amount", datatype=DataType.FLOAT,
                         ),
-                    ],
+                    ], primary_key=['id'],
                 )
             )
         )

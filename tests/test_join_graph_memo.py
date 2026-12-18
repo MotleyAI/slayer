@@ -22,21 +22,21 @@ BuildKey = tuple[int, tuple[tuple[str, int], ...]]
 
 def _universe() -> dict[str, SlayerDataset]:
     orders = SlayerDataset(
-        name="orders", sql_table="orders", data_source="ds", default_time_dimension="ordered_at",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        name="orders", source="orders", data_source="ds", default_time_dimension="ordered_at",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="customer_id", datatype=DataType.INTEGER),
-                DatasetField(name="ordered_at", datatype=DataType.DATETIME)],
+                DatasetField(name="ordered_at", datatype=DataType.DATETIME)], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"],
                                            cardinality=RelationshipCardinality.MANY_TO_ONE)],
     )
     customers = SlayerDataset(
-        name="customers", sql_table="customers", data_source="ds",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                DatasetField(name="region", datatype=DataType.STRING)],
+        name="customers", source="customers", data_source="ds",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                DatasetField(name="region", datatype=DataType.STRING)], primary_key=['id'],
     )
     notes = SlayerDataset(
-        name="notes", sql_table="notes", data_source="ds",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
+        name="notes", source="notes", data_source="ds",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'],
     )
     return {d.name: d for d in (orders, customers, notes, spine_dataset(data_source="ds"))}
 

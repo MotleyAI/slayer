@@ -40,7 +40,7 @@ from tests._engine_helpers import _engine_generate
 
 def _dataset(metrics) -> SlayerDataset:
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source="test",
+        name="orders", source="orders", data_source="test",
         fields=[
             DatasetField(name="amount", datatype=DataType.FLOAT),
             DatasetField(name="status", datatype=DataType.STRING),

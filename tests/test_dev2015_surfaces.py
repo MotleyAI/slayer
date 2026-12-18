@@ -137,12 +137,12 @@ class TestDeclaredDefaultTimeDimensionType:
 
     async def test_text_rejected_and_temporal_accepted(self) -> None:
         storage = await _spine_storage(tempfile.mkdtemp())
-        text = SlayerDataset(name="by_text", sql_table="returns", data_source="test",
+        text = SlayerDataset(name="by_text", source="returns", data_source="test",
                            default_time_dimension="day_text", fields=[DatasetField(name="day_text")])
         with pytest.raises(DefaultTimeDimensionTypeError):
             await storage.save_dataset(text)
         for column_type in (DataType.DATE, DataType.DATETIME):
-            model = SlayerDataset(name=f"by_{column_type.value.lower()}", sql_table="returns", data_source="test",
+            model = SlayerDataset(name=f"by_{column_type.value.lower()}", source="returns", data_source="test",
                                 default_time_dimension="day", fields=[DatasetField(name="day", datatype=column_type)])
             await storage.save_dataset(model)
             stored = await storage.get_dataset(model.name, data_source="test")

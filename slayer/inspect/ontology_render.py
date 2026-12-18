@@ -9,7 +9,7 @@ from slayer.core.document_text import parse_document_text
 from slayer.core.errors import UnreadableDocumentError
 from slayer.inspect.dataset_render import _truncate_description
 from slayer.ontology.documents import ref_name
-from slayer.ontology.ontology import Ontology
+from slayer.ontology.ontology import CONCEPT_NAME, CONCEPTS, Ontology
 from slayer.ontology.rules import member_rules, read_requires_rules, read_rules
 from slayer.ontology.use import ConceptRef, DatasetAnnotations, FieldAnnotation, RelationshipAnnotation
 
@@ -29,11 +29,11 @@ def _names(items: Any, key: str) -> list[str]:
 def ontology_document_view(*, kind: str, name: str, data_source: str | None, text: str,
                            problems: list[str] | None, compact: bool, fmt: str,
                            fields: dict[str, list[str]] | None = None) -> str:
-    """``inspect``'s view of an ontology (``data_source`` ``None``; its concept graph, ``fields`` the canonical ids
-    annotated with each concept) or a mapping, in ``fmt``."""
+    """``inspect``'s view of an ontology (``data_source`` ``None``; why it cannot be loaded, its concept graph,
+    ``fields`` the canonical ids annotated with each concept) or a mapping, in ``fmt``."""
     data = _data(text)
     mapping = kind == "ontology_mapping"
-    names = _names(data.get("concept_mappings" if mapping else "ontology"), "concept")
+    names = _names(data.get("concept_mappings"), "concept") if mapping else _names(data.get(CONCEPTS), CONCEPT_NAME)
     payload: dict[str, Any] = {"name": name, "entity_type": kind, "description": data.get("description"),
                                "concept_mappings" if mapping else "concepts": names}
     if mapping:
@@ -41,15 +41,25 @@ def ontology_document_view(*, kind: str, name: str, data_source: str | None, tex
                        semantic_model=ref_name(data, "semantic_model_ref"),
                        resolves=not problems, problems=problems or [])
     else:
-        payload.update(_graph_payload(Ontology.of(data), fields=fields or {}))
+        payload.update(loads=not problems, problems=problems or [], **_graph_payload(Ontology.of(data),
+                                                                                    fields=fields or {}))
     if not compact:
         payload["text"] = text
     if fmt == "json":
         return json.dumps(payload)
-    title = f"# Mapping `{name}` (datasource `{data_source}`)" if mapping else f"# Ontology `{name}`"
+    return _markdown(payload, names=names, problems=problems or [], text=None if compact else text)
+
+
+def _markdown(payload: dict[str, Any], *, names: list[str], problems: list[str], text: str | None) -> str:
+    mapping = payload["entity_type"] == "ontology_mapping"
+    title = (f"# Mapping `{payload['name']}` (datasource `{payload['data_source']}`)" if mapping
+             else f"# Ontology `{payload['name']}`")
     lines = [title, *([str(payload["description"])] if payload["description"] else []), ""]
-    lines += _mapping_lines(payload, names=names, problems=problems or []) if mapping else _graph_lines(payload)
-    if not compact:
+    if mapping:
+        lines += _mapping_lines(payload, names=names, problems=problems)
+    else:
+        lines += [*(["Cannot be loaded:", *(f"- {p}" for p in problems)] if problems else []), *_graph_lines(payload)]
+    if text is not None:
         lines += ["", "```yaml", text.rstrip("\n"), "```"]
     return "\n".join(lines)
 
@@ -91,7 +101,7 @@ def concept_graph(ontology: Ontology, *, fields: dict[str, list[str]]) -> list[d
     def derived(member: str) -> list[dict[str, Any]]:
         return [_reading(r) for r in readings.get(member, [])]
 
-    return [{"concept": concept, "type": kind, "extends": ontology.supertypes.get(concept, []),
+    return [{CONCEPT_NAME: concept, "type": kind, "extends": ontology.supertypes.get(concept, []),
              "description": ontology.descriptions.get(concept), "identify_by": ontology.identifiers.get(concept, []),
              "requires": requires.get(concept, []), "derived_by": derived(concept),
              "relationships": [{"name": r.name, "roles": r.roles, "multiplicity": r.multiplicity,
@@ -107,12 +117,12 @@ def _graph_lines(payload: dict[str, Any]) -> list[str]:
     lines.append("Concepts:")
     for entry in payload["concept_graph"]:
         lines.append(_concept_line(entry))
-        lines += [_relationship_line(entry["concept"], r) for r in entry["relationships"]]
+        lines += [_relationship_line(entry[CONCEPT_NAME], r) for r in entry["relationships"]]
     return lines
 
 
 def _concept_line(entry: dict[str, Any]) -> str:
-    parts = [f"- `{entry['concept']}` ({entry['type']})"
+    parts = [f"- `{entry[CONCEPT_NAME]}` ({entry['type']})"
              + (f" extends {_listed(entry['extends'])}" if entry["extends"] else "")
              + (f": {entry['description']}" if entry["description"] else "")]
     parts += [f"{label} {_listed(entry[key])}" for key, label in (

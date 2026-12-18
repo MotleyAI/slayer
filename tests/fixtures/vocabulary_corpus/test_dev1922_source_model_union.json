@@ -17,7 +17,7 @@
    },
    "new": {
     "name": "ad_hoc",
-    "sql_table": "things",
+    "source": "things",
     "data_source": "ds",
     "fields": [
      {

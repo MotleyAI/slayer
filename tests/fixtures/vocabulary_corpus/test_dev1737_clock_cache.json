@@ -52,7 +52,7 @@
       "alias": "n"
      }
     ],
-    "filter": [
+    "filters": [
      "created_at <= now()"
     ]
    }

@@ -23,7 +23,7 @@ from tests._ossie_shapes_fixtures import execute, shop_engine_store, sorted_rows
 from tests._ossie_vocabulary_fixtures import fresh
 
 #: Keys no Ossie query carries outside a dataset metric definition.
-NON_OSSIE_QUERY_KEYS = {"source_model", "measures", "filters", "formula", "expression", "name", "model", "dimension",
+NON_OSSIE_QUERY_KEYS = {"source_model", "measures", "filter", "formula", "expression", "name", "model", "dimension",
                         "column", "source_name", "joins", "join_pairs", "target_model"}
 
 
@@ -196,13 +196,13 @@ class TestDump:
          "dimensions": ["orders.customer_id", {"field": "buyer.name", "alias": "buyer_name"}],
          "time_dimensions": [{"field": "orders.ordered_at", "granularity": "month", "alias": "m"}],
          "metrics": [{"metric": "sum(orders.amount)", "alias": "total"}, "aov"],
-         "filter": "orders.amount > 5", "order": [{"field": "total", "direction": "desc"}],
+         "filters": "orders.amount > 5", "order": [{"field": "total", "direction": "desc"}],
          "extensions": [{"dataset": "orders",
                          "metrics": [{"name": "aov", "expression": "sum(amount) / count(*)"}],
                          "relationships": [{"to": "customers", "from_columns": ["customer_id"], "to_columns": ["id"],
                                             "name": "buyer"}]}]},
         {"population": "per_customer", "metrics": [{"metric": "avg(per_customer.total)", "alias": "avg_total"}],
-         "filter": ["per_customer.total > 0"], "order": [{"field": "avg_total"}]},
+         "filters": ["per_customer.total > 0"], "order": [{"field": "avg_total"}]},
     ]
 
     def test_every_stage_dumps_in_ossie_form(self) -> None:
@@ -212,7 +212,7 @@ class TestDump:
         first, second = (s.model_dump(mode="json") for s in stages)
         for stage in (first, second):
             assert not NON_OSSIE_QUERY_KEYS & stage_keys(stage), stage
-            assert {"population", "metrics", "filter"} <= stage.keys()
+            assert {"population", "metrics", "filters"} <= stage.keys()
         assert first["metrics"] == [{"metric": "sum(orders.amount)", "alias": "total"}, "aov"]
         assert first["dimensions"] == ["orders.customer_id", {"field": "buyer.name", "alias": "buyer_name"}]
         assert first["time_dimensions"][0]["field"] == "orders.ordered_at"
@@ -239,7 +239,7 @@ class TestExecution:
                 "population": "orders",
                 "dimensions": ["customers.region", {"field": "orders.status", "alias": "s"}],
                 "metrics": ["orders.revenue", {"metric": "count(orders.*)", "alias": "n"}],
-                "filter": "orders.status = 'ok'",
+                "filters": "orders.status = 'ok'",
             })
         assert deprecations(caught) == []
         assert deprecated_in(ossie.warnings) == []

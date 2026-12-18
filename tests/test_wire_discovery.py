@@ -23,8 +23,7 @@ from slayer.pg_facade.types import pg_type_oid
 from slayer.storage.access_filtered import AccessFilteredStorage
 from tests._dev2172_fixtures import FacadeStore, Servers, serve
 from tests._dev2243_fixtures import dataset, document_text, field, metric, store_document
-from tests._ossie_case_scripts import QUERY
-from tests._ossie_gate_fixtures import QUERY_DS, QUERY_MODELS, Table
+from tests._ossie_gate_fixtures import QUERY_DS, Table, model_text
 from tests._wire_fixtures import (
     EMP_FIELDS,
     EMP_MEASURES,
@@ -47,10 +46,10 @@ from tests._wire_fixtures import (
 )
 from tests.facade._served_catalog import add_datasets
 
-SCOTT = yaml.safe_load((QUERY / QUERY_MODELS["scott"]).read_text(encoding="utf-8"))
+SCOTT = yaml.safe_load(model_text("scott_model"))
 EMP = next(d for d in SCOTT["datasets"] if d["name"] == "emp")
 #: An Ossie datatype → the type name ``information_schema`` gives it.
-UDT = {"Integer": "int8", "String": "text", "Decimal": "float8", "Float": "float8", "Date": "date"}
+UDT = {"Integer": "int8", "String": "text", "Decimal": "numeric", "Float": "float8", "Date": "date"}
 SYSTEM_SCHEMAS = {"pg_catalog", "information_schema"}
 
 WAREHOUSE = "warehouse"
@@ -59,7 +58,7 @@ HR = "hr"
 
 
 def _plain(name: str, data_source: str, *fields: DatasetField, **extra: Any) -> SlayerDataset:
-    return SlayerDataset(name=name, data_source=data_source, sql_table=name,
+    return SlayerDataset(name=name, data_source=data_source, source=name,
                          fields=list(fields) or [DatasetField(name="id", datatype=DataType.INTEGER)], **extra)
 
 
@@ -331,7 +330,7 @@ class TestMeasuresAreMarkedColumns:
         assert [a["attnum"] for a in attributes] == list(range(1, len(attributes) + 1))
         by_name = {a["attname"]: a for a in attributes}
         assert (by_name["emp_count"]["atttypid"], by_name["emp_count"]["typname"]) == (proto.OID_INT8, "int8")
-        assert (by_name["sum_sal"]["atttypid"], by_name["sum_sal"]["typname"]) == (proto.OID_FLOAT8, "float8")
+        assert (by_name["sum_sal"]["atttypid"], by_name["sum_sal"]["typname"]) == (proto.OID_NUMERIC, "numeric")
         assert not {r["typname"] for r in _rows(servers, "SELECT typname FROM pg_catalog.pg_type")
                     if "MEASURE" in r["typname"].upper()}
 

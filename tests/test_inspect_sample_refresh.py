@@ -85,10 +85,10 @@ async def inspect_setup(tmp_path) -> AsyncIterator[tuple[InspectService, object]
     )
     await storage.save_dataset(SlayerDataset(
         name="orders",
-        sql_table="orders",
+        source="orders",
         data_source="ds",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT,
                    description="Order total in USD."),
             DatasetField(name="status", datatype=DataType.STRING,
@@ -97,7 +97,7 @@ async def inspect_setup(tmp_path) -> AsyncIterator[tuple[InspectService, object]
                    description="Date the order was placed."),
             DatasetField(name="secret", datatype=DataType.STRING,
                    description="Hidden but inspectable.", hidden=True),
-        ],
+        ], primary_key=['id'],
         metrics=[
             DatasetMetric(name="aov", expression="sum(amount) / count(*)",
                          description="Average order value."),

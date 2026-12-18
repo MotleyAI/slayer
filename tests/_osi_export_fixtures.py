@@ -74,7 +74,7 @@ def orders(*, fields: list[DatasetField] | None = None, metrics: list[DatasetMet
            relationships: list[DatasetRelationship] | None = None, **extra: Any) -> SlayerDataset:
     """The ``orders`` table dataset; by default related many-to-one to ``customers``."""
     return SlayerDataset(
-        name=extra.pop("name", "orders"), sql_table=extra.pop("sql_table", "orders"), data_source=DATASOURCE,
+        name=extra.pop("name", "orders"), source=extra.pop("source", "orders"), data_source=DATASOURCE,
         fields=orders_fields() if fields is None else fields,
         metrics=metrics or [],
         relationships=[to_customers()] if relationships is None else relationships,
@@ -86,7 +86,7 @@ def orders(*, fields: list[DatasetField] | None = None, metrics: list[DatasetMet
 def customers(*, metrics: list[DatasetMetric] | None = None, relationships: list[DatasetRelationship] | None = None,
               **extra: Any) -> SlayerDataset:
     return SlayerDataset(
-        name="customers", sql_table="customers", data_source=DATASOURCE,
+        name="customers", source="customers", data_source=DATASOURCE,
         fields=[
             col("id", DataType.INTEGER, "c_custkey", primary_key=True),
             col("segment", DataType.STRING),
@@ -103,7 +103,7 @@ def customers(*, metrics: list[DatasetMetric] | None = None, relationships: list
 def visits(**extra: Any) -> SlayerDataset:
     """A sql-mode dataset over ``visits``."""
     return SlayerDataset(
-        name="visits", sql="SELECT visit_id, status, customer_id FROM visits", data_source=DATASOURCE,
+        name="visits", source="SELECT visit_id, status, customer_id FROM visits", data_source=DATASOURCE,
         fields=[
             col("visit_id", DataType.INTEGER, primary_key=True),
             col("status", DataType.STRING),
@@ -121,7 +121,7 @@ def monthly_revenue() -> SlayerDataset:
             "population": "orders",
             "time_dimensions": [{"field": "orders.ordered_on", "granularity": "month"}],
             "metrics": [{"metric": "sum(orders.amount)", "alias": "revenue"}],
-            "filter": ["orders.region = '{region}'"],
+            "filters": ["orders.region = '{region}'"],
         })],
         query_variables={"region": "US"},
     )

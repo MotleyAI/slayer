@@ -31,6 +31,7 @@ from slayer.core.errors import SlayerError
 from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.models import DatasetField, DatasourceConfig, DatasetRelationship, SlayerDataset
 from slayer.core.query import OrderItem, QueryDimension, QueryMetric, SlayerQuery, TimeDimension
+from slayer.core.source_names import ossie_spelling
 from slayer.database import engine_factory
 from slayer.database.client import SlayerSQLClient, get_result_column_types_sync, render_type_probe
 from slayer.engine.query_engine import SlayerQueryEngine
@@ -44,6 +45,9 @@ from slayer.storage.yaml_storage import YAMLStorage
 from testcontainers.core.network import Network
 from testcontainers.mysql import MySqlContainer
 from testcontainers.postgres import PostgresContainer
+from tests._array_agg_fixtures import check_array_agg
+from tests._array_agg_fixtures import orders_dataset as array_agg_orders
+from tests._array_agg_fixtures import orders_statements as array_agg_statements
 from tests._cast_fixtures import check_author_casts, check_boolean_casts, check_try_cast_targets
 from tests._dev1737_fixtures import (
     DateCase,
@@ -101,6 +105,7 @@ from tests._dotted_schema import (
     dotted_orders,
 )
 from tests._engine_helpers import disposable_engine
+from tests._exact_decimal_fixtures import big_dataset, check_decimal_scenarios, decimal_statements
 from tests._list_mixed_numbers import check_mixed_numbers, mixed_numbers_dataset, mixed_numbers_statements
 from tests._reserved_alias_probe import keyword_universe, sa_statement_fails, unquoted_alias_failures
 from tests.integration import _dev2458_matrix as dev2458
@@ -235,7 +240,7 @@ def _storage(base_dir: str, datasource: DatasourceConfig, datasets: Iterable[Sla
 
 
 def _mode_a(server: Server, expression: str) -> ExpressionObject:
-    return ExpressionObject(dialects=[DialectEntry(dialect=server.family.mode_a_dialect, expression=expression)])
+    return ExpressionObject(nonportable_dialects=[DialectEntry(dialect=server.family.mode_a_dialect, expression=expression)])
 
 
 def _orders_rows(rows: Iterable[tuple[int, str, float, int, str]]) -> str:
@@ -290,45 +295,45 @@ def _base_seed(family: Family) -> list[str]:
 def _base_datasets() -> list[SlayerDataset]:
     return [
         SlayerDataset(
-            name="orders", sql_table="orders", data_source=DS,
+            name="orders", source="orders", data_source=DS,
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
                 DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
                 DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
                 DatasetField(name="created_on", expression="created_on", datatype=DataType.DATE),
                 DatasetField(name="total", expression="amount", datatype=DataType.FLOAT),
                 DatasetField(name="avg_amount", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         ),
         SlayerDataset(
-            name="customers", sql_table="customers", data_source=DS,
+            name="customers", source="customers", data_source=DS,
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="name", expression="name", datatype=DataType.STRING),
                 DatasetField(name="region", expression="region", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         ),
         SlayerDataset(
-            name="pct_amounts", sql_table="pct_amounts", data_source=DS,
+            name="pct_amounts", source="pct_amounts", data_source=DS,
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         ),
         SlayerDataset(
-            name="pages", sql_table="pages", data_source=DS,
+            name="pages", source="pages", data_source=DS,
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         ),
         SlayerDataset(
-            name="instants", sql_table="instants", data_source=DS,
+            name="instants", source="instants", data_source=DS,
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
-            ],
+            ], primary_key=['id'],
         ),
         streak_dataset(DS),
     ]
@@ -403,14 +408,14 @@ class QueriesChecks:
     async def test_string_hygiene_functions_execute(self, base_env: SlayerQueryEngine) -> None:
         for filt in ("lower(orders.status) = 'completed'", "substr(orders.status, 1, 4) = 'comp'"):
             result = await base_env.execute(query=SlayerQuery.model_validate({
-                "population": "orders", "metrics": [{"metric": "count(orders.*)"}], "filter": [filt],
+                "population": "orders", "metrics": [{"metric": "count(orders.*)"}], "filters": [filt],
             }))
             assert result.data[0]["orders._count"] == 3, result.sql
 
     async def test_trunc_truncates_toward_zero(self, base_env: SlayerQueryEngine) -> None:
         for filt, expected in (("trunc(orders.total) >= 100", 4), ("trunc(orders.total / 40.0) == 2", 1)):
             result = await base_env.execute(query=SlayerQuery.model_validate({
-                "population": "orders", "metrics": [{"metric": "count(orders.*)"}], "filter": [filt],
+                "population": "orders", "metrics": [{"metric": "count(orders.*)"}], "filters": [filt],
             }))
             assert result.data[0]["orders._count"] == expected, result.sql
 
@@ -426,20 +431,20 @@ class QueriesChecks:
 
     async def test_filter_equals(self, base_env: SlayerQueryEngine) -> None:
         result = await base_env.execute(query=SlayerQuery.model_validate({
-            "population": "orders", "metrics": [{"metric": "count(orders.*)"}], "filter": ["orders.status == 'completed'"],
+            "population": "orders", "metrics": [{"metric": "count(orders.*)"}], "filters": ["orders.status == 'completed'"],
         }))
         assert result.data[0]["orders._count"] == 3
 
     async def test_filter_gt(self, base_env: SlayerQueryEngine) -> None:
         result = await base_env.execute(query=SlayerQuery.model_validate({
-            "population": "orders", "metrics": [{"metric": "count(orders.*)"}], "filter": ["orders.total > 100"],
+            "population": "orders", "metrics": [{"metric": "count(orders.*)"}], "filters": ["orders.total > 100"],
         }))
         assert result.data[0]["orders._count"] == 3
 
     async def test_composite_filter(self, base_env: SlayerQueryEngine) -> None:
         result = await base_env.execute(query=SlayerQuery.model_validate({
             "population": "orders", "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["orders.status == 'completed' or orders.status == 'pending'"],
+            "filters": ["orders.status == 'completed' or orders.status == 'pending'"],
         }))
         assert result.data[0]["orders._count"] == 5
 
@@ -767,25 +772,25 @@ def cross_dataset_env(server: Server, tmp_path) -> Iterator[SlayerQueryEngine]:
     with seeded_schema(server, seed) as schema:
         storage = _storage(str(tmp_path), server.datasource(schema), [
             SlayerDataset(
-                name="orders", sql_table="orders", data_source=DS, default_time_dimension="created_at",
+                name="orders", source="orders", data_source=DS, default_time_dimension="created_at",
                 fields=[
-                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                     DatasetField(name="status", expression="status", datatype=DataType.STRING),
                     DatasetField(name="customer_id", expression="customer_id", datatype=DataType.INTEGER),
                     DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
                     DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
                     DatasetField(name="total", expression="amount", datatype=DataType.FLOAT),
-                ],
+                ], primary_key=['id'],
                 relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
             ),
             SlayerDataset(
-                name="customers", sql_table="customers", data_source=DS,
+                name="customers", source="customers", data_source=DS,
                 fields=[
-                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                     DatasetField(name="name", expression="name", datatype=DataType.STRING),
                     DatasetField(name="region", expression="region", datatype=DataType.STRING),
                     DatasetField(name="avg_score", expression="score", datatype=DataType.FLOAT),
-                ],
+                ], primary_key=['id'],
             ),
         ])
         yield SlayerQueryEngine(storage=storage)
@@ -893,21 +898,21 @@ def federation_env(server: Server, tmp_path_factory) -> Iterator[SlayerQueryEngi
                 fed.datasource("public", name="fed", catalog="postgresql"),
                 [
                     SlayerDataset(
-                        name="orders", sql_table="mysql.shop.orders", data_source="fed",
+                        name="orders", source="mysql.shop.orders", data_source="fed",
                         fields=[
-                            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                             DatasetField(name="status", expression="status", datatype=DataType.STRING),
                             DatasetField(name="customer_id", expression="customer_id", datatype=DataType.INTEGER),
                             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-                        ],
+                        ], primary_key=['id'],
                         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
                     ),
                     SlayerDataset(
-                        name="customers", sql_table="postgresql.public.customers", data_source="fed",
+                        name="customers", source="postgresql.public.customers", data_source="fed",
                         fields=[
-                            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                             DatasetField(name="region", expression="region", datatype=DataType.STRING),
-                        ],
+                        ], primary_key=['id'],
                     ),
                 ],
             ))
@@ -946,22 +951,22 @@ def derived_chain_env(server: Server, tmp_path) -> Iterator[SlayerQueryEngine]:
     with seeded_schema(server, seed) as schema:
         storage = _storage(str(tmp_path), server.datasource(schema), [
             SlayerDataset(
-                name="b_tbl", data_source=DS, sql_table="b_tbl",
+                name="b_tbl", data_source=DS, source="b_tbl",
                 fields=[
-                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                     DatasetField(name="foo_raw", expression="foo_raw", datatype=DataType.FLOAT),
                     DatasetField(name="foo_normalized", expression=_mode_a(server, "foo_raw / 100.0"), datatype=DataType.FLOAT),
-                ],
+                ], primary_key=['id'],
             ),
             SlayerDataset(
-                name="a_tbl", data_source=DS, sql_table="a_tbl",
+                name="a_tbl", data_source=DS, source="a_tbl",
                 fields=[
-                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                     DatasetField(name="bar", expression="bar", datatype=DataType.FLOAT),
                     DatasetField(name="b_id", expression="b_id", datatype=DataType.INTEGER),
                     DatasetField(name="raw_a", expression="raw_a", datatype=DataType.FLOAT),
                     DatasetField(name="ratio_using_derived", expression=_mode_a(server, "a_tbl.bar / b_tbl.foo_normalized"), datatype=DataType.FLOAT),
-                ],
+                ], primary_key=['id'],
                 relationships=[DatasetRelationship(to="b_tbl", from_columns=["b_id"], to_columns=["id"])],
             ),
         ])
@@ -990,10 +995,10 @@ def epoch_env(server: Server, tmp_path) -> Iterator[SlayerQueryEngine]:
                 *(ts for _, ts, _ in family.epoch_rows))]
     with seeded_schema(server, seed) as schema:
         storage = _storage(str(tmp_path), server.datasource(schema), [SlayerDataset(
-            name="ep", sql_table="ep", data_source=DS, fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            name="ep", source="ep", data_source=DS, fields=[
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="ts", expression="ts", datatype=DataType.DATETIME),
-                DatasetField(name="d", expression="d", datatype=DataType.DATE)],
+                DatasetField(name="d", expression="d", datatype=DataType.DATE)], primary_key=['id'],
         )])
         yield SlayerQueryEngine(storage=storage)
 
@@ -1020,13 +1025,13 @@ def log_env(server: Server, tmp_path) -> Iterator[SlayerQueryEngine]:
     seed = ["CREATE TABLE orders (id INTEGER, amount DOUBLE)", "INSERT INTO orders VALUES (1, 100.0), (2, 256.0), (3, 300.0)"]
     with seeded_schema(server, seed) as schema:
         storage = _storage(str(tmp_path), server.datasource(schema), [SlayerDataset(
-            name="orders", sql_table="orders", data_source=DS,
+            name="orders", source="orders", data_source=DS,
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
                 DatasetField(name="log_amount", expression=_mode_a(server, "log10(amount)"), datatype=DataType.FLOAT),
                 DatasetField(name="log2_amount", expression=_mode_a(server, "log2(amount)"), datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )])
         yield SlayerQueryEngine(storage=storage)
 
@@ -1055,20 +1060,20 @@ def planets_env(server: Server, tmp_path) -> Iterator[SlayerQueryEngine]:
     ]
     with seeded_schema(server, seed) as schema:
         storage = _storage(str(tmp_path), server.datasource(schema), [SlayerDataset(
-            name="planets", sql_table="planets", data_source=DS,
+            name="planets", source="planets", data_source=DS,
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="name", expression="name", datatype=DataType.STRING),
                 DatasetField(name="mass", expression="mass", datatype=DataType.FLOAT),
                 DatasetField(name="rn", expression=_mode_a(server, "row_number() over (order by mass desc)"), datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )])
         yield SlayerQueryEngine(storage=storage)
 
 
 async def test_filter_on_windowed_column(planets_env: SlayerQueryEngine) -> None:
     """A filter on a windowed field applies outside the materialised window."""
-    query = SlayerQuery.model_validate({"population": "planets", "dimensions": ["planets.name"], "filter": ["planets.rn <= 3"]})
+    query = SlayerQuery.model_validate({"population": "planets", "dimensions": ["planets.name"], "filters": ["planets.rn <= 3"]})
     result = await planets_env.execute(query)
     assert {r["planets.name"] for r in result.data} == {"Jupiter", "Saturn", "Earth"}
 
@@ -1088,12 +1093,12 @@ def esc_storage(server: Server, tmp_path_factory) -> Iterator[YAMLStorage]:
     ]
     with seeded_schema(server, seed) as schema:
         yield _storage(str(tmp_path_factory.mktemp("pf_esc")), server.datasource(schema), [SlayerDataset(
-            name="esc", sql_table="esc", data_source=DS, filters=["status = '{v}'"],
+            name="esc", source="esc", data_source=DS, filters=["status = '{v}'"],
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )])
 
 
@@ -1196,7 +1201,7 @@ class IngestionChecks:
 
     def test_no_keys_or_joins_discovered(self, ingest_ds) -> None:
         orders = _ingested(ingest_ds, "orders")
-        assert [c.name for c in orders.fields if c.primary_key] == []
+        assert [c.name for c in orders.fields if c.name in orders.primary_key] == []
         assert orders.relationships == []
 
     async def test_reingest_is_idempotent(self, ingest_ds, tmp_path) -> None:
@@ -1244,6 +1249,17 @@ async def test_decimal_sum_preserves_exact_value(decimal_storage, measure: str, 
     assert " AS DOUBLE" not in (result.sql or "").upper(), result.sql
     assert isinstance(result.data[0][key], Decimal)
     assert result.data[0][key] == expected
+
+
+@pytest.fixture
+def decimals_env(server: Server, tmp_path) -> Iterator[SlayerQueryEngine]:
+    with seeded_schema(server, decimal_statements("trino")) as schema:
+        yield SlayerQueryEngine(storage=_storage(str(tmp_path), server.datasource(schema), [big_dataset(data_source=DS)]))
+
+
+async def test_decimals_are_exact(decimals_env: SlayerQueryEngine, server: Server) -> None:
+    """Spec: queries/exact-decimals."""
+    await check_decimal_scenarios(decimals_env, dialect=server.family.name)
 
 
 # ---------------------------------------------------------------------------
@@ -1581,6 +1597,18 @@ class ListsChecks:
         assert typed == {"skills": (DataType.ARRAY, DataType.STRING), "scores": (DataType.ARRAY, DataType.INTEGER)}
 
 
+@pytest.fixture(scope="module")
+def array_agg_storage(server: Server, tmp_path_factory) -> Iterator[YAMLStorage]:
+    with seeded_schema(server, array_agg_statements(dialect="trino")) as schema:
+        yield _storage(str(tmp_path_factory.mktemp("pf_array_agg")), server.datasource(schema),
+                       [array_agg_orders(data_source=DS)])
+
+
+async def test_array_agg_same_value(array_agg_storage) -> None:
+    """Spec: Same value on every supporting database."""
+    await check_array_agg(SlayerQueryEngine(storage=array_agg_storage))
+
+
 # ---------------------------------------------------------------------------
 # Result cells are their logical values (spec: database/execution › Presto result cells)
 # ---------------------------------------------------------------------------
@@ -1704,7 +1732,8 @@ async def test_a_case_differing_spelling_is_the_same_table(server: Server) -> No
     """Spec: models/schema-drift › A case-differing spelling on Trino; models/table-names › … on Presto."""
     with seeded_schema(server, ["CREATE TABLE orders (id INTEGER, amount INTEGER)"]) as schema:
         ds = server.datasource(schema)
-        model = SlayerDataset(name="orders", sql_table=f"{schema.capitalize()}.Orders", data_source=ds.name, fields=[
+        model = SlayerDataset(name="orders", source=ossie_spelling(f"{schema.capitalize()}.Orders", read=server.family.name),
+                              data_source=ds.name, fields=[
             DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="amount", expression="amount", datatype=DataType.INTEGER),
         ])
@@ -1815,7 +1844,7 @@ class TimeZoneChecks:
 async def _one_row(engine: SlayerQueryEngine, *dimensions: str, **query: Any) -> dict[str, Any]:
     resp = await engine.execute(SlayerQuery.model_validate({
         "population": "orders", "dimensions": [{"field": d, "alias": f"v{i}"} for i, d in enumerate(dimensions)],
-        "filter": ["orders.id == 1"], **query,
+        "filters": ["orders.id == 1"], **query,
     }))
     [row] = resp.data
     return row
@@ -1840,14 +1869,14 @@ class TimePointChecks:
     async def test_a_millisecond_time_point_runs(self, base_env: SlayerQueryEngine) -> None:
         resp = await base_env.execute(SlayerQuery.model_validate({
             "population": "instants", "dimensions": ["instants.id"],
-            "filter": ["instants.created_at >= '2024-01-15 10:00:00.250'"],
+            "filters": ["instants.created_at >= '2024-01-15 10:00:00.250'"],
         }))
         assert {int(r["instants.id"]) for r in resp.data} == {2, _RECENT}, resp.sql
 
     async def test_a_relative_filter_runs(self, base_env: SlayerQueryEngine, server: Server) -> None:
         resp = await base_env.execute(SlayerQuery.model_validate({
             "population": "instants", "dimensions": ["instants.id"],
-            "filter": ["instants.created_at = 'last 7 days'"],
+            "filters": ["instants.created_at = 'last 7 days'"],
         }))
         assert {int(r["instants.id"]) for r in resp.data} == {_RECENT}, resp.sql
         assert all(len(f) <= server.family.fraction_digits for f in _FRACTION.findall(resp.sql or "")), resp.sql
@@ -1876,7 +1905,7 @@ class SubMillisecondRefusalChecks:
     ) -> None:
         query = SlayerQuery.model_validate({
             "population": "instants", "dimensions": ["instants.id"],
-            "filter": ["instants.created_at >= '2024-01-15 10:00:00.000500'"],
+            "filters": ["instants.created_at >= '2024-01-15 10:00:00.000500'"],
         })
         with pytest.raises(SlayerError, match=server.family.display) as refused:
             await base_env.execute(query, dry_run=dry_run)

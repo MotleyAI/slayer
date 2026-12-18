@@ -100,12 +100,12 @@ from tests._engine_helpers import _engine_generate
 # --------------------------------------------------------------------------- #
 def regions_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="regions", data_source="test", sql_table="regions",
+        name="regions", data_source="test", source="regions",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING),
             DatasetField(name="weight", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -113,7 +113,7 @@ def segments_dataset() -> SlayerDataset:
     # `code` carries NO primary_key/unique claim AND the data holds two 'a'
     # rows: the customers → segments hop is unproven and genuinely fans.
     return SlayerDataset(
-        name="segments", data_source="test", sql_table="segments",
+        name="segments", data_source="test", source="segments",
         fields=[
             DatasetField(name="code", datatype=DataType.STRING),
             DatasetField(name="label", datatype=DataType.STRING),
@@ -125,16 +125,16 @@ def segments_dataset() -> SlayerDataset:
 
 def customers_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="customers", data_source="test", sql_table="customers",
+        name="customers", data_source="test", source="customers",
         default_time_dimension="signup_at",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="region_id", datatype=DataType.INTEGER),
             DatasetField(name="segment_code", datatype=DataType.STRING),
             DatasetField(name="tier", datatype=DataType.STRING),
             DatasetField(name="spend", datatype=DataType.FLOAT),
             DatasetField(name="signup_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
         relationships=[
             DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"]),
             DatasetRelationship(to="segments",
@@ -146,7 +146,7 @@ def customers_dataset() -> SlayerDataset:
 def tags_dataset() -> SlayerDataset:
     # `order_id` has no PK/unique claim; orders 1 and 3 carry two tags each.
     return SlayerDataset(
-        name="tags", data_source="test", sql_table="tags",
+        name="tags", data_source="test", source="tags",
         fields=[
             DatasetField(name="order_id", datatype=DataType.INTEGER),
             DatasetField(name="kind", datatype=DataType.STRING),
@@ -157,10 +157,10 @@ def tags_dataset() -> SlayerDataset:
 
 def orders_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="orders", data_source="test", sql_table="orders",
+        name="orders", data_source="test", source="orders",
         default_time_dimension="ordered_at",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="region", datatype=DataType.STRING),
             DatasetField(name="city", datatype=DataType.STRING),
@@ -177,7 +177,7 @@ def orders_dataset() -> SlayerDataset:
                    filter="customers.segments.label = 'Alpha'"),
             DatasetField(name="rush_amount", datatype=DataType.FLOAT, expression="amount",
                    filter="tags.kind = 'rush'"),
-        ],
+        ], primary_key=['id'],
         relationships=[
             DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"]),
             DatasetRelationship(to="tags", from_columns=["id"], to_columns=["order_id"]),

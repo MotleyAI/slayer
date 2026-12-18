@@ -17,7 +17,7 @@
     "dimensions": [
      "id"
     ],
-    "filter": [
+    "filters": [
      "contractors.skills.value = 'sql'"
     ]
    }
@@ -38,7 +38,7 @@
     "dimensions": [
      "team"
     ],
-    "filter": [
+    "filters": [
      "contains(team_skills, 'go')"
     ]
    }
@@ -103,7 +103,7 @@
     "dimensions": [
      "id"
     ],
-    "filter": [
+    "filters": [
      "contractors.skills.value = 'sql'"
     ]
    }

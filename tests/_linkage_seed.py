@@ -58,8 +58,8 @@ TABLES = [
 ]
 
 
-def _f(name: str, datatype: DataType = DataType.STRING, *, pk: bool = False) -> DatasetField:
-    return DatasetField(name=name, datatype=datatype, primary_key=pk)
+def _f(name: str, datatype: DataType = DataType.STRING) -> DatasetField:
+    return DatasetField(name=name, datatype=datatype)
 
 
 def _to(target: str, column: str, key: str, *, name: str | None = None) -> DatasetRelationship:
@@ -70,10 +70,10 @@ def _to(target: str, column: str, key: str, *, name: str | None = None) -> Datas
 def datasets(*, store: bool = False, gift: bool = False, main: bool = False, ticket: bool = False,
              products_filters: tuple[str, ...] = ()) -> list[SlayerDataset]:
     """The seed's datasets with the named variants."""
-    orders_fields = [_f("id", pk=True), _f("ordered_at", DataType.DATE)]
-    items_fields = [_f("id", pk=True), _f("order_id"), _f("sku")]
+    orders_fields = [_f("id"), _f("ordered_at", DataType.DATE)]
+    items_fields = [_f("id"), _f("order_id"), _f("sku")]
     items_relationships = [_to("orders", "order_id", "id"), _to("products", "sku", "sku", name="main" if main else None)]
-    supplies_fields = [_f("id", pk=True), _f("sku"), _f("cost", DataType.FLOAT), _f("name")]
+    supplies_fields = [_f("id"), _f("sku"), _f("cost", DataType.FLOAT), _f("name")]
     if store:
         orders_fields.append(_f("store_id"))
         supplies_fields.append(_f("store_id"))
@@ -81,22 +81,24 @@ def datasets(*, store: bool = False, gift: bool = False, main: bool = False, tic
         items_fields.append(_f("gift_sku"))
         items_relationships.append(_to("products", "gift_sku", "sku", name="gift"))
     out = [
-        SlayerDataset(name="orders", sql_table="orders", data_source=DS, fields=orders_fields,
+        SlayerDataset(name="orders", source="orders", data_source=DS, fields=orders_fields, primary_key=["id"],
                       default_time_dimension="ordered_at",
                       relationships=[_to("stores", "store_id", "id")] if store else []),
-        SlayerDataset(name="items", sql_table="items", data_source=DS, fields=items_fields,
+        SlayerDataset(name="items", source="items", data_source=DS, fields=items_fields, primary_key=["id"],
                       relationships=items_relationships),
-        SlayerDataset(name="products", sql_table="products", data_source=DS,
-                      fields=[_f("sku", pk=True), _f("category")], filters=list(products_filters)),
-        SlayerDataset(name="supplies", sql_table="supplies", data_source=DS, fields=supplies_fields,
+        SlayerDataset(name="products", source="products", data_source=DS,
+                      fields=[_f("sku"), _f("category")], primary_key=["sku"],
+                      filters=list(products_filters)),
+        SlayerDataset(name="supplies", source="supplies", data_source=DS, fields=supplies_fields, primary_key=["id"],
                       relationships=[_to("products", "sku", "sku"),
                                      *([_to("stores", "store_id", "id")] if store else [])]),
     ]
     if store:
-        out.append(SlayerDataset(name="stores", sql_table="stores", data_source=DS, fields=[_f("id", pk=True)]))
+        out.append(SlayerDataset(name="stores", source="stores", data_source=DS, fields=[_f("id")],
+                                 primary_key=["id"]))
     if ticket:
-        out.append(SlayerDataset(name="tickets", sql_table="tickets", data_source=DS,
-                                 fields=[_f("id", pk=True), _f("priority")]))
+        out.append(SlayerDataset(name="tickets", source="tickets", data_source=DS,
+                                 fields=[_f("id"), _f("priority")], primary_key=["id"]))
     return out
 
 

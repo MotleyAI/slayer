@@ -2,20 +2,25 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, model_validator
 
-from slayer.core.enums import DataType
+from slayer.core.enums import (
+    DataType, DefaultAggregation, DefaultTimeGranularity, DesiredDirection, OssieCardinality,
+)
 from slayer.core.errors import OssieErrorCode
 from slayer.core.field_expression import Expression
-from slayer.core.ossie_validity import semantic_errors
+from slayer.core.ossie_content import AIContext, AIContextObject, Dimension
+from slayer.core.ossie_validity import MISSING, Memo, content_key, semantic_errors
 from slayer.core.slayer_extension import checked
 
 __all__ = [
     "OSSIE_VERSION", "AIContext", "AIContextObject", "DialectExpression", "Dimension", "NonportableExtension",
     "FilteredMetric", "MetricProblem", "ModelScopedAnalysis", "ModelScopedMetric", "OssieDataset", "OssieDatatype",
-    "OssieExpression", "OssieField", "OssieMetric", "OssieRelationship", "SemanticModelDocument",
+    "OssieExpression", "OssieField", "OssieMetric", "OssieRelationship", "SemanticModelDocument", "TableSource",
+    "FIELD_METADATA", "FieldExtendedMetadata", "METRIC_METADATA", "MetricExtendedMetadata", "metadata_attributes",
+    "write_metadata",
     "ossie_validity_errors", "shape_problem",
 ]
 
@@ -30,17 +35,6 @@ class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
 
-class AIContextObject(BaseModel):
-    model_config = ConfigDict(extra="allow", strict=True)
-
-    instructions: str | None = None
-    synonyms: list[str] | None = None
-    examples: list[str] | None = None
-
-
-AIContext = str | AIContextObject
-
-
 class NonportableExtension(_Strict):
     vendor_name: str = Field(min_length=1)
     data: dict[str, Any]
@@ -53,21 +47,31 @@ class DialectExpression(_Strict):
 
 class OssieExpression(_Strict):
     sql: str | None = Field(default=None, min_length=1)
-    dialects: list[DialectExpression] | None = Field(default=None, min_length=1)
+    nonportable_dialects: list[DialectExpression] | None = Field(default=None, min_length=1)
 
     @model_validator(mode="after")
     def _has_a_form(self) -> OssieExpression:
-        if self.sql is None and self.dialects is None:
+        if self.sql is None and self.nonportable_dialects is None:
             raise ValueError("an expression needs `sql` or `dialects`")
         return self
 
 
-class Dimension(_Strict):
-    is_time: bool | None = None
-
-
 class _Extensible(_Strict):
     nonportable_extensions: list[NonportableExtension] | None = None
+
+
+class _ExtendedMetadata(_Strict):
+    hidden: bool | None = None
+    group_labels: list[str] | None = None
+
+
+class FieldExtendedMetadata(_ExtendedMetadata):
+    default_aggregation: DefaultAggregation | None = None
+    default_time_granularity: DefaultTimeGranularity | None = None
+
+
+class MetricExtendedMetadata(_ExtendedMetadata):
+    desired_direction: DesiredDirection | None = None
 
 
 class OssieField(_Extensible):
@@ -75,22 +79,80 @@ class OssieField(_Extensible):
     expression: OssieExpression
     dimension: Dimension | None = None
     label: str | None = None
+    display_name: str | None = None
     description: str | None = None
     datatype: OssieDatatype | None = None
     ai_context: AIContext | None = None
+    extended_metadata: FieldExtendedMetadata | None = None
 
 
 class OssieMetric(_Extensible):
     name: str = Field(min_length=1)
     expression: OssieExpression
+    display_name: str | None = None
     description: str | None = None
     datatype: OssieDatatype | None = None
     ai_context: AIContext | None = None
+    extended_metadata: MetricExtendedMetadata | None = None
+
+
+#: The SLayer attributes each entity kind keeps in Ossie ``extended_metadata``, by key; ``label`` is ``display_name``.
+FIELD_METADATA = ("hidden", "group_labels", "default_aggregation", "default_time_granularity")
+METRIC_METADATA = ("hidden", "group_labels", "desired_direction")
+
+
+def metadata_attributes(entity: OssieField | OssieMetric) -> dict[str, Any]:
+    """The SLayer attributes ``entity``'s ``display_name`` and ``extended_metadata`` read as (unset ones left out)."""
+    keys = FIELD_METADATA if isinstance(entity, OssieField) else METRIC_METADATA
+    out: dict[str, Any] = {"label": entity.display_name} if entity.display_name is not None else {}
+    held = entity.extended_metadata
+    out.update({k: v for k in keys if held is not None and (v := getattr(held, k)) is not None})
+    return out
+
+
+def write_metadata(entity: dict[str, Any], *, new: Any, keys: tuple[str, ...]) -> None:
+    """Write ``new``'s display label and extended metadata into Ossie ``entity`` where they differ from what it holds;
+    an unset or default value removes its key, a value it already holds keeps its spelling."""
+    if not _same(entity.get("display_name"), new.label):
+        _put(entity, "display_name", new.label)
+    held = dict(entity.get("extended_metadata") or {})
+    for key in keys:
+        if not _same(held.get(key), getattr(new, key)):
+            _put(held, key, getattr(new, key))
+    if held != (entity.get("extended_metadata") or {}):
+        _put(entity, "extended_metadata", held)
+
+
+def _same(held: Any, value: Any) -> bool:
+    return held == value or (held in _UNSET and value in _UNSET)
+
+
+_UNSET = (None, False, [], {})
+
+
+def _put(target: dict[str, Any], key: str, value: Any) -> None:
+    if value in _UNSET:
+        target.pop(key, None)
+    else:
+        target[key] = value
+
+
+class TableSource(_Strict):
+    """A structured table source: name parts, outermost first, each one name as stored."""
+
+    kind: Literal["table"]
+    identifier: list[Annotated[str, Field(min_length=1)]] = Field(min_length=1)
+
+
+def _supported_source(value: Any) -> Any:
+    if isinstance(value, dict) and value.get("kind") != "table":
+        raise ValueError(f"source kind {value.get('kind')!r} is not supported; SLayer supports `table`")
+    return value
 
 
 class OssieDataset(_Extensible):
     name: str = Field(min_length=1)
-    source: str = Field(min_length=1)
+    source: Annotated[Annotated[str, Field(min_length=1)] | TableSource, BeforeValidator(_supported_source)]
     primary_key: list[str] | None = Field(default=None, min_length=1)
     unique_keys: list[list[str]] | None = Field(default=None, min_length=1)
     description: str | None = None
@@ -113,6 +175,7 @@ class OssieRelationship(_Extensible):
     to: str = Field(min_length=1)
     from_columns: list[str] = Field(min_length=1)
     to_columns: list[str] = Field(min_length=1)
+    cardinality: OssieCardinality | None = None
     ai_context: AIContext | None = None
 
 
@@ -163,6 +226,10 @@ class ModelScopedMetric(BaseModel):
     description: str | None = None
     ai_context: AIContext | None = None
     datatype: DataType | None = None
+    label: str | None = None
+    hidden: bool = False
+    group_labels: list[str] | None = None
+    desired_direction: DesiredDirection | None = None
     #: Why SLayer cannot evaluate it yet; set on load, read when a query names it.
     load_warning: str | None = None
     analysis: ModelScopedAnalysis = ModelScopedAnalysis()
@@ -178,8 +245,33 @@ def _has_custom_extensions(node: Any) -> bool:
     return False
 
 
-def shape_problem(data: Any) -> str | None:
-    """Why ``data`` is not a flat ``0.3.0.dev0`` semantic-model document by its outline, else ``None``."""
+_CUSTOM = Memo(8192)
+
+
+def _has_custom_extensions_keyed(data: dict[str, Any], keys: list[str]) -> bool:
+    """:func:`_has_custom_extensions` of a document whose datasets have content ``keys``, each dataset's kept."""
+    if _has_custom_extensions({k: v for k, v in data.items() if k != "datasets"}):
+        return True
+    for dataset, key in zip(data["datasets"], keys):
+        found = _CUSTOM.get(key)
+        if found is MISSING:
+            found = _CUSTOM.put(key, _has_custom_extensions(dataset))
+        if found:
+            return True
+    return False
+
+
+def _dataset_keys(data: Any) -> list[str] | None:
+    """Each dataset's :func:`content_key`, when ``data`` holds a non-empty list of dataset mappings."""
+    datasets = data.get("datasets") if isinstance(data, dict) else None
+    if not isinstance(datasets, list) or not datasets or not all(isinstance(d, dict) for d in datasets):
+        return None
+    return [content_key(d) for d in datasets]
+
+
+def shape_problem(data: Any, *, keys: list[str] | None = None) -> str | None:
+    """Why ``data`` is not a flat ``0.3.0.dev0`` semantic-model document by its outline, else ``None``; ``keys``:
+    its datasets' :func:`content_key`, when known."""
     if not isinstance(data, dict):
         return "the document is not a mapping, so it is not a semantic-model document"
     if "semantic_model" in data:
@@ -189,7 +281,7 @@ def shape_problem(data: Any) -> str | None:
         return f"the document uses the earlier `semantic_model` wrapper; {_UPGRADE}"
     if "datasets" not in data:
         return "the document has no `datasets`, so it is not a semantic-model document"
-    if _has_custom_extensions(data):
+    if _has_custom_extensions_keyed(data, keys) if keys is not None else _has_custom_extensions(data):
         return f"`custom_extensions` is the earlier spelling of `nonportable_extensions`; {_UPGRADE}"
     version = data.get("version")
     if version is None or str(version) != OSSIE_VERSION:
@@ -244,6 +336,8 @@ def _schema_error(data: Any, error: Any) -> str:
     if error["type"] == "missing":
         return f"{prefix}missing required key {key!r}"
     detail = error["msg"].removeprefix("Value error, ")
+    if error["type"] == "literal_error":
+        detail = f"{detail}, not {error['input']!r}"
     return f"{prefix}{key}: {detail}" if key else f"{prefix}{detail}"
 
 
@@ -265,11 +359,67 @@ def _extension_errors(data: dict[str, Any]) -> list[str]:
     return out
 
 
+#: A schema-valid dataset entry by content: its validated form and its extension errors.
+_VALID_DATASETS = Memo(8192)
+#: Stands in for the datasets when the rest of a document is validated.
+_PLACEHOLDER = {"name": "_", "source": "_"}
+
+
+def _valid_dataset(entry: Any, key: str) -> tuple[OssieDataset, tuple[str, ...]] | None:
+    """``entry`` validated, with its extension errors; ``None`` when not schema-valid. Kept by content."""
+    found = _VALID_DATASETS.get(key)
+    if found is not MISSING:
+        return found
+    try:
+        dataset = OssieDataset.model_validate(entry)
+    except ValidationError:
+        return _VALID_DATASETS.put(key, None)
+    out: list[str] = []
+    _collect_extension_errors(entry, label=f"{_entity(entry, 'dataset')}, ", out=out)
+    return _VALID_DATASETS.put(key, (dataset, tuple(out)))
+
+
+def _composed(data: dict[str, Any], keys: list[str] | None) -> tuple[SemanticModelDocument, list[str], list[str]] | None:
+    """A shape-valid document validated piece by piece: the document, its datasets' content ``keys`` and its
+    extension errors in document order; ``None`` when a piece is not schema-valid."""
+    if keys is None:
+        return None
+    valid = [_valid_dataset(d, k) for d, k in zip(data["datasets"], keys)]
+    if any(v is None for v in valid):
+        return None
+    try:
+        shell = SemanticModelDocument.model_validate({**data, "datasets": [_PLACEHOLDER]})
+    except ValidationError:
+        return None
+    errors: list[str] = []
+    _collect_extension_errors({k: v for k, v in data.items() if k != "datasets"}, label="", out=errors)
+    first = [e for e in errors if e.startswith("extension ")]
+    rest = errors[len(first):]
+    document = shell.model_copy(update={"datasets": [v[0] for v in valid if v is not None]})
+    return document, keys, [*first, *(e for v in valid if v is not None for e in v[1]), *rest]
+
+
+def validated_document(data: Any) -> tuple[SemanticModelDocument, list[str]] | None:
+    """``data`` as a document built from pieces kept by content, with each dataset's :func:`content_key`; ``None``
+    when it is not valid."""
+    keys = _dataset_keys(data)
+    if shape_problem(data, keys=keys) is not None:
+        return None
+    composed = _composed(data, keys)
+    if composed is None or composed[2] or semantic_errors(data, keys=composed[1]):
+        return None
+    return composed[0], composed[1]
+
+
 def ossie_validity_errors(data: Any) -> list[str]:
     """Every reason ``data`` is not a valid Ossie ``0.3.0.dev0`` semantic-model document; empty when it is."""
-    problem = shape_problem(data)
+    keys = _dataset_keys(data)
+    problem = shape_problem(data, keys=keys)
     if problem is not None:
         return [problem]
+    composed = _composed(data, keys)
+    if composed is not None:
+        return composed[2] + semantic_errors(data, keys=composed[1])
     try:
         SemanticModelDocument.model_validate(data)
     except ValidationError as exc:

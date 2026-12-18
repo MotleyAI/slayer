@@ -25,8 +25,8 @@ from slayer.storage.migrations import CURRENT_VERSIONS
 from tests._deprecated_input_helpers import errors_in, recorded
 from tests._engine_helpers import owned_query_engine
 from tests._dataset_access_fixtures import mcp_text
-from tests._ossie_vocabulary_fixtures import shop_customers, shop_orders, shop_store, stored_document
-from tests._stored_upgrade_fixtures import DS
+from tests._ossie_vocabulary_fixtures import shop_customers, shop_orders, shop_store
+from tests._stored_upgrade_fixtures import DS, assert_current, ossie_document, slayer_payload
 
 #: Where a stray key goes in ``orders()``, by the dataset-side model holding it.
 LOCATIONS: dict[str, tuple[tuple[str | int, ...], str]] = {
@@ -70,7 +70,7 @@ def current(doc: dict[str, Any]) -> dict[str, Any]:
 
 def _placed(slot: str, build: Callable[[], Any]) -> SlayerDataset:
     """A fresh dataset holding ``build()``'s object in ``slot`` (building either may refuse)."""
-    return SlayerDataset.model_validate({"name": "orders", "sql_table": "orders", "data_source": DS, slot: [build()]})
+    return SlayerDataset.model_validate({"name": "orders", "source": "orders", "data_source": DS, slot: [build()]})
 
 
 class TestFresh:
@@ -84,7 +84,7 @@ class TestFresh:
         for part in ("stray", LOCATIONS[location][1], "orders"):
             assert part in str(err)
 
-    @pytest.mark.parametrize("key", ["ai_context", "unique_keys", "nonportable_extensions"])
+    @pytest.mark.parametrize("key", ["custom_extensions"])
     def test_an_ossie_key_slayer_does_not_read_yet_is_refused(self, key: str) -> None:
         raw = {**orders(), key: []}
         with pytest.raises(ValidationError) as info:
@@ -127,7 +127,7 @@ class TestFreshSurfaces:
     async def test_mcp_refuses(self, tmp_path: Path) -> None:
         storage = await shop_store(backend="yaml", base=str(tmp_path))
         raw = self.bad_orders()
-        text = await mcp_text(storage, "create_dataset", name="orders", sql_table="orders", data_source=DS,
+        text = await mcp_text(storage, "create_dataset", name="orders", source="orders", data_source=DS,
                               fields=raw["fields"], metrics=raw["metrics"])
         for part in ("primaryKey", "fields[0]", "orders"):
             assert part in text, text
@@ -191,9 +191,10 @@ class TestStored:
             loaded = await storage.get_dataset("orders", data_source=DS)
             assert loaded is not None
             await storage.save_dataset(loaded)
-        doc = stored_document(backend="yaml", base=str(tmp_path), name="orders")
-        assert doc["version"] == CURRENT_VERSIONS["SlayerModel"]
-        assert "colour" not in doc["fields"][0]
+        doc = ossie_document(backend="yaml", base=str(tmp_path), name="orders")
+        assert_current(doc)
+        assert "colour" not in doc["dataset"]["fields"][0]
+        assert "colour" not in (slayer_payload(doc["dataset"]["fields"][0]).get("field") or {})
 
     def test_a_stored_query_backed_dataset_warns_once(self) -> None:
         doc = current({"name": "by_status", "data_source": DS, "x_owner": "team",

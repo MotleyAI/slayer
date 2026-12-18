@@ -83,7 +83,7 @@ def _cases() -> dict:
         "pos/filter_composite": _orders(
             to_many_handling="broadcast",
             dimensions=["orders.status"],
-            filter=[f"change({CM}) + sum(orders.amount) > 0"],
+            filters=[f"change({CM}) + sum(orders.amount) > 0"],
             metrics=[{"metric": "sum(orders.amount)", "alias": "a"}]),
         "pos/order_composite": _orders(
             to_many_handling="broadcast",
@@ -93,17 +93,17 @@ def _cases() -> dict:
         # Filter placement by mask typing: row mask (base WHERE) vs metric mask
         # (HAVING) — the already-legal placements the stage rule must preserve.
         "pos/row_mask": _orders(
-            dimensions=["orders.status"], filter=["orders.status = 'ok'"],
+            dimensions=["orders.status"], filters=["orders.status = 'ok'"],
             metrics=[{"metric": "sum(orders.amount)", "alias": "a"}]),
         "pos/measure_mask": _orders(
-            dimensions=["orders.status"], filter=["sum(orders.amount) > 10"],
+            dimensions=["orders.status"], filters=["sum(orders.amount) > 10"],
             metrics=[{"metric": "sum(orders.amount)", "alias": "a"}]),
         # Windowed-value filter (a ranked cross-dataset value) — D5 places it at the
         # combined outer WHERE; the "with transform" variant is pos/filter_composite.
         "pos/windowed_value_filter": _orders(
             to_many_handling="broadcast",
             dimensions=["orders.status"],
-            filter=["last(customers.spend, customers.signup_at) > 50"],
+            filters=["last(customers.spend, customers.signup_at) > 50"],
             metrics=[{"metric": "sum(orders.amount)", "alias": "a"}]),
         # Transform over a composite over a transform (D10 alternation class).
         "alt/last_over_change": _orders(
@@ -111,7 +111,7 @@ def _cases() -> dict:
         "alt/last_over_change_filtered": _orders(
             dimensions=["orders.status"],
             metrics=[{"metric": "change(sum(orders.amount))", "alias": "ch"}],
-            filter=["last(change(sum(orders.amount))) < 0"]),
+            filters=["last(change(sum(orders.amount))) < 0"]),
         "alt/last_over_change_cumsum": _orders(
             metrics=[{"metric": "last(change(cumsum(sum(orders.amount))))", "alias": "t"}]),
         # Derived composites at two different levels — pins the one fused

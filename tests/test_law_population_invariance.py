@@ -44,13 +44,13 @@ def _law(condition: bool, *, detail: str) -> None:
 @pytest.mark.parametrize("label, population, dims, filters", _BASES)
 async def test_measure_does_not_requantify(chain_engine: SlayerQueryEngine, label, population, dims,
                                            filters) -> None:
-    base = await chain_engine.execute(SlayerQuery(population=population, dimensions=dims, filter=filters))
+    base = await chain_engine.execute(SlayerQuery(population=population, dimensions=dims, filters=filters))
     dim_cols = list(base.columns)
     base_rows = {tuple(r[c] for c in dim_cols) for r in base.data}
 
     for measures in _METRIC_SETS:
         resp = await chain_engine.execute(SlayerQuery(
-            population=population, dimensions=dims, filter=filters, metrics=measures or None,
+            population=population, dimensions=dims, filters=filters, metrics=measures or None,
         ))
         _law(resp.population == population,
              detail=f"{label}: population moved to {resp.population!r} "

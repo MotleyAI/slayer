@@ -328,12 +328,12 @@ X_ORDERS = Table(name="x_orders", columns=(("id", "INT"), ("customer_id", "INT")
 X_CUSTOMERS = Table(name="x_customers", columns=(("customer_id", "INT"), ("region", "TEXT")),
                     rows=((1, "N"), (2, "S")))
 CROSS = [
-    SlayerDataset(name="x_customers", sql_table="x_customers", data_source=QUERY_DS, fields=[
-        DatasetField(name="customer_id", datatype=DataType.INTEGER, primary_key=True),
-        DatasetField(name="region", datatype=DataType.STRING)]),
-    SlayerDataset(name="x_orders", sql_table="x_orders", data_source=QUERY_DS, fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-        DatasetField(name="customer_id", datatype=DataType.INTEGER)],
+    SlayerDataset(name="x_customers", source="x_customers", data_source=QUERY_DS, fields=[
+        DatasetField(name="customer_id", datatype=DataType.INTEGER),
+        DatasetField(name="region", datatype=DataType.STRING)], primary_key=['customer_id']),
+    SlayerDataset(name="x_orders", source="x_orders", data_source=QUERY_DS, fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER),
+        DatasetField(name="customer_id", datatype=DataType.INTEGER)], primary_key=['id'],
         metrics=[DatasetMetric(name="regions", expression="count(DISTINCT x_customers.region)")],
         relationships=[DatasetRelationship(to="x_customers", from_columns=["customer_id"],
                                            to_columns=["customer_id"])]),
@@ -355,13 +355,13 @@ def _xemp_datasets(backend: str) -> list[SlayerDataset]:
     """``xemp`` over scott's ``emp``, whose metric ``max_dname`` reads ``xdept`` over scott's ``dept``."""
     place = Placement(engine=backend)
     return [
-        SlayerDataset(name="xdept", sql_table=place.source("scott", "dept"), data_source=QUERY_DS, fields=[
-            DatasetField(name="deptno", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name="dname", datatype=DataType.STRING)]),
-        SlayerDataset(name="xemp", sql_table=place.source("scott", "emp"), data_source=QUERY_DS, fields=[
-            DatasetField(name="empno", datatype=DataType.INTEGER, primary_key=True),
+        SlayerDataset(name="xdept", source=place.source("scott", "dept"), data_source=QUERY_DS, fields=[
+            DatasetField(name="deptno", datatype=DataType.INTEGER),
+            DatasetField(name="dname", datatype=DataType.STRING)], primary_key=['deptno']),
+        SlayerDataset(name="xemp", source=place.source("scott", "emp"), data_source=QUERY_DS, fields=[
+            DatasetField(name="empno", datatype=DataType.INTEGER),
             DatasetField(name="job", datatype=DataType.STRING), DatasetField(name="sal", datatype=DataType.DECIMAL),
-            DatasetField(name="deptno", datatype=DataType.INTEGER)],
+            DatasetField(name="deptno", datatype=DataType.INTEGER)], primary_key=['empno'],
             metrics=[DatasetMetric(name="max_dname", expression="max(xdept.dname)")],
             relationships=[DatasetRelationship(to="xdept", from_columns=["deptno"], to_columns=["deptno"])]),
     ]

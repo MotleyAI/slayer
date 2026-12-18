@@ -38,7 +38,7 @@ if TYPE_CHECKING:
 
 pytest_plugins = [
     "tests._sharding", "tests._hang_watchdog", "tests._async_engine_release_law", "tests._sqlite_connection_law",
-    "tests._slayer_sql_harvest", "tests._nightly_tier", "pytester",
+    "tests._slayer_sql_harvest", "tests._nightly_tier", "tests._docs_readers", "pytester",
 ]
 
 
@@ -299,15 +299,15 @@ def _one_relation_per_statement(monkeypatch: pytest.MonkeyPatch) -> Iterator[Non
 def sample_dataset() -> SlayerDataset:
     return SlayerDataset(
         name="orders",
-        sql_table="public.orders",
+        source="public.orders",
         data_source="test_ds",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
             DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
             DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
             DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -342,12 +342,12 @@ async def mydb_orders_storage() -> AsyncIterator[YAMLStorage]:
         await storage.save_dataset(
             SlayerDataset(
                 name="orders",
-                sql_table="orders",
+                source="orders",
                 data_source="mydb",
                 fields=[
-                    DatasetField(name="id", expression="id", primary_key=True),
+                    DatasetField(name="id", expression="id"),
                     DatasetField(name="amount", expression="amount"),
-                ],
+                ], primary_key=['id'],
             )
         )
         yield storage

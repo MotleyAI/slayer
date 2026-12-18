@@ -177,7 +177,7 @@ def _fields(specs: Sequence[tuple[str, DataType]], *, explicit_sql: bool) -> lis
 
 def datasets(*, data_source: str, explicit_sql: bool = False, prefix: str = "") -> list[SlayerDataset]:
     pq = SlayerDataset(
-        name="pq", sql_table=f"{prefix}pq", data_source=data_source,
+        name="pq", source=f"{prefix}pq", data_source=data_source,
         fields=_fields([("id", DataType.INTEGER), ("grp", DataType.STRING), ("grp2", DataType.STRING),
                         ("amount", DataType.INTEGER), ("price", DataType.DECIMAL), ("label", DataType.STRING),
                         ("sold_on", DataType.DATE)], explicit_sql=explicit_sql),
@@ -185,7 +185,7 @@ def datasets(*, data_source: str, explicit_sql: bool = False, prefix: str = "") 
                                            cardinality=RelationshipCardinality.ONE_TO_MANY)],
     )
     items = SlayerDataset(
-        name="pq_items", sql_table=f"{prefix}pq_items", data_source=data_source,
+        name="pq_items", source=f"{prefix}pq_items", data_source=data_source,
         fields=_fields([("id", DataType.INTEGER), ("pq_id", DataType.INTEGER), ("product", DataType.STRING)],
                        explicit_sql=explicit_sql),
     )
@@ -193,12 +193,12 @@ def datasets(*, data_source: str, explicit_sql: bool = False, prefix: str = "") 
 
 
 def clickhouse_datasets(*, data_source: str) -> list[SlayerDataset]:
-    big = SlayerDataset(name="pq_big", sql_table="pq_big", data_source=data_source, fields=_fields(
+    big = SlayerDataset(name="pq_big", source="pq_big", data_source=data_source, fields=_fields(
         [("id", DataType.INTEGER), ("g", DataType.INTEGER), ("x", DataType.FLOAT)], explicit_sql=False))
-    nulls = SlayerDataset(name="pq_nulls", sql_table="pq_nulls", data_source=data_source, fields=_fields(
+    nulls = SlayerDataset(name="pq_nulls", source="pq_nulls", data_source=data_source, fields=_fields(
         [("id", DataType.INTEGER), ("n", DataType.FLOAT), ("m", DataType.FLOAT), ("d", DataType.DATE),
          ("dd", DataType.DATE), ("t", DataType.DATETIME), ("tt", DataType.DATETIME)], explicit_sql=False))
-    wide = SlayerDataset(name="pq_wide", sql_table="pq_wide", data_source=data_source, fields=_fields(
+    wide = SlayerDataset(name="pq_wide", source="pq_wide", data_source=data_source, fields=_fields(
         [("id", DataType.INTEGER), ("w", DataType.INTEGER), ("u", DataType.INTEGER)], explicit_sql=False))
     return [big, nulls, wide]
 
@@ -218,7 +218,7 @@ def _norm(value: Any) -> Any:
 async def _run(engine: SlayerQueryEngine, *, metrics: dict[str, str], dimensions: Sequence[str] = (),
                filters: Sequence[str] = (), population: str = "pq") -> SlayerResponse:
     return await engine.execute(SlayerQuery.model_validate({
-        "population": population, "dimensions": list(dimensions), "filter": list(filters),
+        "population": population, "dimensions": list(dimensions), "filters": list(filters),
         "metrics": [QueryMetric(metric=text, alias=alias) for alias, text in metrics.items()],
     }))
 

@@ -26,9 +26,9 @@ AMOUNTS = {1: 10.0, 2: 20.0, 3: 30.0, 4: 40.0, 5: 50.0, 6: 60.0}
 
 def orders(*extra: dict[str, Any]) -> SlayerDataset:
     return SlayerDataset.model_validate({
-        "name": "orders", "sql_table": "orders", "data_source": DS,
-        "fields": [{"name": "order_id", "datatype": "Integer", "primary_key": True},
-                   {"name": "amount", "datatype": "Float"}, *extra],
+        "name": "orders", "source": "orders", "data_source": DS,
+        "fields": [{"name": "order_id", "datatype": "Integer"},
+                   {"name": "amount", "datatype": "Float"}, *extra], "primary_key": ['order_id'],
     })
 
 
@@ -114,7 +114,7 @@ async def test_a_field_filter_calling_agg_is_not_judged(shop: SlayerQueryEngine)
 
 async def test_a_dialect_entry_calling_agg_is_not_judged(shop: SlayerQueryEngine) -> None:
     await shop.storage.save_dataset(orders(agg_field("e", {
-        "sql": "amount", "dialects": [{"dialect": "SQLITE", "expression": "AGG(amount)"}]})))
+        "sql": "amount", "nonportable_dialects": [{"dialect": "SQLITE", "expression": "AGG(amount)"}]})))
     assert "e" in await stored_field_names(shop)
     resp = await shop.execute(SlayerQuery.model_validate({"population": "orders",
                                                           "dimensions": ["orders.order_id", "orders.e"]}),

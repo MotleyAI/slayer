@@ -62,21 +62,21 @@ class TestSpinePopulation:
                 "time_dimensions": [{"dimension": "timestamp", "granularity": "year"}]}
         storage = await store(tmp_path, shop_ds, models=(query_backed_v10(name="q", stages=[body], version=PRE_MODEL),))
         q = await first_stage(storage, "q")
-        assert q.filter == [f"time_spine.{SPINE_FILTER}"]
+        assert q.filters == [f"time_spine.{SPINE_FILTER}"]
         assert [td.field for td in q.time_dimensions or []] == ["time_spine.timestamp"]
 
     async def test_spine_rooted_stage_beside_a_case_variant(self, tmp_path: Path, shop_ds: DatasourceConfig) -> None:
         body = {"version": PRE_QUERY, "source_model": "TIME_SPINE", "filters": [SPINE_FILTER]}
         storage = await store(tmp_path, shop_ds, models=(
             variant("Time_Spine"), query_backed_v10(name="q", stages=[body], version=PRE_MODEL)))
-        assert (await first_stage(storage, "q")).filter == [f"TIME_SPINE.{SPINE_FILTER}"]
+        assert (await first_stage(storage, "q")).filters == [f"TIME_SPINE.{SPINE_FILTER}"]
 
     async def test_spine_rooted_memory_reads_the_spine(self, tmp_path: Path, shop_ds: DatasourceConfig) -> None:
         body = {"version": PRE_QUERY, "source_model": "time_spine", "filters": [SPINE_FILTER, "orders.amount > 0"]}
         storage = await store(tmp_path, shop_ds, memories=(memory_v2(memory_id="m", query=body, version=12),))
         mem = await storage.get_memory("m")
         assert mem.query is not None
-        assert mem.query.filter == [f"time_spine.{SPINE_FILTER}", "orders.amount > 0"]
+        assert mem.query.filters == [f"time_spine.{SPINE_FILTER}", "orders.amount > 0"]
 
 
 class TestPathsToTheSpine:
@@ -86,7 +86,7 @@ class TestPathsToTheSpine:
         body = {"version": PRE_QUERY, "source_model": "orders", "measures": [{"formula": "sum(amount)", "name": "rev"}],
                 "filters": [text]}
         storage = await store(tmp_path, shop_ds, models=(query_backed_v10(name="q", stages=[body], version=PRE_MODEL),))
-        assert (await first_stage(storage, "q")).filter == [text]
+        assert (await first_stage(storage, "q")).filters == [text]
 
 
 class TestExtensionEdges:

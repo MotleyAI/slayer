@@ -161,7 +161,7 @@ def dataset_views(database: Path, *, datasets: dict[str, SlayerDataset]) -> None
             columns = ", ".join(f'{_field_sql(dataset, expression=_expression(f))} AS "{f.name}"'
                                 for f in dataset.fields if not f.hidden)
             connection.execute(f'CREATE VIEW {SCHEMA}."{dataset.name}" AS SELECT {columns} '
-                               f'FROM main."{dataset.sql_table}" t')
+                               f'FROM main."{dataset.source_table()}" t')
 
 
 def _expression(field: DatasetField) -> str:
@@ -448,7 +448,7 @@ class ForeignKey(BaseModel):
 
 
 def primary_key(dataset: SlayerDataset) -> list[str]:
-    return [f.name for f in dataset.fields if f.primary_key]
+    return [f.name for f in dataset.fields if f.name in dataset.primary_key]
 
 
 def foreign_keys(datasets: dict[str, SlayerDataset]) -> list[ForeignKey]:

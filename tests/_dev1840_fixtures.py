@@ -110,36 +110,36 @@ from tests._engine_helpers import _engine_generate
 # --------------------------------------------------------------------------- #
 def regions_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="regions", data_source="test", sql_table="regions",
+        name="regions", data_source="test", source="regions",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING),
             DatasetField(name="pop", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
 def plans_dataset(*, strong: bool = True) -> SlayerDataset:
     # `strong` puts a PK on the relationship-target field: provably m:1 vs unproven.
     return SlayerDataset(
-        name="plans", data_source="test", sql_table="plans",
+        name="plans", data_source="test", source="plans",
         fields=[
-            DatasetField(name="code", datatype=DataType.STRING, primary_key=strong),
+            DatasetField(name="code", datatype=DataType.STRING),
             DatasetField(name="level", datatype=DataType.STRING),
             DatasetField(name="fee", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['code'] if strong else [],
     )
 
 
 def stores_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="stores", data_source="test", sql_table="stores",
+        name="stores", data_source="test", source="stores",
         fields=[
-            DatasetField(name="co", datatype=DataType.STRING, primary_key=True),
-            DatasetField(name="no", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="co", datatype=DataType.STRING),
+            DatasetField(name="no", datatype=DataType.INTEGER),
             DatasetField(name="city", datatype=DataType.STRING),
             DatasetField(name="rent", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['co', 'no'],
     )
 
 
@@ -148,7 +148,7 @@ def customers_dataset(*, declare_reverse: bool = False) -> SlayerDataset:
     ``last_status`` Mode-A probe; orders then declares no customers edge — one
     symmetric edge either way."""
     columns = [
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        DatasetField(name="id", datatype=DataType.INTEGER),
         DatasetField(name="region_id", datatype=DataType.INTEGER),
         DatasetField(name="plan_code", datatype=DataType.STRING),
         DatasetField(name="tier", datatype=DataType.STRING),
@@ -169,8 +169,8 @@ def customers_dataset(*, declare_reverse: bool = False) -> SlayerDataset:
             name="last_status", datatype=DataType.STRING, expression="orders.status",
         ))
     return SlayerDataset(
-        name="customers", data_source="test", sql_table="customers",
-        fields=columns, relationships=joins,
+        name="customers", data_source="test", source="customers",
+        fields=columns, primary_key=['id'], relationships=joins,
     )
 
 
@@ -184,10 +184,10 @@ def orders_dataset(*, customers_edge: bool = True) -> SlayerDataset:
             to="customers", from_columns=["customer_id"], to_columns=["id"],
         ))
     return SlayerDataset(
-        name="orders", data_source="test", sql_table="orders",
+        name="orders", data_source="test", source="orders",
         default_time_dimension="ordered_at",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="status", datatype=DataType.STRING),
             DatasetField(name="channel", datatype=DataType.STRING),
@@ -197,44 +197,44 @@ def orders_dataset(*, customers_edge: bool = True) -> SlayerDataset:
             DatasetField(name="store_no", datatype=DataType.INTEGER),
             # Host-declared, target-reading: expanded-deps probe.
             DatasetField(name="cust_tier", datatype=DataType.STRING, expression="customers.tier"),
-        ],
+        ], primary_key=['id'],
         relationships=joins,
     )
 
 
 def agents_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="agents", data_source="test", sql_table="agents",
+        name="agents", data_source="test", source="agents",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING),
             DatasetField(name="score", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
 def reviews_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="reviews", data_source="test", sql_table="reviews",
+        name="reviews", data_source="test", source="reviews",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="stars", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
 def tickets_dataset() -> SlayerDataset:
     # TWO unnamed parallel edges to agents: any hop across the pair fails closed.
     return SlayerDataset(
-        name="tickets", data_source="test", sql_table="tickets",
+        name="tickets", data_source="test", source="tickets",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="opened_by", datatype=DataType.INTEGER),
             DatasetField(name="closed_by", datatype=DataType.INTEGER),
             DatasetField(name="review_id", datatype=DataType.INTEGER),
             DatasetField(name="priority", datatype=DataType.STRING),
             DatasetField(name="effort", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[
             DatasetRelationship(to="agents", from_columns=["opened_by"], to_columns=["id"]),
             DatasetRelationship(to="agents", from_columns=["closed_by"], to_columns=["id"]),

@@ -23,6 +23,8 @@ RUNS = {
                 FLIGHTS, FLIGHTS_MAPPING),
     "sap": (("sap_business_partner.ontology.yaml", "sap_business_partner.semantic_model.yaml",
              "sap_business_partner.mapping.yaml"), SAP_DS, SAP, SAP_MAPPING),
+    "people": (("people.ontology.yaml", "people.semantic_model.yaml", "people.mapping.yaml"), "people", "people",
+               "people_mapping"),
 }
 
 

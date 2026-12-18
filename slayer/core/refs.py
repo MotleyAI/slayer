@@ -2,7 +2,6 @@
 of truth). Depends only on ``slayer.core.keys`` so dataset/query validators avoid circular imports."""
 from __future__ import annotations
 
-import re
 from decimal import Decimal
 from operator import attrgetter
 from typing import Any, Callable, cast
@@ -14,7 +13,7 @@ from slayer.core.keys import (
     AttachedKey,
     display_token,
     MIRRORED_TIME_POINT_OP,
-    OPTIONAL_KEY_FIELDS,
+    spelled_key_field,
     AggregateKey,
     ArithmeticKey,
     ArrayLiteralKey,
@@ -35,15 +34,6 @@ from slayer.core.keys import (
     WindowKey,
     ValueKey,
 )
-
-# Identifier shapes
-
-# A bare SQL identifier; the dunder restriction is applied at user-input time.
-IDENTIFIER_RE = re.compile(r"^[a-zA-Z_]\w*$")
-
-# An identifier or dotted path; used to scan expression text for reference candidates.
-IDENT_OR_PATH_RE = re.compile(r"[a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)*")
-
 
 # The row-level ``ValueKey`` kinds an ``AggregateKey.source`` may take when it
 # is a same-dataset scalar EXPRESSION rather than a field / star.
@@ -79,6 +69,8 @@ _LEGACY_KEY_SPELLINGS: dict[type, tuple[str, _LegacyFields]] = {
             None if k.partition_keys is None else k.partition_keys.keys
         )),
         ("filter", attrgetter("filter")),
+        ("distinct", attrgetter("distinct")), ("order", attrgetter("order")),
+        ("descending", attrgetter("descending")), ("nulls_first", attrgetter("nulls_first")),
     )),
     TransformKey: ("TransformKey", (
         ("op", attrgetter("op")), ("input", attrgetter("input")),
@@ -143,7 +135,7 @@ def _legacy_key_fields(key: Any) -> tuple[str, list[tuple[str, str]]]:
     spelled_cls, fields = _LEGACY_KEY_SPELLINGS[type(key)]
     return spelled_cls, [
         (name, _legacy_value_spelling(get(key))) for name, get in fields
-        if not (name in OPTIONAL_KEY_FIELDS and get(key) is None)
+        if spelled_key_field(name, get(key))
     ]
 
 
@@ -196,6 +188,10 @@ def _aggregate_display(key: AggregateKey) -> str:
     if (grain := key.written_grain) is not None:
         args.append(f"partition_by={_grain_display_list(grain)}")
     text = _call_display(key.agg, args)
+    if key.distinct or key.order:
+        order = ", ".join(f"{key_display(o)}{' DESC' if d else ''} NULLS {'FIRST' if n else 'LAST'}"
+                          for o, d, n in zip(key.order, key.descending, key.nulls_first))
+        text = f"{key.agg}({'DISTINCT ' if key.distinct else ''}{', '.join(args)}{f' ORDER BY {order}' if order else ''})"
     return text if key.filter is None else f"{text} FILTER (WHERE {key_display(key.filter)})"
 
 

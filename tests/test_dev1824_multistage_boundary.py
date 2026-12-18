@@ -58,7 +58,7 @@ class TestDownstreamStageConsumesRegroupedDimension:
     async def test_filter_on_band_in_downstream_stage(self, exec_engine: SlayerQueryEngine) -> None:
         resp = await exec_engine.execute(_stages(
             dimensions=["banded.region"],
-            filter=["banded.band == 1"],
+            filters=["banded.band == 1"],
             metrics=[QueryMetric(metric="sum(banded.bt)", alias="total")],
         ))
         assert resp.columns == ["banded.region", "total"]

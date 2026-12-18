@@ -3,22 +3,26 @@ are rewritten."""
 
 from __future__ import annotations
 
+import copy
 import io
 import json
 import re
+import threading
+from collections import OrderedDict
 from collections.abc import Callable, MutableMapping, Sequence
 from difflib import SequenceMatcher
+from functools import lru_cache
 from typing import Any
 
 import yaml
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap, CommentedSeq
-from ruamel.yaml.util import load_yaml_guess_indent
+from ruamel.yaml.scalarstring import ScalarString, SingleQuotedScalarString
 from yaml.constructor import ConstructorError
 
 from slayer.core.errors import UnreadableDocumentError
 
-__all__ = ["edit_list_items", "edit_text", "parse_document_text", "plain", "without_vendor"]
+__all__ = ["edit_list_items", "edit_text", "parse_document_text", "plain", "renamed_keys", "without_vendor"]
 
 _MERGE_TAG = "tag:yaml.org,2002:merge"
 _VALUE_TAG = "tag:yaml.org,2002:value"
@@ -135,9 +139,15 @@ def parse_document_text(text: str) -> Any:
     """A document's YAML or JSON text as data, read as Ossie's loader reads it; raises ``UnreadableDocumentError``
     listing every repeated key and unbuildable scalar."""
     try:
-        return _parsed(text)
+        return copy.deepcopy(_parsed_once(text))
     except RecursionError as exc:
         raise UnreadableDocumentError(reasons=["the document is too deeply nested"]) from exc
+
+
+@lru_cache(maxsize=512)
+def _parsed_once(text: str) -> Any:
+    """``_parsed``, kept per text: a store re-reads its unchanged documents on every write. Callers get copies."""
+    return _parsed(text)
 
 
 def _parsed(text: str) -> Any:
@@ -202,6 +212,25 @@ def _named(items: list[Any], key: str) -> bool:
     return len(names) == len(items) and all(isinstance(n, str) for n in names) and len(set(names)) == len(names)
 
 
+def _reads_as_other(text: str) -> bool:
+    """Whether a YAML 1.1 reader takes plain ``text`` for something other than that string (``no``, ``1.0``, ``~``)."""
+    try:
+        return yaml.safe_load(text) != text
+    except (yaml.YAMLError, ValueError):  # a scalar the reader types but cannot construct (``2024-02-30``)
+        return True
+
+
+def _written(value: Any) -> Any:
+    """``value`` for the round-trip tree: every string a YAML 1.1 reader would type otherwise single-quoted."""
+    if isinstance(value, str) and not isinstance(value, ScalarString):
+        return SingleQuotedScalarString(value) if _reads_as_other(value) else value
+    if isinstance(value, dict):
+        return {k: _written(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_written(v) for v in value]
+    return value
+
+
 def _apply_named_list(node: list[Any], desired: list[Any], key: str) -> None:
     wanted = {d[key]: d for d in desired}
     for i in reversed(range(len(node))):
@@ -212,7 +241,24 @@ def _apply_named_list(node: list[Any], desired: list[Any], key: str) -> None:
         if item[key] in held:
             _apply(held[item[key]], item)
         else:
-            node.append(item)
+            node.append(_written(item))
+    _reorder(node, order=[d[key] for d in desired], key=key)
+
+
+def _reorder(node: list[Any], *, order: list[Any], key: str) -> None:
+    """``node``'s items in the order of their ``key`` in ``order``, each keeping its comments."""
+    position = {k: i for i, k in enumerate(order)}
+    old = sorted(range(len(node)), key=lambda i: position[node[i][key]])
+    if old == list(range(len(node))):
+        return
+    items = [node[i] for i in old]
+    comments = node.ca.items if isinstance(node, CommentedSeq) else None
+    moved = {new: comments[i] for new, i in enumerate(old) if i in comments} if comments is not None else {}
+    for new, item in enumerate(items):
+        list.__setitem__(node, new, item)
+    if comments is not None:
+        comments.clear()
+        comments.update(moved)
 
 
 def _apply_list(node: list[Any], desired: list[Any]) -> None:
@@ -225,7 +271,7 @@ def _apply_list(node: list[Any], desired: list[Any]) -> None:
         for i in reversed([i for i in range(len(node)) if i not in kept]):
             del node[i]
         return
-    node[:] = desired
+    node[:] = _written(desired)
 
 
 def _subsequence(node: list[Any], desired: list[Any]) -> set[int] | None:
@@ -246,6 +292,8 @@ def _apply(node: MutableMapping[str, Any], desired: dict[str, Any]) -> None:
     """Rewrite ``node`` in place to equal ``desired``, keeping every unchanged node (and its comments) as it is."""
     for key in [k for k in node if k not in desired]:
         del node[key]
+        if isinstance(node, CommentedMap):
+            node.ca.items.pop(key, None)  # a key added again later must not take back the dropped key's comments
     for key, value in desired.items():
         if key in node and plain(node[key]) == value:
             continue
@@ -255,11 +303,41 @@ def _apply(node: MutableMapping[str, Any], desired: dict[str, Any]) -> None:
         elif isinstance(current, list) and isinstance(value, list) and (isinstance(current, CommentedSeq) or value):
             _apply_list(current, value)
         else:
-            node[key] = value
+            node[key] = _written(value)
+
+
+def _leading_spaces(line: str) -> int:
+    return len(line) - len(line.lstrip(" "))
+
+
+def _guess_indent(text: str) -> tuple[int | None, int | None]:
+    """``ruamel.yaml.util.load_yaml_guess_indent``'s ``(indent, block sequence indent)``, without its full load."""
+    map_indent = indent = offset = previous_key = None
+    key_indent = 0
+    for line in text.splitlines():
+        stripped = line.rstrip()
+        content = stripped.lstrip()
+        if content.startswith("- "):
+            spaces = _leading_spaces(line)
+            offset = spaces - key_indent
+            after = spaces + 1 + _leading_spaces(line[spaces + 1:])
+            if line[after] == "#":  # a comment after the dash
+                continue
+            indent = after - key_indent
+            break
+        if map_indent is None and previous_key is not None and stripped:
+            depth = len(line) - len(line.lstrip(" -"))
+            if depth > previous_key:
+                map_indent = depth - previous_key
+        if stripped.endswith(":"):
+            key_indent = previous_key = _leading_spaces(line)
+            continue
+        previous_key = None
+    return (map_indent if indent is None else indent), offset
 
 
 def _yaml(text: str) -> YAML:
-    _, indent, offset = load_yaml_guess_indent(text)
+    indent, offset = _guess_indent(text)
     yaml = YAML()
     yaml.preserve_quotes = True
     yaml.width = 1 << 16
@@ -356,7 +434,8 @@ def edit_text(text: str, edit: Callable[[dict[str, Any]], dict[str, Any]]) -> st
         except RecursionError:
             return _as_json(desired, indent=indent) + newline
         return _faithful(ours=text, base=base, theirs=theirs)
-    loaded = _round_trip(text)
+    guess = _guess_indent(text)
+    loaded = _take_tree(text, guess=guess) or _round_trip(text)
     if loaded is None:
         desired = edit(parse_document_text(text))
         return text if desired == parse_document_text(text) else _re_emitted(desired)
@@ -368,7 +447,128 @@ def edit_text(text: str, edit: Callable[[dict[str, Any]], dict[str, Any]]) -> st
         rt.dump(tree, theirs)
     except RecursionError:
         return _re_emitted(desired)
-    return _faithful(ours=text, base=base, theirs=theirs.getvalue())
+    dumped = theirs.getvalue()
+    result = _faithful(ours=text, base=base, theirs=dumped)
+    if result == dumped and not _merges(tree):
+        _keep_tree(result, guess=guess, rt=rt, tree=tree)
+    return result
+
+
+#: Key renames by the path (keys and list indexes, as written) of the mapping holding the key: the new key, or ``None``.
+Rename = Callable[[tuple[Any, ...], str], str | None]
+
+
+def _rename_key(node: MutableMapping[str, Any], key: str, new: str) -> None:
+    """Plain mapping ``node``'s ``key`` spelled ``new`` in its place."""
+    items = [((new if k == key else k), v) for k, v in node.items()]
+    node.clear()
+    node.update(items)
+
+
+def _renamed_in(node: Any, *, path: tuple[Any, ...], rename: Rename) -> None:
+    if isinstance(node, MutableMapping):
+        for key in list(node):  # NOSONAR(S7504) — a snapshot: the loop renames keys of node
+            new = rename(path, key)
+            here = key
+            if new is not None and new != key and new not in node:
+                _rename_key(node, key, new)
+                here = new
+            _renamed_in(node[here], path=(*path, key), rename=rename)
+    elif isinstance(node, list):
+        for i, value in enumerate(node):
+            _renamed_in(value, path=(*path, i), rename=rename)
+
+
+def _key_spans(node: Any, *, path: tuple[Any, ...], rename: Rename, out: list[tuple[int, int, str, str]]) -> None:
+    """``(line, offset, key, new key)`` of every key of round-trip tree ``node`` that ``rename`` respells."""
+    if isinstance(node, CommentedMap):
+        for key in node:
+            new = rename(path, key)
+            if new is not None and new != key and new not in node:
+                line, offset = node.lc.key(key)
+                out.append((line, offset, key, new))
+            _key_spans(node[key], path=(*path, key), rename=rename, out=out)
+    elif isinstance(node, CommentedSeq):
+        for i, value in enumerate(node):
+            _key_spans(value, path=(*path, i), rename=rename, out=out)
+
+
+def _respelled(text: str, spans: list[tuple[int, int, str, str]]) -> str | None:
+    """``text`` with each span's key written as its new key, plain or in its own quotes; ``None`` when one is not
+    found where it is."""
+    lines = text.splitlines(keepends=True)
+    for line, offset, key, new in sorted(spans, reverse=True):
+        rest = lines[line][offset:]
+        quote = rest[:1] if rest[:1] in ("'", '"') else ""
+        written = f"{quote}{key}{quote}"
+        if not rest.startswith(written):
+            return None
+        lines[line] = lines[line][:offset] + f"{quote}{new}{quote}" + rest[len(written):]
+    return "".join(lines)
+
+
+def renamed_keys(text: str, rename: Rename) -> str:
+    """``text`` (YAML or JSON) with the keys ``rename`` names respelled in place; every other part keeps its text.
+    Raises ``UnreadableDocumentError`` when ``parse_document_text`` refuses ``text``."""
+    parse_document_text(text)
+    if _is_json(text):
+        found = _JSON_INDENT.search(text)
+        indent = found.group(1) if found else None
+        newline = "\n" if text.endswith("\n") else ""
+        data = json.loads(text)
+        base = json.dumps(data, indent=indent, ensure_ascii=False) + newline
+        _renamed_in(data, path=(), rename=rename)
+        return _faithful(ours=text, base=base, theirs=json.dumps(data, indent=indent, ensure_ascii=False) + newline)
+    wanted = parse_document_text(text)
+    _renamed_in(wanted, path=(), rename=rename)
+    loaded = _round_trip(text)
+    if loaded is not None:
+        spans: list[tuple[int, int, str, str]] = []
+        _key_spans(loaded[1], path=(), rename=rename, out=spans)
+        respelled = _respelled(text, spans)
+        if respelled is not None and parse_document_text(respelled) == wanted:
+            return respelled
+    return _re_emitted(wanted)
+
+
+def _merges(tree: Any) -> bool:
+    """Whether ``tree`` holds a ``<<`` merge, whose merged values ruamel does not refresh when the source changes."""
+    stack, seen = [tree], set()
+    while stack:
+        node = stack.pop()
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
+        if isinstance(node, CommentedMap):
+            if node.merge:
+                return True
+            stack.extend(node.values())
+        elif isinstance(node, CommentedSeq):
+            stack.extend(node)
+    return False
+
+
+_TREE_CACHE_SIZE = 64
+_trees: OrderedDict[str, tuple[tuple[int | None, int | None], YAML, Any]] = OrderedDict()
+_trees_lock = threading.Lock()
+
+
+def _take_tree(text: str, *, guess: tuple[int | None, int | None]) -> tuple[YAML, Any, str] | None:
+    """The round-trip tree whose dump ``text`` is, removed from the cache, when dumped under ``text``'s indent guess."""
+    with _trees_lock:
+        found = _trees.pop(text, None)
+    if found is None or found[0] != guess:
+        return None
+    return found[1], found[2], text
+
+
+def _keep_tree(text: str, *, guess: tuple[int | None, int | None], rt: YAML, tree: Any) -> None:
+    """Cache ``tree`` (whose dump is ``text``) for the next edit of ``text``."""
+    with _trees_lock:
+        _trees[text] = (guess, rt, tree)
+        _trees.move_to_end(text)
+        while len(_trees) > _TREE_CACHE_SIZE:
+            _trees.popitem(last=False)
 
 
 def _round_trip(text: str) -> tuple[YAML, Any, str] | None:
@@ -409,6 +609,8 @@ def _faithful(*, ours: str, base: str, theirs: str) -> str:
     """``_splice``'s text when it reads as ``theirs`` does, else ``theirs`` itself; ``UnreadableDocumentError`` when
     ``theirs`` does not read back."""
     wanted = parse_document_text(theirs)
+    if ours == base:  # a text re-emitting as itself: the splice is ``theirs``
+        return theirs
     spliced = _splice(ours=ours, base=base, theirs=theirs)
     try:
         if parse_document_text(spliced) == wanted:

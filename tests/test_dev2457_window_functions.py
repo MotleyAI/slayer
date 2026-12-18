@@ -294,13 +294,13 @@ def _chain() -> tuple[list[SlayerDataset], list[TableSpec]]:
     """``l1 → l2 → l3 → l4 → l5``: four to-one hops to ``l5.v``."""
     datasets, tables = [], []
     for i in range(1, 5):
-        datasets.append(SlayerDataset(name=f"l{i}", data_source="test", sql_table=f"l{i}", fields=[
+        datasets.append(SlayerDataset(name=f"l{i}", data_source="test", source=f"l{i}", fields=[
             col("id", primary_key=True), col("next_id")], relationships=[DatasetRelationship(
                 to=f"l{i + 1}", from_columns=["next_id"], to_columns=["id"],
                 cardinality=RelationshipCardinality.MANY_TO_ONE)]))
         rows = [(1, 1), (2, 1), (3, 2), (4, 2)] if i == 1 else [(1, 1), (2, 2)]
         tables.append(TableSpec(name=f"l{i}", columns=[("id", "INT"), ("next_id", "INT")], rows=rows))
-    datasets.append(SlayerDataset(name="l5", data_source="test", sql_table="l5",
+    datasets.append(SlayerDataset(name="l5", data_source="test", source="l5",
                                   fields=[col("id", primary_key=True), col("v", DataType.STRING)]))
     tables.append(TableSpec(name="l5", columns=[("id", "INT"), ("v", "TEXT")], rows=[(1, "x"), (2, "y")]))
     return datasets, tables
@@ -361,7 +361,7 @@ async def test_a_row_level_window_as_a_metric(engine):
 async def test_the_query_zone_applies_inside_the_window(backend, zone, expected):
     table = Table(name="events", columns=[("id", "INT"), ("happened_at", "TIMESTAMP")],
                   rows=[(1, "2024-01-01 22:30:00"), (2, "2024-01-01 23:30:00")])
-    events = SlayerDataset(name="events", sql_table="events", data_source=ZONED_DS, fields=[
+    events = SlayerDataset(name="events", source="events", data_source=ZONED_DS, fields=[
         col("id", primary_key=True), col("at", DataType.DATETIME, expression="happened_at")])
     extra = {} if zone is None else {"time_zone": zone}
     async with tz_engine(backend, datasets=[events], tables=[table], ds_zone="UTC") as zoned:
@@ -372,7 +372,7 @@ async def test_the_query_zone_applies_inside_the_window(backend, zone, expected)
 async def test_filters_beneath_the_window_see_stored_values(backend):
     table = Table(name="events", columns=[("id", "INT"), ("happened_at", "TIMESTAMP")],
                   rows=[(1, "2024-01-01 22:30:00"), (2, "2024-01-01 23:30:00"), (3, "2024-01-02 01:30:00")])
-    events = SlayerDataset(name="events", sql_table="events", data_source=ZONED_DS,
+    events = SlayerDataset(name="events", source="events", data_source=ZONED_DS,
                            filters=["events.at < '2024-01-02 00:00:00'"], fields=[
                                col("id", primary_key=True), col("at", DataType.DATETIME, expression="happened_at")])
     async with tz_engine(backend, datasets=[events], tables=[table], ds_zone="UTC") as zoned:

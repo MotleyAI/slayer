@@ -133,7 +133,7 @@ async def test_nested_transform_operand(engine: SlayerQueryEngine, partition) ->
 
 async def test_decimal_literal_spelled_plainly(engine) -> None:
     value = await only_value(engine, "sum(orders.amount * 0.0000001)", "orders.amount_0_0000001_sum")
-    assert value == pytest.approx(0.0000175)
+    assert value == Decimal("0.0000175")
 
 
 async def test_null_literal_spelled_null(engine) -> None:
@@ -241,7 +241,7 @@ def _rows(resp, *, dim: str, key: str) -> list:
 @pytest.mark.parametrize(("query", "dim", "key", "values"), _REFERENCED)
 async def test_derived_key_in_filter(engine, query, dim, key, values) -> None:
     top = max(values.values())
-    resp = await engine.execute(SlayerQuery.model_validate({**query, "filter": [f"{key} >= {top}"]}))
+    resp = await engine.execute(SlayerQuery.model_validate({**query, "filters": [f"{key} >= {top}"]}))
     assert _rows(resp, dim=dim, key=key) == [(k, v) for k, v in values.items() if v == top]
 
 

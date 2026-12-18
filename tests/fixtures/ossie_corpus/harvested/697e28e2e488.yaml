@@ -1,0 +1,34 @@
+version: 0.3.0.dev0
+name: m
+datasets:
+- name: orders
+  source: db.s.orders
+  fields:
+  - name: customer_id
+    expression:
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: customer_id
+  - name: product_id
+    expression:
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: product_id
+  - name: variant_id
+    expression:
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: variant_id
+relationships: []
+metrics:
+- name: revenue
+  expression:
+    nonportable_dialects:
+    - dialect: ANSI_SQL
+      expression: SUM(CASE order_date WHEN DATE '2024-01-01' THEN amt END)
+    - dialect: SNOWFLAKE
+      expression: SUM(DECODE(order_date, DATE '2024-01-01', amt))
+    - dialect: REDSHIFT
+      expression: SUM(DECODE(order_date, '2024-01-01'::DATE, amt))
+    - dialect: DATABRICKS
+      expression: SUM(CASE WHEN order_date <=> DATE '2024-01-01' THEN amt END)

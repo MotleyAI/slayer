@@ -44,9 +44,9 @@ PROMOS = TableSpec(name="promos", columns=[("promo_id", "TEXT"), ("channel", "TE
 
 def promos_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="promos", sql_table="promos", data_source=DS,
-        fields=[DatasetField(name="promo_id", datatype=DataType.STRING, primary_key=True),
-                DatasetField(name="channel", datatype=DataType.STRING)],
+        name="promos", source="promos", data_source=DS,
+        fields=[DatasetField(name="promo_id", datatype=DataType.STRING),
+                DatasetField(name="channel", datatype=DataType.STRING)], primary_key=['promo_id'],
         metrics=[DatasetMetric(name="promo_count", expression="count(*)")],
     )
 
@@ -101,7 +101,7 @@ async def test_the_order_of_the_dimension_groups_does_not_matter(backend: str, m
 async def test_filters_on_either_group(backend: str, condition: str, expected: list, order: str) -> None:
     dims = [R, P] if order == "forward" else [P, R]
     async with seed_engine(backend) as eng:
-        resp = await run(eng, dimensions=dims, metrics=[CC], filter=[condition])
+        resp = await run(eng, dimensions=dims, metrics=[CC], filters=[condition])
     assert table(resp, R, P, CC) == expected
 
 
@@ -372,7 +372,7 @@ async def test_a_mixed_side_filter_is_refused(backend: str, condition: str, orde
     dims = [R, P] if order == "forward" else [P, R]
     async with seed_engine(backend, datasets=seed_datasets(customers=_customers_with_derived_field())) as eng:
         with pytest.raises(UnrelatedDatasetError) as exc:
-            await run(eng, dimensions=dims, metrics=[CC], filter=[condition])
+            await run(eng, dimensions=dims, metrics=[CC], filters=[condition])
     assert "split" in str(exc.value).lower()
 
 

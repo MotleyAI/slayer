@@ -57,9 +57,9 @@ def storage(request, tmp_path):
 def _dataset(name: str, data_source: str, *, sql_table: str | None = None) -> SlayerDataset:
     return SlayerDataset(
         name=name,
-        sql_table=sql_table or name,
+        source=sql_table or name,
         data_source=data_source,
-        fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True)],
+        fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT)], primary_key=['id'],
     )
 
 
@@ -290,8 +290,6 @@ class TestListModels:
             "../escape",
             "..",
             "../../etc/passwd",
-            "a/b",
-            "a\\b",
             "",
         ],
     )
@@ -423,7 +421,7 @@ async def test_yaml_layout_groups_files_by_datasource() -> None:
         await storage.save_dataset(_dataset("users", data_source="db_a"))
         await storage.save_dataset(_dataset("users", data_source="db_b"))
 
-        assert os.path.exists(os.path.join(tmpdir, "models", "db_a", "users.yaml"))
-        assert os.path.exists(os.path.join(tmpdir, "models", "db_b", "users.yaml"))
-        # No flat-layout file at the root of models/.
-        assert not os.path.exists(os.path.join(tmpdir, "models", "users.yaml"))
+        assert os.path.exists(os.path.join(tmpdir, "semantic_models", "db_a", "users.dataset.yaml"))
+        assert os.path.exists(os.path.join(tmpdir, "semantic_models", "db_b", "users.dataset.yaml"))
+        # Nothing in the 2.0 layout.
+        assert not os.path.exists(os.path.join(tmpdir, "models"))

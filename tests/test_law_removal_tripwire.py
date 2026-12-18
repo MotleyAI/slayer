@@ -82,6 +82,8 @@ PINNED: dict[tuple[str, str], str] = {
     ("slayer/sql/dialects/schema_names.py", "quote a schema name holding a dot"): "3.0",
     # The retired shadowing error, under both names.
     ("slayer/core/errors.py", "never raised"): "3.0",
+    # `slayer serve`'s MCP SSE transport.
+    ("slayer/api/server.py", "SSE"): "3.0",
 }
 
 
@@ -201,6 +203,10 @@ def _named_at(version: str, monkeypatch: pytest.MonkeyPatch) -> set[tuple[str, s
 
 def test_at_the_next_major_the_tripwire_names_every_pinned_site(monkeypatch: pytest.MonkeyPatch) -> None:
     assert _named_at(f"{_major(_package_version()) + 1}.0.0", monkeypatch) == set(PINNED)
+
+
+def test_at_3_0_the_tripwire_names_the_sse_transport(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert ("slayer/api/server.py", "SSE") in _named_at("3.0.0", monkeypatch)
 
 
 def test_only_the_helper_emits_future_warnings() -> None:

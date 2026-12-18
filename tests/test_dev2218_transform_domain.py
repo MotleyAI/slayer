@@ -106,15 +106,16 @@ def _refunds(*extra: tuple) -> TableSpec:
 
 def _dated(name: str, pk: str) -> SlayerDataset:
     return SlayerDataset(
-        name=name, sql_table=name, data_source=DS,
-        fields=[DatasetField(name=pk, datatype=DataType.STRING, primary_key=True),
+        name=name, source=name, data_source=DS,
+        fields=[DatasetField(name=pk, datatype=DataType.STRING),
                 DatasetField(name="day", datatype=DataType.DATE), DatasetField(name="amount", datatype=DataType.FLOAT)],
+        primary_key=[pk],
         relationships=[DatasetRelationship(to="days", from_columns=["day"], to_columns=["day"])],
     )
 
 
-DAILY = [SlayerDataset(name="days", sql_table="days", data_source=DS,
-                       fields=[DatasetField(name="day", datatype=DataType.DATE, primary_key=True)]),
+DAILY = [SlayerDataset(name="days", source="days", data_source=DS,
+                       fields=[DatasetField(name="day", datatype=DataType.DATE)], primary_key=['day']),
          _dated("sales", "sale_id"), _dated("refunds", "refund_id")]
 BY_DAY_MONTH = [{"field": "days.day", "granularity": "month"}]
 REFUND = _mt("f", "sum(refunds.amount)")
@@ -228,7 +229,7 @@ async def test_a_hand_made_calendar_population_is_not_a_dense_series(backend: st
 @MODULE_LOOP
 async def test_filter_and_order_positions_read_the_same_values(seed: SlayerQueryEngine) -> None:
     plain = await run(seed, dimensions=[R], metrics=[REV, RET, _mt("pr", PR)])
-    filtered = await run(seed, dimensions=[R], metrics=[REV, RET], filter=[f"{PR} = 1"])
+    filtered = await run(seed, dimensions=[R], metrics=[REV, RET], filters=[f"{PR} = 1"])
     ordered = await run(seed, dimensions=[R], metrics=[REV, RET], order=[{"field": PR, "direction": "desc"}])
     assert table(filtered, R, REV, RET) == rows(("EAST", 350, 25))
     regions = [r[R] for r in ordered.data]
@@ -238,7 +239,7 @@ async def test_filter_and_order_positions_read_the_same_values(seed: SlayerQuery
 
 @MODULE_LOOP
 async def test_a_filter_only_transform_supplies_no_rows(seed: SlayerQueryEngine) -> None:
-    resp = await run(seed, dimensions=[R], metrics=[RET], filter=[f"{PR} = 1"])
+    resp = await run(seed, dimensions=[R], metrics=[RET], filters=[f"{PR} = 1"])
     assert table(resp, R, RET) == rows(("EAST", 25))
 
 
@@ -305,7 +306,7 @@ async def test_consecutive_periods_ignores_a_measure_filter(backend: str, sales:
     async with daily_engine(backend, sales=sales) as eng:
         resp = await run(eng, time_dimensions=BY_DAY_MONTH,
                          metrics=[_mt("t", "consecutive_periods(sum(sales.amount) > 0)"), REFUND],
-                         filter=["sum(refunds.amount) > 0 or sum(sales.amount) > 20"])
+                         filters=["sum(refunds.amount) > 0 or sum(sales.amount) > 20"])
     assert _monthly(resp, "t") == expected
 
 
@@ -392,7 +393,7 @@ TWIN = ("rank(sum(orders.amount, partition_by=customers.region) - "
 @MODULE_LOOP
 async def test_position_twins_read_identical_values(seed: SlayerQueryEngine) -> None:
     projected = await run(seed, dimensions=[R, SEG], metrics=[_mt("t", TWIN), RET])
-    filtered = await run(seed, dimensions=[R, SEG], metrics=[REV, RET], filter=[f"{TWIN} = 1"])
+    filtered = await run(seed, dimensions=[R, SEG], metrics=[REV, RET], filters=[f"{TWIN} = 1"])
     ordered = await run(seed, dimensions=[R, SEG], metrics=[REV], order=[{"field": TWIN, "direction": "asc"}])
     assert table(projected, R, SEG, "t") == rows(
         ("EAST", "corporate", 1), ("EAST", "retail", 2), ("WEST", "retail", 3), ("NORTH", "retail", None))
@@ -402,7 +403,7 @@ async def test_position_twins_read_identical_values(seed: SlayerQueryEngine) -> 
 
 @MODULE_LOOP
 async def test_hidden_transforms_supply_no_rows(seed: SlayerQueryEngine) -> None:
-    filtered = await run(seed, dimensions=[R, SEG], metrics=[RET], filter=[f"{TWIN} > 0"])
+    filtered = await run(seed, dimensions=[R, SEG], metrics=[RET], filters=[f"{TWIN} > 0"])
     ordered = await run(seed, dimensions=[R, SEG], metrics=[RET], order=[{"field": TWIN, "direction": "asc"}])
     # returns' cells: (EAST, retail) 25, (NORTH, retail) 10
     assert table(filtered, R, SEG, RET) == rows(("EAST", "retail", 25))
@@ -531,7 +532,7 @@ async def test_measure_filter_and_order_agree_on_a_transform_dimension(orders_en
     dims: list[Any] = ["orders.region", "orders.city", "orders.channel", {"field": MIXED_RANK, "alias": "rr"}]
     filtered = await orders_engine.execute(orders_q(
         dimensions=dims, metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")],
-        filter=[f"{MIXED_RANK} = 1"]))
+        filters=[f"{MIXED_RANK} = 1"]))
     assert {(r["orders.region"], r["orders.city"]) for r in filtered.data} == {
         k for k, v in MIXED_RANK_OF.items() if v == 1}
     ordered = await orders_engine.execute(orders_q(
@@ -560,7 +561,7 @@ async def test_a_time_ordered_transform_over_a_time_less_cross_model_operand_fai
     amount = QueryMetric(metric="sum(orders.amount)", alias="s")
     query = {
         "measure": lambda: _tier_q(metrics=[QueryMetric(metric=cumsum, alias="c")]),
-        "filter": lambda: _tier_q(metrics=[amount], filter=[f"{cumsum} > 200"]),
+        "filter": lambda: _tier_q(metrics=[amount], filters=[f"{cumsum} > 200"]),
         "order": lambda: _tier_q(metrics=[amount], order=[{"field": cumsum, "direction": "desc"}]),
     }[position]()
     with pytest.raises(TimeAxisError) as exc:

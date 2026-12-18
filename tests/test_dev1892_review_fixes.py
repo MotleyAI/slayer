@@ -56,11 +56,11 @@ from tests._engine_helpers import _engine_generate, datasets_bundle
 
 def _customers_dataset(*, key_sql: str | None) -> SlayerDataset:
     return SlayerDataset(
-        name="customers", data_source="prod", sql_table="customers",
+        name="customers", data_source="prod", source="customers",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, expression=key_sql, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER, expression=key_sql),
             DatasetField(name="name", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -68,18 +68,18 @@ def _fk_hop_datasets(*, fk_sql: str | None) -> tuple[SlayerDataset, dict[str, Sl
     """``customers`` (FK ``region_id``, renamable) → ``regions`` (m:1), keyed by
     the logical ``region_id`` whatever its physical spelling."""
     regions = SlayerDataset(
-        name="regions", data_source="prod", sql_table="regions",
+        name="regions", data_source="prod", source="regions",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="pop", datatype=DataType.INTEGER),
-        ],
+        ], primary_key=['id'],
     )
     customers = SlayerDataset(
-        name="customers", data_source="prod", sql_table="customers",
+        name="customers", data_source="prod", source="customers",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="region_id", datatype=DataType.INTEGER, expression=fk_sql),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(
             to="regions", from_columns=["region_id"], to_columns=["id"],
             cardinality=RelationshipCardinality.MANY_TO_ONE,

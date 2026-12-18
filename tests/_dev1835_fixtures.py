@@ -261,10 +261,10 @@ FIRST_BY_SHIPPED = {"North": 20.0, "South": 25.0, None: 60.0}
 
 def shipped_orders_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="orders", data_source="test", sql_table="orders",
+        name="orders", data_source="test", source="orders",
         default_time_dimension="ordered_at",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="region", datatype=DataType.STRING),
             DatasetField(name="city", datatype=DataType.STRING),
@@ -274,8 +274,8 @@ def shipped_orders_dataset() -> SlayerDataset:
             DatasetField(name="ordered_at", datatype=DataType.DATETIME),
             DatasetField(name="shipped_at", datatype=DataType.DATETIME),
             # Derived field — the "every dimension kind" scenario (Codex F3).
-            DatasetField(name="city_key", datatype=DataType.STRING, expression=ExpressionObject(dialects=[DialectEntry(dialect="DUCKDB", expression="LOWER(city)"), DialectEntry(dialect="SQLITE", expression="LOWER(city)")])),
-        ],
+            DatasetField(name="city_key", datatype=DataType.STRING, expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="DUCKDB", expression="LOWER(city)"), DialectEntry(dialect="SQLITE", expression="LOWER(city)")])),
+        ], primary_key=['id'],
         relationships=[
             DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"]),
         ],

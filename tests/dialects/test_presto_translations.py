@@ -270,7 +270,7 @@ def _zone_queries(name: str) -> dict[str, dict[str, Any]]:
         "window": {"time_dimensions": [{"field": ref, "granularity": "month"}],
                    "metrics": [m("sum(orders.amount, window='7d')", "w")]},
         "projection": {"dimensions": ["orders.id", ref, d(f"date_add({ref}, 1, 'day')", "next_day")]},
-        "literal": {"dimensions": ["orders.id"], "filter": [f"{ref} >= '2025-01-01 05:00:00.123'"]},
+        "literal": {"dimensions": ["orders.id"], "filters": [f"{ref} >= '2025-01-01 05:00:00.123'"]},
     }
 
 

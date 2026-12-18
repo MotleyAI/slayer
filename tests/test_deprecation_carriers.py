@@ -49,7 +49,7 @@ async def engine():
 
 async def test_a_spelling_deprecation_has_one_wording(engine: SlayerQueryEngine) -> None:
     with recorded() as caught:
-        response = await engine.execute({**CLEAN, "filter": ["orders.status == 'paid'"]})
+        response = await engine.execute({**CLEAN, "filters": ["orders.status == 'paid'"]})
     [payload] = [w for w in response.warnings if isinstance(w, DeprecatedSpellingWarning)]
     futures = [str(w.message) for w in caught if issubclass(w.category, FutureWarning)]
     assert futures == [payload.human_message()]

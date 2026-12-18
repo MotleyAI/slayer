@@ -628,8 +628,8 @@ def test_aggregation_tables_keep_their_1_8_4_values() -> None:
     assert {n: normalize(n) for n in ("sum", "count_distinct", "avg", "countd", "max")} == {
         "sum": "sum", "count_distinct": "count_distinct", "avg": "avg", "countd": "count_distinct", "max": "max",
     }
-    assert sorted(legacy("slayer.core.models", "PRIMARY_KEY_AGGREGATIONS")) == [
-        "collect", "count", "count_distinct", "count_distinct_approx", "max", "min",
+    assert sorted(legacy("slayer.core.models", "PRIMARY_KEY_AGGREGATIONS")) == [  # 2.x value; 1.8.4 had no array_agg
+        "array_agg", "collect", "count", "count_distinct", "count_distinct_approx", "max", "min",
     ]
     defaults = legacy("slayer.core.models", "DEFAULT_AGGREGATIONS_BY_TYPE")
     with quiet():

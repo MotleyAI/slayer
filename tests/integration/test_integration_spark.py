@@ -144,7 +144,7 @@ async def _ingest(ds: DatasourceConfig, *, sum_of: tuple[str, ...] = (), **scope
                                                         **scope)
             stored = [d for n in await storage.list_datasets(data_source=ds.name)
                       if (d := await storage.get_dataset(n, data_source=ds.name))]
-            datasets = {d.sql_table: d for d in stored if d.sql_table}
+            datasets = {src: d for d in stored if (src := d.source_table())}
             sums: dict[str, Any] = {}
             for table in sum_of:
                 name = datasets[table].name
@@ -208,9 +208,9 @@ async def _drift(ds: DatasourceConfig, datasets: list[SlayerDataset]) -> list[An
 async def test_the_drift_check_reads_a_default_named_information_schema(spark_server: tuple[str, int]) -> None:
     """Spec: models/ingest-scope › The drift check reads a Spark default database named information_schema."""
     ds = _datasource(*spark_server, schema_name="information_schema")
-    events = SlayerDataset(name="events", sql_table="events", data_source=ds.name, fields=[
+    events = SlayerDataset(name="events", source="events", data_source=ds.name, fields=[
         _field("id", DataType.INTEGER), _field("kind", DataType.STRING), _field("amount", DataType.DECIMAL)])
-    ghost = SlayerDataset(name="events_ghost", sql_table="events", data_source=ds.name, fields=[
+    ghost = SlayerDataset(name="events_ghost", source="events", data_source=ds.name, fields=[
         _field("id", DataType.INTEGER), _field("ghost", DataType.STRING)])
     entries = await _drift(ds, [events, ghost])
     assert [(e.dataset_name, e.tool, e.remove.fields) for e in entries] == [
@@ -220,7 +220,7 @@ async def test_the_drift_check_reads_a_default_named_information_schema(spark_se
 async def test_a_case_differing_stored_table_name(spark_server: tuple[str, int]) -> None:
     """Spec: models/table-names › A case-differing stored table name on Spark."""
     ds = _datasource(*spark_server, name="spark_case", schema_name="default")
-    orders = SlayerDataset(name="orders", sql_table="SLAYER.ORDERS", data_source=ds.name, fields=[
+    orders = SlayerDataset(name="orders", source='"SLAYER"."ORDERS"', data_source=ds.name, fields=[
         _field("id", DataType.INTEGER), _field("status", DataType.STRING), _field("amount", DataType.DECIMAL)])
     assert await _drift(ds, [orders]) == []
     client = SlayerSQLClient(datasource=ds)

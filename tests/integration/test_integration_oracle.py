@@ -373,8 +373,9 @@ async def test_all_schemas_lists_no_oracle_maintained_user(oracle: _Server) -> N
     report = await _oracle_report(oracle.datasource(), all_schemas=True)
     owners = set()
     for dataset in report.datasets:
-        assert dataset.sql_table is not None
-        location = sql_table_location(dataset.sql_table, dialect=get_dialect("oracle")).schema_location
+        table = dataset.source_table()
+        assert table is not None
+        location = sql_table_location(table, dialect=get_dialect("oracle")).schema_location
         owners.add(_USER.upper() if location is None else ctx.identity(location)[1])  # bare: the connection default
     assert _USER.upper() in owners
     assert not owners & maintained

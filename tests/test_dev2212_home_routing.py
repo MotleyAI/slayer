@@ -42,9 +42,10 @@ def _rel(to: str, col: str) -> DatasetRelationship:
 
 
 def _ds(name: str, pk: str, *cols: str, rels: tuple[DatasetRelationship, ...] = (), **extra) -> SlayerDataset:
-    fields = [DatasetField(name=pk, datatype=DataType.STRING, primary_key=True),
+    fields = [DatasetField(name=pk, datatype=DataType.STRING),
               *(DatasetField(name=c, datatype=DataType.FLOAT if c == "amount" else DataType.STRING) for c in cols)]
-    return SlayerDataset(name=name, sql_table=name, data_source=DS, fields=fields, relationships=list(rels), **extra)
+    return SlayerDataset(name=name, source=name, data_source=DS, primary_key=[pk], fields=fields,
+                         relationships=list(rels), **extra)
 
 
 DATASETS = [
@@ -80,7 +81,7 @@ async def test_a_named_population_routes_a_home_spelled_in_another_case(engine) 
 
 async def test_a_filter_restricting_a_home_is_routed_from_that_home(engine) -> None:
     resp = await run(engine, dimensions=["regions.name"], metrics=["orders.total_revenue"],
-                     filter=["customers.segment = 'retail'"])
+                     filters=["customers.segment = 'retail'"])
     assert table(resp, "regions.name", "orders.total_revenue") == rows(("North", 100), ("South", 300))
 
 
@@ -89,7 +90,7 @@ async def test_a_named_population_refuses_a_filter_it_cannot_route(engine, condi
     # regions reaches customers and orders by two routes, neither to-one: the restriction is ambiguous.
     with pytest.raises(UnresolvableDimensionRelationshipError):
         await run(engine, population="regions", dimensions=["regions.name"], metrics=["orders.total_revenue"],
-                  filter=[condition])
+                  filters=[condition])
 
 
 async def test_a_named_population_planned_on_its_home_keeps_its_datasource(engine, tmp_path) -> None:

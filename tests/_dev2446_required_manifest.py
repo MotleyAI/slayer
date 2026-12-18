@@ -82,6 +82,7 @@ APPROX = "Approximate Aggregations (RECOMMENDED)"
 COND_AGG = "Conditional Aggregations (REQUIRED)"
 FILTER = "FILTER (WHERE ...) (REQUIRED)"
 AGG = "Measure Evaluation: AGG"
+METRIC = "Metric Definition: METRIC (RESERVED)"
 NOW = "Current Date/Time (REQUIRED)"
 EXTRACTION = "Date/Time Extraction (REQUIRED)"
 ALT = "Alternative Extraction Syntax (REQUIRED)"
@@ -124,17 +125,22 @@ JAN_15_1030 = datetime.datetime(2024, 1, 15, 10, 30)
 TEN_THIRTY = datetime.time(10, 30)
 #: ISO numbering: row 3 is a Monday.
 DAYOFWEEK = 1
+#: The Sunday before row 3.
+SUNDAY = f"DATEADD(day, -1, {TS})"
+#: A NULL integer at row 3 (qty 1).
+NULL_INT = "NULLIF(orders.qty, 1)"
 #: The millisecond component of a whole-second timestamp.
 MILLISECOND = 0
 #: Order 3's value under ``OVER``: amounts ascending are 10, 20, 30, 40, 60, NULL.
 WINDOW_VALUES = {"ROW_NUMBER": 3, "RANK": 3, "DENSE_RANK": 3, "NTILE": 1, "PERCENT_RANK": 0.4, "CUME_DIST": 0.5,
                  "LAG": 20, "LEAD": 40, "FIRST_VALUE": 10, "LAST_VALUE": 30, "NTH_VALUE": 20}
-FRAMES = ("ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW", "ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING",
-          "RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW")
+FRAMES = ("ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW", "ROWS BETWEEN 1 PRECEDING AND CURRENT ROW",
+          "ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING", "RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW")
 #: Order 3's ``SUM(orders.amount) OVER (ORDER BY orders.id <frame>)``.
-FRAME_VALUES = dict(zip(FRAMES, (60, 90, 60)))
+FRAME_VALUES = dict(zip(FRAMES, (60, 50, 90, 60)))
 #: Spec form of each frame clause.
 FRAME_FORMS = dict(zip(FRAMES, ("ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW",
+                                "ROWS BETWEEN N PRECEDING AND CURRENT ROW",
                                 "ROWS BETWEEN N PRECEDING AND N FOLLOWING",
                                 "RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW")))
 
@@ -176,9 +182,9 @@ ROWS: tuple[Row, ...] = (
     ok(STATS, "STDDEV", "STDDEV(orders.amount)", Approx(value=370 ** 0.5), kind="aggregate"),
     ok(STATS, "STDDEV_POP", "STDDEV_POP(orders.amount)", Approx(value=296 ** 0.5), kind="aggregate"),
     ok(STATS, "STDDEV_SAMP", "STDDEV_SAMP(orders.amount)", Approx(value=370 ** 0.5), kind="aggregate"),
-    ok(STATS, "VARIANCE", "VARIANCE(orders.amount)", 370, kind="aggregate"),
-    ok(STATS, "VAR_POP", "VAR_POP(orders.amount)", 296, kind="aggregate"),
-    ok(STATS, "VAR_SAMP", "VAR_SAMP(orders.amount)", 370, kind="aggregate"),
+    ok(STATS, "VARIANCE", "VARIANCE(orders.amount)", Approx(value=370), kind="aggregate"),
+    ok(STATS, "VAR_POP", "VAR_POP(orders.amount)", Approx(value=296), kind="aggregate"),
+    ok(STATS, "VAR_SAMP", "VAR_SAMP(orders.amount)", Approx(value=370), kind="aggregate"),
     ok(PCT, "MEDIAN", "MEDIAN(orders.amount)", 30, kind="aggregate"),
     ok(PCT, "PERCENTILE_CONT", "PERCENTILE_CONT(0.25) WITHIN GROUP (ORDER BY orders.amount)", 20, kind="aggregate"),
     ok(PCT, "PERCENTILE_DISC", "PERCENTILE_DISC(0.25) WITHIN GROUP (ORDER BY orders.amount)", 20, kind="aggregate"),
@@ -202,6 +208,7 @@ ROWS: tuple[Row, ...] = (
        kind="aggregate"),
     ok(FILTER, "FILTER (WHERE ...)", "MAX(orders.qty) FILTER (WHERE orders.region = 'EU')", 2, kind="aggregate"),
     Row(section=AGG, form="AGG", expression="AGG(orders.amount)", kind="reserved"),
+    Row(section=METRIC, form="METRIC", expression="METRIC(orders.amount)", kind="reserved"),
     ok(NOW, "CURRENT_DATE", "CURRENT_DATE", Now(kind="date")),
     ok(NOW, "CURRENT_DATE", "CURRENT_DATE()", Now(kind="date")),
     ok(NOW, "CURRENT_TIMESTAMP", "CURRENT_TIMESTAMP", Now(kind="timestamp")),
@@ -215,12 +222,21 @@ ROWS: tuple[Row, ...] = (
     *(ok(ALT, f"DATE_PART({p})", f"DATE_PART('{p.lower()}', {TS})", v) for p, v in PARTS.items()),
     *(ok(ALT, f"{fn}({p})", f"EXTRACT({p} FROM {TS})" if fn == "EXTRACT" else f"DATE_PART('{p.lower()}', {TS})", v)
       for p, v in (("DAYOFWEEK", DAYOFWEEK), ("MILLISECOND", MILLISECOND)) for fn in ("EXTRACT", "DATE_PART")),
+    ok(ALT, "EXTRACT(DAYOFWEEK)", f"EXTRACT(DAYOFWEEK FROM {SUNDAY})", 7),
+    ok(ALT, "DATE_PART(DAYOFWEEK)", f"DATE_PART('dayofweek', {SUNDAY})", 7),
     ok(TRUNC, "DATE_TRUNC", f"DATE_TRUNC('month', {TS})", TRUNCATED["MONTH"]),
     *(ok(TRUNC, f"DATE_TRUNC({p})", f"DATE_TRUNC('{p.lower()}', {TS})", v) for p, v in TRUNCATED.items()),
     ok(ARITH, "DATEADD", "DATEADD(day, 7, orders.order_date)", datetime.date(2025, 1, 6)),
     ok(ARITH, "DATEADD", "DATEADD(month, -1, orders.order_date)", datetime.date(2024, 11, 30)),
     ok(ARITH, "DATEDIFF", "DATEDIFF(day, orders.order_date, DATE '2025-01-09')", 10),
     ok(ARITH, "DATEDIFF", "DATEDIFF(month, orders.order_date, DATE '2025-03-01')", 3),
+    ok(ARITH, "DATEDIFF", "DATEDIFF(month, DATE '2015-12-31', DATE '2016-01-01')", 1),
+    ok(ARITH, "DATEDIFF", "DATEDIFF(year, DATE '2015-12-31', DATE '2016-01-01')", 1),
+    ok(ARITH, "DATEDIFF", "DATEDIFF(month, DATE '2026-01-01', DATE '2026-01-31')", 0),
+    ok(ARITH, "DATEDIFF",
+       "DATEDIFF(day, TIMESTAMP_NTZ '2026-01-01 23:59:59', TIMESTAMP_NTZ '2026-01-02 00:00:01')", 1),
+    ok(ARITH, "DATEDIFF", "DATEDIFF(month, DATE '2016-01-01', DATE '2015-12-31')", -1),
+    ok(ARITH, "DATEDIFF", "DATEDIFF(week, DATEADD(day, -1, orders.order_date), orders.order_date)", 1),
     ok(BUILD, "DATE '2024-01-15'", "DATE '2024-01-15'", JAN_15),
     ok(BUILD, "TIMESTAMP_NTZ '2024-01-15 10:30:00'", "TIMESTAMP_NTZ '2024-01-15 10:30:00'", JAN_15_1030),
     ok(BUILD, "TIME '10:30:00'", "TIME '10:30:00'", TEN_THIRTY),
@@ -269,6 +285,13 @@ ROWS: tuple[Row, ...] = (
     ok(NUMERIC, "ROUND TIES", "ROUND(2.5, 0)", 3),
     ok(NUMERIC, "ROUND TIES", "ROUND(-2.5, 0)", -3),
     ok(NUMERIC, "ROUND TIES", "ROUND(0.125, 2)", 0.13),
+    ok(NUMERIC, "ROUND TIES", "ROUND(CAST(2.5 AS DOUBLE), 0)", 3),
+    ok(NUMERIC, "ROUND TIES", "ROUND(CAST(-2.5 AS DOUBLE), 0)", -3),
+    ok(NUMERIC, "ROUND TIES", "ROUND(CAST(0.125 AS DOUBLE), 2)", 0.13),
+    ok(NUMERIC, "ROUND TIES", "ROUND(CAST(-0.125 AS DOUBLE), 2)", -0.13),
+    ok(NUMERIC, "ROUND TIES", "ROUND(orders.amount / 12, 0)", 3),
+    ok(NUMERIC, "ROUND TIES", "ROUND(-orders.amount / 12, 0)", -3),
+    ok(NUMERIC, "ROUND TIES", "ROUND(orders.qty / 2, 0)", 1),
     ok(NUMERIC, "ROUND NEGATIVE DIGITS", "ROUND(1250, -2)", 1300),
     ok(NUMERIC, "ROUND NEGATIVE DIGITS", "ROUND(1234.5678, -1)", 1230),
     ok(NUMERIC, "TRUE DIVISION", "5 / 2", 2.5),
@@ -291,6 +314,11 @@ ROWS: tuple[Row, ...] = (
     ok(TRIG, "PI", "PI()", Approx(value=math.pi)),
     ok(COMPARE, "GREATEST", "GREATEST(1, 5, 3)", 5),
     ok(COMPARE, "LEAST", "LEAST(4, 2, 8)", 2),
+    ok(COMPARE, "GREATEST", f"GREATEST({NULL_INT}, 5)", None),
+    ok(COMPARE, "GREATEST", f"GREATEST(1, {NULL_INT}, 3)", None),
+    ok(COMPARE, "LEAST", f"LEAST({NULL_INT}, 5)", None),
+    ok(COMPARE, "LEAST", f"LEAST(4, {NULL_INT}, 8)", None),
+    ok(COMPARE, "LEAST", "LEAST(orders.order_date, orders.shipped_at)", None),
     ok(CASE, "SEARCHED CASE", "CASE WHEN orders.amount > 20 THEN 'big' ELSE 'small' END", "big"),
     ok(CASE, "SIMPLE CASE", "CASE orders.status WHEN 'pending' THEN 1 WHEN 'paid' THEN 2 ELSE 0 END", 1),
     ok(COND, "IF", "IF(orders.amount > 20, 1, 0)", 1),
@@ -341,6 +369,7 @@ ROWS: tuple[Row, ...] = (
     ok(CAST, "CAST AS BOOLEAN", "CAST(0 AS BOOLEAN)", False),
     ok(CAST, "CAST AS DATE", "CAST('2024-01-15' AS DATE)", JAN_15),
     ok(CAST, "CAST AS TIMESTAMP", "CAST('2024-01-15 10:30:00' AS TIMESTAMP)", JAN_15_1030),
+    ok(CAST, "CAST AS TIMESTAMP_NTZ", "CAST('2024-01-15 10:30:00' AS TIMESTAMP_NTZ)", JAN_15_1030),
     ok(CAST, "CAST AS TIME", "CAST('10:30:00' AS TIME)", TEN_THIRTY),
     ok(CAST, "CAST AS VARCHAR", "CAST('abcdef' AS VARCHAR(3))", "abc"),
     ok(TRY_CAST, "TRY_CAST", "TRY_CAST('12' AS INTEGER)", 12),

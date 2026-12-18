@@ -73,10 +73,7 @@ def keyless_declared_datasets() -> List[SlayerDataset]:
     many-to-one: association cannot dedup, the parameter's key stays provable."""
     models = dev1840_datasets()
     cust = next(m for m in models if m.name == "customers")
-    cust.fields = [
-        (c.model_copy(update={"primary_key": False}) if c.name == "id" else c)
-        for c in cust.fields
-    ]
+    cust.primary_key = [n for n in cust.primary_key if n != "id"]
     orders = models[0]
     orders.relationships = [
         (j.model_copy(update={"cardinality": RelationshipCardinality.MANY_TO_ONE})

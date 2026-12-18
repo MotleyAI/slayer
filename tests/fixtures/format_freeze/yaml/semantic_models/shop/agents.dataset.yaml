@@ -1,0 +1,24 @@
+version: 0.3.0.dev0
+dataset:
+  name: agents
+  source: agents
+  fields:
+  - name: agent_id
+    expression:
+      sql: agent_id
+    datatype: String
+  - name: team
+    expression:
+      sql: team
+    datatype: String
+  primary_key:
+  - agent_id
+  nonportable_extensions:
+  - vendor_name: SLAYER
+    data:
+      version: 4
+      entity: agents
+      fingerprint: 40c910703a92093bad0a53b49ff80112b640bec94a5e4dfb24054b58adc3fec6
+      kind: dataset
+      source:
+        source_kind: view

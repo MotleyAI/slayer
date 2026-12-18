@@ -63,7 +63,9 @@ HEAD_REPO_GUARD = "github.event.pull_request.head.repo.full_name == github.repos
 STATUS_FUNCTIONS = ("always()", "cancelled()", "failure()", "success()")
 #: (workflow, record job, needed job) a record may also accept as skipped: the 3.11 record's dependency-PR 3.14 call.
 OPTIONAL_TIER_JOBS = {("ci.yml", "record-tested-tree", "full-tier-py314")}
-TIER_OUTPUTS = {"full", "fast", "fast-unit", "fast-integration", "py314", "recorded", "key", "key-py314"}
+TIER_OUTPUTS = {
+    "full", "fast", "fast-unit", "fast-integration", "py314", "recorded", "key", "key-py314", "light", "record-light",
+}
 KEY_GATED_SUITES = {
     "integration-mysql.yml": "tests/integration/test_integration_mysql.py",
     "integration-clickhouse.yml": "tests/integration/test_integration_clickhouse.py",
@@ -272,10 +274,10 @@ def test_314_runs_on_a_pull_request_or_push_only_through_the_dependency_call() -
     assert [job_id for job_id, job in others.items() if "3.14" in yaml.safe_dump(job)] == []
 
 
-def test_the_fast_tier_runs_when_the_gate_says_fast() -> None:
+def test_the_fast_tier_runs_when_the_gate_says_fast_or_light() -> None:
     job = load("ci.yml")["jobs"]["fast-tier"]
     assert needs(job) == ["tiers"]
-    assert bare(job["if"]) == "needs.tiers.outputs.fast == 'true'"
+    assert bare(job["if"]) == "needs.tiers.outputs.fast == 'true' || needs.tiers.outputs.light == 'true'"
     assert not matrix_axes(job)
 
 
@@ -361,12 +363,14 @@ def test_tree_tested_always_runs_after_the_tiers() -> None:
     job = tree_tested()
     assert bare(str(job["if"])) == "always()"
     callers_ = {full_tier_caller(workflow, python)[0] for python in ("3.11", "3.14")}
-    assert set(needs(job)) == {"tiers", *callers_}
+    assert set(needs(job)) == {"tiers", "fast-tier", *callers_}
     [step] = job["steps"]
     assert step["env"] == {
         "RECORDED": "${{ needs.tiers.outputs.recorded }}",
         "FULL": f"${{{{ needs.{full_tier_caller(workflow, '3.11')[0]}.result }}}}",
         "PY314": f"${{{{ needs.{full_tier_caller(workflow, '3.14')[0]}.result }}}}",
+        "LIGHT": "${{ needs.tiers.outputs.light }}",
+        "FAST": "${{ needs.fast-tier.result }}",
     }
 
 
@@ -378,6 +382,237 @@ def test_tree_tested_passes_only_on_a_recorded_tree_or_a_full_pass(env: dict[str
         env={**os.environ, **env}, check=False, capture_output=True, text=True,
     )
     assert (done.returncode == 0) is passes, done.stdout
+
+
+LIGHT_CASES = [
+    ({"LIGHT": "true", "FAST": "success"}, True),
+    ({"LIGHT": "true", "FAST": "failure"}, False),
+    ({"LIGHT": "true", "FAST": "skipped"}, False),
+    ({"LIGHT": "true", "FAST": "cancelled"}, False),
+    ({"LIGHT": "false", "FAST": "success"}, False),
+    ({"LIGHT": "", "FAST": "success"}, False),
+]
+
+
+@pytest.mark.parametrize(("env", "passes"), LIGHT_CASES)
+def test_tree_tested_passes_on_a_light_pass(env: dict[str, str], passes: bool) -> None:
+    [step] = tree_tested()["steps"]
+    env = {"RECORDED": "false", "FULL": "skipped", "PY314": "skipped", **env}
+    done = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],
+        env={**os.environ, **env}, check=False, capture_output=True, text=True,
+    )
+    assert (done.returncode == 0) is passes, done.stdout
+
+
+def test_the_tiers_gate_exports_the_light_outputs() -> None:
+    outputs = load("ci.yml")["jobs"]["tiers"]["outputs"]
+    assert outputs["light"] == "${{ steps.tiers.outputs.light }}"
+    assert outputs["record-light"] == "${{ steps.tiers.outputs.record-light }}"
+
+
+def evaluate(condition: str, values: dict[str, str], *, cancelled: bool = False) -> bool:
+    """A job ``if`` with each context reference replaced by its entry in ``values``."""
+    expression = re.sub(r"[A-Za-z_][\w-]*(?:\.[\w-]+)+", lambda m: repr(values[m.group(0)]), bare(condition))
+    expression = expression.replace("cancelled()", str(cancelled)).replace("always()", "True")
+    expression = re.sub(r"!(?!=)", " not ", expression.replace("&&", " and ").replace("||", " or "))
+    return bool(eval(expression, {"__builtins__": {}}))  # noqa: S307 - our own workflow file
+
+
+RECORD_BASE = {
+    "needs.tiers.result": "success",
+    "needs.full-tier.result": "skipped",
+    "needs.full-tier-py314.result": "skipped",
+    "needs.fast-tier.result": "skipped",
+    "needs.tiers.outputs.full": "false",
+    "needs.tiers.outputs.fast": "false",
+    "needs.tiers.outputs.light": "false",
+    "needs.tiers.outputs.record-light": "false",
+    "needs.tiers.outputs.recorded": "false",
+    "needs.tiers.outputs.py314": "false",
+    "needs.tiers.outputs.key": "k",
+    "github.event_name": "pull_request",
+    "github.event.pull_request.head.repo.full_name": "org/repo",
+    "github.repository": "org/repo",
+}
+LIGHT_PASS = {"needs.tiers.outputs.light": "true", "needs.fast-tier.result": "success"}
+RECORDING_LIGHT_PASS = {**LIGHT_PASS, "needs.tiers.outputs.record-light": "true"}
+FULL_PASS = {"needs.tiers.outputs.full": "true", "needs.full-tier.result": "success"}
+
+
+@pytest.mark.parametrize(
+    ("values", "records"),
+    [
+        ({"needs.tiers.outputs.full": "true", "needs.full-tier.result": "success"}, True),
+        ({**LIGHT_PASS, "needs.tiers.outputs.record-light": "true"}, True),
+        (LIGHT_PASS, False),
+        ({**LIGHT_PASS, "needs.tiers.outputs.record-light": "true", "needs.fast-tier.result": "failure"}, False),
+        ({**LIGHT_PASS, "needs.tiers.outputs.record-light": "true", "needs.fast-tier.result": "skipped"}, False),
+        ({**LIGHT_PASS, "needs.tiers.outputs.record-light": "true", "needs.tiers.outputs.key": ""}, False),
+        ({**LIGHT_PASS, "needs.tiers.outputs.record-light": "true",
+          "github.event.pull_request.head.repo.full_name": "fork/repo"}, False),
+        ({"needs.tiers.outputs.fast": "true", "needs.fast-tier.result": "success"}, False),
+    ],
+    ids=["full-pass", "light-pass-on-a-recorded-base", "light-pass-on-an-unrecorded-base", "light-failed",
+         "light-skipped", "no-key", "fork", "fast-pass"],
+)
+def test_the_311_record_follows_a_full_pass_or_a_light_pass_on_a_recorded_base(
+    values: dict[str, str], records: bool
+) -> None:
+    record = record_jobs(load("ci.yml"))["record-tested-tree"]
+    assert "fast-tier" in needs(record)
+    assert evaluate(str(record["if"]), {**RECORD_BASE, **values}) is records
+
+
+@pytest.mark.parametrize("values", [FULL_PASS, RECORDING_LIGHT_PASS], ids=["full-pass", "light-pass"])
+@pytest.mark.parametrize("tiers", ["failure", "cancelled", "skipped"])
+def test_the_311_record_needs_a_successful_tiers_job(values: dict[str, str], tiers: str) -> None:
+    cond = str(record_jobs(load("ci.yml"))["record-tested-tree"]["if"])
+    assert evaluate(cond, {**RECORD_BASE, **values, "needs.tiers.result": tiers}) is False
+
+
+@pytest.mark.parametrize("values", [FULL_PASS, RECORDING_LIGHT_PASS], ids=["full-pass", "light-pass"])
+def test_the_311_record_never_follows_a_cancelled_run(values: dict[str, str]) -> None:
+    cond = str(record_jobs(load("ci.yml"))["record-tested-tree"]["if"])
+    assert evaluate(cond, {**RECORD_BASE, **values}, cancelled=True) is False
+
+
+# --- the push run on main ------------------------------------------------------------------------------------------
+
+#: Runs a job on a PR always, on a push only when `tiers` found no record; a failed `tiers` runs it (fails open).
+PUSH_GUARD = "!cancelled() && (github.event_name == 'pull_request' || needs.tiers.outputs.recorded != 'true')"
+PUSH_GUARDED = ("lint", "type-check", "bigquery-gate")
+ALWAYS_RUN = {"tiers", "tree-tested"}
+#: `tiers` outputs that are 'false' on a recorded tree.
+TIER_SWITCHES = ("full", "fast", "py314", "light")
+
+
+def condition(job: dict[str, Any]) -> str:
+    return bare(str(job.get("if", "")))
+
+
+def _terms(cond: str, op: str) -> list[str]:
+    """The top-level ``op`` terms of a condition, outer parentheses stripped."""
+    terms, depth, quoted, start = [], 0, False, 0
+    for i, char in enumerate(cond):
+        if char == "'":
+            quoted = not quoted
+        elif not quoted and char in "()":
+            depth += 1 if char == "(" else -1
+        elif not quoted and depth == 0 and cond.startswith(op, i):
+            terms.append(cond[start:i])
+            start = i + len(op)
+    terms.append(cond[start:])
+    stripped = []
+    for term in (t.strip() for t in terms):
+        while term.startswith("(") and term.endswith(")") and len(_terms(term[1:-1], op)) == 1:
+            term = term[1:-1].strip()
+        stripped.append(term)
+    return stripped
+
+
+def conjuncts(cond: str) -> set[str]:
+    """The top-level `&&` terms of a condition, outer parentheses stripped."""
+    return set(_terms(cond, "&&"))
+
+
+def disjuncts(cond: str) -> list[str]:
+    """The top-level `||` terms of a condition, outer parentheses stripped."""
+    return _terms(cond, "||")
+
+
+def gated(cond: str, required: set[str]) -> bool:
+    """A conjunct is a required term, or a disjunction each of whose terms is gated."""
+    return any(term in required or (len(ors := disjuncts(term)) > 1 and all(gated(o, required) for o in ors))
+               for term in conjuncts(cond))
+
+
+def classify(jobs: dict[str, dict[str, Any]]) -> dict[str, str | None]:
+    """Each job's class: always-run, push-guarded or tier-gated; ``None`` when it could run on a recorded push."""
+    found: dict[str, str | None] = {job_id: None for job_id in jobs}
+    for job_id in ALWAYS_RUN & set(jobs):
+        found[job_id] = "always-run"
+    for job_id, job in jobs.items():
+        if found[job_id] is None and "tiers" in needs(job) and condition(job) == PUSH_GUARD:
+            found[job_id] = "push-guarded"
+    changed = True
+    while changed:
+        changed = False
+        for job_id, job in jobs.items():
+            if found[job_id] is not None:
+                continue
+            cond, needed = condition(job), needs(job)
+            skipping = [j for j in needed if found.get(j) in ("push-guarded", "tier-gated")]
+            required = {f"needs.{j}.result == 'success'" for j in skipping if found[j] == "tier-gated"}
+            if "tiers" in needed:
+                required |= {f"needs.tiers.outputs.{switch} == 'true'" for switch in TIER_SWITCHES}
+            implicit_success = not any(term in cond for term in STATUS_FUNCTIONS)
+            if gated(cond, required) or (skipping and implicit_success):
+                found[job_id] = "tier-gated"
+                changed = True
+    return found
+
+
+def test_ci_runs_on_a_push_to_main_and_on_pull_requests_only() -> None:
+    on = triggers(load("ci.yml"))
+    assert set(on) == {"push", "pull_request"}
+    assert on["push"] == {"branches": ["main"]}
+
+
+@pytest.mark.parametrize("job_id", PUSH_GUARDED)
+def test_a_non_tier_job_runs_on_a_push_only_for_an_unrecorded_tree(job_id: str) -> None:
+    job = load("ci.yml")["jobs"][job_id]
+    assert needs(job) == ["tiers"]
+    assert condition(job) == PUSH_GUARD
+
+
+@pytest.mark.parametrize("job_id", PUSH_GUARDED)
+def test_the_push_guard_survives_a_failed_tiers_job(job_id: str) -> None:
+    cond = condition(load("ci.yml")["jobs"][job_id])
+    assert "!cancelled()" in cond
+    assert "needs.tiers.outputs.recorded != 'true'" in cond
+
+
+def test_a_skipped_bigquery_gate_skips_the_example() -> None:
+    job = load("ci.yml")["jobs"]["bigquery-example"]
+    assert needs(job) == ["bigquery-gate"]
+    assert not any(term in condition(job) for term in STATUS_FUNCTIONS)
+
+
+@pytest.mark.parametrize("job_id", list(load("ci.yml")["jobs"]))
+def test_no_ci_job_runs_unguarded_on_a_recorded_push(job_id: str) -> None:
+    assert classify(load("ci.yml")["jobs"])[job_id] is not None
+
+
+def test_the_classifier_rejects_unguarded_jobs() -> None:
+    jobs: dict[str, dict[str, Any]] = {
+        "tiers": {},
+        "reads-gated-result": {"needs": ["tiers", "gated"], "if": "always() && needs.gated.result == 'success'"},
+        "gated": {"needs": "tiers", "if": "needs.tiers.outputs.full == 'true'"},
+        "guarded": {"needs": "tiers", "if": f"${{{{ {PUSH_GUARD} }}}}"},
+        "after-gated": {"needs": ["gated", "guarded"]},
+        "free": {},
+        "after-free": {"needs": "free"},
+        "always-after-gated": {"needs": "gated", "if": "always()"},
+        "half-guard": {"needs": "tiers", "if": "github.event_name == 'pull_request'"},
+        "after-gated-and-free": {"needs": ["gated", "free"]},
+        "inverted-switch": {"needs": "tiers", "if": "needs.tiers.outputs.full != 'true'"},
+        "or-switch": {"needs": "tiers", "if": "needs.tiers.outputs.full == 'true' || github.event_name == 'push'"},
+        "reads-key": {"needs": "tiers", "if": "needs.tiers.outputs.key != ''"},
+        "reads-skipped-result": {"needs": ["tiers", "gated"], "if": "always() && needs.gated.result == 'skipped'"},
+        "always-and-switch": {"needs": "tiers", "if": "always() && (needs.tiers.outputs.py314 == 'true')"},
+        "either-switch": {"needs": "tiers",
+                          "if": "needs.tiers.outputs.full == 'true' || needs.tiers.outputs.light == 'true'"},
+        "either-gated-result": {"needs": ["tiers", "gated"], "if": (
+            "always() && (needs.gated.result == 'success' || needs.gated.result == 'success')")},
+    }
+    assert classify(jobs) == {
+        "tiers": "always-run", "reads-gated-result": "tier-gated", "gated": "tier-gated", "guarded": "push-guarded",
+        "after-gated": "tier-gated", "after-gated-and-free": "tier-gated", "always-and-switch": "tier-gated",
+        "either-switch": "tier-gated", "either-gated-result": "tier-gated",
+        "free": None, "after-free": None, "always-after-gated": None, "half-guard": None,
+        "inverted-switch": None, "or-switch": None, "reads-key": None, "reads-skipped-result": None,
+    }
 
 
 # --- the reusable full tier ----------------------------------------------------------------------------------------
@@ -595,6 +830,69 @@ def test_latest_deps_uses_the_gates_dependency_rule() -> None:
     assert flag_values(args, "--also") == [".github/workflows/latest-deps.yml"]
 
 
+#: The grammar test files latest-deps reruns with pyparsing at its declared floor.
+GRAMMAR_TEST_FILES = [
+    "tests/test_syntax.py", "tests/test_dev2101_grammar_parse.py", "tests/test_legacy_grammar_corpus.py",
+    "tests/test_cast_type_grammar.py", "tests/test_dev2476_formula_grammar.py", "tests/test_dev2439_window_syntax.py",
+    "tests/test_list_membership_syntax.py", "tests/test_mode_b_placeholder_parse.py",
+    "tests/test_syntax_literal_comparisons.py", "tests/test_dev2187_syntax_readers.py",
+    "tests/test_dev1737_date_functions_parse.py", "tests/test_time_points_parse.py", "tests/test_dev2458_parse.py",
+    "tests/test_grammar_reading_cost.py",
+]
+#: ``python -m …`` / ``pip`` / ``pytest`` print their arguments; any other python3 call runs for real.
+FLOOR_STUBS = (
+    'python() { if [ "$1" = -m ]; then printf "%s\\n" "$@"; else command python3 "$@"; fi; }\n'
+    'pip() { printf "%s\\n" -m pip "$@"; }\npytest() { printf "%s\\n" -m pytest "$@"; }\n'
+)
+
+
+def floor_steps() -> list[tuple[str, int, dict[str, Any]]]:
+    return [
+        (job_id, index, step) for job_id, job in load("latest-deps.yml")["jobs"].items()
+        for index, step in enumerate(job.get("steps", [])) if "pyparsing" in step.get("run", "")
+    ]
+
+
+def floor_step_args(step: dict[str, Any], *, cwd: Path) -> list[str]:
+    done = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", FLOOR_STUBS + step["run"]],
+        cwd=cwd, check=True, capture_output=True, text=True,
+    )
+    return done.stdout.splitlines()
+
+
+def test_latest_deps_has_one_pyparsing_floor_step_after_the_unit_tests() -> None:
+    [(job_id, index, _step)] = floor_steps()
+    assert job_id == "unit-test-latest-deps"
+    steps = load("latest-deps.yml")["jobs"][job_id]["steps"]
+    [unit] = [i for i, s in enumerate(steps) if "--shard" in s.get("run", "")]
+    assert index > unit
+
+
+def test_the_floor_step_runs_only_on_the_311_shard_1_leg() -> None:
+    [(_job_id, _index, step)] = floor_steps()
+    terms = {term.split("==")[0].strip(): term.split("==")[1].strip() for term in bare(step["if"]).split("&&")}
+    assert terms == {"matrix.python-version": "'3.11'", "matrix.shard": "1"}
+
+
+def test_the_floor_step_reads_the_floor_from_pyproject(tmp_path: Path) -> None:
+    [(_job_id, _index, step)] = floor_steps()
+    pyproject = (ROOT / "pyproject.toml").read_text()
+    assert re.search(r'^pyparsing = ">=3\.1"$', pyproject, re.MULTILINE)
+    (tmp_path / "pyproject.toml").write_text(re.sub(r'^pyparsing = ".*"$', 'pyparsing = ">=7.8.9"', pyproject,
+                                                    flags=re.MULTILINE))
+    args = floor_step_args(step, cwd=tmp_path)
+    assert "pyparsing==7.8.9" in args[args.index("pip"):]
+
+
+def test_the_floor_step_reruns_the_grammar_test_files() -> None:
+    [(_job_id, _index, step)] = floor_steps()
+    args = floor_step_args(step, cwd=ROOT)
+    run = args[args.index("pytest") + 1:]
+    assert sorted(a for a in run if a.startswith("tests/")) == sorted(GRAMMAR_TEST_FILES)
+    assert all((ROOT / path).is_file() for path in GRAMMAR_TEST_FILES)
+
+
 # --- Snowflake triggers --------------------------------------------------------------------------------------------
 
 
@@ -749,11 +1047,62 @@ def test_the_named_gate_paths_are_watched(path: str) -> None:
     assert path in (WORKFLOWS / NIGHTLY).read_text()
 
 
-def test_the_hang_watchdog_group_watches_the_full_tier() -> None:
-    script = step_running(load(NIGHTLY)["jobs"]["changes"], "gate hang-watchdog")["run"]
-    match = re.search(r"gate hang-watchdog((?:[^\n]*\\\n)*[^\n]*)", script)
+def gate_paths(group: str) -> list[str]:
+    script = step_running(load(NIGHTLY)["jobs"]["changes"], f"gate {group}")["run"]
+    match = re.search(rf"gate {group}((?:[^\n]*\\\n)*[^\n]*)", script)
     assert match, script
-    assert ".github/workflows/full-tier.yml" in match.group(1).split()
+    return [token for token in match.group(1).split() if token != "\\"]
+
+
+def test_the_hang_watchdog_group_watches_the_full_tier() -> None:
+    assert ".github/workflows/full-tier.yml" in gate_paths("hang-watchdog")
+
+
+#: Every reader of sqlglot's AGG(...) parse shape, its tests, and the dependency files.
+SQLGLOT_LATEST_PATHS = (
+    "slayer/core/ossie_validity.py", "slayer/storage/declared_aggregations.py", "slayer/storage/semantic_models.py",
+    "slayer/storage/model_metric_rules.py", "tests/test_dev2394_agg_shapes.py", "tests/test_dev2394_validity.py",
+    "tests/_dev2394_fixtures.py", "pyproject.toml", "poetry.lock",
+)
+
+
+def sqlglot_latest() -> dict[str, Any]:
+    return load(NIGHTLY)["jobs"]["sqlglot-latest"]
+
+
+def test_sqlglot_latest_left_ci() -> None:
+    assert "sqlglot-latest" not in load("ci.yml")["jobs"]
+
+
+def test_sqlglot_latest_runs_on_schedule_dispatch_or_its_paths() -> None:
+    workflow = load(NIGHTLY)
+    job = sqlglot_latest()
+    assert "changes" in needs(job)
+    cond = condition(job)
+    for term in (
+        "github.event_name == 'schedule'", "github.event_name == 'workflow_dispatch'",
+        "needs.changes.outputs.sqlglot-latest == 'true'",
+    ):
+        assert term in cond, cond
+    assert workflow["jobs"]["changes"]["outputs"]["sqlglot-latest"] == "${{ steps.paths.outputs.sqlglot-latest }}"
+
+
+def test_sqlglot_latest_upgrades_sqlglot_without_a_bound() -> None:
+    upgrades = [s["run"] for s in sqlglot_latest()["steps"] if "pip install --upgrade" in s.get("run", "")]
+    assert len(upgrades) == 1
+    assert re.search(r'"sqlglot\[c\]"(\s|$)', upgrades[0]), upgrades[0]
+
+
+def test_sqlglot_latest_runs_the_agg_shape_and_validity_tests_outside_the_nightly_marker() -> None:
+    [command] = pytest_commands(sqlglot_latest())
+    assert {"tests/test_dev2394_agg_shapes.py", "tests/test_dev2394_validity.py"} <= set(command.split())
+    assert "nightly" not in command
+    assert "sqlglot-latest" not in NIGHTLY_GROUPS
+
+
+def test_sqlglot_latest_watches_every_reader_of_the_agg_shape() -> None:
+    assert sorted(gate_paths("sqlglot-latest")) == sorted(SQLGLOT_LATEST_PATHS)
+    assert all((ROOT / path).is_file() for path in SQLGLOT_LATEST_PATHS)
 
 
 # --- the CI description --------------------------------------------------------------------------------------------

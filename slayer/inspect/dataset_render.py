@@ -15,8 +15,13 @@ from sqlalchemy.exc import DatabaseError, OperationalError
 from slayer.core.enums import DataType, NUMERIC_DATATYPES
 from slayer.core.relationship_edges import edge_reference
 from slayer.core.relationship_walker import OrientedRelationship, canonical_token, neighbors
-from slayer.core.models import DatasetField, RelationshipOrigin, SlayerDataset, field_type_text, is_identifier
-from slayer.core.names import qualified_reference
+from pydantic import BaseModel
+
+from slayer.core.models import (
+    DatasetField, RelationshipOrigin, SlayerDataset, field_type_text, is_identifier, listed,
+)
+from slayer.core.ossie_content import AIContext, ai_context_data, ai_instructions
+from slayer.core.names import entity_reference, qualified_reference
 from slayer.core.query import (
     SlayerQuery,
     extension_variable_refs,
@@ -31,6 +36,7 @@ from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.database.client import ResultColumnType
 from slayer.storage.base import StorageBackend
 from slayer.storage.document_loading import DocumentLoadFailures
+from slayer.search.render import ai_context_lines, time_role_text
 
 logger = logging.getLogger(__name__)
 
@@ -114,6 +120,69 @@ def _truncate_description(text: str | None, max_chars: int | None) -> str | None
     if len(text) <= max_chars:
         return text
     return text[:max_chars] + _TRUNCATION_MARKER
+
+
+class ModelContext(BaseModel):
+    """The semantic model holding a dataset, and its ``ai_context`` instructions, shown once on the dataset's view."""
+
+    name: str
+    instructions: str
+
+
+def agent_context_payload(ai_context: AIContext | None, *, compact: bool, max_chars: int | None) -> dict[str, Any]:
+    """A view's JSON keys for ``ai_context``: compact, its cut ``instructions``; full, the whole ``ai_context``."""
+    if compact:
+        instructions = _truncate_description(ai_instructions(ai_context), max_chars)
+        return {"instructions": instructions} if instructions else {}
+    return {"ai_context": ai_context_data(ai_context)} if ai_context is not None else {}
+
+
+def agent_context_lines(ai_context: AIContext | None, *, compact: bool, max_chars: int | None) -> list[str]:
+    """A view's markdown lines for ``ai_context``: compact, its cut ``Instructions``; full, every part."""
+    if compact:
+        instructions = _truncate_description(ai_instructions(ai_context), max_chars)
+        return [f"Instructions: {instructions}"] if instructions else []
+    return ai_context_lines(ai_context)
+
+
+def model_context_line(context: ModelContext | None, *, max_chars: int | None) -> list[str]:
+    if context is None:
+        return []
+    return [f"Semantic model `{context.name}` instructions: {_truncate_description(context.instructions, max_chars)}"]
+
+
+def model_context_payload(context: ModelContext | None, *, max_chars: int | None) -> dict[str, Any]:
+    if context is None:
+        return {}
+    return {"semantic_model": {"name": context.name,
+                               "instructions": _truncate_description(context.instructions, max_chars)}}
+
+
+def _ai_cell(ai_context: AIContext | None) -> str | None:
+    """A table cell holding every part of ``ai_context``."""
+    return "; ".join(ai_context_lines(ai_context)) or None
+
+
+def _dimension_payload(field: DatasetField) -> dict[str, Any]:
+    is_time = field.dimension.is_time if field.dimension is not None else None
+    return {} if is_time is None else {"dimension": {"is_time": is_time}}
+
+
+def _hop_ai_context(hop: OrientedRelationship, *, dataset: SlayerDataset, peers: dict[str, SlayerDataset],
+                    origin: RelationshipOrigin | None) -> AIContext | None:
+    """The ``ai_context`` of the declared relationship ``hop`` (oriented from ``dataset``) derives from: the one it
+    is read from, reversed or not, or for an inherited hop its ``origin``."""
+    if origin is not None:
+        owner = peers.get(origin.dataset)
+        name, ends, pairs = origin.name, {origin.to}, set(origin.pairs)
+    else:
+        owner = dataset if hop.declaring_dataset == dataset.name else peers.get(hop.declaring_dataset)
+        name, ends, pairs = hop.name, {hop.to, hop.source_dataset}, set(hop.column_pairs)
+    orientations = (pairs, {(b, a) for a, b in pairs})
+    found = next((j for j in owner.relationships
+                  if j.name == name and j.to in ends and set(j.column_pairs) in orientations),
+                 None) if owner is not None else None
+    return found.ai_context if found is not None else None
 
 
 def _format_meta(meta: dict[str, Any] | None) -> str | None:
@@ -213,7 +282,7 @@ def _choose_sample_dims(
     dims: list[str] = []
     dim_names: set = set()
     for c in dataset.fields:
-        if c.hidden or is_identifier(field=c, fields=dataset.fields):
+        if not listed(c) or is_identifier(field=c, dataset=dataset):
             continue
         # Also excludes opaque fields, which can't be GROUP BY'd.
         if c.datatype not in (DataType.STRING, DataType.BOOLEAN):
@@ -264,7 +333,7 @@ def _build_sample_query_args(
 
     metrics: list[dict[str, str]] = [{"metric": _count_star(dataset)}]
     for c in dataset.fields:
-        if c.hidden or is_identifier(field=c, fields=dataset.fields) or c.name in dim_names:
+        if not listed(c) or is_identifier(field=c, dataset=dataset) or c.name in dim_names:
             continue
         agg = _choose_sample_agg(c, metric_types=metric_types)
         if agg is None:
@@ -352,7 +421,7 @@ def _render_field_value(v: Any) -> str:
 
 def _render_stage_field_list(key: str, val: Any) -> str:
     """Render a stage's entry list (dimensions / metrics / time dimensions) or its filter."""
-    if key == "filter":
+    if key == "filters":
         return "; ".join(f"`{f}`" for f in filter_conditions(val))
     return "; ".join(_render_field_value(v) for v in val)
 
@@ -375,7 +444,7 @@ def _render_stage(i: int, stage: dict, total: int) -> list[str]:
     for line in (_render_source_dataset(stage.get("population")), _render_extensions(stage.get("extensions"))):
         if line:
             out.append(line)
-    for key in ("dimensions", "time_dimensions", "metrics", "filter"):
+    for key in ("dimensions", "time_dimensions", "metrics", "filters"):
         val = stage.get(key)
         if not val:
             continue
@@ -400,13 +469,17 @@ def _backing_query_markdown_section(info: dict) -> str:
     return "\n".join(lines)
 
 
+def _key_text(key: list[str]) -> str:
+    return "(" + ", ".join(f"`{n}`" for n in key) + ")"
+
+
 def _source_type_for(dataset: SlayerDataset) -> str:
     """Classify a dataset's source mode for summary/inspect output."""
     if dataset.source_queries:
         return "query"
-    if dataset.sql_table:
+    if dataset.source_table() is not None:
         return "table"
-    if dataset.sql:
+    if dataset.source_query() is not None:
         return "sql"
     return "unknown"
 
@@ -449,15 +522,16 @@ def dataset_skeleton_fields(
     ``canonical_id`` falls back to the bare name when ``data_source`` is unset.
     """
     canonical_id = (
-        f"{dataset.data_source}.{dataset.name}" if dataset.data_source else dataset.name
+        entity_reference(dataset.data_source, dataset.name) if dataset.data_source else dataset.name
     )
     mv = extract_dataset_variables(dataset)
     fields: dict[str, Any] = {
         "name": dataset.name,
         "canonical_id": canonical_id,
         "description": _truncate_description(dataset.description, max_chars),
-        "field_names": [c.name for c in dataset.fields if not c.hidden],
-        "metric_names": [m.name for m in dataset.metrics if m.name is not None],
+        **agent_context_payload(dataset.ai_context, compact=True, max_chars=max_chars),
+        "field_names": [c.name for c in dataset.listed_fields],
+        "metric_names": [m.name for m in dataset.listed_metrics if m.name is not None],
         "aggregation_names": [a.name for a in dataset.aggregations],
         "relationships_to": sorted({edge_reference(dataset=dataset, relationship=j) for j in dataset.relationships}),
         "variables": {"required": mv.required, "optional": mv.optional},
@@ -465,6 +539,21 @@ def dataset_skeleton_fields(
     if saved_queries:
         fields["saved_queries"] = saved_queries
     return fields
+
+
+def _presentation(member: Any) -> dict[str, Any]:
+    """A field's or metric's set presentation metadata: its UI groups, the aggregation and time bucket to suggest,
+    and whether a higher value is better."""
+    shown = {"group_labels": getattr(member, "group_labels", None),
+             "suggested_aggregation": getattr(member, "default_aggregation", None),
+             "suggested_time_bucket": getattr(member, "default_time_granularity", None),
+             "desired_direction": getattr(member, "desired_direction", None)}
+    return {k: v for k, v in shown.items() if v is not None}
+
+
+def _presentation_text(member: Any) -> str | None:
+    shown = _presentation(member)
+    return "; ".join(f"{k}: {', '.join(v) if isinstance(v, list) else v}" for k, v in shown.items()) or None
 
 
 def _skeleton_csv(names: list[str]) -> str:
@@ -482,6 +571,8 @@ def render_dataset_skeleton(
     lines: list[str] = []
     if fields["description"]:
         lines.append(fields["description"])
+    if fields.get("instructions"):
+        lines.append(f"Instructions: {fields['instructions']}")
     lines.extend([
         f"Fields: {_skeleton_csv(fields['field_names'])}",
         f"Metrics: {_skeleton_csv(fields['metric_names'])}",
@@ -525,10 +616,12 @@ def _inherited_origin(*, dataset: SlayerDataset, hop: OrientedRelationship) -> R
 
 async def _oriented_hops(
     dataset: SlayerDataset, storage: StorageBackend, *, failures: DocumentLoadFailures,
-) -> list[OrientedRelationship]:
-    """Declared outgoing plus peer-declared incoming hops, oriented from ``dataset``; unloadable peers skipped."""
-    peers = failures.skip(await storage.load_datasets(data_source=dataset.data_source, exclude=dataset.name))
-    return neighbors(dataset=dataset, datasets_by_name={**{m.name: m for m in peers}, dataset.name: dataset})
+) -> tuple[list[OrientedRelationship], dict[str, SlayerDataset]]:
+    """Declared outgoing plus peer-declared incoming hops, oriented from ``dataset``, and the peers read; unloadable
+    peers skipped."""
+    peers = {m.name: m for m in failures.skip(await storage.load_datasets(data_source=dataset.data_source,
+                                                                          exclude=dataset.name))}
+    return neighbors(dataset=dataset, datasets_by_name={**peers, dataset.name: dataset}), peers
 
 
 async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + cache-miss + dual markdown/json render is intentionally a single linear pass
@@ -541,6 +634,7 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
     format: str = "markdown",
     sections: list[str] | None = None,
     descriptions_max_chars: int | None = None,
+    model_context: ModelContext | None = None,
 ) -> str:
     """Render a complete-yet-compact view of an already-resolved dataset.
 
@@ -571,12 +665,20 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
     out_sections: list[str] = [f"# Dataset: `{dataset.name}`"]
     if truncated_dataset_desc:
         out_sections.append(truncated_dataset_desc)
+    agent_lines = [*ai_context_lines(dataset.ai_context),
+                   *model_context_line(model_context, max_chars=descriptions_max_chars)]
+    if agent_lines:
+        out_sections.append("\n".join(agent_lines))
 
     meta: list[str] = []
     if dataset.data_source:
         meta.append(f"- **data_source:** `{dataset.data_source}`")
-    if dataset.sql_table:
-        meta.append(f"- **sql_table:** `{dataset.sql_table}`")
+    if dataset.source_table() is not None:
+        meta.append(f"- **source:** `{dataset.source}`")
+    if dataset.primary_key:
+        meta.append(f"- **primary_key:** {_key_text(dataset.primary_key)}")
+    if dataset.unique_keys:
+        meta.append(f"- **unique_keys:** {', '.join(_key_text(k) for k in dataset.unique_keys)}")
     if dataset.default_time_dimension:
         meta.append(
             f"- **default_time_dimension:** `{dataset.default_time_dimension}`"
@@ -595,8 +697,8 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
     if meta:
         out_sections.append("\n".join(meta))
 
-    if show_sql and dataset.sql:
-        out_sections.append(f"## SQL\n\n```sql\n{dataset.sql}\n```")
+    if show_sql and (query := dataset.source_query()) is not None:
+        out_sections.append(f"## SQL\n\n```sql\n{query}\n```")
 
     if show_sql and dataset.filters:
         filter_lines = "\n".join(f"- `{f}`" for f in dataset.filters)
@@ -615,7 +717,7 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
         )
         sampled_by_name = {
             c.name: c for c in outcome.fields
-            if not c.hidden and not is_identifier(field=c, fields=dataset.fields)
+            if listed(c) and not is_identifier(field=c, dataset=dataset)
         }
 
     # Informs the sample query's avg vs count_distinct choice.
@@ -629,7 +731,8 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
         except ValueError:  # SlayerError included
             pass  # an unplannable dataset still renders; the profile reports its error
 
-    visible_fields = [c for c in dataset.fields if not c.hidden]
+    visible_fields = dataset.listed_fields
+    visible_metrics = dataset.listed_metrics
     if "fields" in included_set:
         col_rows: list[dict[str, Any]] = []
         for c in visible_fields:
@@ -638,21 +741,23 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
             col_rows.append({
                 "name": c.name,
                 "datatype": _render_field_type(c),
-                "primary_key": "yes" if c.primary_key else "",
-                "unique": "yes" if c.unique else "",
                 "sql": c.definition_sql or c.name,
                 "allowed_aggregations": aggs,
                 "filter": c.filter,
                 "time_zone": c.time_zone,
                 "label": c.label,
+                "hints": _presentation_text(c),
+                "time_role": time_role_text(c),
                 "description": _truncate_description(c.description, descriptions_max_chars),
+                "ai_context": _ai_cell(c.ai_context),
                 "meta": _format_meta(c.meta),
                 "sampled": sampled_col.sampled if sampled_col is not None else None,
             })
         col_columns = [
-            "name", "datatype", "primary_key", "unique", "sql", "allowed_aggregations",
+            "name", "datatype", "sql", "allowed_aggregations",
             "filter", *(["time_zone"] if any(c.time_zone for c in visible_fields) else []),
-            "label", "description", "meta", "sampled",
+            "label", *(["hints"] if any(r["hints"] for r in col_rows) else []), "time_role", "description",
+            "ai_context", "meta", "sampled",
         ]
         if not show_sql:
             col_columns = [c for c in col_columns if c not in ("sql", "filter")]
@@ -668,25 +773,28 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
 
     if "metrics" in included_set:
         metric_rows: list[dict[str, Any]] = []
-        for mm in dataset.metrics:
+        for mm in visible_metrics:
             metric_rows.append({
                 "name": mm.name,
                 "expression": mm.text,
                 "label": mm.label,
+                "hints": _presentation_text(mm),
                 "description": _truncate_description(mm.description, descriptions_max_chars),
+                "ai_context": _ai_cell(mm.ai_context),
                 "meta": _format_meta(mm.meta),
             })
         out_sections.append(
             f"## Metrics ({len(metric_rows)})\n\n"
             + _markdown_table(
                 rows=metric_rows,
-                fields=["name", "expression", "label", "description", "meta"],
+                fields=["name", "expression", "label", *(["hints"] if any(r["hints"] for r in metric_rows) else []),
+                        "description", "ai_context", "meta"],
             )
         )
-    elif dataset.metrics:
-        csv = ", ".join(_md_code_span(mm.name) for mm in dataset.metrics)
+    elif visible_metrics:
+        csv = ", ".join(_md_code_span(mm.name) for mm in visible_metrics)
         out_sections.append(
-            f"## Metrics ({len(dataset.metrics)} — names only)\n\n{csv}"
+            f"## Metrics ({len(visible_metrics)} — names only)\n\n{csv}"
         )
 
     if "aggregations" in included_set:
@@ -726,23 +834,25 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
     if engine is not None and dataset.source_queries:
         relationships, inherited_error = await engine.relationships_as_read(dataset)
         dataset = dataset.model_copy(update={"relationships": relationships})
-    hops = await _oriented_hops(dataset, storage, failures=failures)
+    hops, peers = await _oriented_hops(dataset, storage, failures=failures)
     origins = [_inherited_origin(dataset=dataset, hop=h) for h in hops]
+    hop_contexts = [_hop_ai_context(h, dataset=dataset, peers=peers, origin=o) for h, o in zip(hops, origins)]
     if "relationships" in included_set:
         relationship_rows: list[dict[str, Any]] = []
-        for h, origin in zip(hops, origins):
+        for h, origin, context in zip(hops, origins, hop_contexts):
             relationship_rows.append({
                 "name": h.name or "",
                 "to": h.to,
                 "keys": "; ".join(f"{src} = {tgt}" for src, tgt in h.column_pairs),
                 "cardinality": str(h.cardinality) if h.cardinality else "",
                 "inherited": "" if origin is None else f"inherited from {origin.dataset_spelling}.{origin.relationship}",
+                "ai_context": _ai_cell(context),
             })
         out_sections.append(
             f"## Relationships ({len(relationship_rows)})\n\n"
             + _markdown_table(
                 rows=relationship_rows,
-                fields=["name", "to", "keys", "cardinality", *(["inherited"] if any(origins) else [])],
+                fields=["name", "to", "keys", "cardinality", *(["inherited"] if any(origins) else []), "ai_context"],
             )
         )
     elif hops:
@@ -824,15 +934,15 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
     wanted: list[str] = []
     if "learnings" in included_set:
         ds = dataset.data_source
-        wanted = [f"{ds}.{dataset.name}"]
-        wanted.extend(f"{ds}.{dataset.name}.{c.name}" for c in dataset.fields)
+        wanted = [entity_reference(ds, dataset.name)]
+        wanted.extend(entity_reference(ds, dataset.name, c.name) for c in dataset.fields)
         wanted.extend(
-            f"{ds}.{dataset.name}.{m.name}"
+            entity_reference(ds, dataset.name, m.name)
             for m in dataset.metrics
             if m.name is not None
         )
         wanted.extend(
-            f"{ds}.{dataset.name}.{a.name}" for a in dataset.aggregations
+            entity_reference(ds, dataset.name, a.name) for a in dataset.aggregations
         )
         candidates = await storage.list_memories(entities=wanted, failures=failures)
         relevant_learnings = [m for m in candidates if m.query is None]
@@ -864,12 +974,16 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
         payload: dict[str, Any] = {
             "dataset_name": dataset.name,
             "description": truncated_dataset_desc,
+            **agent_context_payload(dataset.ai_context, compact=False, max_chars=descriptions_max_chars),
+            **model_context_payload(model_context, max_chars=descriptions_max_chars),
             "data_source": dataset.data_source,
             "source_type": _source_type_for(dataset),
         }
         if show_sql:
-            payload["sql_table"] = dataset.sql_table
-            payload["sql"] = dataset.sql
+            payload["source"] = dataset.source
+        payload["primary_key"] = list(dataset.primary_key)
+        payload["unique_keys"] = [list(k) for k in dataset.unique_keys]
+        payload["nonportable_extensions"] = dataset.nonportable_extensions
         if backing_info is not None:
             payload["backing_query"] = backing_info
         payload["default_time_dimension"] = dataset.default_time_dimension
@@ -894,18 +1008,20 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
                         {"db_type": c.db_type, "queryable": False}
                         if c.datatype is not None and c.datatype.is_opaque else {}
                     ),
-                    "primary_key": c.primary_key,
-                    "unique": c.unique,
                     **({"granularity": str(c.granularity)} if c.granularity is not None else {}),
                     **({"time_zone": c.time_zone} if c.time_zone is not None else {}),
                     **({"sql": c.definition_sql} if show_sql else {}),
                     "allowed_aggregations": c.allowed_aggregations,
                     **({"filter": c.filter} if show_sql else {}),
                     "label": c.label,
+                    **_presentation(c),
+                    **_dimension_payload(c),
                     "description": _truncate_description(
                         c.description, descriptions_max_chars,
                     ),
+                    **agent_context_payload(c.ai_context, compact=False, max_chars=descriptions_max_chars),
                     "meta": c.meta,
+                    "nonportable_extensions": c.nonportable_extensions,
                     "sampled": sampled_col.sampled if sampled_col is not None else None,
                     # Structured top-50 + cardinality: JSON shape only.
                     "sampled_values": sampled_col.sampled_values if sampled_col is not None else None,
@@ -922,15 +1038,18 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
                     "name": mm.name,
                     "expression": mm.text,
                     "label": mm.label,
+                    **_presentation(mm),
                     "description": _truncate_description(
                         mm.description, descriptions_max_chars,
                     ),
+                    **agent_context_payload(mm.ai_context, compact=False, max_chars=descriptions_max_chars),
                     "meta": mm.meta,
+                    "nonportable_extensions": mm.nonportable_extensions,
                 }
-                for mm in dataset.metrics
+                for mm in visible_metrics
             ]
-        elif dataset.metrics:
-            payload["metrics_names"] = [mm.name for mm in dataset.metrics]
+        elif visible_metrics:
+            payload["metrics_names"] = [mm.name for mm in visible_metrics]
 
         # Aggregations
         if "aggregations" in included_set:
@@ -965,8 +1084,9 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
                         "inherited": True,
                         "inherited_from": {"dataset": origin.dataset_spelling, "relationship": origin.relationship},
                     }),
+                    **agent_context_payload(context, compact=False, max_chars=descriptions_max_chars),
                 }
-                for h, origin in zip(hops, origins)
+                for h, origin, context in zip(hops, origins, hop_contexts)
             ]
             if dataset.source_queries:
                 payload["inherited_relationships_error"] = inherited_error

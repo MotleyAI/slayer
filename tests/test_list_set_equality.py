@@ -126,8 +126,8 @@ def contractor_statements(backend: str) -> list[str]:
 
 
 def contractors_dataset() -> SlayerDataset:
-    return SlayerDataset(name="contractors", sql_table="contractors", data_source="test", fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+    return SlayerDataset(name="contractors", source="contractors", data_source="test", fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER),
         DatasetField(name="name", datatype=DataType.STRING),
         DatasetField(name="team", datatype=DataType.STRING),
         DatasetField(name="rate", datatype=DataType.INTEGER),
@@ -135,14 +135,14 @@ def contractors_dataset() -> SlayerDataset:
         DatasetField(name="skills", datatype=DataType.ARRAY, element_type=DataType.STRING),
         DatasetField(name="required", datatype=DataType.ARRAY, element_type=DataType.STRING),
         DatasetField(name="scores", datatype=DataType.ARRAY, element_type=DataType.INTEGER),
-    ])
+    ], primary_key=['id'])
 
 
 def assignments_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="assignments", sql_table="assignments", data_source="test",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                 DatasetField(name="contractor_id", datatype=DataType.INTEGER)],
+        name="assignments", source="assignments", data_source="test",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                 DatasetField(name="contractor_id", datatype=DataType.INTEGER)], primary_key=['id'],
         relationships=[DatasetRelationship(to="contractors", from_columns=["contractor_id"], to_columns=["id"])],
     )
 
@@ -233,12 +233,12 @@ def whole_list_payloads(resp: SlayerResponse) -> list[Any]:
 
 
 async def names(engine: SlayerQueryEngine, filter_: str, **body: Any) -> set[str]:
-    resp = await engine.execute(query(dimensions=["contractors.name"], filter=[filter_], **body))
+    resp = await engine.execute(query(dimensions=["contractors.name"], filters=[filter_], **body))
     return {r["contractors.name"] for r in resp.data}
 
 
 async def count_rows(engine: SlayerQueryEngine, filter_: str, **body: Any) -> Optional[float]:
-    resp = await engine.execute(query(metrics=[metric("count(contractors.*)", "n")], filter=[filter_], **body))
+    resp = await engine.execute(query(metrics=[metric("count(contractors.*)", "n")], filters=[filter_], **body))
     return num(resp.data[0]["n"])
 
 
@@ -439,7 +439,7 @@ class TestComparisons:
         assert num(resp.data[0]["n"]) == 2
 
     async def test_comparison_does_not_warn(self, engine: SlayerQueryEngine) -> None:
-        resp = await engine.execute(query(dimensions=["contractors.name"], filter=["contractors.skills = ['go']"]))
+        resp = await engine.execute(query(dimensions=["contractors.name"], filters=["contractors.skills = ['go']"]))
         assert not whole_list_payloads(resp)
 
 
@@ -595,7 +595,7 @@ class TestCounts:
 
     async def test_counting_lists(self, engine: SlayerQueryEngine) -> None:
         resp = await engine.execute(query(metrics=[metric("count(contractors.skills)", "n")],
-                                          filter=["contractors.name IN ('Cid', 'Dee', 'Eve')"]))
+                                          filters=["contractors.name IN ('Cid', 'Dee', 'Eve')"]))
         assert num(resp.data[0]["n"]) == 2
 
 
@@ -779,9 +779,9 @@ GRIDS = ("CREATE TABLE grids (id INTEGER, grid INTEGER[][])",
 
 
 def grids_dataset() -> SlayerDataset:
-    return SlayerDataset(name="grids", sql_table="grids", data_source="test", fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-        DatasetField(name="grid", datatype=DataType.ARRAY, element_type=DataType.OPAQUE)])
+    return SlayerDataset(name="grids", source="grids", data_source="test", fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER),
+        DatasetField(name="grid", datatype=DataType.ARRAY, element_type=DataType.OPAQUE)], primary_key=['id'])
 
 
 @pytest.fixture(scope="module")
@@ -827,12 +827,12 @@ class TestAllowedAggregations:
 
     @pytest.mark.parametrize("allowed", [["count", "count_distinct"], ["count_distinct"], ["count"]])
     def test_count_and_distinct_count_save(self, allowed: list[str]) -> None:
-        SlayerDataset.model_validate({"name": "c", "sql_table": "c", "data_source": "test",
+        SlayerDataset.model_validate({"name": "c", "source": "c", "data_source": "test",
                                     "fields": [_list_field(allowed_aggregations=allowed)]})
 
     @pytest.mark.parametrize("allowed", [["sum"], ["count", "count_distinct", "min"], ["count_distinct_approx"]])
     def test_other_aggregations_fail_to_save(self, allowed: list[str]) -> None:
-        data = {"name": "c", "sql_table": "c", "data_source": "test",
+        data = {"name": "c", "source": "c", "data_source": "test",
                 "fields": [_list_field(allowed_aggregations=allowed)]}
         with pytest.raises(ValueError, match="skills"):
             SlayerDataset.model_validate(data)
@@ -840,7 +840,7 @@ class TestAllowedAggregations:
     async def test_round_trips_through_storage(self, tmp_path: Path) -> None:
         storage = YAMLStorage(base_dir=str(tmp_path))
         await storage.save_datasource(DatasourceConfig(name="test", type="duckdb", database=":memory:"))
-        model = SlayerDataset.model_validate({"name": "c", "sql_table": "c", "data_source": "test", "fields": [
+        model = SlayerDataset.model_validate({"name": "c", "source": "c", "data_source": "test", "fields": [
             _list_field(allowed_aggregations=["count", "count_distinct"])]})
         await storage.save_dataset(model)
         loaded = await storage.get_dataset("c", data_source="test")
@@ -962,9 +962,9 @@ SITES: dict[str, SlayerQuery] = {
     "distinct": query(dimensions=["contractors.skills"]),
     "group-expression": query(dimensions=[{"alias": "s", "field": "coalesce(contractors.skills, contractors.required)"}],
                            metrics=[metric("count(contractors.*)", "n")]),
-    "compare": query(metrics=[metric("count(contractors.*)", "n")], filter=["contractors.skills = ['go', 'sql']"]),
-    "compare-columns": query(metrics=[metric("count(contractors.*)", "n")], filter=["contractors.skills = contractors.required"]),
-    "in": query(metrics=[metric("count(contractors.*)", "n")], filter=["contractors.skills IN (['go'], ['sql'])"]),
+    "compare": query(metrics=[metric("count(contractors.*)", "n")], filters=["contractors.skills = ['go', 'sql']"]),
+    "compare-columns": query(metrics=[metric("count(contractors.*)", "n")], filters=["contractors.skills = contractors.required"]),
+    "in": query(metrics=[metric("count(contractors.*)", "n")], filters=["contractors.skills IN (['go'], ['sql'])"]),
     "count_distinct": query(metrics=[metric("count_distinct(contractors.skills)", "n")]),
     "partition": query(dimensions=["contractors.id", "contractors.skills"], metrics=[metric("count(contractors.*, partition_by=contractors.skills)", "n")]),
     "join-back": query(dimensions=["contractors.skills"], metrics=[metric("count(assignments.id)", "n")]),
@@ -1060,19 +1060,19 @@ async def widths(postgresql: Any, tmp_path: Path) -> AsyncGenerator[SlayerQueryE
 def widths_dataset() -> SlayerDataset:
     def array(name: str, element: DataType, db_type: str) -> DatasetField:
         return DatasetField(name=name, datatype=DataType.ARRAY, element_type=element, db_type=db_type)
-    return SlayerDataset(name="widths", sql_table="widths", data_source="test", fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+    return SlayerDataset(name="widths", source="widths", data_source="test", fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER),
         array("v", DataType.STRING, "VARCHAR[]"), array("t", DataType.STRING, "TEXT[]"),
         array("s", DataType.INTEGER, "SMALLINT[]"), array("i", DataType.INTEGER, "INTEGER[]"),
         array("b", DataType.INTEGER, "BIGINT[]"), array("r", DataType.FLOAT, "REAL[]"),
-        array("d", DataType.FLOAT, "DOUBLE PRECISION[]")])
+        array("d", DataType.FLOAT, "DOUBLE PRECISION[]")], primary_key=['id'])
 
 
 @pytest.mark.parametrize("filter_", ["widths.v = widths.t", "widths.t = widths.v", "widths.i = widths.b", "widths.b = widths.i", "widths.r = widths.d", "widths.d = widths.r", "widths.s = widths.i", "widths.i = widths.d",
                                      "widths.d = widths.i", "widths.v = ['a']", "widths.b IN ([1], [2])"])
 async def test_postgres_casts_each_operand_before_unnesting(filter_: str) -> None:
     sql = await emit(SlayerQuery.model_validate({"population": "widths", "dimensions": ["widths.id"],
-                                                 "filter": [filter_]}), dialect="postgres",
+                                                 "filters": [filter_]}), dialect="postgres",
                      datasets=[widths_dataset()])
     assert len(re.findall(r"UNNEST\(\s*CAST\(", sql.upper())) >= 2, sql
 

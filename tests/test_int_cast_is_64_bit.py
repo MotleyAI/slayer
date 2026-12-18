@@ -25,10 +25,10 @@ _QUERY = SlayerQuery.model_validate({"population": "t", "dimensions": ["t.big"],
 
 
 def _dataset(expression: str, *, data_source: str = "ds") -> SlayerDataset:
-    return SlayerDataset(name="t", sql_table="t", data_source=data_source, fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+    return SlayerDataset(name="t", source="t", data_source=data_source, fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER),
         DatasetField(name="big", expression=expression, datatype=DataType.INTEGER),
-    ])
+    ], primary_key=['id'])
 
 
 @pytest.mark.parametrize(("dialect", "target"), [

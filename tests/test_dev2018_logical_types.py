@@ -113,7 +113,7 @@ class TestNestedBuckets:
         _backend, eng = ev_engine
         resp = await eng.execute(SlayerQuery.model_validate({
             "population": "ev", "dimensions": ["ev.customer_id"],
-            "filter": [f"max(date_trunc('month', ev.{column})) >= 'last month'"],
+            "filters": [f"max(date_trunc('month', ev.{column})) >= 'last month'"],
             "metrics": [{"metric": "count(ev.*)", "alias": "n"}],
         }))
         latest = {c: max(_month(ev_dt(i)) for i in ALL_EV if _customer(i) == c) for c in (1, 2, 3)}
@@ -161,7 +161,7 @@ class TestNestedBuckets:
         _backend, eng = ev_engine
         query = SlayerQuery.model_validate({
             "population": "ev", "dimensions": ["ev.id"],
-            "filter": ["date_add(date_trunc('month', ev.d), 1, 'day') >= '2025-01-01 10:00:00'"],
+            "filters": ["date_add(date_trunc('month', ev.d), 1, 'day') >= '2025-01-01 10:00:00'"],
         })
         with pytest.raises(TimeLiteralError) as ei:
             await eng.execute(query)

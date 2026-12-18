@@ -157,7 +157,7 @@ class TestDev1701AnchoringDirectionMatrix:
         """A one-hop joined derived TD (customers_v2.signup_at based) anchors at
         the direct ``customers_v2`` alias, never double-prefixed."""
         customers_extra = [DatasetField(
-            name="signup_eff", expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="datetime(signup_at, '+1 month')")]),
+            name="signup_eff", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="datetime(signup_at, '+1 month')")]),
             datatype=DataType.DATETIME)]
         query = SlayerQuery(
             population="orders_x",
@@ -338,7 +338,7 @@ class TestDev1702B2ForwardMaterialization:
             dimensions=["customers_v2.status"],
             metrics=[QueryMetric(
                 metric="last(customers_v2.deep_pop, customers_v2.signup_at)")],
-            filter=["last(customers_v2.deep_pop, customers_v2.signup_at) > 5"],
+            filters=["last(customers_v2.deep_pop, customers_v2.signup_at) > 5"],
         )
         sql = await _gen(query)
         assert_scope_closed(sql)
@@ -363,7 +363,7 @@ class TestDev1702B2ForwardMaterialization:
             population="orders_x",
             dimensions=["customers_v2.status"],
             metrics=[QueryMetric(metric="sum(customers_v2.deep_pop)")],
-            filter=["sum(customers_v2.deep_pop) + 1 > 5"],
+            filters=["sum(customers_v2.deep_pop) + 1 > 5"],
         )
         sql = await _gen(query)
         assert_scope_closed(sql)
@@ -412,7 +412,7 @@ class TestRoutedFilterDerivedCrossing:
         query = SlayerQuery(
             population="orders_x",
             metrics=[QueryMetric(metric="sum(customers_v2.lifetime_value)")],
-            filter=["customers_v2.deep_pop > 5"],
+            filters=["customers_v2.deep_pop > 5"],
         )
         sql = await _gen(query)
         assert_scope_closed(sql)
@@ -428,7 +428,7 @@ class TestRoutedFilterDerivedCrossing:
         query = SlayerQuery(
             population="orders_x",
             metrics=[QueryMetric(metric="sum(customers_v2.lifetime_value)")],
-            filter=["abs(customers_v2.deep_pop) > 5"],
+            filters=["abs(customers_v2.deep_pop) > 5"],
         )
         sql = await _gen(query)
         assert_scope_closed(sql)
@@ -478,7 +478,7 @@ class TestDerivedSharedGrainRenders:
         query = SlayerQuery(
             population="orders_x",
             metrics=[QueryMetric(metric="sum(customers_v2.lifetime_value)")],
-            filter=["customers_v2.deep_pop > 1"],
+            filters=["customers_v2.deep_pop > 1"],
         )
         sql = await _gen(query)  # must not raise
         assert_scope_closed(sql)
@@ -710,32 +710,32 @@ async def sqlite_engine() -> AsyncIterator[SlayerQueryEngine]:
         )
         # SQLite-shaped datasets (no schema qualifier).
         await storage.save_dataset(SlayerDataset(
-            name="regions", sql_table="regions", data_source="test",
+            name="regions", source="regions", data_source="test",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="name", datatype=DataType.STRING),
                 DatasetField(name="population", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         ))
         await storage.save_dataset(SlayerDataset(
-            name="customers_v2", sql_table="customers", data_source="test",
+            name="customers_v2", source="customers", data_source="test",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="region_id", datatype=DataType.INTEGER),
                 DatasetField(name="lifetime_value", datatype=DataType.FLOAT),
                 DatasetField(name="status", datatype=DataType.STRING),
                 DatasetField(name="deep_pop", expression="regions.population", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
         ))
         await storage.save_dataset(SlayerDataset(
-            name="orders_x", sql_table="orders", data_source="test",
+            name="orders_x", source="orders", data_source="test",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="customer_id", datatype=DataType.INTEGER),
                 DatasetField(name="amount", datatype=DataType.FLOAT),
                 DatasetField(name="status", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="customers_v2", from_columns=["customer_id"], to_columns=["id"])],
         ))
         yield SlayerQueryEngine(storage=storage)
@@ -766,9 +766,9 @@ class TestNullSafeJoinBackExecution:
         both ltv > 15) must retain amount 7+9 = 16 — a plain ``=`` join-back
         drops it to NULL."""
         await sqlite_engine.storage.save_dataset(SlayerDataset(
-            name="orders_x", sql_table="orders", data_source="test",
+            name="orders_x", source="orders", data_source="test",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="customer_id", datatype=DataType.INTEGER),
                 DatasetField(name="amount", datatype=DataType.FLOAT),
                 DatasetField(name="status", datatype=DataType.STRING),
@@ -776,7 +776,7 @@ class TestNullSafeJoinBackExecution:
                 # isolation. High-ltv customers (2 & 3) have NULL status.
                 DatasetField(name="amt_hi", expression="amount", datatype=DataType.FLOAT,
                        filter="customers_v2.lifetime_value > 15"),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="customers_v2", from_columns=["customer_id"], to_columns=["id"])],
         ))
         resp = await sqlite_engine.execute(SlayerQuery(

@@ -86,9 +86,9 @@ def _orders_dataset() -> SlayerDataset:
     return SlayerDataset(
         name="orders",
         data_source="prod",
-        sql_table="orders",
+        source="orders",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT),
             DatasetField(name="status", datatype=DataType.STRING),
@@ -113,7 +113,7 @@ def _orders_dataset() -> SlayerDataset:
                 expression="DATE_TRUNC('day', created_at)",
                 datatype=DataType.DATE,
             ),
-        ],
+        ], primary_key=['id'],
         aggregations=[
             Aggregation(
                 name="rolling_avg",
@@ -168,10 +168,9 @@ class TestAggRenderSpecConstruction:
     """The new typed record's field surface and frozen contract."""
 
     def test_exact_field_set(self):
-        # Decision #4: exactly these 12 fields, no more, no less. Extra
-        # fields (agg_args / source_measure_name / distinct / window /
-        # user_declared / etc.) are deliberately NOT carried. A DatasetField.filter
-        # rides its source FieldSqlKey now, so there is no ``filter_sql`` field.
+        # Decision #4: exactly these fields, no more, no less (an ARRAY_AGG's DISTINCT, order, mask and argument
+        # included). ``measure`` marks a source measure, which renders as the engine's AGG. A DatasetField.filter
+        # rides its source FieldSqlKey, so there is no ``filter_sql`` field.
         assert set(AggRenderSpec.model_fields) == {
             "sql",
             "name",
@@ -186,6 +185,11 @@ class TestAggRenderSpecConstruction:
             "input_type",
             "value",
             "element_type",
+            "distinct",
+            "order",
+            "mask",
+            "argument",
+            "measure",
         }
 
     def test_minimal_count_star(self):
@@ -576,11 +580,11 @@ class TestBuilderCrossModelKwargPath:
             "relationships": [DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
         })
         customers = SlayerDataset(
-            name="customers", data_source="prod", sql_table="customers",
+            name="customers", data_source="prod", source="customers",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="quantity", datatype=DataType.INTEGER),
-            ],
+            ], primary_key=['id'],
         )
         spec = SQLGenerator(dialect="postgres")._build_agg_render_spec_from_planned(
             slot=slot,
@@ -616,12 +620,12 @@ class TestBuilderCrossModelKwargPath:
         )
         orders = _orders_dataset()
         customers = SlayerDataset(
-            name="customers", data_source="prod", sql_table="customers",
+            name="customers", data_source="prod", source="customers",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="quantity", datatype=DataType.INTEGER),
                 DatasetField(name="net_quantity", expression="quantity - 1", datatype=DataType.INTEGER),
-            ],
+            ], primary_key=['id'],
         )
         spec = SQLGenerator(dialect="postgres")._build_agg_render_spec_from_planned(
             slot=slot,
@@ -671,7 +675,7 @@ class TestBuilderCrossModelKwargPath:
         customers = SlayerDataset(
             name="customers",
             data_source="prod",
-            sql_table="customers",
+            source="customers",
             fields=[
                 DatasetField(name="amount", datatype=DataType.FLOAT),
                 DatasetField(name="quantity", datatype=DataType.INTEGER),

@@ -1,4 +1,4 @@
-"""Ossie export: relationships export in FK direction, keyed by field names."""
+"""Ossie export: relationships export in their declared direction, keyed by field names."""
 
 from pathlib import Path
 
@@ -24,6 +24,7 @@ def _to_orders(cardinality: RelationshipCardinality | None) -> DatasetRelationsh
 
 
 _FK = ("orders", "customers", ["customer_id"], ["id"])
+_REVERSE = ("customers", "orders", ["id"], ["customer_id"])
 
 
 async def test_many_to_one_join(env) -> None:
@@ -37,10 +38,11 @@ async def test_one_to_one_join(env) -> None:
     assert [_shape(r) for r in relationships(result.document)] == [_FK]
 
 
-async def test_one_to_many_join_is_reversed(env) -> None:
+async def test_one_to_many_join_keeps_its_direction(env) -> None:
     result = await export_datasets(env, customers(relationships=[_to_orders(RelationshipCardinality.ONE_TO_MANY)]),
                                  orders(metrics=BASIC_METRICS, relationships=[]))
-    assert [_shape(r) for r in relationships(result.document)] == [_FK]
+    [rel] = relationships(result.document)
+    assert (_shape(rel), rel["cardinality"]) == (_REVERSE, "OneToMany")
 
 
 async def test_a_named_mirror_exports_as_a_second_relationship(env) -> None:
@@ -49,18 +51,19 @@ async def test_a_named_mirror_exports_as_a_second_relationship(env) -> None:
         customers(relationships=[_to_orders(RelationshipCardinality.ONE_TO_MANY).model_copy(update={"name": "placed_orders"})]),
         orders(metrics=BASIC_METRICS))
     exported = relationships(result.document)
-    assert [_shape(r) for r in exported] == [_FK, _FK]
-    assert "placed_orders" in [r["name"] for r in exported]
+    assert sorted(_shape(r) for r in exported) == sorted([_FK, _REVERSE])
+    [placed] = [r for r in exported if r["name"] == "placed_orders"]
+    assert (_shape(placed), placed["cardinality"]) == (_REVERSE, "OneToMany")
 
 
-async def test_undetermined_cardinality_keys_containing_a_key_point_as_routing_reads_them(env) -> None:
-    """``customers.[id, segment]`` contains its primary key, so the relationship runs from ``orders`` as routing has it,
-    though ``orders.[customer_id, status]`` matches an ``orders`` key exactly."""
-    fields = [f.model_copy(update={"primary_key": f.name in ("customer_id", "status")}) for f in orders_fields()]
+async def test_undetermined_cardinality_keys_containing_a_key_keep_the_declared_direction(env) -> None:
+    """``customers.[id, segment]`` contains its primary key and ``orders.[customer_id, status]`` is an ``orders`` key."""
+    fields = [f.without_key_flags() for f in orders_fields()]
     unclassified = DatasetRelationship(to="customers", from_columns=["customer_id", "status"],
                                        to_columns=["id", "segment"])
     result = await export_datasets(env, customers(), orders(fields=fields, metrics=BASIC_METRICS,
-                                                            relationships=[unclassified]))
+                                                            relationships=[unclassified],
+                                                            primary_key=["customer_id", "status"]))
     assert [_shape(r) for r in relationships(result.document)] == [
         ("orders", "customers", ["customer_id", "status"], ["id", "segment"])]
 
@@ -82,7 +85,8 @@ async def test_undetermined_cardinality_proven_by_an_exported_composite_unique_k
 
 async def test_undetermined_cardinality_proven_by_source_key(env) -> None:
     result = await export_datasets(env, customers(relationships=[_to_orders(None)]), orders(metrics=BASIC_METRICS, relationships=[]))
-    assert [_shape(r) for r in relationships(result.document)] == [_FK]
+    [rel] = relationships(result.document)
+    assert (_shape(rel), rel["cardinality"]) == (_REVERSE, "OneToMany")
 
 
 async def test_undetermined_cardinality_not_provable_is_reported(env) -> None:

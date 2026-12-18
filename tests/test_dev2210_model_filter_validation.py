@@ -16,22 +16,22 @@ from tests._dev2210_fixtures import seed, table_datasets
 from tests._engine_helpers import seeded_exec_engine
 
 RANKED = DatasetField(name="ranked", datatype=DataType.INTEGER, expression=ExpressionObject(
-    dialects=[DialectEntry(dialect="SQLITE", expression="rank() over (order by amount)")]))
+    nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="rank() over (order by amount)")]))
 
 
 def _orders(name: str, *, fields: Sequence[DatasetField] = (), **kw) -> SlayerDataset:
     return SlayerDataset(
-        name=name, data_source="test", sql_table="orders",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name="status", datatype=DataType.STRING),
-                 DatasetField(name="amount", datatype=DataType.INTEGER), *fields],
+        name=name, data_source="test", source="orders",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER), DatasetField(name="status", datatype=DataType.STRING),
+                 DatasetField(name="amount", datatype=DataType.INTEGER), *fields], primary_key=['id'],
         **kw,
     )
 
 
 def _returns(name: str, *, target: str, **kw) -> SlayerDataset:
     return SlayerDataset(
-        name=name, data_source="test", sql_table="returns",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name="order_id", datatype=DataType.INTEGER)],
+        name=name, data_source="test", source="returns",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER), DatasetField(name="order_id", datatype=DataType.INTEGER)], primary_key=['id'],
         relationships=[DatasetRelationship(to=target, from_columns=["order_id"], to_columns=["id"])], **kw,
     )
 
@@ -73,7 +73,7 @@ class TestSaveRefusesInvalidFilters:
         assert stored.filters == ["ranked_orders.ranked > 1"]
 
     async def test_filter_on_windowed_column_through_derived_column(self, engine, door):
-        model = _orders("orders_rank_plus", fields=[RANKED, DatasetField(name="rank_plus", datatype=DataType.INTEGER, expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="orders_rank_plus.ranked + 0")]))],
+        model = _orders("orders_rank_plus", fields=[RANKED, DatasetField(name="rank_plus", datatype=DataType.INTEGER, expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="orders_rank_plus.ranked + 0")]))],
                         filters=["orders_rank_plus.rank_plus > 1"])
         with pytest.raises(DatasetFilterCycleError):
             await _save(engine, model, door=door)

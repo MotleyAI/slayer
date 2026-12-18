@@ -21,11 +21,11 @@ def _dataset(name: str, ds: str = "prod") -> SlayerDataset:
     return SlayerDataset(
         name=name,
         data_source=ds,
-        sql_table=name,
+        source=name,
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="value", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -39,11 +39,11 @@ def _dataset_with(
     return SlayerDataset(
         name=name,
         data_source=ds,
-        sql_table=name,
+        source=name,
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="value", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         aggregations=[
             Aggregation(name=a, expression="AVG({value})") for a in (aggs or [])
         ],

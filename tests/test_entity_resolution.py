@@ -61,13 +61,12 @@ async def storage() -> AsyncIterator[StorageBackend]:
             SlayerDataset(
                 name="orders",
                 data_source="mydb",
-                sql_table="orders",
+                source="orders",
                 fields=[
                     DatasetField(
                         name="id",
                         expression="id",
                         datatype=DataType.FLOAT,
-                        primary_key=True,
                     ),
                     DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
                     DatasetField(name="status", expression="status", datatype=DataType.STRING),
@@ -81,7 +80,7 @@ async def storage() -> AsyncIterator[StorageBackend]:
                         expression="ordered_at",
                         datatype=DataType.DATETIME,
                     ),
-                ],
+                ], primary_key=['id'],
                 metrics=[
                     DatasetMetric(expression="sum(amount) / count(*)", name="aov"),
                 ],
@@ -105,13 +104,12 @@ async def storage() -> AsyncIterator[StorageBackend]:
             SlayerDataset(
                 name="customers",
                 data_source="mydb",
-                sql_table="customers",
+                source="customers",
                 fields=[
                     DatasetField(
                         name="id",
                         expression="id",
                         datatype=DataType.FLOAT,
-                        primary_key=True,
                     ),
                     DatasetField(name="name", expression="name", datatype=DataType.STRING),
                     DatasetField(
@@ -124,7 +122,7 @@ async def storage() -> AsyncIterator[StorageBackend]:
                         expression="orders_count",
                         datatype=DataType.FLOAT,
                     ),
-                ],
+                ], primary_key=['id'],
                 relationships=[
                     DatasetRelationship(
                         to="regions",
@@ -137,16 +135,15 @@ async def storage() -> AsyncIterator[StorageBackend]:
             SlayerDataset(
                 name="regions",
                 data_source="mydb",
-                sql_table="regions",
+                source="regions",
                 fields=[
                     DatasetField(
                         name="id",
                         expression="id",
                         datatype=DataType.FLOAT,
-                        primary_key=True,
                     ),
                     DatasetField(name="name", expression="name", datatype=DataType.STRING),
-                ],
+                ], primary_key=['id'],
             )
         )
         # `invoices` shares the "amount" field name with `orders` — both
@@ -156,16 +153,15 @@ async def storage() -> AsyncIterator[StorageBackend]:
             SlayerDataset(
                 name="invoices",
                 data_source="mydb",
-                sql_table="invoices",
+                source="invoices",
                 fields=[
                     DatasetField(
                         name="id",
                         expression="id",
                         datatype=DataType.FLOAT,
-                        primary_key=True,
                     ),
                     DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-                ],
+                ], primary_key=['id'],
             )
         )
         # ---------------------- other -----------------------
@@ -173,16 +169,15 @@ async def storage() -> AsyncIterator[StorageBackend]:
             SlayerDataset(
                 name="users",
                 data_source="other",
-                sql_table="users",
+                source="users",
                 fields=[
                     DatasetField(
                         name="id",
                         expression="id",
                         datatype=DataType.FLOAT,
-                        primary_key=True,
                     ),
                     DatasetField(name="name", expression="name", datatype=DataType.STRING),
-                ],
+                ], primary_key=['id'],
             )
         )
         # A dataset literally named "mydb" living in datasource "other" —
@@ -192,15 +187,14 @@ async def storage() -> AsyncIterator[StorageBackend]:
             SlayerDataset(
                 name="mydb",
                 data_source="other",
-                sql_table="mydb_data",
+                source="mydb_data",
                 fields=[
                     DatasetField(
                         name="id",
                         expression="id",
                         datatype=DataType.FLOAT,
-                        primary_key=True,
                     ),
-                ],
+                ], primary_key=['id'],
             )
         )
         # mydb wins all bare-name disambiguations.
@@ -616,7 +610,7 @@ class TestExtractEntitiesFromQuery:
     ) -> None:
         q = SlayerQuery(
             population="orders",
-            filter=["orders.status = 'paid'", "orders.amount > 100"],
+            filters=["orders.status = 'paid'", "orders.amount > 100"],
             metrics=[QueryMetric(metric="count(orders.*)")],
         )
         result = await extract_entities_from_query(q, storage=storage)
@@ -628,7 +622,7 @@ class TestExtractEntitiesFromQuery:
     ) -> None:
         q = SlayerQuery(
             population="orders",
-            filter=["orders.status = '{status_val}'"],
+            filters=["orders.status = '{status_val}'"],
             metrics=[QueryMetric(metric="count(orders.*)")],
             variables={"status_val": "paid"},
         )
@@ -643,7 +637,7 @@ class TestExtractEntitiesFromQuery:
         q = SlayerQuery(
             population="orders",
             dimensions=[QueryDimension(field="orders.amount")],
-            filter=["orders.amount > 100"],
+            filters=["orders.amount > 100"],
             metrics=[QueryMetric(metric="sum(orders.amount)")],
         )
         result = await extract_entities_from_query(q, storage=storage)
@@ -669,7 +663,7 @@ class TestExtractEntitiesFromQuery:
     ) -> None:
         q = SlayerQuery(
             population="orders",
-            filter=["orders.nonexistent_col > 100"],
+            filters=["orders.nonexistent_col > 100"],
             metrics=[QueryMetric(metric="count(orders.*)")],
         )
         with pytest.raises(EntityResolutionError):
@@ -691,11 +685,11 @@ class TestExtractEntitiesFromQuery:
             await s.save_dataset(SlayerDataset(
                 name="customers",
                 data_source="dev1500",
-                sql_table="customers",
+                source="customers",
                 fields=[
-                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                     DatasetField(name="score", expression="score", datatype=DataType.FLOAT),
-                ],
+                ], primary_key=['id'],
                 aggregations=[
                     Aggregation(name="rolling_avg", expression="AVG({value})"),
                 ],
@@ -703,11 +697,11 @@ class TestExtractEntitiesFromQuery:
             await s.save_dataset(SlayerDataset(
                 name="orders",
                 data_source="dev1500",
-                sql_table="orders",
+                source="orders",
                 fields=[
-                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                     DatasetField(name="customer_id", expression="customer_id", datatype=DataType.INTEGER),
-                ],
+                ], primary_key=['id'],
                 relationships=[
                     DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"]),
                 ],
@@ -742,30 +736,28 @@ class TestResolveEntityAmbiguousModel:
                 SlayerDataset(
                     name="orders",
                     data_source="dsa",
-                    sql_table="o",
+                    source="o",
                     fields=[
                         DatasetField(
                             name="id",
                             expression="id",
                             datatype=DataType.FLOAT,
-                            primary_key=True,
                         )
-                    ],
+                    ], primary_key=['id'],
                 )
             )
             await s.save_dataset(
                 SlayerDataset(
                     name="orders",
                     data_source="dsb",
-                    sql_table="o",
+                    source="o",
                     fields=[
                         DatasetField(
                             name="id",
                             expression="id",
                             datatype=DataType.FLOAT,
-                            primary_key=True,
                         )
-                    ],
+                    ], primary_key=['id'],
                 )
             )
             with pytest.raises(AmbiguousDatasetError):

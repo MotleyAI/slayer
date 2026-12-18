@@ -1,38 +1,93 @@
-"""Spec: compatibility/ossie-compliance › The gate runs on pull requests, on a nightly schedule and on a weekly schedule: the weekly suites."""
+"""Spec: compatibility/ossie-compliance › The gate runs on pull requests and on a nightly schedule: the scheduled
+workflow's shape."""
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
+import sys
 from pathlib import Path
+from typing import Any
 
 import yaml
 
+from tests._ossie_gate import CORPUS_ENV, corpus_root
+
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = ROOT / ".github" / "workflows" / "ossie-compliance.yml"
-LAYER2 = ("tests/test_ossie_query_cases.py", "tests/test_ossie_l2_differential.py", "tests/test_ossie_l2_appendix.py")
+#: The gate's in-process suites, which the nightly in-process job names.
+GATE_SUITES = frozenset({
+    "tests/test_ossie_gate.py", "tests/test_ossie_gate_compile.py", "tests/test_dev2394_validity.py",
+    "tests/test_dev2243_corpus.py", "tests/test_dev2243_wide_table_oracle.py", "tests/test_ossie_query_cases.py",
+    "tests/test_ossie_l2_differential.py", "tests/test_ossie_l2_appendix.py",
+    "tests/test_dev2446_required_constructs.py", "tests/test_dev2217_filter.py",
+})
+
+
+def _workflow() -> dict[Any, Any]:
+    return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
 
 
 def _run(job: str) -> str:
-    steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"][job]["steps"]
+    steps = _workflow()["jobs"][job]["steps"]
     return " ".join(step["run"] for step in steps if "pytest" in step.get("run", ""))
 
 
-def _files(job: str) -> list[str]:
-    return re.findall(r"tests/\S+\.py", _run(job))
+def test_the_workflow_runs_nightly_only() -> None:
+    triggers = _workflow()[True]
+    assert [entry["cron"] for entry in triggers["schedule"]] == ["17 18 * * *"]
+    assert not (triggers["workflow_dispatch"] or {}).get("inputs")
 
 
-def test_the_weekly_in_process_job_runs_the_layer2_suites() -> None:
-    files = _files("in-process")
-    assert set(LAYER2) | {"tests/test_ossie_gate.py"} <= set(files)
+def test_no_run_reads_upstream() -> None:
+    """No run reads upstream: every job reads the vendored snapshot."""
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert "ossie-upstream" not in text
+    assert CORPUS_ENV not in text
+    assert not (ROOT / ".github" / "actions" / "ossie-upstream").exists()
 
 
-def test_every_listed_suite_exists() -> None:
-    assert all((ROOT / name).is_file() for name in _files("in-process") + _files("server"))
+def test_the_in_process_job_runs_on_every_run() -> None:
+    """A DuckDB failure fails the nightly run."""
+    job = _workflow()["jobs"]["in-process"]
+    assert "if" not in job
+    assert all("if" not in step for step in job["steps"])
 
 
-def test_the_page_check_does_not_run_against_upstream() -> None:
-    assert "tests/test_dev2220_compliance_page.py" not in _files("in-process")
+def test_the_in_process_job_runs_the_gate_suites() -> None:
+    command = _run("in-process")
+    assert set(re.findall(r"tests/\S+\.py", command)) == GATE_SUITES
+    assert all((ROOT / suite).is_file() for suite in GATE_SUITES)
+    assert '-m "not integration"' in command
+    assert re.search(r"-n logical\b", command)
+    assert "--dist loadscope" in command
+    assert "--timeout=600" in command
+
+
+def test_the_in_process_job_has_a_time_limit() -> None:
+    assert isinstance(_workflow()["jobs"]["in-process"].get("timeout-minutes"), int)
+
+
+def test_every_run_requires_the_in_process_job() -> None:
+    job = _workflow()["jobs"]["all-engines"]
+    assert set(job["needs"]) == {"in-process", "server"}
+    script = " ".join(step.get("run", "") for step in job["steps"])
+    assert '[[ "$IN_PROCESS" == "success" ]]' in script
+    assert '[[ "$SERVER" == "success" ]]' in script
 
 
 def test_the_server_job_runs_the_gate_module() -> None:
-    assert _files("server") == ["tests/integration/test_integration_ossie_gate.py"]
+    assert re.findall(r"tests/\S+\.py", _run("server")) == ["tests/integration/test_integration_ossie_gate.py"]
+
+
+def test_the_page_check_does_not_run_against_another_corpus() -> None:
+    run = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-rs",
+                          "tests/test_dev2220_compliance_page.py"],
+                         cwd=ROOT, env={**os.environ, CORPUS_ENV: str(corpus_root())}, capture_output=True, text=True,
+                         check=False, timeout=300)
+    assert run.returncode == 0, run.stdout[-4000:] + run.stderr[-4000:]
+    summary = run.stdout.splitlines()[-1]
+    assert "skipped" in summary, summary
+    assert "passed" not in summary, summary
+    assert "failed" not in summary, summary

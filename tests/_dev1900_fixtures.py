@@ -65,12 +65,12 @@ _REGION_EVENTS_ROWS = [(1, 1, 50.0), (2, 1, 50.0), (3, 2, 30.0)]
 
 def region_events_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="region_events", data_source="test", sql_table="region_events",
+        name="region_events", data_source="test", source="region_events",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="region_id", datatype=DataType.INTEGER),
             DatasetField(name="value", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -92,11 +92,11 @@ def dev1900_datasets() -> List[SlayerDataset]:
         cardinality=RelationshipCardinality.ONE_TO_MANY,
     ))
     regions.fields.append(
-        DatasetField(name="bad_pop", datatype=DataType.FLOAT, expression=ExpressionObject(dialects=[DialectEntry(dialect=d, expression="pop + region_events.value") for d in ("BIGQUERY", "DUCKDB", "MYSQL", "POSTGRES", "SNOWFLAKE", "SQLITE", "TSQL")])))
+        DatasetField(name="bad_pop", datatype=DataType.FLOAT, expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect=d, expression="pop + region_events.value") for d in ("BIGQUERY", "DUCKDB", "MYSQL", "POSTGRES", "SNOWFLAKE", "SQLITE", "TSQL")])))
     regions.fields.append(
-        DatasetField(name="bad_pop2", datatype=DataType.FLOAT, expression=ExpressionObject(dialects=[DialectEntry(dialect=d, expression="regions.bad_pop * 2") for d in ("BIGQUERY", "DUCKDB", "MYSQL", "POSTGRES", "SNOWFLAKE", "SQLITE", "TSQL")])))
+        DatasetField(name="bad_pop2", datatype=DataType.FLOAT, expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect=d, expression="regions.bad_pop * 2") for d in ("BIGQUERY", "DUCKDB", "MYSQL", "POSTGRES", "SNOWFLAKE", "SQLITE", "TSQL")])))
     regions.fields.append(
-        DatasetField(name="derived_pop", datatype=DataType.FLOAT, expression=ExpressionObject(dialects=[DialectEntry(dialect=d, expression="pop * 2") for d in ("BIGQUERY", "DUCKDB", "MYSQL", "POSTGRES", "SNOWFLAKE", "SQLITE", "TSQL")])))
+        DatasetField(name="derived_pop", datatype=DataType.FLOAT, expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect=d, expression="pop * 2") for d in ("BIGQUERY", "DUCKDB", "MYSQL", "POSTGRES", "SNOWFLAKE", "SQLITE", "TSQL")])))
     # A region-owned aggregation whose weight defaults to the BARE owner-local
     # derived field bad_pop (which crosses the fanning hop) — the bare-default
     # counterpart to customers' dotted wsumx.
@@ -144,7 +144,7 @@ def unparseable_derived_datasets() -> List[SlayerDataset]:
     models = dev1900_datasets()
     regions = _regions(models)
     regions.fields.append(
-        DatasetField(name="unparseable", datatype=DataType.FLOAT, expression=ExpressionObject(dialects=[DialectEntry(dialect=d, expression=")((( bad") for d in ("DUCKDB", "SQLITE")])))
+        DatasetField(name="unparseable", datatype=DataType.FLOAT, expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect=d, expression=")((( bad") for d in ("DUCKDB", "SQLITE")])))
     regions.fields.append(
         DatasetField(name="cyc", datatype=DataType.FLOAT, expression="regions.cyc + 1"))
     customers = _customers(models)

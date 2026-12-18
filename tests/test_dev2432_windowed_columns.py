@@ -71,12 +71,12 @@ datasets:
     fields:
       - name: id
         expression:
-          dialects:
+          nonportable_dialects:
             - dialect: OSSIE_SQL_2026
               expression: id
       - name: rn
         expression:
-          dialects:
+          nonportable_dialects:
             - dialect: OSSIE_SQL_2026
               expression: ROW_NUMBER() OVER (ORDER BY id)
 """
@@ -86,7 +86,7 @@ SUBQUERY_WINDOW = "(SELECT COUNT(*) FROM (SELECT ROW_NUMBER() OVER (ORDER BY id)
 
 def native(name: str, text: str, *, datatype: DataType = DataType.INTEGER, **kw: Any) -> DatasetField:
     """A field whose definition is the SQLite and DuckDB dialect entry ``text``."""
-    return DatasetField(name=name, datatype=datatype, expression=ExpressionObject(dialects=[
+    return DatasetField(name=name, datatype=datatype, expression=ExpressionObject(nonportable_dialects=[
         DialectEntry(dialect="SQLITE", expression=text), DialectEntry(dialect="DUCKDB", expression=text)]), **kw)
 
 
@@ -101,7 +101,7 @@ def _order_columns() -> list[DatasetField]:
 
 def _orders_like(name: str, *, fields: Sequence[DatasetField] = (), relationships: Sequence[DatasetRelationship] = (),
                  **kw: Any) -> SlayerDataset:
-    kw.setdefault("sql_table", "orders")
+    kw.setdefault("source", "orders")
     return SlayerDataset(name=name, data_source="test", fields=[*_order_columns(), *fields],
                          relationships=list(relationships), **kw)
 
@@ -127,16 +127,16 @@ def _datasets() -> list[SlayerDataset]:
         native("note", "'over (x)' || region", datatype=DataType.STRING),
         native("n_cust", SUBQUERY_WINDOW),
     ])
-    customers = SlayerDataset(name="customers", data_source="test", sql_table="customers", fields=[
+    customers = SlayerDataset(name="customers", data_source="test", source="customers", fields=[
         _col("id", primary_key=True), _col("tier", DataType.STRING), native("crn", "ROW_NUMBER() OVER (ORDER BY id)")])
-    slots = SlayerDataset(name="slots", data_source="test", sql_table="slots",
+    slots = SlayerDataset(name="slots", data_source="test", source="slots",
                           fields=[_col("pos", primary_key=True), _col("label", DataType.STRING)])
-    slots_w = SlayerDataset(name="slots_w", data_source="test", sql_table="slot_src", fields=[
+    slots_w = SlayerDataset(name="slots_w", data_source="test", source="slot_src", fields=[
         _col("label", DataType.STRING), _col("sort_key"), native("pos", "ROW_NUMBER() OVER (ORDER BY sort_key)")])
     return [
         orders, customers, slots, slots_w,
         _orders_like("big_orders", fields=[native("rn", RN)], filters=["amount >= 20"]),
-        _orders_like("sql_orders", fields=[native("rn", RN)], sql_table=None, sql="SELECT * FROM orders"),
+        _orders_like("sql_orders", fields=[native("rn", RN)], source="SELECT * FROM orders"),
         _orders_like("orders_s", fields=[
             native("rn", RN), native("by_label", "ROW_NUMBER() OVER (PARTITION BY slots.label ORDER BY orders_s.id)")],
                      relationships=[
@@ -145,7 +145,7 @@ def _datasets() -> list[SlayerDataset]:
             DatasetRelationship(to="slots_w", from_columns=["slot"], to_columns=["pos"], cardinality=RelationshipCardinality.MANY_TO_ONE)]),
         _orders_like("orders_ws", fields=[native("rn", RN)], relationships=[
             DatasetRelationship(to="slots_w", from_columns=["rn"], to_columns=["pos"], cardinality=RelationshipCardinality.MANY_TO_ONE)]),
-        SlayerDataset(name="slots_wc", data_source="test", sql_table="slot_src", fields=[
+        SlayerDataset(name="slots_wc", data_source="test", source="slot_src", fields=[
             _col("label", DataType.STRING), _col("sort_key"), native("pos", "ROW_NUMBER() OVER (ORDER BY sort_key)"),
             native("zero", "sort_key * 0")]),
         _orders_like("orders_wc", fields=[native("rn", RN), native("zero", "amount * 0")],
@@ -366,10 +366,10 @@ async def test_cardinality_profiling_skips_a_windowed_key_of_a_filtered_dataset(
 async def test_cardinality_profiling_reads_the_key_form_running_on_the_datasource(engine, request):
     own = request.node.callspec.params["engine"].upper()
     other = "DUCKDB" if own == "SQLITE" else "SQLITE"
-    key = DatasetField(name="k", datatype=DataType.INTEGER, expression=ExpressionObject(dialects=[
+    key = DatasetField(name="k", datatype=DataType.INTEGER, expression=ExpressionObject(nonportable_dialects=[
         DialectEntry(dialect=other, expression=RN), DialectEntry(dialect=own, expression="slot")]))
     elsewhere = DatasetField(name="elsewhere", datatype=DataType.INTEGER,
-                             expression=ExpressionObject(dialects=[DialectEntry(dialect=other, expression="amount")]))
+                             expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect=other, expression="amount")]))
     await engine.storage.save_dataset(_orders_like("orders_dk", fields=[key, elsewhere], filters=["amount >= 20"],
                                                    relationships=[DatasetRelationship(to="slots", from_columns=["k"],
                                                                                       to_columns=["pos"])]),
@@ -392,7 +392,7 @@ class TestBacking:
 
 async def _shape(engine: SlayerQueryEngine, *, field: DatasetField, swap: tuple[str, str]) -> tuple[str, str]:
     """Dry-run SQL of a grouped query on ``field`` and on its twin with ``swap`` applied to the definition."""
-    text = field.expression.dialects[0].expression  # type: ignore[union-attr]
+    text = field.expression.nonportable_dialects[0].expression  # type: ignore[union-attr]
     twin = native(field.name, text.replace(*swap), datatype=field.datatype or DataType.INTEGER)
     out = []
     for f in (field, twin):
@@ -494,7 +494,7 @@ class TestPortableWindowedField:
 
     @pytest.mark.parametrize("door", ["engine", "storage"])
     async def test_a_windowed_dialect_entry_is_accepted_beside_a_portable_window(self, engine, door):
-        dataset = self._portable(sql=RN, dialects=[DialectEntry(dialect="SQLITE", expression=RN),
+        dataset = self._portable(sql=RN, nonportable_dialects=[DialectEntry(dialect="SQLITE", expression=RN),
                                                    DialectEntry(dialect="DUCKDB", expression=RN)])
         save = engine.save_dataset if door == "engine" else engine.storage.save_dataset
         await save(dataset)
@@ -514,8 +514,11 @@ class TestPortableWindowedField:
         await engine.storage.save_semantic_model_text(data_source="test", name="m_doc", text=DOC_WINDOW)
         dataset = await engine.storage.get_dataset("doc_orders", data_source="test")
         assert dataset is not None
-        added = DatasetField(name="rn2", datatype=DataType.INTEGER, expression=ExpressionObject(
-            dialects=[DialectEntry(dialect="OSSIE_SQL_2026", expression="RANK() OVER (ORDER BY id DESC)")]))
+        rank = "RANK() OVER (ORDER BY id DESC)"
+        # The dataset tools refuse an OSSIE_SQL_2026-only field; storage keeps it.
+        expression = ExpressionObject(sql=rank) if door == "engine" else ExpressionObject(
+            nonportable_dialects=[DialectEntry(dialect="OSSIE_SQL_2026", expression=rank)])
+        added = DatasetField(name="rn2", datatype=DataType.INTEGER, expression=expression)
         changed = dataset.model_copy(update={"fields": [*dataset.fields, added]})
         save = engine.save_dataset if door == "engine" else engine.storage.save_dataset
         await save(changed)
@@ -533,12 +536,12 @@ CYCLE_DDL = (
 
 
 def _ranked(name: str, *, fields: Sequence[DatasetField] = (), **kw: Any) -> SlayerDataset:
-    return SlayerDataset(name=name, data_source="test", sql_table="orders", fields=[
+    return SlayerDataset(name=name, data_source="test", source="orders", fields=[
         _col("id", primary_key=True), _col("status", DataType.STRING), _col("amount"), native("ranked", RANKED), *fields], **kw)
 
 
 def _returns_ranked(**kw: Any) -> SlayerDataset:
-    return SlayerDataset(name="returns_ranked", data_source="test", sql_table="returns",
+    return SlayerDataset(name="returns_ranked", data_source="test", source="returns",
                          fields=[_col("id", primary_key=True), _col("order_id")],
                          relationships=[DatasetRelationship(to="ranked_orders", from_columns=["order_id"], to_columns=["id"])],
                          **kw)
@@ -546,7 +549,7 @@ def _returns_ranked(**kw: Any) -> SlayerDataset:
 
 def _cycle_dataset(name: str, other: str, *, filters: Sequence[str] = (), extra: Sequence[DatasetField] = ()) -> SlayerDataset:
     return SlayerDataset(
-        name=name, data_source="test", sql_table=name,
+        name=name, data_source="test", source=name,
         fields=[_col("id", primary_key=True), _col("flag"), _col(f"{other}_id"), *extra],
         relationships=[DatasetRelationship(to=other, name=f"{name}_to_{other}", from_columns=[f"{other}_id"],
                                            to_columns=["id"], cardinality=RelationshipCardinality.MANY_TO_ONE)],
@@ -573,11 +576,11 @@ async def _save(engine: SlayerQueryEngine, dataset: SlayerDataset, *, door: str)
 def _reaching_back() -> tuple[SlayerDataset, SlayerDataset]:
     """``c.cw`` partitions by ``a.flag``; ``b.w`` reads ``c.cw``: a filter of ``a`` reading ``b`` reaches back to ``a``."""
     to_one = RelationshipCardinality.MANY_TO_ONE
-    c = SlayerDataset(name="c", data_source="test", sql_table="b", fields=[
+    c = SlayerDataset(name="c", data_source="test", source="b", fields=[
         _col("id", primary_key=True), _col("flag"), _col("a_id"),
         native("cw", "ROW_NUMBER() OVER (PARTITION BY c_to_a.flag ORDER BY id)")], relationships=[
         DatasetRelationship(to="a", name="c_to_a", from_columns=["a_id"], to_columns=["id"], cardinality=to_one)])
-    b = SlayerDataset(name="b", data_source="test", sql_table="b", fields=[
+    b = SlayerDataset(name="b", data_source="test", source="b", fields=[
         _col("id", primary_key=True), _col("flag"), _col("a_id"), native("w", "SUM(b_to_c.cw) OVER ()")],
         relationships=[DatasetRelationship(to="c", name="b_to_c", from_columns=["id"], to_columns=["id"],
                                            cardinality=to_one)])
@@ -601,7 +604,7 @@ class TestModelFilterOnWindowedColumn:
 
     @pytest.mark.parametrize("reference", ["orders_win.ranked", 'orders_win."Ranked"'], ids=["unquoted", "quoted"])
     async def test_own_windowed_column_is_a_cycle_whatever_the_casing(self, filter_engine, door, reference):
-        dataset = SlayerDataset(name="orders_win", data_source="test", sql_table="orders", filters=[f"{reference} > 1"],
+        dataset = SlayerDataset(name="orders_win", data_source="test", source="orders", filters=[f"{reference} > 1"],
                                 fields=[_col("id", primary_key=True), _col("status", DataType.STRING), _col("amount"),
                                         native("Ranked", RANKED)])
         with pytest.raises(DatasetFilterCycleError):
@@ -629,7 +632,7 @@ class TestModelFilterOnWindowedColumn:
         assert exc.value.cycle[-1] == "a"
 
     async def test_another_dialects_window_reading_back_is_not_a_cycle(self, filter_engine, door):
-        w = DatasetField(name="w", datatype=DataType.INTEGER, expression=ExpressionObject(dialects=[
+        w = DatasetField(name="w", datatype=DataType.INTEGER, expression=ExpressionObject(nonportable_dialects=[
             DialectEntry(dialect="SQLITE", expression="ROW_NUMBER() OVER (ORDER BY id)"),
             DialectEntry(dialect="DUCKDB", expression="ROW_NUMBER() OVER (PARTITION BY b_to_a.flag ORDER BY id)")]))
         await _save(filter_engine, _cycle_dataset("b", "a", extra=[w]), door=door)
@@ -663,7 +666,7 @@ class TestModelFilterOnWindowedColumn:
 
     async def test_a_hop_keyed_by_its_own_window_is_a_cycle(self, filter_engine, door):
         keyed = SlayerDataset(
-            name="a", data_source="test", sql_table="a", filters=["a_rn.flag = 1"],
+            name="a", data_source="test", source="a", filters=["a_rn.flag = 1"],
             fields=[_col("id", primary_key=True), _col("flag"), _col("b_id"), native("rn", "ROW_NUMBER() OVER (ORDER BY id)")],
             relationships=[DatasetRelationship(to="b", name="a_rn", from_columns=["rn"], to_columns=["id"],
                                                cardinality=RelationshipCardinality.MANY_TO_ONE)])
@@ -673,7 +676,7 @@ class TestModelFilterOnWindowedColumn:
         await _save(filter_engine, _cycle_dataset("a", "b", filters=["a_to_b.flag = 1"]), door=door)
 
     async def test_a_window_in_another_dialects_entry_is_not_a_cycle(self, filter_engine, door):
-        flag = DatasetField(name="flag2", datatype=DataType.INTEGER, expression=ExpressionObject(dialects=[
+        flag = DatasetField(name="flag2", datatype=DataType.INTEGER, expression=ExpressionObject(nonportable_dialects=[
             DialectEntry(dialect="DUCKDB", expression="ROW_NUMBER() OVER (ORDER BY id)"),
             DialectEntry(dialect="SQLITE", expression="flag")]))
         await _save(filter_engine, _cycle_dataset("a", "b", extra=[flag], filters=["a.flag2 = 1"]), door=door)
@@ -761,13 +764,13 @@ async def test_a_field_across_a_long_joined_path_reads_the_fitted_alias(tmp_path
     await storage.save_datasource(DatasourceConfig(name="pg", type="postgres", host="localhost", database="x"))
     to_one = RelationshipCardinality.MANY_TO_ONE
     pg = [DialectEntry(dialect="POSTGRES", expression="ROW_NUMBER() OVER (ORDER BY v)")]
-    await storage.save_dataset(SlayerDataset(name="c", data_source="pg", sql_table="c", fields=[
+    await storage.save_dataset(SlayerDataset(name="c", data_source="pg", source="c", fields=[
         _col("id", primary_key=True), _col("v"), DatasetField(name="dv", datatype=DataType.INTEGER, expression="c.v * 2"),
-        DatasetField(name="wv", datatype=DataType.INTEGER, expression=ExpressionObject(dialects=pg))]), _validate=False)
-    await storage.save_dataset(SlayerDataset(name="b", data_source="pg", sql_table="b", fields=[
+        DatasetField(name="wv", datatype=DataType.INTEGER, expression=ExpressionObject(nonportable_dialects=pg))]), _validate=False)
+    await storage.save_dataset(SlayerDataset(name="b", data_source="pg", source="b", fields=[
         _col("id", primary_key=True), _col("c_id")], relationships=[DatasetRelationship(
             name=LONG_B, to="c", from_columns=["c_id"], to_columns=["id"], cardinality=to_one)]), _validate=False)
-    await storage.save_dataset(SlayerDataset(name="a", data_source="pg", sql_table="a", fields=[
+    await storage.save_dataset(SlayerDataset(name="a", data_source="pg", source="a", fields=[
         _col("id", primary_key=True), _col("b_id")], relationships=[DatasetRelationship(
             name=LONG_A, to="b", from_columns=["b_id"], to_columns=["id"], cardinality=to_one)]), _validate=False)
     engine = SlayerQueryEngine(storage=storage)

@@ -108,7 +108,7 @@ Invalid input — text that is not a literal of the target type, or a value outs
 
 ### Requirement: A cast's result type is inferred
 
-A cast SHALL type as SLayer's data type for its target: the integer family as INT; floating-point, `REAL`, `DECIMAL` and `NUMERIC` as DOUBLE; character types as TEXT; `BOOLEAN` as BOOLEAN; `DATE` as DATE; `TIMESTAMP` and `DATETIME` as TIMESTAMP; `TIME`, with or without a precision and without a time zone, as the time of day (`queries/time-of-day`); any other type, a time type with a time zone included, as UNKNOWN. The target SHALL be read as Postgres spells it, and as the target dialect spells it only when Postgres does not know the type (`UBIGINT`, `UInt32`), so a type word means the same on every dialect. A cast to `T[]` SHALL type as a list whose elements have `T`'s type (UNKNOWN elements when `T` maps to UNKNOWN), usable wherever a list column is. The inferred type SHALL drive checking and the query plan's types exactly as a column's declared type does.
+A cast SHALL type as SLayer's data type for its target: the integer family as INT; floating-point and `REAL` as DOUBLE; `DECIMAL` and `NUMERIC`, with or without a precision and scale, as Decimal (`queries/exact-decimals`); character types as TEXT; `BOOLEAN` as BOOLEAN; `DATE` as DATE; `TIMESTAMP` and `DATETIME` as TIMESTAMP; `TIME`, with or without a precision and without a time zone, as the time of day (`queries/time-of-day`); any other type, a time type with a time zone included, as UNKNOWN. The target SHALL be read as Postgres spells it, and as the target dialect spells it only when Postgres does not know the type (`UBIGINT`, `UInt32`), so a type word means the same on every dialect. A cast to `T[]` SHALL type as a list whose elements have `T`'s type (UNKNOWN elements when `T` maps to UNKNOWN), usable wherever a list column is. The inferred type SHALL drive checking and the query plan's types exactly as a column's declared type does.
 
 #### Scenario: Cast to DATE is a date operand
 
@@ -139,6 +139,11 @@ A cast SHALL type as SLayer's data type for its target: the integer family as IN
 
 - **WHEN** a dimension on SQL Server is `TRY_CAST(created_txt AS TIMESTAMP)`
 - **THEN** its planned type is TIMESTAMP and it converts to SQL Server's timestamp type, not its `ROWVERSION` synonym
+
+#### Scenario: Cast to a decimal type is a Decimal
+
+- **WHEN** dimensions are `CAST(amount AS DECIMAL(10,2))`, `CAST(amount AS NUMERIC)` and `CAST(amount AS DOUBLE)`
+- **THEN** the first two are planned as `Decimal` and the third as DOUBLE
 
 #### Scenario: Cast to TIME is a time of day
 

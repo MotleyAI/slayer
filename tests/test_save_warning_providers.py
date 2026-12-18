@@ -54,7 +54,8 @@ def test_a_providers_warning(tmp_path: Path) -> None:
     engine.save_warning_providers.append(provider)
     assert _warning("note") in _saved(engine)
     [call] = given
-    assert set(call) == {"before", "after", "saved"}
+    assert set(call) == {"before", "after", "saved", "data_source_types"}
+    assert call["data_source_types"] == {"shop": "sqlite"}
     assert call["saved"].name == "orders"
     before = {d.name: d for d in call["before"]["shop"]}
     after = {d.name: d for d in call["after"]["shop"]}

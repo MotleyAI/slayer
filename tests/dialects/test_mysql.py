@@ -194,14 +194,14 @@ async def _mysql_generate(query: SlayerQuery, dataset: SlayerDataset) -> str:
 
 def _orders_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source="test",
+        name="orders", source="orders", data_source="test",
         default_time_dimension="created_at",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             DatasetField(name="total", expression="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -272,9 +272,9 @@ def _monthly_orders_query() -> SlayerQuery:
 async def test_mysql_nulls_last_emulation_orders_by_the_alias() -> None:
     """``ONLY_FULL_GROUP_BY`` fails to match some inlined projections (``DATE_ADD … INTERVAL``)."""
     model = SlayerDataset(
-        name="orders", sql_table="orders", data_source="test",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                 DatasetField(name="created_at", datatype=DataType.DATETIME)],
+        name="orders", source="orders", data_source="test",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                 DatasetField(name="created_at", datatype=DataType.DATETIME)], primary_key=['id'],
     )
     sql = await _engine_generate(query=_monthly_orders_query(), dataset=model, dialect="mysql")
     order_clause = sql[sql.rindex("ORDER BY"):]
@@ -314,9 +314,9 @@ def test_mysql_true_division_keeps_a_double_dividend() -> None:
 async def test_mysql_query_division_is_true_division() -> None:
     query = SlayerQuery.model_validate({"population": "orders", "distinct_dimension_values": False,
                                         "dimensions": ["orders.id", "orders.amount / orders.id"]})
-    orders = SlayerDataset(name="orders", sql_table="orders", data_source="test", fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-        DatasetField(name="amount", datatype=DataType.INTEGER)])
+    orders = SlayerDataset(name="orders", source="orders", data_source="test", fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER),
+        DatasetField(name="amount", datatype=DataType.INTEGER)], primary_key=['id'])
     sql = await _engine_generate(query=query, dataset=orders, dialect="mysql")
     assert "CAST(orders.amount AS DOUBLE) / " in sql
 

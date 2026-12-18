@@ -116,12 +116,12 @@ async def _seed_orders(storage: StorageBackend) -> None:
     )
     await storage.save_dataset(SlayerDataset(
         name="orders",
-        sql_table="orders",
+        source="orders",
         data_source="mydb",
         fields=[
-            DatasetField(name="id", expression="id", primary_key=True),
+            DatasetField(name="id", expression="id"),
             DatasetField(name="amount", expression="amount"),
-        ],
+        ], primary_key=['id'],
     ))
 
 

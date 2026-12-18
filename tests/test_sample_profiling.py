@@ -36,7 +36,7 @@ TTL = 3600.0
 
 
 def _sqlite_only(text: str) -> ExpressionObject:
-    return ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression=text)])
+    return ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression=text)])
 
 
 BAD_EXPRESSION = _sqlite_only("no_such_fn(orders.status)")
@@ -52,16 +52,16 @@ ROWS = [
 
 def _orders(*, extra: list[DatasetField] | None = None, sql_table: str = "t", name: str = "orders") -> SlayerDataset:
     return SlayerDataset(
-        name=name, sql_table=sql_table, data_source=DS,
+        name=name, source=sql_table, data_source=DS,
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="status", datatype=DataType.STRING),
             DatasetField(name="channel", datatype=DataType.STRING),
             DatasetField(name="amount", datatype=DataType.FLOAT),
             DatasetField(name="qty", datatype=DataType.INTEGER),
             DatasetField(name="ordered_at", datatype=DataType.DATE),
             *(extra or []),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -73,11 +73,11 @@ def _ghost() -> SlayerDataset:
 def _all_bad() -> SlayerDataset:
     """``count(*)`` succeeds but every field expression errors."""
     return SlayerDataset(
-        name="allbad", sql_table="t", data_source=DS,
+        name="allbad", source="t", data_source=DS,
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             *[DatasetField(name=f"b{i}", expression=_sqlite_only(f"no_such_fn(status, {i})"), datatype=DataType.STRING) for i in range(5)],
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -208,7 +208,7 @@ def test_fingerprints_ignore_sample_fields() -> None:
 def test_fingerprints_change_on_definition_edits() -> None:
     model = _orders()
     status = _cols(model, "status")[0]
-    assert profiling._dataset_fingerprint(model.model_copy(update={"sql_table": "u"})) != profiling._dataset_fingerprint(model)
+    assert profiling._dataset_fingerprint(model.model_copy(update={"source": "u"})) != profiling._dataset_fingerprint(model)
     assert profiling._field_fingerprint(status.model_copy(update={"expression": "channel"})) != profiling._field_fingerprint(status)
 
 
@@ -312,7 +312,7 @@ async def test_forced_refresh_skips_non_table_backed_models(env, monkeypatch: py
     engine, storage = env
     await _save(storage, _orders())
     sql_model = SlayerDataset(
-        name="sql_orders", sql="SELECT * FROM t", data_source=DS,
+        name="sql_orders", source="SELECT * FROM t", data_source=DS,
         fields=[DatasetField(name="status", datatype=DataType.STRING), DatasetField(name="amount", datatype=DataType.FLOAT)],
     )
     query_backed = SlayerDataset(
@@ -472,14 +472,14 @@ async def test_one_bad_column_on_healthy_model(env: tuple[SlayerQueryEngine, Sto
 async def test_non_consecutive_bad_columns_probe_once(env, monkeypatch: pytest.MonkeyPatch) -> None:
     engine, storage = env
     model = await _save(storage, SlayerDataset(
-        name="orders", sql_table="t", data_source=DS,
+        name="orders", source="t", data_source=DS,
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="bad1", expression=BAD_EXPRESSION, datatype=DataType.STRING),
             DatasetField(name="status", datatype=DataType.STRING),
             DatasetField(name="bad2", expression=_sqlite_only("no_such_fn(channel)"), datatype=DataType.STRING),
             DatasetField(name="channel", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     ))
     log = _record(engine=engine, monkeypatch=monkeypatch)
     outcome = await _profile(engine=engine, storage=storage, dataset=model)
@@ -513,13 +513,13 @@ async def test_probe_succeeds_but_every_column_fails(env, monkeypatch: pytest.Mo
 async def test_failing_numeric_batch_on_healthy_model(env: tuple[SlayerQueryEngine, StorageBackend], monkeypatch: pytest.MonkeyPatch) -> None:
     engine, storage = env
     model = await _save(storage, SlayerDataset(
-        name="orders", sql_table="t", data_source=DS,
+        name="orders", source="t", data_source=DS,
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT),
             DatasetField(name="badnum", expression=BAD_NUM_EXPRESSION, datatype=DataType.FLOAT),
             DatasetField(name="qty", datatype=DataType.INTEGER),
-        ],
+        ], primary_key=['id'],
     ))
     log = _record(engine=engine, monkeypatch=monkeypatch)
     outcome = await _profile(engine=engine, storage=storage, dataset=model)
@@ -640,7 +640,7 @@ async def test_retry_after_model_edit(env, monkeypatch: pytest.MonkeyPatch) -> N
     engine, storage = env
     model = await _save(storage, _ghost())
     await _profile(engine=engine, storage=storage, dataset=model)
-    edited = await _save(storage, model.model_copy(update={"sql_table": "t"}))
+    edited = await _save(storage, model.model_copy(update={"source": "t"}))
     log = _record(engine=engine, monkeypatch=monkeypatch)
     outcome = await _profile(engine=engine, storage=storage, dataset=edited)
     assert log

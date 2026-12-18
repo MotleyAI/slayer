@@ -365,7 +365,7 @@
       "metric": "count(*)"
      }
     ],
-    "filter": [
+    "filters": [
      "customers__regions__name = 'West'"
     ]
    }
@@ -423,7 +423,7 @@
       "metric": "count(*)"
      }
     ],
-    "filter": [
+    "filters": [
      "customers__regions__name = 'West'"
     ]
    }
@@ -1026,7 +1026,7 @@
       "alias": "rev"
      }
     ],
-    "filter": [
+    "filters": [
      "sum(customers__revenue_sum) > 100"
     ]
    }
@@ -1193,7 +1193,7 @@
       "metric": "sum(customers.revenue)"
      }
     ],
-    "filter": [
+    "filters": [
      "sum(customers.revenue) > 100"
     ]
    }

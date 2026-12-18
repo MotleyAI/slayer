@@ -10,7 +10,7 @@ import pytest
 from slayer.core.errors import NameCollisionError
 from slayer.core.models import SlayerDataset
 from slayer.core.query import SlayerQuery
-from slayer.engine.extensions import stage_output_names
+from slayer.engine.population.stage_reading import stage_names
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._dev2501_fixtures import join, joined
 from tests._slayer_sql_fixtures import MODULE_LOOP, assert_rows, converted, run, scott_fixtures
@@ -69,7 +69,7 @@ async def test_two_aliases_same_named_field_in_a_cte(scott: SlayerQueryEngine, b
 async def test_the_cte_lowers_to_a_read_of_its_stage_columns(scott: SlayerQueryEngine) -> None:
     *_, final = await converted(scott, _CTE + "SELECT x.dname FROM x WHERE x.ename = 'KING'")
     assert final["dimensions"] == ["x.dname"]
-    assert final["filter"] == ["x.ename = 'KING'"]
+    assert final["filters"] == ["x.ename = 'KING'"]
 
 
 # --------------------------------------------------------------------------- #
@@ -82,12 +82,13 @@ _S = {"name": "s", "population": EMP_DEPT, "dimensions": ["e.ename", "d.dname", 
 @MODULE_LOOP
 async def test_a_joined_stages_columns_drop_their_alias(scott: SlayerQueryEngine) -> None:
     response = await scott.execute([_S, {"population": "s", "dimensions": [
-        "s.ename", "s.dname", "s.upper_dname", "s.sal_sum", "s.hiredate"], "filter": ["s.ename = 'KING'"]}])
+        "s.ename", "s.dname", "s.upper_dname", "s.sal_sum", "s.hiredate"], "filters": ["s.ename = 'KING'"]}])
     (row,) = response.data
     assert [row[c] for c in ("s.ename", "s.dname", "s.upper_dname")] == ["KING", "ACCOUNTING", "ACCOUNTING"]
     assert float(row["s.sal_sum"]) == 5000
     assert str(row["s.hiredate"]).startswith("1981-11")
-    names = stage_output_names(SlayerQuery.model_validate(_S), datasets=await _datasets(scott, "emp", "dept"))
+    names = stage_names(SlayerQuery.model_validate(_S), among=(), datasets=await _datasets(scott, "emp", "dept"),
+                        data_source=None).outputs
     assert set(names) == {"ename", "dname", "upper_dname", "hiredate", "sal_sum"}
 
 
@@ -96,9 +97,10 @@ async def test_an_alias_spelled_in_another_case(scott: SlayerQueryEngine) -> Non
     stage = {"name": "s", "population": joined("emp", "E", join("inner", "dept", "d", on="E.deptno = d.deptno")),
              "dimensions": ["e.ename", "D.dname"]}
     response = await scott.execute([stage, {"population": "s", "dimensions": ["s.ename", "s.dname"],
-                                            "filter": ["s.ename = 'KING'"]}])
+                                            "filters": ["s.ename = 'KING'"]}])
     assert [(row["s.ename"], row["s.dname"]) for row in response.data] == [("KING", "ACCOUNTING")]
-    names = stage_output_names(SlayerQuery.model_validate(stage), datasets=await _datasets(scott, "emp", "dept"))
+    names = stage_names(SlayerQuery.model_validate(stage), among=(), datasets=await _datasets(scott, "emp", "dept"),
+                        data_source=None).outputs
     assert set(names) == {"ename", "dname"}
 
 

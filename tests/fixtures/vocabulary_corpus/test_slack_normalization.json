@@ -49,7 +49,7 @@
    },
    "new": {
     "population": "orders",
-    "filter": [
+    "filters": [
      "sum(revenue) > 100"
     ]
    }
@@ -597,7 +597,7 @@
     "dimensions": [
      "status"
     ],
-    "filter": [
+    "filters": [
      "rolling_avg(customers.score) > 100"
     ]
    }

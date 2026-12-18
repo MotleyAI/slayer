@@ -48,14 +48,13 @@ from slayer.search.render import (
 def _make_orders_dataset() -> SlayerDataset:
     return SlayerDataset(
         name="orders",
-        sql_table="public.orders",
+        source="public.orders",
         data_source="warehouse",
         description="One row per checkout order.",
         fields=[
             DatasetField(
                 name="id",
                 datatype=DataType.INTEGER,
-                primary_key=True,
                 description="Primary key.",
             ),
             DatasetField(
@@ -71,7 +70,7 @@ def _make_orders_dataset() -> SlayerDataset:
                 sampled="paid, refunded, cancelled",
             ),
             DatasetField(name="customer_id", datatype=DataType.INTEGER, hidden=True),
-        ],
+        ], primary_key=['id'],
         metrics=[
             DatasetMetric(
                 name="aov",
@@ -103,7 +102,7 @@ def _make_orders_dataset() -> SlayerDataset:
 def test_datasource_text_includes_name_and_model_mentions() -> None:
     orders = _make_orders_dataset()
     customers = SlayerDataset(
-        name="customers", sql_table="public.customers", data_source="warehouse",
+        name="customers", source="public.customers", data_source="warehouse",
     )
     text = render_datasource_text(name="warehouse", datasets=[orders, customers])
     assert "warehouse" in text
@@ -167,7 +166,7 @@ def test_model_text_excludes_meta() -> None:
 def test_model_text_includes_sql_block_when_set() -> None:
     m = SlayerDataset(
         name="custom",
-        sql="SELECT * FROM raw_orders WHERE deleted_at IS NULL",
+        source="SELECT * FROM raw_orders WHERE deleted_at IS NULL",
         data_source="warehouse",
     )
     text = render_dataset_text(dataset=m)
@@ -521,7 +520,7 @@ def test_huge_meta_blob_is_excluded_so_text_size_unaffected() -> None:
 def test_non_ascii_identifiers_pass_through() -> None:
     m = SlayerDataset(
         name="café",
-        sql_table="café_table",
+        source="café_table",
         data_source="warehouse",
         fields=[DatasetField(name="café_id", datatype=DataType.INTEGER)],
     )
@@ -533,7 +532,7 @@ def test_long_column_sql_block_included() -> None:
     long_sql = "CASE " + " ".join(f"WHEN x = {i} THEN '{i}'" for i in range(100)) + " END"
     m = SlayerDataset(
         name="big",
-        sql_table="big_table",
+        source="big_table",
         data_source="warehouse",
         fields=[DatasetField(name="cat", expression=long_sql, datatype=DataType.STRING)],
     )
@@ -543,12 +542,12 @@ def test_long_column_sql_block_included() -> None:
 
 
 def _field_text(field: DatasetField) -> list[str]:
-    m = SlayerDataset(name="t", sql_table="t", data_source="w", fields=[field])
+    m = SlayerDataset(name="t", source="t", data_source="w", fields=[field])
     return render_field_text(dataset=m, field=m.fields[0]).splitlines()
 
 
 def test_each_dialect_entry_of_a_field_is_rendered() -> None:
-    expression = ExpressionObject(sql="amount * 2", dialects=[
+    expression = ExpressionObject(sql="amount * 2", nonportable_dialects=[
         DialectEntry(dialect="DUCKDB", expression="amount * 2"), DialectEntry(dialect="SQLITE", expression="amount + amount")])
     lines = _field_text(DatasetField(name="d", expression=expression, datatype=DataType.FLOAT))
     assert [ln for ln in lines if ln.startswith("Expression")] == [

@@ -7,9 +7,11 @@ import logging
 import math
 import time
 import weakref
+from typing import Final
 
 from pydantic import BaseModel, Field, InstanceOf
 
+from slayer.core.errors import StoredDocumentLoadError
 from slayer.core.granularity import CustomGranularity
 from slayer.core.models import DatasourceConfig, SlayerDataset
 from slayer.core.semantic_model import ModelScopedMetric
@@ -22,9 +24,10 @@ from slayer.graphql.types import build_schema
 from slayer.ontology.rewrite import concept_queries_in
 from slayer.ontology.use import StoredUse
 from slayer.storage.base import StorageBackend
-from slayer.storage.document_loading import DocumentLoadFailures
 
 logger = logging.getLogger(__name__)
+#: The reason a stored entity that does not load is skipped with.
+_FAILED_TO_LOAD: Final = "failed to load"
 
 
 class StoredDatasets(BaseModel):
@@ -43,22 +46,23 @@ class StoredDatasets(BaseModel):
     failed: list[SkippedName] = Field(default_factory=list)
 
     @property
-    def database_types(self) -> dict[str, str]:
-        return {name: str(config.type) for name, config in self.datasources.items()}
+    def database_types(self) -> dict[str, str | None]:
+        return {name: config.type for name, config in self.datasources.items()}
 
 
 async def load_stored(storage: StorageBackend) -> StoredDatasets:
     """Every stored datasource and dataset; a document that does not load is left out and listed."""
     stored = StoredDatasets()
-    failures = DocumentLoadFailures(report=False)
+    errors: list[StoredDocumentLoadError] = []
     for datasource in await storage.list_datasources():
         try:
             config = await storage.get_datasource(datasource)
         except ValueError:
             logger.warning("GraphQL schema: datasource %r failed to load", datasource, exc_info=True)
-            stored.failed.append(SkippedName(datasource=datasource, kind="datasource", reason="failed to load"))
+            stored.failed.append(SkippedName(datasource=datasource, kind="datasource", reason=_FAILED_TO_LOAD))
             continue
-        stored.datasets[datasource] = failures.skip(await storage.load_datasets(data_source=datasource))
+        stored.datasets[datasource], failed = await storage.load_datasets(data_source=datasource)
+        errors += failed
         stored.granularities[datasource] = [] if config is None else list(config.granularities)
         stored.model_scoped[datasource] = await storage.list_model_scoped_metrics(datasource)
         if config is not None:
@@ -72,10 +76,26 @@ async def load_stored(storage: StorageBackend) -> StoredDatasets:
                 stored.uses[datasource] = await storage.ontology_use(datasource)
             except Exception:  # its concept queries then fail to plan, as they fail to run
                 logger.warning("GraphQL schema: the ontology use of %r failed to load", datasource, exc_info=True)
-    stored.failed.extend(SkippedName(datasource=error.data_source, dataset=error.name, kind="dataset",
-                                     reason="failed to load")
-                         for error in failures.errors if error.data_source is not None)
+    stored.failed.extend(dict.fromkeys(entry for error in errors for entry in _load_skips(error)))
     return stored
+
+
+def _load_skips(error: StoredDocumentLoadError) -> list[SkippedName]:
+    """What a load error leaves out of the schema, by its kind."""
+    ds = error.data_source
+    if ds is None:
+        return []
+    if error.kind == "semantic_model":
+        if not error.datasets:
+            return [SkippedName(datasource=ds, member=error.name, kind="semantic_model", reason=_FAILED_TO_LOAD)]
+        return [SkippedName(datasource=ds, dataset=name, kind="dataset", reason=_FAILED_TO_LOAD,
+                            detail=f"semantic model {error.name!r}") for name in error.datasets]
+    if error.kind == "relationship":
+        return [SkippedName(datasource=ds, dataset=error.holder, member=error.name, kind="relationship",
+                            reason=_FAILED_TO_LOAD)]
+    if error.kind == "metric":
+        return [SkippedName(datasource=ds, member=error.name, kind="metric", reason=_FAILED_TO_LOAD)]
+    return [SkippedName(datasource=ds, dataset=error.name, kind="dataset", reason=_FAILED_TO_LOAD)]
 
 
 class _BuildState:
@@ -107,7 +127,7 @@ async def _built_from(stored: StoredDatasets, *, state: _BuildState, resolve: Re
         datasources=stored.datasources, datasets=stored.datasets, model_scoped=stored.model_scoped,
         priority=stored.priority, ontologies=stored.ontologies, mappings=stored.mappings, uses=stored.uses))
     try:
-        names = graphql_names(stored.datasets, rules=state.rules)
+        names = graphql_names(stored.datasets, data_source_types=stored.database_types, rules=state.rules)
         returned = await returned_types(engine, datasets_by_datasource=stored.datasets, names=names,
                                         database_types=stored.database_types, kept=state.typed)
         return build_schema(datasets_by_datasource=stored.datasets, names=names, returned=returned,
@@ -224,7 +244,7 @@ class LiveSchema:
 
     def _log_new_skips(self, meta: SchemaMeta) -> None:
         """Log each skipped name that the previous build did not skip."""
-        skipped = set(meta.skipped)
+        skipped = set(filter(lambda s: not s.functions, meta.skipped))  # a field a parameter hides stays in the API
         for skip in sorted(skipped - self._logged, key=_log_order):
             logger.warning("GraphQL schema: %s %r skipped; datasource %r, dataset %r; %s: %s", skip.kind,
                            skip.member or skip.dataset or skip.datasource, skip.datasource, skip.dataset, skip.reason,

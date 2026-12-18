@@ -33,10 +33,9 @@ from tests._ossie_vocabulary_fixtures import (
     shop_customers,
     shop_orders,
     shop_store,
-    stored_document,
     vocab_engine,
 )
-from tests._stored_upgrade_fixtures import DS
+from tests._stored_upgrade_fixtures import DS, ossie_dataset, stored_relationships
 
 Check = Callable[[Any], bool]
 
@@ -108,8 +107,8 @@ QUERY_FORMS: dict[str, tuple[dict[str, Any], str, str, Check]] = {
                      lambda q: q.population == "orders"),
     "measures": (renamed(QUERY, old="measures", new="metrics"), "measures", "metrics",
                  lambda q: [m.metric for m in q.metrics] == ["count(orders.*)"]),
-    "filters": ({**QUERY, "filters": ["amount > 1"]}, "filters", "filter",
-                lambda q: q.filter == ["amount > 1"]),
+    "filter": ({**QUERY, "filter": ["amount > 1"]}, "filter", "filters",
+               lambda q: q.filters == ["amount > 1"]),
     "metric_entry_formula": ({**QUERY, "metrics": [{"formula": "sum(amount)", "name": "rev"}]}, "formula",
                              "metric",
                              lambda q: (q.metrics[0].metric, q.metrics[0].alias) == ("sum(amount)", "rev")),
@@ -133,7 +132,7 @@ QUERY_FORMS: dict[str, tuple[dict[str, Any], str, str, Check]] = {
 
 REFINEMENT_FORMS: dict[str, tuple[dict[str, Any], str, str]] = {
     "measures": ({"measures": ["count(*)"]}, "measures", "metrics"),
-    "filters": ({"filters": ["amount > 1"]}, "filters", "filter"),
+    "filter": ({"filter": ["amount > 1"]}, "filter", "filters"),
     "metric_entry_formula": ({"metrics": [{"formula": "count(*)", "name": "n"}]}, "formula", "metric"),
 }
 
@@ -283,10 +282,10 @@ def old_orders() -> dict[str, Any]:
 
 
 def assert_stored_new(*, backend: str, base: Path) -> None:
-    doc = stored_document(backend=backend, base=str(base), name="orders")
+    doc = ossie_dataset(backend=backend, base=str(base), name="orders")
     assert "fields" in doc
     assert "columns" not in doc
-    [rel] = doc["relationships"]
+    [rel] = stored_relationships(backend=backend, base=str(base), name="orders")
     assert rel["to"] == "customers"
     assert "target_model" not in rel
 

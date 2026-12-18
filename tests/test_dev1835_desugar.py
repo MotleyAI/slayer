@@ -257,7 +257,7 @@ class TestOrderOnlyHiddenProducers:
         _, engine = exec_backend
         resp = await engine.execute(q(
             dimensions=["orders.region"],
-            filter=["last(orders.amount) > 28"],
+            filters=["last(orders.amount) > 28"],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="m")],
         ))
         _assert_map(_by_region(resp, "m"), {"North": 100.0, None: 60.0})

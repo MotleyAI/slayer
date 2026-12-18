@@ -107,6 +107,8 @@ class TestSqliteKeepsInferredCast:
         assert amount is not None
         assert amount.db_type is not None
         assert "DECIMAL" in amount.db_type
+        model = model.model_copy(update={"fields": [
+            f.model_copy(update={"datatype": DataType.FLOAT}) if f.name == "amount" else f for f in model.fields]})
 
         query = {"population": "orders", "metrics": ["sum(orders.amount)"]}
         storage = YAMLStorage(base_dir=str(tmp_path / "models"))
@@ -125,7 +127,7 @@ def _dataset_with_amount(db_type):
     return SlayerDataset(
         name="orders",
         data_source="ds",
-        sql_table="orders",
+        source="orders",
         fields=[DatasetField(name="amount", datatype=DataType.FLOAT, db_type=db_type)],
     )
 
@@ -152,11 +154,11 @@ class TestMeasureKeyPreservesNativeType:
 
 
 def _wide_dataset(data_source: str = "ds") -> SlayerDataset:
-    return SlayerDataset(name="t", sql_table="t", data_source=data_source, fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+    return SlayerDataset(name="t", source="t", data_source=data_source, fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER),
         DatasetField(name="amount", datatype=DataType.INTEGER, db_type="NUMERIC(38,0)"),
         DatasetField(name="wide", expression="amount * 10", datatype=DataType.INTEGER, db_type="NUMERIC(38,0)"),
-    ])
+    ], primary_key=['id'])
 
 
 _WIDE_QUERY = SlayerQuery.model_validate({"population": "t", "dimensions": ["t.wide"]})
@@ -181,7 +183,7 @@ class TestDerivedColumnPreservesNativeType:
         assert "CAST(t.amount * 10 AS INTEGER)" in sql, sql
 
     async def test_filter_on_a_wide_exact_integer_keeps_its_value(self, tmp_path, postgresql_proc):
-        query = SlayerQuery.model_validate({"population": "t", "dimensions": ["t.wide"], "filter": ["t.wide > 0"]})
+        query = SlayerQuery.model_validate({"population": "t", "dimensions": ["t.wide"], "filters": ["t.wide > 0"]})
         with pg_database(postgresql_proc, statements=[
             "CREATE TABLE t (id INTEGER PRIMARY KEY, amount NUMERIC(38,0))",
             "INSERT INTO t VALUES (1, 10000000000000000000)",
@@ -192,11 +194,11 @@ class TestDerivedColumnPreservesNativeType:
         assert result.data == [{"t.wide": Decimal("100000000000000000000")}]
 
     async def test_a_declared_type_other_than_the_physical_one_still_casts(self):
-        model = SlayerDataset(name="t", sql_table="t", data_source="ds", fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        model = SlayerDataset(name="t", source="t", data_source="ds", fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT, db_type="NUMERIC(18,2)"),
-            DatasetField(name="whole", expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="amount / 3")]), datatype=DataType.INTEGER, db_type="NUMERIC(18,2)"),
-        ])
+            DatasetField(name="whole", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="amount / 3")]), datatype=DataType.INTEGER, db_type="NUMERIC(18,2)"),
+        ], primary_key=['id'])
         query = SlayerQuery.model_validate({"population": "t", "dimensions": ["t.whole"]})
         sql = await _engine_generate(query=query, dataset=model, dialect="postgres")
         assert "CAST(t.amount / 3 AS BIGINT)" in sql, sql

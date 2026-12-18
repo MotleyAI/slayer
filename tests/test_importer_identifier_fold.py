@@ -64,14 +64,14 @@ def _columns_read(sql: str, *, dialect: str = "postgres") -> set[str]:
 
 def test_postgres_stores_the_folded_table_and_columns() -> None:
     items = _datasets(_cube(ITEMS))["items"]
-    assert items.sql_table == "sales.orderitems"
+    assert items.source_table() == "sales.orderitems"
     assert field_of(items, "amount").physical_name == "orderamount"
     assert source_field(items, "total").physical_name == "orderamount"
 
 
 def test_a_dialect_that_does_not_fold_stores_as_written() -> None:
     items = _datasets(_cube(ITEMS, dialect="duckdb"))["items"]
-    assert items.sql_table == "Sales.OrderItems"
+    assert items.source_table() == "Sales.OrderItems"
     assert field_of(items, "amount").physical_name == "OrderAmount"
 
 
@@ -86,7 +86,7 @@ def test_names_local_to_a_source_query() -> None:
                     "sql": "WITH Recent AS (SELECT Qty AS Total FROM Sales.OrderItems) "
                            "SELECT Total FROM Recent ORDER BY Total"})
     recent = _datasets(result)["recent"]
-    assert recent.sql == ("WITH recent AS (SELECT qty AS total FROM sales.orderitems) "
+    assert recent.source_query() == ("WITH recent AS (SELECT qty AS total FROM sales.orderitems) "
                           "SELECT total FROM recent ORDER BY total")
     assert recent.get_field("total") is not None
 
@@ -141,7 +141,7 @@ def test_filter_params_arrow_body_folds() -> None:
         "  dimensions: { created: { sql: `${CUBE}.CreatedAt`, type: `time` } }\n"
         "});\n")
     orders = _datasets(_cube(project=CubeProject(cubes=parsed.cubes, views=parsed.views)))["orders"]
-    assert orders.sql == ("SELECT * FROM fol WHERE {? fol.createdat >= '{created_from}' "
+    assert orders.source_query() == ("SELECT * FROM fol WHERE {? fol.createdat >= '{created_from}' "
                           "AND fol.\"FD\" <= '{created_to}' ?}")
     assert field_of(orders, "created").physical_name == "createdat"
 
@@ -171,7 +171,7 @@ def test_unparseable_mixed_case_source_query_drops_its_model() -> None:
 def test_unread_cube_sql_beside_its_table_is_not_folded() -> None:
     result = _cube({"name": "orders", "sql_table": "Orders", "sql": "SELECT Qty +* 2",
                     "dimensions": [{"name": "id", "sql": "{CUBE}.id", "type": "number"}]})
-    assert _datasets(result)["orders"].sql_table == "orders"
+    assert _datasets(result)["orders"].source_table() == "orders"
 
 
 def test_unparseable_mixed_case_table_name_drops_its_model() -> None:
@@ -235,7 +235,7 @@ def test_offline_mixed_case_cube_is_refused() -> None:
 def test_offline_lowercase_cube_imports() -> None:
     result = _cube({"name": "items", "sql_table": "sales.orderitems",
                     "dimensions": [{"name": "amount", "sql": "{CUBE}.order_amount", "type": "number"}]}, dialect=None)
-    assert _datasets(result)["items"].sql_table == "sales.orderitems"
+    assert _datasets(result)["items"].source_table() == "sales.orderitems"
 
 
 @pytest.mark.parametrize("semantic_model, raw_code, named", [
@@ -262,14 +262,14 @@ def _dbt(*semantic_models: dict[str, Any], regular: list[dict[str, Any]], dialec
 def test_offline_mixed_case_sql_no_semantic_model_reads_is_ignored() -> None:
     result = _dbt({"name": "items", "model": "orders", "dimensions": [{"name": "qty", "type": "categorical"}]},
                   regular=[{"name": "unused", "raw_code": "SELECT Qty FROM orders"}], dialect=None).convert()
-    assert datasets_of(result)["items"].sql_table == "orders"
+    assert datasets_of(result)["items"].source_table() == "orders"
 
 
 def test_regular_model_config_block_is_stripped_before_folding() -> None:
     result = _dbt({"name": "items", "model": "src", "dimensions": [{"name": "qty", "type": "categorical"}]},
                   regular=[{"name": "src", "raw_code": "{{ config(materialized='table') }}\nSELECT Qty FROM orders"}],
                   dialect="postgres").convert()
-    sql = datasets_of(result)["items"].sql
+    sql = datasets_of(result)["items"].source_query()
     assert sql is not None
     assert _columns_read(sql) == {"qty"}
 
@@ -329,7 +329,7 @@ def test_offline_lowercase_cli_import_succeeds(tmp_path: Path, command: str) -> 
     store = tmp_path / "store"
     assert run_cli(command, str(project), "--datasource", "missing_ds", "--storage", str(store)) == 0
     expected = "sales.orderitems" if command == "import-cube" else "orderitems"
-    assert stored_dataset(store, "items").sql_table == expected
+    assert stored_dataset(store, "items").source_table() == expected
 
 
 def test_configured_but_unreachable_datasource_folds(tmp_path: Path) -> None:
@@ -343,7 +343,7 @@ def test_configured_but_unreachable_datasource_folds(tmp_path: Path) -> None:
     finally:
         engine_factory.invalidate_engine(datasource)
     assert code == 0
-    assert stored_dataset(store, "items").sql_table == "sales.orderitems"
+    assert stored_dataset(store, "items").source_table() == "sales.orderitems"
     assert typing_notes(i["message"] for i in cube_report_messages(store) if i["severity"] == "info")
 
 

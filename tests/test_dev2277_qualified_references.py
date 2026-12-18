@@ -158,14 +158,14 @@ async def test_the_explicit_route_resolves_the_ambiguity(backend: str) -> None:
 
 async def test_a_unique_fanning_route_is_taken(engine: SlayerQueryEngine) -> None:
     resp = await engine.execute({"population": "customers", "dimensions": ["customers.customer_id"],
-                                 "filter": ["orders.status = 'open'"]})
+                                 "filters": ["orders.status = 'open'"]})
     assert {r["customers.customer_id"] for r in resp.data} == {"C1", "C3"}
 
 
 async def test_several_fanning_routes_are_refused(backend: str) -> None:
     async with seed_engine(backend, managers=True) as eng:
         err = await _raises(eng, {"population": "customers", "dimensions": ["customers.customer_id"],
-                                  "filter": ["orders.status = 'open'"]},
+                                  "filters": ["orders.status = 'open'"]},
                             UnresolvableDimensionRelationshipError)
         resp = await eng.execute({"population": "customers", "dimensions": ["customers.customer_id"],
                                   "metrics": ["sum(orders.amount)"]})
@@ -206,7 +206,7 @@ async def test_an_alias_is_referenced_bare(engine: SlayerQueryEngine) -> None:
     resp = await engine.execute({
         "dimensions": ["customers.region"],
         "metrics": [{"metric": "orders.total_revenue", "alias": "revenue"}],
-        "filter": ["revenue > 100"], "order": [{"field": "revenue", "direction": "asc"}],
+        "filters": ["revenue > 100"], "order": [{"field": "revenue", "direction": "asc"}],
     })
     assert [(r["customers.region"], float(r["revenue"])) for r in resp.data] == [("WEST", 300.0), ("EAST", 350.0)]
 
@@ -377,7 +377,7 @@ async def test_a_refinement_matches_a_converted_entry(engine: SlayerQueryEngine)
 async def test_the_directed_cycle_is_announced(backend: str) -> None:
     async with cycle_engine(backend) as eng:
         resp, caught = await execute_recording(eng, {"population": "x", "dimensions": ["x.v"],
-                                                     "metrics": ["count(x.*)"], "filter": ["z.amount > 0"]})
+                                                     "metrics": ["count(x.*)"], "filters": ["z.amount > 0"]})
     announced = notices(resp, "z.amount", "x.z.amount")
     assert len(announced) == 1
     assert "x → y → z" in announced[0] or "x.y.z" in announced[0]

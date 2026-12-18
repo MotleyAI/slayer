@@ -50,14 +50,14 @@ def seed_statements(
 
 def streak_dataset(data_source: str) -> SlayerDataset:
     return SlayerDataset(
-        name="streak_events", sql_table="streak_events", data_source=data_source,
+        name="streak_events", source="streak_events", data_source=data_source,
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="series", expression="series", datatype=DataType.STRING),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             DatasetField(name="d", expression="d", datatype=DataType.DATE),
             DatasetField(name="ts", expression="ts", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -67,7 +67,7 @@ async def assert_calendar_streak(
     resp = await engine.execute(SlayerQuery.model_validate({
         "population": "streak_events",
         "time_dimensions": [{"field": f"streak_events.{field}", "granularity": granularity}],
-        "filter": [f"streak_events.series = '{granularity}'"],
+        "filters": [f"streak_events.series = '{granularity}'"],
         "metrics": [{"metric": "consecutive_periods(sum(streak_events.amount) > 0)", "alias": "v"}],
     }))
     rows = sorted(resp.data, key=lambda r: str(r[f"streak_events.{field}"]))

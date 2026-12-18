@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 import sqlglot
 
-from slayer.core.errors import NoRowSourceError, SlayerSqlSyntaxError
+from slayer.core.errors import NoRowSourceError, SlayerSqlSyntaxError, SlayerSqlValueError
 from slayer.core.field_expression import OSSIE_SQL
 from slayer.core.models import DatasourceConfig
 from slayer.engine.query_engine import SlayerQueryEngine
@@ -20,9 +20,18 @@ from slayer.engine.slayer_sql import convert
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._dev2243_fixtures import store_document
 from tests._engine_helpers import owned_query_engine
-from tests._ossie_gate_fixtures import QUERY, QUERY_DS, QUERY_MODELS
+from tests._ossie_gate_fixtures import QUERY_DS, model_text
 from tests._slayer_sql_fixtures import (
-    BASE_ERROR, MODULE_LOOP, SYNTAX_ERROR, assert_rows, converted, error, parse_statement, refused, result_rows, run,
+    BASE_ERROR,
+    MODULE_LOOP,
+    SYNTAX_ERROR,
+    assert_rows,
+    converted,
+    error,
+    parse_statement,
+    refused,
+    result_rows,
+    run,
     scott_fixtures,
 )
 from tests._tier2_connect import minimal_fields
@@ -177,16 +186,31 @@ async def test_extension_metric_metadata(scott: SlayerQueryEngine) -> None:
 EXPRESSIONS = {
     "shorthand": ("AS max(sal)", "max(sal)"),
     "sql only": ("WITH (expression = (sql = 'max(sal)'))", {"sql": "max(sal)"}),
-    "an ossie-only dialect entry": (f"WITH (expression = (dialects = [(dialect = '{OSSIE_SQL}', expression = 'max(sal)')]))",
-                                    {"dialects": [{"dialect": OSSIE_SQL, "expression": "max(sal)"}]}),
-    "a foreign dialect plus ossie": (
-        "WITH (expression = (dialects = [(dialect = 'ORACLE', expression = 'MAX(sal)'), "
-        f"(dialect = '{OSSIE_SQL}', expression = 'max(sal)')]))",
-        {"dialects": [{"dialect": "ORACLE", "expression": "MAX(sal)"}, {"dialect": OSSIE_SQL, "expression": "max(sal)"}]}),
     "sql plus dialects": (
+        "WITH (expression = (sql = 'max(sal)', nonportable_dialects = [(dialect = 'ORACLE', expression = 'MAX(sal)')]))",
+        {"sql": "max(sal)", "nonportable_dialects": [{"dialect": "ORACLE", "expression": "MAX(sal)"}]}),
+    "the deprecated dialects key": (
         "WITH (expression = (sql = 'max(sal)', dialects = [(dialect = 'ORACLE', expression = 'MAX(sal)')]))",
-        {"sql": "max(sal)", "dialects": [{"dialect": "ORACLE", "expression": "MAX(sal)"}]}),
+        {"sql": "max(sal)", "nonportable_dialects": [{"dialect": "ORACLE", "expression": "MAX(sal)"}]}),
 }
+
+
+# An OSSIE_SQL_2026 entry is opaque: a query's own metric with no portable sql is refused like any non-native entry.
+WITHOUT_PORTABLE_SQL = {
+    "an ossie-only dialect entry":
+        f"WITH (expression = (nonportable_dialects = [(dialect = '{OSSIE_SQL}', expression = 'max(sal)')]))",
+    "a foreign dialect plus ossie":
+        "WITH (expression = (nonportable_dialects = [(dialect = 'ORACLE', expression = 'MAX(sal)'), "
+        f"(dialect = '{OSSIE_SQL}', expression = 'max(sal)')]))",
+}
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("form", sorted(WITHOUT_PORTABLE_SQL))
+async def test_an_extension_metric_with_no_portable_sql_is_refused(scott: SlayerQueryEngine, form: str) -> None:
+    text = f"WITH EXTEND emp (METRIC top_sal {WITHOUT_PORTABLE_SQL[form]}) {TOP_SAL_QUERY}"
+    with pytest.raises(SlayerSqlValueError, match="only sql is evaluated"):
+        await run(scott, text)
 
 
 @MODULE_LOOP
@@ -514,7 +538,7 @@ async def test_a_bare_alias_reads_as_the_native_query_reads_it(scott: SlayerQuer
     text = ("SELECT emp.deptno, sum(emp.sal) AS total FROM scott_model.emp GROUP BY 1 HAVING total > 9000 ORDER BY 1 "
             "WITH (native_names = TRUE)")
     native = {"population": "emp", "dimensions": ["emp.deptno"], "metrics": [{"metric": "sum(emp.sal)", "alias": "total"}],
-              "filter": ["total > 9000"], "order": [{"field": "emp.deptno"}]}
+              "filters": ["total > 9000"], "order": [{"field": "emp.deptno"}]}
     assert_rows(await run(scott, text), [(20, 10875), (30, 9400)], backend=backend)
     assert_rows(await run(scott, text), await _rows(scott, native), backend=backend)
 
@@ -531,7 +555,7 @@ async def test_native_names_keeps_each_written_conjunct(scott: SlayerQueryEngine
                                                         filters: list[str]) -> None:
     [query] = await converted(scott, f"SELECT emp.deptno, count(emp.*) AS n FROM emp WHERE {where} GROUP BY 1 "
                                      "WITH (native_names = TRUE)")
-    assert query["filter"] == filters
+    assert query["filters"] == filters
 
 
 @MODULE_LOOP
@@ -591,7 +615,7 @@ async def _sqlserver_engine(base: Path) -> AsyncGenerator[SlayerQueryEngine]:
     storage = YAMLStorage(base_dir=str(base))
     datasource = DatasourceConfig.model_validate({"name": QUERY_DS, "type": "tsql", **minimal_fields("tsql")})
     async with owned_query_engine(storage=storage, datasources=[datasource]) as engine:
-        await store_document(storage, (QUERY / QUERY_MODELS["scott"]).read_text(encoding="utf-8"), data_source=QUERY_DS)
+        await store_document(storage, model_text("scott_model"), data_source=QUERY_DS)
         yield engine
 
 

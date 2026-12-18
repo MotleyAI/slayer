@@ -204,13 +204,13 @@ async def engine(tmp_path: Path, sqlite_ds: DatasourceConfig) -> AsyncIterator[S
     storage = YAMLStorage(base_dir=str(tmp_path / "models"))
     await storage.save_datasource(sqlite_ds)
     await storage.save_dataset(SlayerDataset(
-        name="t", sql_table="t", data_source=sqlite_ds.name,
+        name="t", source="t", data_source=sqlite_ds.name,
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING),
             DatasetField(name="d", datatype=DataType.FLOAT),
             DatasetField(name="qty", datatype=DataType.INTEGER),
-        ],
+        ], primary_key=['id'],
     ))
     engine = SlayerQueryEngine(storage=storage)
     try:

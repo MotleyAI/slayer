@@ -85,14 +85,14 @@ async def seeded(storage: YAMLStorage) -> YAMLStorage:
         SlayerDataset(
             name="orders",
             data_source="mydb",
-            sql_table="orders",
+            source="orders",
             fields=[
                 DatasetField(
-                    name="id", expression="id", datatype=DataType.FLOAT, primary_key=True
+                    name="id", expression="id", datatype=DataType.FLOAT
                 ),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
             metrics=[
                 DatasetMetric(expression="sum(amount) / count(*)", name="aov"),
             ],
@@ -102,13 +102,13 @@ async def seeded(storage: YAMLStorage) -> YAMLStorage:
         SlayerDataset(
             name="customers",
             data_source="mydb",
-            sql_table="customers",
+            source="customers",
             fields=[
                 DatasetField(
-                    name="id", expression="id", datatype=DataType.FLOAT, primary_key=True
+                    name="id", expression="id", datatype=DataType.FLOAT
                 ),
                 DatasetField(name="name", expression="name", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         )
     )
     await storage.set_datasource_priority(["mydb"])

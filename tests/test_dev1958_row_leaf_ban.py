@@ -127,7 +127,7 @@ class TestProjectedGrainKeyUnderShift:
     async def test_time_shift_in_filter_position(self, exec_engine) -> None:
         kw = {"dimensions": ["sales.store"], "time_dimensions": month_td()}
         resp = await exec_engine.execute(_q(
-            filter=["time_shift(sales.store, -1) = 'A'"],
+            filters=["time_shift(sales.store, -1) = 'A'"],
             metrics=[QueryMetric(metric="sum(sales.revenue)", alias="r")], **kw))
         plain = await exec_engine.execute(_q(
             metrics=[QueryMetric(metric="sum(sales.revenue)", alias="r")], **kw))

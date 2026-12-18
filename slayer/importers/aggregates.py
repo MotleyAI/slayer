@@ -13,12 +13,14 @@ from __future__ import annotations
 import math
 import re
 from decimal import Decimal
-from typing import Callable, Optional, get_args
+from typing import Any, Callable, Optional, get_args
 
 import sqlglot
 from pydantic import BaseModel
 from sqlglot import exp
+from sqlglot.dialects.dialect import Dialect
 from sqlglot.errors import SqlglotError
+from sqlglot.tokenizer_core import TokenType
 from sqlglot.expressions.core import Expression
 
 from slayer.core.keys import SCALAR_PASSTHROUGH, check_scalar_arity
@@ -189,6 +191,10 @@ class OperandPolicy:
         """The expression text of a name allowed outside an aggregate (a metric), else ``None``."""
         return None
 
+    def condition(self, predicate: exp.Expr) -> str:
+        """The row-level condition a ``FILTER`` excluding rows reads."""
+        raise NotImplementedError
+
 
 def _parens(text: str, node: exp.Expr) -> str:
     return f"({text})" if isinstance(node, (exp.Binary, exp.Not, exp.Neg, exp.Is)) else text
@@ -232,6 +238,14 @@ class InlineOperands(OperandPolicy):
             parse_expr(f"count({text})")
         except (_NotInline, ValueError, SyntaxError):
             return self._materialize(operand)
+        return text
+
+    def condition(self, predicate: exp.Expr) -> str:
+        try:
+            text = self._inline(predicate)
+            parse_expr(f"count({text})")
+        except (_NotInline, ValueError, SyntaxError):
+            return self._materialize(predicate)
         return text
 
     def _field_ref(self, qualifier: Optional[str], field: str) -> str:
@@ -375,6 +389,7 @@ def dialect_refusal(name: str, *, dialect: SqlDialect | None) -> str | None:
                                                              input_type=None),
         "percentile_approx": lambda d: d.build_percentile_approx(p=exp.Literal.number("0.5"), col_expr=probe),
         "collect": lambda d: d.build_collect(probe, None),
+        "array_agg": lambda d: d.build_array_agg(probe, None, distinct=False, order=(), mask=None),
         **{fn: (lambda d, fn=fn: d.build_list_call(fn, (probe, probe))) for fn in get_args(ListFn)},
     }
     build = builders.get(name)
@@ -397,6 +412,24 @@ def expression_refusal(expression: str, *, dialect: SqlDialect | None) -> str | 
         return None  # not yet parseable (markers still in it); validated once resolved
     names = [n.agg if isinstance(n, AggCall) else n.name for n in walk_parsed(tree) if isinstance(n, (AggCall, ScalarCall))]
     return next((r for name in names if (r := dialect_refusal(name, dialect=dialect)) is not None), None)
+
+
+def _array_agg_parts(node: exp.ArrayAgg, *, order: exp.Expr | None) -> tuple[exp.Expr, bool, list[exp.Ordered]]:
+    """``node``'s aggregated value, ``DISTINCT`` and ``ORDER BY`` keys; a form SLayer has no reading of fails."""
+    inner = node.this
+    if isinstance(inner, exp.Limit) or node.args.get("limit") is not None:
+        raise Unconvertible("ARRAY_AGG with LIMIT is not supported")
+    if isinstance(inner, exp.Order):
+        order, inner = inner, inner.this
+    distinct = isinstance(inner, exp.Distinct)
+    if distinct:
+        if len(inner.expressions) != 1:
+            raise Unconvertible("ARRAY_AGG(DISTINCT ...) over several values is not supported")
+        inner = inner.expressions[0]
+    keys = [k if isinstance(k, exp.Ordered) else exp.Ordered(this=k) for k in (order.expressions if order else [])]
+    if distinct and any(k.this != inner for k in keys):
+        raise Unconvertible("a DISTINCT ARRAY_AGG ORDER BY reads only its argument")
+    return inner, distinct, keys
 
 
 class _Translator:
@@ -422,7 +455,19 @@ class _Translator:
             raise Unconvertible(f"{agg} over the list field {operand.sql()!r} is not supported; only COUNT counts "
                                 f"a list's rows")
 
+    def _list_agg_ref(self, node: exp.Expr, *, mask: exp.Expr | None) -> str | None:
+        """An ``ARRAY_AGG`` form's text, else ``None``."""
+        if isinstance(node, exp.IgnoreNulls) and isinstance(node.this, exp.ArrayAgg):
+            raise Unconvertible("ARRAY_AGG with IGNORE NULLS is not supported")
+        if isinstance(node, exp.WithinGroup) and isinstance(node.this, exp.ArrayAgg):
+            return self._array_agg_ref(node.this, order=node.expression, mask=mask)
+        if isinstance(node, exp.ArrayAgg):
+            return self._array_agg_ref(node, order=None, mask=mask)
+        return None
+
     def _plain_agg_ref(self, node: exp.Expr, *, mask: exp.Expr | None) -> str:
+        if (listed := self._list_agg_ref(node, mask=mask)) is not None:
+            return listed
         if isinstance(node, exp.WithinGroup):
             return self._percentile_ref(node, mask=mask)
         if type(node) in _SIMPLE_AGG:
@@ -431,8 +476,6 @@ class _Translator:
             return self._approx_percentile_ref(node, mask=mask)
         if isinstance(node, exp.Count):
             return self._count_ref(node, mask=mask)
-        if isinstance(node, exp.ArrayAgg):
-            return self._collect_ref(node, mask=mask)
         if type(node) in _STAT_AGG or isinstance(node, exp.ApproxDistinct):
             if isinstance(node.this, exp.Distinct) or node.args.get("accuracy") is not None:
                 raise Unconvertible(f"{node.key.upper()} with DISTINCT or an accuracy is not supported")
@@ -480,13 +523,30 @@ class _Translator:
                 source=self.policy.operand(exprs[0], mask=mask, agg="count_distinct"), suffix="count_distinct")
         return functional_agg_text(source=self.policy.operand(inner, mask=mask, agg="count"), suffix="count")
 
-    def _collect_ref(self, node: exp.ArrayAgg, *, mask: exp.Expr | None) -> str:
-        inner = node.this
-        if not (isinstance(inner, exp.Distinct) and len(inner.expressions) == 1):
-            raise Unconvertible("ARRAY_AGG keeps duplicates and order; only ARRAY_AGG(DISTINCT x) maps (to collect)")
-        self._refuse_list(inner.expressions[0], "ARRAY_AGG")
-        return functional_agg_text(
-            source=self.policy.operand(inner.expressions[0], mask=mask, agg="collect"), suffix="collect")
+    def _array_agg_ref(self, node: exp.ArrayAgg, *, order: exp.Expr | None, mask: exp.Expr | None) -> str:
+        """SQL's ``ARRAY_AGG([DISTINCT] x [ORDER BY …]) [FILTER (WHERE …)]``; ``order`` a ``WITHIN GROUP`` one."""
+        inner, distinct, keys = _array_agg_parts(node, order=order)
+        self._refuse_list(inner, "ARRAY_AGG")
+        if self.sql_dialect is not None and self.sql_dialect.array_agg_drops_nulls:
+            return self._null_dropping_array_agg_ref(inner, distinct=distinct, keys=keys, mask=mask)
+        value = self.policy.operand(inner, mask=None, agg="array_agg")
+        ordered = ", ".join(
+            f"{self.policy.operand(k.this, mask=None, agg='array_agg')}{' DESC' if k.args.get('desc') else ''} "
+            f"NULLS {'FIRST' if k.args.get('nulls_first') else 'LAST'}" for k in keys)
+        text = f"array_agg({'DISTINCT ' if distinct else ''}{value}{f' ORDER BY {ordered}' if ordered else ''})"
+        return text if mask is None else f"{text} FILTER (WHERE {self.policy.condition(mask)})"
+
+    def _null_dropping_array_agg_ref(
+        self, value: exp.Expr, *, distinct: bool, keys: list[exp.Ordered], mask: exp.Expr | None,
+    ) -> str:
+        """A source ``ARRAY_AGG`` dropping NULL inputs and giving ``[]`` over no rows: ``collect`` when it is one."""
+        name = self.sql_dialect.database_name if self.sql_dialect is not None else "the source"
+        if not distinct or any(k.args.get("desc") for k in keys):
+            raise Unconvertible(f"{name}'s ARRAY_AGG drops NULL inputs and returns [] over no rows; only "
+                                f"ARRAY_AGG(DISTINCT x), unordered or ordered ascending by x, keeps its meaning "
+                                f"(as collect(x))")
+        self._refuse_list(value, "ARRAY_AGG")
+        return functional_agg_text(source=self.policy.operand(value, mask=mask, agg="collect"), suffix="collect")
 
     def _percentile_ref(self, node: exp.WithinGroup, *, mask: exp.Expr | None) -> str:
         inner = node.this
@@ -591,6 +651,31 @@ class _Translator:
         return ExprResult(ok=False, expression=None, reason=reason, materialized=[], warnings=self.warnings)
 
 
+def _array_agg_operands(text: str, *, dialect: str | None) -> int:
+    """The most operands any ``ARRAY_AGG`` call of ``text`` writes (sqlglot keeps only its first)."""
+    tokens = Dialect.get_or_raise(dialect).tokenize(text)
+    calls = [i + 1 for i, t in enumerate(tokens[:-1])
+             if t.text.upper() == "ARRAY_AGG" and tokens[i + 1].token_type is TokenType.L_PAREN]
+    return max((_call_operands(tokens[start:]) for start in calls), default=0)
+
+
+def _call_operands(tokens: list[Any]) -> int:
+    """The operands the call whose ``(`` opens ``tokens`` lists before any ``ORDER BY`` or ``LIMIT``."""
+    depth, operands = 0, 1
+    for token in tokens:
+        if token.token_type is TokenType.L_PAREN:
+            depth += 1
+        elif token.token_type is TokenType.R_PAREN:
+            depth -= 1
+            if depth == 0:
+                break
+        elif depth == 1 and token.token_type in (TokenType.ORDER_BY, TokenType.LIMIT):
+            break
+        elif depth == 1 and token.token_type is TokenType.COMMA:
+            operands += 1
+    return operands
+
+
 def convert_aggregates(
     expr: str | exp.Expr, *, policy: OperandPolicy, sql_dialect: SqlDialect | None = None,
     dialect: str | None = None,
@@ -601,6 +686,8 @@ def convert_aggregates(
     if isinstance(expr, str):
         try:
             tree = sqlglot.parse_one(expr, read=dialect)
+            if _array_agg_operands(expr, dialect=dialect) > 1:
+                return translator._fail("ARRAY_AGG takes one value; ARRAY_AGG over several values is not supported")
         except SqlglotError as exc:
             return translator._fail(f"could not parse expression: {exc}")
     else:

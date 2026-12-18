@@ -205,12 +205,12 @@ class TestCohortTimePositions:
         assert _by_month(resp) == expected
 
     async def test_cohort_bucket_in_a_filter(self, engine) -> None:
-        resp = await engine.execute(_cohort(filter=[f"{COHORT_BUCKET} >= '2024-02-01'"]))
+        resp = await engine.execute(_cohort(filters=[f"{COHORT_BUCKET} >= '2024-02-01'"]))
         assert _by_month(resp) == {"2024-02": 70.0}
 
     async def test_cohort_bucket_in_a_filter_and_an_order_key(self, engine) -> None:
         resp = await engine.execute(_cohort(
-            filter=[f"{COHORT_BUCKET} >= '2024-01-01'"], order=[{"field": COHORT_BUCKET, "direction": "desc"}],
+            filters=[f"{COHORT_BUCKET} >= '2024-01-01'"], order=[{"field": COHORT_BUCKET, "direction": "desc"}],
         ))
         assert [month_key(r["cohort"]) for r in resp.data] == ["2024-02", "2024-01"]
         assert _by_month(resp) == COHORT_SUM
@@ -316,7 +316,7 @@ class TestBucketOfAnAggregate:
 
     async def test_as_a_measure_filter(self, engine) -> None:
         resp = await engine.execute(_q(
-            dimensions=["orders.region"], metrics=[_m("sum(orders.amount)")], filter=[f"{LATEST} >= '2024-03-01'"],
+            dimensions=["orders.region"], metrics=[_m("sum(orders.amount)")], filters=[f"{LATEST} >= '2024-03-01'"],
         ))
         assert {r["orders.region"]: _num(r["v"]) for r in resp.data} == {"South": 50.0, None: 60.0}
 
@@ -369,7 +369,7 @@ class TestBucketOfACombinedAnswer:
     async def test_as_a_measure_filter(self, engine) -> None:
         resp = await engine.execute(_q(
             dimensions=["orders.region"], metrics=[_m("sum(orders.amount)")],
-            filter=["date_trunc('month', max(customers.signup_at)) >= '2024-02-01'"]))
+            filters=["date_trunc('month', max(customers.signup_at)) >= '2024-02-01'"]))
         assert {r["orders.region"]: _num(r["v"]) for r in resp.data} == {"North": 100.0, "South": 50.0}
 
     @pytest.mark.parametrize("order_key", [COHORT_BUCKET, f"month({COHORT})"])

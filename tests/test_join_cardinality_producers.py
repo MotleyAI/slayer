@@ -132,8 +132,8 @@ class TestDbtConverterMirror:
 
 
 def _target(name: str) -> SlayerDataset:
-    return SlayerDataset(name=name, data_source="jaffle", sql_table=name,
-                         fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)])
+    return SlayerDataset(name=name, data_source="jaffle", source=name,
+                         fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'])
 
 
 def _orders() -> SlayerDataset:
@@ -143,9 +143,9 @@ def _orders() -> SlayerDataset:
                                    cardinality=cardinality)
 
     return SlayerDataset(
-        name="orders", data_source="jaffle", sql_table="orders",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                *(DatasetField(name=f"{t}_id", datatype=DataType.INTEGER) for t in ("customers", "invoices", "stores"))],
+        name="orders", data_source="jaffle", source="orders",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                *(DatasetField(name=f"{t}_id", datatype=DataType.INTEGER) for t in ("customers", "invoices", "stores"))], primary_key=['id'],
         relationships=[to("customers", RelationshipCardinality.MANY_TO_ONE),
                        to("invoices", RelationshipCardinality.ONE_TO_ONE), to("stores", None)],
     )

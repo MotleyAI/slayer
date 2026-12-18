@@ -431,7 +431,7 @@ class TestLiveNameSurvivesToTheReport:
         loaded = await storage.get_dataset("_dlt_loads", data_source="ds")
         assert loaded is not None
         await storage.save_dataset(
-            loaded.model_copy(update={"sql_table": "project.dataset._dlt_loads"})
+            loaded.model_copy(update={"source": "project.dataset._dlt_loads"})
         )
 
         result = await _with_client(ingest_datasource_idempotent, datasource=ds, storage=storage)
@@ -451,10 +451,10 @@ class TestLiveNameSurvivesToTheReport:
         storage = await _storage_with(workspace, ds)
         # Seed the old-world sanitized dataset pointing at the live __ object.
         await storage.save_dataset(SlayerDataset(
-            name="_dlt_loads_x", data_source="ds", sql_table="_dlt_loads__x",
+            name="_dlt_loads_x", data_source="ds", source="_dlt_loads__x",
             hidden=True, meta={"internal_table": "dlt"},
-            fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                     DatasetField(name="v", datatype=DataType.STRING)],
+            fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                     DatasetField(name="v", datatype=DataType.STRING)], primary_key=['id'],
         ))
         result = await _with_client(ingest_datasource_idempotent, datasource=ds, storage=storage)
         assert "_dlt_loads__x" in {h.table_name for h in result.hidden_internals}
@@ -618,7 +618,7 @@ class TestIdempotencyAndReporting:
             SlayerDataset(
                 name="_dlt_loads",
                 data_source="ds",
-                sql_table="_dlt_loads",
+                source="_dlt_loads",
                 fields=[DatasetField(name="load_id", expression="load_id", datatype=DataType.STRING)],
             )
         )
@@ -641,7 +641,7 @@ class TestIdempotencyAndReporting:
             SlayerDataset(
                 name="_dlt_loads",
                 data_source="ds",
-                sql="SELECT load_id FROM _dlt_loads",
+                source="SELECT load_id FROM _dlt_loads",
                 fields=[DatasetField(name="load_id", expression="load_id", datatype=DataType.STRING)],
             )
         )
@@ -650,7 +650,7 @@ class TestIdempotencyAndReporting:
 
         loaded = await storage.get_dataset("_dlt_loads", data_source="ds")
         assert loaded is not None
-        assert loaded.sql == "SELECT load_id FROM _dlt_loads"
+        assert loaded.source_query() == "SELECT load_id FROM _dlt_loads"
         assert loaded.hidden is False
         assert "_dlt_loads" not in {h.table_name for h in result.hidden_internals}
 

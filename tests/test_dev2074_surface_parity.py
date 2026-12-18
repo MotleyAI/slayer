@@ -37,9 +37,9 @@ def _names_pair(text: str, *, a: str, b: str) -> bool:
 def _m(name: str, *, cols: tuple[str, ...] = (), relationships: list[DatasetRelationship] | None = None,
        metrics: list[DatasetMetric] | None = None) -> SlayerDataset:
     return SlayerDataset(
-        name=name, data_source=DS, sql_table=name,
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                 *(DatasetField(name=c, datatype=DataType.INTEGER if c.endswith("_id") else DataType.STRING) for c in cols)],
+        name=name, data_source=DS, source=name,
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                 *(DatasetField(name=c, datatype=DataType.INTEGER if c.endswith("_id") else DataType.STRING) for c in cols)], primary_key=['id'],
         relationships=relationships or [], metrics=metrics or [],
     )
 

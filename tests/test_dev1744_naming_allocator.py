@@ -92,27 +92,27 @@ async def _build_engine(*, base_dir: str, dialect: str = "sqlite") -> SlayerQuer
     await storage.save_dataset(
         SlayerDataset(
             name="customers",
-            sql_table="customers",
+            source="customers",
             data_source="prod",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="region_id", datatype=DataType.INTEGER),
                 DatasetField(name="revenue", datatype=DataType.FLOAT),
                 # Case-only pair over two DIFFERENT physical columns.
                 DatasetField(name="Rev", expression="revx", datatype=DataType.FLOAT),
                 DatasetField(name="rev", expression="revy", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         ),
         _validate=False,
     )
     await storage.save_dataset(
         SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="prod",
             default_time_dimension="created_at",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="customer_id", datatype=DataType.INTEGER),
                 DatasetField(name="status", datatype=DataType.STRING),
                 DatasetField(name="amount", datatype=DataType.FLOAT),
@@ -125,7 +125,7 @@ async def _build_engine(*, base_dir: str, dialect: str = "sqlite") -> SlayerQuer
                     datatype=DataType.FLOAT,
                     filter="customers.region_id = 1",
                 ),
-            ],
+            ], primary_key=['id'],
             relationships=[
                 DatasetRelationship(
                     to="customers", from_columns=["customer_id"], to_columns=["id"],
@@ -519,16 +519,16 @@ async def _hostile_engine(*, field: str, base_dir: str) -> SlayerQueryEngine:
     await storage.save_dataset(
         SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="prod",
             default_time_dimension="created_at",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="status", datatype=DataType.STRING),
                 DatasetField(name="amount", datatype=DataType.FLOAT),
                 DatasetField(name="created_at", datatype=DataType.DATETIME),
                 DatasetField(name=field, expression="hostile", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
     )
     return SlayerQueryEngine(storage=storage)

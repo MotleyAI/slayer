@@ -86,7 +86,7 @@
       "alias": "cnt"
      }
     ],
-    "filter": [
+    "filters": [
      "is_inactive == True"
     ]
    }

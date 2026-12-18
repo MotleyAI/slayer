@@ -16,6 +16,7 @@ import pytest
 
 from slayer.core.models import DatasourceConfig
 from slayer.database.client import SlayerSQLClient
+from tests.integration._container_memory import TRINO_MEMORY
 from tests.integration._live_env import skip_unavailable
 
 pytest.importorskip("testcontainers.trino")
@@ -81,11 +82,15 @@ from tests.integration._presto_family_suite import (  # noqa: F401 — fixtures 
     windows,
     windows_storage,
     zones_engine,
+    array_agg_storage,
+    decimals_env,
     epoch_keeps_sub_seconds as test_epoch_keeps_microseconds,
     every_alias_failure_is_quoted as test_every_trino_alias_failure_is_quoted,
     test_a_case_differing_spelling_is_the_same_table,
+    test_array_agg_same_value,
     test_cross_model_derived_columnsql,
     test_decimal_sum_preserves_exact_value,
+    test_decimals_are_exact,
     test_filter_on_windowed_column,
     test_json_column_cells_are_the_servers_json_text,
     test_log10_log2_round_trip,
@@ -116,7 +121,7 @@ class TrinoFamily(Family):
 
     @contextlib.contextmanager
     def start(self, *, config_dir: Path, catalogs: Mapping[str, str], network: Any = None) -> Generator[Server]:
-        trino = TrinoContainer(_IMAGE, container_start_timeout=180)
+        trino = TrinoContainer(_IMAGE, container_start_timeout=180, mem_limit=TRINO_MEMORY)
         for name, properties in catalogs.items():
             path = config_dir / f"{name}.properties"
             path.write_text(properties)

@@ -1,0 +1,36 @@
+version: 0.3.0.dev0
+name: m
+datasets:
+- name: orders
+  source: db.s.orders
+  fields:
+  - name: customer_id
+    expression:
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: customer_id
+  - name: product_id
+    expression:
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: product_id
+  - name: variant_id
+    expression:
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: variant_id
+relationships: []
+metrics:
+- name: revenue
+  expression:
+    nonportable_dialects:
+    - dialect: ANSI_SQL
+      expression: SUM(amt) FILTER (WHERE STARTSWITH(status, 'A'))
+    - dialect: SNOWFLAKE
+      expression: SUM(amt) FILTER (WHERE STARTSWITH(status, 'A') = TRUE)
+    - dialect: DATABRICKS
+      expression: SUM(CASE WHEN STARTSWITH(status, 'A') THEN amt END)
+    - dialect: BIGQUERY
+      expression: SUM(IF(STARTS_WITH(status, 'A'), amt, NULL))
+    - dialect: REDSHIFT
+      expression: SUM(DECODE(TRUE, STARTSWITH(status, 'A'), amt))

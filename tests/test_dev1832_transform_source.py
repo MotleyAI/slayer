@@ -285,7 +285,7 @@ class TestTransformSourceRejections:
         axis_missing = "sum(cumsum(sum(monthly.amount, partition_by=monthly.region)))"
         filter_query = monthly_q(
             metrics=[QueryMetric(metric="sum(monthly.amount)", alias="s")],
-            filter=[f"{axis_missing} > 5"], time_dimensions=month_td("monthly"))
+            filters=[f"{axis_missing} > 5"], time_dimensions=month_td("monthly"))
         with pytest.raises(TimeAxisError, match="time axis"):
             await gen(filter_query)
         order_query = monthly_q(
@@ -382,7 +382,7 @@ class TestCollapsingConstituent:
         _, engine = exec_backend
         resp = await engine.execute(monthly_q(
             metrics=[QueryMetric(metric=LAST_X, alias="m")],
-            filter=[f"{LAST_X} > 40"], time_dimensions=month_td("monthly"), to_many_handling="broadcast"))
+            filters=[f"{LAST_X} > 40"], time_dimensions=month_td("monthly"), to_many_handling="broadcast"))
         assert _by_month(resp, "m") == pytest.approx(LAST_SUM_BY_MONTH)
 
 
@@ -519,7 +519,7 @@ class TestReaggMixedSource:
         _, engine = exec_backend
         resp = await engine.execute(monthly_q(
             metrics=[QueryMetric(metric="sum(monthly.amount)", alias="s")],
-            filter=[f"{COLLAPSE_MIXED} > 400"], time_dimensions=month_td("monthly")))
+            filters=[f"{COLLAPSE_MIXED} > 400"], time_dimensions=month_td("monthly")))
         # collapse-mixed is Jan 375 / Feb 825 / Mar 900 → only Feb, Mar survive,
         # each keeping its unfiltered amount:sum (a metric-typed filter prunes only).
         assert _by_month(resp, "s") == pytest.approx({"2024-02": 35.0, "2024-03": 30.0})

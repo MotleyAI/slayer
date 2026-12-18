@@ -1,4 +1,4 @@
-"""``duckdb`` is capped below 2.0 in every dependency table that declares it."""
+"""``duckdb`` admits the tested 1.x and 2.x lines in every dependency table that declares it."""
 
 from __future__ import annotations
 
@@ -34,13 +34,13 @@ def test_the_main_dependencies_declare_duckdb() -> None:
 
 
 @pytest.mark.parametrize("table", sorted(TABLES))
-@pytest.mark.parametrize("admitted", ["1.1.0", "1.5.2", "1.9.9"])
-def test_the_tested_1_x_line_is_admitted(table: str, admitted: str) -> None:
+@pytest.mark.parametrize("admitted", ["1.1.0", "1.5.2", "1.9.9", "2.0.0", "2.0.1", "2.9.9"])
+def test_the_tested_lines_are_admitted(table: str, admitted: str) -> None:
     assert Version(admitted) in _specifier(TABLES[table])
 
 
 @pytest.mark.parametrize("table", sorted(TABLES))
-@pytest.mark.parametrize("excluded", ["1.0.0", "2.0.0", "2.0.1"])
+@pytest.mark.parametrize("excluded", ["1.0.0", "3.0.0"])
 def test_untested_lines_are_excluded(table: str, excluded: str) -> None:
     assert Version(excluded) not in _specifier(TABLES[table])
 

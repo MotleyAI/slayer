@@ -1,4 +1,4 @@
-"""Queries are written in Ossie's vocabulary: ``population``, ``metrics``, ``filter``, ``metric`` / ``alias``
+"""Queries are written in Ossie's vocabulary: ``population``, ``metrics``, ``filters``, ``metric`` / ``alias``
 entries, ``field`` on dimensions, time dimensions and order items, and extension ``dataset`` / ``metrics`` /
 ``relationships``.
 
@@ -29,10 +29,10 @@ from tests._ossie_vocabulary_fixtures import (
     shop_customers,
     shop_orders,
     shop_store,
-    stored_document,
 )
+from tests._stored_upgrade_fixtures import ossie_dataset, source_queries
 
-PRE_2_0_QUERY_KEYS = {"source_model", "measures", "filters", "formula", "column", "dimension", "joins",
+PRE_2_0_QUERY_KEYS = {"source_model", "measures", "filter", "formula", "column", "dimension", "joins",
                       "target_model", "model"}
 
 EXTENSION: dict[str, Any] = {
@@ -44,10 +44,10 @@ TWO_STAGES: list[dict[str, Any]] = [
     {"name": "per_customer", "population": "orders", "dimensions": ["orders.customer_id", "buyer.name"],
      "time_dimensions": [{"field": "orders.created_at", "granularity": "month"}],
      "metrics": [{"metric": "sum(orders.amount)", "alias": "total"}, "orders.aov"],
-     "filter": ["orders.amount > 5"], "order": [{"field": "total", "direction": "desc"}],
+     "filters": ["orders.amount > 5"], "order": [{"field": "total", "direction": "desc"}],
      "extensions": [EXTENSION]},
     {"population": "per_customer", "metrics": [{"metric": "avg(per_customer.total)", "alias": "avg_total"}],
-     "filter": ["per_customer.total > 0"], "order": [{"field": "avg_total"}]},
+     "filters": ["per_customer.total > 0"], "order": [{"field": "avg_total"}]},
 ]
 
 
@@ -63,9 +63,9 @@ def keys_of(value: Any) -> Iterator[str]:
 
 
 def assert_ossie_stage(dumped: dict[str, Any]) -> None:
-    assert {"population", "metrics", "filter"} <= dumped.keys()
+    assert {"population", "metrics", "filters"} <= dumped.keys()
     assert not PRE_2_0_QUERY_KEYS & set(keys_of(dumped)), dumped
-    assert isinstance(dumped["filter"], list)
+    assert isinstance(dumped["filters"], list)
     assert all("field" in o for o in dumped["order"])
 
 
@@ -103,10 +103,10 @@ class TestDump:
     def test_a_refinement_dumps_in_ossie_keys(self) -> None:
         with recorded() as caught:
             refinement = QueryRefinement.model_validate(
-                {"metrics": [{"metric": "count(orders.*)", "alias": "n"}], "filter": ["amount > 5"]})
+                {"metrics": [{"metric": "count(orders.*)", "alias": "n"}], "filters": ["amount > 5"]})
         assert deprecations(caught) == []
         dumped = refinement.model_dump(mode="json", exclude_none=True)
-        assert {"metrics", "filter"} <= dumped.keys()
+        assert {"metrics", "filters"} <= dumped.keys()
         assert not PRE_2_0_QUERY_KEYS & set(keys_of(dumped))
 
     def test_a_rest_query_request_takes_ossie_keys(self) -> None:
@@ -114,7 +114,7 @@ class TestDump:
             request = QueryRequest.model_validate(fresh(TWO_STAGES[0]))
         assert deprecations(caught) == []
         assert request.population == "orders"
-        assert request.filter == ["orders.amount > 5"]
+        assert request.filters == ["orders.amount > 5"]
         assert request.metrics is not None
         assert len(request.metrics) == 2
 
@@ -126,24 +126,23 @@ async def test_a_nested_query_is_stored_in_ossie_keys(backend: str, tmp_path: Pa
     await storage.save_dataset(SlayerDataset.model_validate(shop_orders()))
     saved = SlayerDataset.model_validate({"name": "by_region", "data_source": "shop", "source_queries": [
         {"population": "orders", "dimensions": ["customers.region"],
-         "metrics": [{"metric": "sum(orders.amount)", "alias": "total"}], "filter": ["orders.amount > 0"],
+         "metrics": [{"metric": "sum(orders.amount)", "alias": "total"}], "filters": ["orders.amount > 0"],
          "order": [{"field": "total"}]}]})
     await storage.save_dataset(saved)
-    doc = stored_document(backend=backend, base=str(tmp_path), name="by_region")
-    [stage] = doc["source_queries"]
+    [stage] = source_queries(ossie_dataset(backend=backend, base=str(tmp_path), name="by_region"))
     assert_ossie_stage(stage)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_a_refinement_in_ossie_keys_applies_as_before(backend: str) -> None:
-    refine = {"metrics": [{"metric": "count(orders.*)", "alias": "n"}], "filter": ["orders.region = 'US'"]}
+    refine = {"metrics": [{"metric": "count(orders.*)", "alias": "n"}], "filters": ["orders.region = 'US'"]}
     async with refine_vocab_engine(backend) as engine:
         with recorded() as caught:
             refined = await engine.execute(SAVED_QUERY, refine=fresh(refine))
         expected = await engine.execute({
             "population": "orders", "time_dimensions": [{"field": "orders.ordered_at", "granularity": "month"}],
             "metrics": [{"metric": "sum(orders.amount)", "alias": "revenue"}, {"metric": "count(orders.*)", "alias": "n"}],
-            "filter": ["orders.status = 'paid'", "orders.region = 'US'"],
+            "filters": ["orders.status = 'paid'", "orders.region = 'US'"],
         })
     assert deprecations(caught) == []
     assert normal(refined)["rows"] == normal(expected)["rows"]
@@ -156,7 +155,7 @@ async def test_rest_runs_a_query_in_ossie_keys(tmp_path: Path) -> None:
     await storage.save_dataset(SlayerDataset.model_validate(shop_orders()))
     resp = TestClient(create_app(storage=storage)).post("/query", json={
         "population": "orders", "dimensions": ["customers.region"],
-        "metrics": [{"metric": "sum(orders.amount)", "alias": "total"}], "filter": ["orders.amount > 0"],
+        "metrics": [{"metric": "sum(orders.amount)", "alias": "total"}], "filters": ["orders.amount > 0"],
         "order": [{"field": "total", "direction": "desc"}],
     })
     assert resp.status_code == 200, resp.text

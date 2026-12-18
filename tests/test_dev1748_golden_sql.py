@@ -176,7 +176,7 @@ def _cases() -> dict:
         "cross_model/rerooted_with_a_row_filter": _q(
             dimensions=["customers.regions.name"],
             metrics=[{"metric": "last(customers.spend)", "alias": "l"}],
-            filter=["customers.tier == 'gold'"],
+            filters=["customers.tier == 'gold'"],
         ),
         # --- composition ---
         "composite/arithmetic_of_two_ranked": _q(
@@ -201,7 +201,7 @@ def _cases() -> dict:
         # --- filters and ordering that TARGET the ranked metric ---
         "route/having_on_ranked": _q(
             dimensions=["orders.status"], metrics=last,
-            filter=[f"last(orders.amount) > {BIG_AMOUNT_THRESHOLD}"],
+            filters=[f"last(orders.amount) > {BIG_AMOUNT_THRESHOLD}"],
         ),
         "route/order_by_projected_ranked": _q(
             dimensions=["orders.status"], metrics=last,
@@ -214,11 +214,11 @@ def _cases() -> dict:
         ),
         "route/row_filter_and_ranked": _q(
             dimensions=["orders.status"], metrics=last,
-            filter=["orders.status != 'paid'"],
+            filters=["orders.status != 'paid'"],
         ),
         "route/joined_row_filter_and_ranked": _q(
             dimensions=["orders.status"], metrics=last,
-            filter=["customers.tier == 'gold'"],
+            filters=["customers.tier == 'gold'"],
         ),
         "route/pagination": _q(
             dimensions=["orders.status"], metrics=last,

@@ -682,7 +682,7 @@ class TestCrossingInputsAndFanout:
         change which row is newest."""
         rows = await _rows(
             engine, dimensions=["orders.status"],
-            filter=["order_tags.name == 'rush'"],
+            filters=["order_tags.name == 'rush'"],
             metrics=[
                 {"metric": "last(orders.amount)", "alias": "l"},
                 {"metric": "sum(orders.amount)", "alias": "s"},
@@ -812,7 +812,7 @@ class TestFilteringAndOrderingOnARankedMeasure:
         rows = await _rows(
             engine, dimensions=["orders.status"],
             metrics=[{"metric": "last(orders.amount)", "alias": "l"}],
-            filter=[f"last(orders.amount) > {BIG_AMOUNT_THRESHOLD + 10}"],
+            filters=[f"last(orders.amount) > {BIG_AMOUNT_THRESHOLD + 10}"],
         )
         assert by_group(rows, key="orders.status", value="l") == {
             None: NULL_STATUS_LAST,

@@ -120,7 +120,7 @@ class TestPushedFilterInformational:
             _warnings.simplefilter("always")
             resp = await engine.execute(SlayerQuery(
                 population="orders", dimensions=["customers.tier"],
-                metrics=[CM], filter=["orders.channel = 'app'"],
+                metrics=[CM], filters=["orders.channel = 'app'"],
                 to_many_handling=mode))
         (info,) = pushed_filter_infos(resp)
         assert "channel" in info.human_message() or "channel" in str(

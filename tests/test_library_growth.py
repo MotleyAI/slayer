@@ -67,11 +67,14 @@ OSSIE_NAMES = frozenset({
 })
 #: Date-part words with no function form; a stored aggregation of the name keeps working.
 PART_ONLY_NAMES = frozenset({"millisecond", "dayofweek"})
+#: Built-in aggregations reserved after ``PINNED`` that a model's own aggregation of the name shadows.
+SHADOWABLE_AGGREGATIONS = frozenset({"array_agg"})
 
 #: A newly reserved name outside ``SHADOWABLE`` → the ``(entity, source_version)`` migration that renames it in stores.
 MIGRATED: dict[str, tuple[str, int]] = {
     "agg": ("SlayerModel", 18),
     **dict.fromkeys(("sum_distinct", "avg_distinct", "percentile_disc", "percentile_approx"), ("SlayerModel", 31)),
+    "metric": ("SlayerModel", 32),
 }
 
 
@@ -93,6 +96,8 @@ def unpinned(
         if vocabulary in SHADOWABLE:
             continue
         for name in sorted(names - pinned.get(vocabulary, frozenset())):
+            if vocabulary == "aggregations" and name in SHADOWABLE_AGGREGATIONS:
+                continue
             if migrated.get(name) not in migrations._REGISTRY:
                 out.append(f"{vocabulary}:{name}")
     return out
@@ -188,11 +193,11 @@ class TestRenameGates:
         assert initial_gate_findings(reserved=reserved_granularity_names(), gates=granularity_rename.RENAME_GATES) == []
 
     def test_a_stepped_later_reservation_keeps_the_initial_gates(self) -> None:
-        reserved, gates = _with("new_window", {"SlayerModel": 33, "SlayerQuery": 21, "Memory": 16})
+        reserved, gates = _with("new_window", {"SlayerModel": 34, "SlayerQuery": 22, "Memory": 17})
         assert initial_gate_findings(reserved=reserved, gates=gates) == []
 
     def test_a_changed_initial_gate_is_caught(self) -> None:
-        reserved, gates = _with("left", {"SlayerModel": 33, "SlayerQuery": 21, "Memory": 16})
+        reserved, gates = _with("left", {"SlayerModel": 34, "SlayerQuery": 22, "Memory": 17})
         assert initial_gate_findings(reserved=reserved, gates=gates) == ["left"]
 
     @pytest.mark.parametrize("name", ["new_window", "new_fn"], ids=["transform", "function"])
@@ -209,16 +214,16 @@ class TestRenameGates:
         assert gate_findings(reserved=reserved, gates=gates) == ["new_window"]
 
     def test_a_stepped_gate_passes(self) -> None:
-        reserved, gates = _with("new_window", {"SlayerModel": 33, "SlayerQuery": 21, "Memory": 16})
+        reserved, gates = _with("new_window", {"SlayerModel": 36, "SlayerQuery": 25, "Memory": 19})
         assert gate_findings(reserved=reserved, gates=gates) == []
 
     @pytest.mark.parametrize(("second", "caught"), [
-        ({"SlayerModel": 34, "SlayerQuery": 21, "Memory": 17}, ["new_a", "new_b"]),
-        ({"SlayerModel": 34, "SlayerQuery": 22, "Memory": 17}, []),
-        ({"SlayerModel": 33, "SlayerQuery": 21, "Memory": 16}, []),
+        ({"SlayerModel": 37, "SlayerQuery": 25, "Memory": 20}, ["new_a", "new_b"]),
+        ({"SlayerModel": 37, "SlayerQuery": 26, "Memory": 20}, []),
+        ({"SlayerModel": 36, "SlayerQuery": 25, "Memory": 19}, []),
     ], ids=["not-stepped", "stepped", "same-release"])
     def test_later_gates_step_each_other(self, second: dict[str, int], caught: list[str]) -> None:
-        reserved, gates = _with("new_a", {"SlayerModel": 33, "SlayerQuery": 21, "Memory": 16})
+        reserved, gates = _with("new_a", {"SlayerModel": 36, "SlayerQuery": 25, "Memory": 19})
         gates = {**gates, "new_b": second}
         assert gate_findings(reserved=reserved | {"new_b"}, gates=gates) == caught
 

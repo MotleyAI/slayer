@@ -53,14 +53,14 @@ def _store(base: Path, ds: DatasourceConfig) -> str:
     storage = YAMLStorage(base_dir=str(base))
     run_sync(storage.save_datasource(ds))
     run_sync(storage.save_dataset(SlayerDataset(
-        name="customers", sql_table="customers", data_source=ds.name,
-        fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
-                 DatasetField(name="region", expression="region", datatype=DataType.STRING)],
+        name="customers", source="customers", data_source=ds.name,
+        fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
+                 DatasetField(name="region", expression="region", datatype=DataType.STRING)], primary_key=['id'],
     )))
     run_sync(storage.save_dataset(SlayerDataset(
-        name="orders", sql_table="orders", data_source=ds.name,
-        fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
-                 DatasetField(name="customer_id", expression="customer_id", datatype=DataType.INTEGER)],
+        name="orders", source="orders", data_source=ds.name,
+        fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
+                 DatasetField(name="customer_id", expression="customer_id", datatype=DataType.INTEGER)], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
     )))
     return str(base)

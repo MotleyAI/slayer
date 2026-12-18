@@ -13,6 +13,8 @@ Schema (per ``tests/test_search_index.py``):
 * ``text`` — analyzed with tantivy's ``en_stem`` (Porter stemmer + default
   tokenizer, splits on punctuation including ``.`` and ``_``). Holds the
   rendered text from ``slayer.search.render``.
+* ``synonyms`` — analyzed like ``text``: the entity's ``ai_context`` synonyms,
+  searched with ``text`` and boosted by ``SYNONYM_BOOST``.
 
 The index is rebuilt fresh per ``search`` call (no persistence in v1).
 """
@@ -27,10 +29,15 @@ from slayer.core.models import SlayerDataset
 from slayer.memories.models import Memory
 from slayer.ontology.use import Annotations
 from slayer.search.render import (
+    RenderedEntity,
     collect_dataset_entity_pairs,
     render_datasource_pair,
     render_memory_text,
 )
+
+#: The fields a lexical question is parsed against, and the weight of a synonym match over a text match.
+LEXICAL_FIELDS = ["text", "synonyms"]
+SYNONYM_BOOST = 3.0
 
 
 # ---------------------------------------------------------------------------
@@ -62,6 +69,7 @@ def _build_schema() -> tantivy.Schema:
     builder.add_text_field("kind", stored=True, tokenizer_name="raw")
     builder.add_text_field("canonical", stored=True, tokenizer_name="raw")
     builder.add_text_field("text", stored=True, tokenizer_name="en_stem")
+    builder.add_text_field("synonyms", stored=False, tokenizer_name="en_stem")
     return builder.build()
 
 
@@ -72,12 +80,15 @@ def _add_doc(
     kind: str,
     canonical: str,
     text: str,
+    synonyms: list[str] | None = None,
 ) -> None:
     doc = tantivy.Document()
     doc.add_text("id", doc_id)
     doc.add_text("kind", kind)
     doc.add_text("canonical", canonical)
     doc.add_text("text", text)
+    for synonym in synonyms or []:
+        doc.add_text("synonyms", synonym)
     writer.add_document(doc)
 
 
@@ -127,6 +138,8 @@ class Corpus(BaseModel):
     canonical_to_text: dict[str, str]
     canonical_to_kind: dict[str, str]
     canonical_to_description: dict[str, str | None] = {}
+    #: Each entity's ``ai_context`` instructions, surfaced as ``SearchHit.instructions``.
+    canonical_to_instructions: dict[str, str | None] = {}
 
 
 def _collect_render_pairs(
@@ -136,18 +149,10 @@ def _collect_render_pairs(
     datasources: list[str],
     datasource_descriptions: dict[str, str | None] | None = None,
     concepts: dict[str, Annotations] | None = None,
-) -> list[tuple[str, str, str, str | None]]:
-    """Return ``[(canonical_id, kind, rendered_text, description), ...]``
-    for every doc that goes into the index. Routes through the unified
-    dispatch helpers in ``slayer.search.render`` (DEV-1513). Hidden
-    datasets and hidden fields are skipped inside the helpers.
-
-    DEV-1549: the fourth tuple element carries the entity's structured
-    ``description`` field (``None`` when absent) so callers can build a
-    ``canonical_id → description`` map symmetrical to the existing
-    canonical-text map.
-    """
-    out: list[tuple[str, str, str, str | None]] = []
+) -> list[RenderedEntity]:
+    """Every doc that goes into the index, through the unified dispatch helpers in ``slayer.search.render``. Hidden
+    datasets and hidden fields are skipped inside the helpers."""
+    out: list[RenderedEntity] = []
     datasets_by_ds: dict[str, list[SlayerDataset]] = {}
     for m in visible_datasets:
         datasets_by_ds.setdefault(m.data_source, []).append(m)
@@ -158,19 +163,15 @@ def _collect_render_pairs(
             datasets=datasets_by_ds.get(ds, []),
             description=descriptions.get(ds),
         )
-        out.append((pair.canonical_id, pair.kind, pair.text, pair.description))
+        out.append(pair)
     for dataset in visible_datasets:
-        for re in collect_dataset_entity_pairs(dataset=dataset, concepts=(concepts or {}).get(dataset.data_source)):
-            out.append((re.canonical_id, re.kind, re.text, re.description))
+        out.extend(collect_dataset_entity_pairs(dataset=dataset, concepts=(concepts or {}).get(dataset.data_source)))
     for memory in memories:
         # Memories surface ``Memory.description`` directly so the search
         # service can flip on compact rendering without re-loading the
         # memory.
-        out.append((
-            f"memory:{memory.id}", "memory",
-            render_memory_text(memory=memory),
-            memory.description,
-        ))
+        out.append(RenderedEntity(canonical_id=f"memory:{memory.id}", kind="memory",
+                                  text=render_memory_text(memory=memory), description=memory.description))
     return out
 
 
@@ -180,7 +181,7 @@ def build_in_memory_corpus(
     datasets: list[SlayerDataset],
     datasources: list[str],
     datasource_descriptions: dict[str, str | None] | None = None,
-    extra_pairs: list[tuple[str, str, str, str | None]] | None = None,
+    extra_pairs: list[RenderedEntity] | None = None,
     concepts: dict[str, Annotations] | None = None,
 ) -> Corpus:
     """Build the index AND the parallel canonical lookup maps in one walk.
@@ -217,7 +218,9 @@ def build_in_memory_corpus(
     canonical_to_text: dict[str, str] = {}
     canonical_to_kind: dict[str, str] = {}
     canonical_to_description: dict[str, str | None] = {}
-    for canonical, kind, text, description in pairs:
+    canonical_to_instructions: dict[str, str | None] = {}
+    for pair in pairs:
+        canonical, kind, text = pair.canonical_id, pair.kind, pair.text
         # Memory docs use ``id="memory:<int>"`` and ``canonical="<int>"``
         # to match the DEV-1375 tantivy schema; entity docs use the same
         # canonical string for both ``id`` and ``canonical`` fields.
@@ -230,11 +233,12 @@ def build_in_memory_corpus(
         else:
             _add_doc(
                 writer=writer, doc_id=canonical, kind=kind,
-                canonical=canonical, text=text,
+                canonical=canonical, text=text, synonyms=pair.synonyms,
             )
         canonical_to_text[canonical] = text
         canonical_to_kind[canonical] = kind
-        canonical_to_description[canonical] = description
+        canonical_to_description[canonical] = pair.description
+        canonical_to_instructions[canonical] = pair.instructions
 
     writer.commit()
     index.reload()
@@ -243,6 +247,7 @@ def build_in_memory_corpus(
         canonical_to_text=canonical_to_text,
         canonical_to_kind=canonical_to_kind,
         canonical_to_description=canonical_to_description,
+        canonical_to_instructions=canonical_to_instructions,
     )
 
 
@@ -282,6 +287,7 @@ def search_index(
     question: str,
     limit: int = 20,
     fields: list[str] | None = None,
+    field_boosts: dict[str, float] | None = None,
     kind_filter: str | None = None,
     exclude_kind: str | None = None,
 ) -> list[IndexHit]:
@@ -294,6 +300,7 @@ def search_index(
         limit: Max hits to return.
         fields: Which schema fields to query against (default: ``["text"]``).
             Pass ``["canonical"]`` for an exact-match canonical lookup.
+        field_boosts: Per-field weights of a match (e.g. ``{"synonyms": SYNONYM_BOOST}``).
         kind_filter: When set, restrict results to docs whose ``kind``
             field exactly equals this value (e.g. ``"memory"``,
             ``"dataset"``). Combined with the text query via ``Must``.
@@ -316,7 +323,7 @@ def search_index(
     if fields is None:
         fields = ["text"]
     try:
-        query = index.parse_query(question, fields)
+        query = index.parse_query(question, fields, field_boosts or {})
     except (ValueError, RuntimeError):
         return []
     query = _apply_kind_filter(

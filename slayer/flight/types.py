@@ -1,4 +1,4 @@
-"""Arrow type-mapping for the Flight SQL facade (DEV-1390 §5.3).
+"""Arrow type-mapping for the Flight SQL facade.
 
 The pyarrow-bound half of the facade type system. The pyarrow-free half
 (``SUPPORTED_DATATYPES`` + ``datatype_to_jdbc``) lives in
@@ -26,9 +26,13 @@ from slayer.core.enums import DataType, TypeKind
 from slayer.facade.datatypes import SUPPORTED_DATATYPES, datatype_to_jdbc
 from slayer.facade.rows import RowBatch
 
+#: The fixed decimal a ``Decimal`` column travels as.
+DECIMAL_PRECISION, DECIMAL_SCALE = 38, 9
+
 _KIND_TO_ARROW: dict[TypeKind, pa.DataType] = {
     TypeKind.TEXT: pa.utf8(),
     TypeKind.INT: pa.int64(),
+    TypeKind.DECIMAL: pa.decimal128(DECIMAL_PRECISION, DECIMAL_SCALE),
     TypeKind.DOUBLE: pa.float64(),
     TypeKind.BOOLEAN: pa.bool_(),
     TypeKind.DATE: pa.date32(),
@@ -62,7 +66,9 @@ def arrow_to_datatype(at: pa.DataType) -> DataType | None:
         return DataType.STRING
     if pa.types.is_integer(at):
         return DataType.INTEGER
-    if pa.types.is_floating(at) or pa.types.is_decimal(at):
+    if pa.types.is_decimal(at):
+        return DataType.DECIMAL
+    if pa.types.is_floating(at):
         return DataType.FLOAT
     if pa.types.is_boolean(at):
         return DataType.BOOLEAN
@@ -88,6 +94,8 @@ def row_batch_to_arrow(batch: RowBatch) -> pa.Table:
 
 
 __all__ = [
+    "DECIMAL_PRECISION",
+    "DECIMAL_SCALE",
     "SUPPORTED_DATATYPES",
     "arrow_to_datatype",
     "datatype_to_arrow",

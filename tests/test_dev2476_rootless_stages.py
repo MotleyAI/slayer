@@ -10,6 +10,8 @@ from typing import Any
 
 import pytest
 
+from slayer.core.errors import PopulationErrorReason, PopulationInferenceError
+from slayer.engine.stage_ordering import USER_STAGE_PREFIX
 from tests._dev1866_fixtures import make_chain_exec_engine
 from tests._dev2476_fixtures import (
     BACKENDS, FLIGHT_CARRIER, dim, extended, flights_engine, link, metric, rows_of, run, table,
@@ -65,8 +67,8 @@ async def test_a_stage_no_item_anchors_at_is_never_a_candidate(tmp_path: Path, b
 
 async def test_a_stage_reached_by_the_edge_it_inherits_anchors_the_rows(backend: str) -> None:
     """A sibling stage passing ``customer_id`` through inherits ``orders → customers``, so it determines both
-    dimensions."""
-    stage = {"name": "s1", "population": "orders", "dimensions": ["orders.customer_id"],
+    dimensions; ``id`` in its grain keeps that edge many-to-one."""
+    stage = {"name": "s1", "population": "orders", "dimensions": ["orders.customer_id", "orders.id"],
              "metrics": [metric("sum(orders.amount)", "total")]}
     dimensions = ["s1.customer_id", "customers.region"]
     async for engine in make_chain_exec_engine(backend):
@@ -74,6 +76,20 @@ async def test_a_stage_reached_by_the_edge_it_inherits_anchors_the_rows(backend:
         named = await run(engine, [stage, {"population": "s1", "dimensions": dimensions}], data_source=None)
         assert (inferred.population, inferred.population_inferred) == ("s1", True)
         assert table(inferred.data) == table(named.data) != []
+
+
+async def test_a_sibling_grouped_by_an_edges_key_ties_with_its_target(backend: str) -> None:
+    """Spec scenario: A sibling grouped by an edge's key ties with its target."""
+    stage = {"name": "s1", "population": "orders", "dimensions": ["orders.customer_id"],
+             "metrics": [metric("sum(orders.amount)", "total")]}
+    dimensions = ["s1.customer_id", "customers.region"]
+    async for engine in make_chain_exec_engine(backend):
+        with pytest.raises(PopulationInferenceError) as refused:
+            await run(engine, [stage, {"dimensions": dimensions}], data_source=None)
+        assert refused.value.reason is PopulationErrorReason.TIE
+        assert sorted(c.removeprefix(USER_STAGE_PREFIX) for c in refused.value.candidates) == ["customers", "s1"]
+        named = await run(engine, [stage, {"population": "s1", "dimensions": dimensions}], data_source=None)
+        assert table(named.data) != []
 
 
 async def test_a_product_names_the_stage_as_written(backend: str) -> None:

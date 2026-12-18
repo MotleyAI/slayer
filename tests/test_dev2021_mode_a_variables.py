@@ -67,15 +67,16 @@ _BASE_FIELDS = (
 
 
 def _fields(*extra: DatasetField) -> list[DatasetField]:
-    return [DatasetField(name=n, datatype=t, primary_key=n == "id") for n, t in _BASE_FIELDS] + list(extra)
+    return [DatasetField(name=n, datatype=t) for n, t in _BASE_FIELDS] + list(extra)
 
 
 def _table_dataset(*, filters: list[str] | None = None, extra: tuple[DatasetField, ...] = (), name: str = "orders") -> SlayerDataset:
-    return SlayerDataset(name=name, sql_table="orders", data_source=DS, filters=filters or [], fields=_fields(*extra))
+    return SlayerDataset(name=name, source="orders", data_source=DS, filters=filters or [], primary_key=["id"],
+                         fields=_fields(*extra))
 
 
 def _sql_dataset(sql: str, *, name: str = "orders_sql") -> SlayerDataset:
-    return SlayerDataset(name=name, sql=sql, data_source=DS, fields=_fields())
+    return SlayerDataset(name=name, source=sql, data_source=DS, primary_key=["id"], fields=_fields())
 
 
 def _query(source: str, expression: str, *, variables: dict[str, Any] | None = None, **extra: Any) -> SlayerQuery:
@@ -194,7 +195,7 @@ class TestLiteralValuesBind:
 
     async def test_a_quote_inside_a_string_literal(self, env: _Env) -> None:
         resp = await env.run(_table_dataset(extra=(_TAGGED,)), SlayerQuery.model_validate({
-            "population": "orders", "dimensions": ["orders.id", "orders.tagged"], "filter": ["orders.id = 1"],
+            "population": "orders", "dimensions": ["orders.id", "orders.tagged"], "filters": ["orders.id = 1"],
             "variables": {"suffix": "O'Brien"},
         }))
         assert [r["orders.tagged"] for r in resp.data] == ["AnnO'Brien"]
@@ -205,7 +206,7 @@ class TestLiteralValuesBind:
         assert await env.value(model, _query("orders", "sum(orders.flagged)", variables={"flag": flag})) == expected
 
     async def test_sql_and_filter_of_one_column_both_bind(self, env: _Env) -> None:
-        both = DatasetField(name="both", expression=ExpressionObject(dialects=[DialectEntry(dialect="DUCKDB", expression="amount * {k}"), DialectEntry(dialect="SQLITE", expression="amount * {k}")]), filter="amount >= {floor}", datatype=DataType.FLOAT)
+        both = DatasetField(name="both", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="DUCKDB", expression="amount * {k}"), DialectEntry(dialect="SQLITE", expression="amount * {k}")]), filter="amount >= {floor}", datatype=DataType.FLOAT)
         model = _table_dataset(extra=(both,))
         assert await env.value(model, _query("orders", "sum(orders.both)", variables={"k": 2, "floor": 25})) == 140
 
@@ -213,11 +214,11 @@ class TestLiteralValuesBind:
 #: (field, dataset) pairs whose placeholder stands in a non-literal position.
 _NON_LITERAL = {
     "model-sql-table": _sql_dataset("SELECT * FROM {table}"),
-    "column-function-name": _table_dataset(extra=(DatasetField(name="c", expression=ExpressionObject(dialects=[DialectEntry(dialect=d, expression="{f}(amount)") for d in ("DUCKDB", "POSTGRES", "SQLITE")]), datatype=DataType.FLOAT),)),
-    "column-quoted-identifier": _table_dataset(extra=(DatasetField(name="c", expression=ExpressionObject(dialects=[DialectEntry(dialect=d, expression='"{c}"') for d in ("DUCKDB", "POSTGRES", "SQLITE")]), datatype=DataType.FLOAT),)),
-    "column-comment": _table_dataset(extra=(DatasetField(name="c", expression=ExpressionObject(dialects=[DialectEntry(dialect=d, expression="amount /* {c} */") for d in ("DUCKDB", "POSTGRES", "SQLITE")]), datatype=DataType.FLOAT),)),
-    "column-type-name": _table_dataset(extra=(DatasetField(name="c", expression=ExpressionObject(dialects=[DialectEntry(dialect=d, expression="CAST(amount AS {t})") for d in ("DUCKDB", "POSTGRES", "SQLITE")]), datatype=DataType.FLOAT),)),
-    "column-partial-in-list": _table_dataset(extra=(DatasetField(name="c", expression=ExpressionObject(dialects=[DialectEntry(dialect=d, expression="status IN ('x', {s})") for d in ("DUCKDB", "POSTGRES", "SQLITE")]), datatype=DataType.BOOLEAN),)),
+    "column-function-name": _table_dataset(extra=(DatasetField(name="c", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect=d, expression="{f}(amount)") for d in ("DUCKDB", "POSTGRES", "SQLITE")]), datatype=DataType.FLOAT),)),
+    "column-quoted-identifier": _table_dataset(extra=(DatasetField(name="c", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect=d, expression='"{c}"') for d in ("DUCKDB", "POSTGRES", "SQLITE")]), datatype=DataType.FLOAT),)),
+    "column-comment": _table_dataset(extra=(DatasetField(name="c", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect=d, expression="amount /* {c} */") for d in ("DUCKDB", "POSTGRES", "SQLITE")]), datatype=DataType.FLOAT),)),
+    "column-type-name": _table_dataset(extra=(DatasetField(name="c", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect=d, expression="CAST(amount AS {t})") for d in ("DUCKDB", "POSTGRES", "SQLITE")]), datatype=DataType.FLOAT),)),
+    "column-partial-in-list": _table_dataset(extra=(DatasetField(name="c", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect=d, expression="status IN ('x', {s})") for d in ("DUCKDB", "POSTGRES", "SQLITE")]), datatype=DataType.BOOLEAN),)),
 }
 #: A bare slot is a literal position: saved, and refused at query time when its value is no number or boolean.
 _BARE_SLOT = _table_dataset(extra=(DatasetField(name="c", expression="{col} * 2", datatype=DataType.FLOAT),))
@@ -262,7 +263,7 @@ class TestOptionalBlocks:
             await env.engine.execute(query)
 
     async def test_escaped_braces_render_one_brace(self, env: _Env) -> None:
-        tag = DatasetField(name="tag", expression=ExpressionObject(dialects=[DialectEntry(dialect="DUCKDB", expression="'{{x}}' || '{suffix}'"), DialectEntry(dialect="SQLITE", expression="'{{x}}' || '{suffix}'")]), datatype=DataType.STRING)
+        tag = DatasetField(name="tag", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="DUCKDB", expression="'{{x}}' || '{suffix}'"), DialectEntry(dialect="SQLITE", expression="'{{x}}' || '{suffix}'")]), datatype=DataType.STRING)
         resp = await env.run(_table_dataset(extra=(tag,)), SlayerQuery.model_validate({
             "population": "orders", "dimensions": ["orders.tag"], "variables": {"suffix": "!"},
         }))

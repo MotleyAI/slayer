@@ -32,29 +32,29 @@ from slayer.storage.yaml_storage import YAMLStorage
 def _orders(data_source: str, *, sql_table: str = "orders_t", relationships: list[DatasetRelationship] | None = None) -> SlayerDataset:
     return SlayerDataset(
         name="orders",
-        sql_table=sql_table,
+        source=sql_table,
         data_source=data_source,
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=relationships or [],
     )
 
 
 def _customers(data_source: str, *, sql_table: str = "customers_t", with_revenue: bool = False) -> SlayerDataset:
     cols = [
-        DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+        DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
         DatasetField(name="region", expression="region", datatype=DataType.STRING),
     ]
     if with_revenue:
         cols.append(DatasetField(name="revenue", expression="revenue", datatype=DataType.FLOAT))
     return SlayerDataset(
         name="customers",
-        sql_table=sql_table,
+        source=sql_table,
         data_source=data_source,
-        fields=cols,
+        fields=cols, primary_key=['id'],
     )
 
 

@@ -153,8 +153,8 @@ class RelationSnapshot:
     async def extended(self, *, dataset: CatalogDataset, extension: dict[str, Any]) -> CatalogDataset:
         return await self.base.extended(dataset=dataset, extension=extension)
 
-    def stage_columns(self, query: dict[str, Any]) -> list[str]:
-        return self.base.stage_columns(query)
+    def stage_columns(self, query: dict[str, Any], *, stages: list[dict[str, Any]]) -> list[str]:
+        return self.base.stage_columns(query, stages=stages)
 
     async def bare_data_source(self, name: str) -> str | None:
         return await self.base.bare_data_source(name)
@@ -210,7 +210,7 @@ def _table(dataset: CatalogDataset, *, listed: set[tuple[str, str]]) -> FacadeTa
                           primary_key=keyed and f.primary_key)
               for f in dataset.listed if not f.hidden]
     measures = [FacadeField(name=m.name, data_type=_typed(m.datatype), description=m.description, label=m.label,
-                            measure=True) for m in dataset.measures]
+                            measure=True) for m in dataset.measures if not m.hidden]
     relationships = [
         FacadeRelationship(name=r.name, target_schema=r.model, target_table=r.to,
                            column_pairs=list(zip(r.from_columns, r.to_columns)),

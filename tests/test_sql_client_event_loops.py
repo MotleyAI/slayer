@@ -121,8 +121,8 @@ async def test_query_engine_execute_sync_inside_a_running_loop(pg_ds: Datasource
     storage = YAMLStorage(base_dir=str(tmp_path / "store"))
     await storage.save_datasource(pg_ds)
     await storage.save_dataset(SlayerDataset(
-        name="orders", data_source=pg_ds.name, sql_table="orders",
-        fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True)],
+        name="orders", data_source=pg_ds.name, source="orders",
+        fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER)], primary_key=['id'],
     ), _validate=False)
     engine = SlayerQueryEngine(storage=storage)
     query = SlayerQuery.model_validate({"population": "orders", "metrics": ["count(orders.*)"]})

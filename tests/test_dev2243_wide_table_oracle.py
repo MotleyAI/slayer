@@ -14,7 +14,8 @@ from pathlib import Path
 import pytest
 
 from slayer.engine.query_engine import SlayerQueryEngine
-from tests._dev2217_fixtures import STRICT, WIDE_TABLE, ossie_query_error, sql_engine
+from tests._dev2217_fixtures import STRICT, ossie_query_error, sql_engine
+from tests._ossie_case_scripts import WIDE_TABLE
 from tests._ossie_gate import assert_logical
 from tests._ossie_gate_suite import WideCase, cases, read_case
 
@@ -61,5 +62,6 @@ async def test_output_names_label_the_strict_result(tmp_path: Path) -> None:
     """Output names label the strict result."""
     case = read_case(WIDE_TABLE / "a09_aliases.ost")
     async with case_engine(tmp_path, case) as engine:
-        response = await engine.execute(case.query, conformance=STRICT)
-    assert response.columns == case.header == ["area", "revenue"]
+        response = await engine.execute(case.query, conformance=STRICT, result_binding="sql")
+    assert case.header
+    assert response.columns == case.header

@@ -67,7 +67,7 @@ class TestPushedFilterEntryIdentity:
         _, engine = exec_backend
         resp = await engine.execute(q(
             dimensions=["customers.tier"], metrics=[M, CM, POP],
-            filter=[_EXCLUDED_APP],
+            filters=[_EXCLUDED_APP],
         ))
         assert sorted((w.metric, w.filter_text) for w in pushed_filter_infos(resp)) == [
             ("cm", _EXCLUDED_APP), ("pop", _EXCLUDED_APP),
@@ -81,7 +81,7 @@ class TestPushedFilterEntryIdentity:
         resp = await engine.execute(q(
             dimensions=[{"field": SPEND_BAND, "alias": "sband"}],
             metrics=[M, CM],
-            filter=[_EXCLUDED_APP],
+            filters=[_EXCLUDED_APP],
         ))
         pushed = pushed_filter_infos(resp)
         assert {w.filter_text for w in pushed} == {_EXCLUDED_APP}
@@ -107,7 +107,7 @@ class TestPushedFilterEntryIdentity:
                 "alias": "pband",
             }],
             metrics=[M],
-            filter=["customers.tier = 'gold' OR customers.regions.name = '__none__'"],
+            filters=["customers.tier = 'gold' OR customers.regions.name = '__none__'"],
         ))
         (pushed,) = pushed_filter_infos(resp)
         assert "tier" in pushed.filter_text
@@ -125,7 +125,7 @@ class TestBroadcastDedup:
         _, engine = exec_backend
         resp = await engine.execute(q(
             dimensions=["orders.status"], metrics=[M, CM, POP],
-            filter=["sum(customers.spend) > 0"],
+            filters=["sum(customers.spend) > 0"],
             order=[OrderItem.model_validate({"field": "sum(customers.spend)", "direction": "desc"})],
             to_many_handling="broadcast",
         ))

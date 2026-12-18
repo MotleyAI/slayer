@@ -19,6 +19,7 @@ from tests._tier2_connect import NEW_FIELDS, make_pki
 _FIXTURE = Path(__file__).parent / "fixtures" / "stored_datasource_1x_tier2.yaml"
 
 _VERSION_BEFORE = 4
+_CURRENT_VERSION = 6
 
 _EVERY_NEW_FIELD: dict[str, Any] = {
     "catalog": "main", "http_path": "/sql/1", "client_id": "sp-id", "client_secret": "sp-secret",
@@ -43,8 +44,8 @@ def test_the_1x_document_sets_every_new_field() -> None:
     assert set(NEW_FIELDS) <= set(yaml.safe_load(_FIXTURE.read_text()))
 
 
-def test_the_datasource_version_is_unchanged() -> None:
-    assert CURRENT_VERSIONS["DatasourceConfig"] == _VERSION_BEFORE
+def test_the_datasource_version_is_current() -> None:
+    assert CURRENT_VERSIONS["DatasourceConfig"] == _CURRENT_VERSION
 
 
 async def test_a_datasource_round_trips(storage: StorageBackend) -> None:
@@ -57,7 +58,7 @@ async def test_a_datasource_round_trips(storage: StorageBackend) -> None:
     assert {f: getattr(loaded, f) for f in NEW_FIELDS} == _EVERY_NEW_FIELD
     raw = await storage._stored_raw(kind="datasource", data_source=None, name="all_fields")
     assert raw is not None
-    assert raw["version"] == _VERSION_BEFORE
+    assert raw["version"] == _CURRENT_VERSION
     assert {f: raw[f] for f in NEW_FIELDS} == _EVERY_NEW_FIELD
 
 

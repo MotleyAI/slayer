@@ -31,7 +31,7 @@
       "alias": "share"
      }
     ],
-    "filter": [
+    "filters": [
      "status = 'none'"
     ]
    }
