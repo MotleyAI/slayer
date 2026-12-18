@@ -12,7 +12,7 @@ from slayer.core import errors as core_errors
 from slayer.core.formula import _parse_formula
 from slayer.core.keys import FieldKey, TransformKey, ValueKey
 from slayer.core.models import Aggregation, DatasetMetric
-from slayer.core.query import QueryMetric, SlayerQuery
+from slayer.core.query import QueryMetric
 from slayer.core.scope import DatasetScope
 from slayer.core.syntax import parse_expr
 from slayer.engine.binding import bind_expr
@@ -21,6 +21,7 @@ from slayer.sql.naming import derived_key, name_of_key, name_of_parsed
 
 from tests._dev1847_fixtures import (
     _SALES_ROWS_WIDE,
+    chain_q,
     corders_dataset,
     customers_dataset,
     dev1847_datasets,
@@ -276,8 +277,8 @@ class TestEveryPosition:
         assert _by_cell(resp, "sales.saved_rank") == TIE_RANK_ASC_CITY
 
     async def test_saved_metric_read_through_a_join(self, saved_customer_tie_engine):
-        resp = await saved_customer_tie_engine.execute(SlayerQuery(
-            population="corders", dimensions=["customers.region_id"], metrics=["customers.saved_rank"]))
+        resp = await saved_customer_tie_engine.execute(chain_q(
+            dimensions=["customers.region_id"], metrics=["customers.saved_rank"]))
         assert {r["customers.region_id"]: r["customers.saved_rank"] for r in resp.data} == {1: 2, 2: 1}
 
     async def test_order_key(self, engine):

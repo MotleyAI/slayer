@@ -3446,8 +3446,8 @@ def _walk_parsed(node: Any, *, seen: set) -> Iterator[Any]:
 
 def unknown_calls(expr: str | ParsedExpr, *, declared: AbstractSet[str],
                   judged: Callable[[AggCall], bool] = lambda _call: True) -> List[str]:
-    """The names, as written, of ``expr``'s calls SLayer does not know: not built in, a library function, a granularity
-    or in ``declared`` (case-folded), and ``judged``; a text the reader refuses for one names it, else none."""
+    """The names, as written, of ``expr``'s calls SLayer does not know: not built in, a library function, a granularity,
+    a sort item or in ``declared`` (case-folded), and ``judged``; a text the reader refuses for one names it, else none."""
     if isinstance(expr, str):
         try:
             expr = parse_expr(expr)
@@ -3458,7 +3458,7 @@ def unknown_calls(expr: str | ParsedExpr, *, declared: AbstractSet[str],
     return list(dict.fromkeys(
         n.agg for n in walk_parsed(expr) if isinstance(n, AggCall) and n.library_error is None
         and normalize_aggregation_name(n.agg) not in BUILTIN_AGGREGATIONS and n.agg.lower() not in GRANULARITY_NAMES
-        and n.agg.casefold() not in declared and judged(n)))
+        and n.agg.lower() not in SORT_ITEMS and n.agg.casefold() not in declared and judged(n)))
 
 
 def unknown_calls_reason(names: Sequence[str]) -> str | None:
