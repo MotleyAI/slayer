@@ -18,14 +18,13 @@ from slayer.core.errors import UnevaluableEntityError
 from slayer.core.models import Aggregation, DatasetMetric, DatasetRelationship, DatasourceConfig
 from slayer.core.ossie_expression import OSIExpression
 from slayer.engine.query_engine import SlayerQueryEngine
-from slayer.mcp.server import create_mcp_server
 from slayer.sql.ossie_dialects import expression_digest, source_digest
 from tests._dataset_access_fixtures import mcp_text
 from tests._dev2243_fixtures import (
     DS, dataset, document_engine, document_text, field, importer_module, make_storage, metric, relationship,
     store_document,
 )
-from tests._mcp_results import text_blocks
+from tests._dev2394_fixtures import mcp_reply, stored_text
 
 BACKENDS = ("sqlite", "duckdb")
 DOC = "shop_doc"
@@ -95,24 +94,6 @@ async def inline_total(engine: SlayerQueryEngine) -> float:
     resp = await engine.execute({"population": "orders", "metrics": [{"metric": "sum(orders.amount)", "alias": "v"}]})
     [row] = resp.data
     return float(row["v"])
-
-
-async def stored_text(engine: SlayerQueryEngine) -> str:
-    text = await engine.storage.get_semantic_model_text(name=DOC, data_source=DS)
-    assert text is not None
-    return text
-
-
-async def mcp_reply(engine: SlayerQueryEngine, tool: str, **arguments: Any) -> str:
-    """One MCP ``tool`` call: its text, or the raised error's text."""
-    server = create_mcp_server(storage=engine.storage, _seed_help=False)
-    try:
-        blocks = text_blocks(await server.call_tool(name=tool, arguments=arguments))
-        return getattr(next(iter(blocks)), "text")
-    except Exception as exc:  # noqa: BLE001 — the refusal text is the assertion subject
-        return f"{type(exc).__name__}: {exc}"
-    finally:
-        await getattr(server, "_slayer_engine").aclose()
 
 
 def assert_refused(reply: str, *, name: str, reason: str = REASON) -> None:
@@ -297,11 +278,11 @@ async def test_a_dataset_tool_refuses_a_metric_calling_a_function_slayer_does_no
         backend: str, edit: str) -> None:
     """Spec scenario: Saving a metric calling a function SLayer does not know is refused (tool)."""
     async with document_engine(backend=backend, documents=(seeded_doc(backend, edit),)) as engine:
-        before = await stored_text(engine)
-        reply = await mcp_reply(engine, "edit_dataset", dataset_name="orders", data_source=DS,
+        before = await stored_text(engine, DOC)
+        reply = await mcp_reply(engine.storage,"edit_dataset", dataset_name="orders", data_source=DS,
                                 metrics=[{"name": "unk", "expression": "foo(amount)"}])
         assert_refused(reply, name="unk")
-        assert await stored_text(engine) == before
+        assert await stored_text(engine, DOC) == before
 
 
 @pytest.mark.parametrize("edit", EDITS)
@@ -310,14 +291,14 @@ async def test_the_storage_dataset_save_refuses_a_metric_calling_a_function_slay
         backend: str, edit: str) -> None:
     """Spec scenario: Saving a metric calling a function SLayer does not know is refused (storage)."""
     async with document_engine(backend=backend, documents=(seeded_doc(backend, edit),)) as engine:
-        before = await stored_text(engine)
+        before = await stored_text(engine, DOC)
         orders = await engine.storage.get_dataset("orders", data_source=DS)
         assert orders is not None
         saved = orders.model_copy(update={"metrics": [DatasetMetric(name="unk", expression="foo(amount)")]})
         with pytest.raises(UnevaluableEntityError, match="unk") as info:
             await engine.storage.save_dataset(saved)
         assert info.value.reason == REASON
-        assert await stored_text(engine) == before
+        assert await stored_text(engine, DOC) == before
 
 
 @pytest.mark.parametrize("edit", EDITS)
@@ -325,14 +306,14 @@ async def test_the_storage_dataset_save_refuses_a_metric_calling_a_function_slay
 async def test_the_engine_dataset_save_refuses_a_metric_calling_a_function_slayer_does_not_know(
         backend: str, edit: str) -> None:
     async with document_engine(backend=backend, documents=(seeded_doc(backend, edit),)) as engine:
-        before = await stored_text(engine)
+        before = await stored_text(engine, DOC)
         orders = await engine.storage.get_dataset("orders", data_source=DS)
         assert orders is not None
         saved = orders.model_copy(update={"metrics": [DatasetMetric(name="unk", expression="SUM(foo(amount))")]})
         with pytest.raises(UnevaluableEntityError, match="unk") as info:
             await engine.save_dataset(saved)
         assert info.value.reason == REASON
-        assert await stored_text(engine) == before
+        assert await stored_text(engine, DOC) == before
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -340,10 +321,10 @@ async def test_an_unrelated_edit_keeps_a_metric_calling_a_function_slayer_does_n
     """Spec scenario: An unrelated edit keeps a metric calling a function SLayer does not know."""
     doc = shop_doc(backend, orders_metrics=[metric("unk", "foo(amount)")])
     async with document_engine(backend=backend, documents=(doc,)) as engine:
-        before = await stored_text(engine)
-        reply = await mcp_reply(engine, "edit_dataset", dataset_name="orders", data_source=DS,
+        before = await stored_text(engine, DOC)
+        reply = await mcp_reply(engine.storage,"edit_dataset", dataset_name="orders", data_source=DS,
                                 fields=[{"name": "order_id", "description": "The order key."}])
-        after = await stored_text(engine)
+        after = await stored_text(engine, DOC)
     assert "Error" not in reply, reply
     assert orders_metric_entry(after, "unk") == orders_metric_entry(before, "unk")
 
@@ -368,8 +349,8 @@ async def test_a_model_metric_calling_a_function_slayer_does_not_know_is_refused
         backend: str, edit: str, name: str, expression: str) -> None:
     """Spec scenario: A metric calling a function SLayer does not know is refused at save."""
     async with document_engine(backend=backend, documents=(seeded_doc(backend, edit),)) as engine:
-        before = await stored_text(engine)
-        reply = await mcp_reply(engine, "edit_semantic_model", name=DOC, data_source=DS,
+        before = await stored_text(engine, DOC)
+        reply = await mcp_reply(engine.storage,"edit_semantic_model", name=DOC, data_source=DS,
                                 metrics=[metric(name, expression)])
         assert_refused(reply, name=name)
-        assert await stored_text(engine) == before
+        assert await stored_text(engine, DOC) == before
