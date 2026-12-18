@@ -1,14 +1,18 @@
 ## ADDED Requirements
 
 ### Requirement: A MotherDuck datasource behaves as a DuckDB datasource
-Every requirement that states what SLayer does on DuckDB SHALL hold on a `motherduck` datasource: the same queries
-SHALL plan, the same SQL SHALL run, and the same rows SHALL return with the same logical types, save these
-differences, which SHALL be the only ones:
+Every requirement that states what SLayer plans, emits, returns, types or ingests on DuckDB SHALL hold on a
+`motherduck` datasource: the same queries SHALL plan, and the same rows SHALL return with the same logical types, save
+these differences, which SHALL be the only ones:
 
 - the statement timeout is enforced by the client, and each statement runs in a transaction that begins read-only,
   as this spec states for `motherduck`;
-- a function or construct MotherDuck's server cannot run SHALL fail at plan time with a typed error naming it and the
-  database, and SHALL be listed per function in the database support documentation.
+- a function or construct MotherDuck's server cannot run as DuckDB's SQL SHALL be translated by MotherDuck's dialect
+  where a translation returns DuckDB's result, and otherwise SHALL fail at plan time with a typed error naming it and
+  the database, listed per function in the database support documentation.
+
+How a `motherduck` datasource connects, and what its connections may do, are this spec's `motherduck` requirements;
+the DuckDB requirements on local database files and in-memory databases SHALL NOT apply to it.
 
 A value MotherDuck's endpoint sends in another form than in-process DuckDB returns it (a STRUCT, MAP or nested list
 sent as text) SHALL be read as the value DuckDB returns.
@@ -32,6 +36,15 @@ sent as text) SHALL be read as the value DuckDB returns.
 #### Scenario: A nested list reads as a list
 - **WHEN** a query returns a list of lists on a `motherduck` datasource
 - **THEN** the cell is the list of lists DuckDB returns, not its text
+
+#### Scenario: An exact decimal quotient returns DuckDB's decimal
+- **WHEN** the exact-decimal scenarios (a decimal sum, a constant factor, a rounded and a truncated quotient with its
+  tie and near-tie) run on a `motherduck` datasource
+- **THEN** each returns the decimal DuckDB returns, never a float
+
+#### Scenario: ARRAY_AGG keeps its NULL elements
+- **WHEN** the `ARRAY_AGG` checks run on a `motherduck` datasource
+- **THEN** each returns the list DuckDB returns, NULL elements included
 
 #### Scenario: Ingestion matches DuckDB
 - **WHEN** a MotherDuck database holding tables with a primary key, a foreign key, list columns and comments is
