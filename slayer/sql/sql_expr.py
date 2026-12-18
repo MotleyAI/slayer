@@ -34,8 +34,6 @@ from typing import Optional
 import sqlglot
 from sqlglot import exp
 
-from slayer.core.names import text_words
-from slayer.core.minting import mint
 from slayer.core.enums import DataType
 from slayer.sql.dialects import get_dialect
 from slayer.sql.dialects.base import cast_target, cast_type_of
@@ -52,17 +50,17 @@ __all__ = [
 def _parse_inner(text: str, *, dialect: Optional[str]) -> exp.Expression:
     """Parse ``text`` as a scalar expression / predicate.
 
-    Wraps as ``SELECT (<text>) AS _`` before parsing so dialect-specific
+    Wraps as ``SELECT (<text>)`` before parsing so dialect-specific
     keyword conflicts (notably ``REPLACE`` on SQLite / MySQL, which
     sqlglot otherwise falls back to a ``Command`` node) resolve to
     function calls. The wrapper paren is stripped on extraction.
 
     Mirrors the precedent in ``slayer/sql/generator.py`` which uses
-    ``SELECT 1 WHERE ...`` for predicate parsing; the ``SELECT (...) AS _``
+    ``SELECT 1 WHERE ...`` for predicate parsing; the ``SELECT (...)``
     form handles both predicates and expressions uniformly.
     """
     try:
-        select = sqlglot.parse_one(f"SELECT ({text}) AS {mint('inner__', taken=text_words(text))}", dialect=dialect)
+        select = sqlglot.parse_one(f"SELECT ({text})", dialect=dialect)
     except Exception as e:
         raise ValueError(f"Invalid Mode-A SQL expression {text!r}: {e}")
     expressions = select.args.get("expressions") or []

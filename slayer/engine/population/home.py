@@ -12,6 +12,7 @@ from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
 from slayer.core.keys import (
     KeyPath,
+    path_order,
     anchor_token,
     display_token,
     is_framed_path,
@@ -176,7 +177,7 @@ def aggregate_home(
         seed_paths.extend(cg)
     second_order = is_reaggregation_key(agg)
     home = _first_determining(
-        input_paths, seeds=seed_paths, anchor=anchor, order=lambda p: (p != anchor, -len(p), p),
+        input_paths, seeds=seed_paths, anchor=anchor, order=lambda p: (p != anchor, -len(p), path_order(p)),
         host_dataset=host_dataset, datasets_by_name=datasets_by_name, bundle=bundle,
     )
     if home is not None:
@@ -318,7 +319,7 @@ def reads_a_linkage(
     if isinstance(operands, RowExpressionHome) or not operands:
         return False
     leaves = set(source_row_leaves(key))
-    row_paths = sorted({p for leaf, p in operands if leaf in leaves})
+    row_paths = sorted({p for leaf, p in operands if leaf in leaves}, key=path_order)
     if len(row_paths) > 1 and _deepest_determining(row_paths, anchor=source_anchor_path(key),
                                                     host_dataset=host_dataset, bundle=bundle) is None:
         return False
@@ -382,7 +383,7 @@ def _deepest_determining(
     paths: List[Path], *, anchor: Path, host_dataset: SlayerDataset, bundle: ResolvedSourceBundle,
 ) -> Optional[Path]:
     return _first_determining(
-        paths, seeds=paths, anchor=anchor, order=lambda p: (-len(p), p),
+        paths, seeds=paths, anchor=anchor, order=lambda p: (-len(p), path_order(p)),
         host_dataset=host_dataset, datasets_by_name=bundle.datasets_by_name, bundle=bundle,
     )
 

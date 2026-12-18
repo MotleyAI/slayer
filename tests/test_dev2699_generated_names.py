@@ -8,11 +8,16 @@ from __future__ import annotations
 
 import importlib
 import re
+import warnings
 from typing import Any, Callable
 
 import pytest
 
 from slayer.core.enums import DataType
+from slayer.core.keys import Hop
+from slayer.core.warnings import SlayerExtensionFieldInlinedWarning
+from slayer.engine.extensions import QueryScope
+from slayer.storage.extension_fields import inline_extension_fields
 from slayer.core.models import DatasetField, DatasetMetric, SlayerDataset
 from slayer.core.query import SlayerQuery
 from tests._dev2101_fixtures import emit
@@ -225,6 +230,31 @@ async def test_a_field_named_like_the_list_position_reads_its_own_column_on_snow
     sql = await emit(query, dialect="snowflake", datasets=[dataset])
     assert "t.__slayer_position AS" in sql
     assert "INDEX" not in sql.upper()
+
+
+def _inlined(stage: dict[str, Any]) -> list[tuple[str, str | None]]:
+    datasets = {d.name: d for d in [orders_dataset(), customers_dataset()]}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", SlayerExtensionFieldInlinedWarning)
+        [query] = inline_extension_fields([stage], datasets_by_ds={DS: datasets}, data_source=DS, priority=[DS],
+                                          document="d")
+    return [(d.field, d.alias) for d in query.dimensions or []]
+
+
+def test_a_stored_reference_resolved_through_a_generated_hop_keeps_its_written_route(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stage = {"population": "orders", "dimensions": ["orders.customers.dbl"],
+             "extensions": [{"dataset": "customers", "columns": [{"name": "dbl", "sql": "spend * 2"}]}]}
+    written = _inlined(stage)
+    resolve = QueryScope.resolve
+
+    def through_a_hop(self: QueryScope, hops: Any, **kwargs: Any) -> Any:
+        found = resolve(self, hops, **kwargs)
+        return None if found is None else ((Hop(kind="product", target="customers"),), found[1])
+
+    monkeypatch.setattr(QueryScope, "resolve", through_a_hop)
+    assert _inlined(stage) == written
 
 
 #: A stage ``s`` and the sum of its counts.

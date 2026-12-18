@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from pydantic import BaseModel, ConfigDict
 
-from slayer.core.keys import display_token, KeyPath
+from slayer.core.keys import display_token, Hop, KeyPath
 from slayer.core.enums import DataType, stored_datatype
 from slayer.core.errors import AmbiguousReferenceError, UnconvertibleStoredQueryError
 from slayer.core.models import SlayerDataset
@@ -32,6 +32,7 @@ from slayer.core.syntax import (
     Ref,
     canonical_metric_text,
     dotted_quoting,
+    drop_root_hop,
     map_refs,
     onto_path,
     parse_expr,
@@ -201,6 +202,9 @@ class _Stage:
         if resolved is None:
             return None
         path, chain = resolved
+        if any(isinstance(t, Hop) for t in path):
+            # A generated hop has no spelling: the route as written resolves as ``resolve`` did.
+            path = drop_root_hop(rest, dataset.spelling, head_quoted=bool(rest_quoted and rest_quoted[0]))
         owner = chain[-1].to if chain else dataset.name
         name = self._field_named(owner, leaf=leaf, quoted=quoted[-1])
         return ((*prefix, *path), (owner, name)) if name is not None else None
