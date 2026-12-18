@@ -8,27 +8,34 @@ from typing import Any
 import pytest
 import sqlglot
 from sqlglot import exp
+from sqlglot.expressions import Expression
 
 from slayer.core.enums import DataType
 from slayer.core.errors import ScalarArgumentError, UnsupportedServerFunctionError, WindowFunctionError
 from slayer.core.models import DatasetField, SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.sql.dialects import dialect_for_ds_type
+from tests._array_agg_fixtures import body as array_agg_body
+from tests._array_agg_fixtures import orders_dataset as array_agg_orders
 from tests._dev2015_fixtures import DS_GRANULARITIES, TWO_FACTS, spine_datasets, spine_td
 from tests._dev2101_fixtures import emit
 from tests._dev2120_fixtures import emit_lib, lib_query
 from tests._dev2137_fixtures import all_datasets
 from tests._dev2457_fixtures import raw, window_datasets
 from tests._engine_helpers import _engine_generate
+from tests._exact_decimal_fixtures import d as decimal_d
+from tests._exact_decimal_fixtures import emit as decimal_emit
+from tests._exact_decimal_fixtures import m as decimal_m
+from tests._exact_decimal_fixtures import q as decimal_q
 from tests._time_points_fixtures import PinnedClock
 
 FAMILY = ("spark", "databricks")
 GRANULARITIES = ("second", "minute", "hour", "day", "week", "week_sunday", "month", "quarter", "year")
 
 ORDERS = SlayerDataset(
-    name="orders", sql_table="orders", data_source="test",
+    name="orders", source="orders", primary_key=["id"], data_source="test",
     fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        DatasetField(name="id", datatype=DataType.INTEGER),
         DatasetField(name="amount", datatype=DataType.FLOAT),
         DatasetField(name="refunds", datatype=DataType.INTEGER),
         DatasetField(name="status", datatype=DataType.STRING),
@@ -185,12 +192,12 @@ class TestLibrary:
 
     async def test_text_meets_a_number_through_try_cast(self, dialect: str) -> None:
         """Spec: queries/scalar-functions › Coercion runs on Spark."""
-        sql = await emit_lib(lib_query(filter=["lib.num_txt > 100"]), dialect=dialect)
+        sql = await emit_lib(lib_query(filters=["lib.num_txt > 100"]), dialect=dialect)
         assert _calls(sql, "TRY_CAST"), sql
 
     async def test_a_quote_is_backslash_escaped(self, dialect: str) -> None:
         """Spec: queries/scalar-functions › A quote in a string literal."""
-        sql = await _orders(dialect, dimensions=["orders.id"], filter=["orders.status = 'O''Brien'"])
+        sql = await _orders(dialect, dimensions=["orders.id"], filters=["orders.status = 'O''Brien'"])
         assert r"'O\'Brien'" in sql, sql
         assert "O''Brien" not in sql, sql
 
@@ -238,8 +245,8 @@ class TestLists:
 
     @pytest.mark.parametrize("body", [
         {"population": "contractors", "metrics": [{"metric": "count(contractors.*)", "alias": "n"}],
-         "filter": ["contractors.skills.value = 'go'"]},
-        {"population": "assignments", "dimensions": ["assignments.id"], "filter": ["contractors.skills.value = 'sql'"]},
+         "filters": ["contractors.skills.value = 'go'"]},
+        {"population": "assignments", "dimensions": ["assignments.id"], "filters": ["contractors.skills.value = 'sql'"]},
     ], ids=["own-list", "joined-list"])
     async def test_an_element_filter_is_a_lambda(self, dialect: str, body: dict[str, Any]) -> None:
         """Spec: models/list-columns › An element filter in a correlated position on Spark."""
@@ -254,7 +261,7 @@ class TestLists:
         ("contains_all(contractors.skills, contractors.required)", "ARRAY_EXCEPT"),
     ])
     async def test_a_list_function_is_the_servers_own(self, dialect: str, expression: str, function: str) -> None:
-        sql = await _lists(dialect, population="contractors", dimensions=["contractors.id"], filter=[expression])
+        sql = await _lists(dialect, population="contractors", dimensions=["contractors.id"], filters=[expression])
         assert _calls(sql, function), sql
 
     async def test_grouping_by_a_list_emits(self, dialect: str) -> None:
@@ -266,6 +273,167 @@ class TestLists:
         sql = await _lists(dialect, population="contractors", dimensions=["contractors.team"],
                            metrics=[{"metric": measure, "alias": "c"}])
         assert _calls(sql, "COLLECT_LIST", "ARRAY_AGG"), sql
+
+
+# --------------------------------------------------------------------------- #
+# ARRAY_AGG (spec: aggregations/array-agg › ARRAY_AGG runs where the database can hold its value)
+# --------------------------------------------------------------------------- #
+async def _array_agg(dialect: str, expression: str, *, filters: tuple[str, ...] = ()) -> str:
+    query = SlayerQuery.model_validate(array_agg_body(expression, filters=filters))
+    return _unquoted(" ".join((await _engine_generate(query=query, dataset=array_agg_orders(),
+                                                      dialect=dialect)).split()))
+
+
+def _guards_an_empty_list(sql: str, *, dialect: str) -> bool:
+    """Whether ``sql`` compares a list's size with 0 (Spark gathers ``[]`` over no values)."""
+    comparisons = sqlglot.parse_one(sql, dialect=dialect).find_all(exp.EQ, exp.NEQ, exp.GT, exp.GTE, exp.LT, exp.LTE)
+    return any({type(side) for side in (c.this, c.expression)} >= {exp.ArraySize, exp.Literal}
+               and any(isinstance(side, exp.Literal) and side.name == "0" for side in (c.this, c.expression))
+               for c in comparisons)
+
+
+#: ``ORDER BY`` two keys, the second under each NULL placement.
+TWO_KEY_ORDERS = ("orders.status", "orders.status DESC", "orders.status NULLS FIRST", "orders.status DESC NULLS LAST")
+
+
+@pytest.mark.parametrize("dialect", FAMILY)
+class TestArrayAgg:
+    @pytest.mark.parametrize("expression", [
+        "ARRAY_AGG(orders.status)", "ARRAY_AGG(DISTINCT orders.status)",
+        "ARRAY_AGG(orders.status) FILTER (WHERE orders.amount > 45)",
+    ])
+    async def test_null_inputs_are_wrapped_before_gathering(self, dialect: str, expression: str) -> None:
+        """Spec: aggregations/array-agg › Spark keeps NULL elements; Databricks renders the Spark SQL."""
+        sql = await _array_agg(dialect, expression)
+        assert _calls(sql, "COLLECT_SET" if "DISTINCT" in expression else "COLLECT_LIST"), sql
+        assert _calls(sql, "STRUCT", "NAMED_STRUCT"), sql
+        assert not _calls(sql, "ARRAY_AGG"), sql  # drops NULL inputs
+
+    async def test_a_filter_selects_the_gathered_rows(self, dialect: str) -> None:
+        sql = await _array_agg(dialect, "ARRAY_AGG(orders.status) FILTER (WHERE orders.amount > 45)")
+        assert "> 45" in sql, sql
+
+    @pytest.mark.parametrize("expression", ["ARRAY_AGG(orders.status)", "ARRAY_AGG(DISTINCT orders.status)"])
+    async def test_no_element_is_null(self, dialect: str, expression: str) -> None:
+        """A gathered list with no element (no rows, or a filter keeping none) is NULL."""
+        sql = await _array_agg(dialect, expression, filters=("orders.amount > 1000",))
+        assert _guards_an_empty_list(sql, dialect=dialect), sql
+
+    @pytest.mark.parametrize("second", TWO_KEY_ORDERS)
+    async def test_an_order_is_a_comparator_sort(self, dialect: str, second: str) -> None:
+        sql = await _array_agg(dialect, f"ARRAY_AGG(orders.status ORDER BY orders.region DESC, {second})")
+        assert _calls(sql, "ARRAY_SORT"), sql
+        assert "->" in sql, sql
+
+    async def test_each_null_placement_renders_its_own_order(self, dialect: str) -> None:
+        texts = {await _array_agg(dialect, f"ARRAY_AGG(orders.status ORDER BY orders.region DESC, {second})")
+                 for second in TWO_KEY_ORDERS}
+        assert len(texts) == len(TWO_KEY_ORDERS), texts
+
+
+@pytest.mark.parametrize("expression", [
+    "ARRAY_AGG(DISTINCT orders.status ORDER BY orders.status)", "ARRAY_AGG(orders.status ORDER BY orders.placed DESC)",
+])
+async def test_databricks_renders_the_spark_array_agg(expression: str) -> None:
+    """Spec: aggregations/array-agg › Databricks renders the Spark SQL."""
+    assert await _array_agg("databricks", expression) == await _array_agg("spark", expression)
+
+
+# --------------------------------------------------------------------------- #
+# Rounding (spec: queries/scalar-functions › Spark divides and rounds as every Tier-1 dialect does)
+# --------------------------------------------------------------------------- #
+def _constant(node: Expression) -> bool:
+    return isinstance(node, exp.Literal) or (isinstance(node, exp.Neg) and isinstance(node.this, exp.Literal))
+
+
+def _rounds_to_constant_digits(sql: str, *, dialect: str) -> bool:
+    """Whether every ``ROUND`` in ``sql`` takes a constant digit count (Spark's ``round`` takes no other)."""
+    return all(r.args.get("decimals") is None or _constant(r.args["decimals"])
+               for r in sqlglot.parse_one(sql, dialect=dialect).find_all(exp.Round))
+
+
+def _reads(sql: str, *columns: str) -> bool:
+    return all(f"lib.{c}" in sql.lower() for c in columns)
+
+
+@pytest.mark.parametrize("dialect", FAMILY)
+class TestRounding:
+    @pytest.mark.parametrize(("expression", "columns"), [
+        ("round(lib.fh, lib.k - 1)", ("fh", "k")), ("round(lib.g, lib.k - 1)", ("g", "k")),
+        ("round(lib.x / 3, lib.n)", ("x", "n")), ("round(lib.i, lib.k - 6)", ("i", "k")),
+    ])
+    async def test_a_column_digit_count_is_emulated(self, dialect: str, expression: str,
+                                                    columns: tuple[str, ...]) -> None:
+        """Spec: queries/scalar-functions › A digits argument read from a column."""
+        sql = await emit_lib(lib_query(expression), dialect=dialect)
+        assert _rounds_to_constant_digits(sql, dialect=dialect), sql
+        assert _reads(sql, *columns), sql
+        assert _calls(sql, "POWER", "POW"), sql  # the exact-tie form scales by a power of ten
+
+    @pytest.mark.parametrize(("expression", "columns"), [
+        ("trunc(lib.g, 2)", ("g",)), ("trunc(lib.g, -1)", ("g",)), ("trunc(lib.x, lib.n)", ("x", "n")),
+        ("trunc(lib.x / 3, 2)", ("x",)),
+    ])
+    async def test_a_numeric_trunc_is_emulated(self, dialect: str, expression: str, columns: tuple[str, ...]) -> None:
+        """Spec: queries/scalar-functions › trunc to digits."""
+        sql = await emit_lib(lib_query(expression), dialect=dialect)
+        assert not _calls(sql, "TRUNC", "TRUNCATE"), sql  # Spark's trunc takes a date
+        assert _rounds_to_constant_digits(sql, dialect=dialect), sql
+        assert _reads(sql, *columns), sql
+        assert _calls(sql, "ROUND", "FLOOR", "CEIL", "CEILING"), sql
+
+
+@pytest.mark.parametrize("expression", ["round(lib.fh, lib.k - 1)", "trunc(lib.g, 2)", "trunc(lib.x, lib.n)"])
+async def test_databricks_renders_the_spark_rounding(expression: str) -> None:
+    """Spec: queries/scalar-functions › Spark divides and rounds as every Tier-1 dialect does."""
+    query = lib_query(expression)
+    assert await emit_lib(query, dialect="databricks") == await emit_lib(query, dialect="spark")
+
+
+# --------------------------------------------------------------------------- #
+# Exact decimals (spec: queries/exact-decimals › Decimals are exact on Spark and Databricks)
+# --------------------------------------------------------------------------- #
+def _decimal_type(node: Expression) -> tuple[int, int] | None:
+    """``(precision, scale)`` of a divide operand typed by a DECIMAL cast, through a ``NULLIF`` guard."""
+    while isinstance(node, (exp.Paren, exp.Nullif)):
+        node = node.this
+    if not (isinstance(node, exp.Cast) and node.to.this is exp.DataType.Type.DECIMAL and len(node.to.expressions) == 2):
+        return None
+    precision, scale = (int(e.this.name) for e in node.to.expressions)
+    return precision, scale
+
+
+def _spark_quotient_scale(dividend: tuple[int, int], divisor: tuple[int, int]) -> int:
+    """The scale Spark gives ``DECIMAL(p1,s1) / DECIMAL(p2,s2)``, cut where the precision would pass 38."""
+    (p1, s1), (p2, s2) = dividend, divisor
+    scale = max(6, s1 + p2 + 1)
+    int_digits = p1 - s1 + s2
+    return scale if int_digits + scale <= 38 else max(38 - int_digits, min(scale, 6))
+
+
+#: A rounded quotient over a fractional divisor whose operands and ``n + 10`` digits fit 38; Spark's own division
+#: keeps 10 fractional digits here.
+FRACTIONAL_QUOTIENT = "round(CAST(big.small AS DECIMAL(12,2)) / CAST(big.qty AS DECIMAL(7,2)), 2)"
+
+
+@pytest.mark.parametrize("dialect", FAMILY)
+async def test_a_rounded_quotient_reaches_n_plus_10_digits(dialect: str) -> None:
+    """Spec: queries/exact-decimals › A quotient over a fractional divisor."""
+    sql = await decimal_emit(decimal_q(dimensions=[decimal_d(FRACTIONAL_QUOTIENT)]), dialect=dialect)
+    quotients = [r.this.find(exp.Div) for r in sqlglot.parse_one(sql, dialect=dialect).find_all(exp.Round)]
+    quotient = next((q for q in quotients if q is not None), None)
+    assert quotient is not None, sql
+    dividend, divisor = _decimal_type(quotient.this), _decimal_type(quotient.expression)
+    assert dividend is not None and divisor is not None, sql
+    assert _spark_quotient_scale(dividend, divisor) >= 12, sql
+
+
+@pytest.mark.parametrize("expression", ["round(sum(big.small) / sum(big.qty), 2)",
+                                        "round(sum(big.amount) / sum(big.small), 2)"])
+async def test_databricks_renders_the_spark_decimal_quotient(expression: str) -> None:
+    """Spec: queries/exact-decimals › Databricks renders the Spark SQL."""
+    query = decimal_q(metrics=[decimal_m(expression)])
+    assert await decimal_emit(query, dialect="databricks") == await decimal_emit(query, dialect="spark")
 
 
 # --------------------------------------------------------------------------- #

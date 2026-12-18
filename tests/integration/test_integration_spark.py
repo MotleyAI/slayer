@@ -44,6 +44,10 @@ from slayer.live_schema.schema_drift import IdempotentIngestResult, validate_dat
 from slayer.sql.dialects import dialect_for_ds_type
 from slayer.sql.dialects.reflection import TableLocation
 from slayer.storage.yaml_storage import YAMLStorage
+from tests._array_agg_fixtures import body as array_agg_body
+from tests._array_agg_fixtures import check_array_agg
+from tests._array_agg_fixtures import orders_dataset as array_agg_orders
+from tests._array_agg_fixtures import orders_statements as array_agg_statements
 from tests._cast_fixtures import check_author_casts, check_boolean_casts, check_try_cast_targets
 from tests._dev1737_fixtures import (
     DateCase,
@@ -98,6 +102,7 @@ from tests._dev2120_fixtures import (
 from tests._dev2137_fixtures import assignments_dataset, assignments_statements, check_lists
 from tests._dev2457_fixtures import server_statements as window_statements, window_datasets
 from tests._dev2457_matrix import CASE_IDS as WINDOW_CASE_IDS, CASES as WINDOW_CASES, WindowCase, check_case
+from tests._exact_decimal_fixtures import SUM_AMOUNT, big_dataset, check_decimal_scenarios, decimal_statements
 from tests._list_mixed_numbers import check_mixed_numbers, mixed_numbers_dataset, mixed_numbers_statements
 from tests._reserved_alias_probe import SPARK_KEYWORDS, keyword_universe, unquoted_alias_failures
 from tests._tier2_connect import Pki, make_pki
@@ -446,9 +451,9 @@ _BASE_SEED = [
 def _base_datasets() -> list[SlayerDataset]:
     return [
         SlayerDataset(
-            name="orders", sql_table="orders", data_source=_DS,
+            name="orders", source="orders", primary_key=["id"], data_source=_DS,
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
                 DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
                 DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
@@ -459,25 +464,25 @@ def _base_datasets() -> list[SlayerDataset]:
             relationships=[DatasetRelationship(to="refunds", from_columns=["id"], to_columns=["order_id"])],
         ),
         SlayerDataset(
-            name="customers", sql_table="customers", data_source=_DS,
+            name="customers", source="customers", primary_key=["id"], data_source=_DS,
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="name", expression="name", datatype=DataType.STRING),
                 DatasetField(name="region", expression="region", datatype=DataType.STRING),
             ],
         ),
         SlayerDataset(
-            name="refunds", sql_table="refunds", data_source=_DS,
+            name="refunds", source="refunds", primary_key=["id"], data_source=_DS,
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="order_id", expression="order_id", datatype=DataType.INTEGER),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             ],
         ),
         SlayerDataset(
-            name="pct_amounts", sql_table="pct_amounts", data_source=_DS,
+            name="pct_amounts", source="pct_amounts", primary_key=["id"], data_source=_DS,
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             ],
         ),
@@ -518,7 +523,7 @@ async def _buckets(engine: SlayerQueryEngine, *, field: str, granularity: str, w
 
 async def _count(engine: SlayerQueryEngine, *filters: str) -> int:
     result = await engine.execute(query=SlayerQuery.model_validate({
-        "population": "orders", "metrics": [{"metric": "count(orders.*)"}], "filter": list(filters),
+        "population": "orders", "metrics": [{"metric": "count(orders.*)"}], "filters": list(filters),
     }))
     return int(result.data[0]["orders._count"])
 
@@ -871,9 +876,9 @@ def spark_cross_dataset_env(spark_server: Server, tmp_path: Path) -> Iterator[Sl
     with _seeded_database(spark_server, seed) as database:
         storage = _storage(str(tmp_path), _datasource(*spark_server, schema_name=database), [
             SlayerDataset(
-                name="orders", sql_table="orders", data_source=_DS, default_time_dimension="created_at",
+                name="orders", source="orders", primary_key=["id"], data_source=_DS, default_time_dimension="created_at",
                 fields=[
-                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                     DatasetField(name="status", expression="status", datatype=DataType.STRING),
                     DatasetField(name="customer_id", expression="customer_id", datatype=DataType.INTEGER),
                     DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
@@ -883,9 +888,9 @@ def spark_cross_dataset_env(spark_server: Server, tmp_path: Path) -> Iterator[Sl
                 relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
             ),
             SlayerDataset(
-                name="customers", sql_table="customers", data_source=_DS,
+                name="customers", source="customers", primary_key=["id"], data_source=_DS,
                 fields=[
-                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                     DatasetField(name="name", expression="name", datatype=DataType.STRING),
                     DatasetField(name="region", expression="region", datatype=DataType.STRING),
                     DatasetField(name="avg_score", expression="score", datatype=DataType.FLOAT),
@@ -966,17 +971,17 @@ def spark_derived_chain_env(spark_server: Server, tmp_path: Path) -> Iterator[Sl
     with _seeded_database(spark_server, seed) as database:
         storage = _storage(str(tmp_path), _datasource(*spark_server, schema_name=database), [
             SlayerDataset(
-                name="b_tbl", data_source=_DS, sql_table="b_tbl",
+                name="b_tbl", data_source=_DS, source="b_tbl", primary_key=["id"],
                 fields=[
-                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                     DatasetField(name="foo_raw", expression="foo_raw", datatype=DataType.FLOAT),
                     DatasetField(name="foo_normalized", expression=_native("foo_raw / 100.0"), datatype=DataType.FLOAT),
                 ],
             ),
             SlayerDataset(
-                name="a_tbl", data_source=_DS, sql_table="a_tbl",
+                name="a_tbl", data_source=_DS, source="a_tbl", primary_key=["id"],
                 fields=[
-                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                     DatasetField(name="bar", expression="bar", datatype=DataType.FLOAT),
                     DatasetField(name="b_id", expression="b_id", datatype=DataType.INTEGER),
                     DatasetField(name="raw_a", expression="raw_a", datatype=DataType.FLOAT),
@@ -1011,8 +1016,8 @@ def spark_epoch_env(spark_server: Server, tmp_path: Path) -> Iterator[SlayerQuer
             "(3, TIMESTAMP_NTZ '2024-01-02 03:04:05.123456', DATE '2021-01-03')"]
     with _seeded_database(spark_server, seed) as database:
         storage = _storage(str(tmp_path), _datasource(*spark_server, schema_name=database), [SlayerDataset(
-            name="ep", sql_table="ep", data_source=_DS, fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            name="ep", source="ep", primary_key=["id"], data_source=_DS, fields=[
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="ts", expression="ts", datatype=DataType.DATETIME),
                 DatasetField(name="d", expression="d", datatype=DataType.DATE)],
         )])
@@ -1051,9 +1056,9 @@ def spark_log_env(spark_server: Server, tmp_path: Path) -> Iterator[SlayerQueryE
             "INSERT INTO orders VALUES (1, 100.0), (2, 256.0), (3, 300.0)"]
     with _seeded_database(spark_server, seed) as database:
         storage = _storage(str(tmp_path), _datasource(*spark_server, schema_name=database), [SlayerDataset(
-            name="orders", sql_table="orders", data_source=_DS,
+            name="orders", source="orders", primary_key=["id"], data_source=_DS,
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
                 DatasetField(name="log_amount", expression=_native("log10(amount)"), datatype=DataType.FLOAT),
                 DatasetField(name="log2_amount", expression=_native("log2(amount)"), datatype=DataType.FLOAT),
@@ -1084,9 +1089,9 @@ def spark_planets_env(spark_server: Server, tmp_path: Path) -> Iterator[SlayerQu
     ]
     with _seeded_database(spark_server, seed) as database:
         storage = _storage(str(tmp_path), _datasource(*spark_server, schema_name=database), [SlayerDataset(
-            name="planets", sql_table="planets", data_source=_DS,
+            name="planets", source="planets", primary_key=["id"], data_source=_DS,
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="name", expression="name", datatype=DataType.STRING),
                 DatasetField(name="mass", expression="mass", datatype=DataType.FLOAT),
                 DatasetField(name="rn", expression=_native("row_number() over (order by mass desc)"),
@@ -1099,7 +1104,7 @@ def spark_planets_env(spark_server: Server, tmp_path: Path) -> Iterator[SlayerQu
 async def test_filter_on_windowed_column(spark_planets_env: SlayerQueryEngine) -> None:
     """A filter on a windowed field applies outside the materialised window."""
     result = await spark_planets_env.execute(SlayerQuery.model_validate(
-        {"population": "planets", "dimensions": ["planets.name"], "filter": ["planets.rn <= 3"]}))
+        {"population": "planets", "dimensions": ["planets.name"], "filters": ["planets.rn <= 3"]}))
     assert {r["planets.name"] for r in result.data} == {"Jupiter", "Saturn", "Earth"}
 
 
@@ -1118,14 +1123,14 @@ def _spark_esc_storage(spark_server: Server, tmp_path_factory: pytest.TempPathFa
         "INSERT INTO esc VALUES " + ", ".join(f"({i}, {_literal(s)}, {a})" for i, s, a in _ESC_ROWS),
     ]
     fields = [
-        DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+        DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
         DatasetField(name="status", expression="status", datatype=DataType.STRING),
         DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
     ]
     with _seeded_database(spark_server, seed) as database:
         yield _storage(str(tmp_path_factory.mktemp("spark_esc")), _datasource(*spark_server, schema_name=database), [
-            SlayerDataset(name="esc", sql_table="esc", data_source=_DS, filters=["status = '{v}'"], fields=fields),
-            SlayerDataset(name="esc_all", sql_table="esc", data_source=_DS, fields=fields),
+            SlayerDataset(name="esc", source="esc", primary_key=["id"], data_source=_DS, filters=["status = '{v}'"], fields=fields),
+            SlayerDataset(name="esc_all", source="esc", primary_key=["id"], data_source=_DS, fields=fields),
         ])
 
 
@@ -1149,7 +1154,7 @@ class TestSparkStringLiterals:
 
     async def test_a_doubled_quote_in_a_filter_literal(self, _spark_esc_storage: YAMLStorage) -> None:
         resp = await SlayerQueryEngine(storage=_spark_esc_storage).execute(SlayerQuery.model_validate({
-            "population": "esc_all", "dimensions": ["esc_all.id"], "filter": ["esc_all.status = 'O''Brien'"],
+            "population": "esc_all", "dimensions": ["esc_all.id"], "filters": ["esc_all.status = 'O''Brien'"],
         }))
         assert [int(r["esc_all.id"]) for r in resp.data] == [5], resp.sql
 
@@ -1586,8 +1591,8 @@ def _spark_dev2120_storage(spark_server: Server, tmp_path_factory: pytest.TempPa
     with _seeded_database(spark_server, seed) as database:
         yield _storage(
             str(tmp_path_factory.mktemp("spark_dev2120")), _datasource(*spark_server, schema_name=database),
-            [lib_dataset(data_source=_DS), SlayerDataset(name="amounts", sql_table="amounts", data_source=_DS, fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            [lib_dataset(data_source=_DS), SlayerDataset(name="amounts", source="amounts", primary_key=["id"], data_source=_DS, fields=[
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="amount_txt", expression="amount_txt", datatype=DataType.STRING)])],
         )
 
@@ -1598,7 +1603,7 @@ class TestSparkPortableLibrary:
 
     async def test_text_compared_with_a_number(self, _spark_dev2120_storage: YAMLStorage) -> None:
         resp = await SlayerQueryEngine(storage=_spark_dev2120_storage).execute(SlayerQuery.model_validate({
-            "population": "amounts", "dimensions": ["amounts.id"], "filter": ["amounts.amount_txt > 100"],
+            "population": "amounts", "dimensions": ["amounts.id"], "filters": ["amounts.amount_txt > 100"],
         }))
         assert [int(r["amounts.id"]) for r in resp.data] == [1], resp.sql
 
@@ -1691,6 +1696,98 @@ class TestSparkLists:
 
 
 # ---------------------------------------------------------------------------
+# ARRAY_AGG (spec: aggregations/array-agg › ARRAY_AGG runs where the database can hold its value)
+# ---------------------------------------------------------------------------
+
+#: DATE, DECIMAL and TIMESTAMP elements; region N holds one row of NULLs.
+_TYPED_SEED = [
+    "CREATE TABLE typed (id INT, region STRING, day DATE, amt DECIMAL(10, 2), stamp TIMESTAMP_NTZ) USING parquet",
+    "INSERT INTO typed VALUES (1, 'N', DATE '2025-01-02', 1.50, TIMESTAMP_NTZ '2025-01-02 10:00:00'), "
+    "(2, 'N', NULL, NULL, NULL), (3, 'N', DATE '2025-01-01', 2.25, TIMESTAMP_NTZ '2025-01-01 08:30:00'), "
+    "(4, 'S', DATE '2025-02-01', 3.00, TIMESTAMP_NTZ '2025-02-01 00:00:00')",
+]
+
+
+def _typed_dataset() -> SlayerDataset:
+    return SlayerDataset(name="typed", source="typed", primary_key=["id"], data_source=_DS, fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER), DatasetField(name="region", datatype=DataType.STRING),
+        DatasetField(name="day", datatype=DataType.DATE), DatasetField(name="amt", datatype=DataType.DECIMAL),
+        DatasetField(name="stamp", datatype=DataType.DATETIME)])
+
+
+@pytest.fixture(scope="module")
+def _spark_array_agg(spark_server: Server, tmp_path_factory: pytest.TempPathFactory) -> Iterator[YAMLStorage]:
+    with _seeded_database(spark_server, [*array_agg_statements(dialect="spark"), *_TYPED_SEED]) as database:
+        yield _storage(str(tmp_path_factory.mktemp("spark_array_agg")), _datasource(*spark_server, schema_name=database),
+                       [array_agg_orders(data_source=_DS), _typed_dataset()])
+
+
+class TestSparkArrayAgg:
+    async def test_same_value(self, _spark_array_agg: YAMLStorage) -> None:
+        """Spec: aggregations/array-agg › Same value on every supporting database; Spark keeps NULL elements."""
+        await check_array_agg(SlayerQueryEngine(storage=_spark_array_agg))
+
+    async def test_typed_elements(self, _spark_array_agg: YAMLStorage) -> None:
+        resp = await SlayerQueryEngine(storage=_spark_array_agg).execute(SlayerQuery.model_validate({
+            "population": "typed", "filters": ["typed.region = 'N'"], "metrics": [
+                {"metric": "ARRAY_AGG(typed.day ORDER BY typed.day)", "alias": "d"},
+                {"metric": "ARRAY_AGG(typed.amt ORDER BY typed.id)", "alias": "a"},
+                {"metric": "ARRAY_AGG(typed.stamp ORDER BY typed.id)", "alias": "t"},
+                {"metric": "ARRAY_AGG(typed.id ORDER BY typed.day DESC)", "alias": "i"}]}))
+        [row] = resp.data
+        assert {k: list(v) for k, v in row.items()} == {
+            "d": [date(2025, 1, 1), date(2025, 1, 2), None],
+            "a": [Decimal("1.50"), None, Decimal("2.25")],
+            "t": [datetime(2025, 1, 2, 10), None, datetime(2025, 1, 1, 8, 30)],
+            "i": [2, 1, 3],
+        }, resp.sql
+        assert all(isinstance(v, Decimal) for v in row["a"] if v is not None), row
+
+    async def test_list_functions_over_the_result(self, _spark_array_agg: YAMLStorage) -> None:
+        resp = await SlayerQueryEngine(storage=_spark_array_agg).execute(SlayerQuery.model_validate(array_agg_body(
+            "length(ARRAY_AGG(orders.status))", "contains(ARRAY_AGG(orders.status), 'open')")))
+        assert {r["r"]: (int(r["v0"]), bool(r["v1"])) for r in resp.data} == {"N": (2, True), "S": (1, False)}
+
+    async def test_a_later_stage_reads_the_list_column(self, _spark_array_agg: YAMLStorage) -> None:
+        resp = await SlayerQueryEngine(storage=_spark_array_agg).execute([
+            SlayerQuery.model_validate({"name": "s", **array_agg_body("ARRAY_AGG(orders.status)")}),
+            SlayerQuery.model_validate({
+                "population": "s", "distinct_dimension_values": False,
+                "dimensions": [{"field": "s.r", "alias": "r"}, {"field": "length(s.v0)", "alias": "n"},
+                               {"field": "contains(s.v0, 'paid')", "alias": "p"}]}),
+        ])
+        assert {r["r"]: (int(r["n"]), bool(r["p"])) for r in resp.data} == {"N": (2, True), "S": (1, False)}
+
+
+# ---------------------------------------------------------------------------
+# Exact decimals (spec: queries/exact-decimals › Decimals are exact on Spark and Databricks)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def _spark_big(spark_server: Server, tmp_path_factory: pytest.TempPathFactory) -> Iterator[YAMLStorage]:
+    with _seeded_database(spark_server, decimal_statements("spark")) as database:
+        yield _storage(str(tmp_path_factory.mktemp("spark_big")), _datasource(*spark_server, schema_name=database),
+                       [big_dataset(data_source=_DS)])
+
+
+class TestSparkExactDecimals:
+    async def test_the_decimal_scenarios(self, _spark_big: YAMLStorage) -> None:
+        """Spec: queries/exact-decimals › The decimal scenarios on Spark."""
+        await check_decimal_scenarios(SlayerQueryEngine(storage=_spark_big), dialect="spark")
+
+    async def test_a_quotient_over_a_fractional_divisor(self, _spark_big: YAMLStorage) -> None:
+        """Spec: queries/exact-decimals › A quotient over a fractional divisor."""
+        resp = await SlayerQueryEngine(storage=_spark_big).execute(SlayerQuery.model_validate({
+            "population": "big", "metrics": [
+                {"metric": "round(sum(big.amount) / sum(big.small), 2)", "alias": "r"},
+                {"metric": "sum(big.amount)", "alias": "s"}]}))
+        [row] = resp.data
+        assert isinstance(row["r"], Decimal) and row["r"] == Decimal("860926004270192.98"), (row, resp.sql)
+        assert isinstance(row["s"], Decimal) and row["s"] == SUM_AMOUNT, (row, resp.sql)
+
+
+# ---------------------------------------------------------------------------
 # A warm statement costs one request
 # ---------------------------------------------------------------------------
 
@@ -1778,7 +1875,7 @@ class TestSparkTimeZones:
 
     async def test_a_filter_literal_is_zoned(self, spark_tz_env: SlayerQueryEngine) -> None:
         resp = await spark_tz_env.execute(_zoned(dimensions=["orders.id"],
-                                                 filter=["orders.ordered_at in '2024-12-31'"]))
+                                                 filters=["orders.ordered_at in '2024-12-31'"]))
         assert {int(r["orders.id"]) for r in resp.data} == {1}, resp.sql
         assert "TIMESTAMP_NTZ" in (resp.sql or ""), resp.sql
 
@@ -1807,7 +1904,7 @@ class TestSparkTimeZones:
     async def test_a_converted_value_meets_a_civil_one_as_wall_clocks(self, spark_tz_env: SlayerQueryEngine) -> None:
         resp = await spark_tz_env.execute(_zoned(
             dimensions=["orders.id", {"field": "greatest(orders.ordered_at, orders.local_slot)", "alias": "v"}],
-            filter=["orders.ordered_at < orders.local_slot"]))
+            filters=["orders.ordered_at < orders.local_slot"]))
         got = {int(r["orders.id"]): tz_naive(r["v"]) for r in resp.data}
         slots = {i: datetime.fromisoformat(TZ_ROWS[i][2]) for i in TZ_ROWS}
         assert got == {i: slots[i] for i in TZ_ROWS if tz_local(i, TZ_NY) < slots[i]}, resp.sql
@@ -1858,12 +1955,12 @@ def _spark_shifts_storage(spark_server: Server, tmp_path_factory: pytest.TempPat
     with _seeded_database(spark_server, seed) as database:
         yield _storage(
             str(tmp_path_factory.mktemp("spark_shifts")), _datasource(*spark_server, schema_name=database), [
-                *(SlayerDataset(name=table, sql_table=table, data_source=_DS, fields=[
-                    DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                *(SlayerDataset(name=table, source=table, primary_key=["id"], data_source=_DS, fields=[
+                    DatasetField(name="id", datatype=DataType.INTEGER),
                     DatasetField(name="starts_at", datatype=DataType.TIME),
                     DatasetField(name="label", datatype=DataType.STRING)]) for table in ("shifts", "odd_shifts")),
-                SlayerDataset(name="stamps", sql_table="stamps", data_source=_DS, fields=[
-                    DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                SlayerDataset(name="stamps", source="stamps", primary_key=["id"], data_source=_DS, fields=[
+                    DatasetField(name="id", datatype=DataType.INTEGER),
                     DatasetField(name="ordered_at", datatype=DataType.DATETIME)]),
             ])
 
@@ -1880,7 +1977,7 @@ def _shift_query(**fields: Any) -> SlayerQuery:
 async def _shift_value(engine: SlayerQueryEngine, expression: str, *, population: str = "shifts") -> tuple[Any, str]:
     resp = await engine.execute(SlayerQuery.model_validate({
         "population": population, "dimensions": [{"field": expression, "alias": "v"}],
-        "filter": [f"{population}.id = 1"]}))
+        "filters": [f"{population}.id = 1"]}))
     assert len(resp.data) == 1, resp.sql
     return resp.data[0]["v"], resp.sql or ""
 
@@ -1895,7 +1992,7 @@ class TestSparkTimeOfDay:
         rows = await shifts_env.execute(_shift_query(dimensions=["shifts.id", "shifts.starts_at"]))
         ends = await shifts_env.execute(_shift_query(metrics=[{"metric": "min(shifts.starts_at)", "alias": "lo"},
                                                               {"metric": "max(shifts.starts_at)", "alias": "hi"}]))
-        late = await shifts_env.execute(_shift_query(dimensions=["shifts.id"], filter=["shifts.starts_at >= '10:00'"]))
+        late = await shifts_env.execute(_shift_query(dimensions=["shifts.id"], filters=["shifts.starts_at >= '10:00'"]))
         got = {int(r["shifts.id"]): r["shifts.starts_at"] for r in rows.data}
         assert got == {1: time(9, 30), 2: time(17, 0, 0, 250000), 3: None}
         assert all(v is None or type(v) is time for v in got.values()), got
@@ -1938,7 +2035,7 @@ class TestSparkTimeOfDay:
         """Spec: queries/time-of-day › The clock on Spark."""
         resp = await shifts_env.execute(_shift_query(
             dimensions=[{"field": "CURRENT_TIME", "alias": "ct"}, {"field": "current_time()", "alias": "fn"}],
-            filter=["shifts.id = 1"]))
+            filters=["shifts.id = 1"]))
         [row] = resp.data
         assert type(row["ct"]) is time, row
         assert row["ct"] == row["fn"], row
