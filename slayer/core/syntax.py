@@ -2505,6 +2505,15 @@ def _metric_refs(node: Any, *, scope: _MetricScope) -> Tuple[set, Optional[str]]
     if isinstance(node, Filtered):
         refs, problem = _metric_refs(node.operand, scope=scope)
         return refs, problem or _inputs_problem([node.condition], reader="FILTER", scope=scope)
+    keys = [i.source if is_sort_item(i) else i for i in order_by_items(node)] if isinstance(node, TransformCall) else []
+    if keys:
+        refs, problem = _metric_refs(keys[0], scope=scope)
+        for key in keys[1:]:
+            if problem is not None:
+                break
+            found, problem = _tie_break_refs(key, scope=scope, declared=declared)
+            refs |= found
+        return refs, problem
     refs: set = set()
     for child in _metric_children(node):
         found, problem = _metric_refs(child, scope=scope)
@@ -2533,6 +2542,21 @@ def _not_a_metric(name: str, *, scope: _MetricScope) -> str:
         f"'{name}' is not a saved metric.{hint} Reference a saved metric by its bare name, or "
         f"aggregate a field (e.g., 'sum({name})'). For COUNT(*), use 'count(*)'."
     )
+
+
+def _tie_break_refs(node: Any, *, scope: _MetricScope, declared: set[str]) -> Tuple[set, Optional[str]]:
+    """A later rank sort key's peer metrics and first problem: any other name it reads is a field read."""
+    refs: set = set()
+    for leaf in walk_parsed_refs(node):
+        if isinstance(leaf, Ref) and leaf.name in scope.names:
+            refs.add(leaf.name)
+            continue
+        found, problem = (_leaf_metric_refs(leaf, scope=scope, declared=declared) if isinstance(leaf, AggCall)
+                          else (set(), _inputs_problem([leaf], reader="sort key", scope=scope)))
+        if problem is not None:
+            return refs, problem
+        refs |= found
+    return refs, None
 
 
 def _metric_children(node: Any) -> List[Any]:

@@ -14,7 +14,7 @@ from slayer.core.keys import FieldKey, TransformKey, ValueKey
 from slayer.core.models import Aggregation, DatasetMetric
 from slayer.core.query import QueryMetric
 from slayer.core.scope import DatasetScope
-from slayer.core.syntax import parse_expr
+from slayer.core.syntax import metric_dependency_problems, parse_expr
 from slayer.engine.binding import bind_expr
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.sql.naming import derived_key, name_of_key, name_of_parsed
@@ -491,6 +491,36 @@ class TestRefusals:
         assert "'rank'" in msg, msg
         assert "product" in msg, msg
         assert "refines the query grain" in msg, msg
+
+
+class TestSavedMetricDependencies:
+    FIELDS = frozenset({"amount", "city"})
+
+    def _problems(self, *metrics: tuple[str | None, str]) -> list[str | None]:
+        return metric_dependency_problems(list(metrics), fields=self.FIELDS)
+
+    @pytest.mark.parametrize("formula", [
+        "rank(order_by=[desc(sum(amount)), asc(r)])",
+        "ntile(n=2, order_by=[desc(sum(amount)), asc(r)])",
+    ])
+    def test_cycle_through_a_later_sort_key(self, formula):
+        assert self._problems(("r", formula)) == ["saved metric 'r' has a cyclic reference: r → r"]
+
+    @pytest.mark.parametrize(("formula", "problem"), [
+        ("rank(order_by=[desc(sum(amount)), asc(nope)])", "sort key reads 'nope', which is not a field of the dataset"),
+        ("ntile(n=2, order_by=[desc(sum(amount)), asc(sum(nope))])",
+         "aggregation 'sum' reads 'nope', which is not a field of the dataset"),
+        ("rank(order_by=[desc(sum(nope)), asc(city)])", "aggregation 'sum' reads 'nope', which is not a field of the dataset"),
+    ])
+    def test_sort_key_reads_are_checked(self, formula, problem):
+        assert self._problems(("r", formula)) == [problem]
+
+    def test_peer_metric_and_field_tie_breaks_resolve(self):
+        assert self._problems(("base", "sum(amount)"),
+                              ("r", "rank(order_by=[desc(sum(amount)), asc(base), desc(city)])")) == [None, None]
+
+    def test_first_sort_key_judged_like_the_positional_input(self):
+        assert self._problems(("r", "rank(order_by=[asc(city)])")) == self._problems(("r", "rank(city, direction='asc')"))
 
 
 class TestImporterParity:
