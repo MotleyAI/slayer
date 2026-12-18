@@ -22,7 +22,7 @@ from enum import Enum
 from functools import lru_cache, partial
 from itertools import count
 from types import MappingProxyType
-from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Set, Tuple, TypeGuard, Union, cast
+from typing import AbstractSet, Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Set, Tuple, TypeGuard, Union, cast
 
 import pyparsing as pp
 from pydantic import BaseModel, ConfigDict
@@ -3444,6 +3444,28 @@ def _walk_parsed(node: Any, *, seen: set) -> Iterator[Any]:
             yield from _walk_parsed(getattr(node, field), seen=seen)
 
 
+def unknown_calls(expr: str | ParsedExpr, *, declared: AbstractSet[str],
+                  judged: Callable[[AggCall], bool] = lambda _call: True) -> List[str]:
+    """The names, as written, of ``expr``'s calls SLayer does not know: not built in, a library function, a granularity
+    or in ``declared`` (case-folded), and ``judged``; a text the reader refuses for one names it, else none."""
+    if isinstance(expr, str):
+        try:
+            expr = parse_expr(expr)
+        except UnknownFunctionError as exc:
+            return [exc.name]
+        except ValueError:
+            return []
+    return list(dict.fromkeys(
+        n.agg for n in walk_parsed(expr) if isinstance(n, AggCall) and n.library_error is None
+        and normalize_aggregation_name(n.agg) not in BUILTIN_AGGREGATIONS and n.agg.lower() not in GRANULARITY_NAMES
+        and n.agg.casefold() not in declared and judged(n)))
+
+
+def unknown_calls_reason(names: Sequence[str]) -> str | None:
+    """Why a text calling ``names`` (:func:`unknown_calls`) is not evaluable; ``None`` for none."""
+    return f"calls {', '.join(names)}, which SLayer does not know" if names else None
+
+
 # ---------------------------------------------------------------------------
 # Readers
 # ---------------------------------------------------------------------------
@@ -6288,6 +6310,7 @@ __all__ = [
     "quote_blind_metric_text", "rebased_ref", "statement_text",
     "parse_bound_expr", "parse_expr", "parse_template", "placeholder_names", "positional_hint", "referenced_paths",
     "ref_text", "respell_references", "rewrite_colon_spans", "root_relative", "split_entity_agg_ref", "StringLiteralSpan",
-    "string_literal_spans", "text_paths", "text_references", "unknown_call_hint", "value_text", "variable_names",
+    "string_literal_spans", "text_paths", "text_references", "unknown_call_hint", "unknown_calls",
+    "unknown_calls_reason", "value_text", "variable_names",
     "walk_parsed", "walk_parsed_refs", "wildcard_ref",
 ]

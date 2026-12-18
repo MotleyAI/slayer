@@ -158,7 +158,6 @@ from slayer.ir.planned import (
     SemiJoinFilter,
     SemiJoinHop,
     SlotId,
-    SrcFilterRewrite,
     TrailingWindowProducerKernel,
     TransformLayer,
     ValueSlot,
@@ -335,7 +334,6 @@ def _regroup_producer_prebound(  # NOSONAR(S3776) — one producer-prebound asse
     aggs: List[ValueKey],
     typing: SlotTyping,
     inherited: List[BoundFilter],
-    n_date_range: int,
     public_alias_by_agg: Optional[Mapping[ValueKey, str]] = None,
     explicit_types: Optional[Mapping[ValueKey, DataType]] = None,
     grain_name_by_key: Optional[Mapping[ValueKey, str]] = None,
@@ -426,11 +424,11 @@ def _regroup_producer_prebound(  # NOSONAR(S3776) — one producer-prebound asse
                 and metric_key_preserves_native_type(dataset=dataset, key=key)
             ),
         ))
+    filters = _producer_filters(inherited)
     prebound = PreboundQuery(
         declared_metrics=[*grain_dms, *agg_dms],
-        bound_filters=list(inherited),
-        bound_filter_texts=[None] * len(inherited),
-        n_date_range=n_date_range,
+        bound_filters=filters,
+        bound_filter_texts=[None] * len(filters),
         order_specs=[],
         main_time_key=window_td_key or active_td_key,
         n_dims=len(dims),
@@ -440,6 +438,23 @@ def _regroup_producer_prebound(  # NOSONAR(S3776) — one producer-prebound asse
         ranking_candidates=tuple(ranking_candidates),
     )
     return prebound, [*dims, *tds], canonical_of
+
+
+def _producer_filters(inherited: Sequence[BoundFilter]) -> List[BoundFilter]:
+    """A producer's inherited filters in their one spelling: top-level conjuncts in order, a row restriction whole."""
+    out: List[BoundFilter] = []
+    for bf in inherited:
+        conjuncts = split_top_level_and(bf.value_key)
+        out.extend([bf] if bf.row_restriction or len(conjuncts) == 1 else map(bound_filter_from_key, conjuncts))
+    return out
+
+
+def _frame_bounds(filters: Sequence[BoundFilter], *, prebound: PreboundQuery) -> List[BoundFilter]:
+    """The conjuncts of ``filters`` bounding the query's frame: relational bounds on a time dimension's raw field."""
+    tds = prebound.declared_metrics[prebound.n_dims:prebound.n_dims + prebound.n_time_dimensions]
+    fields = {dm.bound.value_key.source for dm in tds if isinstance(dm.bound.value_key, TimeTruncKey)}
+    return [bound_filter_from_key(cj) for bf in filters for cj in split_top_level_and(bf.value_key)
+            if is_frame_bound(key=cj, time_fields=fields)]
 
 
 def _producer_grain_names(prebound: PreboundQuery) -> Dict[ValueKey, str]:
@@ -478,11 +493,10 @@ class _PopulationMask(BaseModel):
     index: int
     bound: BoundFilter
     text: Optional[str] = None
-    is_date_range: bool
 
 
 class _PopulationMasks(BaseModel):
-    """The population's field masks every producer inherits; date-range entries first."""
+    """The population's field masks every producer inherits."""
 
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
@@ -491,10 +505,6 @@ class _PopulationMasks(BaseModel):
     @property
     def filters(self) -> List[BoundFilter]:
         return [e.bound for e in self.entries]
-
-    @property
-    def n_date_range(self) -> int:
-        return sum(e.is_date_range for e in self.entries)
 
     @property
     def with_text(self) -> List[Tuple[BoundFilter, Optional[str]]]:
@@ -515,15 +525,10 @@ def _population_masks(
     prebound: PreboundQuery, filter_typings: Sequence[ConjunctTyping], *, phase: Literal["row", "combined"],
 ) -> _PopulationMasks:
     """The FIELD filters an aggregate at ``phase`` reads (Axiom 14), selected by index: a field-position (row)
-    aggregate the stratum-0 ones, a measure-position (combined) one every one.
-
-    Date-range filters lead ``bound_filters``, so index order keeps them a prefix."""
+    aggregate the stratum-0 ones, a measure-position (combined) one every one."""
     texts = prebound.bound_filter_texts
     return _PopulationMasks(entries=tuple(
-        _PopulationMask(
-            index=idx, bound=bf, text=texts[idx] if idx < len(texts) else None,
-            is_date_range=idx < prebound.n_date_range,
-        )
+        _PopulationMask(index=idx, bound=bf, text=texts[idx] if idx < len(texts) else None)
         for idx, bf, ct in _population_filters(prebound, filter_typings)
         if ct.typing == MaskTyping.FIELD and (phase == "combined" or ct.stratum == 0)
     ))
@@ -1058,9 +1063,7 @@ def _trailing_window_kernel(
         "Windowed producer is missing its window duration or bucket slot; "
         "synthesis and planning disagree."
     )
-    src_where_ids, src_rewrites = _plan_src_row_filters(
-        producer_plan=producer_plan,
-    )
+    src_where_ids = _plan_src_row_filters(producer_plan=producer_plan)
     attached = _row_attach_fields(producer_plan)
     # first/last rank the interval rows by the same closure-judged key plain first/last would.
     ranking_time_key = (
@@ -1081,7 +1084,6 @@ def _trailing_window_kernel(
         window_granularity=bucket_slot.key.granularity,
         bucket_slot_id=bucket_sid,
         src_where_filter_ids=src_where_ids,
-        src_filter_rewrites=src_rewrites,
         ranking_time_key=ranking_time_key,
         picked_params=picked_params,
     )
@@ -1228,7 +1230,7 @@ def _synthesize_wrap_attach(
         typing=_typing(
             scope=DatasetScope(population=producer_dataset), bundle=bundle, producer_registry=producer_registry,
         ),
-        inherited=masks.filters, n_date_range=masks.n_date_range,
+        inherited=masks.filters,
         grain_name_by_key=grain_name_by_key,
         mode_policy=prebound.mode_policy,
         ranking_candidates=prebound.ranking_candidates,
@@ -1277,13 +1279,12 @@ _SHIFTED_ANSWER = "shifted"
 
 
 class _ShiftedFrame(BaseModel):
-    """The population's date ranges and field masks a shifted producer inherits, the first ``n_date_range`` the date
-    ranges; ``spine_upper`` is the spine frame's upper bound, explicit even when ``now`` implies it."""
+    """The population's date ranges and field masks a shifted producer inherits; ``spine_upper`` is the spine frame's
+    upper bound, explicit even when ``now`` implies it."""
 
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
     filters: List[BoundFilter]
-    n_date_range: int
     spine_upper: Optional[BoundFilter] = None
 
     def moved(self, key: TransformKey, *, date_axis: bool) -> MovedFrame:
@@ -1294,7 +1295,7 @@ class _ShiftedFrame(BaseModel):
         on_axis = [upper] if upper is not None and is_frame_bound(key=upper.value_key, time_fields={axis.source}) else []
         periods, unit = shift_offset_of(key)
         return moved_frame(
-            filters=[*self.filters, *on_axis], n_date_range=self.n_date_range, axis=axis, periods=periods,
+            filters=[*self.filters, *on_axis], axis=axis, periods=periods,
             date_axis=date_axis, unit=unit or axis.granularity,
         )
 
@@ -1303,13 +1304,8 @@ def _shifted_frame(
     *, prebound: PreboundQuery, filter_typings: Sequence[ConjunctTyping], spine_upper: Optional[BoundFilter],
 ) -> _ShiftedFrame:
     """Every date range and field mask of the population (any stratum), with the spine frame's upper bound."""
-    out: List[BoundFilter] = []
-    n_date_range = 0
-    for idx, bf, ct in _population_filters(prebound, filter_typings):
-        if idx < prebound.n_date_range or ct.typing == MaskTyping.FIELD:
-            out.append(bf)
-            n_date_range += idx < prebound.n_date_range
-    return _ShiftedFrame(filters=out, n_date_range=n_date_range, spine_upper=spine_upper)
+    out = [bf for _idx, bf, ct in _population_filters(prebound, filter_typings) if ct.typing == MaskTyping.FIELD]
+    return _ShiftedFrame(filters=out, spine_upper=spine_upper)
 
 
 def _plan_shifted_attaches(
@@ -1382,7 +1378,7 @@ def _plan_shifted_attaches(
             typing=_typing(
                 scope=DatasetScope(population=producer_dataset), bundle=bundle, producer_registry=producer_registry,
             ),
-            inherited=frame.filters, n_date_range=frame.n_frame,
+            inherited=frame.filters,
             public_alias_by_agg=aliases,
             grain_name_by_key=grain_name_by_key,
             window_td_key=window_td,
@@ -1997,7 +1993,6 @@ class _DisposedConjunct(BaseModel):
     conjunct: ValueKey
     inline_bf: BoundFilter
     text: Optional[str] = None
-    is_date_range: bool
     disposition: Literal["inline", "semi_join"]
     fanning_paths: Tuple[Tuple[str, ...], ...] = ()
     push: Optional[_Push] = None
@@ -2180,7 +2175,7 @@ def _reduce_push(
 
 
 def _dispose_one_conjunct(
-    cj: ValueKey, *, text: Optional[str], is_date: bool,
+    cj: ValueKey, *, text: Optional[str],
     host_dataset: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
     bundle: ResolvedSourceBundle,
 ) -> _DisposedConjunct:
@@ -2207,7 +2202,7 @@ def _dispose_one_conjunct(
         disposition, push = "semi_join", pushed
         inline_bf = bound_filter_from_key(cj)
     return _DisposedConjunct(
-        conjunct=cj, inline_bf=inline_bf, text=text, is_date_range=is_date,
+        conjunct=cj, inline_bf=inline_bf, text=text,
         disposition=disposition, fanning_paths=fanning, push=push, untrusted_only=not unsafe,
     )
 
@@ -2232,7 +2227,7 @@ def _disposed_masks(
         return None
     out: List[_DisposedConjunct] = [
         _dispose_one_conjunct(
-            cj, text=mask.text, is_date=mask.is_date_range, host_dataset=host_dataset,
+            cj, text=mask.text, host_dataset=host_dataset,
             datasets_by_name=bundle.datasets_by_name, bundle=bundle,
         )
         for mask in masks.entries
@@ -2321,7 +2316,7 @@ class _ProducerSynthesisContext(BaseModel):
         return _EndpointsSource(
             host_dataset=self.host_dataset, bundle=self.bundle, scope=self.scope,
             stage_schemas=self.stage_schemas, population=self.population,
-            population_filters=self.masks.filters, n_population_date=self.masks.n_date_range,
+            population_filters=self.masks.filters,
             mode_policy=self.prebound.mode_policy, ranking_candidates=self.prebound.ranking_candidates,
         )
 
@@ -2787,7 +2782,7 @@ def _synthesize_cross_dataset_producer(  # NOSONAR(S3776) — one cohesive targe
         typing=_typing(
             scope=DatasetScope(population=root_dataset), bundle=root_bundle, producer_registry=producer_registry,
         ),
-        inherited=inherited, n_date_range=0, window_td_key=window_td_key,
+        inherited=inherited, window_td_key=window_td_key,
         # A re-aggregation's own producers report under the metric's name.
         public_alias_by_agg=None if first_order else {agg_rooted: alias},
         explicit_types=(
@@ -2933,7 +2928,6 @@ class _EndpointsSource(BaseModel):
     stage_schemas: Dict[str, StageSchema]
     population: Population | None
     population_filters: List[BoundFilter]
-    n_population_date: int
     mode_policy: ModePolicy
     ranking_candidates: Tuple[ValueKey, ...]
 
@@ -2950,7 +2944,7 @@ def _window_endpoints(
         typing=_typing(
             scope=DatasetScope(population=source.host_dataset), bundle=source.bundle, producer_registry=producer_registry,
         ),
-        inherited=source.population_filters, n_date_range=source.n_population_date,
+        inherited=source.population_filters,
         mode_policy=source.mode_policy, ranking_candidates=source.ranking_candidates,
     )
     plan = compile_synthesized(
@@ -2993,7 +2987,7 @@ def _windowed_attach_endpoints(
         scope=DatasetScope(population=factor),
         stage_schemas=context.stage_schemas,
         population=NoInheritedPopulation(reason="a windowed transform constituent's spine cells: its home's"),
-        population_filters=[*filters, *bounds], n_population_date=0, mode_policy=context.prebound.mode_policy,
+        population_filters=[*filters, *bounds], mode_policy=context.prebound.mode_policy,
         ranking_candidates=(),
     )
     return _window_endpoints(
@@ -3346,11 +3340,54 @@ def _association_inline_filters(
     datasets_by_name: Dict[str, SlayerDataset], host_dataset: SlayerDataset,
     bundle: ResolvedSourceBundle,
 ) -> Tuple[List[BoundFilter], List[str], List[SemiJoinFilter]]:
-    """Route each ROW conjunct for a home-rooted association producer:
-    attributable → inline re-rooted; one crossing a product hop → an existence test, as every producer's (Axiom
-    3.1); else inline the re-rooted conjunct too (the per-entity dedup makes the fanning join harmless) with its
-    text kept for the informational entry, so a conjunct sharing a hop with an association dimension binds to the
-    same related row."""
+    """Route each ROW conjunct for a home-rooted association producer: every one is joined (the per-entity dedup makes
+    the fanning join harmless), so a conjunct sharing a hop with an association dimension binds to the same related
+    row."""
+    return _joined_row_filters(
+        base_filters=base_filters, target_path=target_path, root_dataset=root_dataset,
+        datasets_by_name=datasets_by_name, host_dataset=host_dataset, bundle=bundle, reads_plan_rows=lambda _cj: True,
+    )
+
+
+def _key_rows(keys: Sequence[ValueKey]) -> FrozenSet[Tuple[str, ...]]:
+    """Every relationship path ``keys`` are read through, each prefix included."""
+    return frozenset(r.path[:i] for k in keys for r in walk_value_keys(k)
+                     if isinstance(r, (FieldKey, FieldSqlKey, StarKey)) for i in range(1, len(r.path) + 1))
+
+
+def _reads_rows(
+    key: ValueKey, *, rows: AbstractSet[Tuple[str, ...]], root: SlayerDataset, datasets: Dict[str, SlayerDataset],
+) -> bool:
+    """``key`` reads one of ``rows`` from ``root``, or a value one of them determines."""
+    return any(isinstance(r, (FieldKey, FieldSqlKey, StarKey)) and _on_rows(r.path, rows=rows, root=root,
+                                                                            datasets=datasets)
+               for r in walk_value_keys(key))
+
+
+def _on_rows(
+    path: Tuple[str, ...], *, rows: AbstractSet[Tuple[str, ...]], root: SlayerDataset,
+    datasets: Dict[str, SlayerDataset],
+) -> bool:
+    """``path`` reaches one of ``rows``, then crosses provably many-to-one hops only."""
+    reached = next((n for n in range(len(path), 0, -1) if path[:n] in rows), None)
+    if reached is None:
+        return False
+    if reached == len(path):
+        return True
+    chain = follow(root=root, path=path[:reached], datasets_by_name=datasets)
+    row = datasets.get(chain[-1].to) if chain else None
+    return row is not None and safe_reachable(root=row, path=path[reached:], datasets_by_name=datasets)
+
+
+def _joined_row_filters(
+    *, base_filters: List[Tuple[BoundFilter, Optional[str]]],
+    target_path: Tuple[str, ...], root_dataset: SlayerDataset,
+    datasets_by_name: Dict[str, SlayerDataset], host_dataset: SlayerDataset,
+    bundle: ResolvedSourceBundle, reads_plan_rows: Callable[[ValueKey], bool],
+) -> Tuple[List[BoundFilter], List[str], List[SemiJoinFilter]]:
+    """Route each ROW conjunct: attributable → inline re-rooted; one crossing a product hop → an existence test, as
+    every producer's (Axiom 3.1); one reading rows the plan joins (``reads_plan_rows``) → inline on those rows, its text kept for the
+    informational entry; else an existence test."""
     inherited: List[BoundFilter] = []
     restricted_texts: List[str] = []
     pushes: List[_Push] = []
@@ -3367,7 +3404,7 @@ def _association_inline_filters(
             inherited.append(inh)
             continue
         assert pushed is not None
-        if _crosses_product_hop(cj, root=root_dataset, datasets_by_name=datasets_by_name):
+        if not reads_plan_rows(cj) or _crosses_product_hop(cj, root=root_dataset, datasets_by_name=datasets_by_name):
             pushes.append(pushed)
             continue
         inherited.append(bound_filter_from_key(reroot_from_root(
@@ -3589,7 +3626,7 @@ def _synthesize_reaggregation_producer(  # NOSONAR(S3776) — one cohesive secon
                 "projected_dim_keys": [k for k in context.projected_dim_keys if k not in unreached],
                 "projected_td_keys": [k for k in context.projected_td_keys if k not in unreached],
             })
-    inherited, n_date_range = context.masks.filters, context.masks.n_date_range
+    inherited = context.masks.filters
     prebound, bundle = context.prebound, context.bundle
     host_dataset, datasets_by_name = context.host_dataset, context.datasets_by_name
     scope, stage_schemas = context.scope, context.stage_schemas
@@ -3633,14 +3670,14 @@ def _synthesize_reaggregation_producer(  # NOSONAR(S3776) — one cohesive secon
     if bucket is not None and bucket not in requested:
         requested.append(bucket)
     # A frame bound selects a windowed outer's output buckets: its cells keep every visible bucket's interval.
-    supply_filters, supply_n_date = inherited, n_date_range
+    supply_filters = inherited
     if bucket is not None:
         assert isinstance(window_raw, str)
         frame = windowed_frame(
-            filters=inherited, n_date_range=n_date_range, axis=bucket, window_parts=parse_window_duration(window_raw),
+            filters=inherited, axis=bucket, window_parts=parse_window_duration(window_raw),
             date_axis=SlotTyping(scope=scope, bundle=bundle).value_type(bucket.source) is DataType.DATE,
         )
-        supply_filters, supply_n_date = frame.filters, frame.n_frame
+        supply_filters = frame.filters
 
     # A first / last ranks the operand's cells by a field of the operand dataset (semantics Axiom 2.4; legality is
     # the bind pass's): a grain member, a field the grain pins, or an attached value riding the carrier.
@@ -3766,7 +3803,7 @@ def _synthesize_reaggregation_producer(  # NOSONAR(S3776) — one cohesive secon
         in_place=_carrier_domain_of(source_constituents, rows_grain=carrier_rows_grain, context=context),
         host_dataset=host_dataset,
         bundle=bundle, scope=scope, stage_schemas=stage_schemas,
-        inherited=supply_filters, n_date_range=supply_n_date,
+        inherited=supply_filters,
         producer_source_dataset=host_dataset.name, producer_registry=producer_registry,
         active_bucket=prebound.main_time_key,
         population=population,
@@ -3805,7 +3842,7 @@ def _synthesize_reaggregation_producer(  # NOSONAR(S3776) — one cohesive secon
         typing=_typing(scope=DatasetScope(population=host_dataset), bundle=bundle, producer_registry=producer_registry),
         # Over the population's rows, row filters define the cells the outer aggregate consumes; over the operand's
         # own cells, they restricted each constituent's supply already, and only the frame bounds stay.
-        inherited=list(inherited[:n_date_range]) if drives else inherited, n_date_range=n_date_range,
+        inherited=_frame_bounds(inherited, prebound=prebound) if drives else inherited,
         # A clean producer field name (the placeholder-sourced key would leak the
         # reserved __regroup__ prefix into the emitted alias).
         public_alias_by_agg={outer_agg: alias},
@@ -3914,7 +3951,7 @@ def _windowed_outer_kernel(
     cell_time = substitute_value_keys(bucket, substitutions)
     bucket_sid = next(s.id for s in outer_plan.row_slots if s.key == cell_time)
     # Over the operand's own cells the row filters restricted each constituent's supply already.
-    src_ids, rewrites = ([], []) if drives else _plan_src_row_filters(producer_plan=outer_plan)
+    src_ids = [] if drives else _plan_src_row_filters(producer_plan=outer_plan)
     # The endpoints' columns put the host's time buckets last; each outer key (an operand column) follows its host key.
     pairs = sorted(zip(host_keys, ordered_outer), key=lambda p: isinstance(p[0], TimeTruncKey))
     endpoints = None if context.own_window_cells else _window_endpoints(
@@ -3922,7 +3959,7 @@ def _windowed_outer_kernel(
     )
     return TrailingWindowProducerKernel(
         window_raw=window_raw, window_parts=parse_window_duration(window_raw), window_granularity=bucket.granularity,
-        bucket_slot_id=bucket_sid, src_where_filter_ids=src_ids, src_filter_rewrites=rewrites,
+        bucket_slot_id=bucket_sid, src_where_filter_ids=src_ids,
         # Over an aggregate a pick ranks by its explicit key, else the active bucket.
         ranking_time_key=(ranking_key or cell_time) if ranked else None,
         picked_params=picked_params,
@@ -3941,7 +3978,6 @@ def _build_carrier_attach(
     scope: DatasetScope,
     stage_schemas: Dict[str, StageSchema],
     inherited: List[BoundFilter],
-    n_date_range: int,
     producer_source_dataset: Optional[str],
     producer_registry: Optional[Dict[Hashable, PlannedQuery]],
     active_bucket: Optional[TimeTruncKey],
@@ -3968,7 +4004,7 @@ def _build_carrier_attach(
     carrier_prebound, ordered_pks, canonical_of = _regroup_producer_prebound(
         pks=_regroup_partition_order(union_grain), aggs=constituents,
         typing=_typing(scope=DatasetScope(population=host_dataset), bundle=bundle, producer_registry=producer_registry),
-        inherited=inherited, n_date_range=n_date_range,
+        inherited=inherited,
         window_td_key=active_bucket if carrier_windowed else None,
         mode_policy=mode_policy, ranking_candidates=ranking_candidates,
     )
@@ -4161,12 +4197,13 @@ def _members_matched(key: ValueKey, *, home: SlayerDataset, datasets: Dict[str, 
 
 
 def _cells_filters(
-    reader: _CellsReader, *, inherited: Sequence[BoundFilter], witnesses: Sequence[ValueKey],
+    reader: _CellsReader, *, inherited: Sequence[BoundFilter], witnesses: Sequence[ValueKey], keys: Sequence[ValueKey],
     datasets: Dict[str, SlayerDataset], bundle: ResolvedSourceBundle, matched: Sequence[BoundFilter] = (),
 ) -> Tuple[List[BoundFilter], List[SemiJoinFilter]]:
     """The population's row filters as the cells read them (the spine's bounds on the cells host's own spine), the
     ``matched`` branches of a linkage, and the witnesses' positivity. A linkage's cells are its joined rows passing
-    every filter, so its filters restrict those rows, never the reader's alone."""
+    every filter, so its filters restrict those rows, never the reader's alone; so does a filter reading the rows a
+    key is read through."""
     cells_host = reader.cells_host
     read_filters = [*_home_filters([(bf, None) for bf in inherited], read=reader.read), *((bf, None) for bf in matched)]
     on_spine = [(bf, t) for bf, t in read_filters
@@ -4177,9 +4214,11 @@ def _cells_filters(
     if matched:
         filters, semi_joins = [bf for bf, _ in rest], []
     else:
-        filters, semi_joins = _cross_dataset_inherited_filters(
+        rows = _key_rows(keys)
+        filters, _, semi_joins = _joined_row_filters(
             base_filters=rest, target_path=(), root_dataset=cells_host, datasets_by_name=datasets,
-            host_name=cells_host.name, host_dataset=cells_host, bundle=bundle,
+            host_dataset=cells_host, bundle=bundle,
+            reads_plan_rows=lambda cj: _reads_rows(cj, rows=rows, root=cells_host, datasets=datasets),
         )
     filters = [*(bf for bf, _ in [*on_spine, *across]), *filters]
     if witnesses:
@@ -4217,8 +4256,8 @@ def _plan_operand_cells(
             return None
         at_home[k] = found
     witnesses = [_spine_keyed(w, host=reader.host, cells=cells_host, bundle=context.bundle) for w in spec.witnesses]
-    filters, semi_joins = _cells_filters(reader, inherited=inherited, witnesses=witnesses, datasets=datasets,
-                                         bundle=home_bundle,
+    filters, semi_joins = _cells_filters(reader, inherited=inherited, witnesses=witnesses, keys=list(at_home.values()),
+                                         datasets=datasets, bundle=home_bundle,
                                          matched=_linkage_matched(spec, cells_host=cells_host, datasets=datasets))
     name_of: Dict[ValueKey, str] = {}
     for k, v in at_home.items():
@@ -4231,7 +4270,7 @@ def _plan_operand_cells(
         pks=_regroup_partition_order(Grain.of(at_home.values())), aggs=[],
         typing=_typing(scope=DatasetScope(population=cells_host), bundle=home_bundle,
                        producer_registry=producer_registry),
-        inherited=filters, n_date_range=0, grain_name_by_key=name_of, mode_policy=policy, ranking_candidates=(),
+        inherited=filters, grain_name_by_key=name_of, mode_policy=policy, ranking_candidates=(),
         window_td_key=axis if isinstance(axis, TimeTruncKey) else None,
     )
     assigned = _producer_grain_names(prebound)
@@ -4388,7 +4427,7 @@ def _spine_rows(
             pks=on, aggs=[],
             typing=_typing(scope=DatasetScope(population=context.host_dataset), bundle=context.bundle,
                            producer_registry=producer_registry),
-            inherited=context.masks.filters, n_date_range=context.masks.n_date_range,
+            inherited=context.masks.filters,
             grain_name_by_key={k: name(k) for k in on},
             mode_policy=context.prebound.mode_policy, ranking_candidates=(),
         )
@@ -4865,8 +4904,7 @@ def _with_population_endpoints(
         return attach_kwargs
     source = _EndpointsSource(
         host_dataset=ctx.producer_dataset, bundle=ctx.bundle, scope=ctx.scope, stage_schemas=ctx.stage_schemas,
-        population=ctx.population, population_filters=masks.filters,
-        n_population_date=masks.n_date_range, mode_policy=ctx.prebound.mode_policy,
+        population=ctx.population, population_filters=masks.filters, mode_policy=ctx.prebound.mode_policy,
         ranking_candidates=ctx.prebound.ranking_candidates,
     )
     return {**attach_kwargs, "kernel": kernel.model_copy(update={
@@ -4927,7 +4965,7 @@ def _synthesize_local_regroup(
     prebound, bundle, scope = ctx.prebound, ctx.bundle, ctx.scope
     producer_dataset, mapping = ctx.producer_dataset, ctx.mapping
     masks = ctx.masks_at(phase)
-    inherited, n_inherited_date = masks.filters, masks.n_date_range
+    inherited = masks.filters
     pks = _prune_functionally_determined_grain(pks)
     # A transform producer evaluates its operand whole, re-aggregations included; its partition keys are its grain's.
     own = {a: _operand_whole(a, originals=ctx.reagg_originals) for a in aggs}
@@ -4953,7 +4991,7 @@ def _synthesize_local_regroup(
         typing=_typing(
             scope=DatasetScope(population=producer_dataset), bundle=bundle, producer_registry=ctx.producer_registry,
         ),
-        inherited=inherited, n_date_range=n_inherited_date,
+        inherited=inherited,
         public_alias_by_agg=producer_alias,
         explicit_types={} if phase != "combined" else {
             **{
@@ -5863,13 +5901,14 @@ def _window_producer(
     local = [reroot_value_key(w.model_copy(update={"anchor": ()}), target_path=anchor) for w in windows]
     typing = _typing(scope=DatasetScope(population=home), bundle=home_bundle, producer_registry=producer_registry)
     names = [*map(producer_identity_name, range(len(identity))), *map(producer_window_name, range(len(local)))]
+    filters = _producer_filters(inherited)
     producer_prebound = PreboundQuery(
         declared_metrics=[
             DeclaredMetric(bound=BoundExpr(value_key=k), declared_name=n, public_name=n, datatype=typing.value_type(k),
                            is_dimension=True)
             for k, n in zip([*identity, *local], names, strict=True)
         ],
-        bound_filters=list(inherited), bound_filter_texts=[None] * len(inherited),
+        bound_filters=filters, bound_filter_texts=[None] * len(filters),
         n_dims=len(names), distinct_dimension_values=False, mode_policy=prebound.mode_policy,
     )
     producer_plan = compile_synthesized(
@@ -6121,7 +6160,6 @@ def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projec
     render_source_dataset = scope.population
     declared_metrics = list(prebound.declared_metrics)
     bound_filters = list(prebound.bound_filters)
-    n_date_range = prebound.n_date_range
     order_specs = list(prebound.order_specs)
     active_td_key = prebound.main_time_key
     n_dims = prebound.n_dims
@@ -6307,11 +6345,6 @@ def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projec
     # emission-side (sql.generator).
     masks: List[MaskEntry] = []
     pushed_set = set(pushed_conjunct_keys)
-    # Date-range filters are the first ``n_date_range`` bound_filters; a semi-join
-    # push can drop one, so count the survivors rather than trust the pre-drop
-    # total — the prefix ``masks[:n_date_range_masks]`` must stay exactly the
-    # surviving frame bounds (readers: sql.generator lowering, _plan_src_row_filters).
-    surviving_date_range = 0
     spine = spine_field(render_source_dataset, bundle=bundle)
     spine_factor = (
         plan_spine(prebound=typed_prebound, host=render_source_dataset, spine=spine, bundle=bundle)
@@ -6337,8 +6370,6 @@ def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projec
         masks.append(MaskEntry(
             slot_id=mask_sid, typing=ct.typing, stratum=ct.stratum, row_restriction=bf.row_restriction,
         ))
-        if i < n_date_range:
-            surviving_date_range += 1
     if masks:
         row_slots, agg_slots, combined_slots = _bucket_slots(
             projection.registry.slots,
@@ -6465,7 +6496,6 @@ def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projec
         combined_expression_slots=combined_slots,
         transform_layers=transform_layers,
         masks=masks,
-        n_date_range_masks=surviving_date_range,
         projection=projection.public_projection,
         columns=projection.columns,
         order=order_entries,
@@ -6627,8 +6657,9 @@ def _frame_bound_fields(*, grain: Optional[List[SlotId]], registry) -> List[Valu
 def _plan_src_row_filters(
     *,
     producer_plan: PlannedQuery,
-) -> "Tuple[List[str], List[SrcFilterRewrite]]":
-    """Partition the producer's field masks for a windowed metric's ``_src`` scope into ``(where_filter_ids, src_filter_rewrites)`` by frame-bound membership (row restrictions exempt, date-range masks are frame bounds)."""
+) -> List[str]:
+    """The ids of the producer's field masks a windowed metric's ``_src`` scope applies: frame bounds dropped, row
+    restrictions kept."""
     time_cols = frozenset(producer_plan.frame_bound_fields)
     slots_by_id = {
         s.id: s
@@ -6640,25 +6671,12 @@ def _plan_src_row_filters(
     }
     restricted = list(dict.fromkeys(m.slot_id for m in producer_plan.masks if m.row_restriction))
     where_ids: List[str] = list(restricted)
-    rewrites: List[SrcFilterRewrite] = []
-    date_ids = {
-        m.slot_id
-        for m in producer_plan.masks[:producer_plan.n_date_range_masks]
-    }
     for m in producer_plan.masks:
-        if m.typing != MaskTyping.FIELD or m.slot_id in date_ids or m.slot_id in restricted:
+        if m.typing != MaskTyping.FIELD or m.slot_id in restricted:
             continue
-        key = slots_by_id[m.slot_id].key
-        residual = strip_frame_bounds(key=key, time_fields=time_cols)
-        if residual is None:
-            continue  # wholly a frame bound
-        where_ids.append(m.slot_id)
-        if residual is not key:
-            rewrites.append(SrcFilterRewrite(
-                filter_id=m.slot_id,
-                expression=BoundExpr(value_key=residual),
-            ))
-    return where_ids, rewrites
+        if strip_frame_bounds(key=slots_by_id[m.slot_id].key, time_fields=time_cols) is not None:
+            where_ids.append(m.slot_id)
+    return where_ids
 
 
 def _bucket_slots(slots: List[ValueSlot]):

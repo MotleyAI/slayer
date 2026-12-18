@@ -34,7 +34,7 @@ from tests._ossie_gate import (
     refused_by_default,
     utc_now,
 )
-from tests._ossie_gate_fixtures import Provider, Table, gate_tables, select_statement
+from tests._ossie_gate_fixtures import EXACT_AMOUNTS, Provider, Table, gate_tables, read_back, select_statement
 
 
 class QueryRunner(Protocol):
@@ -50,7 +50,7 @@ def seeded_tables() -> list[Table]:
 
 def check_seeded(provider: Provider, table: Table, *, engine: str) -> None:
     """``table`` reads back with its canonical rows."""
-    got = provider.fetch(select_statement(provider.placement, table))
+    got = [read_back(table, row, engine=engine) for row in provider.fetch(select_statement(provider.placement, table))]
     problem = multiset_problem(got, table.rows, engine=engine)
     assert problem is None, problem
 
@@ -326,6 +326,40 @@ async def check_query_case(engine: Any, case: QueryCase, *, conformance: str) ->
     rows = [tuple(row[column] for column in response.columns) for row in response.data]
     problem = query_result_problem(response.columns, rows, case,
                                    approximate=APPROXIMATE_COLUMNS.get(case.name, frozenset()))
+    assert problem is None, f"{problem}\n{response.sql}"
+
+
+# --------------------------------------------------------------------------- #
+# Exact aggregates (Layer 2)
+# --------------------------------------------------------------------------- #
+EXACT_AGGREGATES = "exact-aggregates"
+#: The exact-aggregates case's state on every Tier-1 engine, under its compliance-page id.
+EXACT_AGGREGATE_STATES: dict[str, tuple[Declared, ...]] = {EXACT_AGGREGATES: (PASS,)}
+EXACT_QUERY = "SELECT SUM(amount) AS s, MIN(amount) AS lo, MAX(amount) AS hi, AGG(total) AS t FROM ledger"
+EXACT_ROW = (sum(EXACT_AMOUNTS, Decimal(0)), min(EXACT_AMOUNTS), max(EXACT_AMOUNTS), sum(EXACT_AMOUNTS, Decimal(0)))
+
+
+def exact_aggregates_state(engine: str) -> Declared:
+    return expand(EXACT_AGGREGATES, EXACT_AGGREGATE_STATES[EXACT_AGGREGATES])[engine]
+
+
+def exact_problem(got: Sequence[Any], want: Sequence[Decimal]) -> str | None:
+    """Why ``got`` is not ``want`` as decimals, else None; a float fails whatever its value."""
+    if len(got) != len(want):
+        return f"expected {len(want)} cells, got {list(got)}"
+    for cell, expected in zip(got, want):
+        if type(cell) is not Decimal:
+            return f"expected the decimal {expected}, got the {type(cell).__name__} {cell!r}"
+        if cell != expected:
+            return f"expected {expected}, got {cell}"
+    return None
+
+
+async def check_exact_aggregates(engine: Any, *, conformance: str) -> None:
+    """``SUM``, ``MIN``, ``MAX`` and ``AGG`` over the ledger's amounts, each a decimal with every digit."""
+    response = await engine.execute_slayer_sql(EXACT_QUERY, conformance=conformance)
+    assert len(response.data) == 1, response.data
+    problem = exact_problem([response.data[0][column] for column in response.columns], EXACT_ROW)
     assert problem is None, f"{problem}\n{response.sql}"
 
 

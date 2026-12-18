@@ -1,5 +1,6 @@
 """Calls to an aggregation a dataset of a document declares: which calls they are, and whether the dataset owning the
-aggregated value declares them, for dataset-scoped and model-scoped metrics at load and at save."""
+aggregated value declares them, and calls to functions SLayer does not know, for dataset-scoped and model-scoped
+metrics at load and at save."""
 
 from __future__ import annotations
 
@@ -16,10 +17,12 @@ from slayer.core.keys import RESERVED_SCALAR_NAMES
 from slayer.core.models import SlayerDataset, aggregation_definition, is_source_qualifier
 from slayer.core.ossie_validity import is_agg_call
 from slayer.core.relationship_walker import terminal_dataset
-from slayer.core.syntax import AggCall, DottedRef, Ref, ScalarCall, parse_expr, walk_parsed
+from slayer.core.syntax import (
+    AggCall, DottedRef, Ref, ScalarCall, parse_expr, unknown_calls, unknown_calls_reason, walk_parsed,
+)
 
-__all__ = ["AggregateCalls", "declared_names", "keyword_argument", "refuse_undeclared_aggregations",
-           "undeclared_aggregation", "undeclared_dataset_metric_call"]
+__all__ = ["AggregateCalls", "declared_names", "keyword_argument", "refuse_undeclared_aggregations", "resolves",
+           "undeclared_aggregation", "undeclared_dataset_metric_call", "unknown_call_problem"]
 
 _PREFIXES = (0, len("SELECT "))
 
@@ -165,30 +168,58 @@ def _value_owner(value: Any, *, home: SlayerDataset, datasets: dict[str, SlayerD
     return next(iter(owners.values())) if len(owners) == 1 else None
 
 
+def resolves(value: Any, *, home: SlayerDataset | None, datasets: Mapping[str, SlayerDataset]) -> bool:
+    """Whether every qualified reference of ``value`` reads a dataset of ``datasets`` (by name): a path from ``home``
+    (qualified by it or not), else (no ``home``) from the dataset it starts with."""
+    by_name = {d.name: d for d in datasets.values()}
+    return all(_hops_resolve(ref.parts[:-1], home=home, by_name=by_name) for ref in walk_parsed(value)
+               if isinstance(ref, DottedRef) and not ref.evaluated)
+
+
+def _hops_resolve(hops: tuple[str, ...], *, home: SlayerDataset | None, by_name: dict[str, SlayerDataset]) -> bool:
+    if home is not None and len(hops) == 1 and is_source_qualifier(hops[0], dataset=home):
+        return True
+    start = home if home is not None and hops[0].casefold() != home.name.casefold() else None
+    root = start or next((d for d in by_name.values() if d.name.casefold() == hops[0].casefold()), None)
+    path = hops if start is not None else hops[1:]
+    return root is not None and terminal_dataset(root=root, path=path, datasets_by_name=by_name) is not None
+
+
+def unknown_call_problem(text: str | None, *, home: SlayerDataset | None,
+                         datasets: Mapping[str, SlayerDataset]) -> str | None:
+    """Why a metric (of ``home``, else model-scoped) calls a function SLayer does not know (``datasets``: its
+    document's); a call whose value reads beyond them gets no verdict."""
+    if text is None:
+        return None
+    names = unknown_calls(text, declared=declared_names(datasets.values()),
+                          judged=lambda call: resolves(call.source, home=home, datasets=datasets))
+    return unknown_calls_reason(names)
+
+
 def undeclared_dataset_metric_call(text: str | None, *, home: SlayerDataset,
                                    datasets: dict[str, SlayerDataset]) -> str | None:
-    """Why a metric of ``home`` calls an aggregation its value's owner does not declare (``datasets``: its document's,
-    by name), if it does."""
+    """Why a metric of ``home`` is not evaluable (``datasets``: its document's, by name): it calls an aggregation its
+    value's owner does not declare, or a function SLayer does not know."""
+    if text is None:
+        return None
     declared = declared_names(datasets.values())
-    if text is None or not declared:
-        return None
     try:
-        parsed = parse_expr(text)
+        parsed = parse_expr(text) if declared else None
     except ValueError:
-        return None
+        parsed = None
     for node in walk_parsed(parsed):
         call = _mode_b_call(node, declared=declared)
         owner = _value_owner(call[1], home=home, datasets=datasets) if call is not None else None
         problem = undeclared_aggregation(agg=call[0], owner=owner) if call is not None and owner is not None else None
         if problem is not None:
             return problem
-    return None
+    return unknown_call_problem(text, home=home, datasets=datasets)
 
 
 def refuse_undeclared_aggregations(dataset: SlayerDataset, *, stored: SlayerDataset | None,
                                    peers: Mapping[str, SlayerDataset]) -> None:
-    """Refuse a metric ``dataset`` adds or changes that calls an aggregation its value's owner does not declare
-    (``stored``: its stored form; ``peers``: the datasource's other datasets)."""
+    """Refuse a metric ``dataset`` adds or changes that calls an aggregation its value's owner does not declare, or a
+    function SLayer does not know (``stored``: its stored form; ``peers``: the datasource's other datasets)."""
     held = {m.name: m.expression for m in stored.metrics} if stored is not None else {}
     document = dataset.semantic_model or (stored.semantic_model if stored is not None else None)
     members = {n: p for n, p in peers.items() if p.semantic_model == document}

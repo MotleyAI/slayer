@@ -1,8 +1,8 @@
 name: Nightly tier
 
 # The unit tests marked `nightly` (left out of full-tier.yml's unit run), one job per group. Runs nightly on main, by hand,
-# and on a PR for each group whose paths the PR changes. Also the Python 3.14 full tier, nightly and by hand, skipped
-# when main's tree already passed it.
+# and on a PR for each group whose paths the PR changes. sqlglot-latest, on the same triggers, runs the AGG-shape tests
+# on the newest sqlglot. Also the Python 3.14 full tier, nightly and by hand, skipped when main's tree already passed it.
 
 permissions:
   contents: read
@@ -29,6 +29,7 @@ jobs:
       hang-watchdog: ${{ steps.paths.outputs.hang-watchdog }}
       release-gate: ${{ steps.paths.outputs.release-gate }}
       sqlite-twins: ${{ steps.paths.outputs.sqlite-twins }}
+      sqlglot-latest: ${{ steps.paths.outputs.sqlglot-latest }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -65,6 +66,9 @@ jobs:
             slayer/database/sqlite_introspect.py slayer/database/client.py slayer/database/engine_factory.py \
             slayer/storage/sqlite_conn.py slayer/live_schema/type_refinement.py slayer/engine/unknown_types.py \
             tests/conftest.py
+          gate sqlglot-latest slayer/core/ossie_validity.py slayer/storage/declared_aggregations.py \
+            slayer/storage/semantic_models.py slayer/storage/model_metric_rules.py tests/test_dev2394_agg_shapes.py \
+            tests/test_dev2394_validity.py tests/_dev2394_fixtures.py pyproject.toml poetry.lock
 
   upgrade-corpus:
     needs: changes
@@ -179,6 +183,30 @@ jobs:
           name: nightly-durations-sqlite-twins
           path: ${{ runner.temp }}/test-durations.json
           retention-days: 14
+
+  # The lock pins a sqlglot that parses AGG(...) as a generic call; the newest parses it as exp.Agg.
+  sqlglot-latest:
+    needs: changes
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.sqlglot-latest == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/poetry-env
+        with:
+          python-version: "3.11"
+
+      - name: Upgrade sqlglot to the newest allowed
+        env:
+          POETRY_INSTALLER_ONLY_BINARY: ":all:"
+        run: |
+          poetry run pip install --upgrade --only-binary :all: "sqlglot[c]"
+          poetry run python -c "import sqlglot; print('sqlglot', sqlglot.__version__)"
+
+      - name: Run the AGG-shape and validity tests
+        run: >-
+          poetry run pytest tests/test_dev2394_agg_shapes.py tests/test_dev2394_validity.py
+          -m "not integration" --timeout=120 -n logical
 
   py314-gate:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
