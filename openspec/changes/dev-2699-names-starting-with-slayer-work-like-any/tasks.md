@@ -9,7 +9,7 @@
 
 - [x] 2.1 Add the minting module to `slayer/core` (design decision 2); verify unit tests cover a free base, a taken base, a taken base and suffix, and case-insensitive comparison
 - [x] 2.2 Replace the anchor, spine and product string tokens in `core/keys.py` and `core/relationship_walker.py` with typed hops; a path is a tuple of names and hops; verify `basedpyright` shows no new error and the "Relationships named like generated hops" tests pass
-- [ ] 2.3 Verify display text, result keys and SQL alias text derived from a typed hop equal today's for every golden baseline
+- [x] 2.3 Verify display text, result keys and SQL alias text derived from a typed hop equal today's for every golden baseline
 
 ## 3. The name rule and the load path
 
@@ -47,6 +47,6 @@
 
 ## 8. Gates
 
-- [ ] 8.1 Verify `tests/test_law_minted_names.py` passes and every golden SQL baseline is unchanged
-- [ ] 8.2 Verify the local test scope passes, `ruff check slayer/ tests/` is clean, `basedpyright` shows no new error, and the enforcement bundle (`la-arch-check`, `likec4 validate`) passes
+- [x] 8.1 Verify `tests/test_law_minted_names.py` passes and every golden SQL baseline is unchanged
+- [x] 8.2 Verify the local test scope passes, `ruff check slayer/ tests/` is clean, `basedpyright` shows no new error, and the enforcement bundle (`la-arch-check`, `likec4 validate`) passes
 - [x] 8.3 Verify `openspec validate dev-2699-names-starting-with-slayer-work-like-any --strict` passes
