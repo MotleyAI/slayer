@@ -191,7 +191,9 @@ def _anchor_of(
     spelling: KeyPath, *, host: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
 ) -> Optional[SlayerDataset]:
     head = spelling[0]
-    return host if head == host.name else datasets_by_name.get(head) if isinstance(head, str) else None
+    if head == host.name:
+        return host
+    return datasets_by_name.get(head) if isinstance(head, str) else None
 
 
 def _back_then_forward(

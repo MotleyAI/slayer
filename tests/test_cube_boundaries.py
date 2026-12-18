@@ -96,6 +96,16 @@ def test_a_cube_named_with_the_internal_prefix_imports():
     assert not [i for i in report.issues if "__slayer_" in str(i)]
 
 
+def test_a_literal_spelled_like_a_marker_after_a_newline_is_kept():
+    project = CubeProject(cubes=[CubeCube(name="orders", sql_table="public.orders", dimensions=[
+        CubeDimension(name="id", sql="{CUBE}.id", type="number"),
+        CubeDimension(name="label", sql="'\n__slayer_member_0__' || {id}", type="string")])])
+    models, _ = _convert(project)
+    label = models["orders"].get_field("label")
+    assert label is not None
+    assert label.sql == "'\n__slayer_member_0__' || orders.id"
+
+
 def test_join_on_without_equality_yields_no_empty_join_pairs():
     """An ON with no equality must drop the join (never construct DatasetRelationship
     with empty from_columns/to_columns, which the validator rejects)."""

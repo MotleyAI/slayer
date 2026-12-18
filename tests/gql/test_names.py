@@ -223,6 +223,7 @@ def test_a_stored_dataset_with_a_reserved_variable(tmp_path: Path, default: bool
     """Spec scenario (title kept): a ``__slayer_`` variable is read as any other variable starting with ``__``."""
     storage = build_shop(tmp_path)
     client = serving(create_app(storage=storage))
+    rebuilt(client)  # the startup build ends before the save, so the next build reads the saved dataset
     saved = client.put("/datasets/recent", json=SlayerDataset(
         name="recent", data_source="shop", fields=orders_dataset().fields,
         source="SELECT * FROM orders WHERE status <> '{__slayer_w0}'",

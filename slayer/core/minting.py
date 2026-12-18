@@ -3,15 +3,25 @@
 from __future__ import annotations
 
 from itertools import count
-from typing import Iterable
+from typing import Callable, Iterable
 
 _PREFIX = "__slayer_"
 
 
-def mint(base: str, *, taken: Iterable[str]) -> str:
-    """The prefixed ``base``, else that with the first numeric suffix equal, without case, to none of ``taken``."""
+def _as_is(name: str) -> str:
+    return name
+
+
+def _nothing(_name: str) -> bool:
+    return False
+
+
+def mint(base: str, *, taken: Iterable[str], fit: Callable[[str], str] = _as_is,
+         avoid: Callable[[str], bool] = _nothing) -> str:
+    """The prefixed ``base``, else that with the first numeric suffix, as ``fit`` emits it, equal without case to
+    none of ``taken`` and not one ``avoid`` holds."""
     folded = {t.casefold() for t in taken}
-    return next(name for name in _candidates(base) if name.casefold() not in folded)
+    return next(name for name in map(fit, _candidates(base)) if name.casefold() not in folded and not avoid(name))
 
 
 def _candidates(base: str) -> Iterable[str]:

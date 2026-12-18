@@ -78,8 +78,8 @@ from slayer.sql.field_expansion import (
 )
 from slayer.sql.zoned_read_check import maybe_check_zoned_reads
 from slayer.sql.zoned_reads import (
-    STORED, VALUE, Context, ReadSite, apply_reads, field_for_column, mark_read, read_column, source_zone,
-    zone_setting,
+    STORED, VALUE, Context, ReadSite, apply_reads, field_for_column, is_list_position, mark_read, read_column,
+    source_zone, zone_setting,
 )
 from slayer.ir.planned import (
     plan_value_keys,
@@ -120,7 +120,7 @@ from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.sql._identifier_fit import fit_identifier, overlimit_tokens
 from slayer.sql import staged_plan
 from slayer.sql.dialects import SqlDialect, get_dialect
-from slayer.sql.dialects.base import COMPARISON_NODES, LIST_POSITION, ArrayAggOrder, bare_comparands, stating_nulls
+from slayer.sql.dialects.base import COMPARISON_NODES, ArrayAggOrder, bare_comparands, stating_nulls
 from slayer.sql.untrusted_projection import mark_carried, mark_untrusted, project_untrusted_hops
 from slayer.sql.naming import (
     OUTER_WRAP_ALIAS,
@@ -5428,7 +5428,7 @@ class SQLGenerator:
             base_from = self._emit_relation(dataset=parent, alias=parent_alias, bundle=bundle)
             joins.append(self._list_join(
                 parent=parent, field=field, parent_alias=parent_alias, alias=source_relation, bundle=bundle,
-                positioned=source_dataset.get_field(LIST_POSITION) is not None,
+                positioned=any(map(is_list_position, source_dataset.fields)),
             ))
             emitted_aliases.add(parent_alias)
         else:
@@ -6818,6 +6818,8 @@ class SQLGenerator:
         resolved = self._resolve_sql(sql=col.definition_sql, name=col.name, dataset_name=source_relation,
                                      type=col.datatype, field=col)
         if bundle is None:  # no stage, so no zone: as stored
+            if is_list_position(col):
+                return self._dialect.read_list_position(resolved)
             return self._dialect.read_column(resolved, zoned=self._dialect.is_zoned_db_type(col.db_type))
         return self._read(resolved, field=col, dataset=source_dataset, bundle=bundle)
 

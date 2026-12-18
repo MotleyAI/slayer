@@ -320,7 +320,7 @@ def _metric_readers(dataset: SlayerDataset, *, live: ColumnTypes, ds_type: str |
     relation, a measure reader too per ``AGG(source.column)``."""
     dialect = dialect_for_ds_type(ds_type)
     measured = isinstance(measure_relation_of(dataset, dialect=dialect), MeasureRelation)
-    taken = declared_columns(dataset)
+    taken = declared_columns(dataset) | {m.name for m in dataset.metrics if m.name is not None}
     out: dict[FieldRole, DatasetField] = {}
     for column, quoted, in_agg in _metric_source_columns(dataset):
         kinds: list[Literal["source", "measure"]] = ["source", "measure"] if in_agg and measured else ["source"]

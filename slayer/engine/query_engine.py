@@ -2040,7 +2040,8 @@ class SlayerQueryEngine:
         request's result (default-ordered); ``type_probe`` bounds it as a type probe."""
         # Stage names are query-local: mint identities before anything resolves a name.
         entries, stage_displays = localize_stages([*named_queries.values(), query],
-                                                  taken=await self._stage_taken(named_queries.values()))
+                                                  taken=await self._stage_taken(named_queries.values())
+                                                  | set(splice_chain))
         # A set query is planned from its inputs' schemas; until then a stand-in resolves its population.
         localized, sets = set_stand_ins(entries)
         localized, respelled_spine = await self._respell_spine(
@@ -4561,7 +4562,7 @@ class SlayerQueryEngine:
                 isinstance(stage, SetQuery) or stage.population is not None for stage in stages):
             return dataset
         ordered = topologically_order_stages(stages, expressions=False)
-        entries, displays = localize_stages(ordered, taken=await self._stage_taken(ordered[:-1]))
+        entries, displays = localize_stages(ordered, taken=await self._stage_taken(ordered[:-1]) | {dataset.name})
         localized, sets = set_stand_ins(entries)
         localized, _ = await self._respell_spine(
             queries=localized, stage_names={d.name for d in displays.values()}, data_source=prefer_data_source,

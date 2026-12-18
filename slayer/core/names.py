@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import re
 from functools import lru_cache
-from typing import Iterable, List, Optional, Sequence, Tuple
+from typing import Callable, Iterable, List, Optional, Sequence, Tuple
 
 import sqlglot
 from sqlglot import exp
@@ -179,6 +179,12 @@ def text_words(text: str) -> set[str]:
     return set(_WORD.findall(text))
 
 
-def word_prefixes(text: str) -> set[str]:
-    """Every leading run of every word of ``text``: a prefix minted against them begins no word."""
-    return {w[:k] for w in text_words(text) for k in range(1, len(w) + 1)}
+def begins_a_word(text: str) -> Callable[[str], bool]:
+    """Whether a name begins a word of ``text``, without case: a prefix minted to avoid it begins none."""
+    words = [w.casefold() for w in text_words(text)]
+
+    def begins(name: str) -> bool:
+        folded = name.casefold()
+        return any(w.startswith(folded) for w in words)
+
+    return begins

@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from slayer.core.aggregation_eligibility import AggregationParameter
 from slayer.core.granularity import CustomGranularity
-from slayer.core.query import extract_dataset_variables
+from slayer.core.query import extract_dataset_variables, extract_variable_refs, mode_a_texts
 from slayer.core.syntax import variable_names
 from slayer.graphql.names import (
     hop_token,
@@ -347,8 +347,10 @@ def _spec(
 ) -> DatasetSpec:
     """The dataset's members, functions under ``aggregate`` and relationships, less what GraphQL leaves out."""
     read = extract_dataset_variables(dataset)
+    # Every dialect entry's variables, not only the one ``read`` takes: a slot name minted against these meets none.
+    written = {v for _, text in mode_a_texts(dataset) for refs in extract_variable_refs(text) for v in refs}
     spec = DatasetSpec(name=dataset.name, description=dataset.description, variables=dataset_variables(dataset),
-                       query_variables={*dataset.query_variables, *read.required, *read.optional})
+                       query_variables={*dataset.query_variables, *read.required, *read.optional, *written})
     for kind, members in (("field", dimensions(dataset, granularities=granularities, defined=defined)),
                           ("metric", saved_metrics(dataset, returned=returned))):
         spec.members.update({m.name: m for m in members if (kind, m.name) not in left_out})

@@ -12,7 +12,7 @@ from sqlglot.errors import SqlglotError
 
 from slayer.core.errors import VariableError
 from slayer.core.minting import mint
-from slayer.core.names import word_prefixes
+from slayer.core.names import begins_a_word
 from slayer.core.query import mask_placeholders, resolve_optional_blocks
 from slayer.core.syntax import bare_literal_text, value_text
 from slayer.sql.dialects import SqlDialect
@@ -42,7 +42,7 @@ class _Masked(BaseModel):
 
 
 def _masked(text: str) -> _Masked:
-    prefix = mint("v0_", taken=word_prefixes(text))
+    prefix = mint("v0_", taken=(), avoid=begins_a_word(text))
     names: List[str] = []
 
     def _mask(name: str) -> str:

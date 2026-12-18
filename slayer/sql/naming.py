@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -338,9 +339,20 @@ def joined_columns(alias: str, fields: Sequence[str], *, taken: set[str]) -> Joi
 
 
 def windowed_column(field: str, *, dataset: SlayerDataset) -> str:
-    """The column a windowed field is materialised as in ``dataset``'s relation: distinct from its fields' columns."""
-    return record_minted(fit_identifier(mint(f"w_{field}", taken=declared_columns(dataset)),
-                                        limit=_WINDOWED_COLUMN_BYTES))
+    """The column a windowed field is materialised as in ``dataset``'s relation: distinct from its fields' columns
+    and from each other's."""
+    taken = declared_columns(dataset)
+    for f in dataset.fields:
+        if f.windowed:
+            name = _windowed_name(f.name, taken=taken)
+            if f.name == field:
+                return record_minted(name)
+            taken.add(name)
+    return record_minted(_windowed_name(field, taken=taken))
+
+
+def _windowed_name(field: str, *, taken: set[str]) -> str:
+    return mint(f"w_{field}", taken=taken, fit=functools.partial(fit_identifier, limit=_WINDOWED_COLUMN_BYTES))
 
 
 def layer_window_columns(n: int, *, population: SlayerDataset) -> list[str]:
@@ -388,7 +400,8 @@ def with_row_identity(dataset: SlayerDataset) -> SlayerDataset:
 
 def with_list_position(child: SlayerDataset) -> SlayerDataset:
     """List child ``child`` with each element's position in its list, which its positioned relation emits."""
-    position = DatasetField.model_construct(name=LIST_POSITION, datatype=DataType.INTEGER)
+    position = DatasetField.model_construct(name=LIST_POSITION, datatype=DataType.INTEGER).with_role(
+        FieldRole(kind="list_position"))
     return child.model_copy(update={"fields": [*child.fields, position],
                                     "primary_key": [*child.primary_key, LIST_POSITION]})
 

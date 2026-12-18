@@ -13,8 +13,9 @@ from typing import Any, Callable
 import pytest
 
 from slayer.core.enums import DataType
-from slayer.core.models import DatasetField, SlayerDataset
+from slayer.core.models import DatasetField, DatasetMetric, SlayerDataset
 from slayer.core.query import SlayerQuery
+from tests._dev2101_fixtures import emit
 from tests._dev2699_fixtures import (
     BACKENDS,
     DOOR,
@@ -177,6 +178,75 @@ async def test_datasets_named_like_generated_identities(backend: str) -> None:
         for dataset in named:
             read = await eng.execute({"metrics": [{"metric": f"count({_q(dataset.name)}.*)", "alias": "n"}]})
             assert values(read) == [(2.0,)], dataset.name
+
+
+# --------------------------------------------------------------------------- #
+# Generated names that would meet each other or a sibling's
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_a_metric_named_like_a_reader(backend: str) -> None:
+    facts = facts_dataset(declared=False, backend=backend)
+    facts = facts.model_copy(update={"metrics": [*facts.metrics,
+                                                 DatasetMetric(name="__slayer_source_amount", expression="count(*)")]})
+    async with engine_over(backend, [facts]) as eng:
+        got = await eng.execute({"population": "facts", "metrics": ["facts.src_total", f"facts.{_q(facts.metrics[-1].name)}"]})
+    assert values(got) == [(350.0, 3.0)]
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_two_windowed_fields_beside_a_field_named_like_one(backend: str) -> None:
+    extra = [f("running_1", DataType.FLOAT, expression="SUM(amount) OVER (ORDER BY id)"),
+             f("__slayer_w_running", DataType.FLOAT, expression="id")]
+    query = {"population": "facts", "dimensions": ["facts.id", "facts.running", "facts.running_1",
+                                                   f"facts.{_q('__slayer_w_running')}"]}
+    async with engine_over(backend, [facts_dataset(declared=False, backend=backend, fields=extra)]) as eng:
+        got = values(await eng.execute(query))
+    assert got == [(1.0, 1.0, 100.0, 1.0), (2.0, 3.0, 300.0, 2.0), (3.0, 6.0, 350.0, 3.0)]
+
+
+#: Aliases ``a`` and ``a_1``, crossed with the two rows of a dataset spelled like ``a``'s identity.
+SELF_JOIN = {"population": {"dataset": "orders", "alias": "a", "joins": [
+    {"type": "inner", "dataset": "orders", "alias": "a_1", "on": "a.order_id = a_1.order_id"},
+    {"type": "cross", "dataset": "__slayer_joined_0__a", "alias": "r"}]},
+    "dimensions": ["a.status"], "metrics": [{"metric": "sum(a_1.amount)", "alias": "s"}]}
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_join_aliases_beside_a_dataset_named_like_one(backend: str) -> None:
+    async with engine_over(backend, [orders_dataset(), regions_dataset("__slayer_joined_0__a")]) as eng:
+        got = values(await eng.execute(SELF_JOIN))
+    assert got == [("open", 1000.0), ("paid", 300.0)]
+
+
+async def test_a_field_named_like_the_list_position_reads_its_own_column_on_snowflake() -> None:
+    dataset = SlayerDataset(name="t", source="t", data_source=DS, primary_key=["id"],
+                            fields=[f("id", DataType.INTEGER), f("__slayer_position", DataType.INTEGER)])
+    query = SlayerQuery.model_validate({"population": "t", "dimensions": ["t.id", f"t.{_q('__slayer_position')}"]})
+    sql = await emit(query, dialect="snowflake", datasets=[dataset])
+    assert "t.__slayer_position AS" in sql
+    assert "INDEX" not in sql.upper()
+
+
+#: A stage ``s`` and the sum of its counts.
+STAGES: list[dict[str, Any]] = [
+    {"name": "s", "population": "facts", "dimensions": ["facts.grp"], "metrics": [{"metric": "count(facts.*)", "alias": "n"}]},
+    {"population": "s", "metrics": [{"metric": "sum(s.n)", "alias": "t"}]}]
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_a_root_named_like_its_stage_identity(backend: str) -> None:
+    stages = [STAGES[0], {**STAGES[1], "name": STAGE}]
+    async with engine_over(backend, [facts_dataset(declared=False, backend=backend)]) as eng:
+        assert values(await eng.execute(stages)) == [(3.0,)]
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_a_query_backed_dataset_named_like_its_stage_identity(backend: str) -> None:
+    saved = SlayerDataset(name=STAGE, data_source=DS, source_queries=[SlayerQuery.model_validate(q) for q in STAGES])
+    async with engine_over(backend, [facts_dataset(declared=False, backend=backend)]) as eng:
+        await eng.save_dataset(saved)
+        got = await eng.execute({"metrics": [{"metric": f"sum({_q(STAGE)}.t)", "alias": "x"}]})
+    assert values(got) == [(3.0,)]
 
 
 # --------------------------------------------------------------------------- #

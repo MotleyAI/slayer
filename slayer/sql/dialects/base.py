@@ -1263,6 +1263,10 @@ class SqlDialect(BaseModel):
         """A column as SLayer reads it; default: as stored."""
         return column
 
+    def read_list_position(self, column: Expression) -> Expression:
+        """A list element's position column as SLayer reads it; default: as its relation names it."""
+        return column
+
     # Time zones (queries/time-zones): a stage renders through a copy carrying its zone and its "now".
     time_zone: Optional[str] = None
     zone_now: Optional[datetime] = None

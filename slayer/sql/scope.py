@@ -41,7 +41,9 @@ from slayer.sql.field_expansion import (
     ExpansionSinks,
     expand_derived_refs_ast,
 )
-from slayer.sql.zoned_reads import STORED, VALUE, Context, ReadSite, apply_reads, mark_read, read_column, zone_setting
+from slayer.sql.zoned_reads import (
+    STORED, VALUE, Context, ReadSite, apply_reads, is_list_position, mark_read, read_column, zone_setting,
+)
 from slayer.ir.planned import AttachedType
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.sql.dialects import SQLGLOT_NAMES
@@ -377,6 +379,8 @@ class ScopeFrame(BaseModel):
                 and self.dialect.time_zone is None
             read = self._read(expanded)
             assert read is not None
+            if is_list_position(col):
+                return self.dialect.read_list_position(read)
             return self.dialect.read_column(read, zoned=instant)
         if isinstance(ref, SqlFragmentKey):
             # Bound parameter expression: each ref anchors here, substituted into the template.

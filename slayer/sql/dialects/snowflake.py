@@ -26,7 +26,7 @@ from slayer.sql import connection_policy
 from slayer.sql.schema_spelling import read_schema_spelling
 from slayer.sql.dialects.schema_names import persisted_schema_location
 from slayer.sql.dialects.base import (
-    ArrayAggOrder, LIST_POSITION, LIST_VALUE, fresh_name, PORTABLE_LIBRARY, IdentifierFolding, NativeFn, TransactionMode, ListRelation, SqlDialect, TextFn, anon, as_text,
+    ArrayAggOrder, LIST_VALUE, fresh_name, PORTABLE_LIBRARY, IdentifierFolding, NativeFn, TransactionMode, ListRelation, SqlDialect, TextFn, anon, as_text,
     case, either,
     element_lambda, lit, operand_copy, setting, text_try_cast,
     iso_text,
@@ -430,11 +430,11 @@ class SnowflakeDialect(SqlDialect):
         rows = exp.Explode(this=exp.Kwarg(this=exp.var("INPUT"), expression=_typed_elements(values, element)))
         return ListRelation(relation=exp.TableFromRows(this=rows, alias=exp.TableAlias(this=alias.copy())))
 
-    def read_column(self, column: Expression, *, zoned: bool) -> Expression:
-        """A list element's position reads as FLATTEN's own ``INDEX``."""
-        if isinstance(column, exp.Column) and column.name == LIST_POSITION:
+    def read_list_position(self, column: Expression) -> Expression:
+        """FLATTEN's own ``INDEX``."""
+        if isinstance(column, exp.Column):
             return exp.Column(this=exp.to_identifier("INDEX"), table=column.args.get("table"))
-        return super().read_column(column, zoned=zoned)
+        return column
 
     def list_exists(
         self, values: Expression, *, alias: exp.Identifier, element: Optional[DataType], predicate: Expr,

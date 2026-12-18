@@ -8,6 +8,7 @@ on the ``CubeConversionReport``.
 import logging
 import re
 from collections import defaultdict
+from collections.abc import Iterator
 from typing import Any
 
 import sqlglot
@@ -92,6 +93,19 @@ _FORMAT_MAP = {
 _DURATION_UNITS = {"day": "d", "month": "m", "week": "w", "year": "y",
                    "hour": "h", "minute": "min", "second": "s"}
 _CUBE_INFRA_FIELDS = ("refresh_key", "calendar", "hierarchies", "access_policy", "sql_alias")
+
+
+def _strings(value: object) -> Iterator[str]:
+    """Every string of a dumped model, keys included, as decoded."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            yield from _strings(k)
+            yield from _strings(v)
+    elif isinstance(value, (list, tuple)):
+        for v in value:
+            yield from _strings(v)
 
 
 def _windowed(agg: str, window: str | None) -> str:
@@ -455,7 +469,7 @@ class CubeToSlayerConverter:
         meta, unmapped = self._build_meta_and_unmapped(cube, refs, report)
         dims, measure_names, segment_names = self._reserve_names(cube)
         build = _CubeBuild(cube=cube, names=_Names(), emitted={**segment_names, **measure_names, **dims},
-                           prefixes=MarkerPrefixes.of(cube.model_dump_json()),
+                           prefixes=MarkerPrefixes.of(_strings(cube.model_dump())),
                            measure_names=measure_names, segment_names=segment_names, source=source, meta=meta,
                            unmapped=unmapped, fp_refs=refs, fp_required=self._active_required)
         build.names.used.update([*dims.values(), *measure_names.values(), *segment_names.values()])

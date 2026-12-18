@@ -1925,16 +1925,22 @@ class _Respeller:
     def located(self, path: KeyPath, leaf: str, anchor: Optional[KeyPath],
                 ) -> Optional[Tuple[KeyPath, str, Optional[KeyPath]]]:
         """A read's route, leaf and anchor as written; ``None`` for one through a generated hop it does not hold."""
-        columns = self.spellings.columns
         head = token_anchor(path[0]) if path else None
         if head is not None:
             rest = _names(path[1:])
-            found = None if rest is None else columns.get((_relation_spelling(head, bundle=self.bundle), rest, leaf))
+            found = None if rest is None else self.spellings.columns.get(
+                (_relation_spelling(head, bundle=self.bundle), rest, leaf))
             return None if found is None else ((anchor_token(found[0]), *found[1]), found[2], None)
         names = _names(path)
         if not anchor:
-            found = None if names is None else columns.get((self.root, names, leaf))
+            found = None if names is None else self.spellings.columns.get((self.root, names, leaf))
             return None if found is None else (found[1], found[2], None)
+        return self._located_anchored(names, leaf, anchor)
+
+    def _located_anchored(self, names: Optional[Tuple[str, ...]], leaf: str, anchor: KeyPath,
+                          ) -> Optional[Tuple[KeyPath, str, Optional[KeyPath]]]:
+        """:meth:`located` of an anchored read whose route spells ``names``."""
+        columns = self.spellings.columns
         own, written = _names(anchor[1:]), anchor[0]
         if names is None or own is None or not isinstance(written, str):
             return None

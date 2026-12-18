@@ -363,8 +363,13 @@ class _StagePlanner:
                                                  saved=self.bundle.query_backed.get(operand))
             return extended.datasets_by_name.get(operand)
 
+        def alias_name(alias: str) -> str:
+            minted = mint(f"joined_{index}__{alias}", taken=taken)
+            taken.add(minted)
+            return minted
+
         joined = joined_population(
-            relation=relation, name=name, alias_names=lambda alias: mint(f"joined_{index}__{alias}", taken=taken),
+            relation=relation, name=name, alias_names=alias_name,
             lookup=lookup,
             sibling=lambda operand: operand in self.state.schemas, bundle=extended, data_source=self.data_source,
         )

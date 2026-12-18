@@ -6,12 +6,12 @@ upstream). See DEV-1608 §3.
 """
 
 import re
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterable, Mapping
 
 from pydantic import BaseModel, Field
 
 from slayer.core.minting import mint
-from slayer.core.names import IDENTIFIER_RE, word_prefixes
+from slayer.core.names import IDENTIFIER_RE, begins_a_word
 
 _JINJA_RE = re.compile(r"\{\{|\{%|%\}|\}\}")
 _LITERAL_RE = re.compile(r"'(?:''|[^'])*'")  # SQL string literal, doubled-quote aware
@@ -105,9 +105,10 @@ class MarkerPrefixes(BaseModel, frozen=True):
     physical: str
 
     @classmethod
-    def of(cls, texts: str) -> "MarkerPrefixes":
-        taken = word_prefixes(texts)
-        return cls(member=mint("member_", taken=taken), physical=mint("physical_", taken=taken))
+    def of(cls, texts: Iterable[str]) -> "MarkerPrefixes":
+        """The prefixes for a cube whose strings, as decoded, are ``texts``."""
+        avoid = begins_a_word("\n".join(texts))
+        return cls(member=mint("member_", taken=(), avoid=avoid), physical=mint("physical_", taken=(), avoid=avoid))
 
 
 def classify_cube_refs(text: str, *, cube: str, members: Collection[str], prefixes: MarkerPrefixes,

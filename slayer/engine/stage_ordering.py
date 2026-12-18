@@ -190,6 +190,15 @@ def with_sets(queries: List[SlayerQuery], sets: "Mapping[Optional[str], SetQuery
     return [sets.get(q.name, q) if q.name in sets else q for q in queries]
 
 
+def _stage_rename(names: List[str], *, kept: Optional[str], dataset: Optional[str], taken: AbstractSet[str],
+                  identities: Optional[Mapping[str, str]]) -> Dict[str, str]:
+    """Each stage of ``names`` → its identity: ``identities``' when it holds them all, else minted, none of them
+    ``kept`` (the name the root keeps or takes)."""
+    if identities is not None and all(n in identities for n in names):
+        return {n: identities[n] for n in names}
+    return stage_identities(names, dataset=dataset, taken={*taken, kept} if kept else taken)
+
+
 def localize_stages(
     queries: "List[SlayerQuery | SetQuery]", *, dataset: Optional[str] = None, taken: AbstractSet[str] = frozenset(),
     identities: Optional[Mapping[str, str]] = None,
@@ -203,8 +212,8 @@ def localize_stages(
         return [], {}
     rest, root = queries[:-1], queries[-1]
     names = [q.name for q in rest if q.name]
-    rename = ({n: identities[n] for n in names} if identities is not None and all(n in identities for n in names)
-              else stage_identities(names, dataset=dataset, taken=taken))
+    rename = _stage_rename(names, kept=root.name if dataset is None else dataset, dataset=dataset, taken=taken,
+                           identities=identities)
     displays = {ident: StageDisplay(name=name, dataset=dataset) for name, ident in rename.items()}
     out: "List[SlayerQuery | SetQuery]" = []
     for q in queries:

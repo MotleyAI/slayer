@@ -1462,18 +1462,29 @@ def _flat_spelling_refusal(
             else None
         if col is not None:
             segments = tuple(_quoted_segment(display_token(t), quoted=q) for t, q in zip(full[:k], flags))
-            if anchor is None:
-                prefix = (*written, *segments)
-            else:
-                prefix = (anchor, *segments[len(via):]) if k >= len(via) else (spelled_name(dataset.spelling),)
-            flat = ".".join((*prefix, _quoted_segment(col.name, quoted=exact)))
-            reference = ".".join(spelled)
-            return UnknownReferenceError(
-                name=reference, scope_kind="DatasetScope",
-                scope_summary=f"dataset {dataset.spelling!r} fields: {[c.name for c in dataset.fields]}",
-                suggestion=f"{reference!r} spells the flattened field {col.name!r}; read it by its flat name {flat!r}.",
-            )
+            prefix = _flat_prefix(segments, written=written, anchor=anchor, depth=k, via_len=len(via),
+                                  dataset=dataset)
+            return _flattened_field_refusal(dataset=dataset, field=col.name, spelled=spelled,
+                                            flat=".".join((*prefix, _quoted_segment(col.name, quoted=exact))))
     return None
+
+
+def _flat_prefix(segments: Tuple[str, ...], *, written: Tuple[str, ...], anchor: Optional[str], depth: int,
+                 via_len: int, dataset: SlayerDataset) -> Tuple[str, ...]:
+    """The hint's qualifier of a flat name found on ``dataset`` ``depth`` hops in, those hops spelled ``segments``."""
+    if anchor is None:
+        return (*written, *segments)
+    return (anchor, *segments[via_len:]) if depth >= via_len else (spelled_name(dataset.spelling),)
+
+
+def _flattened_field_refusal(*, dataset: SlayerDataset, field: str, spelled: Tuple[str, ...], flat: str,
+                             ) -> UnknownReferenceError:
+    reference = ".".join(spelled)
+    return UnknownReferenceError(
+        name=reference, scope_kind="DatasetScope",
+        scope_summary=f"dataset {dataset.spelling!r} fields: {[c.name for c in dataset.fields]}",
+        suggestion=f"{reference!r} spells the flattened field {field!r}; read it by its flat name {flat!r}.",
+    )
 
 
 def _reject_opaque_elements(

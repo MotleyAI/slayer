@@ -361,6 +361,22 @@ def _selected_alias(
     return alias
 
 
+def _order(
+    order_by: list[Mapping[str, Any]], *, entry: DatasetEntry, builder: _Builder, names: dict[str, str],
+    key_by_path: dict[SchemaPath, str], tie_breakers: list[str],
+) -> list[dict[str, str]]:
+    """``orderBy``'s entries, then the ``tie_breakers`` it does not name; none without ``orderBy``."""
+    order: list[dict[str, str]] = []
+    for item in order_by:
+        ((path, direction),) = order_leaves(item, entry=entry)
+        key = key_by_path.get(path) or builder.key(builder.resolve(path), names=names, path=path)
+        order.append({"field": key, "direction": direction})
+    if order:
+        named = {o["field"] for o in order}
+        order.extend({"field": key, "direction": "asc"} for key in tie_breakers if key not in named)
+    return order
+
+
 def translate(
     entry: DatasetEntry,
     *,
@@ -395,14 +411,8 @@ def translate(
         names[alias] = wording(path, grain=resolved.grain)
     if not dimensions and not time_dimensions and not metrics:
         metrics.append({"metric": metric_text_at_path(f"{COUNT}(*)", path=(entry.dataset,)), "alias": "_m0"})
-    order: list[dict[str, str]] = []
-    for item in order_by or []:
-        ((path, direction),) = order_leaves(item, entry=entry)
-        key = key_by_path.get(path) or builder.key(builder.resolve(path), names=names, path=path)
-        order.append({"field": key, "direction": direction})
-    if order:
-        named = {o["field"] for o in order}
-        order.extend({"field": key, "direction": "asc"} for key in tie_breakers if key not in named)
+    order = _order(order_by or [], entry=entry, builder=builder, names=names, key_by_path=key_by_path,
+                   tie_breakers=tie_breakers)
     query = SlayerQuery.model_validate({
         "population": entry.dataset,
         "dimensions": dimensions or None,
