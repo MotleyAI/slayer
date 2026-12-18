@@ -35,7 +35,7 @@ dataset, field, metric and memory. Each entry links to the page that explains it
 | Memory | A note about your data, linked to the datasets, fields or metrics it is about. | [Memories](memories.md) |
 | Metric | A number a query returns, such as `count(orders.*)`. A saved metric has a name on its dataset. | [Queries](queries.md#metrics) |
 | Model-scoped metric | A metric over several datasets of a semantic model. Queries name it bare. | [Semantic models](semantic-models.md#model-scoped-metrics) |
-| Ontology | A description of your business in its own words: its concepts and how they relate. | [Ontologies](ontologies.md) |
+| Ontology | An optional description of your business in its own words: its concepts and how they relate. | [Ontologies](ontologies.md) |
 | Ossie | An open standard for semantic models. SLayer reads and writes it. | [Ossie compliance](../interfaces/ossie-compliance.md) |
 | Path | A dotted name that follows relationships, such as `stores.regions.name`. | [Cross-dataset queries](cross-dataset-queries.md) |
 | Period | The span of time one row covers, such as one month. | [Time](time.md) |

@@ -4,6 +4,9 @@ An ontology describes your business in its own words. It lists the concepts, suc
 and how they relate: an order is placed by a customer and totals some money. A mapping says which dataset fields hold
 each concept.
 
+Ontologies are optional. SLayer works fully without one: your agent queries [datasets](datasets.md) directly. Add an
+ontology when you want the agent to see and query your data in business terms, and to check it against business rules.
+
 You write them once. Your agent then gets three things:
 
 - **Meaning.** The MCP tools `inspect` and `search` show the concept behind each field. The agent learns that
