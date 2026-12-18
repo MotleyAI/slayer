@@ -23,7 +23,7 @@ from slayer.core.relationship_search import HopFilter, blocking_pairs, routes
 from slayer.core.scope import peek_dataset_member
 from slayer.core.relationship_walker import canonical_token, neighbors, product_token, spine_token, walk_terminal
 from slayer.core.syntax import (
-    DottedRef, Placeholder, Ref, StarSource, dotted_quoting, map_partition_keys, map_refs, parse_template,
+    DottedRef, Placeholder, Ref, dotted_quoting, map_partition_keys, map_refs, parse_template, rebased_ref, wildcard_ref,
     variable_names, walk_parsed, walk_references,
 )
 from slayer.sql.naming import dataset_agg_params, derived_key, name_of_parsed, name_of_text, with_partition_aliases
@@ -384,11 +384,7 @@ def relative_to(parsed: Any, *, spellings: Sequence[Tuple[DottedRef, AnchoredSpe
         spelling = by_id.get(id(ref))
         if spelling is None or not isinstance(ref, DottedRef):
             return ref
-        rest = (*spelling.parts[len(prefix):], spelling.leaf or ref.parts[-1])
-        if rest == ("*",):
-            return StarSource()
-        return Ref(name=rest[0], evaluated=ref.evaluated) if len(rest) == 1 else DottedRef(
-            parts=rest, evaluated=ref.evaluated)
+        return rebased_ref(ref, (*spelling.parts[len(prefix):], spelling.leaf or ref.parts[-1]))
 
     return map_refs(parsed, rebased)
 
@@ -416,13 +412,7 @@ def _written_relative(parsed: Any) -> Tuple[Tuple[str, ...], Any]:
         head = head[:n]
 
     def rebased(ref: Ref | DottedRef) -> Any:
-        if not isinstance(ref, DottedRef):
-            return ref
-        rest = ref.parts[len(head):]
-        if rest == ("*",):
-            return StarSource()
-        return Ref(name=rest[0], evaluated=ref.evaluated) if len(rest) == 1 else DottedRef(
-            parts=rest, evaluated=ref.evaluated)
+        return rebased_ref(ref, ref.parts[len(head):]) if isinstance(ref, DottedRef) else ref
 
     return head, map_refs(parsed, rebased) if head else parsed
 
@@ -445,7 +435,7 @@ def _dataset_key_star(key: Any, *, reader: Optional[SlayerDataset], datasets_by_
         member = None if reader is None else peek_dataset_member(dataset=reader, name=key.name, quoted=key.quoted)
         named = member is None and _named_dataset(key.name, quoted=key.quoted, datasets_by_name=datasets_by_name)
         return DottedRef(parts=(key.name, "*"), quoted_parts=(key.quoted, False), quoted=key.quoted) if named else key
-    if isinstance(key, DottedRef) and key.parts[-1] != "*" and _reaches_dataset(key, datasets_by_name=datasets_by_name):
+    if isinstance(key, DottedRef) and not wildcard_ref(key) and _reaches_dataset(key, datasets_by_name=datasets_by_name):
         quoted = dotted_quoting(key)
         return DottedRef(parts=(*key.parts, "*"), quoted_parts=(*quoted, False), quoted=any(quoted))
     return key

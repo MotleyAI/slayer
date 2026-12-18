@@ -87,12 +87,12 @@ class TestModeBOverDunderModels:
         post-build, the parser rejects the expression's ``customer__region``.
         """
         host = SlayerDataset(
-            name="orders", data_source=DS, sql_table="orders",
+            name="orders", data_source=DS, source="orders",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="cr_id", datatype=DataType.INTEGER),
                 DatasetField(name="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             relationships=[
                 DatasetRelationship(to="customer__region",
                           from_columns=["cr_id"], to_columns=["id"]),
@@ -124,11 +124,11 @@ class TestModeBOverDunderModels:
         works today (locked in ``test_dev1743_validators.py``).
         """
         model = SlayerDataset(
-            name="stores", data_source=DS, sql_table="stores_t",
+            name="stores", data_source=DS, source="stores_t",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="stores__name", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         )
         sql = await _engine_generate(
             query=SlayerQuery(population="stores",

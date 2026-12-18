@@ -44,7 +44,7 @@ def _cases() -> dict:
         ),
         "regroup/filter_on_band": _q(
             dimensions=["orders.region", {"field": BAND, "alias": "band"}],
-            filter=["band == 1"],
+            filters=["band == 1"],
             metrics=[{"metric": "sum(orders.amount)", "alias": "band_total"}],
         ),
         "guard/missing_partition_by": _q(

@@ -385,7 +385,7 @@ class StoredUpgradeNeededWarning(SlayerWarning):
     memory or a datasource."""
 
     kind: Literal["stored_upgrade_needed"] = "stored_upgrade_needed"
-    document_kind: Literal["dataset", "semantic_model", "memory", "datasource"]
+    document_kind: Literal["dataset", "semantic_model", "ontology", "memory", "datasource"]
     data_source: Optional[str] = None
     name: str
 
@@ -587,6 +587,19 @@ class BuiltinAggregationCaseWarning(SlayerWarning):
                 f"never this definition; rename it to use it")
 
 
+class RestatedKeyWarning(SlayerWarning):
+    """Dataset ``dataset``'s unique key ``key`` names the same fields as its key ``restates``; both are kept."""
+
+    kind: Literal["restated_key"] = "restated_key"
+    dataset: str
+    key: List[str]
+    restates: List[str]
+
+    def human_message(self) -> str:
+        return (f"dataset {self.dataset!r}: the unique key ({', '.join(self.key)}) names the same fields as its key "
+                f"({', '.join(self.restates)}); drop one")
+
+
 class SpineRelationshipDroppedWarning(SlayerWarning):
     """A stored relationship of ``dataset`` into the built-in spine (``relationship``, its name or target) was dropped on load."""
 
@@ -784,6 +797,7 @@ AnySlayerWarning = Annotated[
         NameCollisionWarning,
         GraphQLNameWarning,
         BuiltinAggregationCaseWarning,
+        RestatedKeyWarning,
         SpineRelationshipDroppedWarning,
         UnknownStoredKeyWarning,
         DateOnlyMidnightWarning,
@@ -1002,6 +1016,17 @@ class SlayerGraphQLNameWarning(UserWarning):
     """Carrier ``UserWarning`` for a ``GraphQLNameWarning`` payload — one wording on both channels."""
 
     def __init__(self, payload: GraphQLNameWarning) -> None:
+        super().__init__(payload)
+        self.payload = payload
+
+    def __str__(self) -> str:
+        return self.payload.human_message()
+
+
+class SlayerRestatedKeyWarning(UserWarning):
+    """Carrier ``UserWarning`` for a ``RestatedKeyWarning`` payload — one wording on both channels."""
+
+    def __init__(self, payload: RestatedKeyWarning) -> None:
         super().__init__(payload)
         self.payload = payload
 

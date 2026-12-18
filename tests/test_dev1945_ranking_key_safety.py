@@ -251,7 +251,7 @@ class TestSafeKeysExecute:
 
     async def test_filter_only_temporal_column_is_no_ranking_key(self, tmp_path) -> None:
         engine = await make_engine(str(tmp_path))
-        query = orders_q(filter=["orders.created_at > '2023-01-01'"], metrics=[metric("last(orders.amount)")])
+        query = orders_q(filters=["orders.created_at > '2023-01-01'"], metrics=[metric("last(orders.amount)")])
         with pytest.raises(ValueError, match=r"ranking time field"):
             await engine.execute(query)
 

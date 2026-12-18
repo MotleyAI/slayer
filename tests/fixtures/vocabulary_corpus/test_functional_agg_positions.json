@@ -38,7 +38,7 @@
     "metrics": [
      "my_agg(price)"
     ],
-    "filter": [
+    "filters": [
      "my_agg(price) > 0"
     ]
    }

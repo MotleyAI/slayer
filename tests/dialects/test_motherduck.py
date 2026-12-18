@@ -110,7 +110,7 @@ _QUERIES = {
     }),
     "filtered": SlayerQuery.model_validate({
         "population": "orders", "metrics": [{"metric": "max(orders.revenue)"}],
-        "filter": "orders.status = 'paid'",
+        "filters": "orders.status = 'paid'",
     }),
 }
 

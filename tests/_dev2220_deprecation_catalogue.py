@@ -20,11 +20,13 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Literal
 
+import httpx
 import pytest
 import yaml
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, ConfigDict
 
+from slayer.api.server import create_app
 from slayer.client.slayer_client import SlayerClient
 from slayer.core.enums import DataType
 from slayer.core.errors import NameCollisionError
@@ -53,6 +55,7 @@ from slayer.storage.migrations import CURRENT_VERSIONS
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._cli_inprocess import run_cli_in_process
 from tests._dataset_access_fixtures import mcp_text
+from tests._mcp_http_helpers import served_here
 from tests._ossie_vocabulary_fixtures import SAVED_QUERY, normal, shop_customers, shop_orders, shop_store
 from tests._ossie_vocabulary_fixtures import orders_doc as vocab_orders_doc
 from tests._stored_upgrade_fixtures import DS
@@ -72,7 +75,7 @@ Surface = Literal[
     "dataset key", "query key", "refinement key", "extension key", "datatype value", "root-relative reference",
     "REST route", "CLI", "MCP argument", "search vocabulary", "environment", "Python name", "attribute", "method",
     "error", "storage hook", "Mode-B spelling", "strict", "source_model extension", "field sql", "broadcast",
-    "notice", "stored", "expression key", "SLayer SQL", "schema spelling",
+    "notice", "stored", "expression key", "SLayer SQL", "schema spelling", "MCP transport",
 ]
 Kind = Literal["deprecated_input", "deprecated_spelling", "notice", "silent"]
 #: ``python``: a ``FutureWarning`` per conversion; ``stderr``: the CLI prints it as one ``Deprecated: …`` line.
@@ -188,7 +191,7 @@ DATASET_KEYS: tuple[Case, ...] = (
     _dataset_case("joins", old=_respelled(orders_doc(), key="relationships", old="joins"), new=orders_doc()),
     _dataset_case("field.type",
                   old=_first_entry(orders_doc(), key="fields",
-                                   entry={"name": "order_id", "type": "Integer", "primary_key": True}),
+                                   entry={"name": "order_id", "type": "Integer"}),
                   new=orders_doc()),
     _dataset_case("metric.type", old=orders_doc(metrics=[{"name": "revenue", "expression": "sum(amount)", "type": "Float"}]),
                   new=orders_doc(metrics=[_METRIC])),
@@ -331,8 +334,8 @@ _SHOP_QUERY = {"population": "orders", "dimensions": ["customers.region"], "metr
 QUERY_KEYS: tuple[Case, ...] = (
     _query_case("source_model", old={"source_model": "orders", "metrics": _COUNT}, new=_ORDERS),
     _query_case("measures", old={"population": "orders", "measures": _COUNT}, new=_ORDERS),
-    _query_case("filters", old={**_ORDERS, "filters": ["orders.amount > 15"]},
-                new={**_ORDERS, "filter": ["orders.amount > 15"]}),
+    _query_case("filter", old={**_ORDERS, "filter": ["orders.amount > 15"]},
+                new={**_ORDERS, "filters": ["orders.amount > 15"]}),
     _query_case("metric.formula", old={"population": "orders", "metrics": [{"formula": "sum(orders.amount)", "alias": "t"}]},
                 new={"population": "orders", "metrics": [{"metric": "sum(orders.amount)", "alias": "t"}]}),
     _query_case("metric.name", old={"population": "orders", "metrics": [{"metric": "sum(orders.amount)", "name": "t"}]},
@@ -384,9 +387,9 @@ QUERY_KEYS: tuple[Case, ...] = (
     Case(id="refinement key:measures", pinned=VOCABULARY, surface="refinement key", kind="deprecated_input",
          surfaced=True, check=partial(_refined_agree, old={"measures": ["count(orders.*)"]},
                                       new={"metrics": ["count(orders.*)"]})),
-    Case(id="refinement key:filters", pinned=VOCABULARY, surface="refinement key", kind="deprecated_input",
-         surfaced=True, check=partial(_refined_agree, old={"filters": ["orders.region = 'US'"]},
-                                      new={"filter": ["orders.region = 'US'"]})),
+    Case(id="refinement key:filter", pinned=VOCABULARY, surface="refinement key", kind="deprecated_input",
+         surfaced=True, check=partial(_refined_agree, old={"filter": ["orders.region = 'US'"]},
+                                      new={"filters": ["orders.region = 'US'"]})),
 )
 
 
@@ -537,8 +540,8 @@ _EDIT = {"data_source": DS}
 _NEW_FIELD = [{"name": "big", "expression": "amount > 30", "datatype": "Boolean"}]
 _NEW_METRIC = [{"name": "n", "expression": "count(*)"}]
 _NEW_REL = [{"to": "customers", "from_columns": ["customer_id"], "to_columns": ["id"], "name": "buyer"}]
-_CREATE = {"name": "orders2", "sql_table": "orders", "data_source": DS, "fields": shop_orders()["fields"],
-           "metrics": shop_orders()["metrics"]}
+_CREATE = {"name": "orders2", "source": "orders", "data_source": DS, "fields": shop_orders()["fields"],
+           "primary_key": shop_orders()["primary_key"], "metrics": shop_orders()["metrics"]}
 
 
 def _edit(name: str, **arguments: Any) -> Case:
@@ -843,7 +846,7 @@ def _dataset() -> SlayerDataset:
 
 
 def _query() -> SlayerQuery:
-    return SlayerQuery.model_validate({**_ORDERS, "filter": ["orders.amount > 1"]})
+    return SlayerQuery.model_validate({**_ORDERS, "filters": ["orders.amount > 1"]})
 
 
 def _extension() -> DatasetExtension:
@@ -884,12 +887,12 @@ ATTRIBUTES: tuple[Case, ...] = (
     _attribute_case("SourceDatasetOrigin", make=lambda: SourceDatasetOrigin(name="s", agg_field_names=frozenset({"a"})),
                     old="agg_column_names", new="agg_field_names"),
     *(_attribute_case("SlayerQuery", make=_query, old=old, new=new) for old, new in (
-        ("source_model", "population"), ("measures", "metrics"), ("filters", "filter"),
+        ("source_model", "population"), ("measures", "metrics"), ("filter", "filters"),
         ("source_model_name", "population_name"))),
     *(_attribute_case("QueryRefinement",
-                      make=lambda: QueryRefinement.model_validate({"metrics": _COUNT, "filter": ["orders.amount > 1"]}),
+                      make=lambda: QueryRefinement.model_validate({"metrics": _COUNT, "filters": ["orders.amount > 1"]}),
                       old=old, new=new)
-      for old, new in (("measures", "metrics"), ("filters", "filter"))),
+      for old, new in (("measures", "metrics"), ("filter", "filters"))),
     _attribute_case("TimeDimension", make=_time_dimension, old="dimension", new="field"),
     _attribute_case("TimeDimension", make=_time_dimension, old="column_ref", new="field_ref"),
     _attribute_case("OrderItem", make=_order_item, old="column", new="field"),
@@ -995,7 +998,7 @@ def _spelling_case(token: str, *, old: dict[str, Any], new: dict[str, Any]) -> C
 
 
 def _filtered(text: str) -> dict[str, Any]:
-    return {**_ORDERS, "filter": [text]}
+    return {**_ORDERS, "filters": [text]}
 
 
 MODE_B: tuple[Case, ...] = (
@@ -1114,8 +1117,8 @@ NOTICES: tuple[Case, ...] = (
                  old=_filtered("orders.created_at <= '2024-03-05'"),
                  new=_filtered("orders.created_at <= '2024-03-05 00:00:00'")),
     _notice_case("changed reference", pinned=BEFORE_2_0, notice="changed_reference", engine="cycle",
-                 old={"population": "x", "metrics": ["count(x.*)"], "filter": ["z.amount > 0"]},
-                 new={"population": "x", "metrics": ["count(x.*)"], "filter": ["x.y.z.amount > 0"]}),
+                 old={"population": "x", "metrics": ["count(x.*)"], "filters": ["z.amount > 0"]},
+                 new={"population": "x", "metrics": ["count(x.*)"], "filters": ["x.y.z.amount > 0"]}),
     _notice_case("read path changed", pinned=READ_PATH, notice="read_path_changed", engine="tpch",
                  old=_supplier_nations("nation.name"), new=_supplier_nations("orders.customer.nation.name")),
 )
@@ -1187,8 +1190,22 @@ SCHEMA_FORMS: tuple[Case, ...] = (
 )
 
 
+async def _sse_still_connects(ctx: Ctx) -> Observed:
+    app = create_app(storage=ctx.env.shop)
+    async with (served_here(app) as url, app.router.lifespan_context(app),
+                httpx.AsyncClient(base_url=url, timeout=30) as http, http.stream("GET", "/mcp/sse") as stream):
+        assert stream.status_code == 200
+        return Observed(deprecation_header=stream.headers.get("deprecation") == "true")
+
+
+MCP_TRANSPORTS: tuple[Case, ...] = (
+    Case(id="MCP transport:SSE", pinned=("slayer/api/server.py", "SSE"), surface="MCP transport",
+         kind="deprecated_spelling", deprecation_header=True, check=_sse_still_connects),
+)
+
+
 CASES: tuple[Case, ...] = (
     *DATASET_KEYS, *DATATYPE_VALUES, *QUERY_KEYS, *REST_ROUTES, *CLI, *MCP, *SEARCH, *ENVIRONMENT, *PYTHON_NAMES,
     *ERRORS, *METHODS, *ATTRIBUTES, *STORAGE_HOOKS, *MODE_B, *STRICT_CASES, *ROOT_EXTENSIONS, *FIELD_SQL, *EXPRESSION_KEYS,
-    *ROOT_RELATIVE, *BROADCAST_CASES, *NOTICES, *STORED, *SLAYER_SQL, *SCHEMA_FORMS,
+    *ROOT_RELATIVE, *BROADCAST_CASES, *NOTICES, *STORED, *SLAYER_SQL, *SCHEMA_FORMS, *MCP_TRANSPORTS,
 )

@@ -174,7 +174,7 @@ class TestAggregateDimensionAsOrderTarget:
 class TestFinerGrainedAggregateDimensionInFilter:
     async def test_measure_typed_filter_reads_the_dimension(self, exec_engine):
         resp = await exec_engine.execute(sales_q(
-            dimensions=["sales.region", X_C], metrics=[TOT], filter=[f"{C} < sum(sales.amount)"]))
+            dimensions=["sales.region", X_C], metrics=[TOT], filters=[f"{C} < sum(sales.amount)"]))
         got = [(r["sales.region"], r["x"], r["tot"]) for r in resp.data]
         assert got == [("East", 50.0, 100.0)]
 
@@ -196,7 +196,7 @@ class TestPlainDimensionValue:
 
     async def test_filter(self, exec_engine):
         resp = await exec_engine.execute(sales_q(
-            dimensions=["sales.quantity"], metrics=[N], filter=["sales.quantity * count(sales.*) > 5"]))
+            dimensions=["sales.quantity"], metrics=[N], filters=["sales.quantity * count(sales.*) > 5"]))
         assert {r["sales.quantity"] for r in resp.data} == {2.0, 3.0}
 
     async def test_conditional(self, exec_engine):
@@ -245,7 +245,7 @@ class TestGrandTotalCell:
         resp = await exec_engine.execute(sales_q(
             metrics=[_m("1", "lit"), _m("1 + 2", "arith"), _m("abs(-1)", "call"),
                       _m("1 in (1, 2)", "pred")],
-            filter=filters))
+            filters=filters))
         assert len(resp.data) == 1
         [row] = resp.data
         assert (row["lit"], row["arith"], row["call"]) == (1, 3, 1)
@@ -312,7 +312,7 @@ class TestInPredicatePositionParity:
                                                      metrics=[_m(formula)]))
         assert _truth(measured) == hits
         filtered = await exec_engine.execute(sales_q(
-            dimensions=["sales.region"], metrics=[TOT], filter=[formula]))
+            dimensions=["sales.region"], metrics=[TOT], filters=[formula]))
         assert {r["sales.region"] for r in filtered.data} == {k for k, v in hits.items() if v}
         by_order = await exec_engine.execute(sales_q(
             dimensions=["sales.region"], metrics=[TOT],

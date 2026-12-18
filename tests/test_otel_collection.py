@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -16,6 +17,7 @@ from slayer.core.models import DatasourceConfig
 from slayer.database import client as client_module
 from slayer.storage.sqlite_conn import transaction
 from slayer.otel import adapter
+from tests._dev2217_fixtures import STRICT, fixture_engine
 from tests._otel_helpers import OtelCapture
 from tests._saved_query_refinement_fixtures import refine_engine
 
@@ -24,12 +26,21 @@ pytestmark = pytest.mark.no_slayer_sql_harvest
 
 _REVENUE = {"population": "orders", "metrics": ["sum(orders.amount)"], "dimensions": ["orders.region"]}
 _MISSING = {"population": "no_such_dataset", "metrics": ["count(no_such_dataset.*)"]}
+_BY_REGION = {"dimensions": ["customers.region"], "metrics": ["orders.total_revenue"]}
 
 
 def _run(query: dict[str, Any], **kwargs: Any) -> None:
     async def main() -> None:
         async with refine_engine("sqlite") as (engine, _):
             await engine.execute(query, **kwargs)
+
+    asyncio.run(main())
+
+
+def _run_strict_sql(base: Path) -> None:
+    async def main() -> None:
+        async with fixture_engine(base, "retail") as engine:
+            await engine.execute(_BY_REGION, conformance=STRICT, result_binding="sql")
 
     asyncio.run(main())
 
@@ -91,6 +102,11 @@ def test_the_query_span_carries_its_datasource_and_rows(otel_env: OtelCapture) -
     assert (attributes["slayer.datasource.name"], attributes["slayer.query.rows"], attributes["slayer.query.dry_run"]) == (
         "test", 2, False,
     )
+
+
+def test_a_strict_sql_bound_query_counts_its_positional_rows(otel_env: OtelCapture, tmp_path: Path) -> None:
+    _run_strict_sql(tmp_path)
+    assert otel_env.attributes("slayer.query")["slayer.query.rows"] == 2
 
 
 def test_the_database_span_follows_the_otel_database_conventions(otel_env: OtelCapture) -> None:

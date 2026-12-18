@@ -15,7 +15,7 @@ For databases other than SQLite, add the driver extra (see [full list](../config
 uv tool install 'motley-slayer[postgres]'
 ```
 
-The API runs at `http://localhost:5143`. An MCP SSE endpoint is also available at `/mcp/sse`.
+The API runs at `http://localhost:5143`. MCP is also served at `/mcp` (Streamable HTTP); the SSE endpoint at `/mcp/sse` is deprecated.
 
 ## Connect a database
 
@@ -43,6 +43,8 @@ Or ingest manually (re-runnable without restarting the server):
 ```bash
 slayer ingest --datasource my_pg
 ```
+
+For clients that should only query, restart the server once ingested with `slayer serve --read-only-storage`, which serves no write route (see [Read-only storage](../reference/cli.md#read-only-storage)).
 
 Or do everything via the API:
 

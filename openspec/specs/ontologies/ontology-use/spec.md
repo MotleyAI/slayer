@@ -85,7 +85,7 @@ The text search indexes for a field or dataset SHALL include its concept names, 
 - **THEN** no result is returned for the concept
 
 ### Requirement: Identifiers are checked against dataset keys
-For each dataset's own concept whose identifying expressions in that dataset are all plain fields of it, the identifying fields SHALL be unique by the dataset's declared keys: its primary key, its `unique` fields and its enforced key sets, a key set that is a subset of the identifying fields making them unique. A mismatch SHALL be reported naming the mapping, the concept, the dataset and the fields, with a suggestion: declaring the fields the primary key when the dataset has none; marking the field `unique` for a single field; and otherwise stating that a composite unique key beside a different primary key cannot be declared.
+For each dataset's own concept whose identifying expressions in that dataset are all plain fields of it, the identifying fields SHALL be unique by the dataset's declared keys: its primary key, its unique keys and its enforced key sets, a key set that is a subset of the identifying fields making them unique. A mismatch SHALL be reported naming the mapping, the concept, the dataset and the fields, with a suggestion: declaring the fields the primary key when the dataset has none; and otherwise declaring the fields a unique key.
 
 #### Scenario: No key declared
 - **WHEN** `validate_datasets` runs for `flights`, whose datasets declare no keys
@@ -93,6 +93,10 @@ For each dataset's own concept whose identifying expressions in that dataset are
 
 #### Scenario: A composite key agrees
 - **WHEN** `RUNWAY` declares `designator` and `airport_code` its primary key
+- **THEN** no identifier mismatch is reported for `Runway`
+
+#### Scenario: A composite unique key agrees
+- **WHEN** `RUNWAY` declares `id` its primary key and `[designator, airport_code]` a unique key
 - **THEN** no identifier mismatch is reported for `Runway`
 
 ### Requirement: Multiplicities are checked against lined-up relationships

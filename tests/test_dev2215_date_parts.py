@@ -51,7 +51,7 @@ def _tds(query: SlayerQuery) -> list[tuple[str, str]]:
 
 
 async def _ids_where(engine: SlayerQueryEngine, *filters: str) -> set[int]:
-    return ids(await engine.execute(q(dimensions=["orders.id"], filter=list(filters))))
+    return ids(await engine.execute(q(dimensions=["orders.id"], filters=list(filters))))
 
 
 # --------------------------------------------------------------------------- #
@@ -84,7 +84,7 @@ class TestExtraction:
     async def test_extraction_in_every_position(self, engine: SlayerQueryEngine, part: str, position: str) -> None:
         def build(expr: str) -> SlayerQuery:
             if position == "filter":
-                return q(dimensions=["orders.id"], filter=[f"{expr} >= 1"])
+                return q(dimensions=["orders.id"], filters=[f"{expr} >= 1"])
             if position == "aggregation":
                 return q(metrics=[m(f"max({expr})")])
             return q(dimensions=["orders.id"], order=[{"field": expr, "direction": "desc"}, {"field": "orders.id", "direction": "asc"}])
@@ -108,7 +108,7 @@ class TestExtraction:
         assert count_by(number, "w") == {10: 1, 15: 1, 1: 1, 12: 1, 13: 1, 23: 1}
 
     async def test_wrong_extraction_arity(self, engine: SlayerQueryEngine) -> None:
-        query = q(dimensions=["orders.id"], filter=["month(created_at, 1) = 1"])
+        query = q(dimensions=["orders.id"], filters=["month(created_at, 1) = 1"])
         with pytest.raises(SlayerError, match="month"):
             await engine.execute(query)
 
@@ -151,7 +151,7 @@ class TestGranularityNamesHaveNoCallForm:
             await engine.execute(query, dry_run=True)
 
     async def test_custom_granularity_call_in_a_filter(self, engine: SlayerQueryEngine) -> None:
-        query = q(metrics=COUNT, filter=["fiscal_year(orders.order_date) = '2024'"])
+        query = q(metrics=COUNT, filters=["fiscal_year(orders.order_date) = '2024'"])
         with pytest.raises(SlayerError, match=_remedy("date_trunc('fiscal_year', orders.order_date)")):
             await engine.execute(query, dry_run=True)
 
@@ -163,7 +163,7 @@ class TestGranularityNamesHaveNoCallForm:
 
 class TestDateShapedLiteral:
     async def test_month_compared_with_a_month_literal(self, engine: SlayerQueryEngine) -> None:
-        query = q(metrics=COUNT, filter=["month(orders.created_at) = '2025-03'"])
+        query = q(metrics=COUNT, filters=["month(orders.created_at) = '2025-03'"])
         with pytest.raises(SlayerError) as err:
             await engine.execute(query, dry_run=True)
         assert "'2025-03'" in str(err.value)
@@ -179,7 +179,7 @@ class TestDateShapedLiteral:
         "hour(orders.created_at) = '2025-03-17 12:00:00'",
     ])
     async def test_date_shaped_literal_refused(self, engine: SlayerQueryEngine, text: str) -> None:
-        query = q(metrics=COUNT, filter=[text])
+        query = q(metrics=COUNT, filters=[text])
         with pytest.raises(SlayerError, match="date_trunc"):
             await engine.execute(query, dry_run=True)
 
@@ -336,12 +336,12 @@ class TestDateTruncRowValue:
         "date_trunc(orders.status, orders.created_at) >= '2024-01-01'",
     ])
     async def test_wrong_shape_in_a_filter(self, engine: SlayerQueryEngine, text: str) -> None:
-        query = q(metrics=COUNT, filter=[text])
+        query = q(metrics=COUNT, filters=[text])
         with pytest.raises(ValueError, match="date_trunc"):
             await engine.execute(query)
 
     async def test_non_temporal_argument_in_a_filter(self, engine: SlayerQueryEngine) -> None:
-        query = q(metrics=COUNT, filter=["date_trunc('month', upper(orders.status)) >= '2024-01-01'"])
+        query = q(metrics=COUNT, filters=["date_trunc('month', upper(orders.status)) >= '2024-01-01'"])
         with pytest.raises(DateOperandTypeError, match=re.escape("upper(status)")):
             await engine.execute(query)
 
@@ -389,7 +389,7 @@ class TestBucketRequiredRemedy:
 
     async def test_spine_extraction_dimension(self, engine: SlayerQueryEngine) -> None:
         query = q(dimensions=["month(time_spine.timestamp)"], metrics=COUNT,
-                  filter=["time_spine.timestamp >= '2024-01-01'"])
+                  filters=["time_spine.timestamp >= '2024-01-01'"])
         with pytest.raises(SlayerError, match=_remedy("date_trunc('month', time_spine.timestamp)")):
             await engine.execute(query, dry_run=True)
 
@@ -412,7 +412,7 @@ class TestCustomGranularityUnits:
 
     async def test_filter(self, engine: SlayerQueryEngine) -> None:
         resp = await engine.execute(q(metrics=[m("sum(orders.amount)")],
-                                      filter=["date_trunc('fiscal_year', orders.order_date) = '2024-04-01'"]))
+                                      filters=["date_trunc('fiscal_year', orders.order_date) = '2024-04-01'"]))
         assert num(single(resp)) == 90.0
 
     async def test_unit_case_insensitive(self, engine: SlayerQueryEngine) -> None:

@@ -103,12 +103,12 @@ CITY_ORDERS = TableSpec(
 
 
 def city_dataset() -> SlayerDataset:
-    def f(name: str, datatype: DataType, *, pk: bool = False) -> DatasetField:
-        return DatasetField(name=name, datatype=datatype, primary_key=pk)
+    def f(name: str, datatype: DataType) -> DatasetField:
+        return DatasetField(name=name, datatype=datatype)
 
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source=DS,
-        fields=[f("id", DataType.INTEGER, pk=True), f("customer_id", DataType.INTEGER), f("region", DataType.STRING),
+        name="orders", source="orders", data_source=DS, primary_key=["id"],
+        fields=[f("id", DataType.INTEGER), f("customer_id", DataType.INTEGER), f("region", DataType.STRING),
                 f("city", DataType.STRING), f("status", DataType.STRING), f("amount", DataType.FLOAT),
                 f("ordered_at", DataType.DATE)],
         metrics=[DatasetMetric(name="share", expression="sum(amount) / sum(amount, partition_by=region)"),
@@ -221,7 +221,7 @@ async def test_the_rank_family_ranks_the_query_cells(
 @MODULE_LOOP
 async def test_the_rank_as_a_filter(city: SlayerQueryEngine) -> None:
     for share in (SHARE, f"{AT_RC} / {BY_REGION}"):
-        resp = await _city(city, RC, _mt(BARE), filter=[f"rank({share}, direction='desc') = 1"])
+        resp = await _city(city, RC, _mt(BARE), filters=[f"rank({share}, direction='desc') = 1"])
         assert _by(resp, RC) == {("North", "B"): 70.0}
 
 
@@ -917,26 +917,26 @@ SHOP_TABLES = [
 
 
 def shop_datasets() -> list[SlayerDataset]:
-    def f(name: str, datatype: DataType, *, pk: bool = False) -> DatasetField:
-        return DatasetField(name=name, datatype=datatype, primary_key=pk)
+    def f(name: str, datatype: DataType) -> DatasetField:
+        return DatasetField(name=name, datatype=datatype)
 
     def to(target: str, column: str) -> DatasetRelationship:
         return DatasetRelationship(to=target, from_columns=[column], to_columns=["id"],
                                    cardinality=RelationshipCardinality.MANY_TO_ONE)
 
     return [
-        SlayerDataset(name="customers", sql_table="customers", data_source=DS,
-                      fields=[f("id", DataType.INTEGER, pk=True), f("spend", DataType.FLOAT)]),
+        SlayerDataset(name="customers", source="customers", data_source=DS, primary_key=["id"],
+                      fields=[f("id", DataType.INTEGER), f("spend", DataType.FLOAT)]),
         SlayerDataset(
-            name="orders", sql_table="orders", data_source=DS,
-            fields=[f("id", DataType.INTEGER, pk=True), f("customer_id", DataType.INTEGER),
+            name="orders", source="orders", data_source=DS, primary_key=["id"],
+            fields=[f("id", DataType.INTEGER), f("customer_id", DataType.INTEGER),
                     f("region", DataType.STRING), f("amount", DataType.FLOAT), f("ordered_at", DataType.DATE)],
             relationships=[to("customers", "customer_id")],
             metrics=[DatasetMetric(name="spend_peak", expression="max(sum(customers.spend) * 1)")],
             aggregations=[Aggregation(name="wsum", expression="SUM({value} * {weight})",
                                       params=[AggregationParam(name="weight", sql="amount")])]),
-        SlayerDataset(name="items", sql_table="items", data_source=DS,
-                      fields=[f("id", DataType.INTEGER, pk=True), f("order_id", DataType.INTEGER),
+        SlayerDataset(name="items", source="items", data_source=DS, primary_key=["id"],
+                      fields=[f("id", DataType.INTEGER), f("order_id", DataType.INTEGER),
                               f("qty", DataType.FLOAT)],
                       relationships=[to("orders", "order_id")]),
     ]

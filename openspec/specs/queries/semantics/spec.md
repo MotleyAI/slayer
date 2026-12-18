@@ -84,7 +84,7 @@ dimension combination, or repeats one.
 
 #### Scenario: Raw rows are never multiplied by a population filter's join
 - **WHEN** a query rooted at `customers` selects `dimensions: ["tier"]` with
-  `distinct_dimension_values: false` and `filter: ["orders.status = 'ok'"]`, and one
+  `distinct_dimension_values: false` and `filters: ["orders.status = 'ok'"]`, and one
   customer has two `ok` orders
 - **THEN** by executed values the result has one row per customer with at least one `ok`
   order (five rows on the reference dataset), never one row per matching order
@@ -206,14 +206,14 @@ related row.
 
 #### Scenario: Filter and dimension on one branch bind to the same row
 - **WHEN** a query rooted at `customers` selects `dimensions: ["orders.status"]`, the
-  local `sum(spend)`, and `filter: ["orders.amount = 20"]`, where the only order of
+  local `sum(spend)`, and `filters: ["orders.amount = 20"]`, where the only order of
   amount 20 has status `new` and its customer also has `ok` orders
 - **THEN** the result has exactly one cell, `new`, by executed values — the filter and
   the dimension are evaluated on the same joined row, never on the customer's other orders
 
 #### Scenario: Two branches restrict the population independently
 - **WHEN** a query rooted at `customers` selects `sum(spend)` with
-  `filter: ["orders.status = 'ok'", "regions.region_events.value >= 50"]`, where
+  `filters: ["orders.status = 'ok'", "regions.region_events.value >= 50"]`, where
   `customers → orders` and `regions → region_events` are one-to-many
 - **THEN** by executed values the metric counts exactly the customers with at least one
   `ok` order whose region has at least one event of value 50 or more, each once (280 on the
@@ -273,7 +273,7 @@ related row.
 
 #### Scenario: A materialised branch binds to the grouped row inside a multi-branch conjunct
 - **WHEN** a query rooted at `customers` selects `dimensions: ["orders.id"]` and no measures
-  with `filter: ["orders.status = 'ok' or regions.name = 'South'"]`
+  with `filters: ["orders.status = 'ok' or regions.name = 'South'"]`
 - **THEN** by executed values the result has one cell per order that is itself `ok` or whose
   customer's region is `South` (orders 1, 3, 5, 7, 9 and 10 on the reference dataset), plus the
   null-order cell for the orderless customer whose region is `South` (its LEFT-extended row
@@ -282,7 +282,7 @@ related row.
 
 #### Scenario: Out-of-scope conjunct without an inline aggregate keeps applying
 - **WHEN** a query rooted at `customers` selects `sum(spend, partition_by=tier)` by `tier`
-  with `filter: ["tier = 'bronze' or orders.status = 'ok'"]`, in any `to_many_handling`
+  with `filters: ["tier = 'bronze' or orders.status = 'ok'"]`, in any `to_many_handling`
   mode
 - **THEN** the conjunct keeps applying, now by association in the producer too: by executed
   values each tier cell equals the spend of that tier's distinct customers passing the
@@ -293,7 +293,7 @@ related row.
 
 #### Scenario: Out-of-scope conjunct in raw-row mode fails closed
 - **WHEN** a query rooted at `customers` selects `dimensions: ["tier"]` with
-  `distinct_dimension_values: false` and `filter: ["tier = 'bronze' or orders.status = 'ok'"]`,
+  `distinct_dimension_values: false` and `filters: ["tier = 'bronze' or orders.status = 'ok'"]`,
   and one customer has two `ok` orders
 - **THEN** the query no longer fails closed: by executed values the result has one row per
   bronze customer or customer with at least one `ok` order (six rows on the reference
@@ -1317,10 +1317,15 @@ measure-position aggregation's home, and of the dimension anchor where its cells
 before any tuple is taken: inlined where the dataset determines every reference of the conjunct,
 otherwise by association, exactly as a conjunct restricts a named population (each restricted row
 counted once, the restriction reported through the semi-join informational entry naming the
-aggregate). A query window, and an aggregate inside a dimension or a field-typed conjunct, SHALL
+aggregate). Where a home's cells read a dimension by association, a conjunct whose every reference
+lies on the rows that dimension is read through SHALL restrict those rows themselves, so no cell is
+read through a row the conjunct rejects; a conjunct reading rows no dimension is read through SHALL
+keep restricting the home by association. The cells a metric supplies SHALL be the cells its own
+value is computed on, so an inferred query returns no row that none of its metrics supplies. A query
+window, and an aggregate inside a dimension or a field-typed conjunct, SHALL
 read only the rows the conjuncts reading no aggregate and no query window keep, each restricting a
 query window's dataset as it restricts a home (`queries/positions` › Filter conjuncts stratify by
-position).
+position), wherever the dimension holding the aggregate is read from.
 Each conjunct's references SHALL be routed from the dataset it restricts (`queries/references`).
 A query-declared INNER join SHALL restrict each dataset as the field filter "some row is reached
 along the route from that dataset to the join's declaring dataset". A conjunct reading several
@@ -1352,6 +1357,39 @@ make an aggregation supply rows.
 - **THEN** revenue reads only the orders above their region's average over all orders, returns are
   restricted by association to customers with such an order, and the region averages are not
   recomputed over the kept orders
+
+#### Scenario: A filter on the dimension a second home reads by association
+- **WHEN** over the shop seed (`orders` 1–8, `customers` 1–4) a query without `population` groups by
+  `orders.status`, filters `orders.status = 'paid'` and measures `customers.customer_count` and
+  `orders.revenue`
+- **THEN** the only row is `paid` (3, 276.5), as each metric alone returns; no `open` or `void` row
+
+#### Scenario: A date range on the dimension a second home reads by association
+- **WHEN** the same seed is grouped by `orders.status` and the day of `orders.created_at` with
+  `date_range` 2024-02-10 to 2024-03-15, measuring `revenue_per_customer`
+- **THEN** the rows are `open` 2024-03-09 60 and `paid` 2024-02-14 120; no row dated outside the range
+
+#### Scenario: A filter on another field of the rows a dimension is read through
+- **WHEN** the same grouping, without the date range, filters `orders.amount > 100` and measures
+  `revenue_per_customer`
+- **THEN** the rows are `open` 2024-05-18 210 and `paid` 2024-02-14 120; no `void` row
+
+#### Scenario: An aggregate inside a dimension read by association
+- **WHEN** the same seed is grouped by `iif(sum(orders.amount, partition_by=orders.status) > 150, 'h', 'l')`
+  and the day of `orders.created_at` with `date_range` `["2024-02"]`, measuring `revenue_per_customer`
+- **THEN** the rows are `l` 2024-02-02 12 and `l` 2024-02-14 120: the sum reads February's orders
+  wherever the dimension is read from, and no `h` row appears
+
+#### Scenario: A conjunct that keeps the unmatched row
+- **WHEN** a query without `population` groups by a dimension of `orders`, measures a `customers`
+  metric and an `orders` metric, and filters on a predicate of `orders` that a missing order
+  satisfies (`orders.discount is null`), over data holding a customer with no order
+- **THEN** its rows are the union of the rows each metric alone returns under that filter
+
+#### Scenario: A conjunct reading the dimension's rows and a second branch
+- **WHEN** such a query's filter conjunct reads both the rows the dimension is read through and a
+  dataset reached from the home along another fanning path
+- **THEN** its rows are the union of the rows each metric alone returns under that filter
 
 ### Requirement: Row laws of inferred queries
 Before measure-typed filters, `order` and `limit`, every query omitting `population` SHALL obey:

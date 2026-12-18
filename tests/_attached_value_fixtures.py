@@ -57,10 +57,10 @@ def _field(name: str, datatype: DataType, **kw: Any) -> DatasetField:
 
 def datasets() -> list[SlayerDataset]:
     return [
-        SlayerDataset(name="customer", sql_table="customer", data_source="test",
+        SlayerDataset(name="customer", source="customer", data_source="test",
                       fields=[_field("customer_key", DataType.INTEGER, primary_key=True)]),
         SlayerDataset(
-            name="orders", sql_table="orders", data_source="test",
+            name="orders", source="orders", data_source="test",
             fields=[
                 _field("order_key", DataType.INTEGER, primary_key=True),
                 _field("customer_key", DataType.INTEGER),
@@ -74,7 +74,7 @@ def datasets() -> list[SlayerDataset]:
                                                to_columns=["customer_key"])],
         ),
         SlayerDataset(
-            name="lineitem", sql_table="lineitem", data_source="test",
+            name="lineitem", source="lineitem", data_source="test",
             fields=[
                 _field("order_key", DataType.INTEGER),
                 _field("line_number", DataType.INTEGER),

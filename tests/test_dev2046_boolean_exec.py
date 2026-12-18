@@ -171,7 +171,7 @@ class TestPostAggregationFilters:
     @pytest.mark.parametrize("having", ["max(orders.flag) = true", "sum(orders.flag) > 1", "sum(orders.amount > 15) > 1", "avg(orders.flag) > 0.5"])
     async def test_keeps_matching_groups(self, engine, having: str) -> None:
         resp = await engine.execute(orders_q(
-            dimensions=["orders.region"], metrics=[m("sum(orders.flag)")], filter=[having],
+            dimensions=["orders.region"], metrics=[m("sum(orders.flag)")], filters=[having],
         ))
         assert by_dim(resp, "region") == {"east": 2}
 
@@ -287,7 +287,7 @@ class TestNumericPositions:
         assert row["i"] == 7
 
     async def test_compared_with_a_number(self, engine) -> None:
-        resp = await engine.execute(orders_q(metrics=[m("count(orders.*)")], filter=["orders.flag = 1"]))
+        resp = await engine.execute(orders_q(metrics=[m("count(orders.*)")], filters=["orders.flag = 1"]))
         assert single(resp) == 2
 
     async def test_arithmetic_over_boolean_measures(self, engine) -> None:

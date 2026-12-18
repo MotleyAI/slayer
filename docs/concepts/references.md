@@ -7,7 +7,7 @@ SLayer has two distinct expression layers and the rules for what each one accept
 | Mode | Fields | Parser | Accepts | Rejects |
 |---|---|---|---|---|
 | **A — SQL** | a field `expression`'s entry for the datasource's dialect, `DatasetField.filter`, each entry of `SlayerDataset.filters` | sqlglot | Any valid SQL expression for the underlying dialect — function calls (`json_extract`, `coalesce`, `nullif`, `lower`, `length`, …), arithmetic, `CASE WHEN`, string literals, comparison and boolean operators in SQL spelling (`=`, `<>`, `IS NULL`, `AND`, `OR`, `NOT`, `IN`, `LIKE`). A bare name is a source column; a path from the dataset is a field (`orders.status`, `customers.regions.name`). | Aggregations (`sum(revenue)`); SLayer transform calls (`cumsum`, `change`, `rank`, …); references to `DatasetMetric` expressions; a window function in `SlayerDataset.filters` (it reads the rows the filters define: a filter cycle); the legacy `__`-delimited split-alias qualifier (`customers__regions.name`) — now a hard error (`LegacyDunderAliasError`). |
-| **B — DSL** | a field `expression`'s portable `sql` (a bare name there is a source column, a path a field), `DatasetMetric.expression`, `SlayerQuery.metrics`, `SlayerQuery.filter`, `SlayerQuery.dimensions`, `SlayerQuery.time_dimensions`, `SlayerQuery.order`, `SlayerQuery.main_time_dimension` | SQL-compatible grammar | Bare names that resolve to a `DatasetField` or `DatasetMetric` on the dataset; single-dot dotted paths through relationships (`customers.regions.name`, `sum(customers.revenue)`); aggregations (`sum(revenue)`, `count(*)`, `percentile(price, p=0.9)`, parametric forms), including row-level expression sources over the dataset and its to-one relationships (`sum(amount - customers.discount)`); transform calls (`cumsum(sum(revenue))`, `rank(sum(revenue), partition_by=region, direction='desc')`); arithmetic / boolean / comparison operators; the SQL `\|\|` concat operator (folded into `concat(...)`); SQL forms — `CASE`, `CAST` / `TRY_CAST` / `::`, `BETWEEN`, `IS [NOT] DISTINCT FROM`, `IS [NOT] TRUE` / `IS [NOT] FALSE` (NULL is neither), `[NOT] LIKE` / `ILIKE`, the regex operators `~` / `~*` / `!~` / `!~*`, the JSON arrows `->` / `->>`, `EXTRACT`, `POSITION`, `SUBSTRING … FROM … FOR`, `INTERVAL` / `DATE` / `TIMESTAMP` / `TIMESTAMP_NTZ` literals, `CURRENT_DATE`, `FILTER (WHERE …)`, [window functions](expressions.md#sql-window-functions-over) (`… OVER (…)`), plus the `like(value, pattern)` / `ilike(value, pattern)` scalars; the [portable function library](#the-portable-function-library) (matched case-insensitively) — null handling (`nullif`, `coalesce`, `ifnull`, `zeroifnull`, `nullifzero`), the conditional `iif(cond, then, else)`, math (`ln`, `log10`, `log2`, `log`, `exp`, `sqrt`, `pow`, `power`, `abs`, `floor`, `ceil`, `ceiling`, `round`, `sign`, `trunc`, `mod`, `div`, `pi`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `cbrt`, `radians`, `degrees`), scalar min/max (`greatest`, `least`), strings (`lower`, `upper`, `trim`, `ltrim`, `rtrim`, `replace`, `substr`, `substring`, `instr` / `strpos`, `length`, `concat`, `left`, `right`, `starts_with`, `ends_with`, `contains`, `lpad`, `rpad`, `reverse`, `repeat`, `split_part`, `concat_ws`, `chr`, `ascii`), regex (`regexp_like`, `regexp_extract`, `regexp_replace`, `regexp_count`), [Ossie's spellings](#ossie-spellings), JSON (`json_value` and its aliases `json_extract`, `json_extract_scalar`, `json_extract_path_text`, `jsonb_extract_path_text`), [lists](#lists) (`contains` and `length` over a list, `contains_any`, `contains_all`, the array literal `['a', 'b']`), `like`, and [date functions](#date-and-time-functions) (`date_part`, `date_diff`, `date_add`, `date_trunc`, `current_date`, `now`), each with a declared argument count that is validated (`coalesce`, `concat`, `concat_ws`, `greatest` and `least` are variadic); `{variable}` placeholders supplying literal values. | identifiers using the reserved `__slayer_` prefix; raw SQL function calls outside that library (`initcap`, `to_date(s, format)`, `strftime`, JSON builders, …), and any library call with the wrong number of arguments; bare names that don't resolve to a DatasetField / DatasetMetric / custom aggregation / query alias; a function under `OVER` other than Ossie's ranking, offset and aggregation functions; `NULL` inside an `in` / `not in` list (use `is null` / `is not null` instead — see below); `\|` (use `\|\|`), `//` (use `div(a, b)` or `floor(a / b)`), `TRIM(BOTH \| LEADING \| TRAILING …)` (use `trim` / `ltrim` / `rtrim`), two-argument scalar `min` / `max` (use `least` / `greatest`), `SIMILAR TO`, `REGEXP` / `RLIKE` (use `~`), a bare `->` (end the chain with `->>`), `TIME '…'` literals. |
+| **B — DSL** | a field `expression`'s portable `sql` (a bare name there is a source column, a path a field), `DatasetMetric.expression`, `SlayerQuery.metrics`, `SlayerQuery.filters`, `SlayerQuery.dimensions`, `SlayerQuery.time_dimensions`, `SlayerQuery.order`, `SlayerQuery.main_time_dimension` | SQL-compatible grammar | Bare names that resolve to a `DatasetField` or `DatasetMetric` on the dataset; single-dot dotted paths through relationships (`customers.regions.name`, `sum(customers.revenue)`); aggregations (`sum(revenue)`, `count(*)`, `percentile(price, p=0.9)`, parametric forms), including row-level expression sources over the dataset and its to-one relationships (`sum(amount - customers.discount)`); transform calls (`cumsum(sum(revenue))`, `rank(sum(revenue), partition_by=region, direction='desc')`); arithmetic / boolean / comparison operators; the SQL `\|\|` concat operator (folded into `concat(...)`); SQL forms — `CASE`, `CAST` / `TRY_CAST` / `::`, `BETWEEN`, `IS [NOT] DISTINCT FROM`, `IS [NOT] TRUE` / `IS [NOT] FALSE` (NULL is neither), `[NOT] LIKE` / `ILIKE`, the regex operators `~` / `~*` / `!~` / `!~*`, the JSON arrows `->` / `->>`, `EXTRACT`, `POSITION`, `SUBSTRING … FROM … FOR`, `INTERVAL` / `DATE` / `TIMESTAMP` / `TIMESTAMP_NTZ` literals, `CURRENT_DATE`, `FILTER (WHERE …)`, [window functions](expressions.md#sql-window-functions-over) (`… OVER (…)`), plus the `like(value, pattern)` / `ilike(value, pattern)` scalars; the [portable function library](#the-portable-function-library) (matched case-insensitively) — null handling (`nullif`, `coalesce`, `ifnull`, `zeroifnull`, `nullifzero`), the conditional `iif(cond, then, else)`, math (`ln`, `log10`, `log2`, `log`, `exp`, `sqrt`, `pow`, `power`, `abs`, `floor`, `ceil`, `ceiling`, `round`, `sign`, `trunc`, `mod`, `div`, `pi`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `cbrt`, `radians`, `degrees`), scalar min/max (`greatest`, `least`), strings (`lower`, `upper`, `trim`, `ltrim`, `rtrim`, `replace`, `substr`, `substring`, `instr` / `strpos`, `length`, `concat`, `left`, `right`, `starts_with`, `ends_with`, `contains`, `lpad`, `rpad`, `reverse`, `repeat`, `split_part`, `concat_ws`, `chr`, `ascii`), regex (`regexp_like`, `regexp_extract`, `regexp_replace`, `regexp_count`), [Ossie's spellings](#ossie-spellings), JSON (`json_value` and its aliases `json_extract`, `json_extract_scalar`, `json_extract_path_text`, `jsonb_extract_path_text`), [lists](#lists) (`contains` and `length` over a list, `contains_any`, `contains_all`, the array literal `['a', 'b']`), `like`, and [date functions](#date-and-time-functions) (`date_part`, `date_diff`, `date_add`, `date_trunc`, `current_date`, `now`), each with a declared argument count that is validated (`coalesce`, `concat`, `concat_ws`, `greatest` and `least` are variadic); `{variable}` placeholders supplying literal values. | identifiers using the reserved `__slayer_` prefix; raw SQL function calls outside that library (`initcap`, `to_date(s, format)`, `strftime`, JSON builders, …), and any library call with the wrong number of arguments; bare names that don't resolve to a DatasetField / DatasetMetric / custom aggregation / query alias; a function under `OVER` other than Ossie's ranking, offset and aggregation functions; `NULL` inside an `in` / `not in` list (use `is null` / `is not null` instead — see below); `\|` (use `\|\|`), `//` (use `div(a, b)` or `floor(a / b)`), `TRIM(BOTH \| LEADING \| TRAILING …)` (use `trim` / `ltrim` / `rtrim`), two-argument scalar `min` / `max` (use `least` / `greatest`), `SIMILAR TO`, `REGEXP` / `RLIKE` (use `~`), a bare `->` (end the chain with `->>`), `TIME '…'` literals. |
 
 ## Identifier resolution
 
@@ -22,7 +22,7 @@ SLayer has two distinct expression layers and the rules for what each one accept
 * Fields read by path are recursively expanded, so chains like `A.ratio = "A.bar / B.foo_normalized"` (where `A.bar` and `B.foo_normalized` are themselves derived) work.
 * A subquery in a Mode-A surface (`col IN (SELECT … FROM other)`, a scalar `= (SELECT … LIMIT 1)`) must be **self-contained**: its own columns bind against the subquery's own `FROM`, never against this dataset — reference resolution does not reach in to re-qualify them. Correlating back to the outer dataset is **not** supported (an outer reference inside the subquery is a scope leak, flagged by the scope-closure check SLayer runs over generated SQL under `SLAYER_VALIDATE_SCOPES`).
 * `DatasetMetric` names are not visible from SQL mode — saved metrics are DSL-only.
-* `{variable}` placeholders are substituted into these Mode-A surfaces from the merged variable set (raise-on-missing once any variable is in play; a fully variable-free execution leaves braces as literals; Mode-A- and dialect-aware string escaping, so quoted values round-trip on backslash-escaping backends like MySQL/ClickHouse). See [Variables in dataset SQL](datasets.md#variables-in-dataset-sql).
+* `{variable}` placeholders are substituted into these Mode-A surfaces from the merged variable set (a missing value raises when the query reads that text; only `{identifier}` is a placeholder, `{{`/`}}` are literal braces and other brace text is literal SQL; Mode-A- and dialect-aware string escaping, so quoted values round-trip on backslash-escaping backends like MySQL/ClickHouse). See [Variables in dataset SQL](datasets.md#variables-in-dataset-sql).
 
 ### DSL mode (queries + `DatasetMetric.expression`)
 
@@ -36,7 +36,7 @@ SLayer has two distinct expression layers and the rules for what each one accept
 * `{variable}` placeholders bind literal values in every Mode-B expression — metrics, filters, computed and time dimensions, `date_range` bounds, order and saved metric expressions.
 * Aggregations: `<agg>(<dataset>.<col>)` (e.g. `sum(orders.revenue)`), `count(<dataset>.*)`, `<agg>(<col>, <args>)` (e.g. `weighted_avg(orders.price, weight=orders.quantity)`) — see [Aggregation syntax](#aggregation-syntax).
 * Transform calls wrap aggregated refs: `cumsum(sum(orders.revenue))`, `rank(sum(orders.revenue), partition_by=customers.region, direction='desc')`, `change(sum(customers.revenue))`, etc.
-* **Result keys** are the reference as written, its route spelled canonically and each name as declared (`orders.REVENUE` keys `orders.revenue`), never the population: `sum(orders.amount)` keys `orders.amount_sum` under every population; an alias keys as itself; an unaliased expression keys by its references' common dataset (`orders.amount_sum_count`), or by its sanitized text when they share none. Two entries starting at different datasets are two columns even when they read one field.
+* **Result keys** are the reference as written, its route spelled canonically and each name as declared (`orders.REVENUE` keys `orders.revenue`), a name that is not a regular identifier double-quoted (`customers."Full Name"`, `orders."1st"`), never the population: `sum(orders.amount)` keys `orders.amount_sum` under every population; an alias keys as itself; an unaliased expression keys by its references' common dataset (`orders.amount_sum_count`), or by its sanitized text when they share none. Two entries starting at different datasets are two columns even when they read one field.
 * A `__` token in a name is matched by **exact name**, not split into a relationship walk — write a single-dot DSL path (`customers.region`) for a relationship. Only the reserved `__slayer_` prefix is rejected.
 * Strings are single-quoted with `''` for an embedded quote and a backslash is an ordinary character (`'O''Brien'`, `'C:\temp'`), while a double-quoted name is an identifier (`sum("order total")`, `customers."Region"`) with `""` for an embedded double quote; an unresolved double-quoted name gets a hint to single-quote a string.
 * A bare name matches in any case; when two declared names differ only in case, the exact spelling wins and any other spelling is an error naming both (`"Revenue"` / `"revenue"` pick one).
@@ -134,28 +134,28 @@ Rejected at `DatasetField` construction:
 {"name": "x", "expression": "amount", "filter": "cumsum(amount) > 0"}       // DSL transform call
 ```
 
-### `SlayerQuery.filter` (DSL mode)
+### `SlayerQuery.filters` (DSL mode)
 
 Accepted at `SlayerQuery` construction:
 
 ```json
-{"population": "orders", "filter": ["sum(orders.revenue) > 100"]}
-{"population": "orders", "filter": ["change(sum(orders.revenue)) > 0"]}
-{"population": "orders", "filter": ["customers.region = 'EU'"]}
-{"population": "orders", "filter": ["orders.status = '{val}'"], "variables": {"val": "active"}}
-{"population": "orders", "filter": ["ROW_NUMBER() OVER (PARTITION BY orders.region ORDER BY orders.ordered_at) = 1"]}
+{"population": "orders", "filters": ["sum(orders.revenue) > 100"]}
+{"population": "orders", "filters": ["change(sum(orders.revenue)) > 0"]}
+{"population": "orders", "filters": ["customers.region = 'EU'"]}
+{"population": "orders", "filters": ["orders.status = '{val}'"], "variables": {"val": "active"}}
+{"population": "orders", "filters": ["ROW_NUMBER() OVER (PARTITION BY orders.region ORDER BY orders.ordered_at) = 1"]}
 ```
 
 Rejected at enrichment:
 
 ```json
-{"population": "orders", "dimensions": ["orders.id"], "filter": ["initcap(orders.name) = 'Ada'"]}
+{"population": "orders", "dimensions": ["orders.id"], "filters": ["initcap(orders.name) = 'Ada'"]}
 // ↑ UnknownFunctionError: raw SQL function calls outside the library in DSL mode
 
-{"population": "orders", "dimensions": ["orders.id"], "filter": ["orders.unknown_col > 0"]}
+{"population": "orders", "dimensions": ["orders.id"], "filters": ["orders.unknown_col > 0"]}
 // ↑ ReferenceError: 'unknown_col' is neither a field nor a saved metric on 'orders'
 
-{"population": "orders", "dimensions": ["orders.id"], "filter": ["orders.customers__region = 'EU'"]}
+{"population": "orders", "dimensions": ["orders.id"], "filters": ["orders.customers__region = 'EU'"]}
 // ↑ ReferenceError: no field named 'customers__region' on 'orders'
 //   (`__` is matched by exact name, not split — for the relationship write dotted: 'customers.region')
 ```
@@ -187,7 +187,7 @@ than being passed through verbatim. `length(x)` counts trailing spaces on SQL Se
 `substr(x, 1, 5)` emits `SUBSTRING(x FROM 1 FOR 5)` on Postgres, and
 `ifnull(x, 0)` emits `COALESCE(x, 0)` on backends without `IFNULL`.
 
-Five consequences worth knowing:
+Six consequences worth knowing:
 
 * **`concat` follows SQL string-concatenation semantics.** On dialects whose
   natural spelling is the `||` operator (Postgres, DuckDB, SQLite), `concat(a, b)`
@@ -197,10 +197,12 @@ Five consequences worth knowing:
   behaviour:
 
     ```json
-    {"filter": ["concat(ifnull(customers.first_name, ''), ifnull(customers.last_name, '')) = 'AdaLovelace'"]}
+    {"filters": ["concat(ifnull(customers.first_name, ''), ifnull(customers.last_name, '')) = 'AdaLovelace'"]}
     ```
 
-* **`greatest` / `least` ignore `NULL` arguments on every backend** (NULL only when every argument is NULL); on SQL Server they need 2022 or later.
+* **`greatest` / `least` are `NULL` when any argument is `NULL`**, on every backend, as Ossie defines them; to skip NULLs write `greatest(coalesce(a, b), coalesce(b, a))`. On SQL Server they need 2022 or later.
+
+* **`round` breaks a tie away from zero on every backend** (`round(2.5)` is `3`, `round(-0.125, 2)` is `-0.13`), a floating-point one when the value is exactly halfway as stored; a binary value that is not (such as `2.675`) rounds as the database computes it. `round(x)` is `round(x, 0)`.
 
 * **`log10` / `log2` keep their single-argument form** on the backends that
   provide one, rather than becoming the generic two-argument `LOG(base, x)`.
@@ -293,7 +295,7 @@ case-insensitively):
   "population": "orders",
   "dimensions": [{"field": "date_part('day_of_week', orders.created_at)", "alias": "dow"}],
   "metrics": [{"metric": "avg(date_diff('day', orders.created_at, coalesce(orders.shipped_at, now())))", "alias": "age_days"}],
-  "filter": ["orders.created_at >= date_add(current_date(), -30, 'day')"]
+  "filters": ["orders.created_at >= date_add(current_date(), -30, 'day')"]
 }
 ```
 
@@ -352,7 +354,7 @@ returns an empty result instead of "everything except 'a'".
 Test for null separately:
 
 ```json
-{"filter": ["orders.status not in ('new', 'old')", "orders.status is not null"]}
+{"filters": ["orders.status not in ('new', 'old')", "orders.status is not null"]}
 ```
 
 ## See also

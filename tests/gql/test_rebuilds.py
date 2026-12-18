@@ -104,9 +104,9 @@ def test_a_time_metric_with_no_time_dimension(
 ) -> None:
     storage = _NoFingerprint(base_dir=str(build_shop(tmp_path).base_dir))
     asyncio.run(storage.save_dataset(SlayerDataset(
-        name="regions", sql_table="customers", data_source="shop",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                DatasetField(name="region", datatype=DataType.STRING)],
+        name="regions", source="customers", data_source="shop",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                DatasetField(name="region", datatype=DataType.STRING)], primary_key=['id'],
         metrics=[DatasetMetric(name="total", expression="count(*)"),
                  DatasetMetric(name="running", expression="cumsum(total)")])))
     now = [time.monotonic()]

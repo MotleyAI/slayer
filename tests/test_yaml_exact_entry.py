@@ -44,7 +44,7 @@ class TestModelReads:
     @pytest.fixture(autouse=True)
     async def _seed(self, storage: YAMLStorage) -> None:
         await storage.save_dataset(
-            SlayerDataset(name="orders", data_source="db", sql_table="t"),
+            SlayerDataset(name="orders", data_source="db", source="t"),
         )
 
     async def test_get_case_variant_name_returns_none(

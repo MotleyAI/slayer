@@ -234,7 +234,7 @@ class TestQualification:
         # A hop keeps its written spelling, which resolves the same.
         assert [d.field.casefold() for d in loaded.dimensions or [] if d.ref is None] == [
             "upper(customers.region)"]
-        assert [f.casefold() for f in loaded.filter or []] == ["upper(customers.region) = 'north'"]
+        assert [f.casefold() for f in loaded.filters or []] == ["upper(customers.region) = 'north'"]
         resp = await run(storage, loaded)
         assert [r["rev"] for r in resp.data] == [120.0]
 
@@ -300,8 +300,8 @@ class TestColumnShapes:
         formulas = {m.alias: m.metric for m in stage.metrics or []}
         assert formulas == {"q_amount_sum": f"sum({_Q_AMOUNT})", "q_double_sum": f"sum({_Q_AMOUNT} * 2)",
                             "status_count": "count(orders.status)"}
-        assert f"{_Q_AMOUNT} * 2" in (stage.filter or [])[0]
-        assert (stage.filter or [])[1] == "orders.status = 'ok'"
+        assert f"{_Q_AMOUNT} * 2" in (stage.filters or [])[0]
+        assert (stage.filters or [])[1] == "orders.status = 'ok'"
         assert _Q_AMOUNT in ((stage.order or [])[0].raw_expression or "")
         for column in ("q_amount", "q_double", "status"):
             assert len(_conversion_warnings(caught, document="shapes", column=column)) == 1
@@ -382,7 +382,7 @@ class TestEveryPosition:
 # Unconvertible documents.
 # --------------------------------------------------------------------------- #
 _UNCONVERTIBLE = {
-    "inline-source": _stage(source_model={"name": "x", "sql_table": "orders", "data_source": DS,
+    "inline-source": _stage(source_model={"name": "x", "source": "orders", "data_source": DS,
                                           "fields": [{"name": "amount", "datatype": "Float"}]}, measures=[_REV]),
     "not-mode-b": _stage(extensions=[_ext("orders", {"name": "yr", "sql": "strftime('%Y', ordered_at)"})],
                          dimensions=["yr"], measures=[_REV]),

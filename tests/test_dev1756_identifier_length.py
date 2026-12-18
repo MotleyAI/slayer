@@ -127,7 +127,7 @@ def _chain_datasets(
     decoy_root_field: str | None = None,
 ) -> list[SlayerDataset]:
     consumer_columns = [
-        DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+        DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
         DatasetField(name="name", expression="name", datatype=DataType.STRING),
         DatasetField(name="email", expression="email", datatype=DataType.STRING),
         DatasetField(name="lifetimeValue", expression="lifetime_value", datatype=DataType.FLOAT),
@@ -137,9 +137,9 @@ def _chain_datasets(
         consumer_columns.append(DatasetField(name="Email", expression="email", datatype=DataType.STRING))
     return [
         SlayerDataset(
-            name="SandboxInvoiceV2", sql_table="invoices", data_source=DS,
+            name="SandboxInvoiceV2", source="invoices", data_source=DS,
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
                 DatasetField(name="totalAmount", expression="total_amount", datatype=DataType.FLOAT),
                 DatasetField(name="subscription_id", expression="subscription_id", datatype=DataType.INTEGER),
@@ -147,30 +147,30 @@ def _chain_datasets(
                     # Root field named what a deep relationship path flattens to; names permit ``__``.
                     DatasetField(name=decoy_root_field, expression="decoy", datatype=DataType.STRING),
                 ] if decoy_root_field else []),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(
                 to="SandboxSubscription", from_columns=["subscription_id"], to_columns=["id"],
             )],
         ),
         SlayerDataset(
-            name="SandboxSubscription", sql_table="subscriptions", data_source=DS,
+            name="SandboxSubscription", source="subscriptions", data_source=DS,
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="customer_id", expression="customer_id", datatype=DataType.INTEGER),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="SandboxCustomer", from_columns=["customer_id"], to_columns=["id"])],
         ),
         SlayerDataset(
-            name="SandboxCustomer", sql_table="customers", data_source=DS,
+            name="SandboxCustomer", source="customers", data_source=DS,
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="consumer_id", expression="consumer_id", datatype=DataType.INTEGER),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="SandboxConsumer", from_columns=["consumer_id"], to_columns=["id"])],
         ),
         SlayerDataset(
-            name="SandboxConsumer", sql_table="consumers", data_source=DS,
-            fields=consumer_columns,
+            name="SandboxConsumer", source="consumers", data_source=DS,
+            fields=consumer_columns, primary_key=['id'],
         ),
     ]
 
@@ -709,13 +709,13 @@ class TestCteNames:
             database="x", username="u", password="p",
         ))
         await storage.save_dataset(SlayerDataset(
-            name="ShiftOrders", sql_table="orders", data_source=DS,
+            name="ShiftOrders", source="orders", data_source=DS,
             default_time_dimension="created_at",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
                 DatasetField(name="revenue", expression="revenue", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         ))
         engine = SlayerQueryEngine(storage=storage)
         prepared = await engine._prepare_pipeline(
@@ -749,13 +749,14 @@ class TestVirtualModelShorts:
     async def test_short_within_limit_and_matches_column_name(self, chain: tuple[_VirtualDatasetEngine, SlayerDataset]) -> None:
         engine, _ = chain
         vm = await engine._query_as_dataset(inner_query=_repro_query())
-        assert vm.sql is not None
-        emitted = {n for n, _ in _projection_aliases(_wrapper_select(vm.sql))}
+        vm_sql = vm.source_query()
+        assert vm_sql is not None
+        emitted = {n for n, _ in _projection_aliases(_wrapper_select(vm_sql))}
         for col in vm.fields:
             assert _nbytes(col.name) <= 63, col.name
             assert col.name in emitted, (
                 f"virtual-dataset field {col.name!r} is not an alias the wrapper "
-                f"emits\n{vm.sql}"
+                f"emits\n{vm_sql}"
             )
 
     async def test_long_siblings_get_distinct_shorts(self, chain: tuple[_VirtualDatasetEngine, SlayerDataset]) -> None:
@@ -770,17 +771,18 @@ class TestVirtualModelShorts:
         """The wrapper's ``AS <short>`` is quoted exactly when the downstream reference is."""
         engine, _ = chain
         vm = await engine._query_as_dataset(inner_query=_repro_query())
-        assert vm.sql is not None
+        vm_sql = vm.source_query()
+        assert vm_sql is not None
         gen = SQLGenerator(dialect="postgres")
-        select = _wrapper_select(vm.sql)
-        assert select.expressions, vm.sql
+        select = _wrapper_select(vm_sql)
+        assert select.expressions, vm_sql
         by_short = {c.name: c for c in vm.fields}
         for proj in select.expressions:
             assert isinstance(proj, exp.Alias), f"{proj.sql()} is not an aliased projection"
             ident = proj.args.get("alias")
             assert isinstance(ident, exp.Identifier), f"{ident} is not an Identifier"
             short = ident.this
-            assert short in by_short, f"{short!r} is not a virtual-dataset field\n{vm.sql}"
+            assert short in by_short, f"{short!r} is not a virtual-dataset field\n{vm_sql}"
             # How the generator will emit a downstream reference to this field.
             short_sql = by_short[short].sql
             assert short_sql is not None
@@ -790,24 +792,25 @@ class TestVirtualModelShorts:
                 f"short {short!r} is emitted {'quoted' if ident.quoted else 'bare'} "
                 f"in the wrapper but referenced "
                 f"{'quoted' if ref.this.quoted else 'bare'} downstream — a "
-                f"case-folding backend resolves those to different columns\n{vm.sql}"
+                f"case-folding backend resolves those to different columns\n{vm_sql}"
             )
 
     async def test_mixed_case_short_is_quoted(self, chain: tuple[_VirtualDatasetEngine, SlayerDataset]) -> None:
         """The original defect: a mixed-case short emitted bare."""
         engine, _ = chain
         vm = await engine._query_as_dataset(inner_query=_repro_query())
-        assert vm.sql is not None
+        vm_sql = vm.source_query()
+        assert vm_sql is not None
         mixed = [
-            proj for proj in _wrapper_select(vm.sql).expressions
+            proj for proj in _wrapper_select(vm_sql).expressions
             if isinstance(proj, exp.Alias)
             and any(c.isupper() for c in proj.args["alias"].this)
         ]
-        assert mixed, f"fixture should produce mixed-case shorts\n{vm.sql}"
+        assert mixed, f"fixture should produce mixed-case shorts\n{vm_sql}"
         for proj in mixed:
             assert proj.args["alias"].quoted, (
                 f"mixed-case short {proj.args['alias'].this!r} must be quoted "
-                f"or Postgres folds it out from under the reference\n{vm.sql}"
+                f"or Postgres folds it out from under the reference\n{vm_sql}"
             )
 
     @pytest.mark.parametrize("dialect", [
@@ -841,24 +844,26 @@ class TestVirtualModelShorts:
         """Mirror image: an all-lowercase short must stay bare on upper-folding backends."""
         engine, _ = chain
         vm = await engine._query_as_dataset(inner_query=_repro_query())
-        assert vm.sql is not None
+        vm_sql = vm.source_query()
+        assert vm_sql is not None
         lower = [
-            proj for proj in _wrapper_select(vm.sql).expressions
+            proj for proj in _wrapper_select(vm_sql).expressions
             if isinstance(proj, exp.Alias)
             and not any(c.isupper() for c in proj.args["alias"].this)
         ]
-        assert lower, f"fixture should produce lowercase shorts\n{vm.sql}"
+        assert lower, f"fixture should produce lowercase shorts\n{vm_sql}"
         for proj in lower:
             assert not proj.args["alias"].quoted, (
-                f"lowercase short {proj.args['alias'].this!r} must stay bare\n{vm.sql}"
+                f"lowercase short {proj.args['alias'].this!r} must stay bare\n{vm_sql}"
             )
 
     async def test_inner_and_wrapper_agree_on_the_fitted_alias(self, chain: tuple[_VirtualDatasetEngine, SlayerDataset]) -> None:
         engine, _ = chain
         vm = await engine._query_as_dataset(inner_query=_repro_query())
-        assert vm.sql is not None
+        vm_sql = vm.source_query()
+        assert vm_sql is not None
         fitted = get_dialect("postgres").fit_alias(LONG_EMAIL)
-        select = _wrapper_select(vm.sql)
+        select = _wrapper_select(vm_sql)
         sources = {
             proj.this.this.this
             for proj in select.expressions
@@ -866,8 +871,8 @@ class TestVirtualModelShorts:
             and isinstance(proj.this, exp.Column)
             and isinstance(proj.this.this, exp.Identifier)
         }
-        assert fitted in sources, f"wrapper does not reference the fitted alias\n{vm.sql}"
-        assert LONG_EMAIL not in vm.sql
+        assert fitted in sources, f"wrapper does not reference the fitted alias\n{vm_sql}"
+        assert LONG_EMAIL not in vm_sql
 
     async def test_case_colliding_result_names_are_refused(self, tmp_path) -> None:
         """``email`` and ``Email`` (grandfathered) as two result names: refused before SQL generation."""
@@ -911,7 +916,8 @@ class TestVirtualModelShorts:
             ],
         )
         vm = await engine._query_as_dataset(inner_query=query)
-        assert vm.sql is not None
+        vm_sql = vm.source_query()
+        assert vm_sql is not None
         names = [c.name for c in vm.fields]
         for name in names:
             assert _nbytes(name) <= 63, f"{name!r} is {_nbytes(name)} bytes"
@@ -920,8 +926,8 @@ class TestVirtualModelShorts:
         assert len(set(truncated)) == len(truncated), (
             f"two shorts collapse onto one 63-byte name: {names}"
         )
-        assert long_a not in vm.sql, vm.sql
-        assert long_b not in vm.sql, vm.sql
+        assert long_a not in vm_sql, vm_sql
+        assert long_b not in vm_sql, vm_sql
 
     async def test_nested_dag_two_levels_agree(self, chain: tuple[_VirtualDatasetEngine, SlayerDataset]) -> None:
         """Two stages: stage 2 references stage 1's virtual-dataset fields."""
@@ -986,11 +992,11 @@ class TestEngineContract:
                 pass
 
         model = SlayerDataset(
-            name="TypeProbe", sql_table="invoices", data_source=DS,
+            name="TypeProbe", source="invoices", data_source=DS,
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name=over_limit, expression="total_amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         await engine.storage.save_dataset(model)
         monkeypatch.setattr(
@@ -1034,7 +1040,7 @@ class TestSweep:
                 "population": "SandboxInvoiceV2",
                 "dimensions": [QueryDimension(field=f"{DEEP}.name")],
                 "metrics": [{"metric": "count(SandboxInvoiceV2.*)"}],
-                "filter": [f"{DEEP}.email IS NOT NULL"],
+                "filters": [f"{DEEP}.email IS NOT NULL"],
             }),
         ]
 

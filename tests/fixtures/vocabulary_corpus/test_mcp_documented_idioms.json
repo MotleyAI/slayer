@@ -182,7 +182,7 @@
      "customers__name",
      "rnk"
     ],
-    "filter": [
+    "filters": [
      "customers__name == 'Alice'"
     ]
    }

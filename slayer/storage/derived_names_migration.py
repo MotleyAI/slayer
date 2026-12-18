@@ -5,7 +5,7 @@ import logging
 import warnings
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
-from slayer.storage.document_keys import CURRENT_KEYS
+from slayer.storage.document_keys import SINGULAR_FILTER_KEYS
 from slayer.storage.migrations import CURRENT_VERSIONS, document_label, migrating_document, register_migration
 from slayer.storage.rank_direction_migration import rewrite_query_texts_at, stamp_memory_query
 
@@ -47,7 +47,7 @@ def _renamed(data: dict, *, stages: Dict[str, "StageRenames"]) -> Optional["Stag
         return own
     rewrite_query_texts_at(
         data, lambda text, _field, /, *, filter: renamed_text(text, own=own, stages=stages, note=_ignored),
-        CURRENT_KEYS)
+        SINGULAR_FILTER_KEYS)
     return stage_renames(query, current=renamed_query(query, stages=stages, note=_ignored, own=own))
 
 

@@ -168,15 +168,15 @@ other cells as their plain value. `--format json` output SHALL carry the raw val
 - **THEN** `out.yaml` equals the input text, the configured storage is unchanged, and the exit status is 0
 
 ### Requirement: slayer query takes a conformance
-`slayer query` SHALL accept `--conformance` with the values `slayer` (the default) and `ossie-l3`, and SHALL run the query under that conformance exactly as the engine does (`queries/ossie-l3-binding`). A strict refusal SHALL print as the command's one error line, starting with `OssieQueryError: <code>`; any other value SHALL be refused by the argument parser.
+`slayer query` SHALL accept `--conformance` with the values `slayer` (the default) and `ossie-l3`, and `--result-binding` with the values `json` (the default) and `sql`, and SHALL run the query under that conformance and result binding exactly as the engine does (`queries/ossie-l3-binding`); in every output format the columns SHALL be printed in order, each row's values in column order. A strict refusal SHALL print as the command's one error line, starting with `OssieQueryError: <code>`; any other value SHALL be refused by the argument parser.
 
 #### Scenario: A strict refusal through the CLI
 - **WHEN** `slayer query '{"dimensions": ["customers.region"], "metrics": ["orders.total_revenue", "tickets.ticket_count"]}' --conformance ossie-l3` runs on the Appendix B retail model
 - **THEN** it exits non-zero with one stderr line starting `OssieQueryError: E_PARTIAL_DIMENSION_REACHABILITY`, naming `customers.region` and `tickets.ticket_count`
 
 #### Scenario: Output names through the CLI
-- **WHEN** `slayer query '{"dimensions": ["customers.region"], "metrics": ["orders.total_revenue"]}' --conformance ossie-l3` runs on the same model
-- **THEN** the output's columns are `region` and `total_revenue`
+- **WHEN** `slayer query '{"dimensions": ["customers.region"], "metrics": ["orders.total_amount", "returns.total_amount"]}' --conformance ossie-l3` runs on the same model, alone and with `--result-binding sql`
+- **THEN** the first output's columns are `customers.region`, `orders.total_amount`, `returns.total_amount`, and the second's `region`, `total_amount`, `total_amount`
 
 ### Requirement: The CLI prints each deprecation once
 Within one `slayer` command, each deprecation SHALL reach the operator as exactly one line. A deprecation shown as its `Deprecated: …` line SHALL NOT be printed again from the command's response warnings, and identical deprecation lines from the response warnings SHALL print once. A deprecation carried only on the response — because it emits no Python warning, or because the Python warning was filtered out or already shown earlier in the process — SHALL still print once. A deprecation's Python warning and its structured response warning SHALL carry the same text. This SHALL hold for the lines `slayer query`, `slayer memory save` and `slayer search` (text output) print; warnings that are not deprecations SHALL print as before, and structured JSON output and `slayer inspect`'s rendered document SHALL keep every warning they carry.
@@ -244,3 +244,16 @@ It SHALL print one line per upgraded, unchanged-but-checked, refused or conflict
 #### Scenario: Flag not given
 - **WHEN** `slayer serve` runs without `--graphiql` and a client sends `GET /graphql`
 - **THEN** the answer is HTTP 405 with `Allow: POST`, and no GraphiQL page is served
+
+### Requirement: serve and mcp take --read-only-storage
+`slayer serve` and `slayer mcp` SHALL accept `--read-only-storage`, which starts a server that serves only the read
+surface and writes nothing to its store, as `cli/read-only-storage` states. Its `--help` text SHALL say that it
+locks the store `--storage` names, not the datasources' databases.
+
+#### Scenario: The flag is accepted
+- **WHEN** `slayer serve --read-only-storage` or `slayer mcp --read-only-storage` runs on a current store
+- **THEN** the server starts read-only
+
+#### Scenario: The help text
+- **WHEN** `slayer serve --help` runs
+- **THEN** the `--read-only-storage` entry names the store and says the datasources' databases are not affected

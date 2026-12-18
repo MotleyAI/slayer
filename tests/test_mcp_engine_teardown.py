@@ -69,19 +69,19 @@ async def _seed_storage(workspace: Path, *, with_sql_mode: bool = False) -> YAML
     storage = YAMLStorage(base_dir=str(workspace / "store"))
     await storage.save_datasource(_lite_datasource(db))
     await storage.save_dataset(SlayerDataset(
-        name="t", data_source="lite", sql_table="t",
+        name="t", data_source="lite", source="t",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="v", expression="v", datatype=DataType.INTEGER),
-        ],
+        ], primary_key=['id'],
     ))
     if with_sql_mode:
         await storage.save_dataset(SlayerDataset(
-            name="sv", data_source="lite", sql="SELECT id, v FROM t",
+            name="sv", data_source="lite", source="SELECT id, v FROM t",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="v", expression="v", datatype=DataType.INTEGER),
-            ],
+            ], primary_key=['id'],
         ))
     return storage
 

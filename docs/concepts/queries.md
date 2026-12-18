@@ -13,7 +13,7 @@ A `SlayerQuery` specifies what data to retrieve from a dataset.
 | `dimensions` | list[str \| QueryDimension] | No | Fields to group by — dataset-qualified references (`"orders.status"`, `customers.name`), row-level expressions, or `{"field": …, "alias": …, "label": …}` for a result name or label (a [computed expression](#expression-dimensions)). |
 | `time_dimensions` | list[TimeDimension] | No | Time dimensions with granularity |
 | `main_time_dimension` | string | No | Explicit time dimension name for transforms (overrides auto-detection) |
-| `filter` | str \| list[str] | No | A condition, or a list of conditions all of which must hold. Supports `{variable}` placeholders. See [Filters](filters.md#filters). |
+| `filters` | str \| list[str] | No | A condition, or a list of conditions all of which must hold. Supports `{variable}` placeholders. See [Filters](filters.md#filters). |
 | `variables` | dict[str, Any] | No | Values for `{variable}` placeholders. See [Variables](filters.md#variables). |
 | `order` | list[OrderItem] | No | Sort specifications |
 | `limit` | int | No | Maximum rows to return |
@@ -46,7 +46,7 @@ Each entry in `dimensions` is either a string (a field reference or an expressio
 | Field | Type | Description |
 |-------|------|-------------|
 | `field` | string | A field reference (dotted paths for joined datasets) or a row-level expression. A double-quoted segment (`orders."status"`) matches its declared name exactly, else the one whose Ossie normalized form it is (see [References](references.md)). |
-| `alias` | string | Optional result key |
+| `alias` | string | Optional result key: any name. `"Grand Total"` and `Grand Total` are one alias; other positions read a non-regular alias double-quoted |
 | `label` | string | Optional human-readable display name |
 
 ### Expression dimensions
@@ -166,7 +166,7 @@ Set `distinct_dimension_values: false` on a query to opt out of the auto-dedup a
 {
   "population": "orders",
   "dimensions": ["orders.status", "orders.amount"],
-  "filter": ["orders.amount > 100"],
+  "filters": ["orders.amount > 100"],
   "order": [{"field": "orders.amount", "direction": "desc"}],
   "limit": 100,
   "distinct_dimension_values": false
@@ -215,6 +215,7 @@ A downstream stage of a multi-stage query may declare a time dimension on any DA
 
 A sort specification: `field` is text naming a dimension (`orders.status`, `customers.region`), a declared metric's alias (`revenue`), or an expression (`count(orders.*)`); `direction` is `asc` or `desc`.
 An optional `nulls` (`first` or `last`) places NULL values first or last on every dialect; without it the database's default placement applies.
+A value named more than once in `order` (twice by one name, or by a field and its alias) sorts by its first entry.
 
 ```json
 {"field": "count(orders.*)", "direction": "desc"}
@@ -331,7 +332,8 @@ local ones. Fields used only for ordering are computed but not returned.
 }
 ```
 
-Result keys are always this canonical dotted form, on every backend. Where a
+Result keys are always this canonical dotted form, on every backend; a name that is not a regular identifier is
+double-quoted in it (`"My Orders"."Order Total_sum"`). Where a
 database's own rules force a different spelling in the emitted SQL — BigQuery
 and SQL Server reject dotted column aliases, and most engines cap identifier
 length — the alias is rewritten on the way out and restored on the way back, so
@@ -455,7 +457,7 @@ Saving a query-backed dataset writes each inferred stage's dimension anchor, whe
 {
   "population": "orders",
   "metrics": ["count(orders.*)"],
-  "filter": ["orders.status = 'completed' or orders.status = 'pending'"]
+  "filters": ["orders.status = 'completed' or orders.status = 'pending'"]
 }
 ```
 

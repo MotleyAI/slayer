@@ -5,6 +5,7 @@ The gate runs them on every Tier-1 database (``tests/test_ossie_gate.py``, the i
 
 from __future__ import annotations
 
+import os
 from decimal import Decimal
 from pathlib import Path
 
@@ -13,8 +14,8 @@ import yaml
 
 import tests._ossie_gate_suite as suite
 from slayer.core.errors import SlayerError
-from tests._ossie_case_scripts import QUERY
-from tests._ossie_gate import TIER1, VENDORED, declaration_problems
+from tests._ossie_case_scripts import QUERY, WIDE_TABLE
+from tests._ossie_gate import CORPUS_ENV, TIER1, corpus_root, declaration_problems
 from tests._slayer_sql_fixtures import scott_fixtures
 
 backend, scott = scott_fixtures()
@@ -34,8 +35,16 @@ def _table(header: list[str], *rows: list[str]) -> str:
     return border + line(header) + border + "".join(line(r) for r in rows) + border
 
 
+def _script_path(tmp_path: Path, name: str = "x01_case") -> Path:
+    """``tmp_path / <name>.ost``, the corpus fixtures it may connect to linked beside it."""
+    for fixture in (QUERY / "scott", WIDE_TABLE / "retail"):
+        if not (tmp_path / fixture.name).exists():
+            (tmp_path / fixture.name).symlink_to(fixture, target_is_directory=True)
+    return tmp_path / f"{name}.ost"
+
+
 def _case(tmp_path: Path, query: str, header: list[str], *rows: list[str]) -> suite.QueryCase:
-    script = tmp_path / "x01_case.ost"
+    script = _script_path(tmp_path)
     script.write_text(PREAMBLE + f"executeExpand(\n  {query});\n" + EXPANSION + _table(header, *rows), encoding="utf-8")
     (case,) = suite.read_query_cases(script)
     return case
@@ -44,18 +53,22 @@ def _case(tmp_path: Path, query: str, header: list[str], *rows: list[str]) -> su
 # --------------------------------------------------------------------------- #
 # The vendored scripts
 # --------------------------------------------------------------------------- #
+@pytest.mark.skipif(bool(os.environ.get(CORPUS_ENV)),
+                    reason="pins the vendored revision; another corpus root may have no provenance")
 def test_the_corpus_holds_the_query_scripts_and_their_provenance() -> None:
-    names = [p.stem for p in (VENDORED / "compliance" / "query").glob("*.ost")]
+    """The scripts are present and recorded."""
+    names = [p.stem for p in (corpus_root() / "compliance" / "query").glob("*.ost")]
     assert sorted(n[:3] for n in names if n[0] in "ab") == ([f"a{n:02d}" for n in range(1, 16)]
                                                             + [f"b{n:02d}" for n in range(1, 21)])
-    assert {"e01_semantic_model_not_a_relation", "join_without_measures"} <= set(names)
-    assert len(names) == 37
-    listed = yaml.safe_load((VENDORED / "provenance.yaml").read_text(encoding="utf-8"))["files"]
+    assert {"e01_semantic_model_not_a_relation", "join_without_measures", "dayofweek_iso", "greatest_least_null",
+            "numeric_semantics"} <= set(names)
+    assert len(names) == 40
+    listed = yaml.safe_load((corpus_root() / "provenance.yaml").read_text(encoding="utf-8"))["files"]
     assert {f"compliance/query/{n}.ost" for n in names} | {"compliance/query/README.md"} <= set(listed)
 
 
 def test_every_script_yields_its_cases() -> None:
-    assert len(SCRIPTS) == 37
+    assert len(SCRIPTS) == 40
     assert {case.script for case in CASES} == {p.stem for p in SCRIPTS}
     assert all(case.query and (case.header or case.error) and case.model == "scott_model" and case.data == "scott"
                for case in CASES)
@@ -108,7 +121,7 @@ def test_an_order_by_inside_the_query_does_not_order_the_case(tmp_path: Path, qu
         "plain SQL without its table", "another statement", "an expansion after an error"])
 def test_an_unreadable_query_script_fails_naming_its_line(tmp_path: Path, body: str, marker: str) -> None:
     text = PREAMBLE + body
-    script = tmp_path / "x01_case.ost"
+    script = _script_path(tmp_path)
     script.write_text(text, encoding="utf-8")
     with pytest.raises(suite.CaseScriptError) as raised:
         suite.read_query_cases(script)
@@ -117,7 +130,7 @@ def test_an_unreadable_query_script_fails_naming_its_line(tmp_path: Path, body: 
 
 
 def test_an_error_case_reads_its_error(tmp_path: Path) -> None:
-    script = tmp_path / "x01_case.ost"
+    script = _script_path(tmp_path)
     script.write_text(PREAMBLE + "executeExpand(\n  SELECT AGG(sum_sal) AS s FROM scott_model);\n"
                       "> error: cannot evaluate AGG(sum_sal)\n", encoding="utf-8")
     (case,) = suite.read_query_cases(script)
@@ -127,7 +140,7 @@ def test_an_error_case_reads_its_error(tmp_path: Path) -> None:
 
 def test_an_inline_model_is_read_beside_the_model_file(tmp_path: Path) -> None:
     inline = "version: 0.3.0.dev0\nname: m2\ndatasets:\n  - name: a\n    source: SELECT 1 AS k\n"
-    script = tmp_path / "x01_case.ost"
+    script = _script_path(tmp_path)
     script.write_text(PREAMBLE + "executeExpand(SELECT 1 AS n FROM scott_model.emp);\n" + EXPANSION
                       + _table(["n"], ["1"]) + "modelInline(\"m2\", {_|\n" + inline + "|_});\n"
                       + "executeExpand(SELECT a.k FROM m2.a a);\n" + EXPANSION + _table(["k"], ["1"]),
@@ -180,7 +193,7 @@ async def test_the_expander_limit_case_takes_slayers_reading_under_slayer_only()
 
 
 def test_a_query_script_without_a_case_fails(tmp_path: Path) -> None:
-    script = tmp_path / "x01_case.ost"
+    script = _script_path(tmp_path)
     script.write_text(PREAMBLE, encoding="utf-8")
     with pytest.raises(suite.CaseScriptError, match="x01_case.ost"):
         suite.read_query_cases(script)
@@ -194,7 +207,7 @@ def test_upstream_plain_sql_over_the_source_tables_is_read_and_not_a_case() -> N
 
 
 def test_a_wide_table_script_still_refuses_execute_expand(tmp_path: Path) -> None:
-    script = tmp_path / "a01_case.ost"
+    script = _script_path(tmp_path, "a01_case")
     script.write_text('connect("retail");\nmodelFile("retail_model", "retail/retail_model.ossie.yaml");\n'
                       "executeExpand(SELECT 1 AS n FROM retail_model.orders);\n" + EXPANSION + _table(["n"], ["1"]),
                       encoding="utf-8")

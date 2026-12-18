@@ -178,8 +178,8 @@ class TestEdgeNamesMayEqualDatasetNames:
             await lv.storage.save_dataset(orders.model_copy(update={"relationships": named}))
 
             returns = SlayerDataset(
-                name="returns", data_source=DS, sql_table="returns",
-                fields=[DatasetField(name="id", primary_key=True)],
+                name="returns", data_source=DS, source="returns",
+                fields=[DatasetField(name="id")], primary_key=['id'],
             )
             await lv.storage.save_dataset(returns)
             assert await lv.storage.get_dataset("returns", data_source=DS) is not None

@@ -226,7 +226,7 @@ class TestNoAxisCumsum:
     async def test_filter_position(self, orders_engine, mode):
         q = mode_q(mode, dimensions=["customers.tier"],
                    time_dimensions=ordered_month_td("orders"), metrics=[AMOUNT],
-                   filter=[f"{NOAXIS_CUMSUM} > 50"])
+                   filters=[f"{NOAXIS_CUMSUM} > 50"])
         with pytest.raises(TimeAxisError) as ei:
             await orders_engine.execute(q)
         _assert_time_axis_error(ei.value)
@@ -247,7 +247,7 @@ class TestDeterminedCumsum:
             mode_q(None, time_dimensions=signup_month_td(), metrics=[AMOUNT]))
         pruned = await orders_engine.execute(mode_q(
             None, time_dimensions=signup_month_td(), metrics=[AMOUNT],
-            filter=[f"{DET_CUMSUM} > 50"]))
+            filters=[f"{DET_CUMSUM} > 50"]))
         kept = month_vals(pruned, "a")
         assert set(kept) == {"2024-01", "2024-02"}
         for month, value in kept.items():        # surviving values unchanged
@@ -311,7 +311,7 @@ class TestRankedFilterAndOrder:
             mode_q(None, dimensions=["customers.tier"], metrics=[AMOUNT]))
         pruned = await orders_engine.execute(mode_q(
             None, dimensions=["customers.tier"], metrics=[AMOUNT],
-            filter=[f"{RANKED} > 50"]))
+            filters=[f"{RANKED} > 50"]))
         kept = tier_vals(pruned, "a")
         assert set(kept) == {"gold", "silver"}  # 59.375, 97.5 > 50; bronze 40, NULL out
         for tier, value in kept.items():        # surviving values unchanged

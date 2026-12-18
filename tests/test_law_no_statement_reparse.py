@@ -181,11 +181,11 @@ def _stats_datasets() -> list[SlayerDataset]:
     orders = orders_dataset()
     orders.relationships = [DatasetRelationship(to="customers", from_columns=["id"], to_columns=["id"])]
     customers = SlayerDataset(
-        name="customers", sql_table="customers", data_source="test",
+        name="customers", source="customers", data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="tier", expression="tier", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
     return [orders, customers]
 
@@ -197,10 +197,10 @@ _SEAMS = {
     ),
     "where_having": q(
         dimensions=["orders.region"], metrics=["sum(orders.amount)"],
-        filter=["orders.amount > 15", "orders.region == 'US' or orders.region == 'EU'", "sum(orders.amount) > 55 or count(orders.amount) > 2"],
+        filters=["orders.amount > 15", "orders.region == 'US' or orders.region == 'EU'", "sum(orders.amount) > 55 or count(orders.amount) > 2"],
     ),
     "chain_post_filter_paginated": cumsum_chain(
-        filter=["cumsum(sum(orders.amount)) > 50"],
+        filters=["cumsum(sum(orders.amount)) > 50"],
         order=[{"field": "orders.created_at", "direction": "desc"}], limit=2, offset=1,
     ),
     "windowed_producer": q(
@@ -236,7 +236,7 @@ async def test_query_backed_expansion_composes_without_a_statement_render(ds_typ
     _, sql = await _expand(
         ds_type=ds_type,
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
         ],
         dimensions=["orders.status"],

@@ -30,7 +30,7 @@ class TestFilterRoutingAcrossStageBoundary:
     async def test_base_row_filter_pushed_computed_predicate_not(self) -> None:
         sql = await gen(_q(
             dimensions=["orders.region", {"field": BAND, "alias": "band"}],
-            filter=["band == 1", "orders.status == 'ok'"],
+            filters=["band == 1", "orders.status == 'ok'"],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="band_total")],
         ))
         cte = cm_cte_bodies(sql)

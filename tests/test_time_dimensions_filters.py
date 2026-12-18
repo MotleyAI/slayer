@@ -45,14 +45,14 @@ def _orders_dataset(default_td: str | None = None) -> SlayerDataset:
     return SlayerDataset(
         name="orders",
         data_source="prod",
-        sql_table="orders",
+        source="orders",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT),
             DatasetField(name="created_at", datatype=DataType.DATETIME),
             DatasetField(name="reviewed_at", datatype=DataType.DATE),
-        ],
+        ], primary_key=['id'],
         default_time_dimension=default_td,
     )
 
@@ -61,11 +61,11 @@ def _customers_dataset() -> SlayerDataset:
     return SlayerDataset(
         name="customers",
         data_source="prod",
-        sql_table="customers",
+        source="customers",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="signed_up_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -73,13 +73,13 @@ def _orders_with_customers_relationship() -> SlayerDataset:
     return SlayerDataset(
         name="orders",
         data_source="prod",
-        sql_table="orders",
+        source="orders",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT),
             DatasetField(name="created_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
         relationships=[
             DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"]),
         ],
@@ -181,12 +181,12 @@ class TestResolveMainTimeDimension:
         model = SlayerDataset(
             name="orders",
             data_source="prod",
-            sql_table="orders",
+            source="orders",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="customer_id", datatype=DataType.INTEGER),
                 DatasetField(name="signed_up_at", datatype=DataType.DATETIME),
-            ],
+            ], primary_key=['id'],
             relationships=[
                 DatasetRelationship(
                     to="customers",
@@ -287,12 +287,12 @@ class TestResolveMainTimeDimension:
         host = SlayerDataset(
             name="orders",
             data_source="prod",
-            sql_table="orders",
+            source="orders",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="customer_id", datatype=DataType.INTEGER),
                 DatasetField(name="payment_id", datatype=DataType.INTEGER),
-            ],
+            ], primary_key=['id'],
             relationships=[
                 DatasetRelationship(
                     to="customers",
@@ -353,12 +353,12 @@ class TestResolveMainTimeDimension:
         host = SlayerDataset(
             name="orders",
             data_source="prod",
-            sql_table="orders",
+            source="orders",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="customer_id", datatype=DataType.INTEGER),
                 DatasetField(name="reviewed_at", datatype=DataType.DATETIME),
-            ],
+            ], primary_key=['id'],
             relationships=[
                 DatasetRelationship(
                     to="customers",
@@ -390,12 +390,12 @@ class TestResolveMainTimeDimension:
         host = SlayerDataset(
             name="orders",
             data_source="prod",
-            sql_table="orders",
+            source="orders",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="created_at", datatype=DataType.DATETIME),
                 DatasetField(name="reviewed_at", datatype=DataType.DATETIME),
-            ],
+            ], primary_key=['id'],
             default_time_dimension="created_at",
         )
         td_a = TimeDimension(
@@ -552,7 +552,7 @@ class TestDateRangeFilter:
         q = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "sum(orders.amount)"}],
-            "filter": ["orders.amount > 0"],
+            "filters": ["orders.amount > 0"],
             "time_dimensions": [
                 TimeDimension(
                     field="orders.created_at",

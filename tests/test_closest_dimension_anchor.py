@@ -53,8 +53,8 @@ def backend(request: pytest.FixtureRequest) -> str:
     return request.param
 
 
-def _s(name: str, *, pk: bool = False) -> DatasetField:
-    return DatasetField(name=name, datatype=DataType.STRING, primary_key=pk)
+def _s(name: str) -> DatasetField:
+    return DatasetField(name=name, datatype=DataType.STRING)
 
 
 def _to(target: str, *, cardinality: Optional[RelationshipCardinality] = RelationshipCardinality.MANY_TO_ONE,
@@ -64,8 +64,8 @@ def _to(target: str, *, cardinality: Optional[RelationshipCardinality] = Relatio
 
 
 def _ds(name: str, *cols: str, rels: tuple[DatasetRelationship, ...] = (), keyed: bool = True) -> SlayerDataset:
-    return SlayerDataset(name=name, sql_table=name, data_source=DS, relationships=list(rels),
-                         fields=[_s("id", pk=keyed), *(_s(c) for c in cols)])
+    return SlayerDataset(name=name, source=name, data_source=DS, relationships=list(rels),
+                         primary_key=["id"] if keyed else [], fields=[_s("id"), *(_s(c) for c in cols)])
 
 
 def _t(name: str, cols: tuple[str, ...], *data: tuple) -> TableSpec:
@@ -265,7 +265,7 @@ AROUND_DATASETS = [
         _named("home_store", "stores", "stores_id", RelationshipCardinality.MANY_TO_ONE))),
     _ds("orders", "customers_id", "stores_id", rels=(_to("customers"), _to("stores"))),
 ]
-AROUND_DATASETS[2].fields[1] = AROUND_DATASETS[2].fields[1].model_copy(update={"unique": True})
+AROUND_DATASETS[2].unique_keys = [[AROUND_DATASETS[2].fields[1].name]]
 
 
 class TestReadingAroundTheClosest:

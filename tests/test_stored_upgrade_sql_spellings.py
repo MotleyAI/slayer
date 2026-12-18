@@ -104,14 +104,14 @@ class TestSingleEqualsMigration:
     def test_memory_query(self, gate_log: pytest.LogCaptureFixture) -> None:
         mem = Memory.model_validate(memory_v2(memory_id="m_eq", version=4, query=_v6(**_rev(['status = "ok"']))))
         assert mem.query is not None
-        assert mem.query.filter == ["status = 'ok'"]
+        assert mem.query.filters == ["status = 'ok'"]
         assert _gate_messages(gate_log) == []
 
     def test_saved_query(self, gate_log: pytest.LogCaptureFixture) -> None:
         doc = query_backed_v10(name="eq_q", version=15, stages=[_rev(['status = "ok"'])])
         [stage] = SlayerDataset.model_validate(doc).source_queries or []
         assert isinstance(stage, SlayerQuery)
-        assert stage.filter == ["status = 'ok'"]
+        assert stage.filters == ["status = 'ok'"]
         assert _gate_messages(gate_log) == []
 
 
@@ -193,14 +193,14 @@ class TestRefusedSpellingsMigration:
     @pytest.mark.parametrize("stored", REFUSED)
     def test_saved_query(self, gate_log: pytest.LogCaptureFixture, stored: str) -> None:
         query = SlayerQuery.model_validate(_v6(name="refused_q", filters=[stored]))
-        assert query.filter == [stored]
+        assert query.filters == [stored]
         assert [m for m in _gate_messages(gate_log) if "refused_q" in m and "filters[0]" in m], gate_log.text
 
     @pytest.mark.parametrize("stored", REFUSED)
     def test_memory_query(self, gate_log: pytest.LogCaptureFixture, stored: str) -> None:
         mem = Memory.model_validate(memory_v2(memory_id="m_refused", version=4, query=_v6(**_rev([stored]))))
         assert mem.query is not None
-        assert mem.query.filter == [stored]
+        assert mem.query.filters == [stored]
         assert [m for m in _gate_messages(gate_log) if "m_refused" in m and "filters[0]" in m], gate_log.text
 
 
@@ -254,10 +254,10 @@ class TestSingleEqualsLoaded:
                                memories={"m_dq": _rev(['status = "ok"'])})
         mem = await storage.get_memory("m_dq")
         assert mem.query is not None
-        assert mem.query.filter == ["tickets.status = 'ok'"]
+        assert mem.query.filters == ["tickets.status = 'ok'"]
         assert metric_total(await run(storage, mem.query), metric="rev") == OK_TOTAL
         for name in ("dq_q", "sq_q"):
-            assert (await _saved_stage(storage, name)).filter == ["tickets.status = 'ok'"]
+            assert (await _saved_stage(storage, name)).filters == ["tickets.status = 'ok'"]
             assert await _saved_total(storage, name) == OK_TOTAL
         assert _gate_messages(gate_log) == []
 
@@ -269,7 +269,7 @@ class TestFilterSpellingsLoaded:
                                gate_log: pytest.LogCaptureFixture, stored: str, upgraded: str, loaded: str,
                                total: float) -> None:
         storage = await _store(tmp_path=tmp_path, ds=tickets_ds, backend=backend, saved={"f_q": _rev([stored])})
-        assert (await _saved_stage(storage, "f_q")).filter == [loaded]
+        assert (await _saved_stage(storage, "f_q")).filters == [loaded]
         assert await _saved_total(storage, "f_q") == total
         assert _gate_messages(gate_log) == []
 
@@ -281,7 +281,7 @@ class TestFilterSpellingsLoaded:
         storage = await _store(tmp_path=tmp_path, ds=tickets_ds, backend=backend, memories={"m_f": _rev([stored])})
         mem = await storage.get_memory("m_f")
         assert mem.query is not None
-        assert mem.query.filter == [loaded]
+        assert mem.query.filters == [loaded]
         assert metric_total(await run(storage, mem.query), metric="rev") == total
         assert _gate_messages(gate_log) == []
 
@@ -320,10 +320,10 @@ class TestRefusedSpellingsLoaded:
         storage = await _store(tmp_path=tmp_path, ds=tickets_ds, backend=backend,
                                saved={"like_q": _rev(['name LIKE "A%"'])},
                                memories={"m_like": _rev(['name LIKE "A%"'])})
-        assert (await _saved_stage(storage, "like_q")).filter == ['tickets.name LIKE tickets."A%"']
+        assert (await _saved_stage(storage, "like_q")).filters == ['tickets.name LIKE tickets."A%"']
         mem = await storage.get_memory("m_like")
         assert mem.query is not None
-        assert mem.query.filter == ['tickets.name LIKE tickets."A%"']
+        assert mem.query.filters == ['tickets.name LIKE tickets."A%"']
         messages = _gate_messages(gate_log)
         assert [m for m in messages if "like_q" in m and "filters[0]" in m], messages
         assert [m for m in messages if "m_like" in m and "filters[0]" in m], messages

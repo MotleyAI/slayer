@@ -69,24 +69,24 @@ async def engine(backend: str) -> AsyncIterator[SlayerQueryEngine]:
 
 
 def pings_dataset() -> SlayerDataset:
-    return SlayerDataset(name="pings", data_source="test", sql_table="pings",
+    return SlayerDataset(name="pings", data_source="test", source="pings",
                          fields=[col("region", DataType.STRING), col("v")])
 
 
 def regions_dataset() -> SlayerDataset:
-    return SlayerDataset(name="regions", data_source="test", sql_table="regions",
+    return SlayerDataset(name="regions", data_source="test", source="regions",
                          fields=[col("region", DataType.STRING, primary_key=True)],
                          relationships=[DatasetRelationship(to="pings", from_columns=["region"], to_columns=["region"],
                                                             cardinality=RelationshipCardinality.ONE_TO_MANY)])
 
 
 def flags_dataset() -> SlayerDataset:
-    return SlayerDataset(name="flags", data_source="test", sql_table="flags",
+    return SlayerDataset(name="flags", data_source="test", source="flags",
                          fields=[col("id", primary_key=True), col("is_on")])
 
 
 def labels_dataset() -> SlayerDataset:
-    return SlayerDataset(name="labels", data_source="test", sql_table="labels",
+    return SlayerDataset(name="labels", data_source="test", source="labels",
                          fields=[col("region", DataType.STRING), col("label", DataType.STRING)])
 
 

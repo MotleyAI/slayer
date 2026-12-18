@@ -1,0 +1,12 @@
+document:
+  name: EnterpriseOntology
+  concepts:
+  - name: SocialSecurityNr
+    type: ValueType
+    extends:
+    - Integer
+  - name: Employee
+    type: EntityType
+    extends:
+    - Person
+files: {}

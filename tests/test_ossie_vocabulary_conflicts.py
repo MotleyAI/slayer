@@ -58,7 +58,7 @@ DATASET_CASES: dict[str, tuple[dict[str, Any], str, str]] = {
 QUERY_CASES: dict[str, tuple[dict[str, Any], str, str]] = {
     "population_source_model": (plus(QUERY, source_model="orders"), "population", "source_model"),
     "metrics_measures": (plus(QUERY, measures=["count(*)"]), "metrics", "measures"),
-    "filter_filters": (plus(QUERY, filter=["amount > 1"], filters=["amount > 1"]), "filter", "filters"),
+    "filters_filter": (plus(QUERY, filters=["amount > 1"], filter=["amount > 1"]), "filters", "filter"),
     "metric_entry_metric_formula": (
         plus(QUERY, metrics=[{"metric": "count(*)", "formula": "count(*)", "alias": "n"}]),
         "metric", "formula"),
@@ -79,7 +79,7 @@ QUERY_CASES: dict[str, tuple[dict[str, Any], str, str]] = {
 }
 REFINEMENT_CASES: dict[str, tuple[dict[str, Any], str, str]] = {
     "metrics_measures": ({"metrics": ["count(*)"], "measures": ["count(*)"]}, "metrics", "measures"),
-    "filter_filters": ({"filter": ["amount > 1"], "filters": ["amount > 1"]}, "filter", "filters"),
+    "filters_filter": ({"filters": ["amount > 1"], "filter": ["amount > 1"]}, "filters", "filter"),
 }
 
 

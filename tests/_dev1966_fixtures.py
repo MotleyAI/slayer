@@ -72,40 +72,40 @@ def ext_m(expression: str, name: str) -> Dict[str, str]:
 # --------------------------------------------------------------------------- #
 def customers_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="customers", data_source="test", sql_table="customers",
+        name="customers", data_source="test", source="customers",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="tier", datatype=DataType.STRING),
             DatasetField(name="spend", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
 def clients_dataset() -> SlayerDataset:
     """Named unlike its physical table ``acct``; relates to the query-backed ``cust_rev``."""
     return SlayerDataset(
-        name="clients", data_source="test", sql_table="acct",
+        name="clients", data_source="test", source="acct",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="tier", datatype=DataType.STRING),
             DatasetField(name="spend", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="cust_rev", from_columns=["id"], to_columns=["customer_id"])],
     )
 
 
 def orders_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="orders", data_source="test", sql_table="orders",
+        name="orders", data_source="test", source="orders",
         default_time_dimension="ordered_at",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="status", datatype=DataType.STRING, label=STATUS_LABEL),
             DatasetField(name="amount", datatype=DataType.FLOAT, description=AMOUNT_DESCRIPTION,
                    format=NumberFormat(type=NumberFormatType.CURRENCY)),
             DatasetField(name="ordered_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
         relationships=[
             DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"]),
             DatasetRelationship(to="clients", from_columns=["customer_id"], to_columns=["id"]),
@@ -116,12 +116,12 @@ def orders_dataset() -> SlayerDataset:
 def orders_v_dataset(*, default: Optional[str]) -> SlayerDataset:
     """``orders`` carrying a ``th`` default (the source-dataset variable layer)."""
     return SlayerDataset(
-        name="orders_v", data_source="test", sql_table="orders",
+        name="orders_v", data_source="test", source="orders",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="status", datatype=DataType.STRING),
             DatasetField(name="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         query_variables={"th": default} if default is not None else {},
     )
 
@@ -157,7 +157,7 @@ def ok_rev_dataset() -> SlayerDataset:
     return _qb(
         "ok_rev",
         query(name="x", population="orders", dimensions=["orders.customer_id", "orders.status"],
-              metrics=[m("sum(orders.amount)", "amt")], filter=["orders.status = 'ok'"]),
+              metrics=[m("sum(orders.amount)", "amt")], filters=["orders.status = 'ok'"]),
         query(population="x", dimensions=["x.customer_id"], metrics=[m("sum(x.amt)", "ok_rev")]),
     )
 
@@ -207,12 +207,12 @@ def jt_qb_dataset() -> SlayerDataset:
 
 def _sql_dataset(name: str, sql: str) -> SlayerDataset:
     return SlayerDataset(
-        name=name, data_source="test", sql=sql,
+        name=name, data_source="test", source=sql,
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -347,8 +347,8 @@ def explicit_splice(
             update["dimensions"] = [d.model_copy(update={"field": anchor(d.field)}) for d in stage.dimensions]
         if rename and stage.metrics:
             update["metrics"] = [mt.model_copy(update={"metric": anchor(mt.metric)}) for mt in stage.metrics]
-        if rename and isinstance(stage.filter, list):
-            update["filter"] = [anchor(f) for f in stage.filter]
+        if rename and isinstance(stage.filters, list):
+            update["filters"] = [anchor(f) for f in stage.filters]
         out.append(stage.model_copy(update=update))
     return out
 

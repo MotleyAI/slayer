@@ -17,9 +17,8 @@ from slayer.sql.dialects import get_dialect
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._dev2243_fixtures import store_document
 from tests._dev2501_fixtures import KINDS, join, joined, self_join
-from tests._ossie_case_scripts import QUERY
 from tests._ossie_gate import TIER1
-from tests._ossie_gate_fixtures import QUERY_DS, QUERY_MODELS, Placement, placed_model
+from tests._ossie_gate_fixtures import QUERY_DS, Placement, model_text, placed_model
 
 #: The datasource type each Tier-1 engine is configured as.
 DS_TYPE = {"tsql": "mssql"}
@@ -32,7 +31,7 @@ async def _engine(engine: str, base: Path) -> SlayerQueryEngine:
     storage = YAMLStorage(base_dir=str(base))
     await storage.save_datasource(DatasourceConfig(name=QUERY_DS, type=DS_TYPE.get(engine, engine), host="h",
                                                    database="d"))
-    text = (QUERY / QUERY_MODELS["scott"]).read_text(encoding="utf-8")
+    text = model_text("scott_model")
     await store_document(storage, placed_model(text, Placement(engine=engine, token="t")), data_source=QUERY_DS)
     return SlayerQueryEngine(storage=storage)
 
@@ -112,12 +111,12 @@ async def test_clickhouse_pads_a_compound_operand_field_unwrapped(tmp_path: Path
     """ClickHouse has no Nullable Array, Map or Tuple: those fields are read as they are, every other one Nullable."""
     engine = await _engine("clickhouse", tmp_path)
     await engine.storage.save_dataset(SlayerDataset(
-        name="things", data_source=QUERY_DS, sql_table="things", fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        name="things", data_source=QUERY_DS, source="things", fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="tags", datatype=DataType.ARRAY, element_type=DataType.STRING),
             DatasetField(name="attrs", datatype=DataType.OPAQUE, db_type="Map(String, Int32)"),
             DatasetField(name="pair", datatype=DataType.OPAQUE, db_type="Tuple(Int32, String)"),
-        ]), _validate=False)
+        ], primary_key=['id']), _validate=False)
     population = joined("emp", "e", join("left", "things", "t", on="e.empno = t.id"))
     sql = (await engine.execute({"population": population, "metrics": ["e.emp_count"]}, dry_run=True)).sql
     assert sql is not None
@@ -177,4 +176,5 @@ async def test_a_measure_through_an_alias_reads_its_column_not_a_string(tmp_path
     tree = await _sql(engine, tmp_path, {"population": self_join("left"), "metrics": ["m.sum_sal"]})
     names = {"sal", "m__sal"}
     assert not [s for s in tree.find_all(exp.Literal) if s.is_string and s.this in names], tree.sql()
-    assert any(c.name == "sal" for s in tree.find_all(exp.Sum) for c in s.find_all(exp.Column)), tree.sql()
+    sums = [*tree.find_all(exp.Sum), *(f for f in tree.find_all(exp.Anonymous) if f.name.upper() == "SLAYER_DEC_SUM")]
+    assert any(c.name == "sal" for s in sums for c in s.find_all(exp.Column)), tree.sql()

@@ -3,3 +3,20 @@ name: Support / EMEA
 datasets:
 - name: returns
   iri: returns.dataset.yaml
+nonportable_extensions:
+- vendor_name: SLAYER
+  data:
+    version: 4
+    entity: Support / EMEA
+    fingerprint: 1228fb70e4b0a20d8083f9bf0e6641a6debfdcb7532e5630511ff7741fecb685
+    kind: semantic_model
+    relationships:
+    - dataset: returns
+      relationship:
+        to: orders
+        from_columns:
+        - order_id
+        - line
+        to_columns:
+        - order_id
+        - line

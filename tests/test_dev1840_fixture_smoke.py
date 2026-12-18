@@ -59,7 +59,7 @@ class TestGraphExecutes:
         _, engine = exec_backend
         resp = await engine.execute(q(
             dimensions=["customers.tier"], metrics=[CM],
-            filter=["customers.plans.level = 'basic'"],
+            filters=["customers.plans.level = 'basic'"],
         ))
         by = rows_by(resp, "customers.tier")
         assert set(by) == {("gold",), ("silver",)}
@@ -81,7 +81,7 @@ class TestGraphExecutes:
 def test_planner_entry_point_builds_the_producer() -> None:
     planned = plan_query(
         query=q(dimensions=["customers.tier"], metrics=[CM],
-                filter=["orders.channel = 'app'"]),
+                filters=["orders.channel = 'app'"]),
         bundle=bundle(),
     )
     assert len(planned.regroup_attach_plans) == 1

@@ -176,9 +176,9 @@ class TestInternalProducers:
             conn.executemany("INSERT INTO t VALUES (?, ?, ?)", [(1, 10.0, 1), (2, 20.0, 3)])
         storage = YAMLStorage(base_dir=str(tmp_path / "store"))
         await storage.save_datasource(DatasourceConfig(name="ds", type="sqlite", database=db))
-        model = SlayerDataset(name="t", sql_table="t", data_source="ds", fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name="amount", datatype=DataType.FLOAT), DatasetField(name="qty", datatype=DataType.INTEGER)])
+        model = SlayerDataset(name="t", source="t", data_source="ds", fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER),
+            DatasetField(name="amount", datatype=DataType.FLOAT), DatasetField(name="qty", datatype=DataType.INTEGER)], primary_key=['id'])
         await storage.save_dataset(model)
         engine = SlayerQueryEngine(storage=storage)
         sent: list[SlayerQuery] = []
@@ -201,10 +201,10 @@ class TestInternalProducers:
         assert _future_warnings(recorded) == []
 
     def test_a_wire_join_of_unrelated_datasets_runs_without_a_deprecation_warning(self, tmp_path, recorded) -> None:
-        orders = SlayerDataset(name="orders", data_source="jaffle", sql_table="orders", fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name="store_id", datatype=DataType.INTEGER)])
-        stores = SlayerDataset(name="stores", data_source="jaffle", sql_table="stores", fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name="name", datatype=DataType.STRING)])
+        orders = SlayerDataset(name="orders", data_source="jaffle", source="orders", fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER), DatasetField(name="store_id", datatype=DataType.INTEGER)], primary_key=['id'])
+        stores = SlayerDataset(name="stores", data_source="jaffle", source="stores", fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER), DatasetField(name="name", datatype=DataType.STRING)], primary_key=['id'])
         seed = ["CREATE TABLE stores (id INTEGER PRIMARY KEY, name VARCHAR)", "INSERT INTO stores VALUES (1, 'Acme'), (2, 'Bolt')",
                 "CREATE TABLE orders (id INTEGER PRIMARY KEY, store_id INTEGER)", "INSERT INTO orders VALUES (1, 1), (2, 2), (3, NULL)"]
         sql = (

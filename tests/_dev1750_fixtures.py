@@ -50,11 +50,11 @@ from tests._engine_helpers import _engine_generate, _extract_cte_body
 # --------------------------------------------------------------------------- #
 def regions_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="regions", data_source="test", sql_table="regions",
+        name="regions", data_source="test", source="regions",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="weight", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -62,13 +62,13 @@ def customers_dataset() -> SlayerDataset:
     """``customers`` carries ``spend`` (the target-grain metric for shape (c))
     and a ``signup_at`` a first/last explicit time arg can rank by."""
     return SlayerDataset(
-        name="customers", data_source="test", sql_table="customers",
+        name="customers", data_source="test", source="customers",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="region_id", datatype=DataType.INTEGER),
             DatasetField(name="spend", datatype=DataType.FLOAT),
             DatasetField(name="signup_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
     )
 
@@ -79,12 +79,12 @@ def line_items_dataset() -> SlayerDataset:
     isolation would fan the join out and MULTIPLY sibling metrics — which is
     what the sibling-protection execution test detects (Codex F1)."""
     return SlayerDataset(
-        name="line_items", data_source="test", sql_table="line_items",
+        name="line_items", data_source="test", source="line_items",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="order_id", datatype=DataType.INTEGER),
             DatasetField(name="factor", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -94,15 +94,15 @@ def orders_dataset() -> SlayerDataset:
     host-rooted crossing-fragment aggregate (shape (b)). ``liscaled_sum`` crosses
     the 1:N ``line_items`` relationship for the sibling-protection fan-out proof."""
     return SlayerDataset(
-        name="orders", data_source="test", sql_table="orders",
+        name="orders", data_source="test", source="orders",
         default_time_dimension="ordered_at",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT),
             DatasetField(name="status", datatype=DataType.STRING),
             DatasetField(name="ordered_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
         relationships=[
             DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"]),
             DatasetRelationship(to="line_items", from_columns=["id"], to_columns=["order_id"]),

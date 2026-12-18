@@ -21,6 +21,9 @@ class _Recorder:
     def create_window_function(self, name: str, *_args: Any, **_kwargs: Any) -> None:
         self.names.add(name.lower())
 
+    def create_collation(self, name: str, *_args: Any) -> None:
+        """A collation is no function name."""
+
 
 def test_registry_is_exactly_what_a_connection_receives() -> None:
     dialect = dialect_for_ds_type("sqlite")

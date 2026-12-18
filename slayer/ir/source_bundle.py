@@ -23,6 +23,7 @@ from slayer.core.models import (
 )
 from slayer.core.query import DatasetExtension, JoinedRelation, SlayerQuery, SourceSpec
 from slayer.core.scope import CarriedAlias, DatasetScope, StageDisplay, StageField, StageSchema
+from slayer.core.source_measures import MeasureRelationColumn
 
 __all__ = [
     "InnerRestriction",
@@ -154,6 +155,8 @@ class ResolvedSourceBundle(BaseModel):
     # before resolution, so a dataset rebound from its stored definition resolves the same way, among bound peers.
     live_source_types: Optional[Dict[str, Dict[str, DataType]]] = None
     unresolved_datasets: Dict[str, InstanceOf[SlayerDataset]] = Field(default_factory=dict)
+    # Each measure-relation dataset's columns, as its engine's catalog describes them, by dataset name.
+    measure_columns: Dict[str, Tuple[MeasureRelationColumn, ...]] = Field(default_factory=dict)
     datasource_hint: Optional[str] = None
     dialect: str  # sqlglot dialect the query renders in
     # The datasource's type: picks its own dialect where several share a sqlglot name (MariaDB / MySQL).
@@ -375,18 +378,17 @@ def _pair_set(pairs: Iterable[Sequence[str]]) -> FrozenSet[Tuple[str, str]]:
     return frozenset((p[0], p[1]) for p in pairs)
 
 
-def _dataset_field_of(c: StageField, *, grain: List[str], composite: bool) -> DatasetField:
+def _dataset_field_of(c: StageField) -> DatasetField:
     return DatasetField(
         name=c.name,
         datatype=c.datatype,
         time_zone=c.time_zone if c.datatype is DataType.DATETIME else None,
         element_type=(c.element_type or DataType.OPAQUE) if c.datatype is DataType.ARRAY else None,
         granularity=c.granularity.name if isinstance(c.granularity, CustomGranularity) else c.granularity,
+        dimension=c.dimension,
         label=c.label,
         format=c.format,
         description=c.description,
-        primary_key=composite and c.name in grain,
-        unique=not composite and c.name in grain,
     ).with_respellings(c.respellings).exactly_spelled()
 
 
@@ -403,20 +405,19 @@ def dataset_from_stage_schema(
     """The dataset a stage's output is read as: over its CTE (``sql=None``) or over ``sql``, with its inherited edges
     and the relationships and filters of ``saved``, the stored query-backed dataset it reads as (declared edges win).
 
-    A single-field grain is stamped ``unique``; a composite grain ``primary_key`` on each member.
+    A single-field grain is a one-field unique key; a composite grain the primary key.
     """
-    grain = schema.grain or []
-    composite = len(grain) > 1
+    grain = list(schema.grain or [])
+    if not all(any(c.name == g for c in schema.fields) for g in grain):
+        grain = []  # a key over fields the stage does not show proves nothing
     field_sql = field_sql or {}
     dataset = SlayerDataset(
         name="_stage",
         data_source=data_source,
-        sql_table="_stage" if sql is None else None,
-        sql=sql,
-        fields=[
-            _stage_field(_dataset_field_of(c, grain=grain, composite=composite), native=field_sql.get(c.name))
-            for c in schema.fields
-        ],
+        source="_stage" if sql is None else sql,
+        primary_key=grain if len(grain) > 1 else [],
+        unique_keys=[grain] if len(grain) == 1 else [],
+        fields=[_stage_field(_dataset_field_of(c), native=field_sql.get(c.name)) for c in schema.fields],
     )
     declared = list(saved.relationships) if saved is not None else []
     # Relationships attach after the rename (validators skip model_copy), so check their keys here.
@@ -425,7 +426,7 @@ def dataset_from_stage_schema(
     carried = [_carried_edge(c) for c in schema.carried_aliases]
     # A minted stage identity carries the reserved prefix the name validator rejects.
     out = dataset.model_copy(update={
-        "name": name, "sql_table": name if sql is None else None,
+        "name": name, "source": name if sql is None else sql,
         "default_time_dimension": default_time_dimension or schema.default_time_dimension,
         "relationships": [*declared, *carried, *(e.as_relationship() for e in schema.inherited_edges)],
         "filters": list(saved.filters) if saved is not None else [],
@@ -441,9 +442,15 @@ def dataset_from_stage_schema(
         shadowed=frozenset(m.name for m in schema.carried_metrics if m.name in names),
         metrics=frozenset(m.name for m in schema.carried_metrics if m.name), presence=schema.presence,
         columns=frozenset(c.name for c in schema.fields if c.hidden))
-    if schema.grain == []:
-        out = out.as_singleton()
-    return absorb_inherited({name: out})[name] if schema.inherited_edges else out
+    return _finished_stage(out, schema=schema, cte=name if sql is None else None)
+
+
+def _finished_stage(dataset: SlayerDataset, *, schema: "StageSchema", cte: str | None) -> SlayerDataset:
+    """``dataset`` a singleton when its grain is empty, its inherited edges absorbed; reading CTE ``cte`` by its exact
+    name, never re-read by Ossie's identifier rule."""
+    out = dataset.as_singleton() if schema.grain == [] else dataset
+    out = absorb_inherited({out.name: out})[out.name] if schema.inherited_edges else out
+    return out.read_on(None, table=cte) if cte is not None else out
 
 
 def _carried_edge(carried: CarriedAlias) -> DatasetRelationship:

@@ -44,7 +44,7 @@ def _seed_nums(dialect: str):
 
 
 _DATASET = SlayerDataset(
-    name="nums", data_source="test", sql_table="nums",
+    name="nums", data_source="test", source="nums",
     fields=[DatasetField(name="v", expression="v", datatype=DataType.INTEGER)],
 )
 

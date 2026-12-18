@@ -44,13 +44,13 @@ from slayer.core.syntax import (
 
 def _ext_datasets() -> dict[str, SlayerDataset]:
     """The stage source and the extension relationships' target, as the runtime loads them."""
-    orders = SlayerDataset(name="orders", data_source="ds", sql_table="orders", fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+    orders = SlayerDataset(name="orders", data_source="ds", source="orders", fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER),
         DatasetField(name="customer_id", datatype=DataType.INTEGER),
-        DatasetField(name="b_id", datatype=DataType.INTEGER), DatasetField(name="s_id", datatype=DataType.INTEGER)])
-    customers = SlayerDataset(name="customers", data_source="ds", sql_table="customers", fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-        DatasetField(name="name", datatype=DataType.STRING)])
+        DatasetField(name="b_id", datatype=DataType.INTEGER), DatasetField(name="s_id", datatype=DataType.INTEGER)], primary_key=['id'])
+    customers = SlayerDataset(name="customers", data_source="ds", source="customers", fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER),
+        DatasetField(name="name", datatype=DataType.STRING)], primary_key=['id'])
     return {"orders": orders, "customers": customers}
 
 def _stage_scope(stage: SlayerQuery, datasets_by_name: dict) -> QueryScope:
@@ -63,18 +63,18 @@ class TestStageGraphBidirectional:
 
     def test_reverse_edge_reachable_and_attributed(self) -> None:
         orders = SlayerDataset(
-            name="orders", data_source="ds", sql_table="orders",
+            name="orders", data_source="ds", source="orders",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="customer_id", datatype=DataType.INTEGER),
                 DatasetField(name="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="customers",
                              from_columns=["customer_id"], to_columns=["id"])],
         )
         customers = SlayerDataset(
-            name="customers", data_source="ds", sql_table="customers",
-            fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
+            name="customers", data_source="ds", source="customers",
+            fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'],
         )
         models = {"orders": orders, "customers": customers}
         graph = _stage_scope(SlayerQuery(population="customers"), models)

@@ -1,0 +1,52 @@
+"""Which test modules bypass the Ossie corpus root by naming the vendored snapshot's path."""
+
+from __future__ import annotations
+
+import ast
+from pathlib import Path
+
+ROOT_MODULE = "tests._ossie_gate"
+#: Modules that read the vendored snapshot by design: the corpus root itself and the drift check's own tests.
+VENDORED_READERS = frozenset({ROOT_MODULE, "tests.test_ossie_schema_drift"})
+#: Modules naming the snapshot's path without reading it: this check and its tests, and pytest's ignored directories
+#: in a synthetic repo.
+PATH_NAMERS = frozenset({"tests._ossie_corpus_readers", "tests.test_ossie_corpus_selection",
+                         "tests.test_expensive_ci_gate"})
+_VENDORED_PATH = "fixtures/ossie_corpus"
+
+
+def _modules(tests: Path) -> dict[str, Path]:
+    """Module name → file, for every Python file under ``tests`` (the fixtures tree excluded)."""
+    out: dict[str, Path] = {}
+    for path in sorted(tests.rglob("*.py")):
+        relative = path.relative_to(tests.parent).with_suffix("")
+        if "fixtures" in relative.parts:
+            continue
+        parts = relative.parts[:-1] if relative.name == "__init__" else relative.parts
+        out[".".join(parts)] = path
+    return out
+
+
+def _bypasses(tree: ast.AST) -> list[int]:
+    """Lines naming the vendored snapshot: its path joined or written out, or the root module's ``VENDORED``."""
+    parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    lines: list[int] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            parent = parents.get(node)
+            joined = node.value == "ossie_corpus" and isinstance(parent, ast.BinOp) and isinstance(parent.op, ast.Div)
+            if joined or _VENDORED_PATH in node.value:
+                lines.append(node.lineno)
+        elif isinstance(node, ast.ImportFrom) and node.module == ROOT_MODULE:
+            lines += [node.lineno for alias in node.names if alias.name == "VENDORED"]
+        elif isinstance(node, ast.Attribute) and node.attr == "VENDORED":
+            lines.append(node.lineno)
+    return sorted(set(lines))
+
+
+def bypass_problems(tests: Path) -> list[str]:
+    """``<module>:<line>: …`` for each place a test module reads the vendored snapshot other than through the root."""
+    exempt = VENDORED_READERS | PATH_NAMERS
+    return [f"{name}:{line}: reads the vendored Ossie corpus by path; read it through corpus_root()"
+            for name, path in _modules(tests).items() if name not in exempt
+            for line in _bypasses(ast.parse(path.read_text(encoding="utf-8")))]

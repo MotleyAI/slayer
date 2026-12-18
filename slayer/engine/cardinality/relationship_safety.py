@@ -26,7 +26,6 @@ from slayer.core.relationship_walker import (
     resolve_hop,
     reverse_token,
     trusted_to_one,
-    unique_key_sets,
 )
 from slayer.core.time_spine import TIME_SPINE_FIELD, TIME_SPINE_DATASET, axis_field, is_spine
 from slayer.core.keys import (
@@ -1072,7 +1071,7 @@ def _grain_leaves(*, grain: Grain, at: Tuple[str, ...]) -> set:
 def _entity_seeded(*, grain: Grain, dataset: SlayerDataset, at: Tuple[str, ...]) -> bool:
     """The grain pins ``dataset`` at ``at`` iff its leaves there cover a unique key set."""
     here = _grain_leaves(grain=grain, at=at)
-    return any(ks and set(ks) <= here for ks in unique_key_sets(dataset))
+    return any(ks and set(ks) <= here for ks in dataset.key_sets)
 
 
 def _hop_pins(

@@ -86,7 +86,7 @@ async def test_raw_rows_of_the_anchor(backend: str) -> None:
 
 async def test_a_finer_filter_restricts_the_anchor_rows_and_never_moves_it(backend: str) -> None:
     async with seed_engine(backend) as eng:
-        resp = await run(eng, dimensions=[R, SEG], filter=["orders.amount > 40"], distinct_dimension_values=False)
+        resp = await run(eng, dimensions=[R, SEG], filters=["orders.amount > 40"], distinct_dimension_values=False)
     assert table(resp, R, SEG) == rows(("EAST", "retail"), ("EAST", "corporate"), ("WEST", "retail"))
     assert resp.population == "customers"
 

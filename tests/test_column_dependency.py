@@ -42,12 +42,12 @@ def _dataset_a_to_b(*, foo_sql: str) -> SlayerDataset:
     return SlayerDataset(
         name="A",
         data_source="ds",
-        sql_table="A",
+        source='"A"',
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="b_id", expression="b_id", datatype=DataType.FLOAT),
             DatasetField(name="foo", expression=foo_sql, datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="B", from_columns=["b_id"], to_columns=["id"])],
     )
 
@@ -66,7 +66,7 @@ def _abc_chain(
     closes a back-edge needed to make a cycle through C.x reachable.
     """
     c_columns = [
-        DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+        DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
         DatasetField(name="x", expression=c_x_sql, datatype=DataType.FLOAT),
     ]
     c_joins = []
@@ -80,29 +80,29 @@ def _abc_chain(
     model_c = SlayerDataset(
         name="C",
         data_source="ds",
-        sql_table="C",
-        fields=c_columns,
+        source='"C"',
+        fields=c_columns, primary_key=['id'],
         relationships=c_joins,
     )
     model_b = SlayerDataset(
         name="B",
         data_source="ds",
-        sql_table="B",
+        source='"B"',
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="c_id", expression="c_id", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="C", from_columns=["c_id"], to_columns=["id"])],
     )
     model_a = SlayerDataset(
         name="A",
         data_source="ds",
-        sql_table="A",
+        source='"A"',
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="b_id", expression="b_id", datatype=DataType.FLOAT),
             DatasetField(name="foo", expression=a_foo_sql, datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="B", from_columns=["b_id"], to_columns=["id"])],
     )
     return model_a, model_b, model_c
@@ -118,12 +118,12 @@ async def test_save_model_rejects_same_model_cycle(tmp_path) -> None:
     model = SlayerDataset(
         name="A",
         data_source="ds",
-        sql_table="A",
+        source='"A"',
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="c1", expression="A.c2 + 1", datatype=DataType.FLOAT),
             DatasetField(name="c2", expression="A.c1 - 1", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
     with pytest.raises(DatasetFieldCycleError) as exc_info:
         await storage.save_dataset(model)
@@ -140,12 +140,12 @@ async def test_save_model_rejects_a_cycle_written_in_another_case(tmp_path) -> N
     model = SlayerDataset(
         name="A",
         data_source="ds",
-        sql_table="A",
+        source='"A"',
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="c1", expression="A.c2 + 1", datatype=DataType.FLOAT),
             DatasetField(name="C2", expression="A.c1 - 1", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
     with pytest.raises(DatasetFieldCycleError):
         await storage.save_dataset(model)
@@ -156,13 +156,13 @@ async def test_save_model_rejects_three_deep_cycle(tmp_path) -> None:
     model = SlayerDataset(
         name="A",
         data_source="ds",
-        sql_table="A",
+        source='"A"',
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="c1", expression="A.c2 + 1", datatype=DataType.FLOAT),
             DatasetField(name="c2", expression="A.c3 + 1", datatype=DataType.FLOAT),
             DatasetField(name="c3", expression="A.c1 + 1", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
     with pytest.raises(DatasetFieldCycleError) as exc_info:
         await storage.save_dataset(model)
@@ -179,11 +179,11 @@ async def test_save_model_rejects_self_referential_derived(tmp_path) -> None:
     model = SlayerDataset(
         name="A",
         data_source="ds",
-        sql_table="A",
+        source='"A"',
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="c1", expression="A.c1 + 1", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
     with pytest.raises(DatasetFieldCycleError) as exc_info:
         await storage.save_dataset(model)
@@ -197,14 +197,14 @@ async def test_save_model_accepts_acyclic_derived_dag(tmp_path) -> None:
     model = SlayerDataset(
         name="A",
         data_source="ds",
-        sql_table="A",
+        source='"A"',
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="a", expression="a", datatype=DataType.FLOAT),
             DatasetField(name="b", expression="a + 1", datatype=DataType.FLOAT),
             DatasetField(name="c", expression="a + 2", datatype=DataType.FLOAT),
             DatasetField(name="d", expression="A.b + A.c", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
     await storage.save_dataset(model)
     reloaded = await storage.get_dataset("A", data_source="ds")
@@ -218,12 +218,12 @@ async def test_save_model_accepts_base_columns_only(tmp_path) -> None:
     model = SlayerDataset(
         name="A",
         data_source="ds",
-        sql_table="A",
+        source='"A"',
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="a", expression="a", datatype=DataType.FLOAT),
             DatasetField(name="b", expression="b", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
     await storage.save_dataset(model)
 
@@ -237,7 +237,7 @@ async def test_save_model_accepts_quoted_self_identity_column(tmp_path) -> None:
     model = SlayerDataset(
         name="merchant",
         data_source="ds",
-        sql_table="merchant",
+        source="merchant",
         fields=[
             DatasetField(name="legalEntityType", expression='"legalEntityType"', datatype=DataType.STRING),
         ],
@@ -265,12 +265,12 @@ async def test_save_model_rejects_cross_model_cycle_within_datasource(
     model_b = SlayerDataset(
         name="B",
         data_source="ds",
-        sql_table="B",
+        source='"B"',
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="a_id", expression="a_id", datatype=DataType.FLOAT),
             DatasetField(name="y", expression="A.x + 1", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         # No declared B→A edge: the ref resolves over the reverse hop;
         # a second declared edge would make the pair ambiguous.
     )
@@ -280,12 +280,12 @@ async def test_save_model_rejects_cross_model_cycle_within_datasource(
     model_a = SlayerDataset(
         name="A",
         data_source="ds",
-        sql_table="A",
+        source='"A"',
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="b_id", expression="b_id", datatype=DataType.FLOAT),
             DatasetField(name="x", expression="B.y + 1", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="B", from_columns=["b_id"], to_columns=["id"])],
     )
     with pytest.raises(DatasetFieldCycleError) as exc_info:
@@ -307,12 +307,12 @@ async def test_save_model_rejects_cross_model_cycle_when_second_model_completes_
     model_b = SlayerDataset(
         name="B",
         data_source="ds",
-        sql_table="B",
+        source='"B"',
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="a_id", expression="a_id", datatype=DataType.FLOAT),
             DatasetField(name="bar", expression="A.foo + 1", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
     await storage.save_dataset(model_b)
     cyclic = _dataset_a_to_b(foo_sql="B.bar + 1")
@@ -330,11 +330,11 @@ async def test_save_model_rejects_cycle_when_joinless_model_saves_last(
     model_b = SlayerDataset(
         name="B",
         data_source="ds",
-        sql_table="B",
+        source='"B"',
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="bar", expression="A.foo + 1", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
     with pytest.raises(DatasetFieldCycleError):
         await storage.save_dataset(model_b)
@@ -403,9 +403,9 @@ async def test_save_model_skips_subquery_scope_refs_in_cycle_detection(
     model = SlayerDataset(
         name="A",
         data_source="ds",
-        sql_table="A",
+        source='"A"',
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="raw_a", expression="raw_a", datatype=DataType.FLOAT),
             # c1 references c2 inside a subquery — out of scope for cycle
             # detection (the subquery's bare ``c2`` is not c2-on-this-dataset).
@@ -421,7 +421,7 @@ async def test_save_model_skips_subquery_scope_refs_in_cycle_detection(
                 expression="(SELECT MAX(c1) FROM other_table) + raw_a",
                 datatype=DataType.FLOAT,
             ),
-        ],
+        ], primary_key=['id'],
     )
     # No exception — subquery-scope refs are not dependencies.
     await storage.save_dataset(model)
@@ -442,12 +442,12 @@ async def test_save_model_template_method_runs_for_yaml_and_sqlite_backends(
     cyclic = SlayerDataset(
         name="A",
         data_source="ds",
-        sql_table="A",
+        source='"A"',
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="c1", expression="A.c2 + 1", datatype=DataType.FLOAT),
             DatasetField(name="c2", expression="A.c1 - 1", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
     with pytest.raises(DatasetFieldCycleError):
         await storage.save_dataset(cyclic)
@@ -514,12 +514,12 @@ async def test_save_model_explicit_skip_validate_kwarg(tmp_path) -> None:
     cyclic = SlayerDataset(
         name="A",
         data_source="ds",
-        sql_table="A",
+        source='"A"',
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="c1", expression="A.c2 + 1", datatype=DataType.FLOAT),
             DatasetField(name="c2", expression="A.c1 - 1", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
     # No exception — explicit _validate=False bypasses validation.
     await storage.save_dataset(cyclic, _validate=False)

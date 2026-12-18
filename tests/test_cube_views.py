@@ -56,7 +56,7 @@ def test_view_facade_model_basic_shape():
     project = CubeProject(cubes=_orders_customers_cubes(), views=[_view()])
     models, _ = convert(project)
     view = models["orders_overview"]
-    assert view.sql_table == "public.orders"        # rooted on orders
+    assert view.source_table() == "public.orders"        # rooted on orders
     assert meta(view)["cube_kind"] == "view"
     # relationship to customers present on the facade
     assert any(j.to == "customers" for j in view.relationships)
@@ -75,7 +75,8 @@ def test_view_prefixed_joined_dimension_references_joined_column():
     view = models["orders_overview"]
     # prefix: true → "<cube>_<member>" (Cube prepends the cube name verbatim).
     col = field_of(view, "customers_name")
-    assert col.sql == "customers.name"
+    assert col.expression == "customers.name"
+    assert col.sql is None
 
 
 def test_view_root_measure_carries_underlying_column():
@@ -148,8 +149,8 @@ def test_view_on_sql_backed_root_mirrors_sql_source():
                           views=[_view()])
     models, _ = convert(project)
     view = models["orders_overview"]
-    assert view.sql_table is None
-    assert view.sql == "SELECT * FROM public.orders"
+    assert view.source_table() is None
+    assert view.source_query() == "SELECT * FROM public.orders"
 
 
 def test_view_folders_parked_in_meta_and_reported():

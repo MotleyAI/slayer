@@ -121,7 +121,7 @@ class TestBasicConversion:
         result = DbtToSlayerConverter(project=project, data_source="test_db").convert()
         orders = next(m for m in result.datasets if m.name == "orders")
         assert orders.name == "orders"
-        assert orders.sql_table == "orders"
+        assert orders.source_table() == "orders"
         assert orders.data_source == "test_db"
         assert orders.description == "Order data"
         assert orders.default_time_dimension == "order_date"
@@ -175,7 +175,7 @@ class TestBasicConversion:
         project = _make_simple_project()
         result = DbtToSlayerConverter(project=project, data_source="test_db").convert()
         orders = next(m for m in result.datasets if m.name == "orders")
-        pk_dims = [d for d in orders.fields if d.primary_key]
+        pk_dims = [d for d in orders.fields if d.name in orders.primary_key]
         assert len(pk_dims) >= 1
         assert any(d.name == "id" for d in pk_dims)
 
@@ -368,8 +368,8 @@ class TestMeasureConsolidation:
         assert [m.expression for m in fire_claim.metrics if m.name == "premium"] == ["sum(Premium_col)"]
 
     def test_a_filtered_metric_column_avoids_a_name_in_another_case(self) -> None:
-        model = SlayerDataset(name="m", sql_table="m", data_source="test",
-                            fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
+        model = SlayerDataset(name="m", source="m", data_source="test",
+                            fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'],
                             metrics=[DatasetMetric(name="premium_filtered", expression="count(*)")])
         assert DbtToSlayerConverter._alloc_field_name(model, "Premium_filtered") == "Premium_filtered_col"
 
@@ -387,7 +387,7 @@ class TestMeasureConsolidation:
         result = DbtToSlayerConverter(project=project, data_source="test").convert()
         id_cols = [c for c in result.datasets[0].fields if c.name == "id"]
         assert len(id_cols) == 1
-        assert id_cols[0].primary_key is True
+        assert id_cols[0].name in result.datasets[0].primary_key
 
 
 class TestSimpleMetricConversion:
@@ -726,7 +726,7 @@ class TestParserRoundTrip:
         assert len(result.datasets) == 1
         m = result.datasets[0]
         assert m.name == "orders"
-        assert m.sql_table == "orders"
+        assert m.source_table() == "orders"
         assert m.data_source == "mydb"
         assert m.default_time_dimension == "order_date"
 
@@ -746,12 +746,12 @@ def _sample_slayer_dataset(name: str = "raw_events") -> SlayerDataset:
     """A realistic result of introspecting a regular dbt model."""
     return SlayerDataset(
         name=name,
-        sql_table="staging.raw_events",
+        source="staging.raw_events",
         data_source="test_db",
         fields=[
-            DatasetField(name="event_id", expression="event_id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="event_id", expression="event_id", datatype=DataType.FLOAT),
             DatasetField(name="event_type", expression="event_type", datatype=DataType.STRING),
-        ],
+        ], primary_key=['event_id'],
     )
 
 
@@ -1591,7 +1591,7 @@ def test_entity_metadata_merged_into_reused_pk_column() -> None:
     orders = next(m for m in result.datasets if m.name == "orders")
     id_col = next(c for c in orders.fields if c.name == "id")
 
-    assert id_col.primary_key is True
+    assert id_col.name in orders.primary_key
     # Existing dimension description is preserved (entity does not clobber it).
     assert id_col.description == "dimension-owned description"
     # Blank label is filled from the entity.
@@ -1667,10 +1667,11 @@ class TestJoinKeyColumns:
         (join,) = orders.relationships
         assert (join.to, join.to_columns) == ("customers", ["id_raw"])
         key = next(f for f in customers.model_dump(mode="json", exclude_none=True)["fields"] if f["name"] == "id_raw")
-        assert (key.get("hidden"), key.get("primary_key"), key.get("expression")) == (True, True, "id")
+        assert (key.get("hidden"), key.get("expression")) == (True, "id")
+        assert customers.primary_key == ["id_raw"]
         dim = customers.get_field("id")
         assert dim is not None
-        assert dim.primary_key is False
+        assert dim.name not in customers.primary_key
         assert not any("customers" in w.message and "id" in w.message for w in result.warnings)
 
 
@@ -1712,7 +1713,7 @@ def test_primary_entity_shorthand_marks_the_dimension_reading_it() -> None:
     customers = next(m for m in result.datasets if m.name == "customers")
     key = customers.get_field("customer_id")
     assert key is not None
-    assert key.primary_key is True
+    assert key.name in customers.primary_key
 
 
 def test_quoted_foreign_entity_expr_keys_the_join() -> None:
@@ -1779,7 +1780,7 @@ class TestEntityExprResolvesPhysically:
         assert models["customers"].get_field("customer_pk") is None
         key = models["customers"].get_field("customer_key")
         assert key is not None
-        assert key.primary_key is True
+        assert key.name in models["customers"].primary_key
 
     async def test_join_executes_over_the_renamed_keys(self, renamed_keys_engine) -> None:
         resp = await renamed_keys_engine.execute(SlayerQuery.model_validate({

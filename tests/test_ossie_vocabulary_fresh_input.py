@@ -107,8 +107,8 @@ QUERY_FORMS: dict[str, tuple[dict[str, Any], str, str, Check]] = {
                      lambda q: q.population == "orders"),
     "measures": (renamed(QUERY, old="measures", new="metrics"), "measures", "metrics",
                  lambda q: [m.metric for m in q.metrics] == ["count(orders.*)"]),
-    "filters": ({**QUERY, "filters": ["amount > 1"]}, "filters", "filter",
-                lambda q: q.filter == ["amount > 1"]),
+    "filter": ({**QUERY, "filter": ["amount > 1"]}, "filter", "filters",
+               lambda q: q.filters == ["amount > 1"]),
     "metric_entry_formula": ({**QUERY, "metrics": [{"formula": "sum(amount)", "name": "rev"}]}, "formula",
                              "metric",
                              lambda q: (q.metrics[0].metric, q.metrics[0].alias) == ("sum(amount)", "rev")),
@@ -132,7 +132,7 @@ QUERY_FORMS: dict[str, tuple[dict[str, Any], str, str, Check]] = {
 
 REFINEMENT_FORMS: dict[str, tuple[dict[str, Any], str, str]] = {
     "measures": ({"measures": ["count(*)"]}, "measures", "metrics"),
-    "filters": ({"filters": ["amount > 1"]}, "filters", "filter"),
+    "filter": ({"filter": ["amount > 1"]}, "filter", "filters"),
     "metric_entry_formula": ({"metrics": [{"formula": "count(*)", "name": "n"}]}, "formula", "metric"),
 }
 

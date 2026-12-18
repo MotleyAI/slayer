@@ -15,7 +15,7 @@ cross_cutting_specs:
   queries: {touches: [python.core, python.engine, python.sql, python.storage, python.surfaces]}
   models: {touches: [python.core, python.storage, python.engine, python.live_schema]}
   aggregations: {touches: [python.core, python.engine, python.sql]}
-  cli: {touches: [python.surfaces, python.protocols]}
+  cli: {touches: [python.surfaces, python.protocols, python.storage, python.engine, python.memories]}
   results: {touches: [python.core, python.surfaces, python.protocols]}
   compatibility: {touches: [python.core, python.database, python.engine, python.importers, python.ir, python.live_schema, python.memories, python.protocols, python.search, python.sql, python.storage, python.surfaces, python.usage_reporting]}
   otel: {touches: [python.otel, python.core.probes, python.engine, python.database, python.live_schema, python.surfaces, python.protocols]}

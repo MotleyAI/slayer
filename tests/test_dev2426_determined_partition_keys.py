@@ -137,7 +137,7 @@ class TestDeterminedKeys:
     async def test_a_filter_position(self, engine: SlayerQueryEngine, population: Optional[str]) -> None:
         def query(key: str, extra: list[Any]) -> SlayerQuery:
             return query_with(population, dimensions=[*RC, *extra], metrics=[m("sum(orders.amount)")],
-                              filter=[f"sum(orders.amount, partition_by={key}) > 60"])
+                              filters=[f"sum(orders.amount, partition_by={key}) > 60"])
 
         inline = await engine.execute(query(LOWER, []))
         named = await engine.execute(query("k", [{"field": LOWER, "alias": "k"}]))
@@ -273,7 +273,7 @@ class TestDeterminedKeys:
         assert by_dims(resp, dims) == want, resp.sql
 
     async def test_a_constant_key_on_an_empty_population(self, engine: SlayerQueryEngine) -> None:
-        resp = await engine.execute(q(metrics=[m(SUM_BY.format(key="1"))], filter="orders.amount > 1000"))
+        resp = await engine.execute(q(metrics=[m(SUM_BY.format(key="1"))], filters="orders.amount > 1000"))
         assert resp.row_count == 1, resp.sql
 
     async def test_a_dimension_alias_inside_a_nested_aggregate_key(self, engine: SlayerQueryEngine) -> None:

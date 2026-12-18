@@ -6,7 +6,7 @@ from functools import partial
 from typing import Any
 
 from slayer.core.vocabulary import EXPRESSION_KEYS
-from slayer.storage.document_keys import CURRENT_KEYS
+from slayer.storage.document_keys import SINGULAR_FILTER_KEYS
 from slayer.storage.migrations import document_label, register_migration, stamp_stored
 from slayer.storage.mode_b_texts import renamed_calls
 from slayer.storage.ossie_alignment_migration import renamed_reserved
@@ -42,7 +42,7 @@ def upgrade_dataset(data: dict) -> dict:
     if isinstance(data.get("aggregations"), list):
         data["aggregations"], rename = renamed_reserved(data["aggregations"], dataset=document_label(data),
                                                         reserved=_RESERVED, renamed=_RENAMED)
-    for key in (CURRENT_KEYS.fields, CURRENT_KEYS.metrics):
+    for key in (SINGULAR_FILTER_KEYS.fields, SINGULAR_FILTER_KEYS.metrics):
         if isinstance(data.get(key), list):
             data[key] = [_member(m, rename=rename) for m in data[key]]
     if isinstance(data.get("source_queries"), list):
@@ -52,7 +52,7 @@ def upgrade_dataset(data: dict) -> dict:
 
 def upgrade_query(data: dict) -> dict:
     """Rename every ``metric(…)`` call; mark an inline dataset as stored."""
-    return rewrite_query_texts(data, partial(_renamed_calls, rename=True), CURRENT_KEYS)
+    return rewrite_query_texts(data, partial(_renamed_calls, rename=True), SINGULAR_FILTER_KEYS)
 
 
 register_migration(entity="SlayerModel", source_version=33, stored_only=True)(upgrade_dataset)

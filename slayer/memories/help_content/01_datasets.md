@@ -6,9 +6,16 @@ covers the semantics.
 
 ## Source
 
-Exactly one of `sql_table: "public.orders"` (a named table), `sql: "SELECT ..."`
-(an inline subquery), or `source_queries` (a query-backed dataset, see below) — the
-first two become the FROM clause at query time.
+Exactly one of `source` — a table name (`"public.orders"`; quote a part to read it exactly,
+`'"Sales".orders'`) or a SQL query (`"SELECT ..."`), which becomes the FROM clause at query time — or
+`source_queries` (a query-backed dataset, see below).
+
+## Keys
+
+`primary_key` lists the fields identifying each row (`["order_id", "line_no"]` for a composite key);
+`unique_keys` lists further field sets unique on each row (`[["email"], ["first_name", "last_name"]]`).
+A relationship onto fields covering a key reaches one row; a grain covering a key determines the
+dataset's other fields. A key naming a field the dataset lacks is refused; removing a member drops its key.
 
 ## Fields
 
@@ -18,7 +25,7 @@ takes only `count` / `count_distinct`; aggregate its elements through `<field>.v
 A field's `expression` is portable SQL (or `{sql, nonportable_dialects: [{dialect, expression}]}`, the entry for the datasource's dialect running first); a bare name reads the source column and `dataset.field` reads a field, with no aggregations or {{product}} transforms. A field `filter` becomes
 CASE WHEN inside aggregates — `sum(orders.active_revenue)` counts only matching rows,
 without affecting sibling metrics. `allowed_aggregations` whitelists what may
-aggregate the field; a sole `primary_key: true` field is restricted to count / count_distinct / count_distinct_approx / min / max / collect.
+aggregate the field; the field of a one-field primary key is restricted to count / count_distinct / count_distinct_approx / min / max / collect.
 
 A field's expression may be a window function
 (`ROW_NUMBER() OVER (PARTITION BY region ORDER BY ordered_at)`): it is computed over the
@@ -66,9 +73,11 @@ dotted paths allowed). They never reference metrics or transforms.
 
 ## Other settings
 
-`default_time_dimension` (else the only date/time field) names the fallback time
-axis for transforms and `first`/`last`, and the dataset's `time_spine` axis. `hidden: true` excludes the dataset from discovery while keeping it
-queryable by name.
+`default_time_dimension` (else the only date/time field with the time role) names the fallback time
+axis for transforms and `first`/`last`, and the dataset's `time_spine` axis; a field's `dimension: {is_time: false}`
+takes it out. `hidden: true` excludes the dataset from discovery while keeping it
+queryable by name. `ai_context` (a string, or `{instructions, synonyms, examples}`) on a dataset, field, metric or
+relationship feeds search and `inspect`; `null` clears it in `edit_dataset`.
 
 ## Result keys and query-backed datasets
 

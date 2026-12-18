@@ -21,7 +21,6 @@ from tests._dev1836_fixtures import (
     orders_dataset,
     q,
 )
-from slayer.core.models import SlayerDataset
 from slayer.engine.query_engine import SlayerQueryEngine
 
 
@@ -31,10 +30,6 @@ async def engine(request):
         yield eng
 
 
-def _pk_names(dataset: SlayerDataset) -> set[str]:
-    return {c.name for c in dataset.fields if c.primary_key}
-
-
 class TestStamping:
     async def test_aggregated_query_stamps_composite_grain(self, engine: SlayerQueryEngine) -> None:
         model = await engine.create_dataset_from_query(
@@ -42,15 +37,14 @@ class TestStamping:
               metrics=[QueryMetric(metric="sum(orders.amount)", alias="total")]),
             "vm_agg",
         )
-        assert _pk_names(model) == {"status", "channel"}
+        assert (sorted(model.primary_key), model.unique_keys) == (["channel", "status"], [])
 
     async def test_dimension_only_distinct_stamps_grain(self, engine: SlayerQueryEngine) -> None:
         model = await engine.create_dataset_from_query(
             q(dimensions=["orders.status"]), "vm_dims",
         )
         # A single-field grain is unique, not a primary key (not an identifier).
-        assert _pk_names(model) == set()
-        assert {c.name for c in model.fields if c.unique} == {"status"}
+        assert (model.primary_key, model.unique_keys) == ([], [["status"]])
 
     async def test_duplicate_preserving_query_stamps_nothing(self, engine: SlayerQueryEngine) -> None:
         """F2 negative — ``distinct_dimension_values=False`` preserves
@@ -59,8 +53,7 @@ class TestStamping:
             q(dimensions=["orders.status"], distinct_dimension_values=False),
             "vm_dup",
         )
-        assert _pk_names(model) == set()
-        assert not any(c.unique for c in model.fields)
+        assert (model.primary_key, model.unique_keys) == ([], [])
 
 
 class TestStampedModelProvesJoins:

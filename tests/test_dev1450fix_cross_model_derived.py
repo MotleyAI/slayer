@@ -88,30 +88,30 @@ async def engine() -> AsyncIterator[SlayerQueryEngine]:
     await storage.save_dataset(
         SlayerDataset(
             name="customers",
-            sql_table="customers",
+            source="customers",
             data_source="prod",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="region", datatype=DataType.STRING),
                 DatasetField(name="status", datatype=DataType.STRING),
                 DatasetField(name="revenue", datatype=DataType.FLOAT, label="Revenue"),
                 DatasetField(name="is_active", expression="status = 'active'", datatype=DataType.BOOLEAN),
                 DatasetField(name="big_spender", expression="revenue > 60", datatype=DataType.BOOLEAN),
                 DatasetField(name="rev_x2", expression="revenue * 2", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             filters=["customers.is_active"],
         )
     )
     await storage.save_dataset(
         SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="prod",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="customer_id", datatype=DataType.INTEGER),
                 DatasetField(name="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             relationships=[
                 DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"]),
             ],
@@ -157,7 +157,7 @@ async def test_c2_routed_query_filter_on_joined_derived_column(engine):
         "population": "orders",
         "dimensions": ["customers.region"],
         "metrics": [{"metric": "sum(customers.revenue)"}],
-        "filter": ["customers.big_spender == 1"],
+        "filters": ["customers.big_spender == 1"],
     })
     dry = await engine.execute(q, dry_run=True)
     assert "big_spender" not in dry.sql, dry.sql

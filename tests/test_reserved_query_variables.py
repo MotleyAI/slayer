@@ -18,7 +18,7 @@ from tests._graphql_fixtures import build_shop, orders_dataset
 
 def _templated(variable: str) -> SlayerDataset:
     return SlayerDataset(name="recent", data_source="shop", fields=orders_dataset().fields,
-                         sql=f"SELECT * FROM orders WHERE status <> '{{{variable}}}'",
+                         source=f"SELECT * FROM orders WHERE status <> '{{{variable}}}'",
                          query_variables={variable: "open"})
 
 

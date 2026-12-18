@@ -211,7 +211,7 @@ async def test_two_merges_supply_their_disjoint_keys() -> None:
         orders = await engine.storage.get_dataset("orders", data_source=DS)
         assert orders is not None
         [doubled] = [f for f in orders.fields if f.name == "amount_doubled"]
-        assert (doubled.description, doubled.label) == ("Identifier.", "Amount")
+        assert (doubled.description, (doubled.meta or {}).get("osi_label")) == ("Identifier.", "Amount")
 
 
 @pytest.mark.parametrize(("text", "value"), [(BAD_DATE, "2024-02-30"), (BAD_INT, "abc")], ids=["date", "int"])

@@ -32,7 +32,7 @@
     ]
    },
    "new": {
-    "filter": [
+    "filters": [
      "\"status\" = 'paid'"
     ],
     "metrics": [
@@ -51,7 +51,7 @@
     ]
    },
    "new": {
-    "filter": [
+    "filters": [
      "status = 'paid'"
     ],
     "metrics": [

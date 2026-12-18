@@ -185,7 +185,7 @@ class TestDirectionInEveryPosition:
     async def test_filter_keeps_the_cheapest(self, engine):
         resp = await engine.execute(sales_q(
             dimensions=["sales.region"], metrics=[_m("sum(sales.amount)", "a")],
-            filter=["rank(sum(sales.amount), direction='asc') <= 1"]))
+            filters=["rank(sum(sales.amount), direction='asc') <= 1"]))
         assert set(_by_region(resp, "a")) == {"Gap"}
 
     async def test_order_by_ascending_rank(self, engine):
@@ -396,7 +396,7 @@ class TestNullInputs:
     async def test_filter_drops_null_ranked_rows(self, engine):
         resp = await engine.execute(sales_q(
             dimensions=["sales.region"], metrics=[_m("sum(sales.amount)", "a")],
-            filter=["rank(sum(sales.amount), direction='asc') <= 5"]))
+            filters=["rank(sum(sales.amount), direction='asc') <= 5"]))
         assert set(_by_region(resp, "a")) == {"East", "Gap", "North", "South"}
 
     @pytest.mark.parametrize(("formula", "op"), [

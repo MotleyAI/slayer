@@ -276,7 +276,7 @@ class TestDownstreamStageStaleReference:
         assert stale_warnings(resp) == []
 
     async def test_one_warning_per_referencing_position(self, engine) -> None:
-        stage2 = _stage2(dim=f"s1.{STALE}", filter=[
+        stage2 = _stage2(dim=f"s1.{STALE}", filters=[
             f"s1.{STALE} = 'North' or s1.{STALE} = 'South'"])
         resp = await engine.execute([_stage1(), stage2])
         assert _amounts(resp=resp, key=f"s1.{CANON}") == {"North": 100.0, "South": 20.0}

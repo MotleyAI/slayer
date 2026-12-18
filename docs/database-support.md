@@ -45,7 +45,7 @@ only on the first push, on the push that archives the PR's OpenSpec change,
 and after a failed run (`.github/workflows/expensive-job-gate.yml`). Every push
 to `main` runs them.
 
-[List fields](concepts/filters.md#list-fields), the list functions and `collect` run on Postgres, DuckDB, BigQuery, Snowflake, ClickHouse, Trino and Presto, and fail at plan time on SQLite, MySQL, MariaDB, SQL Server, Redshift, Databricks, Spark and Oracle.
+[List fields](concepts/filters.md#list-fields), the list functions and `collect` run on Postgres, DuckDB, BigQuery, Snowflake, ClickHouse, Trino and Presto, and fail at plan time on SQLite, MySQL, MariaDB, SQL Server, Redshift, Databricks, Spark and Oracle. `ARRAY_AGG` runs on Postgres, DuckDB, Snowflake, Trino and Presto; ClickHouse and BigQuery also refuse it, since their lists cannot hold its NULLs.
 On ClickHouse, an element filter on a list reached through a relationship, like any filter across a to-many hop, needs server 25.4 or later, while a list field of the query's own dataset filters on every version. A filter across a to-many hop in a query that also reads a list's elements needs 25.8 or later. A dataset filter that reads a joined dataset across a hop not proven to-one also needs 25.4 or later.
 
 ## Tier 2 — code-covered
@@ -143,6 +143,10 @@ A [time of day](concepts/references.md#time-of-day) is the database's own micros
 On ClickHouse it needs server 25.6 or later: from 25.12 the query runs as written, on 25.6 to 25.11 SLayer sends `enable_time_time64_type = 1` with the statement (a `readonly = 1` user without that setting is refused), and an older or unknown server is refused before the query runs; computed values are `Time64(6)`.
 
 MariaDB behaves as MySQL; Redshift and Oracle keep the `TIME` cast for the literal and the cast, and every Tier-2 database refuses `current_time()` and the parts of a time of day.
+
+## Exact decimals
+
+An [exact decimal](concepts/datasets.md#exact-decimals) is the database's own decimal type everywhere except SQLite, which holds it as decimal text computed by registered functions. On ClickHouse a decimal product is widened to `Decimal256` and a remainder's operands take one scale, and a fractional literal beside a decimal is written as a decimal (on BigQuery as `NUMERIC`). Trino and SQL Server cut fractional digits from a result whose precision would pass 38 digits, as their own decimal rules do.
 
 ## How names compare
 
@@ -398,7 +402,7 @@ Set `database: <catalog>/<schema>` (e.g. `memory/default`) on the datasource.
   `?http_scheme=http` or `?http_scheme=https` overrides. The HTTPS path is
   unit-tested only — the live suite runs without TLS.
 - **Cross-catalog joins.** Datasets on one Trino datasource may join tables from
-  different catalogs by catalog-qualifying `sql_table` (e.g. `postgresql.public.customers`).
+  different catalogs by catalog-qualifying the `source` (e.g. `postgresql.public.customers`).
 
 ### BigQuery caveats
 
@@ -433,6 +437,10 @@ plus `$GCP_PROJECT_ID` for billing). The `bigquery://` driver requires the
   `PERCENTILE_CONT(x, p) OVER (PARTITION BY <grouping keys>)` in a subquery and regroups it.
 - **SLayer timestamps are `DATETIME`.** `now()`, timestamp literals, `TRY_CAST(… AS TIMESTAMP)`, `json_value(… RETURNING TIMESTAMP)` and the date functions produce naive `DATETIME` values (UTC wall clock), and a `TIMESTAMP` column, which ingestion types `DateTimeTz` (a stored `DateTime` field with `db_type: TIMESTAMP` loads as one), reads as its UTC wall clock without a query `time_zone` everywhere except as a direct comparison operand, where it stays bare (keeping partition pruning) and the other side is cast to `TIMESTAMP`.
 - **A NULL list is an empty list.** BigQuery stores a `NULL` `REPEATED` value as `[]`, so `length` returns 0, `IS NULL` is false and `count(list)` counts it where other databases see `NULL`.
+- **Graph measures.** A dataset whose source is exactly `SELECT * FROM GRAPH_EXPAND('<graph>')`, optionally with the
+  arguments `start_node => '<label>'` and `flatten_results => TRUE`, evaluates `AGG(source.measure)` metrics with
+  BigQuery's own `AGG`, exact under joins; statements reading `GRAPH_EXPAND` run
+  with cached results disabled. See [engine compliance](interfaces/engine-compliance.md).
 - **No native EXPLAIN.** BigQuery has no SQL-level `EXPLAIN`, so `engine.execute(..., explain=True)` raises
   `ExplainUnsupportedError` (a `ValueError`); use `dry_run=True` to see the SQL.
 

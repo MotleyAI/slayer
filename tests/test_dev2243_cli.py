@@ -14,9 +14,10 @@ from slayer.core.models import DatasourceConfig
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.storage.base import StorageBackend
 from tests._cli_inprocess import CliResult, run_cli_in_process
-from tests._dev2243_fixtures import CORPUS, DS, SALES, dataset, document_text, field, make_storage, store_document
+from tests._dev2243_fixtures import DS, SALES, dataset, document_text, field, make_storage, store_document
+from tests._ossie_gate import corpus_root
 
-M4 = CORPUS / "compliance" / "portability" / "m4" / "m4_cross_dataset.ossie.yaml"
+M4 = corpus_root() / "compliance" / "portability" / "m4" / "m4_cross_dataset.ossie.yaml"
 SUPPORT = document_text(name="support", datasets=[
     dataset("returns", primary_key=["return_id"], fields=[field("return_id"), field("customer_id")]),
 ])

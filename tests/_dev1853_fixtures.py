@@ -42,12 +42,12 @@ from tests._engine_helpers import make_seeded_sqlite_engine
 # --------------------------------------------------------------------------- #
 def regions_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="regions", data_source="test", sql_table="regions",
+        name="regions", data_source="test", source="regions",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING),
             DatasetField(name="pop", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -79,26 +79,26 @@ def chain_datasets(
             join_type=join_type, cardinality=invert_cardinality(cardinality),
         ))
     customers = SlayerDataset(
-        name="customers", data_source="test", sql_table="customers",
+        name="customers", data_source="test", source="customers",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=customers_id_pk),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="region_id", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING),
             DatasetField(name="tier", datatype=DataType.STRING),
             DatasetField(name="spend", datatype=DataType.FLOAT),
             DatasetField(name="signup_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'] if customers_id_pk else [],
         relationships=customer_joins,
     )
     orders = SlayerDataset(
-        name="orders", data_source="test", sql_table="orders",
+        name="orders", data_source="test", source="orders",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="status", datatype=DataType.STRING),
             DatasetField(name="amount", datatype=DataType.FLOAT),
             DatasetField(name="ordered_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
         relationships=order_joins,
     )
     return [orders, customers, regions_dataset()]
@@ -142,7 +142,7 @@ def seed_chain(db_path: str) -> None:
 def parallel_datasets(*, named: bool) -> list[SlayerDataset]:
     """orders with billing + shipping edges onto customers (+ regions chain)."""
     order_columns = [
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        DatasetField(name="id", datatype=DataType.INTEGER),
         DatasetField(name="billing_customer_id", datatype=DataType.INTEGER),
         DatasetField(name="shipping_customer_id", datatype=DataType.INTEGER),
         DatasetField(name="status", datatype=DataType.STRING),
@@ -155,8 +155,8 @@ def parallel_datasets(*, named: bool) -> list[SlayerDataset]:
             DatasetField(name="bill_tier", datatype=DataType.STRING,
                    expression="billing_customer.tier"))
     orders = SlayerDataset(
-        name="orders", data_source="test", sql_table="orders",
-        fields=order_columns,
+        name="orders", data_source="test", source="orders",
+        fields=order_columns, primary_key=['id'],
         relationships=[
             DatasetRelationship(
                 to="customers",
@@ -173,9 +173,9 @@ def parallel_datasets(*, named: bool) -> list[SlayerDataset]:
         ],
     )
     customers = SlayerDataset(
-        name="customers", data_source="test", sql_table="customers",
+        name="customers", data_source="test", source="customers",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="region_id", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING),
             DatasetField(name="tier", datatype=DataType.STRING),
@@ -183,7 +183,7 @@ def parallel_datasets(*, named: bool) -> list[SlayerDataset]:
             DatasetField(name="spend", datatype=DataType.FLOAT, label="Customer spend"),
             DatasetField(name="signup_at", datatype=DataType.DATETIME,
                    label="Signup date"),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="regions",
                          from_columns=["region_id"], to_columns=["id"])],
     )

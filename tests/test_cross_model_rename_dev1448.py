@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import pytest
 import sqlglot
-from pydantic import ValidationError
 from sqlglot import exp
 
 from slayer.core.enums import DataType
@@ -44,13 +43,13 @@ async def _save_test_datasource(storage: YAMLStorage) -> None:
 def _customers_dataset() -> SlayerDataset:
     return SlayerDataset(
         name="customers",
-        sql_table="customers",
+        source="customers",
         data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="region_id", expression="region_id", datatype=DataType.FLOAT),
             DatasetField(name="revenue", expression="lifetime_revenue", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -58,13 +57,13 @@ def _customers_dataset_with_region_relationship() -> SlayerDataset:
     """Customers dataset with a relationship to regions — used by the multi-hop test."""
     return SlayerDataset(
         name="customers",
-        sql_table="customers",
+        source="customers",
         data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="region_id", expression="region_id", datatype=DataType.FLOAT),
             DatasetField(name="revenue", expression="lifetime_revenue", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
     )
 
@@ -72,28 +71,28 @@ def _customers_dataset_with_region_relationship() -> SlayerDataset:
 def _regions_dataset() -> SlayerDataset:
     return SlayerDataset(
         name="regions",
-        sql_table="regions",
+        source="regions",
         data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="population", expression="population", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
 def _orders_dataset() -> SlayerDataset:
     return SlayerDataset(
         name="orders",
-        sql_table="orders",
+        source="orders",
         data_source="test",
         default_time_dimension="created_at",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
             DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
             DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
     )
 
@@ -499,14 +498,14 @@ class TestCrossModelRenameCollisionGuards:
         await storage.save_dataset(_customers_dataset())
         orders = SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
                 DatasetField(name="cust_rev", expression="cust_rev", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
         )
         await storage.save_dataset(orders)
@@ -706,11 +705,17 @@ class TestRenameRegressionGuards:
         assert _public_projection_aliases(sql) == ["orders.status", "rev"], sql
         assert 'SUM(orders.amount) AS REAL) AS "rev"' in sql, sql
 
-    async def test_cross_model_canonical_unreachable_via_user_name(self) -> None:  # NOSONAR(S7503) — sibling tests in this class do await
-        """Invariant: cross-dataset canonicals contain dots but ``DatasetMetric.name``
-        rejects them, so a name can never equal a cross-dataset canonical."""
-        with pytest.raises(ValidationError, match=r"only letters, digits, and underscores"):
-            DatasetMetric(expression="sum(customers.revenue)", name="customers.revenue_sum")
+    async def test_cross_model_canonical_unreachable_via_user_name(
+        self, orders_customers_engine: tuple[SlayerQueryEngine, SlayerDataset],
+    ) -> None:
+        """Invariant: a dotted metric name keys quoted, so it never equals a cross-dataset canonical."""
+        engine, orders = orders_customers_engine
+        await engine.storage.save_dataset(orders.model_copy(update={"metrics": [
+            DatasetMetric(expression="SUM(revenue)", name="customers.revenue_sum")]}))
+        resp = await engine.execute(query=SlayerQuery(population="orders", metrics=[
+            QueryMetric(metric='orders."customers.revenue_sum"'), QueryMetric(metric="sum(customers.revenue)")]),
+            dry_run=True)
+        assert resp.columns == ['orders."customers.revenue_sum"', "customers.revenue_sum"]
 
 
 # Group F — label/type propagation through the rename.
@@ -820,7 +825,7 @@ class TestCrossModelRenameFilters:
             population="orders",
             dimensions=[QueryDimension(field="orders.status")],
             metrics=[QueryMetric(metric="sum(customers.revenue)", alias="cust_rev")],
-            filter=["cust_rev > 100"],
+            filters=["cust_rev > 100"],
             to_many_handling="broadcast",
         )
         resp = await engine.execute(query=query, dry_run=True)
@@ -852,7 +857,7 @@ class TestDeferredCrossModelFilterScope:
             population="orders",
             dimensions=[QueryDimension(field="orders.status")],
             metrics=[QueryMetric(metric="sum(customers.revenue)", alias="cust_rev")],
-            filter=["sum(customers.revenue) > 100"],
+            filters=["sum(customers.revenue) > 100"],
             to_many_handling="broadcast",
         )
         resp = await engine.execute(query=query, dry_run=True)

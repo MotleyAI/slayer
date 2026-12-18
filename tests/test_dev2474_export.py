@@ -15,11 +15,12 @@ from referencing import Registry, Resource
 
 from slayer.osi import exporter
 from tests._cli_inprocess import run_cli_in_process
-from tests._dev2243_fixtures import CORPUS, STORAGES, make_storage
+from tests._dev2243_fixtures import STORAGES, make_storage
 from tests._dev2474_fixtures import (
     FLIGHTS, FLIGHTS_DS, FLIGHTS_MAPPING, FLIGHTS_MODEL, empty_store, example, flights_store, load, offline,
     run_import, write,
 )
+from tests._ossie_gate import corpus_root
 
 SCHEMA_URLS = {
     "core-spec/ossie-schema.json": ("https://github.com/apache/ossie/core-spec/ossie-schema.json",
@@ -33,7 +34,7 @@ SCHEMA_URLS = {
 
 def schema_errors(document: Any, schema_file: str) -> list[str]:
     """Errors of ``document`` against a vendored Ossie schema, every reference resolved from the corpus."""
-    schemas = {path: json.loads((CORPUS / path).read_text(encoding="utf-8")) for path in SCHEMA_URLS}
+    schemas = {path: json.loads((corpus_root() / path).read_text(encoding="utf-8")) for path in SCHEMA_URLS}
     registry = Registry().with_resources([(url, Resource.from_contents(schemas[path]))
                                           for path, urls in SCHEMA_URLS.items() for url in urls])
     validator = Draft202012Validator(schemas[schema_file], registry=registry)

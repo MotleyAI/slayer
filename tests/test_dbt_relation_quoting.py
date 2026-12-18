@@ -46,11 +46,12 @@ def _import(tmp_path: Path, *, dialect: str, semantic_models: list[dict[str, Any
 def _relation(dataset: SlayerDataset, *, dialect: str) -> list[str]:
     """The catalog names of the one relation ``dataset`` reads, as SLayer reads its stored text."""
     sql_dialect = get_dialect(dialect)
-    if dataset.sql_table is not None:
-        table = parse_table(name=dataset.sql_table, dialect=sql_dialect)
+    if (name := dataset.source_table()) is not None:
+        table = parse_table(name=name, dialect=sql_dialect)
     else:
-        assert dataset.sql is not None
-        (table,) = parse_query(sql=dataset.sql, target_dialect=sql_dialect).find_all(exp.Table)
+        query = dataset.source_query()
+        assert query is not None
+        (table,) = parse_query(sql=query, target_dialect=sql_dialect).find_all(exp.Table)
     return [denoted_name(p, dialect=dialect) for p in cast(list[exp.Identifier], table.parts)]
 
 
@@ -218,7 +219,7 @@ ORDERS = {"name": "orders", "model": "ref('orders')",
 
 def test_entity_expr_reads_the_folded_column(tmp_path: Path) -> None:
     orders = datasets_of(_import(tmp_path, dialect="postgres", semantic_models=[ORDERS]))["orders"]
-    keys = [c for c in orders.fields if c.primary_key]
+    keys = [c for c in orders.fields if c.name in orders.primary_key]
     assert [c.physical_name for c in keys] == ["orderid"]
 
 

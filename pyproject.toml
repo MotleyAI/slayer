@@ -1,6 +1,6 @@
 [project]
 name = "motley-slayer"
-version = "2.3.0"
+version = "2.4.0"
 description = "An expressive, embeddable semantic layer for AI agents and humans"
 requires-python = ">=3.11"
 license = "MIT"
@@ -204,11 +204,13 @@ typeCheckingMode = "basic"
 pythonVersion = "3.11"
 reportDeprecated = "error"
 include = ["slayer", "tests"]
-exclude = ["slayer/flight/_flight_sql_pb2.py", "tests/fixtures/upgrade/*/generate.py", "tests/fixtures/ossie_corpus", "tests/fixtures/ossie_formula"]
+exclude = ["slayer/flight/_flight_sql_pb2.py", "tests/fixtures/upgrade/*/generate.py", "tests/fixtures/upgrade/release_1x.py", "tests/fixtures/upgrade/release_2x.py", "tests/fixtures/ossie_corpus", "tests/fixtures/ossie_formula"]
 
 [tool.ruff]
 target-version = "py311"
 line-length = 120
+# Vendored upstream files, byte-identical: never linted, and no cache written beside a ruff.toml they ship.
+extend-exclude = ["tests/fixtures/ossie_corpus", "tests/fixtures/ossie_formula"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["E402"]

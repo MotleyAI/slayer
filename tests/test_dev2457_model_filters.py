@@ -19,7 +19,7 @@ WINDOW_FILTER = "rank() over (order by amount) = 1"
 
 
 def _orders_top(*filters: str) -> SlayerDataset:
-    return SlayerDataset(name="orders_top", data_source="test", sql_table="orders", filters=list(filters), fields=[
+    return SlayerDataset(name="orders_top", data_source="test", source="orders", filters=list(filters), fields=[
         _col("id", primary_key=True), _col("status", DataType.STRING), _col("amount")])
 
 

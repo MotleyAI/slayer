@@ -133,7 +133,7 @@ class TestViewIngestion:
         by_name = {m.name: m for m in models}
         assert "orders" in by_name
         assert "stg_orders" in by_name, "view was not ingested"
-        assert by_name["stg_orders"].sql_table == "stg_orders"
+        assert by_name["stg_orders"].source_table() == "stg_orders"
 
     def test_include_views_false_suppresses_views(self, workspace: Path) -> None:
         """the ``--no-views`` escape hatch."""
@@ -273,13 +273,13 @@ class TestDriftSeesViews:
         _, ds = _db_with_view(workspace)
         model = SlayerDataset(
             name="stg_orders",
-            sql_table="stg_orders",
+            source="stg_orders",
             data_source="ds",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         )
         entries = await _with_client(validate_datasource, datasource=ds, datasets=[model])
         whole = [e for e in entries if isinstance(e, WholeDatasetDelete)]
@@ -292,7 +292,7 @@ class TestDriftSeesViews:
         _, ds = _db_with_view(workspace)
         model = SlayerDataset(
             name="gone",
-            sql_table="gone",
+            source="gone",
             data_source="ds",
             fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER)],
         )

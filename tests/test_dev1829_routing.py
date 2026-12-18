@@ -113,7 +113,7 @@ class TestInFilterOverComposite:
         # WHERE with no placeholder leak.
         q = _q(
             dimensions=["orders.region", "orders.city"],
-            filter=["sum(orders.amount) / sum(orders.amount, partition_by=orders.region) > 0.5"],
+            filters=["sum(orders.amount) / sum(orders.amount, partition_by=orders.region) > 0.5"],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="cell")],
         )
         assert "__regroup__" not in await gen(q)
@@ -194,7 +194,7 @@ class TestReservedPrefixAcrossStages:
         )
         await storage.save_dataset(
             SlayerDataset(
-                name="orders", sql_table="orders", data_source="prod",
+                name="orders", source="orders", data_source="prod",
                 fields=[
                     DatasetField(name="region", datatype=DataType.STRING),
                     DatasetField(name="amount", datatype=DataType.FLOAT),

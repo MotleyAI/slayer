@@ -1,0 +1,23 @@
+version: 32
+name: doubled_by_status
+source_queries:
+- version: 20
+  population: orders
+  population_inferred: false
+  metrics:
+  - metric: metric(orders.amount)
+    alias: m
+  dimensions:
+  - orders.status
+  whole_periods_only: false
+  distinct_dimension_values: true
+query_variables: {}
+data_source: agg
+fields: []
+metrics: []
+aggregations: []
+relationships: []
+enforced_keys: []
+filters: []
+hidden: false
+access_tags: []

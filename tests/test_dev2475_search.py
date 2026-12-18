@@ -46,10 +46,10 @@ async def with_trains(storage: StorageBackend) -> None:
     await storage.save_semantic_model_text(data_source=FLIGHTS_DS, name=TRAINS_MODEL, text=dump({
         "version": "0.3.0.dev0", "name": TRAINS_MODEL, "datasets": [{"name": "TRAINS", "source": "TRAINS", "fields": [
             {"name": "id", "expression": {"sql": "id"}}, {"name": "late", "expression": {"sql": "late"}}]}]}))
-    await storage.save_ontology_text(name="Trains", text=dump({"version": "0.3.0.dev0", "name": "Trains", "ontology": [
-        {"concept": "TrainId", "type": "ValueType", "extends": ["String"]},
-        {"concept": "Delay", "type": "ValueType", "extends": ["Decimal"], "description": "Minutes a train runs late"},
-        {"concept": "Train", "type": "EntityType", "identify_by": ["id"], "relationships": [
+    await storage.save_ontology_text(name="Trains", text=dump({"version": "0.3.0.dev0", "name": "Trains", "concepts": [
+        {"name": "TrainId", "type": "ValueType", "extends": ["String"]},
+        {"name": "Delay", "type": "ValueType", "extends": ["Decimal"], "description": "Minutes a train runs late"},
+        {"name": "Train", "type": "EntityType", "identify_by": ["id"], "relationships": [
             {"name": "id", "roles": [{"concept": "TrainId"}], "verbalizes": ["{Train} has {TrainId}"]},
             {"name": "delay", "roles": [{"concept": "Delay"}], "verbalizes": ["{Train} runs {Delay} late"]}]}]}))
     train = {"referent_mappings": [{"relationship": "id", "expression": "TRAINS.id"}]}
@@ -83,7 +83,8 @@ async def test_a_concept_reference_selects_datasets(tmp_path: Path) -> None:
 
 async def test_a_field_reached_through_two_mappings_is_listed_once(tmp_path: Path) -> None:
     storage = await flights_store("yaml", tmp_path)
-    second = edited(example("flights.mapping.yaml"), lambda d: d.update(name="flights_mapping_2"))
+    second = edited(example("flights.mapping.yaml"),
+                    lambda d: d.update(name="flights_mapping_2", semantic_model_ref={"name": FLIGHTS_DS}))
     await storage.save_ontology_mapping_text(data_source=FLIGHTS_DS, name="flights_mapping_2", text=second)
     assert ids(await search(storage, entities=["concept:Delay"])).count(DEP_DELAY) == 1
 

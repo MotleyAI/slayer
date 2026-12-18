@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, InstanceOf
 
 from slayer.core.errors import (
     AmbiguousReferenceError,
+    ArrayAggOrderError,
     NameCollisionError,
     AggArgumentError,
     AmbiguousRelationshipPathError,
@@ -66,7 +67,10 @@ from slayer.core.enums import RANK_FAMILY_TRANSFORMS, TRANSFORM_POSITIONAL_KWARG
 from slayer.core.granularity import CustomGranularity, Granularity, resolve_granularity, unknown_granularity_message
 from slayer.core.refs import EXPRESSION_SOURCE_KINDS, key_display
 from slayer.core.vocabulary import deprecated_spelling, renamed_arguments
-from slayer.core.keys import FieldTypeFn, AttachedKey, aggregate_frame, split_top_level_and, unanchored_leaves, unframed_aggregate, without_condition, present_rows, substitute_value_keys, anchor_token, compose_frame, framed_aggregate, interior_unanchored, input_masked, is_ranked, source_anchor_path, DATE_ADD_COUNT_ARG, DATE_OPERAND_ARGS, DIGITS_SCALARS, MIRRORED_TIME_POINT_OP, SCALAR_FUNCTIONS, cast_type_parts, check_scalar_arity, type_date_values, AggregateKey, AggregateSource, ArithmeticKey, ArrayLiteralKey, CastKey, FieldKey, FieldSqlKey, Grain, InKey, LiteralKey, ScalarCallKey, SqlFragmentKey, StarKey, TimePointCmpKey, TimePointOp, TimeTruncKey, TransformKey, VALUE_KEY_TYPES, ValueKey, boolean_valued, field_leaf, field_path, is_attached_source, normalize_scalar, temporal_type, walk_value_keys, TEXT_RESULT_SCALARS, integer_text_valued, integer_valued, list_valued, numeric_valued, WindowFrameSpec, WindowKey, SPINE_TOKEN, value_type
+from slayer.core.field_expression import portable_text
+from slayer.core.ossie_validity import distinct_source_agg
+from slayer.core.source_measures import catalog_measure
+from slayer.core.keys import FieldTypeFn, AttachedKey, aggregate_frame, split_top_level_and, unanchored_leaves, unframed_aggregate, without_condition, present_rows, substitute_value_keys, anchor_token, compose_frame, framed_aggregate, interior_unanchored, filters_rows, input_masked, is_ranked, source_anchor_path, DATE_ADD_COUNT_ARG, DATE_OPERAND_ARGS, DIGITS_SCALARS, MIRRORED_TIME_POINT_OP, SCALAR_FUNCTIONS, cast_type_parts, check_scalar_arity, type_date_values, AggregateKey, AggregateSource, ArithmeticKey, ArrayLiteralKey, CastKey, FieldKey, FieldSqlKey, Grain, InKey, LiteralKey, ScalarCallKey, SqlFragmentKey, StarKey, TimePointCmpKey, TimePointOp, TimeTruncKey, TransformKey, VALUE_KEY_TYPES, ValueKey, boolean_valued, field_leaf, field_path, is_attached_source, normalize_scalar, temporal_type, walk_value_keys, TEXT_RESULT_SCALARS, integer_text_valued, integer_valued, list_valued, numeric_valued, WindowFrameSpec, WindowKey, SPINE_TOKEN, value_type, SourceMeasureKey
 from slayer.core.relationship_walker import (
     canonical_token,
     observe_read,
@@ -80,13 +84,16 @@ from slayer.core.relationship_walker import (
     walk_miss,
     walk_terminal,
 )
-from slayer.core.names import match_name, match_path, spelled_name
+from slayer.core.names import match_name, match_path, qualified_reference, spelled_name
 from slayer.core.models import (
+    SOURCE_READER_PREFIX,
     VALUE_PLACEHOLDER,
     Aggregation,
     SlayerDataset,
     aggregation_definition,
     builtin_semantics,
+    measure_reader_name,
+    read_by_reader,
     reserved_value_param_message,
     shadows_library_function,
     source_reader,
@@ -110,14 +117,16 @@ from slayer.core.time_zones import check_bucketed_zones
 from slayer.engine.param_binding import QuotedArgumentRefused, bind_aggregation_params, check_percentile_fraction
 from slayer.core.query import TimeDimension
 from slayer.core.scope import (
-    DatasetScope, is_anchored, peek_dataset_field, peek_dataset_member, record_stale_spelling, resolve_dataset_member,
-    root_spelling,
+    DatasetScope, is_anchored, peek_dataset_field, peek_dataset_member, record_metric_read, record_stale_spelling,
+    resolve_dataset_member, root_spelling,
 )
 from slayer.core.time_points import TIME_OF_DAY_FORMS, is_time_point, parse_temporal_value, parse_time_of_day
 from slayer.core.time_zones import CIVIL
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.core.syntax import (
+    sql_array_agg,
+    wildcard_ref,
     map_partition_keys,
     AggCall,
     Filtered,
@@ -143,6 +152,7 @@ from slayer.core.syntax import (
     WINDOW_FUNCTION_ARITIES,
     WindowCall,
     unwindowable_function,
+    unwindowable_reason,
     aggregation_reading,
     canonical_metric_text,
     classify_arguments,
@@ -195,13 +205,15 @@ class QueryNames(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    #: ``(name, entry, value)`` per declaration; ``entry`` describes the declaring entry.
-    declared: Tuple[Tuple[str, str, ValueKey], ...] = ()
+    #: ``(name, entry, value)`` per declaration, the name as its segments; ``entry`` describes the declaring entry.
+    declared: Tuple[Tuple[Tuple[str, ...], str, ValueKey], ...] = ()
     #: The dataset the values are keyed from; a reader framed on another dataset reads them through it.
     frame: Optional[str] = None
 
-    def with_entry(self, names: Sequence[str], *, entry: str, value: ValueKey) -> "QueryNames":
-        return self.model_copy(update={"declared": (*self.declared, *((n, entry, value) for n in names))})
+    def with_entry(self, names: Sequence[Tuple[str, ...] | str], *, entry: str, value: ValueKey) -> "QueryNames":
+        """These names with ``names`` (each its segments, a string one name) declared by ``entry``."""
+        segments = [n if isinstance(n, tuple) else (n,) for n in names]
+        return self.model_copy(update={"declared": (*self.declared, *((n, entry, value) for n in segments))})
 
     def read(self, parts: Sequence[str], *, quoted: Sequence[bool]) -> Optional[ValueKey]:
         """The value the name ``parts`` reads, else ``None``; a name two entries with different values declare is
@@ -215,7 +227,8 @@ class QueryNames(BaseModel):
                 values.setdefault(value, entry)
         if len(values) > 1:
             raise NameCollisionError(
-                summary=f"{found!r} names more than one entry of the query: {', '.join(values.values())}.",
+                summary=f"{qualified_reference(*found)!r} names more than one entry of the query: "
+                        f"{', '.join(values.values())}.",
                 suggestion="Give each entry its own alias and read it by that alias.",
             )
         return next(iter(values))
@@ -358,12 +371,14 @@ def bind_time_dimension(
             bucketed_zones=_bucketed_zones(source, scope=scope, bundle=bundle),
             is_expression=True,
         )
-    field_type, upstream = _field_facts(bound_col, scope=scope, bundle=bundle)
+    terminal = _terminal_field(bound_col, scope=scope, bundle=bundle)
+    field_type, upstream = _facts_of(terminal, bundle=bundle)
     routed = _canonical_if_routed(parsed=parsed, value_key=bound_col)
     zone = _bucket_zone(bound_col, scope=scope, bundle=bundle) if upstream is not None else None
     return BoundTimeDimension(
         bound=BoundExpr(value_key=TimeTruncKey(source=bound_col, granularity=resolved), routed_dotted=routed),
         field_type=field_type,
+        time_role=terminal is not None and terminal.time_role,
         bucketed_leaves=() if upstream is None else ((text, upstream),),
         bucketed_zones=() if zone is None else ((text, zone),),
     )
@@ -422,7 +437,7 @@ def _resolve_field_ref(
     parsed: Ref | DottedRef, *, scope: DatasetScope, bundle: ResolvedSourceBundle,
 ) -> ValueKey:
     """A time dimension's reference against ``scope``, walking relationships; a saved metric binds as its formula."""
-    full = parsed.name if isinstance(parsed, Ref) else ".".join(parsed.parts)
+    full = parsed.name if isinstance(parsed, Ref) else qualified_reference(*parsed.parts)
     if scope.population is None:
         raise UnknownReferenceError(
             name=full,
@@ -437,21 +452,33 @@ def _resolve_field_ref(
     return _resolve_ref(parsed.name, scope=scope, bundle=bundle, quoted=parsed.quoted, metric_ctx=metric_ctx)
 
 
-def _field_facts(
+def _terminal_field(
     col: FieldKey | FieldSqlKey, *, scope: DatasetScope, bundle: ResolvedSourceBundle,
-) -> Tuple[Optional[DataType], Optional[Granularity]]:
-    """A field's (type, recorded bucket granularity): the terminal ``DatasetField`` its path reaches."""
+) -> Optional[DatasetField]:
+    """The terminal ``DatasetField`` ``col``'s path reaches."""
     terminal = _terminal_dataset_for_path(path=field_path(col), scope=scope, bundle=bundle)
     if terminal is None:
         # Defensive: _resolve_ref / _resolve_dotted would already have raised.
-        name = ".".join((*field_path(col), field_leaf(col)))
+        name = qualified_reference(*(*field_path(col), field_leaf(col)))
         raise UnknownReferenceError(
             name=name,
             scope_kind="DatasetScope",
             scope_summary=f"could not resolve terminal dataset for {name!r}",
             suggestion=None,
         )
-    found = next((c for c in terminal.fields if c.name == field_leaf(col)), None)
+    return next((c for c in terminal.fields if c.name == field_leaf(col)), None)
+
+
+def _field_facts(
+    col: FieldKey | FieldSqlKey, *, scope: DatasetScope, bundle: ResolvedSourceBundle,
+) -> Tuple[Optional[DataType], Optional[Granularity]]:
+    """A field's (type, recorded bucket granularity): the terminal ``DatasetField`` its path reaches."""
+    return _facts_of(_terminal_field(col, scope=scope, bundle=bundle), bundle=bundle)
+
+
+def _facts_of(
+    found: Optional[DatasetField], *, bundle: ResolvedSourceBundle,
+) -> Tuple[Optional[DataType], Optional[Granularity]]:
     upstream = None
     if found is not None and found.granularity is not None:
         upstream = resolve_granularity(found.granularity, defined=bundle.granularities)
@@ -481,7 +508,7 @@ def _bucketed_leaves(
     for leaf in _provenance_fields(source):
         field_type, upstream = _field_facts(leaf, scope=scope, bundle=bundle)
         if upstream is not None and field_type in TEMPORAL_DATATYPES:
-            out.setdefault(".".join((*field_path(leaf), field_leaf(leaf))), upstream)
+            out.setdefault(qualified_reference(*(*field_path(leaf), field_leaf(leaf))), upstream)
     return tuple(out.items())
 
 
@@ -507,7 +534,7 @@ def _bucketed_zones(
         if _field_facts(leaf, scope=scope, bundle=bundle)[1] is not None:
             zone = _bucket_zone(leaf, scope=scope, bundle=bundle)
             if zone is not None:
-                out.setdefault(".".join((*field_path(leaf), field_leaf(leaf))), zone)
+                out.setdefault(qualified_reference(*(*field_path(leaf), field_leaf(leaf))), zone)
     return tuple(out.items())
 
 
@@ -529,7 +556,7 @@ def _canonical_if_routed(
     if not isinstance(parsed, DottedRef):
         return None
     canonical = (*field_path(key), field_leaf(key))
-    return None if tuple(parsed.parts) == canonical else ".".join(canonical)
+    return None if tuple(parsed.parts) == canonical else qualified_reference(*canonical)
 
 
 def _terminal_dataset_for_path(
@@ -645,10 +672,15 @@ def _bind_window(
 ) -> WindowKey:
     """``function(args) OVER (…)``: an Ossie ranking, offset or aggregation call, its keys and frame bound."""
     refused = unwindowable_function(parsed)
+    if isinstance(parsed.function, (Ref, DottedRef)) and parsed.function.evaluated:
+        raise WindowFunctionError(
+            summary="AGG cannot run under OVER: it evaluates a metric or a source measure in the query's own context.",
+            location=f"`{canonical_metric_text(parsed.function)}`",
+            suggestion="Use a SLayer transform over the metric, e.g. cumsum(metric).",
+        )
     if refused is not None:
         raise WindowFunctionError(
-            summary=f"`{refused}` cannot run under OVER: a window applies a ranking or offset function "
-            f"(ROW_NUMBER, RANK, LAG, …) or an Ossie aggregation (SUM, COUNT, AVG, MIN, MAX, …).",
+            summary=f"{unwindowable_reason(refused)}.",
             location=f"`{canonical_metric_text(parsed.function)}`",
             suggestion="Use one of those functions, or a SLayer transform over a metric.",
         )
@@ -678,7 +710,7 @@ def _window_function(
     source = node.source
     if isinstance(source, StarSource):
         value: ValueKey = _bare_star(scope=scope)
-    elif isinstance(source, DottedRef) and source.parts[-1] == "*":
+    elif wildcard_ref(source):
         value = _resolve_dotted_star(source.parts, scope=scope, bundle=bundle, quoted=dotted_quoting(source))
     else:
         value = sub(source)
@@ -700,7 +732,7 @@ def _window_anchor(
     routes = [route for leaf in walk_value_keys(key)
               if isinstance(leaf, (FieldKey, FieldSqlKey)) or (isinstance(leaf, StarKey) and not leaf.path)
               for route in (_anchor_route(leaf),) if route is not None]
-    routes += [route for node in walk_parsed(parsed) if isinstance(node, DottedRef) and node.parts[-1] == "*"
+    routes += [route for node in walk_parsed(parsed) if wildcard_ref(node)
                for route in (_star_anchor_route(node, reader=reader, scope=scope, bundle=bundle),) if route is not None]
     if not routes:
         return None
@@ -799,13 +831,40 @@ def _bind_evaluated(
     bundle: ResolvedSourceBundle,
     metric_ctx: MetricResolutionCtx,
 ) -> ValueKey:
-    """``AGG(ref)``: the dataset metric ``ref`` names, bound as the reference itself; anything else is refused."""
+    """``AGG(ref)``: the dataset metric ``ref`` names, bound as the reference itself; ``AGG(source.m)`` on a measure
+    relation, the engine's measure; anything else is refused."""
     plain = parsed.model_copy(update={"evaluated": False})
     key = _bind_leaf(plain, scope=scope, bundle=bundle, names=None, metric_ctx=metric_ctx)
+    evaluated = _source_measure(key, parsed=parsed, scope=scope, bundle=bundle, metric_ctx=metric_ctx)
+    if evaluated is not None:
+        return evaluated
     if key is None or isinstance(key, (FieldKey, FieldSqlKey)):
         raise AggArgumentError(expression=canonical_metric_text(parsed),
                                reason=f"{canonical_metric_text(plain)!r} is a field")
     return key
+
+
+def _source_measure(
+    key: Optional[ValueKey], *, parsed: Ref | DottedRef, scope: DatasetScope, bundle: ResolvedSourceBundle,
+    metric_ctx: MetricResolutionCtx,
+) -> Optional[SourceMeasureKey]:
+    """``AGG(source.x)`` on a measure relation: the engine's measure ``x`` (a catalog read showing ``x`` is no measure
+    refuses it); ``None`` for any other ``AGG``."""
+    host = scope.population
+    if not isinstance(key, FieldSqlKey) or key.path or host is None or not key.field_name.startswith(
+            SOURCE_READER_PREFIX):
+        return None
+    reader = host.get_field(measure_reader_name(key.field_name), exact=True)
+    written = read_by_reader(key.field_name)
+    if reader is None or written is None:
+        return None
+    read = written[0] if written[1] else bundle_dialect(bundle).unquoted_identifier(written[0])
+    catalog = bundle.measure_columns.get(host.name)
+    if catalog is not None and catalog_measure([c.name for c in catalog if c.is_measure], read) is None:
+        owner = f"Metric {metric_ctx.chain[-1][1]!r}: " if metric_ctx.chain else ""
+        raise AggArgumentError(expression=f"{owner}{canonical_metric_text(parsed)}",
+                               reason=f"{read!r} is not a measure of its source")
+    return SourceMeasureKey(source=key.model_copy(update={"field_name": reader.name}))
 
 
 def _bind_cmp(
@@ -1141,7 +1200,9 @@ def _field_key(field: DatasetField, *, dataset: SlayerDataset, path: Tuple[str, 
 
 
 def _check_evaluable(entity: "DatasetField | DatasetMetric", *, dataset: SlayerDataset) -> None:
-    """Refuse reading a document entity SLayer loads but cannot evaluate yet."""
+    """Refuse reading a document entity SLayer loads but cannot evaluate yet, or a field lacking a variable's value."""
+    if isinstance(entity, DatasetField) and entity.binding_error is not None:
+        raise entity.binding_error
     if entity.load_warning is not None:
         kind = "Field" if isinstance(entity, DatasetField) else "Metric"
         raise UnevaluableEntityError(entity=f"{kind} '{dataset.spelling}.{entity.name}'", reason=entity.load_warning)
@@ -1714,7 +1775,13 @@ def _resolve_saved_metric(
     metric binds against the target, its aggregations read from it (semantics Axiom 2.6), any other reference
     through ``host_path``."""
     _check_evaluable(metric, dataset=terminal_dataset)
+    if metric.binding_error is not None:
+        raise metric.binding_error
     assert metric.name is not None  # a saved metric is named
+    distinct = distinct_source_agg(portable_text(metric.expression))
+    if distinct is not None:
+        raise AggArgumentError(expression=f"Metric {metric.name!r}: AGG(DISTINCT source.{distinct})",
+                               reason="AGG takes no DISTINCT; a measure is read only as AGG(source.<measure>)")
     step = (terminal_dataset.name, metric.name)
     if step in metric_ctx.chain:
         raise MetricCycleError(
@@ -1728,6 +1795,7 @@ def _resolve_saved_metric(
     records = _bind_records.get()
     if records is not None:
         records.metrics[(terminal_dataset.name, metric.name)] = None
+    record_metric_read(metric)
     parsed = parse_bound_expr(metric.text, metric.bound_variables)
     _reject_placeholders(parsed, text=metric.text)
     presence = terminal_dataset.presence if terminal_dataset.counts_present_rows(metric.name) else None
@@ -1865,7 +1933,7 @@ def _partition_key(
     metric_ctx: MetricResolutionCtx,
 ) -> List[ValueKey]:
     """One ``partition_by`` key bound: a dataset's rows as its primary-key fields."""
-    if isinstance(elem, DottedRef) and elem.parts[-1] == "*":
+    if wildcard_ref(elem):
         return _dataset_partition_keys(elem, scope=scope, bundle=bundle, metric_ctx=metric_ctx)
     try:
         return [_bind(parsed=elem, scope=scope, bundle=bundle, in_filter=False, metric_ctx=metric_ctx, names=names)]
@@ -1914,7 +1982,7 @@ def _dataset_partition_keys(
     rows = _resolve_dotted_star(star.parts, scope=scope, bundle=bundle, quoted=quoted)
     dataset = terminal_dataset(root=scope.population, path=rows.path, datasets_by_name=bundle.datasets_by_name) \
         if scope.population is not None else None
-    keys = [f.name for f in dataset.fields if f.primary_key] if dataset is not None else []
+    keys = list(dataset.primary_key) if dataset is not None else []
     if not keys:
         return [rows]
     return [
@@ -2231,7 +2299,7 @@ def _conditioned(key: AggregateKey, *, condition: ValueKey) -> AggregateKey:
         return carried
     masked = input_masked(key, condition=condition)
     if source_anchor_path(masked.source) == home:
-        return masked if key.builtin else carried
+        return masked if key.builtin and not filters_rows(key) else carried
     if isinstance(key.source, StarKey) and not home:
         # The condition reads a joined dataset: the star keeps the count's home.
         return carried
@@ -2388,7 +2456,7 @@ def _bind_agg_source(
     carrying an attached aggregate or transform (a re-aggregation, axiom 6), or a row-level expression."""
     if isinstance(parsed.source, StarSource):
         return _bare_star(scope=scope)
-    if isinstance(parsed.source, DottedRef) and parsed.source.parts and parsed.source.parts[-1] == "*":
+    if wildcard_ref(parsed.source):
         # ``count(customers.*)``: a StarKey carrying the relationship path the planner routes COUNT(*) through.
         return _resolve_dotted_star(
             parsed.source.parts, scope=scope, bundle=bundle, quoted=dotted_quoting(parsed.source),
@@ -2471,14 +2539,35 @@ def _bind_agg(
                                                   metric_ctx=metric_ctx),
     )
     owner, _leaf = _resolve_agg_owner(source, bundle)
+    order = tuple(_order_key(item.value, scope=scope, bundle=bundle, names=names, metric_ctx=metric_ctx)
+                  for item in parsed.order)
+    if parsed.distinct and any(o != source for o in order):
+        raise ArrayAggOrderError(expression=canonical_metric_text(parsed))
     return AggregateKey(
         source=source,
         agg=effective_agg,
         args=args,
         kwargs=kwargs,
         partition_keys=partition_keys,
-        builtin=builtin_semantics(aggregation_definition(owner=owner, agg=effective_agg)),
+        distinct=parsed.distinct,
+        order=order,
+        descending=tuple(item.descending for item in parsed.order),
+        nulls_first=tuple(item.nulls == "first" for item in parsed.order),
+        builtin=sql_array_agg(parsed) or builtin_semantics(aggregation_definition(owner=owner, agg=effective_agg)),
     )
+
+
+def _order_key(
+    parsed: ParsedExpr, *, scope: DatasetScope, bundle: ResolvedSourceBundle, metric_ctx: MetricResolutionCtx,
+    names: Optional[QueryNames],
+) -> ValueKey:
+    """An ``ARRAY_AGG`` ``ORDER BY`` key bound; one reading an aggregate is refused."""
+    key = _bind(parsed, scope=scope, bundle=bundle, in_filter=False, names=names, metric_ctx=metric_ctx)
+    if _carries_aggregate(key):
+        raise AggregationArgumentError(
+            f"ARRAY_AGG's ORDER BY `{canonical_metric_text(parsed)}` needs a row-level value; it cannot read an "
+            f"aggregate, a transform or a metric.")
+    return key
 
 
 def _owner_definition(

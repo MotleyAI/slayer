@@ -89,11 +89,11 @@ class TestDepthLimit:
 
     def _datasets(self):
         sub = SlayerDataset(
-            name="sub", data_source="test", sql_table="sub",
+            name="sub", data_source="test", source="sub",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             metrics=[
                 DatasetMetric(name="d1", expression="d2"),
                 DatasetMetric(name="d2", expression="d3"),
@@ -101,11 +101,11 @@ class TestDepthLimit:
             ],
         )
         main = SlayerDataset(
-            name="main", data_source="test", sql_table="main",
+            name="main", data_source="test", source="main",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="sub_id", datatype=DataType.INTEGER),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="sub", from_columns=["sub_id"], to_columns=["id"])],
         )
         return main, sub

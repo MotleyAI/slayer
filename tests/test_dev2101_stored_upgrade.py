@@ -77,15 +77,15 @@ class TestTokenRewrite:
 
     @pytest.mark.parametrize(("stored", "loaded"), TOKEN_CASES)
     def test_query_filter(self, stored: str, loaded: str) -> None:
-        assert _query(filters=[stored]).filter == [loaded]
+        assert _query(filters=[stored]).filters == [loaded]
 
     def test_current_version_document_is_never_rewritten(self) -> None:
         text = 'sum(iif(status == "paid", amount, 0))'
         doc = _model_doc(formula=text, version=CURRENT_VERSIONS["SlayerModel"])
         assert SlayerDataset.model_validate(doc).metrics[0].expression == text
         query = SlayerQuery.model_validate(
-            {"version": CURRENT_VERSIONS["SlayerQuery"], "population": "orders", "filter": ['status == "paid"']})
-        assert query.filter == ['status == "paid"']
+            {"version": CURRENT_VERSIONS["SlayerQuery"], "population": "orders", "filters": ['status == "paid"']})
+        assert query.filters == ['status == "paid"']
 
     def test_post_string_rule_document_keeps_identifiers_and_drops_legacy_spellings(self) -> None:
         doc = _model_doc(formula='sum(iif(status == "paid", amount, 0))', version=16)
@@ -104,7 +104,7 @@ class TestEverySurface:
             "sum(iif(region = 'EU', amount, 0))", "count_distinct(status || 'x')",
         ]
         assert [d.field for d in query.dimensions or []] == ["concat(status, '!')", "status || '-'"]
-        assert query.filter == ["status = 'paid'"]
+        assert query.filters == ["status = 'paid'"]
         assert query.order is not None
         assert query.order[0].raw_expression == "sum(iif(status = 'paid', amount, 0))"
 
@@ -119,12 +119,12 @@ class TestEverySurface:
         doc = query_backed_v10(name="paid_rev", version=15, stages=[rev_query(filters=['status == "ok"'])])
         model = SlayerDataset.model_validate(doc)
         stage = (query_stages(model.source_queries))[0]
-        assert stage.filter == ["status = 'ok'"]
+        assert stage.filters == ["status = 'ok'"]
 
     def test_memory_query(self) -> None:
         mem = Memory.model_validate(memory_v2(memory_id="m", version=4, query=rev_query(filters=['status == "ok"'])))
         assert mem.query is not None
-        assert mem.query.filter == ["status = 'ok'"]
+        assert mem.query.filters == ["status = 'ok'"]
 
     def test_mode_a_text_is_untouched(self) -> None:
         doc = _model_doc(formula="sum(amount)")
@@ -135,8 +135,8 @@ class TestEverySurface:
         assert model.filters == ['status = "x"']
 
     def test_unversioned_client_query_is_untouched(self) -> None:
-        query = SlayerQuery.model_validate({"population": "orders", "filter": ['status = "paid"']})
-        assert query.filter == ['status = "paid"']
+        query = SlayerQuery.model_validate({"population": "orders", "filters": ['status = "paid"']})
+        assert query.filters == ['status = "paid"']
 
 
 @pytest.fixture
@@ -166,7 +166,7 @@ class TestStoredResultsUnchanged:
         assert model is not None
         [loaded] = query_stages(model.source_queries)
         assert isinstance(loaded, SlayerQuery)
-        assert loaded.filter == ["orders.status = 'ok'"]
+        assert loaded.filters == ["orders.status = 'ok'"]
         assert loaded.metrics is not None
         assert loaded.metrics[0].metric == "sum(iif(orders.status = 'ok', orders.amount, 0))"
         resp = await run(storage, {"population": "rev_q", "metrics": ["sum(rev_q.rev)"]})
@@ -178,7 +178,7 @@ class TestStoredResultsUnchanged:
         model = await storage.get_dataset("rev_q", data_source=DS)
         assert model is not None
         stage = (query_stages(model.source_queries))[0]
-        assert stage.filter == ["orders.ordered_at >= '2024-01-01T00:00:00'"]
+        assert stage.filters == ["orders.ordered_at >= '2024-01-01T00:00:00'"]
         resp = await run(storage, {"population": "rev_q", "metrics": ["sum(rev_q.rev)"]})
         assert metric_total(resp, metric="rev_sum") == 200.0
 
@@ -199,7 +199,7 @@ class TestStoredResultsUnchanged:
                                   memories=[memory_v2(memory_id="m_q", query=query)])
         mem = await storage.get_memory("m_q")
         assert mem.query is not None
-        assert mem.query.filter == ["orders.status = 'ok'"]
+        assert mem.query.filters == ["orders.status = 'ok'"]
         assert metric_total(await run(storage, mem.query), metric="rev") == 80.0
 
     async def test_resave_writes_the_new_spelling(self, tmp_path, shop_ds) -> None:

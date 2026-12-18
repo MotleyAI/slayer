@@ -36,7 +36,7 @@ class TestKeylessFilterRowRoutes:
         ))).data
         filtered = (await exec_engine.execute(q(
             dimensions=dims,
-            filter=[f"{KEYLESS_AGG} > 175"],
+            filters=[f"{KEYLESS_AGG} > 175"],
             metrics=[QueryMetric(metric="sum(customers.spend)", alias="sp")],
         ))).data
         assert 0 < len(filtered) <= len(unfiltered)

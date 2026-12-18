@@ -23,7 +23,7 @@ from slayer.engine.cardinality.relationship_safety import (
 
 
 def _m(name, cols, relationships=None):
-    return SlayerDataset(name=name, data_source="ds", sql_table=name,
+    return SlayerDataset(name=name, data_source="ds", source=name,
                        fields=[DatasetField(name=c) for c in cols], relationships=relationships or [])
 
 

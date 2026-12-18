@@ -149,45 +149,45 @@ def seed_dev1747_sqlite(db_path: str) -> None:
 
 def _regions_dataset(*, data_source: str = "test") -> SlayerDataset:
     return SlayerDataset(
-        name="regions", sql_table="regions", data_source=data_source,
+        name="regions", source="regions", data_source=data_source,
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING),
             DatasetField(name="population", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
 def _customers_dataset(*, data_source: str = "test") -> SlayerDataset:
     return SlayerDataset(
-        name="customers", sql_table="customers", data_source=data_source,
+        name="customers", source="customers", data_source=data_source,
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="region_id", datatype=DataType.INTEGER),
             DatasetField(name="tier", datatype=DataType.STRING),
             DatasetField(name="spend", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
     )
 
 
 def _order_tags_dataset(*, data_source: str = "test") -> SlayerDataset:
     return SlayerDataset(
-        name="order_tags", sql_table="order_tags", data_source=data_source,
+        name="order_tags", source="order_tags", data_source=data_source,
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="order_id", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
 
 
 def _orders_dataset(*, data_source: str = "test") -> SlayerDataset:
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source=data_source,
+        name="orders", source="orders", data_source=data_source,
         default_time_dimension="created_at",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             # Kept as a plain field; its second edge onto customers is gone —
             # Parallel edges fail closed in BOTH directions, so
@@ -213,7 +213,7 @@ def _orders_dataset(*, data_source: str = "test") -> SlayerDataset:
             # emits the bare name ``amount_x2``, which is not a database column
             # — so this is what tells the two render paths apart.
             DatasetField(name="amount_x4", datatype=DataType.FLOAT, expression="orders.amount_x2 * 2"),
-        ],
+        ], primary_key=['id'],
         relationships=[
             DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"]),
             DatasetRelationship(to="order_tags", from_columns=["id"], to_columns=["order_id"]),

@@ -58,14 +58,14 @@ from tests._engine_helpers import _engine_generate
 def monthly_dataset() -> SlayerDataset:
     """One row per (region, month); a clean running-total substrate."""
     return SlayerDataset(
-        name="monthly", data_source="test", sql_table="monthly",
+        name="monthly", data_source="test", source="monthly",
         default_time_dimension="ordered_at",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="region", datatype=DataType.STRING),
             DatasetField(name="ordered_at", datatype=DataType.DATETIME),
             DatasetField(name="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -74,14 +74,14 @@ def monthly_multi_dataset() -> SlayerDataset:
     separates a second-order aggregation's count over operand CELLS (Axiom 2.4,
     no row leaf → home is the operand dataset) from a naive count over base rows."""
     return SlayerDataset(
-        name="monthly_multi", data_source="test", sql_table="monthly_multi",
+        name="monthly_multi", data_source="test", source="monthly_multi",
         default_time_dimension="ordered_at",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="region", datatype=DataType.STRING),
             DatasetField(name="ordered_at", datatype=DataType.DATETIME),
             DatasetField(name="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 

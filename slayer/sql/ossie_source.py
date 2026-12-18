@@ -1,7 +1,8 @@
 """Parse an OSI ``Dataset.source`` into its physical components.
 
 ``source`` is either a dotted physical identifier (``[catalog.]db.schema.table``,
-optionally quoted per segment) or a raw SQL query. The identifier form is read
+optionally quoted per segment), a raw SQL query, or a structured ``{kind: table,
+identifier: [...]}`` whose parts are exact names. The identifier form is read
 with the datasource dialect's identifier rules, table-last / schema-second-last /
 database-the-rest; the query form is carried through to SLayer sql-mode.
 
@@ -12,17 +13,23 @@ point for future per-database routing.
 
 from __future__ import annotations
 
-import re
+import threading
+from collections import OrderedDict
+from collections.abc import Callable
+from typing import Any
 
+import sqlglot
 from pydantic import BaseModel
 from sqlglot import exp
-from sqlglot.dialects.dialect import Dialect
 from sqlglot.errors import SqlglotError
 
+from slayer.core.errors import DatasetSourceError
+from slayer.core.models import SlayerDataset
+from slayer.core.source_names import (
+    PLAIN_PART, identifier_quotes, is_bare_call, looks_like_query, name_parts, ossie_spelling, slayer_spelling,
+)
+from slayer.core.source_measures import MeasureRelation, UnsupportedMeasureRelation
 from slayer.sql.dialects import SqlDialect
-
-_SELECT_RE = re.compile(r"\bselect\b", re.IGNORECASE)
-
 
 class ParsedSource(BaseModel):
     """A parsed OSI dataset source."""
@@ -36,39 +43,33 @@ class ParsedSource(BaseModel):
     is_query: bool = False
 
 
-def _outside_quotes(s: str, *, read: str | None) -> str:
-    """``s`` with its quoted identifier spans (``read``'s identifier quotes) removed."""
-    pairs = [q if isinstance(q, tuple) else (q, q) for q in Dialect.get_or_raise(read).tokenizer_class.IDENTIFIERS]
-    quotes = dict(pairs)
-    out: list[str] = []
-    close: str | None = None
-    i = 0
-    while i < len(s):
-        ch = s[i]
-        if close is not None and ch == close:
-            if s[i + 1:i + 2] == close:  # a doubled closing quote escapes it
-                i += 1
-            else:
-                close = None
-        elif close is None and ch in quotes:
-            close = quotes[ch]
-        elif close is None:
-            out.append(ch)
-        i += 1
-    return "".join(out)
+def table_identifier(source: Any) -> list[str] | None:
+    """A structured ``source``'s name parts, outermost first; ``None`` for a string source."""
+    if isinstance(source, BaseModel):
+        source = source.model_dump()
+    if not isinstance(source, dict):
+        return None
+    parts = source.get("identifier")
+    return [str(p) for p in parts] if isinstance(parts, list) else []
 
 
-def _looks_like_query(s: str, *, read: str | None) -> bool:
-    stripped = s.strip()
-    # A quoted identifier segment like "My Select" or `Order Items` is not a query.
-    unquoted = _outside_quotes(stripped, read=read)
-    return stripped.startswith("(") or any(ch.isspace() for ch in unquoted) or bool(_SELECT_RE.search(unquoted))
+def _structured(parts: list[str]) -> ParsedSource:
+    """A structured source's parts as a parsed source, each part exact."""
+    return ParsedSource(database=".".join(parts[:-2]) or None if len(parts) >= 3 else None,
+                        schema_name=parts[-2] if len(parts) >= 2 else None, schema_quoted=True,
+                        table=parts[-1] if parts else None, table_quoted=True)
 
 
-def parse_source(source: str, *, dialect: SqlDialect | None = None) -> ParsedSource:
-    """Parse an OSI ``Dataset.source`` string, an identifier read with ``dialect`` (default: Postgres)."""
+def parse_source(source: Any, *, dialect: SqlDialect | None = None) -> ParsedSource:
+    """Parse an OSI ``Dataset.source``: a string, an identifier read with ``dialect`` (default: Postgres), or a
+    structured table source; a bare function call raises ``DatasetSourceError``."""
+    parts_of = table_identifier(source)
+    if parts_of is not None:
+        return _structured(parts_of)
     read = dialect.sqlglot_name if dialect else None
-    if _looks_like_query(source, read=read):
+    if is_bare_call(source.strip(), read=read):
+        raise DatasetSourceError(source=source.strip())
+    if looks_like_query(source, read=read):
         return ParsedSource(is_query=True, query=source.strip())
     try:
         parts = exp.to_table(source.strip(), dialect=read).parts
@@ -85,77 +86,85 @@ def parse_source(source: str, *, dialect: SqlDialect | None = None) -> ParsedSou
                         table_quoted=bool(table.args.get("quoted")))
 
 
-def _identifier_quotes(read: str | None) -> dict[str, str]:
-    pairs = [q if isinstance(q, tuple) else (q, q) for q in Dialect.get_or_raise(read).tokenizer_class.IDENTIFIERS]
-    return dict(pairs)
-
-
-def _parts(name: str, *, read: str | None) -> list[tuple[str, bool]] | None:
-    """``name``'s dot-separated parts as written, each with whether it is quoted; ``None`` when a quote is unclosed or
-    a part is empty."""
-    quotes = _identifier_quotes(read)
-    parts: list[tuple[str, bool]] = []
-    current: list[str] = []
-    close: str | None = None
-    i = 0
-    while i < len(name):
-        ch = name[i]
-        if close is not None:
-            current.append(ch)
-            if ch == close and name[i + 1:i + 2] == close:
-                current.append(close)
-                i += 1
-            elif ch == close:
-                close = None
-        elif ch in quotes and not current:
-            close = quotes[ch]
-            current.append(ch)
-        elif ch == ".":
-            parts.append(("".join(current), False))
-            current = []
-        else:
-            current.append(ch)
-        i += 1
-    if close is not None:
-        return None
-    parts.append(("".join(current), False))
-    out = [(p, bool(p) and p[0] in quotes and p[-1] == quotes[p[0]] and len(p) > 1) for p, _ in parts]
-    return None if any(not p for p, _ in out) else out
-
-
 def ossie_source(sql_table: str, *, dialect: SqlDialect | None = None) -> str:
-    """A stored ``sql_table`` as an Ossie ``source`` naming the same table: each part SLayer's table-name rule reads
-    exactly (an unquoted part holding an upper-case letter) quoted, every other part as written."""
+    """A SLayer table name as an Ossie ``source`` naming the same table (``source_names.ossie_spelling``)."""
+    return ossie_spelling(sql_table, read=dialect.sqlglot_name if dialect else None)
+
+
+def _fold(dialect: SqlDialect | None) -> Callable[[str], str]:
+    return dialect.unquoted_identifier if dialect is not None else str.lower
+
+
+def table_name(parts: list[str], *, dialect: SqlDialect | None = None) -> str:
+    """The ``sql_table`` naming exactly the table ``parts``: a part quoted only where SLayer would not read it
+    unquoted as itself."""
+    read, fold = dialect.sqlglot_name if dialect else None, _fold(dialect)
+    return ".".join(exp.Identifier(this=p, quoted=not (PLAIN_PART.fullmatch(p) and fold(p) == p)).sql(dialect=read)
+                    for p in parts)
+
+
+def structured_source(sql_table: str, *, dialect: SqlDialect | None = None) -> dict[str, Any] | None:
+    """The structured ``source`` naming the table ``sql_table`` reads as: a quoted part, or an unquoted one holding an
+    upper-case letter, as written; any other unquoted part as the database folds it; ``None`` when it does not read
+    as a name."""
     read = dialect.sqlglot_name if dialect else None
-    stripped = sql_table.strip()
-    parts = _parts(stripped, read=read)
+    parts = name_parts(sql_table.strip(), read=read)
     if parts is None:
-        return stripped
-    quote = next(iter(_identifier_quotes(read).items()))
-    out = [p if quoted or not any(c.isupper() for c in p) else f"{quote[0]}{p.replace(quote[1], quote[1] * 2)}{quote[1]}"
-           for p, quoted in parts]
-    return ".".join(out)
+        return None
+    quotes = identifier_quotes(read)
+    fold = _fold(dialect)
+    names = [p[1:-1].replace(quotes[p[0]] * 2, quotes[p[0]]) if quoted else p if any(c.isupper() for c in p)
+             else fold(p) for p, quoted in parts]
+    return {"kind": "table", "identifier": names}
 
 
-def source_table(source: str, *, dialect: SqlDialect | None = None) -> str:
-    """A table-form Ossie ``source`` read by Ossie's identifier rule, as the ``sql_table`` SLayer's table-name rule reads
-    as the same table: an unquoted part folded as the database folds it, every other part as written."""
-    stripped = source.strip()
-    parts = _parts(stripped, read=dialect.sqlglot_name if dialect else None)
-    if parts is None:
-        return stripped
-    fold = dialect.unquoted_identifier if dialect is not None else str.lower
-    return ".".join(_exact(p) if quoted else p if not any(c.isupper() for c in p) else fold(p) for p, quoted in parts)
+def source_table(source: Any, *, dialect: SqlDialect | None = None) -> str:
+    """A table-form Ossie ``source`` as the ``sql_table`` SLayer's table-name rule reads as the same table: a string
+    read by Ossie's identifier rule (an unquoted part folded as the database folds it, every other part as written),
+    a structured one by its parts."""
+    parts_of = table_identifier(source)
+    if parts_of is not None:
+        return table_name(parts_of, dialect=dialect)
+    return slayer_spelling(source, read=dialect.sqlglot_name if dialect else None, fold=_fold(dialect))
 
 
-_PLAIN = re.compile(r"[A-Za-z_]\w*", re.ASCII)
+#: The most recent sources' verdicts, by (table, query, dialect class): a verdict depends on nothing else.
+_RELATIONS_CACHE_SIZE = 256
+_RELATIONS: OrderedDict[tuple[str | None, str | None, type], MeasureRelation | UnsupportedMeasureRelation] = (
+    OrderedDict())
+_RELATIONS_LOCK = threading.Lock()
 
 
-def _exact(part: str) -> str:
-    """A quoted part as ``sql_table`` spells it: unquoted when SLayer reads that spelling exactly (a plain identifier
-    holding an upper-case letter), else as written."""
-    inner = part[1:-1]
-    return inner if _PLAIN.fullmatch(inner) and any(c.isupper() for c in inner) else part
+def _source_relation(
+    *, sql_table: str | None, sql: str | None, dialect: SqlDialect,
+) -> MeasureRelation | UnsupportedMeasureRelation:
+    key = (sql_table, sql, type(dialect))
+    with _RELATIONS_LOCK:
+        found = _RELATIONS.get(key)
+        if found is not None:
+            _RELATIONS.move_to_end(key)
+            return found
+    try:
+        tree = exp.to_table(sql_table, dialect=dialect.sqlglot_name) if sql_table else sqlglot.parse_one(
+            sql or "", dialect=dialect.sqlglot_name)
+    except SqlglotError:
+        verdict = UnsupportedMeasureRelation(reason="its source does not parse as a table name or a query")
+    else:
+        verdict = dialect.measure_relation(tree)
+    with _RELATIONS_LOCK:
+        found = _RELATIONS.setdefault(key, verdict)
+        _RELATIONS.move_to_end(key)
+        while len(_RELATIONS) > _RELATIONS_CACHE_SIZE:
+            _RELATIONS.popitem(last=False)
+    return found
+
+
+def measure_relation_of(dataset: SlayerDataset, *, dialect: SqlDialect) -> MeasureRelation | UnsupportedMeasureRelation:
+    """The measure relation ``dataset``'s source is on ``dialect``'s engine, else why it is not one."""
+    if dataset.source_queries or not dataset.source:
+        return UnsupportedMeasureRelation(
+            reason="its source is a query over other datasets, whose values are already evaluated")
+    return _source_relation(sql_table=dataset.source_table(dialect), sql=dataset.source_query(dialect), dialect=dialect)
 
 
 def resolve_datasource(database: str | None, default: str) -> str:

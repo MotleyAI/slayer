@@ -44,7 +44,7 @@ class TestAttributableRowFilters:
         dialect, engine = exec_backend
         query = q(
             dimensions=["orders.status"], metrics=[M, CM],
-            filter=["customers.tier = 'gold'"],
+            filters=["customers.tier = 'gold'"],
             to_many_handling="broadcast",
         )
         resp = await engine.execute(query)
@@ -70,7 +70,7 @@ class TestUnsafeRowFilters:
             _warnings.simplefilter("always")
             resp = await engine.execute(q(
                 dimensions=["customers.tier"], metrics=[M, CM],
-                filter=["orders.channel = 'web'"],
+                filters=["orders.channel = 'web'"],
             ))
         by = rows_by(resp, "customers.tier")
         # Spine: web orders → o1 (c1), o3 (c2), o6 (c4), o7 (orphan).
@@ -92,7 +92,7 @@ class TestUnsafeRowFilters:
         _, engine = exec_backend
         resp = await engine.execute(q(
             dimensions=["orders.status"], metrics=[M, CM],
-            filter=["orders.channel = 'app'"],
+            filters=["orders.channel = 'app'"],
             to_many_handling="broadcast",
         ))
         by = rows_by(resp, "orders.status")
@@ -112,7 +112,7 @@ class TestAggregatePhaseRouting:
         dialect, engine = exec_backend
         query = q(
             dimensions=["customers.tier"], metrics=[M, CM],
-            filter=["sum(customers.spend) > 100"],
+            filters=["sum(customers.spend) > 100"],
         )
         resp = await engine.execute(query)
         by = rows_by(resp, "customers.tier")
@@ -133,7 +133,7 @@ class TestAggregatePhaseRouting:
         _, engine = exec_backend
         resp = await engine.execute(q(
             dimensions=["customers.tier"], metrics=[M],
-            filter=["sum(orders.amount) > 30"],
+            filters=["sum(orders.amount) > 30"],
         ))
         by = rows_by(resp, "customers.tier")
         assert set(by) == {("gold",), ("bronze",)}

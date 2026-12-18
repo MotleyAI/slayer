@@ -36,11 +36,11 @@ _SUM_AMOUNT = AggregateKey(source=FieldKey(leaf="amount"), agg="sum")
 
 
 def _ledger(*, data_source: str = "ds", db_type: str = "money") -> SlayerDataset:
-    return SlayerDataset(name="ledger", sql_table="ledger", data_source=data_source, fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+    return SlayerDataset(name="ledger", source="ledger", data_source=data_source, fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER),
         DatasetField(name="amount", datatype=DataType.FLOAT, db_type=db_type),
         DatasetField(name="doubled", expression="amount * 2", datatype=DataType.FLOAT, db_type=db_type),
-    ])
+    ], primary_key=['id'])
 
 
 _SUM_QUERY = SlayerQuery.model_validate({"population": "ledger", "metrics": ["sum(ledger.amount)"]})
@@ -58,7 +58,7 @@ class TestRawNames:
 
     @pytest.mark.parametrize("name", MONEY_NAMES)
     def test_a_stored_money_column_preserves_its_aggregate(self, name: str) -> None:
-        model = SlayerDataset(name="orders", data_source="ds", sql_table="orders",
+        model = SlayerDataset(name="orders", data_source="ds", source="orders",
                             fields=[DatasetField(name="amount", datatype=DataType.FLOAT, db_type=name)])
         assert metric_key_preserves_native_type(dataset=model, key=_SUM_AMOUNT) is True
 
