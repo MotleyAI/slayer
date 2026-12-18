@@ -1,7 +1,7 @@
 # Upgrading to the Ossie stored format
 
 From this release, SLayer stores every dataset as an [Ossie](https://github.com/apache/ossie) document, inside a
-semantic model. Read this page if you have a store from SLayer 2.0 to 2.3. A new store needs nothing.
+semantic model. Read this page if you have a store from an earlier SLayer 2 release. A new store needs nothing.
 
 Your old store keeps working. One command converts it.
 
