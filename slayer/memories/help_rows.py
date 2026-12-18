@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Hashable
 
+from slayer.core.models import SlayerDataset
 from slayer.help import RETIRED_TOPICS, HelpCatalog, default_catalog
 from slayer.memories.models import Memory
 from slayer.storage.access_filtered import AccessFilteredStorage
@@ -37,6 +38,12 @@ class WithoutHelpRows(AccessFilteredStorage):
     async def _list_memories_rows(self, *, entities: list[str] | None) -> Loaded[Memory]:
         rows, errors = await self._inner._list_memories_rows(entities=entities)
         return [m for m in rows if m.id not in self._hidden], [e for e in errors if e.name not in self._hidden]
+
+    async def load_datasets(self, *, data_source: str | None = None, exclude: str | None = None) -> Loaded[SlayerDataset]:
+        return await self._inner.load_datasets(data_source=data_source, exclude=exclude)
+
+    async def _peers(self, *, data_source: str | None, exclude: str | None = None) -> Loaded[SlayerDataset]:
+        return await self._inner._peers(data_source=data_source, exclude=exclude)
 
     async def _memory_ids(self) -> list[str]:
         return [i for i in await self._inner._memory_ids() if i not in self._hidden]
