@@ -59,7 +59,7 @@ def _reads_spine(key: ValueKey, spine: FieldKey) -> bool:
     """``spine`` occurs in ``key`` other than as a transform's axis (the query's active bucket)."""
     if key == spine:
         return True
-    children = [key.input, *key.partition_keys] if isinstance(key, TransformKey) else key.children()
+    children = [*key.operands, *key.partition_keys] if isinstance(key, TransformKey) else key.children()
     return any(_reads_spine(c, spine) for c in children)
 
 

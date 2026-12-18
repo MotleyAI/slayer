@@ -593,7 +593,8 @@ def _scalar_free_fields(node: ValueKey, out: set) -> None:
         for child in node.children():
             _scalar_free_fields(node=child, out=out)
     elif isinstance(node, TransformKey):
-        _scalar_free_fields(node=node.input, out=out)
+        for o in node.operands:
+            _scalar_free_fields(node=o, out=out)
     elif is_transform(node):
         for child in transform_operands(node):
             _scalar_free_fields(node=child, out=out)
@@ -2433,7 +2434,8 @@ class _HomeRooting(NamedTuple):
             return self._aggregate(k)
         if isinstance(k, TransformKey):
             return k.model_copy(update={
-                "input": self.interior(k.input), "partition_keys": Grain.of(self.grain(p) for p in k.partition_keys),
+                "input": self.interior(k.input), "order": tuple(self.interior(o) for o in k.order),
+                "partition_keys": Grain.of(self.grain(p) for p in k.partition_keys),
                 "time_key": None if k.time_key is None else self.grain(k.time_key),
             })
         if is_transform(k):
@@ -4932,7 +4934,8 @@ def _anchor_witness(root: ValueKey, *, ctx: "_LocalRegroupContext") -> Optional[
 def _operand_whole(root: ValueKey, *, originals: Mapping[ValueKey, ValueKey]) -> ValueKey:
     """A transform root with its operand's attached re-aggregations undone."""
     if isinstance(root, TransformKey):
-        return root.model_copy(update={"input": substitute_value_keys(root.input, originals)})
+        return root.model_copy(update={"input": substitute_value_keys(root.input, originals),
+                                       "order": tuple(substitute_value_keys(o, originals) for o in root.order)})
     return substitute_value_keys(root, originals) if is_transform(root) else root
 
 
@@ -6599,7 +6602,7 @@ def _isolated_composites(*, slots: list, isolated: AbstractSet[SlotId], registry
         if isinstance(key, LiteralKey) or registry.find_by_key(key) in isolated:
             return True
         if isinstance(key, TransformKey):
-            return composed(key.input)
+            return all(composed(o) for o in key.operands)
         if isinstance(key, WindowKey):
             return all(composed(c) for c in key.children())
         return is_slot_composite(key) and all(composed(c) for c in key.children())

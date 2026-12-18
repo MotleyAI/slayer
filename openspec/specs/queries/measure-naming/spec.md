@@ -18,7 +18,10 @@ end). When the references share no anchor, the key SHALL be that name with every
 prefix. The query's population SHALL NOT enter the
 key. The SQL projection alias SHALL use the same derived name. A rank-family `direction`
 SHALL appear as its bare normalised
-value (`asc` / `desc`), never as `direction=...`.
+value (`asc` / `desc`), never as `direction=...`, with an `ntile` / `percent_rank` ascending direction left out. A
+rank-family transform's name SHALL be derived from its sort keys whatever their spelling (`direction=` or
+`order_by=`): the first key named as the positional value, then each later key's name followed by its direction,
+always spelled, so a one-key name is the same in either spelling.
 
 #### Scenario: Arithmetic composite
 
@@ -38,6 +41,15 @@ value (`asc` / `desc`), never as `direction=...`.
 - **THEN** their result keys are `o.rank_a_sum_desc`, `o.rank_a_sum_asc` and
   `o.rank_a_sum_partition_by_r_asc`, while `ntile(sum(o.a), n=4)` keeps
   `o.ntile_a_sum_n_4`
+
+#### Scenario: Rank-family sort keys spelled with their directions
+
+- **WHEN** the unaliased metrics `rank(order_by=[desc(sum(o.a))])`,
+  `rank(order_by=[desc(sum(o.a)), asc(o.b)], partition_by=o.r)`, `ntile(sum(o.a), n=4, direction='desc')`,
+  `ntile(sum(o.a), n=4, direction='asc')` and `ntile(n=4, order_by=[asc(sum(o.a)), desc(o.b)])` are queried
+- **THEN** their result keys are `o.rank_a_sum_desc`, `o.rank_a_sum_partition_by_r_desc_b_asc`,
+  `o.ntile_a_sum_n_4_desc`, `o.ntile_a_sum_n_4` and `o.ntile_a_sum_n_4_b_desc`, and each is the same whether
+  derived from the written formula or from its bound value
 
 #### Scenario: Formatting-insensitive derivation
 
