@@ -110,6 +110,71 @@ This query returns revenue for each month, and the change from the month before.
 }
 ```
 
+Your agent writes those six lines. SLayer writes the SQL, which is about fifty lines:
+
+??? note "The SQL for this query"
+
+    ```sql
+    WITH base AS (
+      SELECT
+        CAST(DATE_TRUNC('MONTH', CAST(orders.ordered_at AS TIMESTAMP)) AS DATE) AS "orders.ordered_at",
+        CAST(SUM(orders.order_total) AS DOUBLE) AS "orders.total_revenue",
+        SUM(orders.order_total) AS "orders.order_total_sum"
+      FROM orders AS orders
+      WHERE
+        (
+          orders.ordered_at >= CAST('2026-08-01' AS DATE)
+          AND orders.ordered_at < CAST('2026-12-01' AS DATE)
+        )
+      GROUP BY
+        CAST(DATE_TRUNC('MONTH', CAST(orders.ordered_at AS TIMESTAMP)) AS DATE)
+    ), shifted__time_shift_inner AS (
+      SELECT
+        CAST(DATE_TRUNC('MONTH', CAST(orders.ordered_at AS TIMESTAMP)) AS DATE) AS "ordered_at",
+        SUM(orders.order_total) AS "order_total_sum"
+      FROM orders AS orders
+      WHERE
+        orders.ordered_at >= CAST('2026-07-01' AS DATE)
+        AND orders.ordered_at < CAST('2026-11-01' AS DATE)
+      GROUP BY
+        CAST(DATE_TRUNC('MONTH', CAST(orders.ordered_at AS TIMESTAMP)) AS DATE)
+    ), sjoin__time_shift_inner AS (
+      SELECT
+        base."orders.ordered_at",
+        base."orders.total_revenue",
+        base."orders.order_total_sum",
+        shifted__time_shift_inner."order_total_sum" AS "_time_shift_inner"
+      FROM base
+      LEFT JOIN shifted__time_shift_inner
+        ON CAST(base."orders.ordered_at" - INTERVAL 1 MONTH AS DATE) IS NOT DISTINCT FROM shifted__time_shift_inner."ordered_at"
+    ), step1 AS (
+      SELECT
+        "orders.ordered_at",
+        "orders.total_revenue",
+        "orders.order_total_sum",
+        "_time_shift_inner",
+        (
+          "orders.order_total_sum" - "_time_shift_inner"
+        ) / NULLIF(NULLIF("_time_shift_inner", 0), 0) AS "orders.change_pct_total_revenue"
+      FROM sjoin__time_shift_inner
+    )
+    SELECT
+      "orders.ordered_at",
+      "orders.total_revenue",
+      "orders.change_pct_total_revenue"
+    FROM (
+      SELECT
+        "orders.ordered_at",
+        "orders.total_revenue",
+        "orders.order_total_sum",
+        "_time_shift_inner",
+        "orders.change_pct_total_revenue"
+      FROM step1
+    ) AS _outer
+    ORDER BY
+      "orders.ordered_at" ASC
+    ```
+
 ## Why use it
 
 - **The numbers agree.** Your agent uses the metrics you saved. Revenue means the same thing in every answer.
