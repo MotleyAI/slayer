@@ -1,8 +1,8 @@
 ## 1. Tests first
 
-- [ ] 1.1 Write a failing test for every scenario of the six delta specs; verify each fails for the reason its scenario names (a refusal, a warning, wrong rows or a duplicate column), not for a setup error
-- [ ] 1.2 Write `tests/test_law_minted_names.py`: an AST scan of `slayer/` that fails on any string literal containing `__slayer_` outside the minting module; verify it fails today and lists the current sites
-- [ ] 1.3 For "A declared name equal to each generated name of a query", collect the generated names by recording what the minting door returns during each corpus query, never by hard-coding spellings; keep the corpus to one small query per kind of generated name; verify it runs on DuckDB and SQLite
+- [x] 1.1 Write a failing test for every scenario of the six delta specs; verify each fails for the reason its scenario names (a refusal, a warning, wrong rows or a duplicate column), not for a setup error
+- [x] 1.2 Write `tests/test_law_minted_names.py`: an AST scan of `slayer/` that fails on any string literal containing `__slayer_` outside the minting module; verify it fails today and lists the current sites
+- [x] 1.3 For "A declared name equal to each generated name of a query", collect the generated names by recording what the minting door returns during each corpus query, never by hard-coding spellings; keep the corpus to one small query per kind of generated name; verify it runs on DuckDB and SQLite
 - [ ] 1.4 Align the existing tests design decision 12 lists, exactly as listed there; verify no other existing test is changed in logic
 
 ## 2. The minting door and typed hops

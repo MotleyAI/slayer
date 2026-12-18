@@ -16,7 +16,7 @@ from slayer.core.enums import DataType, RelationshipCardinality
 from slayer.core.errors import PopulationInferenceError, SlayerError, UnresolvableDimensionRelationshipError
 from slayer.core.models import DatasetField, DatasetMetric, DatasetRelationship, RelationshipOrigin, SlayerDataset
 from slayer.core.query import SlayerQuery
-from slayer.core.relationship_walker import PRODUCT_TOKEN_PREFIX
+from slayer.core.relationship_walker import product_token
 from slayer.engine.population.anchors import anchor_route
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 
@@ -505,7 +505,9 @@ class TestUnrelatedAnchorSpelledLikeARelationship:
         )
         reached = anchor_route(reader=datasets["orders"], anchor=datasets["ship_region"], datasets_by_name=datasets)
         assert reached.unrelated
-        assert reached.route == (f"{PRODUCT_TOKEN_PREFIX}ship_region",)
+        hop = product_token(source=datasets["orders"], target=datasets["ship_region"], datasets_by_name=datasets)
+        assert reached.route == (hop,)
+        assert hop != "ship_region"
 
     def test_without_a_same_spelled_relationship_the_hop_is_the_spelling(self) -> None:
         datasets = _by_name(_dataset("orders"), _dataset("ship_region"))

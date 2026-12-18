@@ -281,10 +281,16 @@ class TestIdentifiers:
     def test_quoted_identifier_as_aggregation_source(self) -> None:
         assert parse_expr('sum("order total")') == AggCall(source=Ref(name="order total"), agg="sum")
 
-    @pytest.mark.parametrize("text", ['"__slayer_x"', "__slayer_x", 'customers."__slayer_x"'])
-    def test_reserved_prefix_rejected_quoted_or_not(self, text: str) -> None:
-        with pytest.raises(ValueError):
-            parse_expr(text)
+    @pytest.mark.parametrize(("text", "parsed"), [
+        ('"__slayer_x"', Ref(name="__slayer_x")),
+        ("__slayer_x", Ref(name="__slayer_x")),
+        ('sum("__slayer_x")', AggCall(source=Ref(name="__slayer_x"), agg="sum")),
+    ])
+    def test_the_internal_prefix_parses_quoted_or_not(self, text: str, parsed: object) -> None:
+        assert parse_expr(text) == parsed
+
+    def test_a_dotted_reference_with_the_internal_prefix_parses(self) -> None:
+        assert parse_expr('customers."__slayer_x"') is not None
 
 
 class TestStrings:
