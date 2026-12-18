@@ -1,11 +1,11 @@
 ## 1. Tests first (pr-tests)
 
-- [ ] 1.1 Write failing tests for every scenario of the change's delta specs (`specs/**/spec.md`), one test per scenario, named after it; verify each fails for the missing behaviour, not a typo
-- [ ] 1.2 Round-trip tests for the REST error body over every `SlayerSqlError` subclass and the issue's named classes (`results/errors`); verify they fail before the encoder/decoder exist
-- [ ] 1.3 Typed parameter decoder tests: each type, zoned `timestamptz`, zoned `time` refused, exact decimal, null/bool, malformed typed values (design 27); verify they fail
-- [ ] 1.4 Row-cap edge tests on the conversion: set operation, CTE / subquery limits, `OFFSET` alone, `FETCH`, `LIMIT $1`, multi-stage, `DESCRIBE`, explain, dry run (design 28, 29); verify they fail
-- [ ] 1.5 MCP edge tests: `query=null`, `sql=""`, both, neither, `data_source` on a native query, form-specific errors kept (design 24, 33); verify they fail
-- [ ] 1.6 List the existing tests that use `ossie-l3` / `ossie-l2` and would break on the deprecation warning; ask the user to approve their mechanical rename to `ossie`, then apply it; verify they pass unchanged otherwise
+- [x] 1.1 Write failing tests for every scenario of the change's delta specs (`specs/**/spec.md`), one test per scenario, named after it; verify each fails for the missing behaviour, not a typo
+- [x] 1.2 Round-trip tests for the REST error body over every `SlayerSqlError` subclass and the issue's named classes (`results/errors`); verify they fail before the encoder/decoder exist
+- [x] 1.3 Typed parameter decoder tests: each type, zoned `timestamptz`, zoned `time` refused, exact decimal, null/bool, malformed typed values (design 27); verify they fail
+- [x] 1.4 Row-cap edge tests on the conversion: set operation, CTE / subquery limits, `OFFSET` alone, `FETCH`, `LIMIT $1`, multi-stage, `DESCRIBE`, explain, dry run (design 28, 29); verify they fail
+- [x] 1.5 MCP edge tests: `query=null`, `sql=""`, both, neither, `data_source` on a native query, form-specific errors kept (design 24, 33); verify they fail
+- [x] 1.6 List the existing tests that use `ossie-l3` / `ossie-l2` and would break on the deprecation warning; ask the user to approve their mechanical rename to `ossie`, then apply it; verify they pass unchanged otherwise
 
 ## 2. Engine and core
 

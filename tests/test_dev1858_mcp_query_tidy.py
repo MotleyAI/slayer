@@ -27,8 +27,8 @@ RETIRED_ARGS = {
     "order", "limit", "offset", "whole_periods_only", "strict",
     "distinct_dimension_values",
 }
-UNIFIED_ARGS = {"query", "variables", "refine", "show_sql", "dry_run", "explain", "format", "conformance",
-                "result_binding"}
+UNIFIED_ARGS = {"query", "sql", "variables", "parameters", "data_source", "refine", "show_sql", "dry_run", "explain",
+                "format", "conformance", "result_binding"}
 
 
 def _is_object_shaped(schema: dict) -> bool:
@@ -117,8 +117,8 @@ class TestQueryToolSchema:
         tools = {t.name: t for t in await orders_server.list_tools()}
         schema = tools["query"].input_schema
         assert set(schema.get("properties", {})) == UNIFIED_ARGS
-        # Only `query` is required — the wrappers must all carry defaults.
-        assert set(schema.get("required", [])) == {"query"}
+        # None is required: exactly one of `query` and `sql` is checked on the call.
+        assert set(schema.get("required", [])) == set()
         for retired in RETIRED_ARGS:
             assert retired not in schema.get("properties", {}), retired
 
@@ -423,13 +423,18 @@ class TestRunByNameRefine:
         {"population": "orders", "metrics": ["count(orders.*)"]},
         [{"name": "a", "population": "orders", "dimensions": ["orders.region"]}, {"population": "a", "dimensions": ["orders.region"]}],
     ], ids=["object", "list"])
-    async def test_refine_with_non_name_errors(self, refine_server, query: Any) -> None:
-        with pytest.raises(ToolError, match="refine applies only to a saved query run by name"):
-            await _call(refine_server, query=query, refine={"dimensions": ["orders.region"]})
+    async def test_refine_with_non_name_is_ignored(self, refine_server, query: Any) -> None:
+        refined = json.loads(await _call(refine_server, query=query, refine={"dimensions": ["orders.region"]},
+                                         format="json"))
+        plain = json.loads(await _call(refine_server, query=query, format="json"))
+        assert refined["data"] == plain
+        assert [w["kind"] for w in refined["warnings"]] == ["ignored_argument"]
+        assert "refine" in json.dumps(refined["warnings"])
 
-    async def test_empty_refine_with_non_name_errors(self, refine_server) -> None:
-        with pytest.raises(ToolError, match="refine applies only to a saved query run by name"):
-            await _call(refine_server, query={"population": "orders", "metrics": ["count(orders.*)"]}, refine={})
+    async def test_empty_refine_with_non_name_is_ignored(self, refine_server) -> None:
+        query = {"population": "orders", "metrics": ["count(orders.*)"]}
+        refined = json.loads(await _call(refine_server, query=query, refine={}, format="json"))
+        assert [w["kind"] for w in refined["warnings"]] == ["ignored_argument"]
 
     async def test_conflict_surfaces_as_error(self, refine_server) -> None:
         with pytest.raises(ToolError, match="revenue"):

@@ -48,6 +48,7 @@ EXPECTED_HELP_IDS = (
     "help.time",
     "help.relationships",
     "help.queries",
+    "help.sql",
 )
 REUSED_HELP_IDS = (
     "help.aggregations",
