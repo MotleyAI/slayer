@@ -323,7 +323,6 @@ class _WindowedEmission(BaseModel):
     other_time_dimension_slot_ids: List[str]
     grain_slot_ids: List[str]
     where_filter_ids: List[str]
-    src_filter_rewrites: List[Any]
     #: Set for a windowed first/last: the interval-row ranking key (_w_rank).
     ranking_time_key: Any = None
     #: Reference-bearing parameters read per interval row as _src._w_p<i>.
@@ -506,7 +505,6 @@ def _windowed_emission_from_kernel(*, planned_query, kernel) -> _WindowedEmissio
         other_time_dimension_slot_ids=other_tds,
         grain_slot_ids=grain,
         where_filter_ids=list(kernel.src_where_filter_ids),
-        src_filter_rewrites=list(kernel.src_filter_rewrites),
         ranking_time_key=kernel.ranking_time_key,
         picked_params=list(kernel.picked_params),
         cell_time=kernel.cell_time,
@@ -915,28 +913,6 @@ def _walk_cp_predicate(*, op: str, key, connective_operand: bool) -> None:
         _walk_cp_predicate(op=op, key=key.field, connective_operand=False)
     elif isinstance(key, (CastKey, ListSetKey)):
         _walk_cp_predicate(op=op, key=key.source, connective_operand=False)
-
-
-def _effective_src_filters(*, lowered_filters, plan) -> list:
-    """The lowered filter entries as the windowed ``_src`` scope sees them"""
-    rewrites = getattr(plan, "src_filter_rewrites", None)
-    if not rewrites:
-        return list(lowered_filters)
-    by_id = {r.filter_id: r.expression for r in rewrites}
-    return [
-        fp if fp.id not in by_id
-        else fp.model_copy(update={"expression": by_id[fp.id]})
-        for fp in lowered_filters
-    ]
-
-
-
-
-
-
-
-
-
 
 
 # A bare-identifier DatasetField.sql renames a physical column; dots are rejected (a dotted ref is a crossing, not a column
@@ -3076,18 +3052,14 @@ class SQLGenerator:
     ) -> exp.Select:
         """A windowed producer's interval rows over its source dataset: its row attaches joined, its row filters minus
         their frame bounds applied."""
-        # One effective filter list feeds both relationship-path discovery and rendering so they can't disagree.
-        lowered_src = _lower_positions(planned_query).filters
-        skip_for_src = {fp.id for fp in lowered_src} - set(plan.where_filter_ids)
-        src_filters = _effective_src_filters(lowered_filters=lowered_src, plan=plan)
+        skip_for_src = {fp.id for fp in _lower_positions(planned_query).filters} - set(plan.where_filter_ids)
         self._resolve_where_filter_relationships_via_scope(
-            planned_query=planned_query, scope=scope,
-            skip_filter_ids=skip_for_src, filters_override=src_filters,
+            planned_query=planned_query, scope=scope, skip_filter_ids=skip_for_src,
         )
         src_where, _src_having = self._build_where_having_from_planned(
             planned_query=planned_query, source_relation=source_relation,
             source_dataset=source_dataset, bundle=bundle,
-            skip_filter_ids=skip_for_src, filters_override=src_filters, regroup_env=regroup_env,
+            skip_filter_ids=skip_for_src, regroup_env=regroup_env,
         )
         regroup_attach_conditions = self._resolve_regroup_attach_conditions(
             regroup_join_specs=regroup_join_specs, scope=scope,
@@ -6934,16 +6906,11 @@ class SQLGenerator:
     def _resolve_where_filter_relationships_via_scope(
         self, *, planned_query, scope: ScopeFrame,
         skip_filter_ids: Optional[Set[str]] = None,
-        filters_override: "Optional[List[Any]]" = None,
     ) -> None:
         """Register into ``scope.relationship_paths`` the relationship paths every WHERE-phase filter"""
 
         skip = skip_filter_ids or set()
-        filters = (
-            _lower_positions(planned_query).filters
-            if filters_override is None else filters_override
-        )
-        for fp in filters:
+        for fp in _lower_positions(planned_query).filters:
             if fp.phase != Phase.ROW or fp.id in skip:
                 continue
             for p in self._value_key_relationship_paths(
@@ -7549,12 +7516,10 @@ class SQLGenerator:
         bundle,
         skip_filter_ids: Optional[Set[str]] = None,
         aliases_by_slot_id: Optional[Dict[str, List[str]]] = None,
-        filters_override: "Optional[List[Any]]" = None,
         regroup_env: Optional[Dict[Any, Expression]] = None,
         dimension_values: Optional[Dict[Any, Expression]] = None,
     ):
-        """``filters_override`` replaces the plan's lowered entries; HAVING renders
-        over the grouped SELECT's ``dimension_values`` (``None``: no HAVING)."""
+        """HAVING renders over the grouped SELECT's ``dimension_values`` (``None``: no HAVING)."""
 
         skip = skip_filter_ids or set()
         slot_by_key: Dict[Any, Any] = {
@@ -7567,11 +7532,7 @@ class SQLGenerator:
         }
         where_parts: List[Expression] = []
         having_parts: List[Expression] = []
-        filters = (
-            _lower_positions(planned_query).filters
-            if filters_override is None else filters_override
-        )
-        for fp in filters:
+        for fp in _lower_positions(planned_query).filters:
             if fp.id in skip:
                 continue
             if fp.phase == Phase.POST:
@@ -8536,7 +8497,8 @@ def _build_planned_stages_ast(
     assert root_final is not None
     seeds.update(e.name for e in root_entries)
     shared = share_relations(
-        entries=[*stage_entries, *root_entries], final=root_final, stage_relations=generator._gen_stage_relations,
+        entries=_hops_projected([*stage_entries, *root_entries]), final=project_untrusted_hops(root_final),
+        stage_relations=generator._gen_stage_relations,
     )
     root_final = shared.final
     entries = reachable_cte_entries(
@@ -8584,8 +8546,15 @@ def _build_single_stage_ast(planned: PlannedQuery, *, bundle, dialect: "str | Sq
         top, final = single._split_top_ctes(statement)
     if not top:
         return final
-    shared = share_relations(entries=top, final=final)
+    shared = share_relations(entries=_hops_projected(top), final=project_untrusted_hops(final))
     return assemble_with_chain(entries=shared.entries, final=shared.final)
+
+
+def _hops_projected(entries: List[CteEntry]) -> List[CteEntry]:
+    """``entries`` with every untrusted hop read through its distinct projection, so sharing compares final bodies."""
+    for entry in entries:
+        project_untrusted_hops(entry.query)
+    return entries
 
 
 def _kept_stage_relations(
