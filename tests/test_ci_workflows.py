@@ -63,7 +63,9 @@ HEAD_REPO_GUARD = "github.event.pull_request.head.repo.full_name == github.repos
 STATUS_FUNCTIONS = ("always()", "cancelled()", "failure()", "success()")
 #: (workflow, record job, needed job) a record may also accept as skipped: the 3.11 record's dependency-PR 3.14 call.
 OPTIONAL_TIER_JOBS = {("ci.yml", "record-tested-tree", "full-tier-py314")}
-TIER_OUTPUTS = {"full", "fast", "fast-unit", "fast-integration", "py314", "recorded", "key", "key-py314"}
+TIER_OUTPUTS = {
+    "full", "fast", "fast-unit", "fast-integration", "py314", "recorded", "key", "key-py314", "light", "record-light",
+}
 KEY_GATED_SUITES = {
     "integration-mysql.yml": "tests/integration/test_integration_mysql.py",
     "integration-clickhouse.yml": "tests/integration/test_integration_clickhouse.py",
@@ -272,10 +274,10 @@ def test_314_runs_on_a_pull_request_or_push_only_through_the_dependency_call() -
     assert [job_id for job_id, job in others.items() if "3.14" in yaml.safe_dump(job)] == []
 
 
-def test_the_fast_tier_runs_when_the_gate_says_fast() -> None:
+def test_the_fast_tier_runs_when_the_gate_says_fast_or_light() -> None:
     job = load("ci.yml")["jobs"]["fast-tier"]
     assert needs(job) == ["tiers"]
-    assert bare(job["if"]) == "needs.tiers.outputs.fast == 'true'"
+    assert bare(job["if"]) == "needs.tiers.outputs.fast == 'true' || needs.tiers.outputs.light == 'true'"
     assert not matrix_axes(job)
 
 
@@ -361,12 +363,14 @@ def test_tree_tested_always_runs_after_the_tiers() -> None:
     job = tree_tested()
     assert bare(str(job["if"])) == "always()"
     callers_ = {full_tier_caller(workflow, python)[0] for python in ("3.11", "3.14")}
-    assert set(needs(job)) == {"tiers", *callers_}
+    assert set(needs(job)) == {"tiers", "fast-tier", *callers_}
     [step] = job["steps"]
     assert step["env"] == {
         "RECORDED": "${{ needs.tiers.outputs.recorded }}",
         "FULL": f"${{{{ needs.{full_tier_caller(workflow, '3.11')[0]}.result }}}}",
         "PY314": f"${{{{ needs.{full_tier_caller(workflow, '3.14')[0]}.result }}}}",
+        "LIGHT": "${{ needs.tiers.outputs.light }}",
+        "FAST": "${{ needs.fast-tier.result }}",
     }
 
 
@@ -378,6 +382,99 @@ def test_tree_tested_passes_only_on_a_recorded_tree_or_a_full_pass(env: dict[str
         env={**os.environ, **env}, check=False, capture_output=True, text=True,
     )
     assert (done.returncode == 0) is passes, done.stdout
+
+
+LIGHT_CASES = [
+    ({"LIGHT": "true", "FAST": "success"}, True),
+    ({"LIGHT": "true", "FAST": "failure"}, False),
+    ({"LIGHT": "true", "FAST": "skipped"}, False),
+    ({"LIGHT": "true", "FAST": "cancelled"}, False),
+    ({"LIGHT": "false", "FAST": "success"}, False),
+    ({"LIGHT": "", "FAST": "success"}, False),
+]
+
+
+@pytest.mark.parametrize(("env", "passes"), LIGHT_CASES)
+def test_tree_tested_passes_on_a_light_pass(env: dict[str, str], passes: bool) -> None:
+    [step] = tree_tested()["steps"]
+    env = {"RECORDED": "false", "FULL": "skipped", "PY314": "skipped", **env}
+    done = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],
+        env={**os.environ, **env}, check=False, capture_output=True, text=True,
+    )
+    assert (done.returncode == 0) is passes, done.stdout
+
+
+def test_the_tiers_gate_exports_the_light_outputs() -> None:
+    outputs = load("ci.yml")["jobs"]["tiers"]["outputs"]
+    assert outputs["light"] == "${{ steps.tiers.outputs.light }}"
+    assert outputs["record-light"] == "${{ steps.tiers.outputs.record-light }}"
+
+
+def evaluate(condition: str, values: dict[str, str], *, cancelled: bool = False) -> bool:
+    """A job ``if`` with each context reference replaced by its entry in ``values``."""
+    expression = re.sub(r"[A-Za-z_][\w-]*(?:\.[\w-]+)+", lambda m: repr(values[m.group(0)]), bare(condition))
+    expression = expression.replace("cancelled()", str(cancelled)).replace("always()", "True")
+    expression = re.sub(r"!(?!=)", " not ", expression.replace("&&", " and ").replace("||", " or "))
+    return bool(eval(expression, {"__builtins__": {}}))  # noqa: S307 - our own workflow file
+
+
+RECORD_BASE = {
+    "needs.tiers.result": "success",
+    "needs.full-tier.result": "skipped",
+    "needs.full-tier-py314.result": "skipped",
+    "needs.fast-tier.result": "skipped",
+    "needs.tiers.outputs.full": "false",
+    "needs.tiers.outputs.fast": "false",
+    "needs.tiers.outputs.light": "false",
+    "needs.tiers.outputs.record-light": "false",
+    "needs.tiers.outputs.recorded": "false",
+    "needs.tiers.outputs.py314": "false",
+    "needs.tiers.outputs.key": "k",
+    "github.event_name": "pull_request",
+    "github.event.pull_request.head.repo.full_name": "org/repo",
+    "github.repository": "org/repo",
+}
+LIGHT_PASS = {"needs.tiers.outputs.light": "true", "needs.fast-tier.result": "success"}
+RECORDING_LIGHT_PASS = {**LIGHT_PASS, "needs.tiers.outputs.record-light": "true"}
+FULL_PASS = {"needs.tiers.outputs.full": "true", "needs.full-tier.result": "success"}
+
+
+@pytest.mark.parametrize(
+    ("values", "records"),
+    [
+        ({"needs.tiers.outputs.full": "true", "needs.full-tier.result": "success"}, True),
+        ({**LIGHT_PASS, "needs.tiers.outputs.record-light": "true"}, True),
+        (LIGHT_PASS, False),
+        ({**LIGHT_PASS, "needs.tiers.outputs.record-light": "true", "needs.fast-tier.result": "failure"}, False),
+        ({**LIGHT_PASS, "needs.tiers.outputs.record-light": "true", "needs.fast-tier.result": "skipped"}, False),
+        ({**LIGHT_PASS, "needs.tiers.outputs.record-light": "true", "needs.tiers.outputs.key": ""}, False),
+        ({**LIGHT_PASS, "needs.tiers.outputs.record-light": "true",
+          "github.event.pull_request.head.repo.full_name": "fork/repo"}, False),
+        ({"needs.tiers.outputs.fast": "true", "needs.fast-tier.result": "success"}, False),
+    ],
+    ids=["full-pass", "light-pass-on-a-recorded-base", "light-pass-on-an-unrecorded-base", "light-failed",
+         "light-skipped", "no-key", "fork", "fast-pass"],
+)
+def test_the_311_record_follows_a_full_pass_or_a_light_pass_on_a_recorded_base(
+    values: dict[str, str], records: bool
+) -> None:
+    record = record_jobs(load("ci.yml"))["record-tested-tree"]
+    assert "fast-tier" in needs(record)
+    assert evaluate(str(record["if"]), {**RECORD_BASE, **values}) is records
+
+
+@pytest.mark.parametrize("values", [FULL_PASS, RECORDING_LIGHT_PASS], ids=["full-pass", "light-pass"])
+@pytest.mark.parametrize("tiers", ["failure", "cancelled", "skipped"])
+def test_the_311_record_needs_a_successful_tiers_job(values: dict[str, str], tiers: str) -> None:
+    condition = str(record_jobs(load("ci.yml"))["record-tested-tree"]["if"])
+    assert evaluate(condition, {**RECORD_BASE, **values, "needs.tiers.result": tiers}) is False
+
+
+@pytest.mark.parametrize("values", [FULL_PASS, RECORDING_LIGHT_PASS], ids=["full-pass", "light-pass"])
+def test_the_311_record_never_follows_a_cancelled_run(values: dict[str, str]) -> None:
+    condition = str(record_jobs(load("ci.yml"))["record-tested-tree"]["if"])
+    assert evaluate(condition, {**RECORD_BASE, **values}, cancelled=True) is False
 
 
 # --- the reusable full tier ----------------------------------------------------------------------------------------
