@@ -156,6 +156,7 @@ ALLOWLIST: list[AllowlistEntry] = [
     *_allow("test_dev2547_stored_format.py", _STORED, {"_v2_field_sql": 1}),
     *_allow("test_dev2699_generated_names.py", _STORED, {
         "test_a_stored_reference_resolved_through_a_generated_hop_keeps_its_written_route": 1}),
+    *_allow("test_stored_entry_spellings.py", _CONVERSION, {"<module>": 1}),
 ]
 
 
