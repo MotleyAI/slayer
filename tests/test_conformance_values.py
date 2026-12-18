@@ -190,10 +190,11 @@ async def test_the_deprecated_spelling_on_the_remote_client(tmp_path: Path, monk
 @pytest.mark.parametrize("method", METHODS)
 async def test_the_embedded_client_refuses_ossie_l2(tmp_path: Path, method: str) -> None:
     client = SlayerClient(storage=await retail_store(tmp_path))
+    run, run_sync = getattr(client, method), getattr(client, f"{method}_sync")
     with pytest.raises(SlayerError) as raised:
-        await getattr(client, method)(UNREADABLE, conformance=STATEMENT_OLD)
+        await run(UNREADABLE, conformance=STATEMENT_OLD)
     with pytest.raises(SlayerError) as raised_sync:
-        await asyncio.to_thread(getattr(client, f"{method}_sync"), UNREADABLE, conformance=STATEMENT_OLD)
+        await asyncio.to_thread(run_sync, UNREADABLE, conformance=STATEMENT_OLD)
     for error in (raised.value, raised_sync.value):
         assert not isinstance(error, OssieQueryError)
         _names_both(error)
@@ -204,10 +205,11 @@ async def test_the_remote_client_refuses_ossie_l2(tmp_path: Path, monkeypatch: p
                                                   method: str) -> None:
     routed(monkeypatch, create_app(storage=await retail_store(tmp_path)))
     client = SlayerClient(url="http://testserver")
+    run, run_sync = getattr(client, method), getattr(client, f"{method}_sync")
     with pytest.raises(SlayerError) as raised:
-        await getattr(client, method)(UNREADABLE, conformance=STATEMENT_OLD)
+        await run(UNREADABLE, conformance=STATEMENT_OLD)
     with pytest.raises(SlayerError) as raised_sync:
-        await asyncio.to_thread(getattr(client, f"{method}_sync"), UNREADABLE, conformance=STATEMENT_OLD)
+        await asyncio.to_thread(run_sync, UNREADABLE, conformance=STATEMENT_OLD)
     for error in (raised.value, raised_sync.value):
         assert not isinstance(error, OssieQueryError)
         _names_both(error)
@@ -218,9 +220,10 @@ async def test_the_clients_take_ossie(tmp_path: Path, monkeypatch: pytest.Monkey
     storage = await retail_store(tmp_path)
     routed(monkeypatch, create_app(storage=storage))
     for client in (SlayerClient(storage=storage), SlayerClient(url="http://testserver")):
-        assert await getattr(client, method)(REVENUE, conformance=OSSIE)
+        run = getattr(client, method)
+        assert await run(REVENUE, conformance=OSSIE)
         with pytest.raises(OssieQueryError):
-            await getattr(client, method)({"metrics": ["orders.total_revenue"], "limit": 10}, conformance=OSSIE)
+            await run({"metrics": ["orders.total_revenue"], "limit": 10}, conformance=OSSIE)
 
 
 # --------------------------------------------------------------------------- #

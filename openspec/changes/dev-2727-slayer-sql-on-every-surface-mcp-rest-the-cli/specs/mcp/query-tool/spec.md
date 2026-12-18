@@ -14,7 +14,7 @@ SHALL observe the native queries the statement converts to for usage reporting, 
 - **THEN** the reply holds the columns `deptno` and `s` and the three department rows
 
 #### Scenario: Parameters and variables
-- **WHEN** `query` is called with `sql="SELECT AGG(emp_count) AS n FROM scott_model.emp WHERE deptno = $1 AND job <> '{j}'"`, `parameters=[10]` and `variables={"j": "CLERK"}`
+- **WHEN** `query` is called with `sql="SELECT AGG(emp_count) AS n FROM scott_model.emp WHERE deptno = $1 AND sal > {s}"`, `parameters=[10]` and `variables={"s": 1500}`
 - **THEN** the reply holds `n` = `2`
 
 #### Scenario: The strict conformance

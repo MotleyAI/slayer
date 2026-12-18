@@ -139,9 +139,15 @@ slayer query @concept_query.json
 # Pass runtime variables (always overrides query.variables / dataset.query_variables)
 slayer query monthly_revenue --variables region=US --variables threshold=100
 slayer query @query.json --variables-json '{"region": "US"}'
+
+# A SLayer SQL statement: inline, from a file, or from standard input
+slayer query --sql "SELECT status, count(*) AS n FROM orders WHERE ordered_at >= $1 GROUP BY status" \
+    --parameters '[{"type": "date", "value": "2024-01-01"}]'
+slayer query --sql @statement.sql
+cat statement.sql | slayer query --sql -
 ```
 
-The positional argument is a JSON query if it starts with `{` or `[`, a file path if it starts with `@`, and otherwise the name of a query-backed dataset whose stored backing query runs.
+The positional argument is a JSON query if it starts with `{` or `[`, a file path if it starts with `@`, and otherwise the name of a query-backed dataset whose stored backing query runs. `--sql` takes a [SLayer SQL](../interfaces/slayer-sql.md) statement instead: give exactly one of the two. A refusal prints as one line, a SLayer error by its class (`Error: MeasureTypeError: …`).
 
 | Flag | Default | Description |
 |------|---------|-------------|
@@ -149,9 +155,12 @@ The positional argument is a JSON query if it starts with `{` or `[`, a file pat
 | `--format` | `table` | Output format: `table` (numbers rendered through each field's or metric's `format`, as in MCP output) or `json` (raw values) |
 | `--dry-run` | | Generate SQL without executing |
 | `--explain` | | Run the database's EXPLAIN on the query |
-| `--conformance` | `slayer` | `ossie-l3` runs the strict [Ossie Layer 3 binding](../interfaces/ossie-layer-3.md); a refusal prints `OssieQueryError: <code>: …` |
-| `--result-binding` | `json` | Under `ossie-l3`: `sql` names columns as the SQL result binding does, names possibly repeating |
-| `--refine` | | Dataset-name form only: JSON (or `@file`) clauses merged into the saved query's final stage |
+| `--conformance` | `slayer` | `ossie` runs a query under the strict [Ossie Layer 3 binding](../interfaces/ossie-layer-3.md), a refusal printing `OssieQueryError: <code>: …`, and a `--sql` statement as Ossie Layer 2 only; `ossie-l3` (a query) and `ossie-l2` (`--sql`) are deprecated spellings of `ossie` |
+| `--result-binding` | `json` | A query under `ossie`: `sql` names columns as the SQL result binding does, names possibly repeating; refused with `--sql` |
+| `--sql` | | A SLayer SQL statement instead of the positional query: its text, `@file`, or `-` for all of standard input (UTF-8) |
+| `--parameters` | | `--sql` only: a JSON array (or `@file` holding one) of the values of its `$1`, `$2`, … (or `?`) placeholders, each a JSON scalar or a typed value `{"type": "date"\|"time"\|"timestamp"\|"timestamptz"\|"decimal", "value": "<text>"}` |
+| `--data-source` | | `--sql` only: the datasource the statement's names resolve in |
+| `--refine` | | Dataset-name form only: JSON (or `@file`) clauses merged into the saved query's final stage; refused with `--sql` |
 | `--variables KEY=VALUE` | | Runtime variable, repeatable. Overrides `query.variables` and `dataset.query_variables`. |
 | `--variables-json '{...}'` | | Runtime variables from a JSON object. Mutually exclusive with `--variables`. |
 
@@ -711,7 +720,7 @@ slayer otel test     # send one empty OTLP request per signal and one test span;
 
 ## Conceptual help
 
-SLayer's conceptual help ships as a predefined set of **help memories** (`memory:help.intro` … `memory:help.queries`): read one with `inspect` (compact never shortens a `help.*` memory), or find the relevant one with `search`.
+SLayer's conceptual help ships as a predefined set of **help memories** (`memory:help.intro` … `memory:help.sql`): read one with `inspect` (compact never shortens a `help.*` memory), or find the relevant one with `search`.
 
 ```bash
 slayer inspect memory:help.intro --type memory        # overview + judgment calls
@@ -719,4 +728,4 @@ slayer inspect memory:help.datasets --type memory     # authoring datasets, rela
 slayer search --question "how do relationships resolve"       # surface the relevant topic
 ```
 
-`memory:help.intro` lists the deep-dive topics (`memory:help.datasets`, `memory:help.workflow`, `memory:help.aggregations`, `memory:help.transforms`, `memory:help.time`, `memory:help.relationships`, `memory:help.queries`); the query syntax itself is on the MCP `query` tool's schema fields.
+`memory:help.intro` lists the deep-dive topics (`memory:help.datasets`, `memory:help.workflow`, `memory:help.aggregations`, `memory:help.transforms`, `memory:help.time`, `memory:help.relationships`, `memory:help.queries`, `memory:help.sql`); the query syntax itself is on the MCP `query` tool's schema fields.

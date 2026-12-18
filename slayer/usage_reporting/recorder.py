@@ -105,7 +105,8 @@ _DATASOURCE_BUCKETS = ((0, "0"), (1, "1"), (5, "2-5"))
 _DATASET_BUCKETS = ((0, "0"), (10, "1-10"), (50, "11-50"), (200, "51-200"))
 _QUERY_BUCKETS = ((0, "0"), (1, "1"), (5, "2-5"), (20, "6-20"))
 _SESSION_QUERY_KEY = "mcp:query"
-_FIRST_QUERY_KEYS = frozenset({"mcp:query", "cli:query", "rest:/query", "rest:/graphql", "flight:query", "pg:query"})
+_FIRST_QUERY_KEYS = frozenset({"mcp:query", "cli:query", "rest:/query", "rest:/sql", "rest:/graphql", "flight:query",
+                               "pg:query"})
 
 P = ParamSpec("P")
 R = TypeVar("R")

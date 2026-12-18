@@ -38,6 +38,7 @@ Read several at once with
 - `memory:help.relationships` — dotted paths, choosing the root, joined aggregates,
   anti-joins.
 - `memory:help.queries` — query shapes, stages, raw rows, variables, debugging.
+- `memory:help.sql` — SLayer SQL statements as `sql`: variables, parameters, conformance.
 - `memory:help.workflow` — method, filter literals, verifying a result, error decoder.
 - `memory:help.datasets` — authoring datasets: fields, saved metrics, semantic models and
   model-scoped metrics, relationships, filters, query-backed datasets.

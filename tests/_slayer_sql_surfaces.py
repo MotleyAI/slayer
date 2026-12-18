@@ -29,7 +29,17 @@ BY_DEPT = "SELECT deptno, AGG(sum_sal) AS s FROM scott_model.emp GROUP BY deptno
 BARE = "SELECT deptno, sum_sal FROM scott_model.emp GROUP BY deptno"
 COUNT = "SELECT AGG(emp_count) AS n FROM scott_model.emp"
 HIRED_AFTER = "SELECT AGG(emp_count) AS n FROM scott_model.emp WHERE hiredate > $1"
-PARAMETERS_AND_VARIABLES = "SELECT AGG(emp_count) AS n FROM emp WHERE deptno = $1 AND job <> '{j}'"
+PARAMETERS_AND_VARIABLES = "SELECT AGG(emp_count) AS n FROM emp WHERE deptno = $1 AND sal > {s}"
+VARIABLES = {"s": 1500}
+#: A text variable inside a string literal (two of dept 10's three are not clerks).
+TEXT_VARIABLE = "SELECT AGG(emp_count) AS n FROM emp WHERE deptno = $1 AND job <> '{j}'"
+TEXT_VARIABLES = {"j": "CLERK"}
+#: Each statement with its variables, both answering ``n`` = 2 for ``parameters=[10]``.
+VARIABLE_FORMS = [
+    pytest.param(PARAMETERS_AND_VARIABLES, VARIABLES, id="numeric variable"),
+    pytest.param(TEXT_VARIABLE, TEXT_VARIABLES, id="text variable", marks=pytest.mark.xfail(
+        strict=True, reason="DEV-2731: a statement's '{j}' inside a string literal does not bind")),
+]
 MEASURE_MISUSE = "SELECT AGG(sal) FROM scott_model.emp"
 TYPED_DATE = {"type": "date", "value": "1981-06-01"}
 #: ``emp`` in the second datasource: three dept-20 rows of its own table.

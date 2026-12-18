@@ -525,6 +525,17 @@ class DeprecatedInputWarning(SlayerWarning):
         return f"{self.old} is deprecated and will be removed in SLayer {self.removal}; use {self.new} instead"
 
 
+class IgnoredArgumentWarning(SlayerWarning):
+    """A call's ``argument`` that does not apply to it, ignored; ``reason`` says why."""
+
+    kind: Literal["ignored_argument"] = "ignored_argument"
+    argument: str
+    reason: str
+
+    def human_message(self) -> str:
+        return f"the argument {self.argument!r} was ignored: {self.reason}"
+
+
 class NameCollisionWarning(SlayerWarning):
     """Stored dataset ``dataset`` holds ``names`` in one ``namespace``, differing only in case; each resolves only when
     spelled exactly (or double-quoted)."""
@@ -794,6 +805,7 @@ AnySlayerWarning = Annotated[
         WholeListWarning,
         DeprecatedInputWarning,
         DeprecatedSpellingWarning,
+        IgnoredArgumentWarning,
         NameCollisionWarning,
         GraphQLNameWarning,
         BuiltinAggregationCaseWarning,

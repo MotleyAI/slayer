@@ -421,13 +421,13 @@ class TestRunByNameRefine:
 
     @pytest.mark.parametrize("query", [
         {"population": "orders", "metrics": ["count(orders.*)"]},
-        [{"name": "a", "population": "orders", "dimensions": ["orders.region"]}, {"population": "a", "dimensions": ["orders.region"]}],
+        [{"name": "a", "population": "orders", "dimensions": ["orders.region"]}, {"population": "a", "dimensions": ["a.region"]}],
     ], ids=["object", "list"])
     async def test_refine_with_non_name_is_ignored(self, refine_server, query: Any) -> None:
         refined = json.loads(await _call(refine_server, query=query, refine={"dimensions": ["orders.region"]},
                                          format="json"))
         plain = json.loads(await _call(refine_server, query=query, format="json"))
-        assert refined["data"] == plain
+        assert refined["data"] == (plain["data"] if isinstance(plain, dict) else plain)
         assert [w["kind"] for w in refined["warnings"]] == ["ignored_argument"]
         assert "refine" in json.dumps(refined["warnings"])
 

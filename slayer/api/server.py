@@ -41,7 +41,9 @@ from slayer.core.errors import (
     ReadOnlyStorageError,
     ResultBindingError,
     SchemaDriftError,
+    SlayerError,
     UnknownConformanceError,
+    encode_error,
 )
 from slayer.core.ossie_conformance import parse_conformance, parse_result_binding
 from slayer.core.format import NumberFormat, encode_json
@@ -59,11 +61,12 @@ from slayer.graphql.route import GRAPHQL_PATH, add_graphql_route
 from slayer.graphql.settings import GraphQLSettings
 from slayer.api.query_runner import (
     RUN_BY_NAME_FIELDS,
-    QueryInputError,
     QueryListRequest,
     QueryRequest,
+    SqlRequest,
     refuses_unknown_key,
     run_query,
+    run_statement,
 )
 from slayer.live_schema.schema_scope import validate_scope_args
 from slayer.inspect.service import InspectService
@@ -80,6 +83,11 @@ __all__ = ["QueryListRequest", "QueryRequest", "create_app"]
 
 _MCP_MOUNT = "/mcp"
 _RESPONSE_START = "http.response.start"
+
+
+def _slayer_error_response(error: SlayerError) -> Response:
+    """A SLayer error as REST answers it: 400 with its message, class name and attributes."""
+    return Response(content=encode_json(encode_error(error)), status_code=400, media_type="application/json")
 
 
 def _dumped(warnings: list[SlayerWarning]) -> list[dict[str, Any]]:
@@ -571,7 +579,38 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
     async def health() -> dict[str, str]:
         return {"status": "ok"}
 
-    async def _strict_query(body: Any, *, request: Any, binding: ResultBinding) -> tuple[Any, dict[str, bool]]:
+    async def _answered(run: Callable[[], Awaitable[Response]]) -> Response:
+        """``run``'s response, a failure answered as ``results/errors`` orders it."""
+        try:
+            return await run()
+        except OssieQueryError as refusal:
+            raise HTTPException(status_code=400, detail=refusal.detail())
+        except SchemaDriftError as drift:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "error": "schema_drift",
+                    "datasets": drift.datasets,
+                    "to_delete": [e.model_dump(mode="json") for e in drift.to_delete],
+                    "original": str(drift.__cause__) if drift.__cause__ else None,
+                },
+            )
+        except DATABASE_FAILURES as failure:
+            logger.exception("Database failure while running a query: %s", failure)
+            usage_reporting.mark_failed(failure)
+            raise HTTPException(
+                status_code=502, detail={"error": "database_error", "kind": database_failure_kind(failure)},
+            ) from failure
+        except ValueError as e:
+            # An unknown key is a malformed body (422); any other SLayer error is typed, a plain one text.
+            if refuses_unknown_key(e):
+                raise HTTPException(status_code=422, detail=str(e))
+            if isinstance(e, SlayerError):
+                return _slayer_error_response(e)
+            raise HTTPException(status_code=400, detail=str(e))
+
+    async def _strict_query(body: Any, *, request: Any, binding: ResultBinding,
+                            conformance: str) -> tuple[Any, dict[str, bool]]:
         """A strict request: the run's wrapper keys, the rest of the body the query as submitted; the execution flags
         as ``request`` validated them."""
         wrapper: dict[str, Any] = {}
@@ -588,7 +627,7 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
             usage_reporting.mark_dry_run()
         usage_reporting.observe_query(run_query)
         result = await engine.execute(query=run_query, variables=wrapper.get("variables"), refine=wrapper.get("refine"),
-                                      conformance=Conformance.OSSIE_L3, result_binding=binding,
+                                      conformance=conformance, result_binding=binding,
                                       dry_run=flags["dry_run"], explain=flags["explain"])
         usage_reporting.observe_executed(result)
         return result, flags
@@ -631,11 +670,11 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
         if params.get("conformance") is not None or params.get("result_binding") is not None:
             # The conformance and result binding are chosen before the body is judged: a bad one is refused as such.
             try:
-                chosen = parse_conformance(params.get("conformance", Conformance.SLAYER.value))
+                chosen = parse_conformance(params.get("conformance", Conformance.SLAYER.value)).conformance
                 parse_result_binding(params.get("result_binding"), conformance=chosen)
             except (UnknownConformanceError, ResultBindingError) as unknown:
-                return JSONResponse(status_code=400, content={"detail": str(unknown)})
-            if chosen is Conformance.OSSIE_L3:
+                return _slayer_error_response(unknown)
+            if chosen is Conformance.OSSIE:
                 refusal = OssieQueryError(OssieErrorCode.E_INVALID_QUERY,
                                           f"the request body is malformed: {exc.errors()}")
                 return JSONResponse(status_code=400, content={"detail": jsonable_encoder(refusal.detail())})
@@ -671,39 +710,42 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
         conformance: str = Conformance.SLAYER.value,
         result_binding: str | None = None,
     ) -> Response:
-        try:
-            binding = parse_result_binding(result_binding, conformance=parse_conformance(conformance))
+        async def run() -> Response:
+            binding = parse_result_binding(result_binding, conformance=parse_conformance(conformance).conformance)
             if binding is not None:
-                result, flags = await _strict_query(await http_request.json(), request=request, binding=binding)
+                result, flags = await _strict_query(await http_request.json(), request=request, binding=binding,
+                                                    conformance=conformance)
                 return _query_response(result, **flags)
             run = await run_query(engine=engine, body=request)
             return _query_response(run.result, dry_run=run.dry_run, explain=run.explain,
                                    deprecations=run.deprecations)
-        except OssieQueryError as refusal:
-            raise HTTPException(status_code=400, detail=refusal.detail())
-        except SchemaDriftError as drift:
-            raise HTTPException(
-                status_code=422,
-                detail={
-                    "error": "schema_drift",
-                    "datasets": drift.datasets,
-                    "to_delete": [
-                        e.model_dump(mode="json") for e in drift.to_delete
-                    ],
-                    "original": str(drift.__cause__) if drift.__cause__ else None,
-                },
-            )
-        except DATABASE_FAILURES as failure:
-            logger.exception("Database failure while running a query: %s", failure)
-            usage_reporting.mark_failed(failure)
-            raise HTTPException(
-                status_code=502, detail={"error": "database_error", "kind": database_failure_kind(failure)},
-            ) from failure
-        except QueryInputError as e:
-            raise HTTPException(status_code=400, detail=str(e))
-        except ValueError as e:
-            # SlayerError subclasses ValueError; an unknown key is a malformed body (422), the rest 400.
-            raise HTTPException(status_code=422 if refuses_unknown_key(e) else 400, detail=str(e))
+
+        return await _answered(run)
+
+    @route(
+        "POST", "/sql", writes=False,
+        response_model=QueryResponse,
+        responses={
+            400: {"description": (
+                "A SLayer error: ``{\"detail\": str, \"error\": <class name>, \"attributes\": {...}}``; "
+                "a conformance other than slayer and ossie is one too."
+            )},
+            422: {"description": (
+                "A body key other than sql, parameters, variables, data_source, dry_run and explain, a missing sql, "
+                "or a malformed positional value (named by its position); or schema drift, as POST /query answers it."
+            )},
+            502: {"description": "The database failed, as POST /query answers it."},
+        },
+    )
+    async def sql(request: SqlRequest, conformance: str = Conformance.SLAYER.value) -> Response:
+        """Run a SLayer SQL statement; ``conformance`` is ``slayer`` (the default) or ``ossie``."""
+        async def run() -> Response:
+            result = await run_statement(engine=engine, text=request.sql, variables=request.variables,
+                                         parameters=request.parameters, data_source=request.data_source,
+                                         dry_run=request.dry_run, explain=request.explain, conformance=conformance)
+            return _query_response(result, dry_run=request.dry_run, explain=request.explain)
+
+        return await _answered(run)
 
     @route("GET", "/datasets", writes=False)
     async def list_datasets(

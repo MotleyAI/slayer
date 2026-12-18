@@ -8,7 +8,7 @@ query asks for the extension explicitly, so SLayer offers a separate **strict bi
 Ossie's exact behaviour. One exception to the superset: a query giving two entries one alias is refused under
 `conformance="slayer"`, whose results are keyed by name (`DuplicateMetricNameError`); the strict binding answers it.
 
-Select it with `conformance="ossie-l3"` beside the query, never inside it. The default is `"slayer"`. For SLayer's
+Select it with `conformance="ossie"` beside the query, never inside it. The default is `"slayer"`. For SLayer's
 compliance across Ossie's layers, see [Ossie compliance](ossie-compliance.md). The strict binding does not follow the vendored
 revision in the cases that page lists as planned.
 
@@ -16,15 +16,16 @@ revision in the cases that page lists as planned.
 
 | Surface | How |
 |---|---|
-| Python engine | `engine.execute(query, conformance="ossie-l3", result_binding="sql")` (and `execute_sync`) |
+| Python engine | `engine.execute(query, conformance="ossie", result_binding="sql")` (and `execute_sync`) |
 | Python client | `client.query(...)`, `query_sync`, `sql`, `sql_sync`, `explain`, `explain_sync` take `conformance` and `result_binding` |
-| REST | `POST /query?conformance=ossie-l3&result_binding=sql`; the body is the query, beside the run wrappers `variables`, `dry_run`, `explain`, `name` and `refine` |
+| REST | `POST /query?conformance=ossie&result_binding=sql`; the body is the query, beside the run wrappers `variables`, `dry_run`, `explain`, `name` and `refine` |
 | MCP | the `query` tool's `conformance` and `result_binding` arguments |
-| CLI | `slayer query '<json>' --conformance ossie-l3 --result-binding sql` |
+| CLI | `slayer query '<json>' --conformance ossie --result-binding sql` |
 
 `result_binding` picks how the result names its columns ([Results](#results)): `json` (the default) or `sql`. It is
 refused under `conformance="slayer"`, and any other value of either argument is refused before the query is read.
-The value `ossie-l3` names no Ossie version: it tracks the newest Layer 3 version SLayer supports.
+The value `ossie` names no Ossie version: it tracks the newest Layer 3 version SLayer supports. Its earlier spelling
+`ossie-l3` is still read as `ossie`, with a deprecation warning.
 
 ## The query
 

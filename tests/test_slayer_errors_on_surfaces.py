@@ -80,8 +80,9 @@ def rest(scott_base: Path) -> Iterator[TestClient]:
 
 
 async def _local_error(base: Path, text: str, **kwargs: Any) -> BaseException:
+    client = SlayerClient(storage=open_store(base))
     with pytest.raises(SlayerError) as raised:
-        await SlayerClient(storage=open_store(base)).execute_slayer_sql(text, **kwargs)
+        await client.execute_slayer_sql(text, **kwargs)
     return raised.value
 
 
@@ -229,8 +230,9 @@ async def test_every_slayer_sql_error_round_trips(scott_base: Path, monkeypatch:
 async def test_a_typed_error_over_http(scott_base: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     local = await _local_error(scott_base, MEASURE_MISUSE)
     routed(monkeypatch, create_app(storage=open_store(scott_base)))
+    client = SlayerClient(url="http://testserver")
     with pytest.raises(MeasureTypeError) as remote:
-        await SlayerClient(url="http://testserver").execute_slayer_sql(MEASURE_MISUSE)
+        await client.execute_slayer_sql(MEASURE_MISUSE)
     assert public(remote.value) == public(local)
 
 
@@ -241,8 +243,9 @@ def test_an_unknown_class(monkeypatch: pytest.MonkeyPatch) -> None:
     transport = httpx.MockTransport(answer)
     real = httpx.Client
     monkeypatch.setattr(httpx, "Client", lambda *_a, **_k: real(transport=transport, base_url="http://testserver"))
+    client = SlayerClient(url="http://testserver")
     with pytest.raises(SlayerError) as raised:
-        SlayerClient(url="http://testserver").execute_slayer_sql_sync("SELECT 1 AS n")
+        client.execute_slayer_sql_sync("SELECT 1 AS n")
     assert type(raised.value) is SlayerError
     assert str(raised.value) == "it failed"
 
@@ -262,8 +265,9 @@ async def test_a_native_query_error_over_http(scott_base: Path, monkeypatch: pyt
 
 async def test_a_strict_refusal_is_still_an_ossie_query_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     routed(monkeypatch, create_app(storage=await retail_store(tmp_path)))
+    client = SlayerClient(url="http://testserver")
     with pytest.raises(OssieQueryError) as raised:
-        await SlayerClient(url="http://testserver").query({"metrics": ["orders.no_such_metric"]}, conformance="ossie")
+        await client.query({"metrics": ["orders.no_such_metric"]}, conformance="ossie")
     assert raised.value.code == "E_NAME_NOT_FOUND"
 
 
@@ -296,6 +300,7 @@ async def test_a_native_query_error_on_mcp_and_the_cli(scott_base: Path) -> None
 
 def test_syntax_errors_keep_their_class_on_the_client(scott_base: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     routed(monkeypatch, create_app(storage=open_store(scott_base)))
+    client = SlayerClient(url="http://testserver")
     with pytest.raises(SlayerSqlSyntaxError) as raised:
-        SlayerClient(url="http://testserver").execute_slayer_sql_sync("SELECT FROM WHERE")
+        client.execute_slayer_sql_sync("SELECT FROM WHERE")
     assert raised.value.position == 7

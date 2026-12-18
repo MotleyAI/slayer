@@ -22,7 +22,7 @@ from tests._ossie_l3_binding_fixtures import json_columns_and_rows, retail_store
 from tests._saved_query_refinement_fixtures import build_refine_storage
 from tests._slayer_sql_fixtures import seal_database
 from tests._slayer_sql_surfaces import (
-    BARE, BY_DEPT, COUNT, HIRED_AFTER, MEASURE_MISUSE, OTHER_DS, SCOTT_DS, TYPED_DATE,
+    BARE, BY_DEPT, COUNT, HIRED_AFTER, MEASURE_MISUSE, OTHER_DS, SCOTT_DS, TYPED_DATE, VARIABLE_FORMS,
     assert_ignored, assert_not_truncated, assert_one_deprecation, assert_truncated, ignored, limits_rows_to,
     open_store, scott_store, spy_statements, thirty_rows_store,
 )
@@ -82,9 +82,9 @@ async def test_a_statement_runs(server: Any, fmt: str) -> None:
     assert [float(r[1]) for r in rows] == [8750, 10875, 9400]
 
 
-async def test_parameters_and_variables(server: Any) -> None:
-    rows, _ = await _json(server, sql="SELECT AGG(emp_count) AS n FROM scott_model.emp WHERE deptno = $1 AND job <> '{j}'",
-                          parameters=[10], variables={"j": "CLERK"})
+@pytest.mark.parametrize(("text", "variables"), VARIABLE_FORMS)
+async def test_parameters_and_variables(server: Any, text: str, variables: dict[str, Any]) -> None:
+    rows, _ = await _json(server, sql=text, parameters=[10], variables=variables)
     assert rows == [{"n": 2}]
 
 
@@ -244,10 +244,12 @@ async def test_a_name_two_datasources_share(tmp_path: Path) -> None:
         assert [list(r.values()) for r in native] == [[count]], data_source
         rows, _ = await _json(server, sql=statement, data_source=data_source)
         assert rows == [{"n": count}], data_source
-    for arguments in ({"query": EMP_COUNT}, {"sql": statement}):
-        text = await _error(server, **arguments)
-        assert SCOTT_DS in text
-        assert OTHER_DS in text
+    native = await _error(server, query=EMP_COUNT)
+    assert SCOTT_DS in native
+    assert OTHER_DS in native
+    relation = await _error(server, sql=statement)
+    assert "scott_model.emp" in relation
+    assert f"{OTHER_DS}.emp" in relation
 
 
 # --------------------------------------------------------------------------- #
@@ -290,7 +292,7 @@ async def test_tool_schema_exposes_only_the_unified_arguments(server: Any) -> No
 @pytest.mark.parametrize("query", [
     pytest.param({"population": "orders", "metrics": ["count(orders.*)"]}, id="object"),
     pytest.param([{"name": "a", "population": "orders", "dimensions": ["orders.region"]},
-                  {"population": "a", "dimensions": ["orders.region"]}], id="list"),
+                  {"population": "a", "dimensions": ["a.region"]}], id="list"),
 ])
 async def test_refine_with_a_query_object_is_ignored(tmp_path: Path, query: Any) -> None:
     server = create_mcp_server(storage=await build_refine_storage(str(tmp_path)), _seed_help=False)
@@ -360,6 +362,9 @@ async def test_a_statement_without_a_limit(thirty: Any, monkeypatch: pytest.Monk
 @pytest.mark.parametrize("fmt", FORMATS)
 async def test_the_truncation_notice_names_limit_in_every_format(thirty: Any, fmt: str) -> None:
     text = await _text(thirty, sql="SELECT id FROM t ORDER BY id", format=fmt)
+    if fmt == "json":
+        assert_truncated(json.loads(text)["warnings"], rows=20)
+        return
     assert "showing first 20 rows" in text
     assert "LIMIT" in text
 

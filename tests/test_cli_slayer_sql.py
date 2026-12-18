@@ -12,7 +12,7 @@ import pytest
 from tests._cli_inprocess import CliResult, run_cli_in_process
 from tests._ossie_l3_binding_fixtures import retail_store
 from tests._slayer_sql_surfaces import (
-    BY_DEPT, COUNT, HIRED_AFTER, MEASURE_MISUSE, OTHER_DS, PARAMETERS_AND_VARIABLES, SCOTT_DS, TYPED_DATE, names_ossie,
+    BY_DEPT, COUNT, HIRED_AFTER, MEASURE_MISUSE, OTHER_DS, SCOTT_DS, TYPED_DATE, VARIABLE_FORMS, names_ossie,
     scott_store, spy_statements, store_dir,
 )
 
@@ -76,12 +76,14 @@ def test_standard_input_is_read_whole(scott_base: Path) -> None:
     assert _n(cli(scott_base, "--sql", "-", "--format", "json", stdin=text)) == 14
 
 
-def test_parameters_variables_and_a_datasource(two_base: Path) -> None:
-    base = ["--sql", PARAMETERS_AND_VARIABLES, "--parameters", "[10]", "--variables", "j=CLERK", "--format", "json"]
+@pytest.mark.parametrize(("text", "variables"), VARIABLE_FORMS)
+def test_parameters_variables_and_a_datasource(two_base: Path, text: str, variables: dict[str, object]) -> None:
+    pairs = [arg for name, value in variables.items() for arg in ("--variables", f"{name}={value}")]
+    base = ["--sql", text, "--parameters", "[10]", *pairs, "--format", "json"]
     assert _n(cli(two_base, *base, "--data-source", SCOTT_DS)) == 2
     line = _one_error_line(cli(two_base, *base))
-    assert SCOTT_DS in line
-    assert OTHER_DS in line
+    assert "scott_model.emp" in line
+    assert f"{OTHER_DS}.emp" in line
 
 
 def test_variables_json_applies_to_a_statement(scott_base: Path) -> None:

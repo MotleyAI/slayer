@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import datetime
 import inspect
+import json
 from collections.abc import Iterator
 from decimal import Decimal
 from pathlib import Path
@@ -22,8 +23,8 @@ from tests._graphql_fixtures import build_unreachable
 from tests._ossie_l3_binding_fixtures import routed
 from tests._slayer_sql_fixtures import seal_database
 from tests._slayer_sql_surfaces import (
-    BARE, BY_DEPT, COUNT, HIRED_AFTER, PARAMETERS_AND_VARIABLES, PAYROLL, SCOTT_DS, TYPED_DATE, assert_one_deprecation,
-    names_ossie, open_store, scott_store, spy_statements,
+    BARE, BY_DEPT, COUNT, HIRED_AFTER, PARAMETERS_AND_VARIABLES, PAYROLL, SCOTT_DS, TYPED_DATE, VARIABLE_FORMS, VARIABLES,
+    assert_one_deprecation, names_ossie, open_store, scott_store, spy_statements,
 )
 
 PLUS_TWO = datetime.timezone(datetime.timedelta(hours=2))
@@ -58,8 +59,10 @@ def test_a_statement_runs(rest: TestClient) -> None:
     assert body.get("sql") is None
 
 
-def test_parameters_variables_a_datasource_and_a_dry_run(rest: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    body = {"sql": PARAMETERS_AND_VARIABLES, "parameters": [10], "variables": {"j": "CLERK"}, "data_source": SCOTT_DS}
+@pytest.mark.parametrize(("text", "variables"), VARIABLE_FORMS)
+def test_parameters_variables_a_datasource_and_a_dry_run(rest: TestClient, monkeypatch: pytest.MonkeyPatch, text: str,
+                                                          variables: dict[str, Any]) -> None:
+    body = {"sql": text, "parameters": [10], "variables": variables, "data_source": SCOTT_DS}
     answered = rest.post("/sql", json=body)
     assert answered.status_code == 200, answered.text
     assert answered.json()["data"] == [{"n": 2}]
@@ -80,14 +83,14 @@ def test_explain_returns_the_plan(rest: TestClient) -> None:
 
 def test_the_statement_runs_through_the_engine_entry_point(rest: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     calls = spy_statements(monkeypatch)
-    response = rest.post("/sql", json={"sql": PARAMETERS_AND_VARIABLES, "parameters": [10], "variables": {"j": "CLERK"},
+    response = rest.post("/sql", json={"sql": PARAMETERS_AND_VARIABLES, "parameters": [10], "variables": VARIABLES,
                                        "data_source": SCOTT_DS})
     assert response.status_code == 200, response.text
     assert len(calls) == 1
     call = calls[0]
     assert call["text"] == PARAMETERS_AND_VARIABLES
     assert (list(call["parameters"]), call["data_source"]) == ([10], SCOTT_DS)
-    assert (call.get("variables") or {}) == {"j": "CLERK"}
+    assert (call.get("variables") or {}) == VARIABLES
 
 
 def test_the_strict_conformance(rest: TestClient) -> None:
@@ -166,10 +169,10 @@ def test_a_typed_value_keeps_its_type(rest: TestClient) -> None:
     response = rest.post("/sql", json={"sql": "SELECT $1 AS d, $2 AS x", "parameters": [
         TYPED_DATE, {"type": "decimal", "value": "12345678901234.5678"}]})
     assert response.status_code == 200, response.text
-    [row] = response.json()["data"]
+    [row] = json.loads(response.text, parse_float=Decimal)["data"]
     assert str(row["d"]).startswith("1981-06-01")
     assert "12345678901234.5678" in response.text
-    assert Decimal(str(row["x"])) == Decimal("12345678901234.5678")
+    assert row["x"] == Decimal("12345678901234.5678")
 
 
 def test_zoned_values(rest: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -255,12 +258,13 @@ async def test_the_remote_client_writes_typed_values(scott_base: Path, monkeypat
         assert [type(v) for v in call["parameters"]] == [type(v) for v in values]
 
 
-async def test_the_client_passes_every_argument(scott_base: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(("text", "variables"), VARIABLE_FORMS)
+async def test_the_client_passes_every_argument(scott_base: Path, monkeypatch: pytest.MonkeyPatch, text: str,
+                                                variables: dict[str, Any]) -> None:
     storage = open_store(scott_base)
     routed(monkeypatch, create_app(storage=storage))
     for client in (SlayerClient(storage=storage), SlayerClient(url="http://testserver")):
-        response = await client.execute_slayer_sql(PARAMETERS_AND_VARIABLES, {"j": "CLERK"}, parameters=[10],
-                                                   data_source=SCOTT_DS)
+        response = await client.execute_slayer_sql(text, variables, parameters=[10], data_source=SCOTT_DS)
         assert response.data == [{"n": 2}]
         dry = await client.execute_slayer_sql(COUNT, dry_run=True)
         assert dry.sql

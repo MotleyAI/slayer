@@ -19,7 +19,7 @@ generated SQL on a dry run or explain), and a failure SHALL take `POST /query`'s
 - **THEN** the response is 200 with `columns` `["deptno", "s"]` and the three department rows in `data`
 
 #### Scenario: Parameters, variables, a datasource and a dry run
-- **WHEN** `{"sql": "SELECT AGG(emp_count) AS n FROM emp WHERE deptno = $1 AND job <> '{j}'", "parameters": [10], "variables": {"j": "CLERK"}, "data_source": "<ds>"}` is posted to `/sql`, `<ds>` the datasource of `scott_model`, then the same with `"dry_run": true`
+- **WHEN** `{"sql": "SELECT AGG(emp_count) AS n FROM emp WHERE deptno = $1 AND sal > {s}", "parameters": [10], "variables": {"s": 1500}, "data_source": "<ds>"}` is posted to `/sql`, `<ds>` the datasource of `scott_model`, then the same with `"dry_run": true`
 - **THEN** the first answers `n` = `2` and no `sql`, the second the generated SQL and no rows
 
 #### Scenario: The strict conformance

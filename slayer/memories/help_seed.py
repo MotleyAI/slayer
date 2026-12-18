@@ -35,6 +35,7 @@ _DESCRIPTIONS: dict[str, str] = {
     "time": "Read when a query filters or buckets by time: time-point forms, date_range and look-back, running totals from the start.",
     "relationships": "Read when a query uses another dataset's fields: dotted paths, choosing the root, joined aggregates, broadcast vs associate, anti-joins.",
     "queries": "Read when one query object is not enough: query shapes, stages and their column names, raw rows, variables, debugging.",
+    "sql": "Read before passing a SLayer SQL statement as `sql`: when to prefer it, {name} variables and $N / ? parameters, typed parameter values, conformance, DESCRIBE, the row cap.",
 }
 
 #: Former built-in topic ids. Seeding deletes them from warm stores so retired

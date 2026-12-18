@@ -180,10 +180,11 @@ def pre_2_0_datatype(value: str, *, db_type: Optional[str] = None) -> DataType |
 
 
 class Conformance(StrEnum):
-    """The rules a query runs under: SLayer's own language, or the strict Ossie Layer 3 binding."""
+    """The rules a query or statement runs under: SLayer's own language, or strict Ossie (Layer 3 for a native query,
+    Layer 2 for a SLayer SQL statement)."""
 
     SLAYER = "slayer"
-    OSSIE_L3 = "ossie-l3"
+    OSSIE = "ossie"
 
 
 class ResultBinding(StrEnum):
@@ -191,13 +192,6 @@ class ResultBinding(StrEnum):
 
     JSON = "json"
     SQL = "sql"
-
-
-class SqlConformance(StrEnum):
-    """The rules a SLayer SQL statement runs under: SLayer's superset, or Ossie Layer 2 only."""
-
-    SLAYER = "slayer"
-    OSSIE_L2 = "ossie-l2"
 
 
 class TimeGranularity(StrEnum):
