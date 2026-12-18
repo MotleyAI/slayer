@@ -2,25 +2,25 @@
 
 All in `tests/test_ci_workflows.py` unless named. They read the workflow YAML; none needs a network or a database.
 
-- [ ] 1.1 `ci.yml`'s triggers are exactly `push` (branches `[main]`) and `pull_request`; verify the test passes
+- [x] 1.1 `ci.yml`'s triggers are exactly `push` (branches `[main]`) and `pull_request`; verify the test passes
       today (it pins what must not change).
-- [ ] 1.2 `lint`, `type-check` and `bigquery-gate` each need `tiers` and carry exactly the guard of design.md
+- [x] 1.2 `lint`, `type-check` and `bigquery-gate` each need `tiers` and carry exactly the guard of design.md
       decision 10; verify the test fails before the workflow change.
-- [ ] 1.3 The guard contains `!cancelled()` and `needs.tiers.outputs.recorded != 'true'`, and `bigquery-example`
+- [x] 1.3 The guard contains `!cancelled()` and `needs.tiers.outputs.recorded != 'true'`, and `bigquery-example`
       needs `bigquery-gate` with no status function (`STATUS_FUNCTIONS`) in its condition; verify the guard part
       fails before the workflow change.
-- [ ] 1.4 Every `ci.yml` job is classified: always-run (`tiers`, `tree-tested`), push-guarded (the guard), or
+- [x] 1.4 Every `ci.yml` job is classified: always-run (`tiers`, `tree-tested`), push-guarded (the guard), or
       tier-gated (needs `tiers` and its condition reads a `needs.tiers.outputs.*` value or a tier job's result, or
       it needs only push-guarded or tier-gated jobs and has no status function). An unclassified job fails; verify
       the test fails today on `lint`, `type-check`, `sqlglot-latest` and `bigquery-gate`.
-- [ ] 1.5 `sqlglot-latest` is not a job of `ci.yml`. In `nightly.yml` it needs `changes`; its condition names
+- [x] 1.5 `sqlglot-latest` is not a job of `ci.yml`. In `nightly.yml` it needs `changes`; its condition names
       `schedule`, `workflow_dispatch` and `needs.changes.outputs.sqlglot-latest`; one step upgrades `sqlglot[c]`
       with no version bound; its pytest command runs `tests/test_dev2394_agg_shapes.py` and
       `tests/test_dev2394_validity.py`; the `changes` job declares the `sqlglot-latest` output. Verify it fails
       before the workflow change. The job carries no `nightly` marker, so it stays out of `NIGHTLY_GROUPS`.
-- [ ] 1.6 The `gate sqlglot-latest` line of the `changes` script watches each path of design.md decision 12, and
+- [x] 1.6 The `gate sqlglot-latest` line of the `changes` script watches each path of design.md decision 12, and
       each of those paths exists in the repository; verify it fails before the workflow change.
-- [ ] 1.7 In `tests/test_ossie_schema_drift.py`, `test_ci_runs_the_agg_shape_tests_on_the_newest_sqlglot` loads
+- [x] 1.7 In `tests/test_ossie_schema_drift.py`, `test_ci_runs_the_agg_shape_tests_on_the_newest_sqlglot` loads
       `nightly.yml` instead of `ci.yml`, name and assertions unchanged (design.md decision 13); verify it fails
       before the workflow change.
 
