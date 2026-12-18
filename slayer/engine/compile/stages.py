@@ -158,7 +158,6 @@ from slayer.ir.planned import (
     SemiJoinFilter,
     SemiJoinHop,
     SlotId,
-    SrcFilterRewrite,
     TrailingWindowProducerKernel,
     TransformLayer,
     ValueSlot,
@@ -1063,9 +1062,7 @@ def _trailing_window_kernel(
         "Windowed producer is missing its window duration or bucket slot; "
         "synthesis and planning disagree."
     )
-    src_where_ids, src_rewrites = _plan_src_row_filters(
-        producer_plan=producer_plan,
-    )
+    src_where_ids = _plan_src_row_filters(producer_plan=producer_plan)
     attached = _row_attach_fields(producer_plan)
     # first/last rank the interval rows by the same closure-judged key plain first/last would.
     ranking_time_key = (
@@ -1086,7 +1083,6 @@ def _trailing_window_kernel(
         window_granularity=bucket_slot.key.granularity,
         bucket_slot_id=bucket_sid,
         src_where_filter_ids=src_where_ids,
-        src_filter_rewrites=src_rewrites,
         ranking_time_key=ranking_time_key,
         picked_params=picked_params,
     )
@@ -1307,8 +1303,7 @@ def _shifted_frame(
     *, prebound: PreboundQuery, filter_typings: Sequence[ConjunctTyping], spine_upper: Optional[BoundFilter],
 ) -> _ShiftedFrame:
     """Every date range and field mask of the population (any stratum), with the spine frame's upper bound."""
-    out = [bf for idx, bf, ct in _population_filters(prebound, filter_typings)
-           if idx < prebound.n_date_range or ct.typing == MaskTyping.FIELD]
+    out = [bf for _idx, bf, ct in _population_filters(prebound, filter_typings) if ct.typing == MaskTyping.FIELD]
     return _ShiftedFrame(filters=out, spine_upper=spine_upper)
 
 
@@ -3348,7 +3343,7 @@ def _association_inline_filters(
     row."""
     return _joined_row_filters(
         base_filters=base_filters, target_path=target_path, root_dataset=root_dataset,
-        datasets_by_name=datasets_by_name, host_dataset=host_dataset, bundle=bundle, joins=lambda _cj: True,
+        datasets_by_name=datasets_by_name, host_dataset=host_dataset, bundle=bundle, reads_plan_rows=lambda _cj: True,
     )
 
 
@@ -3386,10 +3381,10 @@ def _joined_row_filters(
     *, base_filters: List[Tuple[BoundFilter, Optional[str]]],
     target_path: Tuple[str, ...], root_dataset: SlayerDataset,
     datasets_by_name: Dict[str, SlayerDataset], host_dataset: SlayerDataset,
-    bundle: ResolvedSourceBundle, joins: Callable[[ValueKey], bool],
+    bundle: ResolvedSourceBundle, reads_plan_rows: Callable[[ValueKey], bool],
 ) -> Tuple[List[BoundFilter], List[str], List[SemiJoinFilter]]:
     """Route each ROW conjunct: attributable → inline re-rooted; one crossing a product hop → an existence test, as
-    every producer's (Axiom 3.1); one reading rows the plan ``joins`` → inline on those rows, its text kept for the
+    every producer's (Axiom 3.1); one reading rows the plan joins (``reads_plan_rows``) → inline on those rows, its text kept for the
     informational entry; else an existence test."""
     inherited: List[BoundFilter] = []
     restricted_texts: List[str] = []
@@ -3407,7 +3402,7 @@ def _joined_row_filters(
             inherited.append(inh)
             continue
         assert pushed is not None
-        if not joins(cj) or _crosses_product_hop(cj, root=root_dataset, datasets_by_name=datasets_by_name):
+        if not reads_plan_rows(cj) or _crosses_product_hop(cj, root=root_dataset, datasets_by_name=datasets_by_name):
             pushes.append(pushed)
             continue
         inherited.append(bound_filter_from_key(reroot_from_root(
@@ -3954,7 +3949,7 @@ def _windowed_outer_kernel(
     cell_time = substitute_value_keys(bucket, substitutions)
     bucket_sid = next(s.id for s in outer_plan.row_slots if s.key == cell_time)
     # Over the operand's own cells the row filters restricted each constituent's supply already.
-    src_ids, rewrites = ([], []) if drives else _plan_src_row_filters(producer_plan=outer_plan)
+    src_ids = [] if drives else _plan_src_row_filters(producer_plan=outer_plan)
     # The endpoints' columns put the host's time buckets last; each outer key (an operand column) follows its host key.
     pairs = sorted(zip(host_keys, ordered_outer), key=lambda p: isinstance(p[0], TimeTruncKey))
     endpoints = None if context.own_window_cells else _window_endpoints(
@@ -3962,7 +3957,7 @@ def _windowed_outer_kernel(
     )
     return TrailingWindowProducerKernel(
         window_raw=window_raw, window_parts=parse_window_duration(window_raw), window_granularity=bucket.granularity,
-        bucket_slot_id=bucket_sid, src_where_filter_ids=src_ids, src_filter_rewrites=rewrites,
+        bucket_slot_id=bucket_sid, src_where_filter_ids=src_ids,
         # Over an aggregate a pick ranks by its explicit key, else the active bucket.
         ranking_time_key=(ranking_key or cell_time) if ranked else None,
         picked_params=picked_params,
@@ -4221,7 +4216,7 @@ def _cells_filters(
         filters, _, semi_joins = _joined_row_filters(
             base_filters=rest, target_path=(), root_dataset=cells_host, datasets_by_name=datasets,
             host_dataset=cells_host, bundle=bundle,
-            joins=lambda cj: _reads_rows(cj, rows=rows, root=cells_host, datasets=datasets),
+            reads_plan_rows=lambda cj: _reads_rows(cj, rows=rows, root=cells_host, datasets=datasets),
         )
     filters = [*(bf for bf, _ in [*on_spine, *across]), *filters]
     if witnesses:
@@ -6659,8 +6654,9 @@ def _frame_bound_fields(*, grain: Optional[List[SlotId]], registry) -> List[Valu
 def _plan_src_row_filters(
     *,
     producer_plan: PlannedQuery,
-) -> "Tuple[List[str], List[SrcFilterRewrite]]":
-    """Partition the producer's field masks for a windowed metric's ``_src`` scope into ``(where_filter_ids, src_filter_rewrites)`` by frame-bound membership (row restrictions exempt)."""
+) -> List[str]:
+    """The ids of the producer's field masks a windowed metric's ``_src`` scope applies: frame bounds dropped, row
+    restrictions kept."""
     time_cols = frozenset(producer_plan.frame_bound_fields)
     slots_by_id = {
         s.id: s
@@ -6672,21 +6668,12 @@ def _plan_src_row_filters(
     }
     restricted = list(dict.fromkeys(m.slot_id for m in producer_plan.masks if m.row_restriction))
     where_ids: List[str] = list(restricted)
-    rewrites: List[SrcFilterRewrite] = []
     for m in producer_plan.masks:
         if m.typing != MaskTyping.FIELD or m.slot_id in restricted:
             continue
-        key = slots_by_id[m.slot_id].key
-        residual = strip_frame_bounds(key=key, time_fields=time_cols)
-        if residual is None:
-            continue  # wholly a frame bound
-        where_ids.append(m.slot_id)
-        if residual is not key:
-            rewrites.append(SrcFilterRewrite(
-                filter_id=m.slot_id,
-                expression=BoundExpr(value_key=residual),
-            ))
-    return where_ids, rewrites
+        if strip_frame_bounds(key=slots_by_id[m.slot_id].key, time_fields=time_cols) is not None:
+            where_ids.append(m.slot_id)
+    return where_ids
 
 
 def _bucket_slots(slots: List[ValueSlot]):

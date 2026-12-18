@@ -200,15 +200,6 @@ class ProjectionColumn(BaseModel):
     description: Optional[str] = None
 
 
-class SrcFilterRewrite(BaseModel):
-    """A ROW filter whose CTE-local form keeps only its population half (frame bounds dropped)."""
-
-    model_config = ConfigDict(arbitrary_types_allowed=True)
-
-    filter_id: BoundFilterId
-    expression: BoundExpr
-
-
 class RankedGrainMember(BaseModel):
     """A grain member in both coordinate systems; one list so PARTITION BY and the join-back can't drift."""
 
@@ -465,7 +456,6 @@ class TrailingWindowProducerKernel(BaseModel):
     bucket_slot_id: SlotId
     #: ROW filters inherited into ``_src`` — frame bounds excluded.
     src_where_filter_ids: List[BoundFilterId] = Field(default_factory=list)
-    src_filter_rewrites: List["SrcFilterRewrite"] = Field(default_factory=list)
     #: Set for a windowed ``first``/``last``: the field ``_src`` ranks by within
     #: the interval (``_w_rank``); the outer picks rank 1 per bucket.
     ranking_time_key: Optional[ValueKey] = None

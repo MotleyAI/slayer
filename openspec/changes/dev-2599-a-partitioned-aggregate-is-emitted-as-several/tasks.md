@@ -56,6 +56,8 @@ cases needing one (1.6) use a fixture of their own and leave the shop seed untou
   `windowed_frame`, `_axis_frame`); `_plan_src_row_filters` recognises frame bounds by `strip_frame_bounds` alone.
   `PreboundQuery.n_date_range` stays for the query's own bind product. Verify 1.7 and 1.10 pass and no reference to
   the removed names remains.
+- [x] 2.3 Remove `SrcFilterRewrite`, `TrailingWindowProducerKernel.src_filter_rewrites` and `_effective_src_filters`;
+  `_plan_src_row_filters` returns the `_src` filter ids alone.
 
 ## 3. Sharing sees final bodies
 
