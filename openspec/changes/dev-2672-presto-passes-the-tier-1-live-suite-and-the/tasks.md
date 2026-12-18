@@ -66,7 +66,8 @@ Calibration (from the plan's probe; design.md › Probe outcomes):
 ## 4. Implementation: Presto connections
 
 - [ ] 4.1 PyHive cell readers (`slayer/sql/dialects/_presto_cells.py`) wired through `result_readers`; verify 2.2's
-      reader tests and the live typed-cell and list tests pass
+      reader tests and the live typed-cell and list tests pass, `test_array_agg_same_value` and
+      `test_decimals_are_exact` included
 - [ ] 4.2 Statement timeout through the pooled connection's own `session_props`, restored after the call; verify the
       live timeout tests pass, sync and async
 - [ ] 4.3 `poll_interval` ≤ 0.05 s in `build_engine`; verify the warm-statement test
@@ -84,7 +85,9 @@ Calibration (from the plan's probe; design.md › Probe outcomes):
 - [ ] 5.2 Docs: Presto in `docs/database-support.md`'s Tier-1 table (Docker example "—") and every Tier-2 claim about
       it removed; the portable-library table (`regexp_count` ✓); the time-of-day section (millisecond); a Presto
       limits section (sub-millisecond literals refused, millisecond epoch and time of day, table comments only from
-      connectors with `$properties`, `OFFSET` emulated); `docs/configuration/datasources.md` first-class table; the
-      compliance page (ten databases, Presto counts); verify the docs checks pass
+      connectors with `$properties`, `OFFSET` emulated, a decimal result past 38 digits of precision fails with
+      Presto's overflow error rather than losing fractional digits as on Trino); `docs/configuration/datasources.md`
+      first-class table; the compliance page (Presto in each per-database Layer 1, 2 and 3 row, Layer 1 counts
+      228 / 1 / 0, Layer 2 counts 62 / 0 / 0); verify the docs checks pass
 - [ ] 5.3 Run the Presto suite and the gate on Presto live; verify both green, then run the local test scope, ruff,
       basedpyright and `la-arch-check`

@@ -19,8 +19,8 @@ translations, driver-cell readers and connection behaviour. Closing it makes Pre
   logical values; a statement timeout through the `query_max_run_time` session property; a short PyHive poll interval;
   Trino's name equality; views listed as views; the connection's catalog as the current catalog; column comments from
   `information_schema.columns` and table comments from the connector's `"<table>$properties"` table.
-- The Ossie gate runs on Presto: a Presto provider, every declaration stating a Presto cell, the nightly and weekly
-  matrix, the compliance page listing ten Tier-1 databases.
+- The Ossie gate runs on Presto: a Presto provider, every declaration stating a Presto cell, the nightly matrix, the
+  compliance page listing ten Tier-1 databases.
 - `integration-presto.yml` runs the suite nightly on main and by hand, never per pull request, failing on an
   environment skip.
 - Docs: Presto in the Tier-1 tables (no Docker example), its per-function limits stated, every Tier-2 claim about it

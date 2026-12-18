@@ -29,6 +29,17 @@ Presto-family check takes; Presto's own suite is a three-test smoke file.
 - **PyHive**: `Connection` hands its `session_props` dict to each cursor it opens; the default `poll_interval` of 1 s
   makes `SELECT 1` take 1–2 s (0.07–0.14 s at 0.05 s).
 
+### Re-probe after merging `origin/main` (18 Dec 2026)
+
+- **Ossie gate** on Presto (sized JVM, the 0.3.0 corpus): 793 pass, 4 skipped, 5 fail — the same five Layer 1 rows as
+  above. Every row main added passes: GREATEST/LEAST NULL propagation, true division and rounding, the exact-aggregates
+  case and the new fixtures. Appendix A.7 holds with the sized JVM.
+- **Family suite**: `test_decimals_are_exact` passes on Presto and Trino; `test_array_agg_same_value` passes on Trino
+  and fails on Presto only on list cells as JSON text (decision 15).
+- **Decimal overflow**: a decimal result whose precision would pass 38 digits fails on Presto with `Decimal overflow`
+  (`NUMERIC_VALUE_OUT_OF_RANGE`), where Trino cuts fractional digits; `queries/exact-decimals` already lets an overflow
+  reach the caller, so only the docs state it.
+
 ## Goals / Non-Goals
 
 **Goals:** one definition of every Presto-family live check; Presto passing it and the Ossie gate; each Presto-only
@@ -90,6 +101,9 @@ positions are not `OFFSET` and stay as they are).
 18. **rejected (codex)**: remove the `pull_request` branches of `integration-presto.yml`'s concurrency block — the
     nightly Oracle and Spark workflows share that block; `SLAYER_REQUIRE_LIVE_ENV=1` is already part of the plan.
 19. **DST on Trino and Presto** (user): a skipped or repeated wall-clock time reads by the engine's own rule, as on BigQuery, Snowflake and SQL Server; Trino reads a repeated time as its earlier occurrence (probe, 14 Dec 2026), where DuckDB reads the later.
+20. **Merge of `origin/main`** (user): the gate delta is rebuilt on main's two rewritten requirements (Presto in the
+    Tier-1 list, "all ten" in the Layer 2 and Layer 3 claim scenarios, the exact-aggregates case in the Presto
+    scenario); main's ARRAY_AGG and exact-decimal live checks move into the family suite, running on both engines.
 
 ## Risks / Trade-offs
 
