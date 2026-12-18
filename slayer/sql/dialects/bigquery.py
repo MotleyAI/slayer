@@ -35,7 +35,7 @@ from slayer.sql.dialects.base import (
     DEFAULT_DECIMAL_PRECISION,
     NativeFn,
     COMPARISON_NODES,
-    LIST_ELEMENT,
+    fresh_name,
     LIST_POSITION,
     LIST_VALUE,
     ListRelation,
@@ -93,7 +93,6 @@ _NUMERIC = exp.DataType.build("NUMERIC", dialect="bigquery")
 _BIGNUMERIC_DIGITS = 38
 
 
-_ELEMENT, _WANTED, _OFFSET = LIST_ELEMENT, "__slayer_w", "__slayer_o"
 
 
 def _over_elements(values: Expression, name: str) -> exp.Select:
@@ -465,8 +464,9 @@ class BigqueryDialect(DottedAliasManglingMixin, SqlDialect):
 
     def build_list_set(self, values: Expression, element: Optional[DataType]) -> Expression:
         """A NULL list is stored as ``[]`` and reads as it."""
-        e = exp.column(_ELEMENT)
-        rows = _over_elements(values, _ELEMENT).distinct().where(is_not_null(e)).order_by(e.copy())
+        name = fresh_name("e", values)
+        e = exp.column(name)
+        rows = _over_elements(values, name).distinct().where(is_not_null(e)).order_by(e.copy())
         return exp.Array(expressions=[rows])
 
     def build_list_key(self, values: Expression) -> Expression:
@@ -474,16 +474,19 @@ class BigqueryDialect(DottedAliasManglingMixin, SqlDialect):
         return anon("TO_JSON_STRING", values)
 
     def list_contains(self, values: Expression, value: Expression) -> Expression:
-        return exp.Exists(this=_over_elements(values, _ELEMENT).where(
-            exp.EQ(this=exp.column(_ELEMENT), expression=operand_copy(value))))
+        name = fresh_name("e", values, value)
+        return exp.Exists(this=_over_elements(values, name).where(
+            exp.EQ(this=exp.column(name), expression=operand_copy(value))))
 
     def list_overlaps(self, values: Expression, other: Expression) -> Expression:
-        return exp.Exists(this=_over_elements(values, _ELEMENT).where(
-            exp.In(this=exp.column(_ELEMENT), unnest=exp.Unnest(expressions=[other.copy()]))))
+        name = fresh_name("e", values, other)
+        return exp.Exists(this=_over_elements(values, name).where(
+            exp.In(this=exp.column(name), unnest=exp.Unnest(expressions=[other.copy()]))))
 
     def list_contains_all(self, values: Expression, other: Expression) -> Expression:
-        missing = _over_elements(other, _WANTED).where(exp.and_(
-            is_not_null(exp.column(_WANTED)), exp.Not(this=self.list_contains(values, exp.column(_WANTED)))))
+        wanted = fresh_name("w", values, other)
+        missing = _over_elements(other, wanted).where(exp.and_(
+            is_not_null(exp.column(wanted)), exp.Not(this=self.list_contains(values, exp.column(wanted)))))
         return exp.Not(this=exp.Exists(this=missing))
 
     def list_relation(
@@ -491,15 +494,16 @@ class BigqueryDialect(DottedAliasManglingMixin, SqlDialect):
         positioned: bool = False,
     ) -> ListRelation:
         """``UNNEST`` of a ``STRUCT<value[, position]>`` array, so the element reads as ``alias.value``."""
-        element_ref = exp.column(_ELEMENT)
+        element_name, offset = fresh_name("e", values), fresh_name("o", values)
+        element_ref = exp.column(element_name)
         elements = exp.Unnest(
-            expressions=[values.copy()], alias=exp.TableAlias(columns=[exp.to_identifier(_ELEMENT)]),
-            offset=exp.to_identifier(_OFFSET) if positioned else None,
+            expressions=[values.copy()], alias=exp.TableAlias(columns=[exp.to_identifier(element_name)]),
+            offset=exp.to_identifier(offset) if positioned else None,
         )
         rows = exp.Select(kind="STRUCT").select(exp.alias_(element_ref, LIST_VALUE)).from_(elements).where(
             is_not_null(element_ref))
         if positioned:
-            rows = rows.select(exp.alias_(exp.column(_OFFSET), LIST_POSITION))
+            rows = rows.select(exp.alias_(exp.column(offset), LIST_POSITION))
         return ListRelation(relation=exp.Unnest(
             expressions=[exp.Array(expressions=[rows])], alias=exp.TableAlias(columns=[alias.copy()]),
         ))

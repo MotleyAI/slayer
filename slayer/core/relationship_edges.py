@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, ModelWrapValidatorHandler, model_val
 
 from slayer.core.enums import RelationshipCardinality, JoinType, invert_cardinality
 from slayer.core.errors import QueryExtensionError
-from slayer.core.relationship_walker import OrientedRelationship, canonical_token, orient_relationship
+from slayer.core.relationship_walker import OrientedRelationship, declared_token, orient_relationship
 from slayer.core import vocabulary
 from slayer.core.names import check_name
 from slayer.core.models import (
@@ -214,7 +214,7 @@ class EdgeMerge:
             _check_relationship_keys(dataset_name=source.name, fields=source.fields, relationships=[new])
         self.datasets[source.name] = source.model_copy(update={"relationships": [*source.relationships, new]})
         edge = orient_relationship(relationship=new, declaring=self.datasets[source.name], other=target, from_dataset=source.name)
-        return ExtensionEdge(edge=edge, token=canonical_token(edge))
+        return ExtensionEdge(edge=edge, token=declared_token(edge))
 
     def _check_new_name(self, name: str, *, label: str) -> None:
         if name in self._edge_names or name in self._local_names:
@@ -242,7 +242,7 @@ class EdgeMerge:
         edge = orient_relationship(
             relationship=relationship, declaring=self.datasets[declaring], other=self.datasets.get(relationship.to), from_dataset=from_dataset,
         )
-        return ExtensionEdge(edge=edge, token=token or canonical_token(edge))
+        return ExtensionEdge(edge=edge, token=token or declared_token(edge))
 
 
 def _relationships_to(dataset: SlayerDataset, target: str) -> list[DatasetRelationship]:

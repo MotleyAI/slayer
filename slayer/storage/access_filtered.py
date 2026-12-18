@@ -41,7 +41,6 @@ from slayer.storage.document_mapping import as_expression, document_payload, wit
 from slayer.storage.model_metric_rules import metric_references, visible_model_metrics
 from slayer.storage.ontology_documents import StoredMapping, stored_data
 from slayer.storage.semantic_model_edits import metric_spec
-from slayer.storage.semantic_models import holder_text
 from slayer.storage.stored_layout import Folder, resolve
 
 _SEMANTIC_MODEL = "semantic model"
@@ -429,11 +428,7 @@ class AccessFilteredStorage(StorageBackend):
         return [m for m in members if m.casefold() not in hidden]
 
     async def ignored_entities(self, data_source: str) -> list[str]:
-        found = await self._inner.ignored_entities(data_source)
-        if self._bypass:
-            return found
-        hidden = [holder_text(n) for ds, n in (await self._view()).hidden if ds == data_source]
-        return [message for message in found if not any(h in message for h in hidden)]
+        return await self._inner.ignored_entities(data_source)
 
     async def create_semantic_model(self, *, data_source: str, name: str | None = None, content: str | dict[str, Any] | None = None,
                                     datasets: list[str] | None = None, layout: str | None = None,

@@ -64,6 +64,7 @@ from slayer.core.errors import (
 from slayer.core.granularity import CustomGranularity, Granularity, nests_into, unknown_granularity_message
 from slayer.core.window_duration import parse_window_duration
 from slayer.core.keys import (
+    Hop,
     Phase,
     filters_rows,
     is_row_leaf,
@@ -126,6 +127,7 @@ from slayer.core.keys import (
     unit_word,
     value_type,
     source_anchor_path,
+    operands_grain,
     transform_operand_grain,
     walk_value_keys,
     list_set_key,
@@ -336,7 +338,8 @@ def row_refs_off_grain(cj: ValueKey, dim_keys: frozenset) -> List[ValueKey]:
             blockers.append(k)
             return
         if isinstance(k, TransformKey):
-            _walk(k.input)  # partition/time keys are transform machinery, not refs
+            for o in k.operands:  # partition/time keys are transform machinery, not refs
+                _walk(o)
             return
         if is_transform(k):
             return  # its keys and operands are judged against its operand grain
@@ -962,7 +965,7 @@ def check_computed_dimension(*, name, bound, distinct_dimension_values, location
     transforms = [k for k in all_keys if isinstance(k, TransformKey)]
     for tk in transforms:
         inner_aggs = [
-            k for k in walk_value_keys(tk.input) if isinstance(k, AggregateKey)
+            k for o in tk.operands for k in walk_value_keys(o) if isinstance(k, AggregateKey)
         ]
         # Two permanent type rules (closure-axiom typed residue), not deferrals.
         if not inner_aggs:
@@ -1133,7 +1136,10 @@ def _unrelated_read_remedy(field: ValueKey, *, ref: str, population: SlayerDatas
     aggregate = f"Aggregate it, e.g. max({ref})."
     if not isinstance(field, (FieldKey, FieldSqlKey)):
         return aggregate
-    flat = peek_dataset_field(dataset=population, name="__".join((*field_path(field), field_leaf(field))))
+    path = field_path(field)
+    if any(isinstance(t, Hop) for t in path):
+        return aggregate
+    flat = peek_dataset_field(dataset=population, name="__".join((*map(display_token, path), field_leaf(field))))
     if flat is None:
         return aggregate
     return f"Read the population's field {flat.name!r}, or aggregate it, e.g. max({ref})."
@@ -2436,7 +2442,7 @@ def _time_search_children(key: ValueKey) -> List[ValueKey]:
                 v, (AggregateKey, TransformKey, WindowKey, ArithmeticKey, ScalarCallKey, CastKey))],
         ]
     if isinstance(key, TransformKey):
-        return [key.input]
+        return list(key.operands)
     if isinstance(key, WindowKey):
         return list(key.children())
     if isinstance(key, ArithmeticKey):
@@ -2507,7 +2513,8 @@ def _first_row_leaf(key: ValueKey, *, exempt: frozenset) -> Optional[ValueKey]:
     """First row-level leaf of ``key`` (a transform: of its input) not in
     ``exempt``, or None. Aggregates and nested transforms are opaque."""
     if isinstance(key, TransformKey):
-        return _first_opaque_row_leaf(key.input, exempt=exempt)
+        return next((leaf for o in key.operands if (leaf := _first_opaque_row_leaf(o, exempt=exempt)) is not None),
+                    None)
     return _first_opaque_row_leaf(key, exempt=exempt)
 
 
@@ -2614,9 +2621,7 @@ def check_transform_partition_keys_in_operand_grain(
         for k in walk_value_keys(root):
             if not (isinstance(k, TransformKey) and k.op in RANK_FAMILY_TRANSFORMS):
                 continue
-            operand = transform_operand_grain(
-                k.input, query_grain=query_grain, active_bucket=active_bucket,
-            )
+            operand = operands_grain(k.operands, query_grain=query_grain, active_bucket=active_bucket)
             for pk in k.partition_keys:
                 if witness(pk, operand) is None:
                     continue
@@ -2658,7 +2663,7 @@ def _check_window_operands(k: WindowKey, *, grain: Grain, root: Optional[str], w
 def _window_operand_display(c: ValueKey, *, root: Optional[str]) -> str:
     """``c`` spelled from its anchor, else qualified by the query root."""
     if isinstance(c, (FieldKey, FieldSqlKey)) and c.anchor is not None:
-        return ".".join((*c.anchor, field_leaf(c)))
+        return ".".join((*map(display_token, c.anchor), field_leaf(c)))
     if root is not None and isinstance(c, (FieldKey, FieldSqlKey)) and not c.path:
         return f"{root}.{dotted_key_display(c)}"
     return dotted_key_display(c)

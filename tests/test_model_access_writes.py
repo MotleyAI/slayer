@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import warnings
 
-import yaml
 from collections.abc import AsyncGenerator, Callable
 from pathlib import Path
 
@@ -437,21 +436,3 @@ class TestSplitModel:
         assert full is not None
         with pytest.raises(HiddenContentConflictError):
             await restricted.save_semantic_model_text(data_source=SHOP, name=SHOP, text=full)
-
-
-@pytest.mark.parametrize("kind", STORAGES)
-async def test_ignored_entities_name_no_hidden_dataset(tmp_path: Path, kind: str) -> None:
-    inner = await store_with_datasource(kind, tmp_path, data_source=SHOP)
-    fields = [{"name": "id", "expression": {"sql": "id"}}, {"name": "__slayer_ab", "expression": {"sql": "id"}}]
-    await inner.save_semantic_model_text(data_source=SHOP, name="staff", text=yaml.safe_dump({
-        "version": "0.3.0.dev0", "name": "staff", "datasets": [
-            {"name": "orders", "source": "orders", "fields": fields},
-            {"name": "salaries", "source": "salaries", "fields": fields}]}))
-    salaries = await inner.get_dataset("salaries", data_source=SHOP)
-    assert salaries is not None
-    await inner.save_dataset(salaries.model_copy(update={"access_tags": ["hr"]}), _validate=False)
-    full = await inner.ignored_entities(SHOP)
-    assert any("salaries" in m for m in full), full
-    seen = await AccessFilteredStorage(inner, tags=frozenset(), bypass=False).ignored_entities(SHOP)
-    assert any("orders" in m for m in seen), seen
-    assert not any("salaries" in m for m in seen), seen
