@@ -1,52 +1,70 @@
-# Auto-Ingestion: From Database to Datasets
+# Ingestion: from database to datasets
 
-Defining a semantic layer manually — writing out every dimension, metric, and relationship — is tedious and error-prone, especially for schemas with dozens of tables and FK relationships. SLayer's auto-ingestion removes that cold-start friction: point it at a database, and it generates a complete set of datasets ready to query.
+In this tutorial you turn a database's tables into datasets with one command. Then you look at what it wrote and
+query across three tables. [Auto-Ingestion](../../concepts/ingestion.md) explains what ingestion writes and why.
 
-## What auto-ingestion does
+## 1. Ingest the demo database
 
-Given a datasource configuration, `engine.ingest(ds)` (or `engine.ingest_sync(ds)`) introspects the database schema and produces one `SlayerDataset` per table, complete with:
+This command builds the demo database, connects it as the datasource `jaffle_shop`, and ingests it.
 
-- **Dimensions** for every column
-- **Metrics** generated from column types (see rules below)
-- **Relationships** derived from the table's own foreign key constraints (one `DatasetRelationship` per FK)
+```bash
+slayer datasources create demo --ingest
+```
 
-No join-related SQL is baked into the datasets — relationships are resolved dynamically at query time via the [relationship graph](../05_relationships/relationships.md).
+You see one line per table:
 
-## FK graph discovery
+```text
+Created datasource 'jaffle_shop' (duckdb).
+Created: customers (2 fields)
+Created: items (3 fields)
+Created: loyalty_accounts (5 fields)
+Created: orders (9 fields)
+...
+```
 
-The first step is reading the FK constraints: each one means "this table has a foreign key pointing to that table," and each becomes a relationship even when the FKs form a cycle.
+For your own database, pass its connection URL instead of `demo`. The demo also adds metrics and descriptions, which
+ingestion leaves to you.
 
-## Relationship generation
+## 2. Look at a dataset
 
-Each table's own FK relationships become `DatasetRelationship` objects — one per FK. For example, `items` gets these relationships:
+Each foreign key became a relationship. `items` holds keys to `orders` and `products`.
 
-| Target | Source column | Target column |
-|--------|--------------|---------------|
-| orders | `order_id` | `id` |
-| products | `sku` | `sku` |
+```bash
+slayer datasets show items
+```
 
-That's it — only the table's own FKs. Tables reachable via multiple hops (e.g. `items → orders → customers`) are **not** stored in the relationships list. Instead, SLayer walks the relationship graph at query time: each intermediate dataset declares its own direct relationships, so the path `orders → customers → regions` is resolved by following `orders.relationships` to `customers`, then `customers.relationships` to `regions`.
+Part of the output:
 
-Diamond relationships — where the same table is reachable via multiple FK paths — are disambiguated by the path notation in the query. `customers.regions.name` and `warehouses.regions.name` each walk a different chain and produce distinct table aliases (`customers__regions` vs `warehouses__regions`). See the [relationships post](../05_relationships/relationships.md) for details on diamond relationships and how to recombine them.
+```yaml
+name: items
+sql_table: items
+fields:
+- name: id
+  datatype: String
+  primary_key: true
+- name: order_id
+  datatype: String
+- name: sku
+  datatype: String
+relationships:
+- to: orders
+  from_columns:
+  - order_id
+  to_columns:
+  - id
+  cardinality: many_to_one
+- to: products
+  from_columns:
+  - sku
+  to_columns:
+  - sku
+  cardinality: many_to_one
+```
 
-## Dimension and metric generation
+## 3. Query across three tables
 
-For each table, SLayer generates dimensions and metrics from the table's own columns only. Columns from joined tables are **not** stored as dimension objects — they are resolved at query time via dot syntax (e.g., `orders.customers.name`).
-
-The metric generation rules:
-
-| Column type | Metrics generated |
-|------------|-------------------|
-| Any table | `count(<dataset>.*)` always available (no explicit metric needed) |
-| Numeric, non-ID | One metric per column (e.g., `{name: "amount", sql: "amount"}`). Aggregate at query time: `sum(orders.amount)`, `avg(orders.amount)`, etc. |
-| Non-numeric, non-ID | One metric per column. Use `count_distinct(customers.name)` at query time. |
-| ID / FK columns | No metrics (skipped) |
-
-A column is considered an ID if its name is `id` or ends with `_id`, `_key`, `_pk`, or `_fk`.
-
-## Querying auto-ingested datasets
-
-Once ingested, datasets are queried like any other. Joined dimensions use dot syntax to walk the relationship graph:
+`items` has no key to `customers`, but `orders` has. The name `orders.customers.name` follows both relationships.
+Run it with `slayer query '<query>'`, or ask your agent to send it through the MCP `query` tool.
 
 ```json
 {
@@ -54,14 +72,30 @@ Once ingested, datasets are queried like any other. Joined dimensions use dot sy
   "metrics": ["count(items.*)"],
   "dimensions": ["orders.customers.name"],
   "order": [{"field": "items._count", "direction": "desc"}],
-  "limit": 5
+  "limit": 3
 }
 ```
 
-Result keys are the references as written: `orders.customers.name`, `items._count`.
+| orders.customers.name | items._count |
+|-----------------------|--------------|
+| Rhonda Gomez | 1000 |
+| Theodore Anderson | 990 |
+| Joshua Wells | 980 |
 
----
+## 4. Run it again
 
-See the [companion notebook](auto_ingest_nb.ipynb) for runnable code demonstrating auto-ingestion end to end.
+Run ingestion again whenever the database changes. It adds new tables and columns, and keeps your edits.
 
-> **Tip:** When running a long-lived REST or MCP server, you can re-run the same idempotent ingestion every boot with `slayer serve --ingest-on-startup` / `slayer mcp --ingest-on-startup` — useful for YAML-drop datasource workflows. See [Ingesting at Startup](../../concepts/ingestion.md#ingesting-at-startup).
+```bash
+slayer ingest --datasource jaffle_shop
+```
+
+Nothing changed in the demo database, so the command prints nothing.
+
+## Next
+
+- [Auto-Ingestion](../../concepts/ingestion.md): what ingestion writes, how to choose tables and schemas, and
+  how to ingest each time the server starts.
+- [Datasets](../../concepts/datasets.md): add the metrics and descriptions your agent needs.
+- [Relationships](../05_relationships/relationships.md): more ways to follow relationships in a query.
+- [The companion notebook](auto_ingest_nb.ipynb) runs these steps in Python.

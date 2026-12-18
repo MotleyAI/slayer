@@ -1,11 +1,10 @@
-# Exporting to OSI (Ossie)
+# Export to Ossie
 
-`slayer export-osi` writes the datasets of one datasource as an [Ossie](https://github.com/apache/ossie) document.
-Ossie, also called OSI, is an open format for semantic models, so other tools can read what you built in SLayer. It
-is the reverse of [importing Ossie documents](osi_import.md).
+Export your datasets as an [Ossie](https://github.com/apache/ossie) document, and other tools can read what you built
+in SLayer. Ossie, also called OSI, is the open standard for semantic models.
 
-You run it to share your datasets with another tool, or to keep them as a file. You get one YAML or JSON file, and a
-report of anything Ossie cannot hold.
+One command writes the datasets of one datasource to one YAML or JSON file. It also reports anything Ossie cannot
+hold. To bring the file back, [import it](osi_import.md).
 
 ```bash
 slayer export-osi --datasource jaffle_shop --out jaffle_shop.osi.yaml
@@ -97,12 +96,15 @@ slayer export-osi --mapping flights_mapping --datasource flights --out flights.m
 
 ### Check a round trip
 
-`slayer ossie-roundtrip` shows what SLayer keeps of a document: it imports the file and exports it again. Your own
-storage is not touched.
+`slayer ossie-roundtrip` imports a document and exports it again, without touching your storage. Compare the two files
+to see what SLayer keeps.
 
 ```bash
 slayer ossie-roundtrip shop.osi.yaml returned.osi.yaml
+diff shop.osi.yaml returned.osi.yaml
 ```
+
+For the document on [Import from Ossie](osi_import.md), `diff` prints nothing: the file comes back unchanged.
 
 ## How SLayer maps to Ossie
 
@@ -116,7 +118,7 @@ slayer ossie-roundtrip shop.osi.yaml returned.osi.yaml
 | A field | A field whose expression reads the source's columns. |
 | A field's `filter` | `CASE WHEN <filter> THEN <value> END`. |
 | `primary_key`, `unique` | `primary_key`, `unique_keys`. |
-| A relationship | A relationship. A many-to-one one has no `cardinality`. Others have `OneToMany` or `OneToOne`. |
+| A relationship | A relationship. A many-to-one relationship has no `cardinality` key. Others get `OneToMany` or `OneToOne`. |
 | A metric on one dataset | A metric on that dataset, in standard SQL: `count_distinct(id)` becomes `COUNT(DISTINCT id)`. |
 | A metric over several datasets | A model-scoped metric, such as `AGG(orders.revenue) / COUNT(DISTINCT customers.id)`. |
 | `label`, `description`, `ai_context` | `display_name`, `description`, `ai_context`. |
@@ -182,6 +184,6 @@ Each line names an entity, what happened and a workaround.
 
 ## See also
 
-- [Importing Ossie documents](osi_import.md): the reverse.
+- [Import from Ossie](osi_import.md): the reverse.
 - [Semantic models](../concepts/semantic-models.md): how SLayer stores Ossie documents.
 - [CLI reference](../reference/cli.md#slayer-export-osi).

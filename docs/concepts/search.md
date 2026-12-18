@@ -1,4 +1,4 @@
-# Semantic search
+# Search
 
 Search finds the datasets, fields, metrics and memories that match a question or a list of names. It tells an agent
 what to query before it writes the query.
@@ -27,7 +27,7 @@ The `help.*` hits are SLayer's built-in help. It is saved as [memories](memories
 - **Datasources** and **datasets**, by name and description.
 - **Fields**, by name, description and [sample values](#sample-value-cache).
 - **Metrics** and **custom aggregations** saved on a dataset.
-- **Memories**: notes and example queries an agent saved, found by their text and by the names they are tagged with.
+- **Memories**: notes and example queries an agent saved, found by their text and by the names they are linked to.
 
 Hidden datasets and hidden fields never appear.
 
@@ -37,7 +37,7 @@ Your agent gives search one or more of these. With more than one, search merges 
 
 - A **question** in plain words: "store revenue". Search matches it against names, descriptions and memory text.
 - **Entities**, the names the agent plans to use: `orders.order_total`. Search returns those entities and the memories
-  tagged with them.
+  linked to them.
 - A draft **query**. Search takes the names out of it and searches with them as entities.
 
 ## Examples
@@ -56,7 +56,7 @@ Your agent passes the names its query will use, and gets the notes saved on them
 
 | kind | id | description |
 |------|----|-------------|
-| memory | `1` | Revenue excludes refunded orders: filter orders.status <> 'refunded'. |
+| memory | `1` | order_total includes tax. Subtract tax_paid for net revenue. |
 | field | `jaffle_shop.orders.order_total` | Final order amount including tax, in dollars. |
 
 A memory hit's `matched_entities` lists the names it was found by.
@@ -101,7 +101,7 @@ Sample values are searchable. Once `stores.name` has its samples, "Brooklyn" fin
 | dataset | `jaffle_shop.orders` |
 | metric | `jaffle_shop.orders.avg_order_value` |
 
-The built-in help is not tagged with any name, so it drops out here.
+The built-in help is not linked to any name, so it drops out here.
 
 ### Get only fields
 
@@ -160,7 +160,7 @@ SLayer does not read samples at ingestion. They appear the first time a field is
 Search ranks hits in up to three ways, then merges the lists into one. A hit found in more than one way gets a
 higher score.
 
-- **By name.** Memories tagged with the entities you pass, ranked by the names they share.
+- **By name.** Memories linked to the entities you pass, ranked by the names they share.
 - **By words.** The words of the question, matched against each entry's text. Common word endings do not matter, so
   "shipped" finds "shipping".
 - **By meaning.** Entries that say the same as the question in other words. This one is [optional](#embeddings).
@@ -168,7 +168,9 @@ higher score.
 A hit's `score` only puts the hits of one response in order, so do not compare scores between responses. Memories
 and entities are ranked side by side, which is why the list mixes them.
 
-## Advanced search
+<a id="advanced-search"></a>
+
+## Optional extras
 
 Both extras below come with `pip install motley-slayer[advanced_search]`.
 
@@ -187,7 +189,7 @@ Without the extra or the key, search ranks by name and words only. It logs a not
 ### Graph filter
 
 `cypher_filter` is an openCypher query over a graph of your datasets, fields, metrics and memories. It returns ids, and
-search ranks only those. This query finds the memories tagged with `orders`:
+search ranks only those. This query finds the memories linked to `orders`:
 
 ```cypher
 MATCH (m:Memory)-[:MENTIONS]->(d:Dataset {id: 'jaffle_shop.orders'})
@@ -210,7 +212,7 @@ The query must be read-only, a single statement, and return one column named `id
 
 | Edge | From → to |
 |------|-----------|
-| `MENTIONS` | A memory → the entities and memories it is tagged with. |
+| `MENTIONS` | A memory → the entities and memories it is linked to. |
 | `CONTAINS` | A datasource → its datasets. A dataset → its fields, metrics and aggregations. |
 | `RELATIONSHIPS` | A dataset → a dataset it joins to. Has a `cardinality`. |
 
@@ -247,9 +249,9 @@ The CLI also takes `--storage`, `--format json` or `text`, and `--debug`.
 
 | Form | Example | Finds |
 |------|---------|-------|
-| `<datasource>.<dataset>.<name>` | `jaffle_shop.orders.order_total` | A field, metric or aggregation, and memories tagged with it. |
-| `<datasource>.<dataset>` | `jaffle_shop.orders` | A dataset, and memories tagged with it. |
-| `<datasource>` | `jaffle_shop` | A datasource, and memories tagged with it. |
+| `<datasource>.<dataset>.<name>` | `jaffle_shop.orders.order_total` | A field, metric or aggregation, and memories linked to it. |
+| `<datasource>.<dataset>` | `jaffle_shop.orders` | A dataset, and memories linked to it. |
+| `<datasource>` | `jaffle_shop` | A datasource, and memories linked to it. |
 | Query-style name | `orders.order_total`, `sum(orders.order_total)` | The same as the full name. |
 | `memory:<id>` | `memory:1` | That memory. |
 | `concept:<Concept>` | `concept:Revenue` | Every field and dataset mapped to that [ontology](ontologies.md) concept. |

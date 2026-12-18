@@ -63,6 +63,11 @@ A filter over two datasets gets `E_CROSS_DATASET_FILTER`. Two filters get `E_DEF
 }
 ```
 
+```text
+OssieQueryError: E_CROSS_DATASET_FILTER: the filter "orders.status = 'completed' AND stores.name <> 'Chicago'"
+reads fields of orders, stores; a filter reads one dataset
+```
+
 ### Columns with the same name
 
 With `result_binding` set to `sql`, a column takes its field's own name, so names can repeat. Rows come back as lists.
@@ -71,8 +76,9 @@ With `result_binding` set to `sql`, a column takes its field's own name, so name
 {"dimensions": ["stores.name", "customers.name"], "metrics": ["orders.order_count"]}
 ```
 
-```json
-{"columns": ["name", "name", "order_count"], "rows": [["Brooklyn", "Abigail Wolf", 193]]}
+```text
+{"columns": ["name", "name", "order_count"],
+ "rows": [["Brooklyn", "Abigail Wolf", 193], ["Brooklyn", "Adam Reynolds", 104], …]}
 ```
 
 ## Run in strict mode
@@ -86,8 +92,8 @@ Strict mode is an option next to the query, never a key inside it. The default i
 | CLI | `slayer query '<json>' --conformance ossie-l3 --result-binding sql` |
 | Python | The `conformance` and `result_binding` arguments. See [Python client](../reference/python-client.md). |
 
-In REST, the body is the query. It can sit next to the run options `variables`, `dry_run`, `explain`, `name` and
-`refine`.
+In REST, the request body is the query. The body may also hold the run options `variables`, `dry_run`, `explain`,
+`name` and `refine`.
 
 ## Reference
 
@@ -185,8 +191,8 @@ A result has one column per entry: dimensions first, then metrics, each in query
 | `json` (default) | The alias, else the whole name, such as `orders.total_amount`. | In `data`, keyed by column name. |
 | `sql` | The alias, else the field's or metric's own name, such as `total_amount`. | In `rows`, as lists in column order. `data` is empty. |
 
-Under `json`, two names that match as written, or after Ossie's rules, get `E_NAME_COLLISION`. Ossie upper-cases a plain name and
-keeps a quoted one as it is, so `foo` and `"FOO"` collide.
+Under `json`, two names that match as written, or after Ossie's rules, get `E_NAME_COLLISION`. Ossie upper-cases a
+plain name and keeps a quoted one as it is, so `foo` and `"FOO"` collide.
 
 Both bindings also return `result_columns`, one entry per column:
 

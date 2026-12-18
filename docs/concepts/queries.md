@@ -58,6 +58,14 @@ An `alias` names a column. You can then use the name in `order`.
 }
 ```
 
+| customers.name | revenue |
+|----------------|---------|
+| Theodore Anderson | $9319.34 |
+| Rhonda Gomez | $9303.37 |
+| Joshua Wells | $9087.15 |
+| Shane Yates | $8971.60 |
+| Angela Huffman | $8393.82 |
+
 ### Count only some rows
 
 All filters in the list must hold. [Filters](filters.md) covers the operators.
@@ -70,9 +78,16 @@ All filters in the list must hold. [Filters](filters.md) covers the operators.
 }
 ```
 
+| stores.name | orders._count |
+|-------------|---------------|
+| Brooklyn | 12893 |
+| Chicago | 1436 |
+| Philadelphia | 12810 |
+| San Francisco | 1241 |
+
 ### Build a metric from other metrics
 
-A metric can use the names of other metrics in the same query. `change` compares each month with the one before;
+A metric can use the names of other metrics in the same query. `change` compares each month with the one before.
 [Expressions](expressions.md) lists the other functions.
 
 ```json
@@ -98,6 +113,11 @@ A metric can use the names of other metrics in the same query. `change` compares
   "metrics": ["count(orders.*)"]
 }
 ```
+
+| size | orders._count |
+|------|---------------|
+| large | 31540 |
+| small | 243625 |
 
 <a id="grouping-by-an-expression-over-an-aggregate"></a>The expression can also use an aggregate, if
 [`partition_by=`](expressions.md#aggregate-at-a-coarser-grain-partition_by) says what to aggregate over. For example,
@@ -196,10 +216,9 @@ A dimension is a string, or an object when it needs a name or a label.
 
 The population is the dataset you count. Each result row is a group of its rows.
 
-Without a `population`, SLayer takes the rows from the metrics, so a value with no data is usually left out. This query lists only
-customers who have tweeted:
+Without a `population`, SLayer takes the rows from the metrics, so a value with no data is usually left out. This
+query lists only customers who have tweeted:
 
-<!-- doc-check: not-a-query -->
 ```json
 {"dimensions": ["customers.name"], "metrics": ["count(tweets.*)"]}
 ```
@@ -256,13 +275,14 @@ A column's name, from its `alias` or its default, works anywhere else in the sam
 | `data` | The rows. Each row maps column names to values. |
 | `columns` | The column names: dimensions, then time dimensions, then metrics, in the order you wrote them. |
 | `row_count` | The number of rows. |
-| `sql` | The SQL that ran. |
+| `sql` | The SQL that ran. Over REST, only with `dry_run`. |
 | `attributes` | Each column's label and format. |
 | `population` | The population used. |
 | `population_inferred` | `true` when SLayer chose the population. |
 | `row_sources` | The datasets the rows came from. |
 | `time_zone` | The query's time zone, or null. |
 | `warnings` | Notes about how SLayer read the query. Each has a `kind`. |
+| `rows`, `result_columns` | Used only by strict [Ossie Layer 3](../interfaces/ossie-layer-3.md) results. Otherwise empty. |
 
 Column names are the same on every database.
 
@@ -308,7 +328,7 @@ The warnings you are most likely to see:
     - <a id="list-fields"></a>[List fields](filters.md#list-fields)
     - <a id="window-functions-in-filters"></a>[Window functions in filters](filters.md#window-functions-in-filters)
     - <a id="variables"></a>[Variables](filters.md#variables)
-    - <a id="variables-passed-as-a-runtime-kwarg"></a>[Variables at run time](filters.md#variables-passed-as-a-runtime-kwarg)
+    - <a id="variables-passed-as-a-runtime-kwarg"></a>[Variables at run time](filters.md#variables-at-run-time)
     - <a id="cross-dataset-metrics"></a>[Cross-dataset metrics](cross-dataset-queries.md#cross-dataset-metrics)
     - <a id="multi-hop-dimensions"></a>[Multi-hop dimensions](cross-dataset-queries.md#multi-hop-dimensions)
     - <a id="choosing-a-root-dataset"></a>[Choosing a root dataset](cross-dataset-queries.md#choosing-a-root-dataset)

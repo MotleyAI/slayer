@@ -49,6 +49,7 @@ fields:
   - {name: is_large, expression: "order_total > 20", datatype: Boolean}
 ```
 
+<!-- doc-check: needs-setup -->
 ```json
 {"dimensions": ["sales.is_large"], "metrics": ["count(sales.*)"]}
 ```
@@ -62,6 +63,7 @@ metrics:
   - {name: aov, expression: "revenue / count(*)", label: Average order value}
 ```
 
+<!-- doc-check: needs-setup -->
 ```json
 {"dimensions": ["sales.status"], "metrics": ["sales.aov"]}
 ```
@@ -77,6 +79,7 @@ relationships:
   - {to: stores, from_columns: [store_id], to_columns: [id], cardinality: many_to_one}
 ```
 
+<!-- doc-check: needs-setup -->
 ```json
 {"dimensions": ["stores.name"], "metrics": ["sales.revenue"]}
 ```
@@ -105,6 +108,7 @@ fields:
   - {name: order_total, datatype: Decimal}
 ```
 
+<!-- doc-check: needs-setup -->
 ```json
 {"metrics": ["count(large_orders.*)"], "variables": {"floor": 50}}
 ```
@@ -124,6 +128,7 @@ source_queries:
       - {metric: "sum(orders.order_total)", alias: revenue}
 ```
 
+<!-- doc-check: needs-setup -->
 ```json
 {"dimensions": ["monthly_revenue.stores__name"], "metrics": ["avg(monthly_revenue.revenue)"]}
 ```
@@ -194,9 +199,9 @@ Datasets are stored inside [semantic models](semantic-models.md).
 ### Field expressions
 
 <a id="derived-fields-referencing-other-fields"></a>An `expression` is SQL for one row. A bare name is a column of the
-table. A dotted name is a field, such as `sales.is_large` or `customers.name`; SLayer joins what it needs.
+table. A dotted name is a field, such as `sales.is_large` or `customers.name`. SLayer joins what it needs.
 
-An expression cannot aggregate; that is what metrics are for. It can use window functions, such as
+An expression cannot aggregate. Use a metric for that. It can use window functions, such as
 `ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY ordered_at)`.
 
 It uses SLayer's [portable functions](references.md#the-portable-function-library), so the same text works on every
@@ -269,7 +274,7 @@ path, such as `customers.customer_count`. A metric shared by a whole [semantic m
 ### Custom aggregations
 
 SLayer has [built-in aggregations](expressions.md#aggregations) such as `sum` and `median`. A dataset can add its
-own, written as a SQL template. `{value}` is the value being aggregated; other `{names}` are parameters.
+own, written as a SQL template. `{value}` is the value being aggregated. Other `{names}` are parameters.
 
 ```yaml
 aggregations:
@@ -318,7 +323,9 @@ how queries use them.
 customer.
 
 SLayer uses it to avoid double counting. Leave it out if you are not sure. SLayer then treats a join as one-to-one
-only when the key on the far side is a primary key or a unique field. To measure it from the data, run `slayer validate-datasets --cardinality`.
+only when the key on the far side is a primary key or a unique field.
+
+To measure the cardinality from the data, run `slayer validate-datasets --cardinality`.
 
 ### Trusted relationships
 
@@ -362,12 +369,12 @@ metric's `expression`.
 | `{? region IN ({regions}) ?}` | An optional condition in `sql`. It is dropped when the variable has no value. |
 | `{{`, `}}` | Literal braces. |
 
-A value comes from the variables passed with the query first, then from the dataset's `query_variables`. A variable is always a
-value, never a column name or SQL.
+A value comes from the variables passed with the query first, then from the dataset's `query_variables`. A variable
+is always a value, never a column name or SQL.
 
 ## Worth knowing
 
-- **A field's `filter` blanks values; it does not remove rows.** Use `filters` on the dataset or the query to drop
+- **A field's `filter` blanks values. It does not remove rows.** Use `filters` on the dataset or the query to drop
   rows.
 - **Dataset `filters` follow the dataset everywhere**, including through relationships.
 - **A bare name means a column in field SQL, and a field in a metric.** To use a field inside a field, write its path:

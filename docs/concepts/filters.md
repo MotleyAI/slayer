@@ -26,7 +26,7 @@ Without the filter, Brooklyn has 132830 orders.
 ## The parts of a filter
 
 - **A condition** compares a field or a metric with a value: `orders.order_total > 20`.
-- **`and`, `or` and `not`** combine conditions. Every entry in the `filters` list must hold.
+- **`and`, `or` and `not`** combine conditions.
 - **A field filter** tests each row. The metrics count only the rows it keeps.
 - **A metric filter** tests each result row, such as `revenue > 5000`. The numbers in the rows it keeps stay the same.
 - **Variables** fill `{placeholders}` with values you pass when the query runs.
@@ -153,8 +153,8 @@ The entries of the `filters` list are joined with `and`.
 
 ### Field vs metric filters
 
-Each condition is one of three kinds, and SLayer applies each kind at the right step. One string can mix kinds: each
-part joined by `and` outside parentheses is sorted on its own. The order of the filters does not matter.
+Each condition is one of three kinds. SLayer applies each kind at its own step, so the order of the filters does not
+matter. In one string, each part joined by `and` outside parentheses can be a different kind.
 
 | Kind | Example | What it does |
 |------|---------|--------------|
@@ -167,11 +167,9 @@ group. Without `partition_by=`, it is taken over each combination of the query's
 
 ### Filtering on computed metrics
 
-A metric filter can name the metric by its alias, `revenue > 5000`, or by its expression,
-`sum(orders.order_total) > 5000`. A [transform](expressions.md#transform-functions) such as `change(revenue)` works
-too, even when it is not in `metrics`.
-
-Metric filters apply after the transforms. Dropping one month does not change the next month's `change`.
+A metric filter names a metric by its alias or by its expression. It can also use a
+[transform](expressions.md#transform-functions) the query does not return. Metric filters apply after the transforms,
+so dropping one month does not change the next month's `change`.
 
 ### Scalar functions in filters
 
@@ -250,9 +248,10 @@ and `}}` for literal braces. Braces around numbers, as in the pattern `'[0-9]{3}
 
 A dataset's own SQL takes variables too. See [Variables in dataset SQL](datasets.md#variables-in-dataset-sql).
 
-#### Variables passed as a runtime kwarg
+#### Variables at run time
 
-You can also pass variables next to the query, when you run it. On the CLI:
+<a id="variables-passed-as-a-runtime-kwarg"></a>You can also pass variables next to the query, when you run it. On the
+CLI:
 
 ```bash
 slayer query @query.json --variables status=refunded --variables min_total=5

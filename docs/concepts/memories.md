@@ -20,6 +20,7 @@ A later search for that field returns the note next to the field itself:
 
 ```text
 $ slayer search --entity orders.order_total --max-results 2
+Resolved input entities: jaffle_shop.orders.order_total
 
 Results (2):
   M 1 (score=0.0164)
@@ -99,6 +100,8 @@ Saving again with the same `id` replaces the memory. Search shows the `descripti
 
 ### From the CLI
 
+Each command prints the memory's id and the full names it stored.
+
 ```bash
 slayer memory save --learning "order_total includes tax." --entities orders.order_total
 slayer memory save --learning "Completed revenue" --query @completed_revenue.json
@@ -143,7 +146,9 @@ It returns the `deleted_id`.
 An id is any non-empty text without `:`, `/`, `?`, `#` or spaces. A number such as `42` and a name such as
 `kb.policy.42` work the same way. Saving with the id `42` replaces memory `42`.
 
-### The canonical entity form
+<a id="the-canonical-entity-form"></a>
+
+### Full names
 
 SLayer stores each linked name in its full form, starting with the datasource.
 
@@ -171,7 +176,7 @@ In a list, a name SLayer cannot find, or that matches more than one field, is an
 - **Deleting a datasource, dataset, metric or memory removes the links to it** from every memory. The note itself stays.
 - **A dataset's `inspect` lists its memories in a Learnings section**, but only memories without a query, and only
   with `compact` off.
-- **Saving with an existing id replaces the memory.** It keeps its first creation time.
+- **A replaced memory keeps its first creation time.**
 - **SLayer ships its own help as memories**, such as `help.intro`. Your agent reads one with `inspect`, with entity
   type `memory`.
 - **In a YAML store, each memory is a Markdown file** in the `memories/` folder. You can read what your agent saved.

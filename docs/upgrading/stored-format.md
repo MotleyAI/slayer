@@ -1,9 +1,10 @@
 # Upgrading to the Ossie stored format
 
 From this release, SLayer stores every dataset as an [Ossie](https://github.com/apache/ossie) document, inside a
-semantic model. Read this page if you have a store from an earlier SLayer 2 release. A new store needs nothing.
+semantic model. Read this page if you have a store from SLayer 1.x or an earlier SLayer 2 release. A new store needs
+nothing.
 
-Your old store keeps working. One command converts it.
+Your old store keeps working. One command converts it. Coming from 1.x? Read [Upgrading to 2.0](2.0.md) first.
 
 ## What to do
 
@@ -106,7 +107,7 @@ Without the key it is `ManyToOne`.
   document's `relationships` list.
 - A relationship that 2.0 or 2.1 wrote still loads. The upgrade stores it with the new key.
 
-In strict Ossie Layer 3 mode (`conformance="ossie-l3"`), a one-to-one relationship can now be followed both ways.
+In strict [Ossie Layer 3](../interfaces/ossie-layer-3.md) mode, a one-to-one relationship can now be followed both ways.
 A query that had one path can then have two, and fails with `E_AMBIGUOUS_PATH`. A many-to-many relationship, or one
 with no cardinality, cannot be followed in that mode. SLayer's own queries are not affected.
 

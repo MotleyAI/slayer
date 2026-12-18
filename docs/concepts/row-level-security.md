@@ -1,4 +1,4 @@
-# Row-Level Security (Forced Filter)
+# Row-level security
 
 !!! info "Build with Python"
     This page is for Python apps that embed SLayer. A server you start with the `slayer` command cannot apply a policy.

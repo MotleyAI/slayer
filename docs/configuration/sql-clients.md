@@ -1,4 +1,4 @@
-# SQL Clients
+# SQL clients
 
 !!! info "Build with Python"
     This page is for Python apps that embed SLayer. A server you start with the `slayer` command uses the default
@@ -7,9 +7,9 @@
 A SQL client is the part of SLayer that talks to your database. It runs the SQL that SLayer writes, and it reads
 table details such as columns and keys. SLayer uses one client per datasource.
 
-The default client connects with the datasource's own credentials. If you embed SLayer in a Python app, you can pass
-your own client instead. Every database call SLayer makes then goes through your
-code, so you can send statements through your own gateway, or log and audit them.
+The default client connects with the datasource's own credentials. A Python app can pass its own client instead.
+Every database call SLayer makes then goes through your code, so you can send statements through your own gateway,
+or log and audit them.
 
 This client prints each statement, then runs it with the default client:
 

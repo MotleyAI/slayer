@@ -1,4 +1,4 @@
-# Python Client
+# Python client
 
 The Python client lets Python code use SLayer. It calls a SLayer server, or runs SLayer inside your own process.
 Either way, you send it a query and get rows back.
@@ -35,7 +35,7 @@ print(df)
 ## Install
 
 ```bash
-pip install motley-slayer[client]
+pip install 'motley-slayer[client]'
 ```
 
 The `client` extra adds httpx for remote mode and pandas for `query_df`. Without it, local mode still works, except
@@ -50,7 +50,7 @@ The `client` extra adds httpx for remote mode and pandas for `query_df`. Without
 
 Local mode works with any store, such as `SQLiteStorage`. See [Storage](../configuration/storage.md).
 
-Two options work in local mode only:
+Two options work in local mode only. In remote mode they raise an error.
 
 - `policy=` limits every query to one tenant's rows. See [Row-level security](../concepts/row-level-security.md).
 - `client_factory=` sends every database call through your own client. See [SQL clients](../configuration/sql-clients.md).
@@ -246,6 +246,35 @@ Storage methods are async. In sync code, wrap them with `run_sync` from `slayer.
 Call `engine.close()` when you are done with an engine over an in-memory SQLite datasource. It frees the memory that
 database holds, and its tables are gone. Without the call, the memory stays in use until Python collects the engine.
 
+### SLayer SQL from Python
+
+The engine also runs [SLayer SQL](../interfaces/slayer-sql.md). Each engine method has a `_sync` twin.
+
+| Function | What it does |
+|----------|--------------|
+| `engine.execute_slayer_sql(text, …)` | Runs a statement. Takes `variables`, `parameters`, `dry_run`, `explain`, `data_source` and `conformance`. |
+| `engine.describe_slayer_sql(text)` | Returns the result columns and their types. Reads no database. |
+| `slayer.lang.to_slayer_sql(query)` | Writes a JSON query, or a query list, as one SLayer SQL statement. |
+
+## OpenTelemetry in your own app
+
+SLayer as a library never turns [OpenTelemetry](opentelemetry.md) on by itself. Set up your OTel providers as usual,
+then call `otel.instrument()`. SLayer sends its traces and metrics through your providers. Your logging setup decides
+what happens to SLayer's log records.
+
+```python
+from slayer import otel
+
+otel.instrument()  # uses your global tracer and meter providers
+otel.instrument(tracer_provider=my_tracer_provider, meter_provider=my_meter_provider, capture_content=True)
+```
+
+| Function | What it does |
+|---|---|
+| `otel.instrument(tracer_provider=None, meter_provider=None, capture_content=False)` | Starts sending spans and metrics. Without providers, it uses the global ones. |
+| `otel.uninstrument()` | Stops sending them. |
+| `otel.is_active()` | Returns `True` while SLayer is instrumented. |
+
 ## Reference
 
 ### Methods
@@ -404,7 +433,6 @@ All are keywords. See [Search](../concepts/search.md) for what each does.
   `get_dataset_sync` fail in local mode without one. Use `list_datasets`, `get_dataset` or the CLI instead.
 - **Local and remote mode return different types from `list_datasets` and `get_dataset`.** Local mode returns names
   and dataset objects. Remote mode returns dicts.
-- **`policy=` and `client_factory=` raise an error in remote mode.**
 
 ## See also
 

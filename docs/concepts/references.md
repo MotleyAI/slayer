@@ -56,6 +56,12 @@ A name can go through related datasets. Each step after the first is a relations
 }
 ```
 
+| stores.regions.name | orders._count |
+|---------------------|---------------|
+| Midwest | 13348 |
+| Northeast | 250968 |
+| West | 10849 |
+
 ### Pick one of two relationships
 
 `loyalty_accounts` joins `customers` twice, as `customer` and as `referrer`. Name the one you want.
@@ -116,6 +122,7 @@ metrics:
 
 Save it with `slayer datasets create completed_orders.yaml`. Queries read it like any other dataset:
 
+<!-- doc-check: needs-setup -->
 ```json
 {
   "dimensions": ["completed_orders.weekday"],
@@ -337,7 +344,7 @@ A path is `$` followed by `.key`, `."quoted key"` and `[n]` steps.
 
 #### Ossie spellings
 
-[Ossie](https://github.com/apache/ossie) is an open format for semantic models. Its names for these functions work
+[Ossie](https://github.com/apache/ossie) is an open standard for semantic models. Its names for these functions work
 too, with the same result.
 
 | Spelling | Means |
@@ -450,8 +457,6 @@ it literal.
   Mondays crossed, and `week_sunday` the Sundays.
 - <a id="null-inside-an-in-list"></a>**`NULL` is not allowed in an `in` list.** Test it on its own:
   `orders.status not in ('refunded', 'cancelled') and orders.status is not null`.
-- **Clock functions follow the query's `time_zone`.** Without one, they read the database's clock. See
-  [The clock](#the-clock).
 
 ## See also
 

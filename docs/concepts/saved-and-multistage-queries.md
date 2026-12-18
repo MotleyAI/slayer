@@ -1,4 +1,4 @@
-# Saved and Multistage Queries
+# Saved and multistage queries
 
 A query list runs several queries as one. A later query in the list reads the rows of an earlier one, as if they were
 a dataset. Use it when one aggregation is not enough, such as an average of per-customer totals.
@@ -66,6 +66,13 @@ A stage that returns a key as a plain dimension keeps that key's relationships. 
 ]
 ```
 
+| customers.loyalty_tier | avg_revenue |
+|------------------------|-------------|
+| bronze | 1691.48 |
+| gold | 1770.71 |
+| silver | 1683.64 |
+| | 1698.82 |
+
 ### Join a dataset to a stage
 
 An [`extensions`](queries.md#query-extensions) entry adds a relationship from `orders` to the stage. The last stage
@@ -93,6 +100,11 @@ then reads `customer_totals.lifetime` like any related field.
   }
 ]
 ```
+
+| spender | orders._count |
+|---------|---------------|
+| high | 245267 |
+| low | 29898 |
 
 ### Combine stages with a set query
 
@@ -157,6 +169,15 @@ slayer query customer_revenue
 slayer query customer_revenue --variables status=refunded
 ```
 
+The first command returns the completed orders:
+
+| customers.loyalty_tier | avg_revenue |
+|------------------------|-------------|
+| bronze | 1524.77 |
+| gold | 1609.64 |
+| silver | 1509.45 |
+| | 1529.90 |
+
 ### Refining a saved query
 
 `--refine` adds clauses to the last stage. You get the same rows as if the stage had been saved with them.
@@ -177,6 +198,10 @@ Another query reads a saved query like any dataset.
   "metrics": ["max(customer_revenue.avg_revenue)"]
 }
 ```
+
+| customer_revenue.avg_revenue_max |
+|----------------------------------|
+| 1609.64 |
 
 ## Reference
 

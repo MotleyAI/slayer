@@ -163,7 +163,7 @@ The SQL API comes with the base install. It needs no extra.
 |--------------|-------------------|
 | No token, loopback address | Nothing. Only local clients can connect. |
 | No token, other address | The server refuses to start. |
-| A token | The token as the password. It is sent as plain text, so use TLS or a trusted network. |
+| A token | The token as the password. |
 | `--tls-cert` and `--tls-key` | A client can ask for TLS, such as `sslmode=require`. TLS 1.2 or later. |
 
 ### Statements
@@ -172,11 +172,11 @@ A statement is SLayer SQL, unless the server answers it itself. It answers these
 
 | Statement | What happens |
 |-----------|--------------|
-| `BEGIN`, `START TRANSACTION` | Accepted. |
 | `SELECT 1`, `version()`, `current_schema()`, `SHOW …`, `current_setting(…)`, `set_config(…)` | Answered as a Postgres server would. |
-| A write or DDL | Refused as read-only, SQLSTATE `25006`. |
-| `COMMIT`, `ROLLBACK`, `SET`, `RESET`, `USE` | Accepted and ignored, except `slayer.` settings. |
 | A query over `pg_catalog` or `information_schema` only | Answered from the catalog. |
+| `BEGIN`, `START TRANSACTION`, `COMMIT`, `ROLLBACK` | Accepted. |
+| `SET`, `RESET`, `USE` | Accepted and ignored, except for `slayer.` settings. |
+| A write or DDL | Refused as read-only, SQLSTATE `25006`. |
 
 Every other statement runs as [SLayer SQL](slayer-sql.md). Joins, subqueries, CTEs, set operators, grouping sets and
 SLayer SQL's own extensions all work. A message with several statements runs them one by one.
@@ -297,11 +297,12 @@ A failed statement returns a Postgres error with a SQLSTATE code.
 ## Worth knowing
 
 - **The database name does not pick a datasource.** Any name works. A statement can read any dataset in the store.
-- **`SELECT *` returns the measures too**, each computed for the single row.
+- **`SELECT *` returns the measures too.** The fields become the groups, so rows with the same field values become
+  one row.
 - **TLS is offered, not required.** With a certificate, a client can still connect without TLS.
-- **Old schema names still work.** `public` and a datasource's `postgres_schema` are no longer listed, but stored BI
-  queries that use them keep running. See [Upgrading the SQL interfaces](../upgrading/sql-interfaces.md).
 - **A token is a password sent as plain text.** Pair it with TLS or keep the server on a trusted network.
+- **`public` still works as a schema name.** It is not listed, but stored BI queries that use it keep running. So does
+  a datasource's `postgres_schema`. See [Upgrading the SQL interfaces](../upgrading/sql-interfaces.md).
 
 ## See also
 

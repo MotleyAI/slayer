@@ -133,6 +133,12 @@ Address the reader as "you". Use the same word for the same thing on every page.
 - `tests/test_doc_examples.py` runs every query in README, `docs/index.md`, `getting-started/`, `examples/` and
   `reference/` on the demo. Put `<!-- doc-check: not-a-query -->` before a block that mentions `population` without
   being a query.
+- `tests/test_doc_examples_without_population.py` runs every JSON query that has no `population` key, on every page
+  except `upgrading/`. A query that reads something the page creates first, such as a dataset the reader saves in the
+  step before, gets `<!-- doc-check: needs-setup -->` on the line above its block. The test fails if a marked query
+  runs on the plain demo, so do not mark one that needs no setup.
+- A result that depends on the day the demo was built gets this sentence: "Your months and numbers depend on the day
+  you built the demo." Do not write the date you ran it.
 
 ## Links and anchors
 

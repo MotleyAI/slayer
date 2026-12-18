@@ -52,10 +52,20 @@ Every example runs on the bundled demo (`slayer datasources create demo --ingest
     {"metric": "change_pct(revenue)", "alias": "growth"}
   ],
   "time_dimensions": [
-    {"field": "orders.ordered_at", "granularity": "month", "date_range": "last 6 months"}
+    {"field": "orders.ordered_at", "granularity": "month", "date_range": "last 3 months"}
   ]
 }
 ```
+
+It returns rows like these. Your months and numbers depend on the day you built the demo.
+
+| orders.ordered_at | revenue | change | growth |
+|-------------------|---------|--------|--------|
+| 2026-09-01 | 237808.85 | 27607.83 | 0.131 |
+| 2026-10-01 | 204491.65 | -33317.2 | -0.140 |
+| 2026-11-01 | 207829.19 | 3337.54 | 0.016 |
+
+September's change reads August's revenue, which is outside the range.
 
 ### Running total
 
@@ -137,6 +147,14 @@ month.
   "order": [{"field": "position"}]
 }
 ```
+
+| customers.name | revenue | position |
+|----------------|---------|----------|
+| Theodore Anderson | 9319.34 | 1 |
+| Rhonda Gomez | 9303.37 | 2 |
+| Joshua Wells | 9087.15 | 3 |
+| Shane Yates | 8971.6 | 4 |
+| Angela Huffman | 8393.82 | 5 |
 
 ### Count only some rows
 
@@ -416,7 +434,8 @@ A scalar function works on one value, such as `round(x, 2)`. It can wrap an aggr
 expression.
 
 Math, text and date functions are in the [portable function library](references.md#the-portable-function-library).
-Functions outside the library are not accepted. A value a function cannot take, such as `ln(0)`, gives NULL.
+Functions outside the library are not accepted. A value a function cannot take, such as a field value of 0 in `ln`,
+gives NULL.
 
 ## Worth knowing
 
@@ -427,12 +446,11 @@ Functions outside the library are not accepted. A value a function cannot take, 
 - **`lag` and `lead` step by row, `time_shift` by calendar.** `lag` sees only the result's rows, so the first row
   gets NULL and a month with no data is skipped.
 - **Time transforms restart for each group. Ranks do not**, unless you give them `partition_by=`.
-- **Division by zero gives NULL**, not an error.
 
 ## See also
 
 - [Queries](queries.md): where metrics go.
 - [Datasets](datasets.md#metrics): saving an expression as a metric.
 - [Filters](filters.md): the same language in conditions.
-- [References](references.md): names, paths and the function library.
+- [SQL and query expressions](references.md): names, paths and the function library.
 - [Time](time.md) and [Cross-dataset queries](cross-dataset-queries.md).

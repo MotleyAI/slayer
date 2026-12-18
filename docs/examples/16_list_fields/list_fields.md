@@ -1,20 +1,16 @@
-# List Fields
+# List fields
 
-Suppose your database stores contractors, and each contractor has a variable-length list of skills. If your database supports array-valued columns, these are very likely stored in such a column rather than in a separate table with a foreign key to contractors.
+In this tutorial, you query list fields: columns that hold a list in each row, such as a contractor's skills or a
+product's ingredients. At the end, you can filter rows by what their list holds, count the items, and build lists of
+your own.
 
-Now suppose you want to filter for contractors who have two specific skills — will your semantic layer allow that? How about counting the contractors that have each particular skill? Or showing the complete list of skills available from contractors in each city?
+You use two list fields of the demo. `products.ingredients` lists the supplies a product is made from.
+`orders.item_skus` lists the SKU of each unit on an order, with repeats. SLayer finds list columns by itself when it
+reads your tables. The [notebook](list_fields_nb.ipynb) runs the same queries and a few more.
 
-This is now easy in SLayer. SLayer types the field over such a column as `ARRAY` with an `element_type` (recognizing these automatically when ingesting schemas), and gives it three tools:
+## 1. Filter by what a list holds
 
-- the **list functions** test a whole list;
-- the list's **elements** are a child dataset you can filter, group and aggregate without fanning out the parent;
-- **`collect(x)`** aggregates values into a list.
-
-Let's look at some examples, using the Jaffle Shop demo's `products.ingredients` (the supplies a product is made from) and `orders.item_skus` (the SKU of each unit on an order, repeats kept).
-
-## Testing a whole list
-
-These functions test what an array-valued field contains: `contains(list, x)` (a single value), `contains_any(list, [...])`, `contains_all(list, [...])` and `length(list)` work as you'd expect:
+`contains_all` keeps the rows whose list holds every value you give. `length` counts the distinct items in a list.
 
 ```json
 {
@@ -24,13 +20,36 @@ These functions test what an array-valued field contains: `contains(list, x)` (a
 }
 ```
 
-Absence is `NOT contains(products.ingredients, 'bread')`, and you can use variables in the comparisons: `contains_any(orders.item_skus, {wanted})` with `"variables": {"wanted": ["JAF-004", "JAF-005"]}`.
+| products.name | ingredient_count |
+|---------------|------------------|
+| doctor stew | 7 |
+| flame impala | 9 |
+| mel-bun | 8 |
+| the krautback | 9 |
 
-A whole list can also be grouped by, compared with another list and counted distinctly: each list is read as the set of its distinct elements (so `length(orders.item_skus)` counts distinct SKUs, while `count(orders.item_skus.*)` counts every unit). Comparing a list with a scalar, or `sum(orders.item_skus)`, is refused with an error naming the alternative, and `contains` on a text field is a substring test.
+`contains` tests one value, and `contains_any` tests for at least one of several.
 
-## Elements as rows
+## 2. Pass the values as a variable
 
-`products.ingredients.value` is a virtual field with one row per element, and `count(products.ingredients.*)` counts them. `count(orders.*)` grouped by an element counts the parents holding it:
+A list variable fills the list for you:
+
+```json
+{
+  "population": "orders",
+  "metrics": ["count(orders.*)"],
+  "filters": ["contains_any(orders.item_skus, {wanted})"],
+  "variables": {"wanted": ["JAF-004", "JAF-005"]}
+}
+```
+
+| orders._count |
+|---------------|
+| 31759 |
+
+## 3. Group by the items
+
+`orders.item_skus.value` gives one row per item. Group by it to count, for each SKU, the orders that hold it and the
+units sold.
 
 ```json
 {
@@ -43,19 +62,19 @@ A whole list can also be grouped by, compared with another list and counted dist
 }
 ```
 
-## Collecting into a list
+| orders.item_skus.value | orders_with_sku | units |
+|------------------------|-----------------|-------|
+| BEV-001 | 60093 | 62330 |
+| BEV-002 | 60689 | 62979 |
+| ... | | |
+| JAF-005 | 17174 | 18863 |
 
-`collect(x)` returns the distinct non-NULL values of `x` per group-by cell, sorted, and `[]` for a cell with none. A collected list keeps its list semantics in a later stage:
+`units` is larger, because some orders hold a SKU more than once. SLayer also warns that the groups overlap: an order
+with two SKUs counts under both.
 
-```json
-[
-  {"name": "baskets", "population": "orders", "dimensions": ["orders.customer_id"],
-   "metrics": [{"metric": "collect(orders.item_skus.value)", "alias": "skus"}]},
-  {"population": "baskets", "metrics": ["count(baskets.*)"], "filters": ["contains(baskets.skus, 'JAF-005')"]}
-]
-```
+## 4. Collect values into a list
 
-The `collect` function also works on regular fields, for example to list the products of each type:
+`collect` builds a list from the values in each group, sorted and without repeats:
 
 ```json
 {
@@ -65,7 +84,14 @@ The `collect` function also works on regular fields, for example to list the pro
 }
 ```
 
-It also collects a field of a joined dataset, one list per parent row. Here are each customer's order statuses, fewest orders first:
+| products.type | product_names |
+|---------------|---------------|
+| beverage | ["adele-ade", "chai and mighty", "for richer or pourover ", "tangaroo", "vanilla ice"] |
+| jaffle | ["doctor stew", "flame impala", "mel-bun", "nutellaphone who dis?", "the krautback"] |
+
+## 5. Collect from a related dataset
+
+Here are each customer's order statuses, fewest orders first:
 
 ```json
 {
@@ -80,6 +106,33 @@ It also collects a field of a joined dataset, one list per parent row. Here are 
 }
 ```
 
-The [notebook](list_fields_nb.ipynb) runs every query on this page; the full rules are in [List fields](../../concepts/filters.md#list-fields) and [Lists](../../concepts/references.md#lists).
+| customers.name | order_count | statuses |
+|----------------|-------------|----------|
+| Gabriel Watkins | 1 | ["completed"] |
+| John Moore | 1 | ["cancelled"] |
+| Lisa Duncan | 1 | ["completed"] |
+| Teresa Keller | 1 | ["cancelled"] |
+| Anthony Franco | 2 | ["cancelled", "completed"] |
 
-So next time you need to ask a question that involves a list-valued field, fear not: SLayer can do that for you!
+## 6. Use a collected list in the next stage
+
+A collected list is still a list in a later stage. The first stage collects each customer's SKUs. The second counts
+the customers who ever bought `JAF-005`.
+
+```json
+[
+  {"name": "baskets", "population": "orders", "dimensions": ["orders.customer_id"],
+   "metrics": [{"metric": "collect(orders.item_skus.value)", "alias": "skus"}]},
+  {"population": "baskets", "metrics": ["count(baskets.*)"], "filters": ["contains(baskets.skus, 'JAF-005')"]}
+]
+```
+
+| baskets._count |
+|----------------|
+| 1081 |
+
+## Next
+
+- [List fields](../../concepts/filters.md#list-fields): every list function, and how lists compare and group.
+- [Lists](../../concepts/references.md#lists): the list functions and their other spellings.
+- [Database support](../../database-support.md): the databases that run list fields.

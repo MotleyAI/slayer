@@ -1,4 +1,4 @@
-# MCP Server
+# MCP server
 
 The MCP server gives an AI agent tools to find data, query it and save what it learns. You start it with
 `slayer mcp` and register it with your agent. The agent then calls the tools by itself.
@@ -204,7 +204,7 @@ claude mcp add --transport http slayer-remote http://localhost:5143/mcp
 In a JSON config, use `{"type": "http", "url": "http://localhost:5143/mcp"}`. Sessions are stateful, so a load
 balancer must send each client to the same instance.
 
-The older SSE transport still works at `/mcp/sse`, and is removed in SLayer 3.0.
+The older SSE transport at `/mcp/sse` still works, but is deprecated. Use `/mcp`.
 
 ### Let the agent only read
 
@@ -444,8 +444,8 @@ SLayer ships its help as memories. Your agent reads them with `inspect`, such as
 - **Without a `limit`, `query` returns 20 rows.** A warning says when there are more.
 - **`markdown` rounds big numbers**, such as `248K`. Use `json` or `csv` for exact values.
 - **A read-only server lists only the read-only tools.** A call to any other tool fails as an unknown tool.
-- **Bound to `127.0.0.1`, `/mcp` answers only requests addressed to a loopback host.** Any other `Host` header gets
-  HTTP 421, so a proxy in front of it must keep a loopback `Host`. On `0.0.0.0`, the default, every host is accepted.
+- **A proxy in front of a server on `127.0.0.1` must keep a loopback `Host` header.** Its `/mcp` answers any other
+  `Host` with HTTP 421. The default bind address, `0.0.0.0`, accepts every host.
 - **The server tells your agent to answer each question with one query.** One query can join datasets, rank and
   compare periods.
 

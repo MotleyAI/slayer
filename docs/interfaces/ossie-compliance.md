@@ -1,16 +1,23 @@
 # Ossie compliance
 
-[Ossie](https://github.com/apache/ossie) is the open standard for semantic models. This page says what carries over
-when you move Ossie models and Ossie tools into or out of SLayer. Each claim is a score on Ossie's own test suites,
-per layer and per Tier-1 database.
+[Ossie](https://github.com/apache/ossie) is the open standard for semantic models. This page reports SLayer's scores
+on Ossie's own test suites. They tell you what carries over when you move models between SLayer and other Ossie tools.
 
-In short: an Ossie expression computes the same value in SLayer, and an Ossie wide-table query returns Ossie's rows,
-on nine databases. Ossie's test models load into SLayer and export back unchanged. Layer 2 is not claimed yet, and
-Ossie has no test suite for Layer 4.
+What the scores mean for you:
+
+- **Your Ossie models load as they are.** Ossie's test models load into SLayer and export back unchanged. A few cases
+  do not follow Ossie yet: see [Semantic-model format](#semantic-model-format).
+- **An Ossie expression gives the same value.** This holds on the nine databases in the table below. A few regex functions are refused on
+  MySQL and on SQL Server before 2025.
+- **An Ossie wide-table query returns Ossie's rows**, in strict mode, on the same nine databases.
+- **Expressions that only SLayer has do not carry over.** Other Ossie tools cannot read them. An
+  [export](../osi/osi_export.md) reports what it cannot hold.
+- **SQL queries (Layer 2) and ontologies (Layer 4) are not claimed yet.** One SQL case is still open, and Ossie has no
+  test suite for ontologies.
 
 | Layer | Claim | Certified on |
 |---|---|---|
-| 1. Expression language | sound: every expression SLayer accepts has Ossie's meaning; some constructs are refused or planned | SQLite, DuckDB, PostgreSQL, MySQL, ClickHouse, SQL Server, Trino, Snowflake, BigQuery |
+| 1. Expression language | sound: every expression SLayer accepts has Ossie's meaning. Some constructs are refused or planned. | SQLite, DuckDB, PostgreSQL, MySQL, ClickHouse, SQL Server, Trino, Snowflake, BigQuery |
 | 2. SQL queries | not claimed | — |
 | 3. Wide-table queries | full, under `conformance="ossie-l3"` | SQLite, DuckDB, PostgreSQL, MySQL, ClickHouse, SQL Server, Trino, Snowflake, BigQuery |
 | 4. Ontologies and mappings | not claimed: Ossie defines no Layer 4 compliance suite | — |
@@ -22,7 +29,7 @@ Every claim is against Ossie 0.3.0, at apache/ossie commit `225f0d1b666db3e32137
 from 15 December 2026 and has no release tag yet. The claims move to a newer Ossie only when SLayer adopts its release.
 
 - **Databases.** The nine Tier-1 databases above. ClickHouse is measured on server 25.12.
-- **How often.** We run Ossie's suites on all nine databases every night, so the scores stay current.
+- **How current.** The scores are measured again every night, on all nine databases.
 - **Counts.** Per database, how many cases pass, are refused, or are gaps. A gap is a `planned` case.
 
 The tables below list every case that does not pass:
@@ -39,7 +46,7 @@ constructs are refused on some databases, so full Layer 1 is not claimed. SLayer
 and those do not carry over to other Ossie tools.
 
 The suite has one case for each REQUIRED and RECOMMENDED construct in Ossie's `expression_language.md`, and one for
-each library function. We check that it misses none.
+each library function.
 
 | Database | Pass | Refused | Gap |
 |---|---|---|---|
@@ -82,7 +89,7 @@ On every Tier-1 database, under both `conformance="slayer"` and `conformance="os
 - Generated queries over the scott model, compared with Ossie's reference evaluation on DuckDB.
 - The worked examples of Layer 2's Appendix A, with exact rows.
 
-A SQL tool finds the measures through standard metadata on the [SQL API](pg-facade.md#discovery) and
+A SQL tool can discover the measures through standard metadata on the [SQL API](pg-facade.md#discovery) and
 [Flight SQL](flight-sql.md#discovery). `DESCRIBE`, `information_schema.columns` and Flight field metadata mark each
 measure column.
 
@@ -108,7 +115,7 @@ Layer 3 is Ossie's wide-table query: dimensions, metrics and one filter. In stri
 SLayer answers it with Ossie's rows, column names and error codes. See [Ossie Layer 3](ossie-layer-3.md).
 
 Every case of Ossie's `compliance/wide_table` suite runs as written in strict mode, on each database. Each answer and
-each error code must match Ossie's expected result. An expression inside a query can still hit the Layer 1 refusals above.
+each error code must match Ossie's expected result. Expressions inside a query are subject to the listed Layer 1 gaps.
 
 The default mode, `conformance="slayer"`, answers every Ossie query with Ossie's rows too. It also answers queries Ossie
 refuses, with warnings. One case differs, because default results are keyed by column name:

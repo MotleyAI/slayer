@@ -112,6 +112,14 @@ SELECT date_trunc('month', ordered_at) AS month WITH (date_range = 'last 3 month
 FROM jaffle_shop.orders GROUP BY 1 ORDER BY 1;
 ```
 
+| month | revenue | running |
+|-------|---------|---------|
+| 2026-09-01 | 237808.85 | 237808.85 |
+| 2026-10-01 | 204491.65 | 442300.5 |
+| 2026-11-01 | 207829.19 | 650129.69 |
+
+Your months and numbers depend on the day you built the demo.
+
 ### Pass a value
 
 A `{name}` takes its value from `variables` in the statement's settings.
@@ -138,7 +146,8 @@ WITH (variables = (floor = 50));
 | [Flight SQL](flight-sql.md) | `slayer flight-serve`. ADBC and Flight SQL JDBC drivers. Results are Arrow tables. |
 | [Python](../reference/python-client.md#the-query-engine) | `engine.execute_slayer_sql(text)`, or `execute_slayer_sql_sync`. |
 
-MCP, REST, GraphQL and the CLI do not take SLayer SQL.
+Use the SQL API for BI tools and Postgres clients. Use Flight SQL when your tool reads Arrow. MCP, REST, GraphQL and
+the CLI do not take SLayer SQL.
 
 ### Names
 
@@ -150,8 +159,7 @@ MCP, REST, GraphQL and the CLI do not take SLayer SQL.
 | `stores.name` | A field of a related dataset, through a relationship. Not under `ossie-l2`. |
 | `"Custom SQL Query"` | A quoted name, for an alias with any characters. |
 
-A dataset outside any named semantic model is in a model named after its datasource. One statement reads datasets from
-one datasource.
+A dataset outside any named semantic model is in a model named after its datasource.
 
 ### Measures
 
@@ -164,7 +172,7 @@ one datasource.
 | `SUM(x)`, `COUNT(*)` and other aggregates | Work as in SQL, over the joined rows. |
 
 `AGG` takes a measure, not a field. Write `AGG(a) + AGG(b)`, not `AGG(a + b)`. A measure keeps its meaning through
-a subquery or CTE, and the subquery's `WHERE` and `LIMIT` limit its rows.
+a subquery or CTE. The subquery's `WHERE` and `LIMIT` limit the rows it computes over.
 
 ### Clauses
 
@@ -278,17 +286,11 @@ Columns come back in select-list order.
 
 ### Python functions
 
-| Function | What it does |
-|----------|--------------|
-| `engine.execute_slayer_sql(text, …)` | Runs a statement. Takes `variables`, `parameters`, `dry_run`, `explain`, `data_source` and `conformance`. |
-| `engine.describe_slayer_sql(text)` | Returns the result columns and their types. Reads no database. |
-| `slayer.lang.to_slayer_sql(query)` | Writes a JSON query, or a query list, as one SLayer SQL statement. |
-
-Each engine method has a `_sync` twin. See [Python](../reference/python-client.md#the-query-engine).
+To run SLayer SQL from Python, see
+[SLayer SQL from Python](../reference/python-client.md#slayer-sql-from-python).
 
 ## Worth knowing
 
-- **`AGG` never double counts.** Over a join, it counts each row of its own dataset once per group.
 - **A rollup total is computed from the rows,** not averaged from the group values.
 - **An aggregate over a decimal field returns a float.**
 - **An aggregate over `AGG` is not supported yet,** such as `MAX(AGG(m))`. Compute `AGG(m)` in a subquery first.

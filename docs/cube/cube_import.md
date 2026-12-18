@@ -1,11 +1,10 @@
-# Importing Cube definitions
+# Import from Cube
 
-`slayer import-cube` reads a [Cube](https://cube.dev) data model and saves it as SLayer
-[datasets](../concepts/datasets.md). Each cube and each view becomes one dataset. It reads models written in YAML or
-JavaScript.
+If you already have a [Cube](https://cube.dev) project, one command makes its cubes and views ready for your agent to
+query through MCP. Each cube and each view becomes one SLayer [dataset](../concepts/datasets.md): measures become
+metrics, and dimensions become fields.
 
-You run it when you already have a Cube project. You get datasets your agent can query at once through MCP,
-and a report of anything that did not convert.
+It reads models written in YAML or JavaScript. You also get a report of anything that did not convert.
 
 ```bash
 slayer import-cube ./cube_project --datasource shop_cube --storage ./slayer_data
@@ -29,7 +28,7 @@ Done: 4 of 4 datasets saved (0 hidden, 1 views), 2 report issues. Report: ./slay
 2. **Name the datasource.** `--datasource` is the SLayer datasource the datasets belong to. If it is configured,
    SLayer reads column types from the database. If not, types come from Cube.
 3. **Read the report.** The command prints a summary and writes every issue to `cube_import_report.json`.
-4. **Query the datasets.** Each cube's measures are now metrics, and its dimensions are fields.
+4. **Query the datasets.** Your agent asks for a cube's measures as metrics, and its dimensions as fields.
 
 !!! note "Illustrative schema"
     The examples on this page use the sample project of the [Cube tutorial](../examples/17_cube_import/cube_import.md),
@@ -77,7 +76,7 @@ Dimension types map like this:
 | `boolean` | `Boolean` |
 | `time` | `DateTime` |
 
-With a configured datasource, the live column type wins.
+With a configured datasource, the database's column type wins.
 
 ## Examples
 
@@ -103,6 +102,7 @@ metrics:
 
 A view's fields can come from joined cubes. Here `region` comes from `customers`.
 
+<!-- doc-check: needs-setup -->
 ```json
 {
   "dimensions": ["orders_overview.region"],
@@ -120,6 +120,7 @@ A view's fields can come from joined cubes. Here `region` comes from `customers`
 Cube's `FILTER_PARAMS` put a caller's filter inside a cube's SQL. SLayer turns each one into a
 [variable](../concepts/datasets.md#variables-in-dataset-sql) that you pass with the query.
 
+<!-- doc-check: needs-setup -->
 ```json
 {
   "dimensions": ["order_facts.region"],

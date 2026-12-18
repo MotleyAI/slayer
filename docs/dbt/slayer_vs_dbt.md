@@ -1,4 +1,4 @@
-# SLayer vs dbt Semantic Layer — Comparison
+# SLayer vs dbt
 
 dbt builds the tables in your warehouse from SQL models. Its semantic layer, MetricFlow, adds metrics on top of those
 tables. SLayer is a semantic layer only: it reads tables that already exist and answers queries about them.
@@ -53,6 +53,16 @@ In SLayer, your agent writes the same metric in its query. This runs on the demo
 }
 ```
 
+It returns rows like these. Your months and numbers depend on the day you built the demo.
+
+| orders.ordered_at | revenue | avg_order | growth |
+|-------------------|---------|-----------|--------|
+| 2026-09-01 | 237808.85 | 11.08 | 0.131 |
+| 2026-10-01 | 204491.65 | 11.11 | -0.140 |
+| 2026-11-01 | 207829.19 | 10.65 | 0.016 |
+
+The same query also adds month-over-month growth, which dbt would need as one more metric.
+
 Save a metric on the dataset when you want every query to use the same definition.
 
 ## dbt concepts in SLayer
@@ -84,6 +94,6 @@ Save a metric on the dataset when you want every query to use the same definitio
 
 ## See also
 
-- [Importing dbt definitions](dbt_import.md): turn a MetricFlow project into SLayer datasets.
+- [Import from dbt](dbt_import.md): turn a MetricFlow project into SLayer datasets.
 - [From dbt MetricFlow to SLayer](../examples/11_dbt_metricflow/dbt_metricflow.md): a worked example.
 - [Expressions](../concepts/expressions.md): aggregations and functions a query can use.

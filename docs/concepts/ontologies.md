@@ -1,4 +1,4 @@
-# Ontologies and Mappings
+# Ontologies and mappings
 
 An ontology describes your business in its own words. It lists the concepts, such as `Customer`, `Order` and `Money`,
 and how they relate: an order is placed by a customer and totals some money. A mapping says which dataset fields hold
@@ -318,8 +318,8 @@ A query only sees concepts, never datasets. Unaliased columns are named as in an
 
 ### Checks
 
-Saving an ontology or a mapping is refused, with every problem listed, when it
-breaks the Ossie schema or does not match what it names. Other checks only report:
+A save is refused when the ontology or mapping breaks the Ossie schema, or does not match what it names. The error
+lists every problem. Other checks only report:
 
 | Check | When | What it reports |
 |-------|------|-----------------|

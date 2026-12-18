@@ -74,16 +74,20 @@ nav = [
     { "Storage in Python" = "configuration/storage-in-python.md" },
   ]},
   { "Tutorials" = [
+    { "SLayer in 10 minutes" = [
+      "examples/09_lightning_talk/lightning_talk.md",
+      { "Notebook" = "examples/09_lightning_talk/lightning_talk_nb.ipynb" },
+    ]},
     { "Make it dynamic" = "examples/01_dynamic/dynamic.md" },
-    { "SQL vs DSL" = [
+    { "SQL or SLayer expressions?" = [
       "examples/02_sql_vs_dsl/sql_vs_dsl.md",
       { "Notebook" = "examples/02_sql_vs_dsl/sql_vs_dsl_nb.ipynb" },
     ]},
-    { "Auto-ingestion" = [
+    { "Ingestion" = [
       "examples/03_auto_ingest/auto_ingest.md",
       { "Notebook" = "examples/03_auto_ingest/auto_ingest_nb.ipynb" },
     ]},
-    { "Time dimensions" = [
+    { "Time: compare periods" = [
       "examples/04_time/time.md",
       { "Notebook" = "examples/04_time/time_nb.ipynb" },
     ]},
@@ -91,7 +95,7 @@ nav = [
       "examples/05_relationships/relationships.md",
       { "Notebook" = "examples/05_relationships/relationships_nb.ipynb" },
     ]},
-    { "Joined metrics" = [
+    { "Metrics from joined datasets" = [
       "examples/05_joined_metrics/joined_metrics.md",
       { "Notebook" = "examples/05_joined_metrics/joined_metrics_nb.ipynb" },
     ]},
@@ -104,10 +108,6 @@ nav = [
       { "Notebook" = "examples/07_aggregations/aggregations_nb.ipynb" },
     ]},
     { "MCP introspection" = "examples/08_mcp_introspect/mcp_introspect_nb.ipynb" },
-    { "Lightning talk" = [
-      "examples/09_lightning_talk/lightning_talk.md",
-      { "Notebook" = "examples/09_lightning_talk/lightning_talk_nb.ipynb" },
-    ]},
     { "Row-level security" = [
       { "Notebook" = "examples/10_row_level_security/row_level_security_nb.ipynb" },
     ]},

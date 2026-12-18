@@ -144,7 +144,7 @@ before it runs. To run it anyway, give the field its own SQL for that database.
 A [time of day](concepts/references.md#time-of-day) works on every Tier 1 database.
 
 - **Most Tier 1 databases** store it in their own time type, to the microsecond.
-- **SQLite** stores it as text, `HH:MM:SS.ffffff`. Stored text in any of the literal's forms is read too.
+- **SQLite** stores it as text, `HH:MM:SS.ffffff`. It also reads stored text such as `09:30:00` or `17:00:00.250`.
 - **ClickHouse** needs server 25.6 or later. On 25.6 to 25.11, the user must be allowed to set
   `enable_time_time64_type`.
 - **MariaDB** behaves as MySQL.
@@ -171,7 +171,7 @@ The statistical ones depend on the database. On the Tier 1 databases:
 
 `median` and `percentile` are exact on every database in this table, on groups of any size.
 
-### Discrete and approximate percentiles by dialect
+### Discrete and approximate percentiles
 
 `percentile_disc(x, p)` returns a value that is in the data. It is exact, and works on any type you can sort.
 
@@ -183,7 +183,7 @@ The statistical ones depend on the database. On the Tier 1 databases:
 | DuckDB, Snowflake, Trino, ClickHouse, SQL Server | Approximate. |
 | Postgres, SQLite, MySQL, BigQuery | Exact. |
 
-### `count_distinct_approx` by dialect
+### Approximate distinct counts
 
 `count_distinct_approx` uses the database's own approximate count. Where there is none, it counts exactly.
 
@@ -326,15 +326,13 @@ short form.
 ### MotherDuck
 
 - SLayer connects through MotherDuck's Postgres endpoint, so it needs the `postgres` extra, not a DuckDB driver.
-- MotherDuck supports what DuckDB supports, but we test fewer features on MotherDuck itself.
 - A statement timeout works.
 
 ### Redshift, Databricks, Spark and Oracle
 
 - Of the portable library, only `like`, `ilike`, `trim`, `ltrim`, `rtrim`, `replace`, `strpos`, `instr`, `greatest`
   and `least` work on them.
-- Redshift connects only through a `connection_string`. The others also take typed fields. See
-  [Datasources](configuration/datasources.md#tier-2-connections).
+- [Datasources](configuration/datasources.md#database-drivers) shows how to connect each of them.
 
 ## Adding a new dialect
 

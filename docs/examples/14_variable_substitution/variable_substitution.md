@@ -1,43 +1,79 @@
-# Variable Substitution
+# Variable substitution
 
-A semantic layer earns its keep when one definition serves many questions. Often
-the only thing that changes between two questions is a *value* — a region, a date
-window, a price threshold. SLayer lets callers supply those values as
-`{variable}` placeholders, so a single dataset or query is reused across them
-without any string-building on the client side.
+In this tutorial, you write a query or a dataset once and pass the value that changes, such as a store or a price
+floor, each time you run it. At the end, you have a dataset with an optional filter, the way `slayer import-cube`
+writes Cube's `FILTER_PARAMS`.
 
-Substitution spans SLayer's [two expression layers](../../concepts/references.md):
+You need the demo: run `slayer datasources create demo --ingest`. The [notebook](variable_substitution_nb.ipynb)
+runs the same steps in Python, and a few more.
 
-- **Mode B — the DSL.** A `{var}` in a query's `filters` binds a literal value
-  from the query's `variables` (`'{s}'` for text, a bare number or boolean, a list
-  as a whole `IN` list), never a name. Metric expressions, computed
-  dimensions, `order` expressions, `date_range` bounds and the population's saved
-  metrics take placeholders too (`"metrics": ["sum(orders.order_total) * {rate} / 100"]`).
-- **Mode A — raw SQL.** A stored dataset's `sql` and `filters`, and every `DatasetField`'s
-  `sql` and `filter`, are raw SQL over the underlying table. A `{var}` here binds
-  as a literal of that SQL, so it takes effect **before** aggregation — inside a
-  `WHERE`, a `CASE WHEN`, or a projected expression.
+A `{name}` in a query or a dataset is a variable. Its value comes from `variables`. A variable is always a value,
+never a field name or SQL.
 
-That "before aggregation, inside the SQL" placement is the whole point of Mode-A
-substitution: it expresses things a query-time filter can't. A return-rate
-decomposition that scans a this-year window and a year-shifted last-year window
-in the same dataset, for instance, needs the date bounds applied *inside* the raw
-SQL — not as a filter on the result.
+## 1. Put a variable in a filter
 
-## The four raw-SQL surfaces
+Write the quotes around a string yourself.
 
-| Surface | What lands here |
-| -- | -- |
-| `SlayerDataset.filters` | a dataset-level always-applied `WHERE` predicate |
-| `SlayerDataset.sql` | the raw SQL body of an `sql`-mode dataset (WHERE, projected scalars, anywhere) |
-| a field's dialect entry | a field's row-level SQL in its datasource's dialect |
-| `DatasetField.filter` | a field's `CASE WHEN` conditional (a per-metric windowed sum with scalar bounds) |
+```json
+{
+  "population": "orders",
+  "metrics": ["count(orders.*)", "sum(orders.order_total)"],
+  "filters": ["stores.name = '{store}'"],
+  "variables": {"store": "Brooklyn"}
+}
+```
 
-A stored dataset `orders_over_floor` (`sql_table: orders`) with the filter
-`order_total >= {floor}` is queried by name:
+| orders._count | orders.order_total_sum |
+|---------------|------------------------|
+| 132830 | 1454657.90 |
+
+Change `"Brooklyn"` to `"Chicago"` to get Chicago's numbers from the same query.
+
+## 2. Put a variable in a metric
+
+A number goes in without quotes.
+
+```json
+{
+  "population": "orders",
+  "metrics": ["sum(orders.order_total) * {rate} / 100"],
+  "variables": {"rate": 2.5}
+}
+```
+
+| orders.order_total_sum_rate_100 |
+|---------------------------------|
+| 75742.445 |
+
+The result column keeps the same name for every rate.
+
+## 3. Put a variable in a dataset
+
+A variable also works in a dataset's own SQL, so it applies before any metric adds rows up. Save this dataset as
+`orders_over_floor.yaml`:
+
+```yaml
+name: orders_over_floor
+data_source: jaffle_shop
+sql_table: orders
+filters:
+  - order_total >= {floor}
+fields:
+  - name: id
+    datatype: String
+    primary_key: true
+  - name: order_total
+    datatype: Float
+```
+
+```bash
+slayer datasets create orders_over_floor.yaml
+```
+
+Then pass the floor with the query:
 
 !!! note "Illustrative schema"
-    The companion notebook saves `orders_over_floor`; it is not part of the demo datasets.
+    You save `orders_over_floor` in this step. It is not part of the demo datasets.
 
 ```json
 {
@@ -47,31 +83,47 @@ A stored dataset `orders_over_floor` (`sql_table: orders`) with the filter
 }
 ```
 
-The `{floor}` binds as the literal of the dataset's `WHERE` before the query runs.
-Write the surrounding quotes yourself for string values (`region = '{region}'`);
-the value is spelled into that literal, so an embedded quote can't break out of it.
-The one place you *don't* write quotes is an `IN`-list — `region IN ({regions})`
-takes a list and quotes each element for you; a scalar there is a one-element
-list. A placeholder in any other position — a table or column name, a function
-name, a comment — is rejected when the dataset is saved.
+| orders_over_floor._count |
+|--------------------------|
+| 5429 |
 
-## Optional blocks — a filter that vanishes when its value is absent
+Without `floor`, the query fails and names the missing variable.
 
-The surfaces above **require** their variables. But a Cube `FILTER_PARAMS`
-pushdown is *optional*: it filters when the caller supplies a value and becomes a
-no-op when they don't. SLayer expresses that with an **optional block**
-`{? ... ?}` on a Mode-A surface — it renders (parenthesised) when every `{var}`
-inside is supplied, and collapses to the neutral `(1=1)` otherwise. A **list**
-value renders an injection-safe `IN`-list (write the parens; *string* elements
-are auto-quoted, numbers stay unquoted). Open the `WHERE` with `1=1` so the
-collapse leaves valid SQL.
+## 4. Give the variable a default
 
-A stored `sql`-mode dataset `orders_by_store` with the body
-`SELECT o.id, s.name AS store_name FROM orders o LEFT JOIN stores s ON o.store_id = s.id WHERE 1=1 AND {? s.name IN ({stores}) ?}`
-is queried by name:
+Add `query_variables` to the dataset, and save it again:
+
+```yaml
+query_variables:
+  floor: 50
+```
+
+Now a query without `floor` uses 50. A query that passes `floor` still wins over the default.
+
+## 5. Make a filter optional
+
+An optional block, `{? ... ?}`, drops out when its variable has no value. Save this dataset as
+`orders_by_store.yaml` and run `slayer datasets create orders_by_store.yaml`:
+
+```yaml
+name: orders_by_store
+data_source: jaffle_shop
+sql: >-
+  SELECT o.id, s.name AS store_name
+  FROM orders o LEFT JOIN stores s ON o.store_id = s.id
+  WHERE 1=1 AND {? s.name IN ({stores}) ?}
+fields:
+  - name: id
+    datatype: String
+    primary_key: true
+  - name: store_name
+    datatype: String
+```
+
+Pass a list. SLayer quotes each item for you:
 
 !!! note "Illustrative schema"
-    The companion notebook saves `orders_by_store`; it is not part of the demo datasets.
+    You save `orders_by_store` in this step. It is not part of the demo datasets.
 
 ```json
 {
@@ -81,47 +133,16 @@ is queried by name:
 }
 ```
 
-With `stores` supplied this renders `... AND (s.name IN ('Brooklyn', 'Philadelphia'))`;
-omit `stores` and the whole block becomes `... AND (1=1)`, counting every order.
-This is exactly how `slayer import-cube` represents an optional Cube
-`FILTER_PARAMS` pushdown — see [Importing Cube definitions](../../cube/cube_import.md#filter_params-pushdowns).
+| orders_by_store._count |
+|------------------------|
+| 250968 |
 
-## Precedence
+Leave out `stores`, and the query counts every order: 275165.
 
-The same variable may be set in several places. Highest priority wins:
+## Next
 
-**runtime `variables=` kwarg > stage `variables` > outer query `variables` (when a query-backed dataset is the `population`) > dataset `query_variables`**
-
-`query_variables` on a dataset are the lowest-priority *defaults*, so a
-parameterized dataset can ship with sensible values and still be overridden per
-query or per call.
-
-## Contract
-
-- **Raise on missing, when the text is read.** Every *required* `{var}` in text
-  the query reads must resolve, or execution raises before any SQL runs, with or
-  without other variables in play. A parameterized dataset is meant to fail
-  loudly without its value, not silently match nothing. A dataset or field whose
-  raw SQL, or a saved metric, the query does not read never raises; the
-  population's DSL field expressions still need every value. (A `{var}` **inside a `{? ... ?}` block** is
-  the exception: when it's absent the whole block collapses to `(1=1)`.)
-- **Only `{identifier}` is a placeholder.** Other brace text, such as a Postgres
-  array `'{1,2,3}'` or JSON `'{"a": 1}'`, is literal SQL. Write `{{` / `}}` for
-  literal braces around an identifier (`'{{tag}}'` reads `{tag}`).
-- **Literals only.** Every value — from a query, a stage or a dataset default —
-  binds as a literal, spelled in the datasource dialect's own escaping. A value
-  that is no literal in its slot (`"0 OR 1=1"` for a bare `{floor}`) is
-  rejected before any SQL runs.
-
-Substitution applies to every dataset a query reads, each with its own defaults
-under the query's variables.
-
-See [Variables in dataset SQL](../../concepts/datasets.md#variables-in-dataset-sql) and
-[Variables](../../concepts/filters.md#variables) for the reference
-details.
-
----
-
-See the [companion notebook](variable_substitution_nb.ipynb) for runnable code
-demonstrating Mode B, all four Mode-A surfaces, precedence, missing-variable
-behavior, and escaping — executed end-to-end against the Jaffle Shop demo.
+- [Variables in filters](../../concepts/filters.md#variables): every place a variable works in a query, and how to
+  pass one at run time.
+- [Variables in dataset SQL](../../concepts/datasets.md#variables-in-dataset-sql): the forms a variable takes in a
+  dataset.
+- [FILTER_PARAMS pushdowns](../../cube/cube_import.md#filter_params-pushdowns): how a Cube import uses optional blocks.

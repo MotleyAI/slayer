@@ -37,8 +37,10 @@ All three go to the same backend unless you route them apart. The [reference](#r
 ## Turn it on
 
 Install the `otel` extra, as above. The `all` extra includes it. Then set `SLAYER_OTEL=on` and your backend's
-address. This works for every `slayer` command: `slayer mcp`,
-`slayer serve`, `slayer query`, `slayer ingest` and the rest. In Docker, pass the same variables with `-e`.
+address.
+
+This works for every `slayer` command, such as `slayer mcp`, `slayer serve` and `slayer query`. In Docker, pass the
+same variables with `-e`.
 
 ```bash
 export SLAYER_OTEL=on
@@ -150,21 +152,8 @@ this.
 
 ## In your own Python application
 
-Library use never turns OTel on by itself. Configure your OTel providers as usual, then call `otel.instrument()`.
-SLayer sends traces and metrics through your providers. Your logging setup decides what happens to SLayer's log records.
-
-```python
-from slayer import otel
-
-otel.instrument()  # uses your global tracer and meter providers
-otel.instrument(tracer_provider=my_tracer_provider, meter_provider=my_meter_provider, capture_content=True)
-```
-
-| Function | What it does |
-|---|---|
-| `otel.instrument(tracer_provider=None, meter_provider=None, capture_content=False)` | Starts sending spans and metrics. Without providers, it uses the global ones. |
-| `otel.uninstrument()` | Stops sending them. |
-| `otel.is_active()` | Returns `True` while SLayer is instrumented. |
+Using SLayer as a Python library never turns OTel on by itself. Your code turns it on. See
+[OpenTelemetry in your own app](python-client.md#opentelemetry-in-your-own-app).
 
 ## Reference
 

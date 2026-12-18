@@ -30,6 +30,12 @@ claude mcp add --transport http slayer http://localhost:5143/mcp
 
 `--demo` adds the demo database. Leave it out to serve only your own [datasources](../configuration/datasources.md).
 
+To check the connection, ask your agent which SLayer datasets it can query. With the demo, it lists ten, such as
+`orders` and `stores`.
+
+If the list is empty, the server reads a different storage folder from your other `slayer` commands. Give them all
+the same `--storage`.
+
 ## 2. What your agent sends
 
 Your agent calls the `query` tool with a [query](../concepts/queries.md):
@@ -40,7 +46,7 @@ Your agent calls the `query` tool with a [query](../concepts/queries.md):
 
 ## 3. What it gets back
 
-A table, with notes on what the columns mean:
+A table, then each column's label and format, and the datasets the rows came from:
 
 ```text
 | stores.name | orders.total_revenue |
@@ -58,12 +64,6 @@ Metric attributes:
 Population: stores (inferred)
 Row sources: orders
 ```
-
-## Check it
-
-Ask your agent which SLayer datasets it can query. With the demo, it lists ten, such as `orders` and `stores`.
-
-An empty list means the server reads another store. Pass the same `--storage` to the server and to the CLI.
 
 ## More
 

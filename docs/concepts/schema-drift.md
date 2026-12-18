@@ -3,9 +3,8 @@
 Schema drift is a change in your database that your datasets do not know about. A column is dropped or renamed, a
 table goes away, or a column changes type. The datasets still name the old columns, so queries that read them fail.
 
-You check for drift with `slayer validate-datasets`. Your agent can check too, with the MCP tool
-`validate_datasets`, and apps use the REST API. You get a
-report: the fields, metrics and datasets that no longer match the database, and what to remove to fix them. From the
+Your agent checks for drift with the MCP tool `validate_datasets`, and you check with `slayer validate-datasets`.
+You get a report: the fields, metrics and datasets that no longer match the database, and what to remove. From the
 CLI you can then apply the fix.
 
 Say someone renames the `cost` column of the demo's `supplies` table to `unit_cost`:
@@ -41,9 +40,21 @@ The two metrics are on the list because they read `cost`. The check only reads. 
 These outputs come from the bundled demo after changes to its database.
 [Worked example: schema drift](../examples/schema-drift.md) walks through the whole loop.
 
+### Fix a renamed column
+
+A renamed column shows up as a removed one. Point the field at the new column, and the field and its metrics keep
+working:
+
+```yaml
+- name: cost
+  expression:
+    sql: unit_cost
+```
+
 ### Apply the deletes
 
-`--force-clean` prints the report, asks to confirm, then edits the datasets. `--yes` skips the question.
+Use this when the data is gone. `--force-clean` prints the report, asks to confirm, then edits the datasets. `--yes`
+skips the question.
 
 ```bash
 slayer validate-datasets --datasource jaffle_shop --force-clean --yes
@@ -119,8 +130,6 @@ It also prints any drift still pending.
 | MCP | `validate_datasets`, with optional `data_source` | Not available. |
 | REST | `POST /validate-datasets`, body `{"data_source": ...}` | Not available. |
 | [Python](../reference/python-client.md#the-query-engine) | `engine.validate_datasets()` | `engine.apply_drift_deletes()` |
-
-MCP and REST only report. They never apply deletes.
 
 ### CLI flags
 
@@ -202,12 +211,10 @@ the type from the database when a query runs. The report lists each such field w
 
 ## Worth knowing
 
-- **A changed type is never deleted.** Set the field's `datatype` yourself, or re-ingest when the remedy says so.
 - **A table SLayer cannot read is never listed as gone.** If SLayer cannot connect or cannot read a table, it lists
   nothing for that dataset.
 - **A failed query names drift only if the query reads it.** Drift elsewhere leaves the database's own error.
 - **On SQLite, a date field over a text column is not drift.** SQLite stores dates as text.
-- **The report exits with 0 even when it finds drift.** Use `--format json` and read `drift` in scripts.
 
 ## See also
 

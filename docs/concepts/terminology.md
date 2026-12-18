@@ -25,7 +25,7 @@ dataset, field, metric and memory. Each entry links to the page that explains it
 | Field | A column you can query, as it is in the table or computed with SQL. | [Datasets](datasets.md#fields) |
 | Filter | A condition that chooses which rows a query counts, or which result rows it keeps. | [Filters](filters.md) |
 | Flight SQL | A server that takes SLayer SQL over Arrow Flight SQL and returns Arrow tables. | [Flight SQL](../interfaces/flight-sql.md) |
-| Granularity | The period a time dimension groups by, such as `month`. | [Time](time.md) |
+| Granularity | The period a time dimension groups by, such as `month`. | [Time](time.md#granularities) |
 | Ingestion | Reading your database to write a first draft of your datasets. | [Ingestion](ingestion.md) |
 | `inspect` | The MCP tool that shows a dataset, field, metric or other entry in full, with its description. | [MCP](../reference/mcp.md) |
 | Label | A display name for a column, returned with the result. | [Queries](queries.md) |
@@ -40,7 +40,7 @@ dataset, field, metric and memory. Each entry links to the page that explains it
 | Path | A dotted name that follows relationships, such as `stores.regions.name`. | [Cross-dataset queries](cross-dataset-queries.md) |
 | Period | The span of time one row covers, such as one month. | [Time](time.md) |
 | Population | The dataset you count. Each result row is a group of its rows. | [Queries](queries.md#population) |
-| Portable function | A function that gives the same result on every database that supports it, such as `date_diff`. | [SQL and query expressions](references.md) |
+| Portable function | A function that gives the same result on every database that supports it, such as `date_diff`. | [SQL and query expressions](references.md#the-portable-function-library) |
 | Query | A request for data. SLayer writes the SQL, runs it and returns the rows. | [Queries](queries.md) |
 | Query cache | Returns a repeated query's result without reading the database again. | [Query cache](query-cache.md) |
 | Query extension | Metrics or relationships added to a dataset for one query only. | [Queries](queries.md#query-extensions) |
@@ -50,14 +50,15 @@ dataset, field, metric and memory. Each entry links to the page that explains it
 | Row-level security | A policy that limits every query to one tenant's rows. | [Row-level security](row-level-security.md) |
 | Saved query | A query stored as a dataset, so you can run it by name. | [Saved and multistage queries](saved-and-multistage-queries.md) |
 | Schema drift | A change in your database that your datasets do not know about yet. | [Schema drift](schema-drift.md) |
-| Search | The MCP tool that finds the datasets, fields, metrics and memories that match a question. | [Semantic search](search.md) |
+| `search` | The MCP tool that finds the datasets, fields, metrics and memories that match a question. | [Semantic search](search.md) |
 | Semantic model | A group of datasets in one Ossie document, with their relationships and shared metrics. | [Semantic models](semantic-models.md) |
 | SLayer SQL | The SQL that SLayer reads: a `SELECT` over your datasets, as if they were tables. | [SLayer SQL](../interfaces/slayer-sql.md) |
 | SQL API | A server that makes SLayer look like a Postgres database to BI tools and SQL clients. | [SQL API](../interfaces/pg-facade.md) |
 | Stage | One query in a query list. | [Saved and multistage queries](saved-and-multistage-queries.md) |
 | Storage | Where SLayer keeps your datasources, datasets, semantic models, ontologies and memories. | [Storage](../configuration/storage.md) |
 | Time dimension | A date that a query groups by, cut to a period such as a month. | [Queries](queries.md#time-dimensions) |
+| Time point | A date written as a string: a moment, a period such as `'2025-Q1'`, or `'last month'`. | [Time](time.md#time-points) |
 | Time spine | Every period in a date range, so that periods with no rows still get a row. | [Time](time.md#time-spine) |
 | Time zone | The clock a query reads timestamps on, such as `Europe/Berlin`. | [Time](time.md#time-zones) |
-| Transform | A function that reads a metric's values in other result rows, such as `change` or `cumsum`. | [Expressions](expressions.md) |
+| Transform | A function that reads a metric's values in other result rows, such as `change` or `cumsum`. | [Expressions](expressions.md#transform-functions) |
 | Variable | A `{name}` in a query or dataset, filled with a value when the query runs. | [Filters](filters.md#variables) |

@@ -1,10 +1,10 @@
 # REST API
 
-The REST API serves SLayer over HTTP, as JSON. `slayer serve` starts it, on port 5143 by default. It is how apps use
-SLayer. Agents usually connect through [MCP](mcp.md), which the same server also serves, at `/mcp`.
+The REST API serves SLayer over HTTP, as JSON. `slayer serve` starts it, on port 5143 by default.
 
 Your app sends a query to `POST /query` and gets rows back as JSON. Other routes manage datasets, datasources and
-memories, and let an app search and inspect them.
+memories, and let an app search and inspect them. Your agent usually connects through [MCP](mcp.md) instead, which
+the same server serves at `/mcp`.
 
 ```bash
 slayer serve --demo    # in one terminal
@@ -63,6 +63,13 @@ curl -X POST http://localhost:5143/query \
   -d '{"name": "monthly_revenue", "refine": {"limit": 2}}'
 ```
 
+The rows, trimmed. Your months and numbers depend on the day you built the demo.
+
+```json
+{"data": [{"orders.ordered_at": "2024-12-01", "revenue": 7539.51},
+          {"orders.ordered_at": "2025-01-01", "revenue": 21755.41}]}
+```
+
 ### See the SQL without running it
 
 `dry_run` returns the SQL in `sql` and no rows.
@@ -73,10 +80,21 @@ curl -X POST http://localhost:5143/query \
   -d '{"dimensions": ["orders.status"], "metrics": ["count(orders.*)"], "dry_run": true}'
 ```
 
+```sql
+SELECT
+  orders.status AS "orders.status",
+  COUNT(*) AS "orders._count"
+FROM orders AS orders
+GROUP BY
+  orders.status
+ORDER BY
+  "orders.status" ASC
+```
+
 ### Run several stages
 
 A body with `queries` runs a [multistage query](../concepts/saved-and-multistage-queries.md). The last stage is the
-result.
+result. This one finds the most orders any store has.
 
 ```bash
 curl -X POST http://localhost:5143/query \
@@ -85,6 +103,10 @@ curl -X POST http://localhost:5143/query \
     {"name": "per_store", "population": "orders", "dimensions": ["orders.store_id"], "metrics": ["count(orders.*)"]},
     {"population": "per_store", "metrics": ["max(per_store._count)"]}
   ]}'
+```
+
+```json
+{"data": [{"per_store._count_max": 132830}]}
 ```
 
 ### List datasets and read one
@@ -255,7 +277,7 @@ The response has `results`, `resolved_input_entities` and `warnings`. Each resul
 
 | Key | What it does |
 |-----|--------------|
-| `entity_type` | Required: `datasource`, `dataset`, `field`, `metric`, `aggregation` or `memory`. |
+| `entity_type` | Required: `datasource`, `dataset`, `field`, `metric`, `aggregation`, `memory`, `semantic_model`, `ontology` or `ontology_mapping`. |
 | `reference` | The entity, such as `jaffle_shop.orders`. A list returns several. Leave it out to list every dataset or datasource. |
 | `compact` | `true` (default) returns a short summary. `false` returns everything. |
 | `format` | `markdown` (default) or `json`. |

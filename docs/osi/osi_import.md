@@ -1,11 +1,12 @@
-# Importing Ossie (OSI) Documents
+# Import from Ossie
 
-`slayer import-osi` stores [Ossie](https://github.com/apache/ossie) documents in SLayer. Ossie, also called OSI or
-Open Semantic Interchange, is an open format for semantic models. SLayer stores each document as written, as a
-[semantic model](../concepts/semantic-models.md), and does not convert it.
+If you have [Ossie](https://github.com/apache/ossie) documents from another tool, one command makes their datasets and
+metrics ready for your agent to query through MCP. Ossie, also called OSI, is the open standard for semantic models.
 
-You run it when you have Ossie documents from another tool. Your agent can then query their datasets and metrics
-through MCP, like any other dataset.
+SLayer stores each document as written, as a [semantic model](../concepts/semantic-models.md). It does not convert
+it, so its text stays as you wrote it, comments included.
+
+Here is a small document over the demo's `orders` table:
 
 ```yaml
 # shop.osi.yaml
@@ -39,6 +40,9 @@ Stored semantic model: shop
 Done: 1 stored, 0 refused
 ```
 
+Your agent can now query it like any other dataset:
+
+<!-- doc-check: needs-setup -->
 ```json
 {"dimensions": ["shop_orders.status"], "metrics": ["shop_orders.revenue"]}
 ```
@@ -63,7 +67,7 @@ refused, but the other files are still stored.
 
 | Document | What SLayer does |
 |----------|------------------|
-| A current document, `version: 0.3.0.dev0` | Checks it and stores its text unchanged, comments included. |
+| A current document, `version: 0.3.0.dev0` | Checks it and stores it unchanged. |
 | A split model: a model document whose `datasets` point to dataset documents | Imports it with the dataset documents in its folder, and keeps it split. |
 | An earlier version: `1.0`, `0.1.0`, `0.1.1` or `0.2.0.dev0` | Upgrades it to `0.3.0.dev0`, then stores it. |
 | A legacy document with models under `semantic_model` | Stores one document per model. This upgrade reads the tables, so the database must be reachable. |
@@ -165,8 +169,6 @@ Each report line names its document and entity.
 ## Worth knowing
 
 - **A field without a `datatype` gets its type from the database** before the first query that reads it.
-- **Import does not refuse an entity SLayer cannot run yet.** It is stored and reported as `not_evaluable`. It fails
-  only when a query reads it.
 - **Re-importing a document from SLayer 1.x replaces its datasets.** Its model-level metrics become model-scoped
   metrics, queried by bare name, such as `revenue_per_customer`. Dataset names stay the same.
 - **Your agent sees the document's `ai_context`.** It shows in `inspect` and `search`, next to descriptions.
@@ -174,6 +176,6 @@ Each report line names its document and entity.
 ## See also
 
 - [Semantic models](../concepts/semantic-models.md): how a stored document behaves.
-- [Exporting to OSI](osi_export.md): the reverse.
+- [Export to Ossie](osi_export.md): the reverse.
 - [From OSI to SLayer](../examples/13_osi_import/osi_import.md): the tutorial.
 - [CLI reference](../reference/cli.md#slayer-import-osi).

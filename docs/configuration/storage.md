@@ -60,7 +60,7 @@ slayer_data/
   embeddings.db                              # the search index
 ```
 
-You can edit the files by hand. SLayer reads the change on the next query. `embeddings.db` is rebuilt by
+You can edit the files by hand. SLayer reads the change on the next query, with no restart. `embeddings.db` is rebuilt by
 `slayer ingest`, so you do not need to commit it.
 
 A semantic model is stored **split** or **flat**. Split gives each dataset its own file, as above. Flat keeps every
@@ -118,8 +118,8 @@ The flag locks the store, not your databases. SLayer always reads databases read
 
 ## Upgrading stored documents
 
-SLayer reads stores written by older releases. It upgrades each document in memory, with a `stored_upgrade_needed`
-warning, and leaves the file as it is. The older release can still read it.
+SLayer reads stores written by older releases. It upgrades each document in memory and warns with
+`stored_upgrade_needed`. The file stays as it is, so the older release can still read it.
 
 To rewrite every document in the current format, run:
 
@@ -128,8 +128,8 @@ slayer storage upgrade --storage ./slayer_data --dry-run   # show what would cha
 slayer storage upgrade --storage ./slayer_data
 ```
 
-Saving a document also rewrites it. Opening an older store can still move its files into the current folder layout,
-without changing what they say. For stores written by SLayer 2.0, see
+Saving a document also rewrites it. Opening an older store may move its files into the current folder layout. What
+the files say does not change. For stores written by SLayer 2.0, see
 [Upgrading to the Ossie stored format](../upgrading/stored-format.md).
 
 ## Reference
@@ -172,7 +172,6 @@ The [CLI reference](../reference/cli.md) lists every command.
 - **In a YAML store, names that differ only in case clash.** You cannot save both `Orders` and `orders`. A SQLite
   store keeps them apart.
 - **A save never leaves a half-written file.** If it fails, the previous file stays as it was.
-- **Hand edits to YAML files apply on the next query.** No restart is needed.
 
 ## Embedding SLayer in Python
 

@@ -95,6 +95,13 @@ Store names are in the `stores` table. Your agent names the field, and SLayer ad
 }
 ```
 
+| stores.name | orders.total_revenue |
+|-------------|----------------------|
+| Brooklyn | $1.45M |
+| Chicago | $149.11K |
+| Philadelphia | $1.30M |
+| San Francisco | $121.97K |
+
 ### Follow it over time
 
 This query returns revenue for each month, and the change from the month before.
@@ -110,7 +117,14 @@ This query returns revenue for each month, and the change from the month before.
 }
 ```
 
-Your agent writes those six lines. SLayer writes the SQL, which is about fifty lines:
+| orders.ordered_at | orders.total_revenue | orders.change_pct_total_revenue |
+|-------------------|----------------------|---------------------------------|
+| 2026-08-01 | $210.20K | 0.139 |
+| 2026-09-01 | $237.81K | 0.131 |
+| 2026-10-01 | $204.49K | -0.140 |
+| 2026-11-01 | $207.83K | 0.016 |
+
+Your agent writes those eight lines. SLayer writes about sixty lines of SQL:
 
 ??? note "The SQL for this query"
 

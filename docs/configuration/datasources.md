@@ -39,12 +39,13 @@ A dataset on this database says `data_source: shop`.
 
 ## Create a datasource
 
-Every way below stores the same datasource. To change one later, create it again with the same name.
+Every way below stores the same datasource. To change one later, create it again with the same name. The CLI asks
+before it replaces one.
 
 ### Over MCP
 
-Your agent can connect a database itself with the `create_datasource` tool. The tool tests the connection and drafts
-datasets from the tables, unless `auto_ingest` is `false`.
+Your agent can connect a database itself with the `create_datasource` tool. The tool tests the connection, then drafts
+datasets from the tables. Pass `auto_ingest=false` to skip the drafts.
 
 ```text
 create_datasource(name="shop", type="postgres", host="db.example.com", database="shop",
@@ -131,6 +132,7 @@ granularities:
   - {name: fiscal_year, base: year, origin: "2000-04-01"}
 ```
 
+<!-- doc-check: needs-setup -->
 ```json
 {
   "metrics": ["count(orders.*)"],
@@ -140,7 +142,7 @@ granularities:
 
 ### The demo database
 
-`slayer datasources create demo --ingest` builds a small coffee-shop database and a datasource named `jaffle_shop`.
+`slayer datasources create demo --ingest` builds the database of a small sandwich shop, and a datasource named `jaffle_shop`.
 Every example in these docs runs on it.
 
 - It has ten datasets, such as `orders`, `customers`, `stores` and `products`, with descriptions and saved metrics.
@@ -183,7 +185,7 @@ A datasource needs a `name`, and a `type` or a `connection_string`.
 | `s3_staging_dir`, `workgroup` | string | Athena: where results go, and the workgroup. Give at least one. |
 | `transport` | string | Spark: `binary` (default) or `http`. |
 | `auth_mechanism` | string | Spark: `nosasl`, `plain` (default) or `ldap`. |
-| `connect_timeout` | number | Tier 2: seconds a connection may take to open. Default 30. |
+| `connect_timeout` | number | Databricks, Oracle, Athena, Presto, Spark, MotherDuck: seconds a connection may take to open. Default 30. |
 | `postgres_schema` | string | An older schema name the [Postgres endpoint](../interfaces/pg-facade.md) still accepts for this datasource. |
 | `version` | int | The format version. SLayer sets it, so you can leave it out. |
 
@@ -273,11 +275,11 @@ Setting both keys is an error. An OAuth grant does not work in `credentials_json
 A URL built from separate keys trusts any server certificate (`TrustServerCertificate=yes`). That is fine for local
 development. In production, give a `connection_string` that verifies the certificate.
 
-### Tier-2 connections
+### Databricks, Oracle, Athena, Presto, Spark and MotherDuck
 
-<a id="tier-2-with-an-install-extra"></a>Databricks, Oracle, Athena, Presto, Spark and MotherDuck connect from the
-keys below, or from a `connection_string`. SLayer checks the keys when you save the datasource, and refuses a missing
-key or one the type does not read.
+<a id="tier-2-connections"></a><a id="tier-2-with-an-install-extra"></a>These types connect from the keys below, or
+from a `connection_string`. SLayer checks the keys when you save the datasource. It refuses a missing key, or a key
+the type does not read.
 
 | Type | Needs | Also reads |
 |------|-------|------------|

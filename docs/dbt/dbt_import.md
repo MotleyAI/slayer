@@ -1,14 +1,13 @@
-# Importing dbt Semantic Layer Definitions
+# Import from dbt
 
-`slayer import-dbt` reads the semantic layer of a dbt project and writes SLayer datasets. Each dbt semantic model
-becomes one dataset, with its fields, metrics and relationships.
+If your metrics are already defined in dbt's semantic layer, MetricFlow, one command makes them ready for your agent
+to query through MCP. Each dbt semantic model becomes one SLayer dataset, with its fields, metrics and relationships.
 
-Use it when your metrics are already defined in dbt's MetricFlow and you want your agent to query them through
-SLayer. You get datasets your agent can query at once, with dbt's descriptions for it to read through `search` and
-`inspect`. Anything that does not convert exactly is listed in a report.
+Your agent also gets dbt's descriptions, to read through `search` and `inspect`. Anything that does not convert
+exactly is listed in a report.
 
 ```bash
-slayer import-dbt ./my_dbt_project --datasource my_postgres
+slayer import-dbt ./jaffle_dbt --datasource jaffle_shop
 ```
 
 ```text
@@ -44,8 +43,8 @@ measure's aggregation.
 
 ## Example
 
-!!! note "Illustrative schema"
-    A small dbt project over the demo's `orders` and `customers` tables.
+This small dbt project reads the demo's `orders` and `customers` tables. Save it as `jaffle_dbt/models/semantic.yml`
+and run the command above. It replaces the demo's own `orders` and `customers` datasets, so try it on a fresh demo.
 
 ```yaml
 semantic_models:
@@ -109,12 +108,21 @@ relationships:
 
 Your agent can now ask for the dbt metrics by name:
 
-!!! note "Illustrative schema"
-    This query runs on the demo after importing the project above.
-
+<!-- doc-check: needs-setup -->
 ```json
-{"dimensions": ["customers.name"], "metrics": ["orders.revenue", "orders.completed_revenue", "orders.tax_rate"]}
+{
+  "metrics": ["orders.revenue", "orders.completed_revenue", "orders.tax_rate"],
+  "time_dimensions": [{"field": "orders.ordered_at", "granularity": "month", "date_range": "last 3 months"}]
+}
 ```
+
+It returns rows like these. Your months and numbers depend on the day you built the demo.
+
+| orders.ordered_at | orders.revenue | orders.completed_revenue | orders.tax_rate |
+|-------------------|----------------|--------------------------|-----------------|
+| 2026-09-01 | 237808.85 | 214493.52 | 0.050 |
+| 2026-10-01 | 204491.65 | 184580.60 | 0.051 |
+| 2026-11-01 | 207829.19 | 187399.15 | 0.052 |
 
 ## Reference
 
@@ -165,7 +173,7 @@ A dbt metric becomes a saved metric on the dataset its measures come from.
 
 | dbt | SLayer |
 |-----|--------|
-| Simple metric | Nothing new. Query its measure, such as `orders.revenue`. |
+| Simple metric | Nothing new, and no name of its own. Query its measure, such as `orders.revenue`. |
 | Simple metric with a `filter` | A metric over a field that has the filter: `sum(revenue_filtered)`. |
 | `fill_nulls_with: 0` | `coalesce(..., 0)` around the metric. |
 | Ratio metric | `tax / nullif(revenue, 0)`. |
@@ -207,7 +215,7 @@ These datasets are hidden. They are left out of listings, so your agent sees onl
 query a hidden dataset by name.
 
 ```bash
-slayer import-dbt ./my_dbt_project --datasource my_warehouse --include-hidden-datasets
+slayer import-dbt ./jaffle_dbt --datasource jaffle_shop --include-hidden-datasets
 ```
 
 - The datasource must connect, because SLayer reads each table's columns.
@@ -239,7 +247,6 @@ listed in the report. Most also keep their dbt definition in the dataset's `meta
 
 ## Worth knowing
 
-- **A simple metric without a filter gets no name of its own.** Query its measure instead.
 - **Joins from entities are inner joins.** Grouping orders by `customers.name` leaves out orders with no customer.
 - **A dimension and a measure with the same name stop the import.** In SLayer they would share one name. Rename one in
   dbt.

@@ -1,38 +1,97 @@
 # Metrics from joined datasets
 
-A key requirement for an expressive semantic layer is [relationships](../05_relationships/relationships.md). Once you have a relationship defined, it's easy to reuse dimensions from child datasets — you've already joined the underlying table, just refer to dimension definitions prefixed with the right subquery alias.
+In this tutorial you put metrics from two datasets in one query. At the end you have seen that the join changes
+neither number. [Cross-dataset queries](../../concepts/cross-dataset-queries.md#cross-dataset-metrics) explains how.
 
-Using *metrics* from child datasets is harder. Why not just do all the joins, then apply the metric definition to the corresponding columns in the joined-up expression? Because the join might change the cardinality (number of rows) in the pre-aggregation result, thus breaking aggregations such as sum or average.
+You need the demo: run `slayer datasources create demo --ingest`. Run each query with `slayer query '<query>'`, or
+ask your agent to send it through the MCP `query` tool.
 
-For metrics from joined datasets to be useful, we must ensure that querying a metric from a joined dataset, grouped only by dimensions available in that joined dataset, gives the same result as querying that metric directly from the joined dataset. So for example if `orders` has a relationship to `customers`, and `customers` has a dimension `name`, then these two queries must give the same result:
+## 1. Revenue by store
 
-```json
-{"population": "orders", "metrics": ["count(customers.*)"], "dimensions": ["customers.name"]}
-```
-
-```json
-{"population": "customers", "metrics": ["count(customers.*)"], "dimensions": ["customers.name"]}
-```
-
-How do we achieve that? Through a sub-query. Suppose we have a query that references a metric from a joined dataset. We split that query into two parts: one that contains the [cross-dataset metric](../../concepts/cross-dataset-queries.md#cross-dataset-metrics) reference, and the other that contains all the other fields. We evaluate the second one as usual; and for the first one, we change the population to the dataset of that metric, then drop all dimensions that are not reachable from that dataset.
-
-We then evaluate both queries (the results may have different cardinality because the dimensions in one are only a subset of the other), and left join the results to each other by all the dimensions they share.
-
-This way we guarantee that the values of that joined metric are exactly the same as in the original — as that is exactly how it's evaluated.
-
-[Transforms](../../concepts/expressions.md) like `cumsum()` and `change()` work on cross-dataset metrics too — the transform is applied after the sub-query join:
+Start with one dataset. Note the revenue of each store.
 
 ```json
 {
   "population": "orders",
-  "time_dimensions": [{"field": "orders.ordered_at", "granularity": "month"}],
-  "metrics": [
-    "count(customers.*)",
-    {"metric": "cumsum(count(customers.*))", "alias": "cumulative_customers"}
-  ]
+  "metrics": ["sum(orders.order_total)"],
+  "dimensions": ["stores.name"]
 }
 ```
 
----
+| stores.name | orders.order_total_sum |
+|-------------|------------------------|
+| Brooklyn | $1.45M |
+| Chicago | $149.11K |
+| Philadelphia | $1.30M |
+| San Francisco | $121.97K |
 
-See the [companion notebook](joined_metrics_nb.ipynb) for runnable code demonstrating cross-dataset metrics.
+## 2. Add a metric from items
+
+An order has several items. A plain SQL join would repeat each order once per item, but the revenue here stays the
+same.
+
+```json
+{
+  "population": "orders",
+  "metrics": ["sum(orders.order_total)", "count(items.*)"],
+  "dimensions": ["stores.name"]
+}
+```
+
+| stores.name | orders.order_total_sum | items._count |
+|-------------|------------------------|--------------|
+| Brooklyn | $1.45M | 197K |
+| Chicago | $149.11K | 20K |
+| Philadelphia | $1.30M | 174K |
+| San Francisco | $121.97K | 16K |
+
+## 3. Check the count from the other side
+
+Count the items with `items` as the population. The numbers match step 2.
+
+```json
+{
+  "population": "items",
+  "metrics": ["count(items.*)"],
+  "dimensions": ["orders.stores.name"]
+}
+```
+
+| orders.stores.name | items._count |
+|--------------------|--------------|
+| Brooklyn | 197K |
+| Chicago | 20K |
+| Philadelphia | 174K |
+| San Francisco | 16K |
+
+## 4. Add a running total
+
+Transforms work on a joined metric too. `cumsum` adds up the items month by month.
+
+```json
+{
+  "population": "orders",
+  "metrics": [
+    "count(items.*)",
+    {"metric": "cumsum(count(items.*))", "alias": "running_items"}
+  ],
+  "time_dimensions": [{"field": "orders.ordered_at", "granularity": "month", "date_range": "last 6 months"}]
+}
+```
+
+| orders.ordered_at | items._count | running_items |
+|-------------------|--------------|---------------|
+| 2026-06-01 | 24K | 24.3K |
+| 2026-07-01 | 24K | 48.8K |
+| 2026-08-01 | 28K | 76.9K |
+| 2026-09-01 | 32K | 109K |
+| 2026-10-01 | 28K | 136K |
+| 2026-11-01 | 29K | 165K |
+
+The demo's dates follow the day you create it, so your months differ.
+
+## Next
+
+- [Cross-dataset queries](../../concepts/cross-dataset-queries.md): how SLayer picks the joins and keeps counts right.
+- [Relationships](../05_relationships/relationships.md): follow relationships for dimensions.
+- [The companion notebook](joined_metrics_nb.ipynb) runs similar steps with customers instead of items.

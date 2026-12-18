@@ -53,7 +53,8 @@ The base class runs the shared checks. Your backend implements only the hooks be
 | Semantic models, optional | `_save_semantic_model_text_impl`, `_get_semantic_model_text_impl`, `_list_semantic_model_identities`, `_delete_semantic_model_row`, `_patch_semantic_model_text`. |
 | Ontologies, optional | `_save_ontology_text_impl`, `_get_ontology_text_impl`, `_list_ontology_names`, `_delete_ontology_row`, and the same four for mappings: `_save_ontology_mapping_text_impl`, `_get_ontology_mapping_text_impl`, `_list_ontology_mapping_identities`, `_delete_ontology_mapping_row`. |
 | Upgrades, optional | `_write_raw_dataset_dict`, `_write_raw_memory_dict`, `_write_raw_datasource_dict`, used by `slayer storage upgrade`. Override `_write_raw_if_unchanged` to compare and write in one transaction. |
-| Caching | `graph_fingerprint` returns a string that changes whenever stored content changes. SLayer reuses what it read from the store until the string changes. The default `None` makes it reread every time. `cache_identity` names the store: instances that return the same value share what SLayer read. By default each instance has its own. |
+| Caching, optional | `graph_fingerprint`: a string that changes whenever stored content changes. SLayer reuses what it read until the string changes. The default `None` rereads every time. |
+| Shared cache, optional | `cache_identity`: a value that names the store. Instances that return the same value share what SLayer read. By default each instance has its own. |
 
 - **Without the semantic-model hooks**, datasets stay standalone, outside any model. Datasets, datasources and memories
   still work. Any semantic-model operation fails with an error naming your backend.

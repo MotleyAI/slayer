@@ -1,9 +1,8 @@
 # CLI
 
-The `slayer` command runs a query from your terminal. Use it to check what your agent gets, and to manage datasets and
-datasources.
+The `slayer` command runs a query from your terminal. It also manages datasets and datasources.
 
-It runs the same query as your agent and returns the same rows.
+Use it to check what your agent gets. It runs the same query as your agent and returns the same rows.
 
 ## 1. Set it up
 
@@ -58,7 +57,7 @@ ORDER BY
 | Run a query from a file | `slayer query @query.json` |
 | List the datasets | `slayer datasets list` |
 | Show one dataset | `slayer datasets show orders` |
-| Find a field or metric | `slayer search --question "revenue"` |
+| Find a field or metric | `slayer search "revenue"` |
 | Connect a database | `slayer datasources create '<url>' --ingest` |
 
 The [CLI reference](../reference/cli.md) lists every command and flag.

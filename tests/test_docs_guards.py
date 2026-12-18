@@ -61,7 +61,6 @@ MOVED_ANCHORS = {
     "list-fields": "filters.md#list-fields",
     "window-functions-in-filters": "filters.md#window-functions-in-filters",
     "variables": "filters.md#variables",
-    "variables-passed-as-a-runtime-kwarg": "filters.md#variables-passed-as-a-runtime-kwarg",
     "cross-dataset-metrics": "cross-dataset-queries.md#cross-dataset-metrics",
     "multi-hop-dimensions": "cross-dataset-queries.md#multi-hop-dimensions",
     "choosing-a-root-dataset": "cross-dataset-queries.md#choosing-a-root-dataset",

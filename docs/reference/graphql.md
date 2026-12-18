@@ -129,6 +129,11 @@ The entries in one `where` object must all hold. Nest through relationship field
 }
 ```
 
+```text
+[{"stores": {"name": "Brooklyn"}, "order_count": 119582},
+ {"stores": {"name": "Chicago"},  "order_count": 12058}]
+```
+
 ### Filter groups by a metric
 
 A filter on a metric or on `aggregate` keeps or drops whole groups, like SQL `HAVING`.
@@ -142,6 +147,11 @@ A filter on a metric or on `aggregate` keeps or drops whole groups, like SQL `HA
     }
   }
 }
+```
+
+```text
+[{"stores": {"name": "Brooklyn"},     "total_revenue": 1454657.9},
+ {"stores": {"name": "Philadelphia"}, "total_revenue": 1303962.44}]
 ```
 
 ### Aggregate a field without a saved metric
@@ -162,6 +172,14 @@ Put the function under `aggregate`, then the field. Aliases give one function se
     }
   }
 }
+```
+
+The first object. `sum` is a `Decimal`, so it comes back as a string:
+
+```text
+{"status": "cancelled",
+ "aggregate": {"count": 8300, "sum": {"order_total": "92078.95"},
+               "median": {"order_total": 6.36}, "p90": {"order_total": 21.2}}}
 ```
 
 ### Metrics from a related dataset

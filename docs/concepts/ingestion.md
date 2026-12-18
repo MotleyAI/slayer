@@ -1,4 +1,4 @@
-# Auto-Ingestion
+# Ingestion
 
 Ingestion reads your database and writes a first draft of your datasets. You get one dataset per table, with its
 columns as fields and its foreign keys as relationships.
@@ -7,13 +7,16 @@ The draft is a starting point, not a finished model. It has no metrics, and it k
 means. Edit it: add the metrics, descriptions and relationships that only you know. Your agent reads those
 descriptions to pick the right dataset and field.
 
-Your agent can run ingestion through the MCP tool `ingest_datasource`. You can run it with `POST /ingest`, with
-`slayer ingest`, or each time the server starts. It saves the datasets to your storage, and your agent can query them
-at once. Run it again whenever the database changes: it adds what is new and keeps your edits.
+Your agent runs ingestion through the MCP tool `ingest_datasource`. You run it with `slayer ingest`, with
+`POST /ingest`, or each time the server starts. Your agent can query the new datasets at once.
+
+Run it again whenever the database changes. It adds what is new and keeps your edits.
 
 ```bash
-slayer ingest --datasource shop
+slayer ingest --datasource jaffle_shop
 ```
+
+The first run on the demo database prints:
 
 ```text
 Created: customers (2 fields)
@@ -26,7 +29,7 @@ This is the `orders` dataset it writes, with some fields left out:
 
 ```yaml
 name: orders
-data_source: shop
+data_source: jaffle_shop
 sql_table: orders
 fields:
   - {name: id, datatype: String, primary_key: true}
@@ -43,8 +46,14 @@ relationships:
 You can query it right away:
 
 ```json
-{"dimensions": ["customers.name"], "metrics": ["sum(orders.order_total)"], "limit": 5}
+{"dimensions": ["customers.name"], "metrics": ["sum(orders.order_total)"], "limit": 3}
 ```
+
+| customers.name | orders.order_total_sum |
+|----------------|------------------------|
+| Aaron Ellis | 472.52 |
+| Aaron Gardner | 2111.33 |
+| Aaron Haynes | 33.31 |
 
 ## What ingestion writes
 
@@ -63,7 +72,7 @@ It writes no metrics and no filters. Those are yours to add.
 Your agent calls `ingest_datasource`. It gets back what was created, updated, skipped and hidden.
 
 ```text
-ingest_datasource(datasource_name="shop", schemas="public,analytics")
+ingest_datasource(datasource_name="jaffle_shop", include_tables="orders,customers")
 ```
 
 ### Create a datasource and ingest it
@@ -79,8 +88,8 @@ slayer datasources create postgresql://user:pass@host/shop --ingest
 `--include` and `--exclude` take comma-separated table names.
 
 ```bash
-slayer ingest --datasource shop --include orders,customers
-slayer ingest --datasource shop --exclude migrations,django_session
+slayer ingest --datasource jaffle_shop --include orders,customers
+slayer ingest --datasource jaffle_shop --exclude tweets,supplies
 ```
 
 ### Another schema
@@ -88,7 +97,7 @@ slayer ingest --datasource shop --exclude migrations,django_session
 Without a schema, ingestion reads the connection's default schema. See [Schemas](#schema-scope).
 
 ```bash
-slayer ingest --datasource shop --schema analytics
+slayer ingest --datasource jaffle_shop --schema analytics
 ```
 
 ### From an app
@@ -96,7 +105,7 @@ slayer ingest --datasource shop --schema analytics
 ```bash
 curl -X POST http://localhost:5143/ingest \
   -H "Content-Type: application/json" \
-  -d '{"datasource": "shop", "include_tables": ["orders", "customers"]}'
+  -d '{"datasource": "jaffle_shop", "include_tables": ["orders", "customers"]}'
 ```
 
 For Python, see [the query engine](../reference/python-client.md#the-query-engine).
@@ -137,15 +146,25 @@ unique too. It leaves cardinality out when it cannot tell. To measure it from th
 
 ### Two keys to the same table
 
-When two foreign keys join the same pair of tables, each relationship gets a name from its key column: `referrer_id`
-gives `referrer`. In the demo, `loyalty_accounts` has `customer_id` and `referrer_id`, both pointing at `customers`:
+When two foreign keys join the same pair of tables, each relationship gets a name from its key column. In the demo,
+`loyalty_accounts` has `customer_id` and `referrer_id`, both pointing at `customers`. They become `customer` and
+`referrer`, and a query can use both:
 
 ```json
-{"dimensions": ["loyalty_accounts.referrer.name"], "metrics": ["count(loyalty_accounts.*)"]}
+{
+  "dimensions": ["loyalty_accounts.customer.name", "loyalty_accounts.referrer.name"],
+  "metrics": ["count(loyalty_accounts.*)"],
+  "limit": 2
+}
 ```
 
-A query can reach one table through two different datasets and use both paths side by side, such as
-`customers.regions.name` and `warehouses.regions.name`. Each path gets its own join.
+| loyalty_accounts.customer.name | loyalty_accounts.referrer.name | loyalty_accounts._count |
+|--------------------------------|--------------------------------|-------------------------|
+| Aaron Haynes | | 1 |
+| Aaron Smith | Ann Miranda | 1 |
+
+Each name gets its own join. Without the name, `loyalty_accounts.customers.name` is an error, because two
+relationships lead there.
 
 <a id="schema-scope"></a>
 
@@ -189,9 +208,7 @@ the description and run ingestion.
 
 | Database | Column comments | Table comments |
 |----------|-----------------|----------------|
-| BigQuery | Yes | Yes |
-| Postgres, MySQL, SQL Server, Snowflake, ClickHouse | Yes | Yes |
-| DuckDB | Yes | Yes |
+| BigQuery, Postgres, MySQL, SQL Server, Snowflake, ClickHouse, Trino, DuckDB | Yes | Yes |
 | SQLite | No | No |
 
 ## Recognised internals
@@ -243,7 +260,9 @@ Some objects cannot become a dataset. Ingestion lists them under `Skipped` and g
 
 To stop seeing a skip, pass `--exclude <name>`. A name with `__` is fine: `reports__patient__drug` keeps its name.
 
-## SQLite affinity probing
+<a id="sqlite-affinity-probing"></a>
+
+## SQLite columns with mixed values
 
 On SQLite, a column declared `INTEGER` can still hold decimals or text. Ingestion checks up to 100,000 rows of each such
 column and types the field `Float` or `String` when the values do not fit.

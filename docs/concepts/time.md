@@ -15,13 +15,13 @@ Your agent groups by time with a [time dimension](queries.md#time-dimensions): a
 }
 ```
 
-Run in December 2026, it returns:
+It returns rows like these. Your months and numbers depend on the day you built the demo.
 
 | orders.ordered_at | orders.order_total_sum |
 |-------------------|------------------------|
-| 2026-09-01 | 234605.16 |
-| 2026-10-01 | 205513.02 |
-| 2026-11-01 | 208536.58 |
+| 2026-09-01 | 237808.85 |
+| 2026-10-01 | 204491.65 |
+| 2026-11-01 | 207829.19 |
 
 Each row shows the first day of its month. `last 3 months` leaves out the current month.
 
@@ -35,7 +35,8 @@ Each row shows the first day of its month. `last 3 months` leaves out the curren
 - **The time spine** returns every period, including periods with no rows.
 - **Time zones** read timestamps on a zone's clock.
 
-Date functions such as `date_diff` and `now()` are in [References](references.md#date-and-time-functions).
+Date functions such as `date_diff` and `now()` are in
+[SQL and query expressions](references.md#date-and-time-functions).
 
 ## Examples
 
@@ -94,6 +95,12 @@ Group by `time_spine.timestamp` instead of a dataset's own date. Each dataset is
 }
 ```
 
+| time_spine.timestamp | orders._count | tweets._count |
+|----------------------|---------------|---------------|
+| 2026-09-01T00:00:00 | 21455 | 7357 |
+| 2026-10-01T00:00:00 | 18399 | 4952 |
+| 2026-11-01T00:00:00 | 19515 | 4514 |
+
 ### Count the months with orders
 
 `date_trunc` cuts a date to its period. Here it counts how many months of last year each store had orders.
@@ -137,6 +144,7 @@ granularities:
     origin: "2024-04-01"
 ```
 
+<!-- doc-check: needs-setup -->
 ```json
 {
   "metrics": ["sum(orders.order_total)"],

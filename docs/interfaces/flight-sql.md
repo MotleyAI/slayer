@@ -109,8 +109,6 @@ Flight SQL needs the `flight` extra: `pip install 'motley-slayer[flight]'`.
 | A token | The header `Authorization: Bearer <token>` on every call. Otherwise the call fails with `UNAUTHENTICATED`. |
 | `--tls-cert` and `--tls-key` | The URI `grpc+tls://<host>:<port>`, and trust in the certificate. |
 
-The server has no Flight handshake. A client that sends its token only in a handshake cannot log in.
-
 ### Statements
 
 A statement is SLayer SQL, unless the server answers it itself. It answers these:
@@ -146,7 +144,8 @@ restarts.
 ### Conformance
 
 A [conformance](slayer-sql.md#conformances) sets which SQL rules a statement follows. Each call uses `slayer`, the
-default, unless it carries the header `x-slayer-conformance: ossie-l2`. Any other value is refused.
+default, unless it carries the header `x-slayer-conformance: ossie-l2`. Set the header on every call that needs it.
+Any other value is refused.
 
 ### Discovery
 
@@ -204,10 +203,10 @@ A list comes back as its JSON text, and a UUID as its string.
 
 ## Worth knowing
 
-- **Send the token on every call.** The server has no handshake.
-- **Old schema names still work.** A datasource's name is no longer listed as a schema, but statements that use it
-  keep running. See [Upgrading the SQL interfaces](../upgrading/sql-interfaces.md).
-- **The conformance is per call.** Set the header on each call that needs `ossie-l2`.
+- **Send the token on every call.** The server has no Flight handshake. A client that sends its token only in a
+  handshake cannot log in.
+- **A datasource's name still works as a schema name.** It is not listed, but statements that use it keep running.
+  See [Upgrading the SQL interfaces](../upgrading/sql-interfaces.md).
 
 ## See also
 

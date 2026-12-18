@@ -1,4 +1,4 @@
-# Cross-Dataset Queries
+# Cross-dataset queries
 
 A query can use fields and metrics from several datasets at once. You name them, and SLayer adds the joins. It
 follows the [relationships](datasets.md#relationships) between your datasets.
@@ -32,7 +32,8 @@ without `count(items.*)` next to it.
   query.
 - **Associated metrics** are split by a dimension they have many of. An order can hold several product types, so it
   counts once under each. The rows overlap, and SLayer warns you.
-- **The population** is the dataset whose rows the result lists. `recommend-population` suggests one.
+- **The population** is the dataset you count. Each result row is a group of its rows. `recommend-population`
+  suggests one.
 
 ## Examples
 
@@ -51,6 +52,12 @@ The dimension goes `items → orders → stores → regions`. The filter reads o
 }
 ```
 
+| orders.stores.regions.name | items._count |
+|----------------------------|--------------|
+| Midwest | 4386 |
+| Northeast | 86288 |
+| West | 3595 |
+
 ### Metrics from several datasets
 
 A customer has many orders and many tweets. Each count is taken on its own, so neither multiplies the other.
@@ -62,6 +69,13 @@ A customer has many orders and many tweets. Each count is taken on its own, so n
   "metrics": ["count(customers.*)", "count(orders.*)", "count(tweets.*)"]
 }
 ```
+
+| customers.loyalty_tier | customers._count | orders._count | tweets._count |
+|------------------------|------------------|---------------|---------------|
+| bronze | 333 | 49867 | 16132 |
+| gold | 59 | 8875 | 2010 |
+| silver | 184 | 28412 | 10956 |
+| | 1208 | 188011 | 60258 |
 
 ### Split a metric by a to-many dimension
 
@@ -100,6 +114,12 @@ each product type.
 }
 ```
 
+| items.products.type | share_of_orders |
+|---------------------|-----------------|
+| beverage | 0.974 |
+| jaffle | 0.237 |
+| | 0.007 |
+
 ### Filter by a related dataset
 
 A filter on the "many" side keeps the rows that have at least one match. This counts the customers with a refunded
@@ -112,6 +132,10 @@ order, each customer once.
   "filters": ["orders.status = 'refunded'"]
 }
 ```
+
+| customers._count |
+|------------------|
+| 1660 |
 
 ### Ask which population to use
 
@@ -213,7 +237,7 @@ wins. Metrics do not steer the choice when the list has fields.
 | Parameter | Type | What it does |
 |-----------|------|--------------|
 | `items` | list of strings | The fields and metrics you want, such as `customers.name` or `sum(orders.order_total)`. Each starts with its dataset. |
-| `data_source` | string | The datasource for the names. Without it, SLayer uses the datasource priority list. |
+| `data_source` | string | The datasource for the names. Without it, SLayer uses the [datasource priority](../configuration/storage.md). |
 | `root_hint` | string | A dataset to use as the root. See [below](#forcing-a-root-with-root_hint). |
 | `format` | string | MCP: `markdown` (default) or `json`. CLI: `text` (default) or `json`. |
 
@@ -263,8 +287,9 @@ could not reach. The hint cannot change the datasource.
   every store, with 0 for a store without orders. The population `orders` lists only stores with orders.
 - **A filter on the "many" side never multiplies rows.** It keeps the rows with a match, and adds a
   `semi_join_pushed` warning for information. On ClickHouse it needs server 25.4 or later.
-- **A dataset that no relationship reaches can only be aggregated, or filtered on its own fields.** Its metric covers all its rows and repeats on every
-  result row, with an `unrelated_dataset` warning. Its fields cannot be dimensions.
+- **A dataset that no relationship reaches is not split by your dimensions.** Its metric covers all its rows and
+  repeats on every result row, with an `unrelated_dataset` warning. You can filter on its fields, but not group by
+  them.
 
 ## See also
 

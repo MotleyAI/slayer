@@ -1,59 +1,111 @@
 # From Cube to SLayer
 
-SLayer imports [Cube](https://cube.dev) data models — cubes and views, in **YAML
-or JavaScript** — and turns them into queryable SLayer datasets. The conversion works
-**offline**: with no reachable datasource, column types come from Cube's own
-dimension / measure declarations. This example runs
-the whole path on a small jaffle-shop-flavored project.
+In this tutorial, you import a small [Cube](https://cube.dev) project into SLayer and query it. At the end, you have
+queried a Cube view and passed the values of Cube's `FILTER_PARAMS` as variables.
 
-## The one-liner
+The project is in the `cube_project/` folder next to this page: two cubes and a view in YAML, and one cube in
+JavaScript. The [notebook](cube_import_nb.ipynb) runs the same steps,
+offline.
+
+## 1. Get the data
+
+Run the notebook's first step. It builds a small shop database at `.cache/shop.duckdb`, with orders, customers and
+products. Run the commands below from the notebook's folder, `docs/examples/17_cube_import/`.
+
+## 2. Add the datasource
 
 ```bash
-slayer import-cube cube_project --datasource shop_cube --storage .cache/slayer_datasets
+slayer datasources create "duckdb:///$PWD/.cache/shop.duckdb" --name shop_cube
 ```
 
-`--datasource` is just the SLayer datasource name to file the datasets under — it
-doesn't have to exist or be reachable at import time. To *query* the imported
-datasets you register a datasource of that name (the notebook does this against a
-tiny DuckDB) and run SLayer queries as usual. See
-[Importing Cube definitions](../../cube/cube_import.md) for the full conversion
-reference — what maps, what fails cleanly, and the JSON report.
+```text
+Created datasource 'shop_cube' (duckdb).
+```
 
-## What this example shows
+## 3. Import the project
 
-The `cube_project/` has four files, exercising the main conversions:
+```bash
+slayer import-cube cube_project --datasource shop_cube
+```
 
-| Cube source | Becomes | Feature shown |
-|-------------|---------|---------------|
-| `cubes/orders.yml` | a table-anchored dataset + a relationship | cube → dataset; `join` → SLayer relationship |
-| `cubes/customers.yml` | a table-anchored dataset | the relationship target (`region` dimension) |
-| `views/orders_overview.yml` | a facade dataset | a Cube **view** → thin dataset over the relationship path |
-| `cubes/order_facts.js` | an sql-mode dataset | JS cube; `FILTER_PARAMS` → `{var}` / `{? ?}` |
+```text
+Imported dataset: customers (3 fields, 0 metrics)
+Imported dataset: orders (5 fields, 2 metrics)
+Imported dataset: order_facts (5 fields, 2 metrics)
+Imported dataset: orders_overview (view) (4 fields, 2 metrics)
+  INFO [filter_params_variable/order_facts]: FILTER_PARAMS member 'region' → optional variable(s) ['region'].
+  INFO [filter_params_variable/order_facts]: FILTER_PARAMS member 'category' → required variable(s) ['category'].
 
-The JS cube's `FILTER_PARAMS` are the interesting part. Cube's
-`FILTER_PARAMS.<cube>.<member>.filter('col')` renders a caller-supplied filter,
-and SLayer represents it with [`{variable}` substitution](../14_variable_substitution/variable_substitution_nb.ipynb):
+Done: 4 of 4 datasets saved (0 hidden, 1 views), 2 report issues. Report: ...
+```
 
-- **`category`** carries `meta.required`, so its pushdown is **required** — a bare
-  `p.category IN ({category})`. Omit it and the query raises, naming the variable.
-- **`region`** has no `meta.required`, so its pushdown is **optional** — wrapped in
-  a block `{? c.region IN ({region}) ?}` that collapses to `(1=1)` when omitted.
+Each cube and the view became a dataset. The last two lines say that `order_facts` takes two variables.
 
-Both are set-membership (`IN`) filters, so the importer marks them `list_valued`
-in `meta.cube_variables`: pass a list, or a bare scalar the engine wraps into a
-one-element list (`region="North"` ≡ `region=["North"]`). The generated dataset's
-`Variables:` inspect line reads `category (required), region`.
+## 4. Query the view
 
-## Try it — the notebook
+!!! note "Illustrative schema"
+    The datasets here come from the Cube project in step 3, not from the demo.
 
-[`cube_import_nb.ipynb`](cube_import_nb.ipynb) is self-contained and fully
-offline: it builds a deterministic DuckDB, runs `slayer import-cube`, inspects the
-generated datasets (the `Variables:` line and `meta.cube_variables`), and queries
-them — the view, the inferred relationship, and every `FILTER_PARAMS` behavior above —
-checking each answer against gold SQL.
+```json
+{
+  "population": "orders_overview",
+  "metrics": ["orders_overview.total_amount"],
+  "dimensions": ["orders_overview.region"],
+  "order": [{"field": "orders_overview.region"}]
+}
+```
 
-## Further reading
+| orders_overview.region | orders_overview.total_amount |
+|------------------------|------------------------------|
+| North | $750 |
+| South | $650 |
 
-- [Importing Cube definitions](../../cube/cube_import.md) — the conversion reference.
-- [Variable Substitution](../14_variable_substitution/variable_substitution_nb.ipynb) —
-  the `{var}` / `{? ?}` mechanics imported datasets rely on, across every raw-SQL surface.
+The view reads `region` from `customers`, through the join in the `orders` cube.
+
+## 5. See the variables
+
+```bash
+slayer inspect order_facts --type dataset
+```
+
+```text
+# `order_facts`
+Fields: status, region, category, amount
+Metrics: count, total_amount
+Aggregations: _(none)_
+Relationships to: _(none)_
+Variables: category (required), region
+```
+
+`category` is required, because its member has `meta.required` in the Cube file. `region` is optional.
+
+## 6. Pass the variables
+
+Pass a list, or a single value:
+
+!!! note "Illustrative schema"
+    The datasets here come from the Cube project in step 3, not from the demo.
+
+```json
+{
+  "population": "order_facts",
+  "metrics": ["order_facts.count"],
+  "variables": {"category": ["Beverages", "Bakery"], "region": "North"}
+}
+```
+
+| order_facts.count |
+|-------------------|
+| 4 |
+
+| Variables | order_facts.count |
+|-----------|-------------------|
+| `category` and `region` | 4 |
+| `category` only: the `region` filter drops out | 6 |
+| `region` only | An error that names the missing `category` |
+
+## Next
+
+- [Import from Cube](../../cube/cube_import.md): what each part of a Cube project becomes, and the report.
+- [Variable substitution](../14_variable_substitution/variable_substitution.md): how variables work in a dataset's
+  SQL.

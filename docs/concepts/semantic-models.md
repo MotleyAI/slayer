@@ -41,6 +41,7 @@ metrics:
 
 With this model saved, your agent asks for the metric by name, through the MCP `query` tool:
 
+<!-- doc-check: needs-setup -->
 ```json
 {"metrics": ["revenue_per_buyer"]}
 ```
@@ -70,9 +71,10 @@ without sales.
 | `AGG(sales.revenue)` | The dataset metric `sales.revenue`. |
 | `revenue_per_buyer` | Another model-scoped metric. |
 
-In a query, a model-scoped metric works like any metric. Your agent can use it inside an expression, in `filters` and
-in `order`. Its column is named after the metric. `search` finds it as `<data_source>.<metric>`, and `inspect` shows its
-expression and description.
+In a query, a model-scoped metric works like any metric: inside an expression, in `filters` and in `order`. Its
+column is named after the metric.
+
+Your agent finds it with `search`, as `<data_source>.<metric>`. `inspect` shows its expression and description.
 
 ### AGG
 
@@ -100,6 +102,7 @@ metrics:
     expression: {sql: "SUM(CASE WHEN sales.status = 'completed' THEN sales.order_total END) / AGG(sales.revenue)"}
 ```
 
+<!-- doc-check: needs-setup -->
 ```json
 {"metrics": ["completed_share"]}
 ```
@@ -110,9 +113,16 @@ metrics:
 
 ### A model-scoped metric inside a query expression
 
+Use its bare name like any other metric.
+
+<!-- doc-check: needs-setup -->
 ```json
 {"metrics": [{"metric": "revenue_per_buyer / 1000", "alias": "thousands_per_buyer"}]}
 ```
+
+| thousands_per_buyer |
+|---------------------|
+| 1.698 |
 
 ### A metric on the datasource model
 
@@ -125,9 +135,14 @@ You don't need a model of your own to add a model-scoped metric. The demo's data
   description: Revenue divided by the number of customers.
 ```
 
+<!-- doc-check: needs-setup -->
 ```json
 {"metrics": ["revenue_per_customer"]}
 ```
+
+| revenue_per_customer |
+|----------------------|
+| 1698.26 |
 
 ## Create and change semantic models
 

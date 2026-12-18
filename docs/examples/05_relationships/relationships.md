@@ -1,41 +1,112 @@
-# Relationships in SLayer
+# Relationships
 
-Joins are an important concept when dealing with tabular data, as are foreign keys - a closely related concept. For example, you could have an `orders` table with a `customer_id` column that is a foreign key pointing to the `id` field in the `customers` table containing customer details. When you want to retrieve some customer details along with each order, you’d join the two tables via this pair of columns. 
+In this tutorial you follow relationships from one dataset to the next: one step, two steps, and two relationships to
+the same table. At the end you also use a relationship inside a dataset field.
+[Cross-dataset queries](../../concepts/cross-dataset-queries.md) explains how SLayer joins.
 
-In SQL, there are many kinds of joins serving various purposes; SLayer follows the example of other semantic layers such as Cube.js by initially only supporting left joins, as the kind most frequently used for data enrichment.
+You need the demo: run `slayer datasources create demo --ingest`. Run each query with `slayer query '<query>'`, or
+ask your agent to send it through the MCP `query` tool.
 
-If you think of left joins as edges of a graph whose vertices are datasets, then the metrics, dimensions, **and filters** in a dataset have access to the columns of not just the SQL expression underlying that dataset (the “sql” field of the dataset definition), but also of those underlying any dataset that is reachable from that dataset in the relationship graph.
+## 1. Group by a related dataset
 
-The graph may contain cycles; a route hop always binds the edge it names, so in a cycle `x → y → z → x` the route `x.z` follows the direct edge between `x` and `z`, never the route through `y`, while a reference starting at `z` (`z.amount`) is reached from `x` by its only to-one path, `x → y → z`.
+`orders` has a relationship to `customers`. Name a customer field, and SLayer adds the join.
 
-The data model for a SLayer relationship is covered in the [Datasets section](../../concepts/datasets.md#relationships), it consists of a target dataset plus list of column pairs (of the sql expressions underlying the datasets) to join on.
+```json
+{
+  "population": "orders",
+  "metrics": ["count(orders.*)", "sum(orders.order_total)"],
+  "dimensions": ["customers.name"],
+  "order": [{"field": "orders.order_total_sum", "direction": "desc"}],
+  "limit": 3
+}
+```
 
-## Referencing joined datasets in queries
+| customers.name | orders._count | orders.order_total_sum |
+|----------------|---------------|------------------------|
+| Theodore Anderson | 99 | $9319.34 |
+| Rhonda Gomez | 100 | $9303.37 |
+| Joshua Wells | 98 | $9087.15 |
 
-SLayer refers to metrics and dimensions in queries using a dot syntax that starts at a dataset. That is, if dataset_a has a relationship to dataset_b, and dataset_b has a relationship to dataset_c, then a query on dataset_a can refer to a dimension defined in dataset_c as `dataset_c.my_dimension`, reached by its only to-one path, or spell the route explicitly as `dataset_a.dataset_b.dataset_c.my_dimension`, and similarly for metrics. 
+## 2. Go two steps
 
-The explicit route may seem verbose, but avoids ambiguity when there are multiple ways of reaching a given dataset within the relationship graph. 
+`items` joins `orders`, which joins `customers`. Write the path from `orders`, one dot per step.
 
-## Referencing joined datasets in sql snippets
+```json
+{
+  "population": "items",
+  "metrics": ["count(items.*)"],
+  "dimensions": ["orders.customers.name"],
+  "order": [{"field": "items._count", "direction": "desc"}],
+  "limit": 3
+}
+```
 
-As described in the discussion of [SQL vs expressions](../02_sql_vs_dsl/sql_vs_dsl.md), you will use SQL snippets when defining metrics, dimensions, and filters at dataset level. 
+| orders.customers.name | items._count |
+|-----------------------|--------------|
+| Rhonda Gomez | 1000 |
+| Theodore Anderson | 990 |
+| Joshua Wells | 980 |
 
-You reference fields of joined datasets with the same **dotted** relationship-path syntax as above: if dataset_a has a relationship to dataset_b, and dataset_b has a relationship to dataset_c, then the metrics, dimensions and filters in dataset_a refer to a column from the underlying query of dataset_c as `dataset_b.dataset_c.column_name`. Dots separate relationship hops and the leaf column follows the final dot; SLayer resolves the path through the relationship graph and emits the correct subquery aliases at resolution time. (The legacy `__`-delimited split-alias form is no longer accepted — it is a hard error.)
+## 3. Use two relationships to the same table
 
-## Auto-ingesting schemas
+`loyalty_accounts` joins `customers` twice: as `customer`, the account holder, and as `referrer`. Name each path, and
+each gets its own join.
 
-When auto-ingesting a schema, SLayer introspects foreign key relationships and creates a **direct** relationship for each FK on a table (one hop only). Multi-hop reachability (e.g. `orders → customers → regions`) is not baked in at ingestion; instead, at query time SLayer walks each intermediate dataset's own relationships to resolve the full path and generate the correct SQL.
+```json
+{
+  "population": "loyalty_accounts",
+  "metrics": ["count(loyalty_accounts.*)"],
+  "dimensions": ["loyalty_accounts.customer.name", "loyalty_accounts.referrer.name"],
+  "filters": ["loyalty_accounts.referrer.name IS NOT NULL"],
+  "limit": 3
+}
+```
 
-## Recombining relationship patterns
+| loyalty_accounts.customer.name | loyalty_accounts.referrer.name | loyalty_accounts._count |
+|--------------------------------|--------------------------------|-------------------------|
+| Aaron Smith | Ann Miranda | 1 |
+| Adrian Tanner | Steven Lewis | 1 |
+| Amanda Diaz | Jennifer Cunningham | 1 |
 
-For now, if there are multiple ways in the relationship graph to reach a given dataset, we treat these as separate copies when constructing queries, de facto turning the relationship graph into a tree. For example, if we have relationships like A → B → C and A → D→ C, then B.C.column1 and D.C.column1 will refer to separate subqueries in the SLayer-constructed query. 
+## 4. Use a relationship in a dataset field
 
-If that is not the desired behavior, add a filter `B.C.column1 = D.C.column1` to the query, or to the dataset to make it permanent (dotted paths work in both), re-creating the diamond pattern.
+A field's expression takes the same dotted names. This dataset gives each order its customer's name.
 
-## Dynamic relationships
+```yaml
+name: named_orders
+data_source: jaffle_shop
+sql_table: orders
+fields:
+  - {name: id, primary_key: true}
+  - {name: customer_id}
+  - {name: order_total, datatype: Decimal}
+  - {name: customer_name, expression: "customers.name"}
+relationships:
+  - {to: customers, from_columns: [customer_id], to_columns: [id], cardinality: many_to_one}
+```
 
-Finally, it’s worth reminding the reader that relationships can be added to a dataset at query time via [query extensions](../../concepts/queries.md#query-extensions). This is especially useful to join datasets that are themselves dynamically created as the result of a query (see the upcoming post on how that mechanism enables powerful and elegant multi-stage query semantics).
+Save it as `named_orders.yaml` and run `slayer datasets create named_orders.yaml`. Then group by the new field:
 
----
+<!-- doc-check: needs-setup -->
+```json
+{
+  "dimensions": ["named_orders.customer_name"],
+  "metrics": ["sum(named_orders.order_total)"],
+  "order": [{"field": "named_orders.order_total_sum", "direction": "desc"}],
+  "limit": 3
+}
+```
 
-See the [companion notebook](relationships_nb.ipynb) for runnable code demonstrating all relationship patterns.
+| named_orders.customer_name | named_orders.order_total_sum |
+|----------------------------|------------------------------|
+| Theodore Anderson | 9319.34 |
+| Rhonda Gomez | 9303.37 |
+| Joshua Wells | 9087.15 |
+
+## Next
+
+- [Joined metrics](../05_joined_metrics/joined_metrics.md): add up a related dataset without double counting.
+- [Multistage queries](../06_multistage_queries/multistage_queries.md): add a relationship for one query only.
+- [Datasets](../../concepts/datasets.md#relationships): every key of a relationship.
+- [Cross-dataset queries](../../concepts/cross-dataset-queries.md): how SLayer picks the joins.
+- [The companion notebook](relationships_nb.ipynb) runs these steps in Python.

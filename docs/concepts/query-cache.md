@@ -1,4 +1,4 @@
-# Query Cache
+# Query cache
 
 !!! info "Build with Python"
     This page is for Python apps that embed SLayer. MCP, REST, the CLI, the SQL interfaces and `SlayerClient`

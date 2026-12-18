@@ -1,72 +1,124 @@
-# From OSI to SLayer
+# From Ossie to SLayer
 
-SLayer stores an [OSI](https://open-semantic-interchange.org/) (Open Semantic Interchange) semantic-model document natively, as written — its `datasets`, `relationships`, and `metrics` are queryable as they are, with nothing converted. Here is the whole path, from install to querying it through an agent.
+In this tutorial, you import an [Ossie](https://github.com/apache/ossie) document into SLayer and query its metrics.
+At the end, your agent can query them through MCP. Ossie, also called OSI, is the open standard for semantic models.
 
-## 1. Install SLayer
+You use [`shop.osi.yaml`](shop.osi.yaml), a small document about a retail shop, and a small DuckDB file that holds the
+shop's data. Two notebooks run the same steps:
 
-With [uv](https://docs.astral.sh/uv/):
+- [`osi_import_agent_nb.ipynb`](osi_import_agent_nb.ipynb): the commands on this page, then the MCP tools an agent
+  calls.
+- [`osi_import_nb.ipynb`](osi_import_nb.ipynb): the same steps from Python.
 
-```bash
-uv tool install 'motley-slayer[advanced_search]'
-```
+Both run offline.
 
-DuckDB and SQLite work out of the box; for other databases add the driver extra (e.g. `motley-slayer[postgres,advanced_search]`).
+## 1. Get the data
 
-## 2. Point SLayer at a storage folder
+Run the first step of either notebook. It builds the shop's database at `.cache/shop.duckdb`, with orders,
+customers, products and regions. Run the commands below from the notebook's folder, `docs/examples/13_osi_import/`.
 
-SLayer keeps its datasources and datasets in one folder. Set it once, and every command uses it:
+## 2. Choose a store
+
+Install SLayer as in the [Quickstart](../../getting-started/index.md). Then choose a folder for SLayer to keep its
+datasources and datasets in:
 
 ```bash
 export SLAYER_STORAGE=~/slayer-data
 ```
 
-## 3. Register the datasource
+Every command below uses it.
 
-The document carries no connection: it belongs to the datasource it is imported into, so register that first (the import itself never connects to the database):
+## 3. Add the datasource
+
+An Ossie document has no connection of its own. Add the database it describes:
 
 ```bash
-slayer datasources create duckdb:///path/to/shop.duckdb --name shop_osi
+slayer datasources create "duckdb:///$PWD/.cache/shop.duckdb" --name shop_osi
 ```
 
-## 4. Import the OSI config
+```text
+Created datasource 'shop_osi' (duckdb).
+```
+
+## 4. Import the document
 
 ```bash
 slayer import-osi shop.osi.yaml --datasource shop_osi
 ```
 
-The document is stored as a [semantic model](../../concepts/semantic-models.md) of `shop_osi`, its text unchanged. See [Importing Ossie documents](../../osi/osi_import.md) for what is checked and reported.
+```text
+Stored semantic model: shop
 
-## 5. Connect it to Claude Code
+Done: 1 stored, 0 refused
+```
 
-Register SLayer as an MCP server; Claude Code spawns it on demand and calls its tools:
+SLayer stores the document as written. Its datasets, relationships and metrics are ready to query.
+
+## 5. Query a metric
+
+`total_amount` is a metric of the `orders` dataset in the document.
+
+!!! note "Illustrative schema"
+    The `orders` dataset here comes from `shop.osi.yaml`, not from the demo.
+
+```json
+{"population": "orders", "metrics": ["orders.total_amount"]}
+```
+
+| orders.total_amount |
+|---------------------|
+| 1400.0 |
+
+## 6. Group by a dataset two relationships away
+
+The document links orders to customers, and customers to regions. You name the path, and SLayer writes the joins.
+
+!!! note "Illustrative schema"
+    The datasets here come from `shop.osi.yaml`, not from the demo.
+
+```json
+{
+  "population": "orders",
+  "metrics": ["orders.total_amount"],
+  "dimensions": ["customers.regions.name"],
+  "order": [{"field": "customers.regions.name"}]
+}
+```
+
+| customers.customers_to_regions.name | orders.total_amount |
+|-------------------------------------|---------------------|
+| North | 750.0 |
+| South | 650.0 |
+
+The result column names each relationship by its name in the document.
+
+## 7. Query a metric that belongs to no dataset
+
+`cust_reach` is a top-level metric of the document. It divides the order amount by the number of distinct customers.
+Ask for it by its bare name:
+
+!!! note "Illustrative schema"
+    `cust_reach` comes from `shop.osi.yaml`, not from the demo.
+
+```json
+{"metrics": ["cust_reach"]}
+```
+
+| cust_reach |
+|------------|
+| 467 |
+
+## 8. Connect your agent
 
 ```bash
 claude mcp add slayer -- slayer mcp --storage "$SLAYER_STORAGE"
 ```
 
-Now ask your agent to explore — it calls `datasets_summary`, `inspect`, `search`, and `query` against your imported datasets.
+Ask your agent about the shop's orders. It finds the datasets with `datasets_summary`, `inspect` and `search`, then
+sends queries like the ones above.
 
-## Try it — the notebooks
+## Next
 
-Two self-contained, **fully offline** notebooks build a tiny retail DuckDB and run the whole flow end to end:
-
-- [`osi_import_nb.ipynb`](osi_import_nb.ipynb) — the **library** path: import with `import_osi`, query with the `SlayerClient`.
-- [`osi_import_agent_nb.ipynb`](osi_import_agent_nb.ipynb) — the **agent** path: the CLI commands above, then the MCP tools an agent calls.
-
-Both import [`shop.osi.yaml`](shop.osi.yaml) and check every answer against gold SQL.
-
-## What the import produces
-
-Each OSI **dataset** is a SLayer dataset exposing exactly its declared fields. Each **relationship** is a LEFT relationship on its `from` dataset, of its `cardinality` (absent: many-to-one). Each dataset **metric** is a metric of its dataset, and each top-level metric a **model-scoped** metric, queried by its bare name. OSI `ai_context` and `nonportable_extensions` are read into the entities' `meta`, so an agent reading the dataset sees them.
-
-## The five queries
-
-| Question | SLayer query | OSI feature shown |
-|----------|--------------|-------------------|
-| Total order value | `orders.total_amount` | dataset metric (`SUM(amount)`) |
-| Total by region | `orders.total_amount` by `customers.regions.name` | multi-hop relationship path |
-| Average order value | `orders.aov` | derived metric (`SUM(amount) / COUNT(*)`) |
-| Amount per distinct customer | `cust_reach` | model-scoped metric across a relationship |
-| Amount plus region population | `rev_plus_pop` | multi-hop model-scoped metric with sub-query isolation |
-
-The region grouping and the last two metrics reach across the document's relationships — no manual SQL join is written. Every answer matches the gold SQL exactly.
+- [Import from Ossie](../../osi/osi_import.md): what the import checks and reports.
+- [Semantic models](../../concepts/semantic-models.md): how SLayer stores an Ossie document.
+- [MCP server](../../reference/mcp.md): the tools your agent gets.

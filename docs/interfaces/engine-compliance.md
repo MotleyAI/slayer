@@ -1,12 +1,12 @@
 # Engine compliance: measure-relation sources
 
-Some databases have their own objects that carry measures, such as BigQuery graphs or Snowflake semantic views. Ossie
-lets a dataset use such an object as its source, and read a measure with `AGG(source.measure)`. This page reports which
-databases SLayer can do that on.
+Some databases have their own objects that carry measures, such as BigQuery graphs or Snowflake semantic views. An
+Ossie dataset can use such an object as its source, and read a measure with `AGG(source.measure)`. This page reports
+on which databases such a model works in SLayer.
 
-In short: only BigQuery, through `GRAPH_EXPAND`. On BigQuery, a metric that reads `AGG(source.m)` returns the measure's
-values. On every other database, the dataset loads with a warning, and any query that reads such a metric fails with
-an error naming the database.
+If you move such a model into SLayer, it works only on BigQuery, through `GRAPH_EXPAND`. There, a metric that reads
+`AGG(source.m)` returns the measure's values. On every other database, the dataset loads with a warning, and a query
+that reads such a metric fails with an error naming the database.
 
 | Engine | Object with measures | Evaluator | Verdict |
 |---|---|---|---|
@@ -48,7 +48,7 @@ All four conditions hold:
 
 - **Conditions 1 to 3.** A measure has one value per graph `KEY`, and follows the query's grouping and filters.
   BigQuery refuses a measure read outside `AGG`.
-- **Condition 4.** `AGG(m)` counts each key once under inner, left, full, cross and self joins. In the probe, a
+- **Condition 4.** `AGG(m)` counts each key once under inner, left, full, cross and self joins. In our test, a
   region joined to two team members gave EU 80, not 160. An inner-join grand total gave 220, not 300.
 - **Measures pass through** CTEs, a `SELECT *` derived table, projections and filtered subqueries.
 

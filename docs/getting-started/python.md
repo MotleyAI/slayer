@@ -27,7 +27,7 @@ for row in result.data:
     print(row)
 ```
 
-`default_storage_path()` is the store the `slayer` command uses, so your code reads the same datasets.
+`default_storage_path()` is the folder the `slayer` command reads, so your code sees the same datasets.
 
 ## 3. See the rows
 

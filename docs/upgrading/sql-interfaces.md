@@ -1,17 +1,17 @@
 # Upgrading the SQL interfaces
 
-Read this page if a BI tool or SQL client already queries an earlier SLayer 2 release, through the
-[SQL API](../interfaces/pg-facade.md) (`slayer pg-serve`) or [Flight SQL](../interfaces/flight-sql.md). You can skip it if you only use MCP, REST or Python.
+Read this page if a BI tool or SQL client queries an earlier SLayer 2 release through the
+[SQL API](../interfaces/pg-facade.md) (`slayer pg-serve`) or [Flight SQL](../interfaces/flight-sql.md). You can skip
+it if you only use MCP, REST or Python.
 
-Both servers now run every data statement as [SLayer SQL](../interfaces/slayer-sql.md), the same way
-`execute_slayer_sql` does. Joins of every type, subqueries, CTEs, set operators and `SELECT DISTINCT` now work. Before,
-they were refused or silently dropped.
+Both servers now run every query over your datasets as [SLayer SQL](../interfaces/slayer-sql.md). Joins of every
+type, subqueries, CTEs, set operators and `SELECT DISTINCT` now work. Before, they were refused or silently dropped.
 
 ## What to do
 
 1. **Re-sync your BI tool.** It then lists the tables under their new schemas, with the new columns and keys.
 2. **Fix stored queries that use removed names.** See [What you may need to change](#what-you-may-need-to-change).
-3. **Replace `TO MEASURE` with `METRIC(…)`.** The old spelling works until SLayer 3.0.
+3. **Replace `TO MEASURE` with `METRIC(…)`.** The old spelling works, with a deprecation warning, until SLayer 3.0.
 
 Stored queries that use the old schema names keep running, so you can do step 2 at your own pace. A re-sync does not
 rewrite stored SQL.
@@ -25,10 +25,9 @@ rewrite stored SQL.
 | `revenue_sum`, `row_count` and `"customers.region"` columns | Gone. Only fields and saved metrics are columns. |
 | `INFORMATION_SCHEMA.METRICS`, `INFORMATION_SCHEMA.DIMENSIONS` | Gone. |
 | `column_kind` is `DIMENSION` or `METRIC` | `column_kind` is `FIELD` or `MEASURE`. A measure's `data_type` ends in ` MEASURE`. |
-| An unaliased select item | It is named as written: `SELECT job, COUNT(*) …` returns `job` and `COUNT(*)`. |
+| An unaliased select item | It is named as written: `SELECT status, COUNT(*) …` returns `status` and `COUNT(*)`. |
 | `SELECT *` returns the fields | It returns the fields, then the measures. See below. |
 | No primary or foreign keys | Keys are listed. See below. |
-| `<expr> TO MEASURE AS name` | `METRIC(<expr>) AS name`. The old spelling warns. |
 
 A saved dataset metric is still a column of its table. It is a measure: read it with `AGG(<measure>)`. Under the
 default `slayer` conformance, naming it works too.
@@ -44,14 +43,16 @@ default `slayer` conformance, naming it works too.
   returns the same rows. If your code inspected the translated query, look in its filter, not in a `date_range`.
 - **Primary and foreign keys are listed.** `pg_catalog`, `information_schema` and Flight SQL's key commands list a
   primary key for each dataset that marks `primary_key` fields. They list a foreign key for each relationship that
-  pairs exactly the key it references. Metabase, Superset and Tableau then offer those joins. The `RELATIONSHIP`
+  joins to that key. Metabase, Superset and Tableau then offer those joins. The `RELATIONSHIP`
   constraints are listed as before.
-- **Flight SQL binds parameters.** Its `GetSqlInfo` answer now has the shape the Flight SQL specification defines.
+- **Flight SQL binds parameters.** A prepared statement with `?` takes its values from the client.
+- **Flight SQL's `GetSqlInfo` follows the specification.** Its answer now has the shape the Flight SQL specification
+  defines.
 
 ### A top-level `SELECT *` returns the measures
 
-Under the default `slayer` conformance, a top-level `SELECT *` or `<relation>.*` reads as its explicit list. That is
-the relation's fields, then its measures, each evaluated as a bare measure is.
+Under the default `slayer` conformance, a top-level `SELECT *` or `<relation>.*` means the relation's fields, then its
+measures. The fields become the groups, and each measure is computed per group.
 
 ```sql
 SELECT * FROM jaffle_shop.orders
@@ -77,7 +78,7 @@ measures there. To keep the old shape, list the fields.
 | A result column read by its generated name | An alias: `COUNT(*) AS orders` |
 | `<expr> TO MEASURE AS name` | `METRIC(<expr>) AS name` |
 
-`TO MEASURE` still works, with a deprecation warning, until SLayer 3.0. Under the `ossie-l2` conformance it is refused.
+Under the `ossie-l2` conformance, `TO MEASURE` is refused.
 
 ### Flight SQL: the dbt Semantic Layer stand-in is removed
 
