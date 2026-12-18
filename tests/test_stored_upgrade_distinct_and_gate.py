@@ -48,7 +48,7 @@ def _query(*, version: int, **fields: Any) -> SlayerQuery:
 
 class TestVersions:
     def test_versions_bumped(self) -> None:
-        assert CURRENT_VERSIONS["SlayerModel"] == 33
+        assert CURRENT_VERSIONS["SlayerModel"] == 34
         assert CURRENT_VERSIONS["SlayerQuery"] == 21
         assert CURRENT_VERSIONS["DatasourceConfig"] == 4
         assert CURRENT_VERSIONS["Memory"] == 16

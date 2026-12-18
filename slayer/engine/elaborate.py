@@ -45,6 +45,7 @@ from slayer.ir.prebound import (
 )
 from slayer.ir.source_bundle import ResolvedSourceBundle, resolve_scope
 from slayer.ir.terms import AggregateHomes
+from slayer.sql.dialects import ossie_token
 
 
 def elaborate_query(
@@ -65,7 +66,7 @@ def elaborate_query(
         datasets = bundle.datasets_by_name
         with unobserved():
             for dataset in datasets_read_closure(query, host=scope.population, datasets=list(datasets.values())):
-                check_dataset_filters(dataset=dataset, reachable=datasets)
+                check_dataset_filters(dataset=dataset, reachable=datasets, dialect=ossie_token(bundle.datasource_type))
     sides = ProductSides(host=scope.population, bundle=bundle) if scope.population is not None else None
     prebound, filter_typings, homes = _typed_filters(prebound, bundle=bundle, scope=scope, sides=sides)
     if sides is not None:

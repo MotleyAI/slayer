@@ -1,0 +1,46 @@
+"""A dataset filter is read in its datasource's own dialect: a variable holding a backslash and a quote, escaped as
+that dialect escapes them, never fails the query (spec: queries/scalar-functions › A quote in a string literal)."""
+
+from __future__ import annotations
+
+import pytest
+
+from slayer.core.enums import DataType
+from slayer.core.errors import DatasetFilterCycleError
+from slayer.core.models import DatasetField, SlayerDataset
+from slayer.core.query import SlayerQuery
+from slayer.engine.field_dependency import check_dataset_filters
+from slayer.sql.window_detect import holds_window
+from tests._engine_helpers import _engine_generate
+
+#: ``status = 'a\'b'`` with its backslash and quote escaped by backslashes.
+ESCAPED = "status = 'a\\\\\\'b'"
+
+
+def _esc(*filters: str) -> SlayerDataset:
+    return SlayerDataset(name="esc", sql_table="esc", data_source="test", filters=list(filters), fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        DatasetField(name="status", datatype=DataType.STRING),
+    ])
+
+
+def test_text_its_dialect_reads_holds_no_window() -> None:
+    assert holds_window(ESCAPED, dialect="spark") is False
+
+
+def test_text_that_does_not_tokenize_holds_no_window() -> None:
+    assert holds_window(ESCAPED) is False
+
+
+@pytest.mark.parametrize("dialect", ["SPARK", "MYSQL"])
+def test_the_filter_check_reads_the_datasource_dialect(dialect: str) -> None:
+    check_dataset_filters(dataset=_esc(ESCAPED), reachable={}, dialect=dialect)
+    with pytest.raises(DatasetFilterCycleError):
+        check_dataset_filters(dataset=_esc("row_number() OVER (ORDER BY id) = 1"), reachable={}, dialect=dialect)
+
+
+@pytest.mark.parametrize(("dialect", "literal"), [("spark", "'a\\\\\\'b'"), ("mysql", "'a\\\\''b'")])
+async def test_a_variable_holding_a_backslash_and_a_quote(dialect: str, literal: str) -> None:
+    query = SlayerQuery.model_validate({"population": "esc", "dimensions": ["esc.id"], "variables": {"v": "a\\'b"}})
+    sql = await _engine_generate(query=query, dataset=_esc("status = '{v}'"), dialect=dialect)
+    assert literal in sql, sql

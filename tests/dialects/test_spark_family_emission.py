@@ -6,6 +6,8 @@ import re
 from typing import Any
 
 import pytest
+import sqlglot
+from sqlglot import exp
 
 from slayer.core.enums import DataType
 from slayer.core.errors import ScalarArgumentError, UnsupportedServerFunctionError, WindowFunctionError
@@ -243,7 +245,8 @@ class TestLists:
         """Spec: models/list-columns › An element filter in a correlated position on Spark."""
         sql = await _lists(dialect, **body)
         assert "->" in sql, sql
-        assert not re.search(r"EXISTS\s*\(\s*SELECT\b", sql, flags=re.IGNORECASE), sql
+        tree = sqlglot.parse_one(sql, dialect=dialect)
+        assert not [e for e in tree.find_all(exp.Exists) if e.find(exp.Explode)], sql  # an internal error on 3.5
 
     @pytest.mark.parametrize(("expression", "function"), [
         ("contains(contractors.skills, 'go')", "ARRAY_CONTAINS"),

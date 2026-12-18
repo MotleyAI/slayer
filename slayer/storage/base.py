@@ -2235,7 +2235,8 @@ class StorageBackend(ABC):
                 data = respell_source_paths(data, peer_relationships=await self._peer_relationships(
                     data=data, data_source=data_source))
             if pre_version < INSTANT_FIELD_VERSION:
-                data = typed_instant_fields(data, ds_type=await self._datasource_type(data_source))
+                data = typed_instant_fields(data, ds_type=await self._datasource_type(data_source),
+                                            version=pre_version)
             changes = True
             if pre_version < _LIVE_REFINEMENT_BELOW_VERSION:
                 await self._apply_refinement_or_raise(

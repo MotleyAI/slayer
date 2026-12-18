@@ -185,7 +185,7 @@ LIBRARY_FUNCTIONS = frozenset({
 REGEX_LIBRARY = frozenset({"regexp_like", "regexp_extract", "regexp_replace", "regexp_count"})
 #: Every library function plus ``TRY_CAST``: what a dialect translating the whole library declares.
 PORTABLE_LIBRARY = LIBRARY_FUNCTIONS | {"try_cast"}
-#: What Redshift, Databricks, Spark and Oracle translate: LIKE / ILIKE, trimming, replacing, finding, extrema.
+#: What Redshift and Oracle translate: LIKE / ILIKE, trimming, replacing, finding, extrema.
 TIER2_LIBRARY = frozenset({
     "like", "ilike", "trim", "ltrim", "rtrim", "replace", "instr", "strpos", "greatest", "least",
 })
@@ -464,8 +464,10 @@ def cast_target(type_text: str, *, dialect: "SqlDialect") -> exp.DataType:
     readings = [r for r in (_read_type(type_text, readers=(reader,)) for reader in (sqlglot_name, "postgres")) if r]
     built = next((r for r in readings if _keeps_author_parts(parts, r) and dialect.cast_type_supported(r)),
                  readings[0] if readings else None)
+    if built is not None:
+        built = dialect.author_cast_type(built, parts=parts)
     if (built is None or built.this == exp.DataType.Type.USERDEFINED or not dialect.cast_type_supported(built)
-            or not _keeps_author_parts(parts, built) or not _renders_losslessly(built, dialect=dialect)):
+            or not _keeps_author_parts(parts, built) or not dialect.cast_type_renders(built)):
         raise ValueError(f"CAST to {type_text} cannot be expressed on {sqlglot_name}.")
     if not parts.sizes and built.this in DECIMAL_CAST_TYPES:
         built.set("expressions", [])  # a reader's default precision is not the author's
@@ -1174,8 +1176,19 @@ class SqlDialect(BaseModel):
             return t in self.unsigned_cast_types
         return t not in VENDOR_ONLY_CAST_TYPES or t in self.vendor_cast_types
 
+    def author_cast_type(self, built: exp.DataType, *, parts: CastTypeParts) -> exp.DataType:  # NOSONAR(S1172) — hook parameter read by dialect overrides
+        """The type an author's cast to ``parts`` means, ``built`` as this dialect reads it; default: ``built``."""
+        return built
+
+    def cast_type_renders(self, data_type: exp.DataType) -> bool:
+        """Whether a CAST to ``data_type`` renders here keeping what the author wrote."""
+        return _renders_losslessly(data_type, dialect=self)
+
     #: Type names holding an instant, kept as ``db_type`` and ingested as ``DateTimeTz`` (BigQuery ``TIMESTAMP``).
     zoned_timestamp_db_types: ClassVar[frozenset[str]] = frozenset()
+    #: The SlayerModel version from which a stored ``DateTime`` field over such a type is the author's choice; below
+    #: it the field loads as ``DateTimeTz`` (``None``: it re-types on re-ingest only).
+    instant_fields_since: ClassVar[Optional[int]] = None
 
     def is_zoned_db_type(self, db_type: Optional[str]) -> bool:
         """Whether a column of ``db_type`` holds a zoned instant on this dialect."""
@@ -2741,6 +2754,10 @@ class SqlDialect(BaseModel):
 
     def credentials_rejected(self, exc: BaseException) -> bool:  # NOSONAR(S1172) — no-op hook default
         """Hook: whether ``exc`` is the server refusing the datasource's credentials."""
+        return False
+
+    def statement_timed_out(self, exc: BaseException) -> bool:  # NOSONAR(S1172) — no-op hook default
+        """Hook: whether ``exc`` is the server stopping a statement at its statement timeout."""
         return False
 
     def build_engine(

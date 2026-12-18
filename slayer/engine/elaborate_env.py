@@ -159,6 +159,11 @@ from slayer.ir.terms import (
     Transform,
 )
 
+#: Where a list construct runs.
+_LIST_DATABASES = ("Run the query on a database with list fields (Postgres, DuckDB, BigQuery, Snowflake, ClickHouse, "
+                   "Trino, Presto or Spark).")
+
+
 def home_dataset(*, dataset: Optional[SlayerDataset]) -> Optional[DatasetT]:
     """The query's root dataset."""
     if dataset is not None:
@@ -2101,8 +2106,7 @@ def _check_native_lists(key: ValueKey, *, typing: ListTyping) -> None:
     if construct is not None and not typing.native_lists:
         raise ListTypeError(
             summary=f"{construct} needs a database with native lists; {typing.database} has none.",
-            suggestion="Run the query on a database with list fields (Postgres, DuckDB, BigQuery, Snowflake, "
-            "ClickHouse, Trino or Presto).",
+            suggestion=_LIST_DATABASES,
         )
 
 
@@ -2310,8 +2314,7 @@ def check_list_dimension(*, name: str, key: ValueKey, typing: ListTyping, will_g
         raise ListTypeError(
             summary=f"Grouping by the list dimension {name!r} needs a database with native lists; "
             f"{typing.database} has none.",
-            suggestion="Run the query on a database with list fields (Postgres, DuckDB, BigQuery, Snowflake, "
-            "ClickHouse, Trino or Presto).",
+            suggestion=_LIST_DATABASES,
         )
     _check_known_elements(key, typing=typing, reading="grouped on")
 

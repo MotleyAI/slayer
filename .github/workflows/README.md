@@ -43,7 +43,7 @@ Exceptions, all accepted:
 | `integration-motherduck.yml` | nightly; by hand (also on the branch of a PR that touches the MotherDuck route) | `motherduck-gate`, `motherduck-integration` | `expensive-job-gate.yml`; skips without the `SLAYER_MOTHERDUCK_TOKEN` secret |
 | `integration-oracle.yml` | nightly; by hand | `pytest` | none |
 | `integration-presto.yml` | nightly; by hand | `pytest` | none |
-| `integration-spark.yml` | nightly; by hand | `pytest` | none |
+| `integration-spark.yml` | nightly; by hand | `pytest` (one job per server version: Spark 3.5 and the newest Spark 4) | none; an unreachable server, Docker or driver fails the run |
 | `examples.yml` | PR (path-gated); nightly; by hand | `verify-example` | none: its nightly run also catches upstream-image drift, which a tree key cannot see |
 | `latest-deps.yml` | PR (dependency paths); nightly; by hand | `deps-changed`, `unit-test-latest-deps` | the gate script's dependency rule (`deps`) |
 | `graphql-core.yml` | PR and push to `main` (path-gated to the GraphQL code, its tests and the dependencies); by hand | `graphql-core` | none: one job runs `tests/gql` and the GraphQL usage tests on the newest graphql-core 3.2, then on the newest 3.3, because the lock installs only one of the two release lines `pyproject.toml` allows |

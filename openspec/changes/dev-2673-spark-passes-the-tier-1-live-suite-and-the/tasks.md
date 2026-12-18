@@ -30,7 +30,7 @@ Notes for every stage:
 - [x] 2.5 Add the aggregate groups: the percentile / distinct matrix, median and percentile, statistics, `count_distinct_approx`, `first` / `last`; verify collection and failure first
 - [x] 2.6 Add the portable-library group, the list and mixed-number list groups (with the correlated element-filter case of finding C6) and the window group; verify collection and failure first
 - [x] 2.7 Add the time-of-day group and the time-zone group (a server whose session zone is `Asia/Kolkata`); verify collection and failure first
-- [ ] 2.8 Add ingestion types and comments (array, decimal, `TIMESTAMP`, `TIMESTAMP_NTZ` columns), dotted schema, reserved aliases, JSON cells and one-request-per-warm-statement; verify collection and failure first
+- [x] 2.8 Add ingestion types and comments (array, decimal, `TIMESTAMP`, `TIMESTAMP_NTZ` columns), reserved aliases and one-request-per-warm-statement; verify collection and failure first. No dotted-schema group: Spark refuses a database name holding a dot (probed on 3.5.10 and 4.3.0). No JSON-cell group: 3.5 has no JSON type, and Spark 4's `VARIANT` is a non-goal (decision 13)
 - [x] 2.9 Add the statement-timeout group (over-time statement cancelled on async and sync, connection usable afterwards, the type probe timed) and the read-only check (a write refused by the client); verify collection and failure first
 
 ## 3. Dialect

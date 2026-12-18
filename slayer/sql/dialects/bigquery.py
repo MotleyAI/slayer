@@ -249,6 +249,7 @@ class BigqueryDialect(DottedAliasManglingMixin, SqlDialect):
     regex_flavour: ClassVar[Optional[RegexFlavour]] = RE2
     like_escape_clause: ClassVar[bool] = False
     zoned_timestamp_db_types: ClassVar[frozenset[str]] = frozenset({"TIMESTAMP"})
+    instant_fields_since: ClassVar[Optional[int]] = 31
     naive_instant_reads: ClassVar[bool] = True
 
     def emulates_full_join(self, *, equality: bool) -> bool:

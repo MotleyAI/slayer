@@ -22,7 +22,7 @@ from sqlalchemy.pool import ConnectionPoolEntry, QueuePool
 
 from slayer.core.models import DatasourceConfig
 from slayer.database import server_profiles
-from slayer.database.errors import AuthenticationRefused, ConnectFailure, DatabaseUnavailable
+from slayer.database.errors import AuthenticationRefused, ConnectFailure, DatabaseUnavailable, StatementTimedOut
 from slayer.sql import connection_policy
 from slayer.sql.dialects import ca_files, dialect_for_ds_type, dialect_for_sa_backend
 from slayer.sql.dialects.base import LocalDatabase, ServerProfile, SqlDialect, _digest
@@ -378,6 +378,16 @@ def _attach_connect_failure_listener(*, engine: sa.Engine, datasource: Datasourc
         )
 
 
+def _attach_statement_timeout_listener(*, engine: sa.Engine, datasource: DatasourceConfig, dialect: SqlDialect) -> None:
+    """A statement the server stopped at its timeout as ``StatementTimedOut``, which is not retried."""
+
+    @sa_event.listens_for(engine, "handle_error")
+    def _slayer_statement_timed_out(context):
+        if dialect.statement_timed_out(context.original_exception):
+            return StatementTimedOut(f"Datasource {datasource.name!r}: {context.original_exception}")
+        return None
+
+
 def connect_limit(engine: sa.Engine) -> float | None:
     """Seconds establishing one of ``engine``'s connections may take; ``None`` where nothing bounds it."""
     return _connect_limits.get(engine)
@@ -446,6 +456,7 @@ def _build_engine(*, datasource: DatasourceConfig, connection_string: str) -> sa
             engine=engine, datasource=datasource, connection_string=connection_string, dialect=dialect,
         )
         _attach_connect_failure_listener(engine=engine, datasource=datasource, dialect=dialect)
+        _attach_statement_timeout_listener(engine=engine, datasource=datasource, dialect=dialect)
     except BaseException:
         _discard_unused(engine, reason="its build failed")
         raise
