@@ -152,10 +152,9 @@ class TestFrameBoundsSelectOutputBuckets:
                 ArithmeticKey(op=">=", operands=(at, LiteralKey(value=date(2024, 3, 15)))),
                 ArithmeticKey(op="<", operands=(at, LiteralKey(value=date(2024, 4, 1)))),
                 ArithmeticKey(op="=", operands=(FieldKey(path=(), leaf="city"), LiteralKey(value="Beta"))))))],
-            n_date_range=1, axis=TimeTruncKey(source=at, granularity=bucket), date_axis=True,
+            axis=TimeTruncKey(source=at, granularity=bucket), date_axis=True,
             window_parts=parse_window_duration(window),
         )
-        assert frame.n_frame == 3
         assert [bf.value_key for bf in frame.filters[:2]] == [
             ArithmeticKey(op=">=", operands=(at, LiteralKey(value=lower))),
             ArithmeticKey(op="<", operands=(at, LiteralKey(value=date(2024, 4, 1))))]

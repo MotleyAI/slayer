@@ -431,7 +431,7 @@ def _grain_names(keys) -> dict:
         pks=_regroup_partition_order(Grain(keys=frozenset(keys))),
         aggs=[AggregateKey(source=FieldKey(leaf="amount"), agg="sum")],
         typing=SlotTyping(scope=DatasetScope(population=models[0]), bundle=_bundle()),
-        inherited=[], n_date_range=0, mode_policy=ModePolicy(),
+        inherited=[], mode_policy=ModePolicy(),
         ranking_candidates=(),
     )
     dims = [dm for dm in prebound.declared_metrics if dm.is_dimension]
