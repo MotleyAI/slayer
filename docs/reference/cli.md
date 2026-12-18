@@ -76,13 +76,13 @@ slayer datasources create sqlite:///path/to/app.db --ingest
 # Override the auto-derived name
 slayer datasources create duckdb:///tmp/data.duckdb --name warehouse --ingest
 
-# Spin up the bundled Jaffle Shop demo DuckDB (idempotent — safe to re-run)
+# Create the Jaffle Shop demo database and its datasets
 slayer datasources create demo --ingest
 
 slayer datasources delete my_postgres
 slayer datasources test my_postgres
 
-# Refresh persisted DatasetField.sampled values for every table-backed dataset
+# Refresh the sample values that search reads, for one datasource's datasets
 slayer datasources refresh-samples --data-source my_postgres
 ```
 
@@ -95,7 +95,7 @@ slayer datasources refresh-samples --data-source my_postgres
 | <span style="white-space: nowrap">`create <connection-string>`</span> | Create a datasource from a connection string. |
 | <span style="white-space: nowrap">`delete <name>`</span> | Delete a datasource. `<name>`: Datasource name. |
 | <span style="white-space: nowrap">`test <name>`</span> | Test datasource connectivity. `<name>`: Datasource name. |
-| <span style="white-space: nowrap">`refresh-samples`</span> | Re-profile and persist DatasetField.sampled for table-backed datasets. |
+| <span style="white-space: nowrap">`refresh-samples`</span> | Read fresh sample values for each field, so search can find a field by its values. Skips datasets built from SQL or a query. |
 
 ```text
 slayer datasources create <connection-string>
@@ -103,18 +103,18 @@ slayer datasources create <connection-string>
 
 | Argument or option | Description |
 | --- | --- |
-| <span style="white-space: nowrap">`<connection-string>`</span> | Database connection URL, e.g. `postgresql://user:pass@host/db` or `sqlite:///path/to/file.db`. `${ENV_VAR}` references are resolved at use time. Pass the literal 'demo' to spin up the bundled Jaffle Shop demo dataset. |
+| <span style="white-space: nowrap">`<connection-string>`</span> | Database connection URL, e.g. `postgresql://user:pass@host/db` or `sqlite:///path/to/file.db`. `${ENV_VAR}` references are read from the environment each time SLayer connects, so the secret is not stored. Pass demo to create the Jaffle Shop demo database, which ships with SLayer. |
 | <span style="white-space: nowrap">`--name <value>`</span> | Datasource name (default: derived from the database portion of the URL). |
 | <span style="white-space: nowrap">`--description <value>`</span> | Human-readable description. |
 | <span style="white-space: nowrap">`--granularities <value>`</span> | Custom time granularities as a JSON list of {name, base, multiple, origin}, e.g. '[{"name": "fiscal_year", "base": "year", "origin": "2000-04-01"}]'. |
 | <span style="white-space: nowrap">`--time-zone <value>`</span> | IANA zone its DateTime columns are stored in, e.g. UTC; a field's own `time_zone` wins. |
-| <span style="white-space: nowrap">`--ingest`</span> | Run auto-ingestion immediately after creating the datasource. |
-| <span style="white-space: nowrap">`--schema <value>`</span> | Persisted default schema (a single value is saved as the datasource's `schema_name`); comma-separated values additionally scope auto-ingestion when `--ingest` is passed. |
-| <span style="white-space: nowrap">`--all-schemas`</span> | With `--ingest`, ingest every non-system schema; persists no default schema (mutually exclusive with `--schema`). |
+| <span style="white-space: nowrap">`--ingest`</span> | Also create datasets from its tables. |
+| <span style="white-space: nowrap">`--schema <value>`</span> | Schema to read. A single name is saved as the datasource's default schema (`schema_name`). With `--ingest`, a comma-separated list limits ingestion to those schemas and saves no default. |
+| <span style="white-space: nowrap">`--all-schemas`</span> | With `--ingest`, ingest every non-system schema. Saves no default schema (mutually exclusive with `--schema`). |
 | <span style="white-space: nowrap">`--include <value>`</span> | (with `--ingest`) Comma-separated list of tables to include. |
 | <span style="white-space: nowrap">`--exclude <value>`</span> | (with `--ingest`) Comma-separated list of tables to exclude. |
 | <span style="white-space: nowrap">`--no-views`</span> | (with `--ingest`) Skip database views and materialized views (they are ingested by default). |
-| <span style="white-space: nowrap">`--surface-internals`</span> | (with `--ingest`) Ingest recognised ELT/migration housekeeping tables visible instead of hidden. |
+| <span style="white-space: nowrap">`--surface-internals`</span> | (with `--ingest`) Keep recognised ELT and migration tables visible instead of hidden. |
 | <span style="white-space: nowrap">`--years <int>`</span> | (demo only) Years of synthetic data (default: reuse the existing demo, else 2); differing from the existing demo's years rebuilds it. |
 | <span style="white-space: nowrap">`--yes`, `-y`</span> | Overwrite an existing datasource without prompting. |
 
@@ -130,7 +130,7 @@ slayer datasources refresh-samples
 
 ### `slayer ingest`
 
-Auto-ingest datasets from a datasource.
+Create datasets from a datasource's tables, or update them.
 
 ```text
 slayer ingest --datasource <value> [options]
@@ -146,21 +146,21 @@ slayer ingest --datasource my_postgres --exclude migrations,django_session
 | Option | Description |
 | --- | --- |
 | <span style="white-space: nowrap">`--datasource <value>`</span> | **Required.** Name of the datasource to ingest from. |
-| <span style="white-space: nowrap">`--schema <value>`</span> | Schema(s) to introspect, comma-separated (e.g. public,analytics); quote a name holding a dot or comma ("sales.v1"). |
-| <span style="white-space: nowrap">`--all-schemas`</span> | Introspect every non-system schema (mutually exclusive with `--schema`). |
+| <span style="white-space: nowrap">`--schema <value>`</span> | Schema(s) to read, comma-separated (e.g. public,analytics). Quote a name holding a dot or comma ("sales.v1"). |
+| <span style="white-space: nowrap">`--all-schemas`</span> | Read every non-system schema (mutually exclusive with `--schema`). |
 | <span style="white-space: nowrap">`--include <value>`</span> | Comma-separated list of tables to include (default: all). |
 | <span style="white-space: nowrap">`--exclude <value>`</span> | Comma-separated list of tables to exclude. |
 | <span style="white-space: nowrap">`--no-views`</span> | Skip database views and materialized views (they are ingested by default). |
-| <span style="white-space: nowrap">`--surface-internals`</span> | Ingest recognised ELT/migration housekeeping tables (`_dlt_*`, `_airbyte_*`, `alembic_version`, `flyway_schema_history`, …) visible instead of hidden. Affects datasets this run CREATES; to unhide one an earlier run already created, use `edit_dataset(hidden=false)`. |
+| <span style="white-space: nowrap">`--surface-internals`</span> | Keep recognised ELT and migration tables (`_dlt_*`, `_airbyte_*`, `alembic_version`, `flyway_schema_history`, …) visible. By default their datasets are hidden. Applies only to datasets this run creates. To show one an earlier run hid, set its hidden to false. |
 
 ### `slayer validate-datasets`
 
-Diff persisted datasets against live DB schemas (read-only).
+Report where your datasets no longer match the database.
 
 ```bash
 slayer validate-datasets                    # check every datasource
 slayer validate-datasets --datasource my_pg
-slayer validate-datasets --cardinality      # + profile relationship arity (full scans)
+slayer validate-datasets --cardinality      # also measure relationship cardinality (scans whole tables)
 slayer validate-datasets --cardinality --persist-cardinality
 slayer validate-datasets --dataset orders --format json
 ```
@@ -169,10 +169,10 @@ slayer validate-datasets --dataset orders --format json
 | --- | --- |
 | <span style="white-space: nowrap">`--datasource <value>`</span> | Datasource name. If omitted, every datasource is validated. |
 | <span style="white-space: nowrap">`--dataset <value>`</span> | Limit the whole report (and `--force-clean`) to a single dataset. |
-| <span style="white-space: nowrap">`--cardinality`</span> | Also profile each relationship's arity from the data. Full-scans both sides of every relationship, so it is off by default. |
-| <span style="white-space: nowrap">`--persist-cardinality`</span> | Write the detected cardinality back onto each matching relationship. Implies `--cardinality`. |
+| <span style="white-space: nowrap">`--cardinality`</span> | Also measure each relationship's cardinality from the data. It scans whole tables, so it is off by default. |
+| <span style="white-space: nowrap">`--persist-cardinality`</span> | Save the measured cardinality on each relationship. Implies `--cardinality`. |
 | <span style="white-space: nowrap">`--format <value>`</span> | Output format. json emits one {drift, `relationship_safety`, cardinality} document. One of `text`, `json`. Default: `text`. |
-| <span style="white-space: nowrap">`--force-clean`</span> | After printing the diff, prompt to apply each delete via `edit_dataset` / `delete_dataset`. Destructive; opt-in only. |
+| <span style="white-space: nowrap">`--force-clean`</span> | After the report, ask once, then apply its fixes to your datasets. This deletes fields, metrics or whole datasets. It cannot run with JSON output. |
 | <span style="white-space: nowrap">`--yes`, `-y`</span> | With `--force-clean`, skip the confirmation prompt. |
 
 ## Model data
@@ -398,19 +398,19 @@ slayer query '{"dimensions": ["customers.region"], "metrics": ["orders.total_rev
 
 | Argument or option | Description |
 | --- | --- |
-| <span style="white-space: nowrap">`<query-json>`</span> | JSON query (e.g. '{"population": ...}'), @file.json to read from a file, or a dataset name to run a query-backed dataset's stored backing query. |
+| <span style="white-space: nowrap">`<query-json>`</span> | A query as JSON (e.g. '{"population": ...}'), @file.json to read one from a file, or the name of a saved query to run it. |
 | <span style="white-space: nowrap">`--format <value>`</span> | Output format. One of `json`, `table`. Default: `table`. |
 | <span style="white-space: nowrap">`--dry-run`</span> | Generate SQL without executing. |
 | <span style="white-space: nowrap">`--explain`</span> | Run the database's EXPLAIN on the query. |
 | <span style="white-space: nowrap">`--conformance <value>`</span> | slayer (default) or ossie-l3: accept only Ossie Layer 3 queries, with Ossie's error codes and result names. One of `slayer`, `ossie-l3`. Default: `slayer`. |
 | <span style="white-space: nowrap">`--result-binding <value>`</span> | Under ossie-l3: json (default; columns named by whole reference) or sql (names may repeat). One of `json`, `sql`. |
-| <span style="white-space: nowrap">`--refine <JSON or @file>`</span> | With a saved query name only: clauses (dimensions, metrics, filter, order, limit, ...) merged into the saved query's final stage. |
+| <span style="white-space: nowrap">`--refine <JSON or @file>`</span> | With a saved query's name only: clauses such as dimensions, metrics, filters, order or limit, added to its last stage. |
 | <span style="white-space: nowrap">`--variables <KEY=VALUE>`</span> | Set a runtime variable (repeatable). Overrides query.variables and `dataset.query_variables`. Example: `--variables` threshold=100 `--variables` region=US. |
 | <span style="white-space: nowrap">`--variables-json <value>`</span> | Set runtime variables from a JSON object string. Mutually exclusive with `--variables`. |
 
 ### `slayer inspect`
 
-Inspect one entity by reference and kind, or several of the same kind at once (pass multiple references).
+Show one dataset, field, metric, memory or other item in detail, or several of the same kind at once.
 
 ```text
 slayer inspect [<reference>...] --type <value> [options]
@@ -418,46 +418,46 @@ slayer inspect [<reference>...] --type <value> [options]
 
 | Argument or option | Description |
 | --- | --- |
-| <span style="white-space: nowrap">`[<reference>...]`</span> | Entity reference(s): canonical id (mydb.orders.amount), bare name, relationship path, or `memory:<id>`. Pass two or more for a homogeneous-kind batch (one `--type` for all). Omit entirely to list the whole collection at `--type` (dataset / datasource only). |
+| <span style="white-space: nowrap">`[<reference>...]`</span> | What to show: a full name (mydb.orders.amount), a bare name, a relationship path, or `memory:<id>`. Pass several of the same kind under one `--type`. Omit to list every dataset or datasource. |
 | <span style="white-space: nowrap">`--type <value>`</span> | **Required.** Required. The entity kind to inspect. One of `datasource`, `dataset`, `field`, `metric`, `aggregation`, `memory`, `semantic_model`, `ontology`, `ontology_mapping`. |
-| <span style="white-space: nowrap">`--no-compact`</span> | Return the full render instead of the compact description. |
+| <span style="white-space: nowrap">`--no-compact`</span> | Show everything instead of the short description. |
 | <span style="white-space: nowrap">`--format <value>`</span> | Output format. One of `markdown`, `json`. Default: `markdown`. |
-| <span style="white-space: nowrap">`--num-rows <int>`</span> | Sample-data rows (dataset `entity_type` only; default 3). Default: `3`. |
-| <span style="white-space: nowrap">`--show-sql`</span> | Include generated SQL (dataset `entity_type` only). |
-| <span style="white-space: nowrap">`--section <value>`</span> | Section subset (dataset `entity_type` only; repeatable). |
+| <span style="white-space: nowrap">`--num-rows <int>`</span> | Sample rows to show, for a dataset. Default: `3`. |
+| <span style="white-space: nowrap">`--show-sql`</span> | Also show the generated SQL, for a dataset. |
+| <span style="white-space: nowrap">`--section <value>`</span> | Show only this section of a dataset (repeatable). |
 | <span style="white-space: nowrap">`--descriptions-max-chars <int>`</span> | Truncate description fields to this many characters. |
 
 ### `slayer search`
 
-Semantic search over memories + canonical entities.
+Find the datasets, fields, metrics and memories that match a question or names.
 
 ```text
 slayer search [<question>] [options]
 ```
 
 ```bash
-# Full-text search for a question
+# Search with a question
 slayer search "paid revenue"
 
-# Two-channel search by entity overlap + tantivy full-text
+# Search with a question and a field name
 slayer search "paid revenue" --entity mydb.orders.amount_paid
 ```
 
 | Argument or option | Description |
 | --- | --- |
-| <span style="white-space: nowrap">`[<question>]`</span> | Free-text query for the tantivy full-text channel (same as `--question`). |
-| <span style="white-space: nowrap">`--entity <value>`</span> | Canonical entity reference(s) (repeatable). |
-| <span style="white-space: nowrap">`--query <value>`</span> | Inline JSON SlayerQuery (or @file.json) to extract entities from. |
-| <span style="white-space: nowrap">`--question <value>`</span> | Free-text query for the tantivy full-text channel (alias of the positional question). |
-| <span style="white-space: nowrap">`--datasource <value>`</span> | Scope memories + entities to this datasource. Entity hits limited to docs rooted at the datasource (exact or dotted descendant); memories surface when any tagged entity is rooted there. |
+| <span style="white-space: nowrap">`[<question>]`</span> | The question to search for, in your own words (same as `--question`). |
+| <span style="white-space: nowrap">`--entity <value>`</span> | A full name to search with, e.g. mydb.orders.amount (repeatable). |
+| <span style="white-space: nowrap">`--query <value>`</span> | A draft query, as JSON or @file.json. Search uses the names in it. |
+| <span style="white-space: nowrap">`--question <value>`</span> | The question to search for, in your own words (same as the positional question). |
+| <span style="white-space: nowrap">`--datasource <value>`</span> | Keep only hits from this datasource. A memory is kept when any name it is linked to is in this datasource. |
 | <span style="white-space: nowrap">`--max-results <int>`</span> | Maximum total number of hits to return. Default: `10`. |
-| <span style="white-space: nowrap">`--cypher-filter <value>`</span> | openCypher MATCH query returning '… AS id' to pre-filter all channels to matching canonical IDs. When `advanced_search` is not installed, only simple MATCH (n:Label1:Label2) RETURN n.id AS id patterns are supported as a kind filter (multi-label uses union semantics; allowed labels: Memory, Datasource, Dataset, Field, Metric, Aggregation). |
+| <span style="white-space: nowrap">`--cypher-filter <value>`</span> | An openCypher query that returns '… AS id'. Search ranks only those ids. Without the `advanced_search` extra, only a kind filter works: MATCH (n:Label1:Label2) RETURN n.id AS id keeps any of the kinds named. Labels: Memory, Datasource, Dataset, Field, Metric, Aggregation. |
 | <span style="white-space: nowrap">`--format <value>`</span> | Output format. One of `json`, `text`. Default: `text`. |
-| <span style="white-space: nowrap">`--verbose`</span> | Opt out of compact rendering. Default is compact: memory hits surface `description` (or a first-paragraph fallback from `learning`) and an empty `text`; entity hits surface `entity.description` and an empty `text`. With `--verbose` the full hit text is restored. |
+| <span style="white-space: nowrap">`--verbose`</span> | Show each hit in full. By default a hit shows only its one-line description: a memory's description or first paragraph, or an item's own description. |
 
 ### `slayer recommend-population`
 
-Recommend a query population + relationship paths for a set of items.
+Suggest the dataset to count from and the joins for a set of fields and metrics.
 
 ```text
 slayer recommend-population <items>... [options]
@@ -472,33 +472,33 @@ slayer recommend-population customers.name products.category --root-hint orders
 
 | Argument or option | Description |
 | --- | --- |
-| <span style="white-space: nowrap">`<items>...`</span> | dataset.field / dataset.metric items (aggregation suffixes allowed). |
-| <span style="white-space: nowrap">`--data-source <value>`</span> | Datasource scope. If omitted, names resolve via the priority list. |
-| <span style="white-space: nowrap">`--root-hint <value>`</span> | Intended root dataset (bare name or '`<data_source>.<dataset>`'). Honored when it reaches every item; otherwise the auto-pick is used and a warning explains why. |
+| <span style="white-space: nowrap">`<items>...`</span> | Fields or metrics, as dataset.field or dataset.metric. An aggregation such as sum(orders.revenue) works too. |
+| <span style="white-space: nowrap">`--data-source <value>`</span> | Only this datasource. Without it, a dataset name in two datasources goes to the higher-priority one. |
+| <span style="white-space: nowrap">`--root-hint <value>`</span> | The dataset you want to count from (bare name or '`<data_source>.<dataset>`'). It is used when it joins to every item. Otherwise you get SLayer's pick and a warning that says why. |
 | <span style="white-space: nowrap">`--format <value>`</span> | Output format. One of `text`, `json`. Default: `text`. |
 
 ### `slayer memory`
 
-Manage agent memories (write side: save / forget).
+Save and delete agent memories. To find them, use `slayer search`.
 
 ```bash
-# Save a learning indexed by entities
+# Save a note linked to a field
 slayer memory save --learning "amount is in cents" --entities mydb.orders.amount
 
-# Save a learning that comes with an example SlayerQuery
+# Save a note with an example query
 slayer memory save --learning "Paid revenue" --query @paid_revenue.json
 
 # Forget a memory by id
 slayer memory forget 42
 
-# For retrieval, use `slayer search` (memories + canonical entities).
+# To find memories, use `slayer search`.
 ```
 
 `--storage` goes before the subcommand: `slayer memory --storage ./slayer_data save`.
 
 | Subcommand | What it does |
 | --- | --- |
-| <span style="white-space: nowrap">`save`</span> | Save a memory (learning + linked entities or example query). |
+| <span style="white-space: nowrap">`save`</span> | Save a note, linked to names or to an example query. |
 | <span style="white-space: nowrap">`forget <id>`</span> | Delete a memory by id. `<id>`: Memory id (non-empty string). |
 
 ```text
@@ -507,11 +507,11 @@ slayer memory save --learning <value>
 
 | Option | Description |
 | --- | --- |
-| <span style="white-space: nowrap">`--learning <value>`</span> | **Required.** The free-form note text. Required. |
-| <span style="white-space: nowrap">`--entities <value>`</span> | Comma-separated list of entity references (e.g. mydb.orders.amount). |
-| <span style="white-space: nowrap">`--query <value>`</span> | Inline JSON SlayerQuery (or @file.json) to extract entities from and persist alongside the learning. |
-| <span style="white-space: nowrap">`--id <value>`</span> | Optional canonical memory id. Omit to auto-allocate a monotonic int-shaped id; supply a non-empty string (charset excludes ':', '/', '?', '#', whitespace) for a stable user-controlled id (e.g. 'kb.policy.42'). Duplicate id → upsert. |
-| <span style="white-space: nowrap">`--description <value>`</span> | Optional compact preview (`<=` 500 chars) surfaced by `slayer search` and `slayer inspect` when run in compact mode (the default). Omit to let the renderer compute the preview from the first paragraph of `--learning`. |
+| <span style="white-space: nowrap">`--learning <value>`</span> | **Required.** The note, in plain text or Markdown. |
+| <span style="white-space: nowrap">`--entities <value>`</span> | Comma-separated names the note is about (e.g. mydb.orders.amount). Give this or `--query`. |
+| <span style="white-space: nowrap">`--query <value>`</span> | An example query, as JSON or @file.json. It is saved with the note, and its names link the note. Give this or `--entities`. |
+| <span style="white-space: nowrap">`--id <value>`</span> | A name for the memory, e.g. 'kb.policy.42'. Any non-empty text without ':', '/', '?', '#' or spaces. Without it, the memory gets the next number. Saving with an existing id replaces that memory. |
+| <span style="white-space: nowrap">`--description <value>`</span> | A short preview of at most 500 characters. `slayer search` and `slayer inspect` show it instead of the whole note. Without it, they show the first paragraph of `--learning`. |
 
 ## Run a server
 
@@ -524,7 +524,7 @@ slayer serve
 slayer serve --port 8080 --storage ./my_data
 slayer serve --storage slayer.db
 
-# Instant demo: auto-ingest the bundled Jaffle Shop dataset, then serve
+# Instant demo: add the Jaffle Shop demo database, then serve
 slayer serve --demo
 ```
 
@@ -532,10 +532,10 @@ slayer serve --demo
 | --- | --- |
 | <span style="white-space: nowrap">`--host <value>`</span> | Bind address. Default: `0.0.0.0`. |
 | <span style="white-space: nowrap">`--port <int>`</span> | Port number. Default: `5143`. |
-| <span style="white-space: nowrap">`--demo`</span> | Generate and ingest the bundled Jaffle Shop demo dataset before starting (idempotent). |
-| <span style="white-space: nowrap">`--ingest-on-startup`</span> | Walk every configured datasource and run idempotent auto-ingestion before starting the server. Per-datasource errors are logged to stderr and never abort startup. See [concepts/ingestion.md](../concepts/ingestion.md). |
-| <span style="white-space: nowrap">`--always-load-query`</span> | Mark the MCP query tool with anthropic/alwaysLoad so Claude Code keeps it loaded instead of deferring it behind tool search (env: `SLAYER_MCP_ALWAYS_LOAD_QUERY`). |
-| <span style="white-space: nowrap">`--read-only-storage`</span> | Serve only the read surface and write nothing to the store `--storage` names (env: `SLAYER_READ_ONLY_STORAGE`). It locks the store, not the datasources' databases, which SLayer always reads read-only. Refused with `--demo` or `--ingest-on-startup`. |
+| <span style="white-space: nowrap">`--demo`</span> | Add the Jaffle Shop demo database and its datasets before serving. An existing demo database is reused. |
+| <span style="white-space: nowrap">`--ingest-on-startup`</span> | Ingest every datasource when the server starts (env: `SLAYER_INGEST_ON_STARTUP`). New tables and columns become datasets and fields, and your edits stay. A datasource that fails is reported, and the server starts anyway. See [concepts/ingestion.md](../concepts/ingestion.md). |
+| <span style="white-space: nowrap">`--always-load-query`</span> | Keep the MCP query tool always loaded in Claude Code, so the agent never has to find it through tool search (env: `SLAYER_MCP_ALWAYS_LOAD_QUERY`). |
+| <span style="white-space: nowrap">`--read-only-storage`</span> | Serve the `--storage` store without changing it (env: `SLAYER_READ_ONLY_STORAGE`). Tools and routes that write are hidden. Your databases are read-only either way. Refused with `--demo` or `--ingest-on-startup`. |
 | <span style="white-space: nowrap">`--graphiql`</span> | Also serve the GraphiQL page at GET /graphql. |
 
 ### `slayer mcp`
@@ -549,16 +549,16 @@ slayer mcp --storage slayer.db
 # Add to Claude Code:
 claude mcp add slayer -- slayer mcp --storage ./slayer_data
 
-# Instant demo: auto-ingest the bundled Jaffle Shop dataset, then serve over MCP
+# Instant demo: add the Jaffle Shop demo database, then serve over MCP
 slayer mcp --demo
 ```
 
 | Option | Description |
 | --- | --- |
-| <span style="white-space: nowrap">`--demo`</span> | Generate and ingest the bundled Jaffle Shop demo dataset before starting (idempotent). |
-| <span style="white-space: nowrap">`--ingest-on-startup`</span> | Walk every configured datasource and run idempotent auto-ingestion before starting the server. Per-datasource errors are logged to stderr and never abort startup. See [concepts/ingestion.md](../concepts/ingestion.md). |
-| <span style="white-space: nowrap">`--always-load-query`</span> | Mark the MCP query tool with anthropic/alwaysLoad so Claude Code keeps it loaded instead of deferring it behind tool search (env: `SLAYER_MCP_ALWAYS_LOAD_QUERY`). |
-| <span style="white-space: nowrap">`--read-only-storage`</span> | Serve only the read surface and write nothing to the store `--storage` names (env: `SLAYER_READ_ONLY_STORAGE`). It locks the store, not the datasources' databases, which SLayer always reads read-only. Refused with `--demo` or `--ingest-on-startup`. |
+| <span style="white-space: nowrap">`--demo`</span> | Add the Jaffle Shop demo database and its datasets before serving. An existing demo database is reused. |
+| <span style="white-space: nowrap">`--ingest-on-startup`</span> | Ingest every datasource when the server starts (env: `SLAYER_INGEST_ON_STARTUP`). New tables and columns become datasets and fields, and your edits stay. A datasource that fails is reported, and the server starts anyway. See [concepts/ingestion.md](../concepts/ingestion.md). |
+| <span style="white-space: nowrap">`--always-load-query`</span> | Keep the MCP query tool always loaded in Claude Code, so the agent never has to find it through tool search (env: `SLAYER_MCP_ALWAYS_LOAD_QUERY`). |
+| <span style="white-space: nowrap">`--read-only-storage`</span> | Serve the `--storage` store without changing it (env: `SLAYER_READ_ONLY_STORAGE`). Tools and routes that write are hidden. Your databases are read-only either way. Refused with `--demo` or `--ingest-on-startup`. |
 
 ### `slayer pg-serve`
 
@@ -581,7 +581,7 @@ psql "host=127.0.0.1 port=5145 dbname=<datasource>"
 
 | Option | Description |
 | --- | --- |
-| <span style="white-space: nowrap">`--host <value>`</span> | Bind address. Defaults to 0.0.0.0; if `--demo` is given AND `--token` is not, defaults to 127.0.0.1 for the no-token loopback fallback. |
+| <span style="white-space: nowrap">`--host <value>`</span> | Bind address. Defaults to 0.0.0.0. With `--demo` and no `--token` it is 127.0.0.1, so only this machine can connect. |
 | <span style="white-space: nowrap">`--port <int>`</span> | Port. Default: `5145`. |
 | <span style="white-space: nowrap">`--token <value>`</span> | Password token for authentication. Falls back to `$SLAYER_PG_TOKEN`. Required when binding a non-loopback address. |
 | <span style="white-space: nowrap">`--tls-cert <value>`</span> | Path to TLS certificate (PEM). |
@@ -606,7 +606,7 @@ slayer flight-serve --host 0.0.0.0 --token TOK \
 
 | Option | Description |
 | --- | --- |
-| <span style="white-space: nowrap">`--host <value>`</span> | Bind address. Defaults to 0.0.0.0; if `--demo` is given AND `--token` is not, defaults to 127.0.0.1 for the no-token loopback fallback. |
+| <span style="white-space: nowrap">`--host <value>`</span> | Bind address. Defaults to 0.0.0.0. With `--demo` and no `--token` it is 127.0.0.1, so only this machine can connect. |
 | <span style="white-space: nowrap">`--port <int>`</span> | Port. Default: `5144`. |
 | <span style="white-space: nowrap">`--token <value>`</span> | Bearer token for authentication. Falls back to `$SLAYER_FLIGHT_TOKEN`. Required when binding a non-loopback address. |
 | <span style="white-space: nowrap">`--tls-cert <value>`</span> | Path to TLS certificate (PEM). |
@@ -632,7 +632,7 @@ slayer import-dbt ./my_dbt_project/models --datasource my_postgres --storage ./s
 | --- | --- |
 | <span style="white-space: nowrap">`<dbt-project-path>`</span> | Path to dbt project root or models directory. |
 | <span style="white-space: nowrap">`--datasource <value>`</span> | **Required.** SLayer datasource name for the imported datasets. |
-| <span style="white-space: nowrap">`--include-hidden-datasets`</span> | Also import regular dbt models (those not wrapped by a `semantic_model`) as hidden SLayer datasets via SQL introspection. Requires dbt-core (pip install 'motley-slayer[dbt]') and a working connection on `--datasource`. |
+| <span style="white-space: nowrap">`--include-hidden-datasets`</span> | Also import regular dbt models (those not wrapped by a `semantic_model`) as hidden SLayer datasets, with columns read from the database. Requires dbt-core (pip install 'motley-slayer[dbt]') and a working connection on `--datasource`. |
 
 ### `slayer import-cube`
 
@@ -653,11 +653,11 @@ slayer import-cube ./cube_project/model --datasource my_postgres --report ./repo
 | <span style="white-space: nowrap">`--datasource <value>`</span> | **Required.** SLayer datasource name to file the imported datasets under. |
 | <span style="white-space: nowrap">`--report <value>`</span> | Path for the JSON conversion report (default: `<storage>/cube_import_report.json`). |
 | <span style="white-space: nowrap">`--include-hidden`</span> | Also print hidden (public: false) datasets in the summary. |
-| <span style="white-space: nowrap">`--ignore-required-meta`</span> | Emit every `FILTER_PARAMS` pushdown as an optional filter (literal Cube semantics), ignoring a member's meta.required marker. By default a truthy meta.required makes that filter required (raise-on-missing). |
+| <span style="white-space: nowrap">`--ignore-required-meta`</span> | Make every `FILTER_PARAMS` variable optional, as in Cube. By default a member with meta.required: true gets a required variable, and a query without it fails. |
 
 ### `slayer import-osi`
 
-Store Ossie (OSI) semantic-model documents natively, as written.
+Store Ossie (OSI) semantic-model documents as they are written.
 
 ```text
 slayer import-osi <osi-path> --datasource <value> [options]
@@ -697,11 +697,11 @@ slayer export-osi --mapping flights_mapping --datasource flights --out flights.m
 | <span style="white-space: nowrap">`--datasets <value>`</span> | Export only these datasets (default: all of the datasource's datasets). |
 | <span style="white-space: nowrap">`--out <value>`</span> | **Required.** Output file: JSON when it ends in .json, YAML otherwise; with `--layout` split, the folder to write the model and dataset documents into. |
 | <span style="white-space: nowrap">`--layout <value>`</span> | flat: one document (default); split: one model document plus one dataset document per dataset (YAML; never overwrites a file). One of `flat`, `split`. Default: `flat`. |
-| <span style="white-space: nowrap">`--no-extensions`</span> | Omit the SLAYER non-portable extensions (plain Ossie; SLayer-only content is reported, not exported). |
+| <span style="white-space: nowrap">`--no-extensions`</span> | Write plain Ossie that other tools can read. SLayer-only settings are left out and listed in the export report. |
 
 ### `slayer ossie-roundtrip`
 
-Import an Ossie document into scratch storage and export it again (the portability grader's converter).
+Import an Ossie document and export it again, to see what survives the trip. Your store is not used.
 
 ```text
 slayer ossie-roundtrip <input> <output>
@@ -720,12 +720,12 @@ slayer ossie-roundtrip model.ossie.yaml returned.ossie.yaml
 
 ### `slayer storage`
 
-Storage maintenance (upgrade stores every document in the current format; migrate-types refines DOUBLE→INT for legacy datasets).
+Maintain the store: rewrite old documents in the current format, or fix number types in old datasets.
 
 | Subcommand | What it does |
 | --- | --- |
-| <span style="white-space: nowrap">`upgrade`</span> | Store every dataset, saved query, memory and datasource that loads in an older format in the current one (loads upgrade in memory and never write). |
-| <span style="white-space: nowrap">`migrate-types`</span> | Walk every persisted dataset, introspect its datasource, and refine DOUBLE → INT on base fields whose live SQL type is integer. Hard-fails if a datasource is unreachable. |
+| <span style="white-space: nowrap">`upgrade`</span> | Rewrite every dataset, saved query, memory and datasource stored in an older format in the current one. SLayer reads old documents without this, but leaves their files as they are. |
+| <span style="white-space: nowrap">`migrate-types`</span> | For datasets from old releases: make a number field an integer where its database column is one. Every datasource must be reachable. |
 
 ```text
 slayer storage upgrade
@@ -744,7 +744,7 @@ slayer storage migrate-types
 | Option | Description |
 | --- | --- |
 | <span style="white-space: nowrap">`--data-source <value>`</span> | Optional datasource filter; defaults to all datasources. |
-| <span style="white-space: nowrap">`--dry-run`</span> | Report planned refinements without writing them back to storage. |
+| <span style="white-space: nowrap">`--dry-run`</span> | Show what would change without saving it. |
 
 ### `slayer usage-reporting`
 
@@ -768,4 +768,4 @@ See [opentelemetry](../reference/opentelemetry.md).
 | Subcommand | What it does |
 | --- | --- |
 | <span style="white-space: nowrap">`status`</span> | Whether OTel is on, why, and where each signal goes. |
-| <span style="white-space: nowrap">`test`</span> | Send an OTLP request per signal and one test span to the endpoint. |
+| <span style="white-space: nowrap">`test`</span> | Send a test request for each signal and one test span, to check that your endpoint receives them. |

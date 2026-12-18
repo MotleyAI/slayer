@@ -41,8 +41,8 @@ examples:
         "--host",
         default=None,
         help=(
-            "Bind address. Defaults to 0.0.0.0; if --demo is given AND --token "
-            "is not, defaults to 127.0.0.1 for the no-token loopback fallback."
+            "Bind address. Defaults to 0.0.0.0. With --demo and no --token it is "
+            "127.0.0.1, so only this machine can connect."
         ),
     )
     p.add_argument(
