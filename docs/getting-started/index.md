@@ -24,7 +24,8 @@ SLayer works with most SQL databases. The base install includes SQLite support (
 |---|---|---|
 | SQLite | included | Fully tested |
 | PostgreSQL | `motley-slayer[postgres]` | Fully tested |
-| MySQL / MariaDB | `motley-slayer[mysql]` | Fully tested |
+| MySQL | `motley-slayer[mysql]` | Fully tested |
+| MariaDB | `motley-slayer[mysql]` | Fully tested |
 | ClickHouse | `motley-slayer[clickhouse]` | Fully tested |
 | Trino | `motley-slayer[trino]` | Fully tested |
 | DuckDB | included | Fully tested |

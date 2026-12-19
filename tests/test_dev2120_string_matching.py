@@ -92,7 +92,7 @@ class TestPatternLanguage:
 
 
 class TestEmission:
-    @pytest.mark.parametrize("dialect", ["postgres", "mysql", "duckdb", "snowflake", "trino", "tsql"])
+    @pytest.mark.parametrize("dialect", [d for d in TIER1 if d not in ("sqlite", "clickhouse", "bigquery")])
     async def test_escape_clause(self, dialect: str) -> None:
         sql = await emit_lib(lib_query(filters=["lib.code LIKE 'a%'"]), dialect=dialect)
         assert "ESCAPE" in sql.upper(), sql

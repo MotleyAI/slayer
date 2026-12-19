@@ -1,6 +1,6 @@
 """A seeded database per server Tier-1 engine for the Ossie compliance gate.
 
-Postgres runs on the ``pytest-postgresql`` server; MySQL, ClickHouse, SQL Server and Trino in testcontainers;
+Postgres runs on the ``pytest-postgresql`` server; MySQL, MariaDB, ClickHouse, SQL Server and Trino in testcontainers;
 Snowflake through ``~/.snowflake/connections.toml`` and BigQuery through Application Default Credentials and
 ``$GCP_PROJECT_ID``. An engine ``$SLAYER_GATE_ENGINES`` names fails the run when it cannot start; others skip.
 """
@@ -112,18 +112,31 @@ def postgres_provider(info: Any) -> Generator[ServerProvider]:
 
 
 @contextlib.contextmanager
-def mysql_provider() -> Generator[ServerProvider]:
-    _require_docker("mysql")
+def _mysql_family_provider(*, engine: str, image: str) -> Generator[ServerProvider]:
+    """MySQL or MariaDB: ``MySqlContainer`` sets the ``MYSQL_*`` environment both images read."""
+    _require_docker(engine)
     token = run_token()
     database = f"gate_{token}"
-    with MySqlContainer("mysql:8.0", username="slayer", password="slayer", root_password="root") as container:
+    with MySqlContainer(image, username="slayer", password="slayer", root_password="root") as container:
         host, port = container.get_container_host_ip(), int(container.get_exposed_port(3306))
         _sqlalchemy_executor(f"mysql+pymysql://root:root@{host}:{port}/mysql")([f"CREATE DATABASE {database}"])
-        fields = {"type": "mysql", "host": host, "port": port, "database": database, "username": "root",
+        fields = {"type": engine, "host": host, "port": port, "database": database, "username": "root",
                   "password": "root"}
-        yield _seeded(ServerProvider(placement=Placement(engine="mysql", token=token), fields=fields,
+        yield _seeded(ServerProvider(placement=Placement(engine=engine, token=token), fields=fields,
                                      executor=_sqlalchemy_executor(f"mysql+pymysql://root:root@{host}:{port}/{database}")))
         engine_factory.reset_cache()
+
+
+@contextlib.contextmanager
+def mysql_provider() -> Generator[ServerProvider]:
+    with _mysql_family_provider(engine="mysql", image="mysql:8.0") as provider:
+        yield provider
+
+
+@contextlib.contextmanager
+def mariadb_provider() -> Generator[ServerProvider]:
+    with _mysql_family_provider(engine="mariadb", image="mariadb:11.8") as provider:
+        yield provider
 
 
 @contextlib.contextmanager
@@ -299,7 +312,8 @@ def server_provider(engine: str, request: pytest.FixtureRequest) -> Generator[Se
         with postgres_provider(request.getfixturevalue("postgresql_proc")) as provider:
             yield provider
         return
-    providers = {"mysql": mysql_provider, "clickhouse": clickhouse_provider, "tsql": sqlserver_provider,
-                 "trino": trino_provider, "snowflake": snowflake_provider, "bigquery": bigquery_provider}
+    providers = {"mysql": mysql_provider, "mariadb": mariadb_provider, "clickhouse": clickhouse_provider,
+                 "tsql": sqlserver_provider, "trino": trino_provider, "snowflake": snowflake_provider,
+                 "bigquery": bigquery_provider}
     with providers[engine]() as provider:
         yield provider

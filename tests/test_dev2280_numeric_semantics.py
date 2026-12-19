@@ -17,6 +17,7 @@ from slayer.sql.dialects.mysql import MysqlDialect
 from tests._dev2120_fixtures import (
     EXEC_BACKENDS, TIER1, derived_type, emit_lib, lib_dataset, lib_engine, lib_query, lib_values,
 )
+from tests._ossie_gate import sqlglot_name
 
 _FLOATING = (exp.DataType.Type.DOUBLE, exp.DataType.Type.FLOAT)
 
@@ -25,7 +26,7 @@ _FLOATING = (exp.DataType.Type.DOUBLE, exp.DataType.Type.FLOAT)
 @pytest.mark.parametrize("expr", ["round(lib.d, 0)", "round(lib.e, 2)"])
 async def test_decimal_round_keeps_its_exact_operand(dialect: str, expr: str) -> None:
     sql = await emit_lib(lib_query(expr), dialect=dialect)
-    tree = sqlglot.parse_one(sql, dialect=dialect)
+    tree = sqlglot.parse_one(sql, dialect=sqlglot_name(dialect))
     floated = [c for c in tree.find_all(exp.Cast) if c.to.this in _FLOATING and isinstance(c.this, exp.Column)]
     assert floated == [], sql
 
@@ -35,7 +36,7 @@ async def test_a_decimal_argument_keeps_the_native_round(dialect: str) -> None:
     dataset = lib_dataset()
     dataset.fields = [f.model_copy(update={"datatype": DataType.DECIMAL}) if f.name == "e" else f for f in dataset.fields]
     sql = await emit_lib(lib_query("round(lib.e, 2)"), dialect=dialect, datasets=[dataset])
-    tree = sqlglot.parse_one(sql, dialect=dialect)
+    tree = sqlglot.parse_one(sql, dialect=sqlglot_name(dialect))
     if dialect == "sqlite":  # a Decimal rounds through the registered decimal function
         assert [f for f in tree.find_all(exp.Anonymous) if f.name.lower() == "slayer_dec_round"], sql
         return

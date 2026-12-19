@@ -7,7 +7,7 @@ from typing import Any, Optional
 
 import pytest
 
-from slayer.core.errors import ServerVersionError, UnsupportedServerFunctionError
+from slayer.core.errors import ServerVersionError
 from slayer.sql.dialects import get_dialect
 from slayer.sql.dialects.base import ServerProfile
 from slayer.sql.dialects.mysql import MariadbDialect, MysqlDialect
@@ -106,14 +106,13 @@ class TestMysqlGates:
         assert calls == [1]
 
 
-class TestMariadbKeepsItsRefusals:
+class TestMariadbReadsNoVersionForTheLibrary:
     @pytest.mark.parametrize("expr", [*REGEX, "lib.num_txt > 100", "TRY_CAST(lib.num_txt AS INT)", *JSON_VALUE])
     @pytest.mark.parametrize("version", [None, (10, 11, 6)])
-    async def test_refused(self, monkeypatch: pytest.MonkeyPatch, expr: str, version: Any) -> None:
-        patch_profile(monkeypatch, version=version)
-        query = lib_query(expr)
-        with pytest.raises(UnsupportedServerFunctionError, match="MariaDB"):
-            await emit_lib(query, dialect="mariadb")
+    async def test_translated_without_a_probe(self, monkeypatch: pytest.MonkeyPatch, expr: str, version: Any) -> None:
+        calls = patch_profile(monkeypatch, version=version)
+        assert await emit_lib(lib_query(expr), dialect="mariadb")
+        assert calls == []
 
     def test_reads_the_version_as_mysql(self) -> None:
         assert MariadbDialect().parse_server_profile(base_row=("10.11.6-MariaDB",)).version == (10, 11, 6)

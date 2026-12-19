@@ -1034,17 +1034,21 @@ def _spine_projection(*, ops: _SemiJoinOps, hops: Sequence[SemiJoinHop]):
 
 def _semi_join_spine(
     *, ops: _SemiJoinOps, hops: Sequence[SemiJoinHop], inner: exp.Select, outer_reads: Sequence[Any] = (),
+    carries_outer_keys: bool,
 ) -> exp.Select:
     """Spine shape: FROM a one-row derived table projecting the outer correlation
-    keys and ``outer_reads``; attached hops LEFT/INNER join ON it, deeper hops ON their parent."""
+    keys and ``outer_reads``; attached hops LEFT/INNER join ON it, deeper hops ON their parent. Without
+    ``carries_outer_keys`` it projects a constant and attached hops join ON the outer row."""
     spine_alias = ops.alias(CORRELATION_PATH)
     spine_cols, projection = _spine_projection(ops=ops, hops=hops)
+    if not carries_outer_keys:
+        projection, outer_reads = [exp.Literal.number(1)], ()
     inner = inner.from_(exp.Subquery(
         this=exp.select(*projection, *outer_reads), alias=exp.to_identifier(spine_alias),
     ))
     for hop in hops:
         parent = ops.alias(tuple(hop.node_path[:-1]))
-        if ops.is_attached(hop):
+        if ops.is_attached(hop) and carries_outer_keys:
             eqs = ops.eqs(
                 hop=hop, parent=spine_alias,
                 parent_name=lambda c, q, p=parent: spine_cols[(p, c, q)],
@@ -6734,7 +6738,8 @@ class SQLGenerator:
             computed=lambda table_alias, key: self._computed_key(
                 key=key, dataset=by_alias[table_alias], alias=table_alias, bundle=bundle, context=STORED),
         )
-        inner = _semi_join_spine(ops=ops, hops=hops, inner=exp.select(exp.Literal.number(1)))
+        inner = _semi_join_spine(ops=ops, hops=hops, inner=exp.select(exp.Literal.number(1)),
+                                 carries_outer_keys=self._dialect.spine_carries_outer_keys)
         return exp.Exists(this=inner.where(predicate))
 
     def _spine_relation(self, *, alias: str) -> Expression:
@@ -7460,10 +7465,12 @@ class SQLGenerator:
         inner = exp.select(exp.Literal.number(1))
         # Outer reads share the spine with its correlation columns, which are named after source keys.
         allocator.reserve(*_spine_projection(ops=ops, hops=rest)[0].values())
-        attach_joins, outer_reads = _spine_outer_reads(
+        rebound, outer_reads = _spine_outer_reads(
             attach_joins=attach_joins, spine=_alias(CORRELATION_PATH), allocator=allocator,
             inner_aliases={*(_alias(h.node_path) for h in rest), *(alias for _, alias, _ in attached)},
         )
+        if self._dialect.spine_carries_outer_keys:
+            attach_joins = rebound
         return self._semi_join_exists(ops=ops, hops=rest, inner=inner, outer_reads=outer_reads,
                                       attach_joins=attach_joins, conditions=conditions, outer=_alias(()), bundle=bundle)
 
@@ -7476,7 +7483,8 @@ class SQLGenerator:
         relation and the dialect wants one, else ``EXISTS``."""
         correlation: List[Any] = []
         if outer_reads or any(h.null_extended for h in hops if ops.is_attached(h)):
-            inner = _semi_join_spine(ops=ops, hops=hops, inner=inner, outer_reads=outer_reads)
+            inner = _semi_join_spine(ops=ops, hops=hops, inner=inner, outer_reads=outer_reads,
+                                     carries_outer_keys=self._dialect.spine_carries_outer_keys)
         else:
             inner, correlation = _semi_join_flat(ops=ops, hops=hops, inner=inner)
         for table, on in attach_joins:
