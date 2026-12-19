@@ -1105,6 +1105,65 @@ def test_sqlglot_latest_watches_every_reader_of_the_agg_shape() -> None:
     assert all((ROOT / path).is_file() for path in SQLGLOT_LATEST_PATHS)
 
 
+# --- Spark ---------------------------------------------------------------------------------------------------------
+
+SPARK = "integration-spark.yml"
+SPARK_SUITE = "tests/integration/test_integration_spark.py"
+SPARK_IMAGES = ["apache/spark:3.5.10", "apache/spark:4.3.0"]
+
+
+def spark_job() -> dict[str, Any]:
+    [job] = load(SPARK)["jobs"].values()
+    return job
+
+
+def spark_suite_env(job: dict[str, Any], combo: dict[str, Any]) -> dict[str, str]:
+    """The environment one matrix job's suite step runs under."""
+    workflow = load(SPARK)
+    contexts = job_contexts(workflow, job, combo)
+    env = {**workflow.get("env", {}), **job.get("env", {}), **step_running(job, SPARK_SUITE).get("env", {})}
+    return {name: render(str(value), contexts, strict=False) for name, value in env.items()}
+
+
+def test_spark_runs_nightly_and_by_hand_only() -> None:
+    """Spec: database/execution › Not on pull requests."""
+    on = triggers(load(SPARK))
+    assert set(on) == {"schedule", "workflow_dispatch"}
+    assert SPARK not in pr_workflows()
+
+
+def test_spark_runs_one_job_per_server_version() -> None:
+    """Spec: database/execution › Both versions run."""
+    job = spark_job()
+    matrix = job["strategy"]["matrix"]
+    assert "include" not in matrix, matrix  # combos would not see it
+    assert "exclude" not in matrix, matrix
+    images = [spark_suite_env(job, combo)["SLAYER_SPARK_IMAGE"] for combo in combos(job)]
+    assert images == [combo["image"] for combo in combos(job)]
+    assert sorted(images) == SPARK_IMAGES
+    assert len(combos(job)) == len(SPARK_IMAGES)
+
+
+def test_spark_fails_on_environment_skips() -> None:
+    """Spec: database/execution › A missing environment fails the run."""
+    job = spark_job()
+    for combo in combos(job):
+        assert spark_suite_env(job, combo).get("SLAYER_REQUIRE_LIVE_ENV") == "1"
+    source = (ROOT / SPARK_SUITE).read_text()
+    assert "skip_unavailable(" in source
+    assert "importorskip" not in source
+    assert not re.search(r"pytest\.skip\(\s*f?[\"']Docker", source)
+
+
+def test_spark_checks_the_driver_before_the_suite() -> None:
+    """Spec: database/execution › A missing environment fails the run."""
+    steps = spark_job()["steps"]
+    check = step_running(spark_job(), "impala.dbapi")
+    assert "python -c" in check["run"]
+    assert "import" in check["run"]
+    assert steps.index(check) < steps.index(step_running(spark_job(), SPARK_SUITE))
+
+
 # --- the CI description --------------------------------------------------------------------------------------------
 
 

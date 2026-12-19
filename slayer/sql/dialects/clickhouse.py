@@ -541,7 +541,7 @@ class ClickhouseDialect(SqlDialect):
             return exp.Mod(this=_same_scale(left, right), expression=_same_scale(right, left))
         return None
 
-    def quotient_dividend_type(self, scale: int) -> exp.DataType:
+    def quotient_dividend_type(self, scale: int, *, dividend: Expression) -> exp.DataType:  # NOSONAR(S1172) — hook signature
         """The widest decimal: a decimal divisor's scale multiplies the dividend first."""
         return self.decimal_type(_DECIMAL256_DIGITS, scale)
 

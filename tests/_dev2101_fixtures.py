@@ -32,6 +32,7 @@ from slayer.core.query import QueryMetric, SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from slayer.storage.sqlite_conn import transaction
 
+from tests._dev1737_fixtures import SPARK_TABLE, sql_literal
 from tests._engine_helpers import _engine_generate, seeded_exec_engine
 from tests._ossie_gate import TIER1 as TIER1  # re-exported: the one Tier-1 list
 
@@ -153,7 +154,10 @@ _DDL_TYPES = {
     "postgres": ("TEXT", "DOUBLE PRECISION", "TIMESTAMP", '"'),
     "tsql": ("NVARCHAR(100)", "FLOAT", "DATETIME2", '"'),
     "mysql": ("VARCHAR(100)", "DOUBLE", "DATETIME", "`"),
+    "spark": ("STRING", "DOUBLE", "TIMESTAMP_NTZ", "`"),
 }
+#: Spark columns whose values are written as typed literals.
+_SPARK_TEMPORALS = {"created_at": "TIMESTAMP_NTZ", "updated_at": "TIMESTAMP_NTZ", "order_date": "DATE"}
 
 
 def ddl(dialect: str) -> list[str]:
@@ -383,6 +387,20 @@ async def check_null_ordering(engine: SlayerQueryEngine) -> None:
 # Server suites (Postgres, MySQL, SQL Server)
 # --------------------------------------------------------------------------- #
 _SERVER_PARAMS = {"postgres": ("%s", '"'), "mysql": ("%s", "`"), "tsql": ("?", '"')}
+
+
+def spark_statements() -> list[str]:
+    """Literal CREATE + INSERT statements for the three tables on Spark: no key constraints, no bind parameters."""
+    out = [stmt.replace(" PRIMARY KEY", "") + SPARK_TABLE for stmt in ddl("spark")]
+    for table, (columns, rows) in TABLES.items():
+        values = ", ".join(
+            "(" + ", ".join(
+                f"{_SPARK_TEMPORALS[c]} {sql_literal(v)}" if c in _SPARK_TEMPORALS and v is not None
+                else sql_literal(v, backslashes=True) for c, v in zip(columns, row)
+            ) + ")" for row in rows
+        )
+        out.append(f"INSERT INTO {table} VALUES {values}")
+    return out
 
 
 def seed_server(cursor: Any, *, dialect: str) -> None:

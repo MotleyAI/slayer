@@ -31,7 +31,7 @@ from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.sql.dialects import dialect_for_ds_type
 from slayer.sql.dialects.base import ServerProfile
 from slayer.storage.sqlite_conn import transaction
-from tests._dev1737_fixtures import SERVER_TYPES, TableSpec, as_temporal, seed_backend
+from tests._dev1737_fixtures import SERVER_TYPES, SPARK_TABLE, TableSpec, as_temporal, seed_backend
 from tests._dev2101_fixtures import emit
 from tests._engine_helpers import seeded_exec_engine
 from tests._ossie_gate import TIER1 as TIER1  # re-exported: the one Tier-1 list
@@ -842,6 +842,7 @@ async def lib_engine(backend: str, *, datasets: Optional[list[SlayerDataset]] = 
 _SERVER_DECIMAL = {
     "postgres": "NUMERIC(10,3)", "mysql": "DECIMAL(10,3)", "clickhouse": "Nullable(Decimal(10,3))",
     "tsql": "DECIMAL(10,3)", "trino": "DECIMAL(10,3)", "snowflake": "NUMBER(10,3)", "bigquery": "NUMERIC",
+    "spark": "DECIMAL(10,3)",
 }
 SERVER_LIB_TYPES: dict[str, dict[str, str]] = {
     dialect: {**types, "DECIMAL": _SERVER_DECIMAL[dialect]}
@@ -853,8 +854,8 @@ SERVER_LIB_TYPES: dict[str, dict[str, str]] = {
         "bigquery": {"INT": "INT64", "DOUBLE": "FLOAT64", "TEXT": "STRING", "TIMESTAMP": "DATETIME"},
     }.items()
 }
-_TEMPORAL_PREFIX = {"trino": "TIMESTAMP", "bigquery": "DATETIME"}
-_SUFFIX = {"clickhouse": " ENGINE = MergeTree ORDER BY tuple()"}
+_TEMPORAL_PREFIX = {"trino": "TIMESTAMP", "bigquery": "DATETIME", "spark": "TIMESTAMP_NTZ"}
+_SUFFIX = {"clickhouse": " ENGINE = MergeTree ORDER BY tuple()", "spark": SPARK_TABLE}
 
 
 def server_literal(value: Any, *, kind: str, dialect: str) -> str:
@@ -864,9 +865,9 @@ def server_literal(value: Any, *, kind: str, dialect: str) -> str:
     if isinstance(value, (int, float)):
         return repr(value)
     text = str(value)
-    if dialect in ("mysql", "clickhouse", "snowflake", "bigquery"):
+    if dialect in ("mysql", "clickhouse", "snowflake", "bigquery", "spark"):
         text = text.replace("\\", "\\\\")
-    if dialect == "bigquery":
+    if dialect in ("bigquery", "spark"):
         text = text.replace("'", "\\'").replace("\n", "\\n")
     else:
         text = text.replace("'", "''")
@@ -1160,6 +1161,7 @@ _SERVER_LIST_TYPES: dict[str, dict[str, str]] = {
     "clickhouse": {"INT": "Int32", "TEXT": "Nullable(String)", "TEXT[]": "Array(Nullable(String))",
                    "INT[]": "Array(Nullable(Int32))"},
     "bigquery": {"INT": "INT64", "TEXT": "STRING", "TEXT[]": "ARRAY<STRING>", "INT[]": "ARRAY<INT64>"},
+    "spark": {"INT": "INT", "TEXT": "STRING", "TEXT[]": "ARRAY<STRING>", "INT[]": "ARRAY<INT>"},
     # Untyped ARRAY: the element type is inferred at ingest.
     "snowflake": {"INT": "NUMBER(38,0)", "TEXT": "TEXT", "TEXT[]": "ARRAY", "INT[]": "ARRAY"},
 }
@@ -1176,6 +1178,8 @@ def _server_list_literal(value: Optional[list[Any]], *, kind: str, dialect: str)
         return f"CAST(ARRAY[{items}] AS {_SERVER_LIST_TYPES['trino'][kind]})"
     if dialect == "bigquery":
         return f"{_SERVER_LIST_TYPES['bigquery'][kind]}[{items}]"
+    if dialect == "spark":
+        return f"CAST(ARRAY({items}) AS {_SERVER_LIST_TYPES['spark'][kind]})"
     if dialect == "snowflake":
         return f"ARRAY_CONSTRUCT({items})"
     return f"[{items}]"

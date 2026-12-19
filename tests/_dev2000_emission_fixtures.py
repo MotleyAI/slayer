@@ -45,8 +45,9 @@ def parse(sql: str, dialect: str) -> Expr:
 
 def is_conversion(node: Expr) -> bool:
     """A zone-conversion primitive: ``AT TIME ZONE``, ``CONVERT_TZ`` / ``CONVERT_TIMEZONE``, zoned ``DATETIME`` /
-    ``TIMESTAMP`` (BigQuery), ``toTimeZone``, ``with_timezone``, ``slayer_convert_tz``."""
-    if isinstance(node, (exp.AtTimeZone, exp.ConvertTimezone)):
+    ``TIMESTAMP`` (BigQuery), ``toTimeZone``, ``with_timezone``, ``slayer_convert_tz``, Spark's
+    ``FROM_UTC_TIMESTAMP`` / ``TO_UTC_TIMESTAMP``."""
+    if isinstance(node, (exp.AtTimeZone, exp.FromTimeZone, exp.ConvertTimezone)):
         return True
     if isinstance(node, exp.Datetime):
         return node.args.get("expression") is not None

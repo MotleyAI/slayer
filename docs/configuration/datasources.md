@@ -78,8 +78,8 @@ with `database: ":memory:"` is; it creates no file.
 
 #### Tier 2 with an install extra
 
-SQL generation is covered by unit tests; Oracle, Presto, Spark and MotherDuck also have a connection smoke test
-against a live server. Each connects from typed fields (see [Tier-2 connections](#tier-2-connections)) or a `connection_string`.
+SQL generation is covered by unit tests; Oracle, Presto and MotherDuck also have a connection smoke test against a
+live server, and Spark runs the full live suite on Spark 3.5 and Spark 4. Each connects from typed fields (see [Tier-2 connections](#tier-2-connections)) or a `connection_string`.
 
 | Type | Install Extra | Connection String |
 |------|---------------|-------------------|
