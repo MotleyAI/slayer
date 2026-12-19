@@ -464,14 +464,14 @@ async def _outcome(storage: StorageBackend, plan: _Plan, *, dry_run: bool) -> Do
     return DocumentOutcome(kind=plan.kind, name=plan.shown, status="upgraded")
 
 
-def _still_linked(plans: Sequence[_Plan], outcomes: Sequence[DocumentOutcome], *,
-                  links: Mapping[str, str]) -> set[str]:
-    """The memory ids that a memory left unwritten still links under a spelling ``links`` respells."""
+async def _still_linked(storage: StorageBackend, *, links: Mapping[str, str], skipped: Collection[str]) -> set[str]:
+    """The memory ids a stored memory but ``skipped`` still links under a spelling ``links`` respells, read after the
+    upgrade's writes."""
     held: set[str] = set()
-    for plan, outcome in zip(plans, outcomes, strict=True):
-        entities = plan.raw.get("entities")
-        if plan.kind == "memory" and outcome.status not in ("upgraded", WOULD_UPGRADE) and isinstance(entities, list):
-            held.update(e.removeprefix(MEMORY_CANONICAL_PREFIX) for e in entities if e in links)
+    for memory_id, raw in (await storage._raw_memory_dicts()).items():
+        entities = raw.get("entities") if isinstance(raw, dict) and memory_id not in skipped else None
+        if isinstance(entities, list):
+            held.update(e.removeprefix(MEMORY_CANONICAL_PREFIX) for e in entities if isinstance(e, str) and e in links)
     return held
 
 
@@ -508,7 +508,8 @@ async def upgrade_store(
                                              memory_links=memory_links)
             written = [await _outcome(storage, plan, dry_run=dry_run) for plan in plans]
             # After the writes: a deletion strips its row's links from every memory not yet respelled.
-            linked = _still_linked(plans, written, links=memory_links or {})
+            linked = (set() if dry_run or not retired
+                      else await _still_linked(storage, links=memory_links or {}, skipped=retired))
             deleted = [DocumentOutcome(kind="memory", name=m, status=NOT_UPGRADED, detail=_KEPT_LINKED) if m in linked
                        else await _deleted_memory(storage, m, reason=retired_reason, dry_run=dry_run) for m in retired]
             outcomes = copied + deleted + unreadable + written

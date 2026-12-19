@@ -220,8 +220,10 @@ async def test_a_row_still_linked_after_a_conflict_is_kept(seeded: tuple[str, Pa
     original = store_class._write_raw_if_unchanged
 
     async def edited_meanwhile(self, *, kind: str, data_source: str | None, name: str, expected: Any, data: Any) -> bool:
-        return False if name == "kb.linked" else await original(self, kind=kind, data_source=data_source, name=name,
-                                                               expected=expected, data=data)
+        if name != "kb.linked":
+            return await original(self, kind=kind, data_source=data_source, name=name, expected=expected, data=data)
+        await self.save_memory(id="kb.linked", learning="See time.", entities=["memory:help.time", "memory:help.joins"])
+        return False
 
     monkeypatch.setattr(store_class, "_write_raw_if_unchanged", edited_meanwhile)
     run = upgrade(str(path))
@@ -231,5 +233,5 @@ async def test_a_row_still_linked_after_a_conflict_is_kept(seeded: tuple[str, Pa
     assert await storage.get_memory_row("help.time") is not None
     linked = await storage.get_memory_row("kb.linked")
     assert linked is not None
-    assert linked.entities == ["memory:help.time"]
-    assert await storage.get_memory_row("help.joins") is None
+    assert linked.entities == ["memory:help.time", "memory:help.joins"]
+    assert await storage.get_memory_row("help.joins") is not None
