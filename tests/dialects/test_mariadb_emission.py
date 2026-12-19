@@ -4,8 +4,6 @@ server returns what a MySQL server returns; queries/regex; queries/scalar-functi
 from __future__ import annotations
 
 import re
-import sqlite3
-from contextlib import closing
 from decimal import Decimal
 from typing import Any, Optional
 
@@ -20,6 +18,7 @@ from slayer.core.query import SlayerQuery
 from slayer.sql.dialects.base import NUMBER_TEXT_PATTERN
 from slayer.sql.dialects.mysql import MariadbDialect, MysqlDialect
 from slayer.sql.physical_tables import physical_tables
+from slayer.storage.sqlite_conn import open_connection
 from slayer.engine.cache import QueryCache
 from tests._dev2015_fixtures import DS_GRANULARITIES, TWO_FACTS, spine_datasets, spine_td
 from tests._dev2101_fixtures import emit
@@ -390,7 +389,7 @@ class TestVarianceOverDouble:
 # A non-recursive integer sequence
 # --------------------------------------------------------------------------- #
 def _run_on_sqlite(select: exp.Select) -> list[int]:
-    with closing(sqlite3.connect(":memory:")) as connection:
+    with open_connection(":memory:") as connection:
         return sorted(int(row[0]) for row in connection.execute(select.sql(dialect="sqlite")).fetchall())
 
 
