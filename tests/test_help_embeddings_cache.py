@@ -94,6 +94,17 @@ class TestCache:
         assert len(embedded) == 1
         assert OVERRIDE_MARK in embedded[0]
 
+    async def test_a_cached_vector_of_another_length_is_embedded_again(self, tmp_path: Path, cache_home: Path,
+                                                                       monkeypatch: pytest.MonkeyPatch) -> None:
+        stub_embeddings(monkeypatch, vector_for=_time_aligned, query_vector=ALIGNED)
+        storage = YAMLStorage(base_dir=str(tmp_path / "store"))
+        await _help_ids(storage)
+        _new_process()
+        calls = stub_embeddings(monkeypatch, vector_for=lambda t: [1.0, 0.0] if TIME.description in t else [0.0, 1.0],
+                                query_vector=[1.0, 0.0])
+        assert (await _help_ids(storage))[:1] == ["help:time"]
+        assert len(calls.texts_matching(TOPIC_NEEDLES)) == len(CATALOG.topics)
+
     async def test_another_model_is_embedded_again(self, tmp_path: Path, cache_home: Path,
                                                    monkeypatch: pytest.MonkeyPatch) -> None:
         stub_embeddings(monkeypatch, vector_for=_time_aligned, query_vector=ALIGNED)

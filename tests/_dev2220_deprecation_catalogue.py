@@ -46,6 +46,7 @@ from slayer.database.client import schema_locations_of
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.engine.response_meta import FieldMetadata, ResponseAttributes
 from slayer.help import set_default_catalog
+from slayer.memories.help_rows import without_help_rows
 from slayer.memories.help_seed import HELP_TOPICS, seed_help_memories, with_bundled_help
 from slayer.search import graph as search_graph
 from slayer.search.service import SearchService
@@ -675,7 +676,16 @@ async def _bundled_help_is_the_storage(ctx: Ctx) -> Observed:  # NOSONAR(S7503) 
     return Observed()
 
 
+async def _help_row_id_is_refused(ctx: Ctx) -> Observed:
+    storage = without_help_rows(YAMLStorage(base_dir=str(ctx.tmp_path / "reserved")))
+    with pytest.raises(ValueError, match="reserved until 3.0"):
+        await storage.save_memory(id="help.time", learning="Mine.", entities=[])
+    return Observed()
+
+
 HELP_SEEDING: tuple[Case, ...] = (
+    Case(id="help seeding:reserved help-row ids", pinned=("slayer/memories/help_rows.py", "is reserved until 3.0"),
+         surface="help seeding", kind="silent", check=_help_row_id_is_refused),
     Case(id="help seeding:seed_help_memories", pinned=("slayer/memories/help_seed.py", "seed_help_memories"),
          surface="help seeding", kind="deprecated_spelling", check=_seeding_writes_nothing),
     Case(id="help seeding:with_bundled_help", pinned=("slayer/memories/help_seed.py", "with_bundled_help"),

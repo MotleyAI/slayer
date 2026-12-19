@@ -42,8 +42,11 @@ the storage it is given, and the factories ignore `_seed_help`.
 ## Old help rows are deleted by `slayer storage upgrade`
 
 The `help.<topic>` memory rows an earlier version seeded stay in the store but read as deleted everywhere: they are not
-listed, inspected as memories or returned by `search`. [`slayer storage upgrade`](../reference/cli.md#slayer-storage)
-deletes them with their embeddings; `--dry-run` reports each as `would delete`.
+listed, inspected as memories or returned by `search`. Until 3.0 their ids are reserved: saving a memory under one
+fails. [`slayer storage upgrade`](../reference/cli.md#slayer-storage) deletes the rows of the built-in and retired
+topics with their embeddings, and respells memory links `memory:help.<topic>` as `help:<topic>`; `--dry-run` reports
+each row as `would delete`. A host's own topic rows are not deleted by the CLI: delete them through the storage API,
+for example with `stored_help_rows(storage, catalog=catalog)` from `slayer.memories.help_rows`.
 
 ## `kinds` replaces `cypher_filter`
 

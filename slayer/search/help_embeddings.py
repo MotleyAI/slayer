@@ -67,15 +67,19 @@ def _write_disk(embedding_model: str, vectors: dict[str, list[float]]) -> None:
         _log.debug("help embeddings cache not written (%s): %s", path, exc)
 
 
-async def help_vectors(items: Sequence[tuple[str, str]], *, embedding_model: str,
-                       writable: bool) -> tuple[dict[str, list[float]], list[str]]:
-    """Each ``(id, text)``'s vector under ``embedding_model``, embedding the missing ones in one batch; and
-    warnings."""
+async def help_vectors(items: Sequence[tuple[str, str]], *, embedding_model: str, writable: bool,
+                       dimension: int) -> tuple[dict[str, list[float]], list[str]]:
+    """Each ``(id, text)``'s vector under ``embedding_model``, embedding in one batch the missing ones and the cached
+    ones not of length ``dimension``; and warnings."""
     hashes = {item_id: _sha256(text) for item_id, text in items}
-    if any((embedding_model, h) not in _memory for h in hashes.values()):
+
+    def cached(h: str) -> bool:
+        return len(_memory.get((embedding_model, h), ())) == dimension
+
+    if not all(cached(h) for h in hashes.values()):
         _memory.update(((embedding_model, h), v) for h, v in _read_disk(embedding_model).items()
-                       if h in hashes.values())
-    missing = [(item_id, text) for item_id, text in items if (embedding_model, hashes[item_id]) not in _memory]
+                       if h in hashes.values() and len(v) == dimension)
+    missing = [(item_id, text) for item_id, text in items if not cached(hashes[item_id])]
     warnings: list[str] = []
     if missing:
         vectors = await embedding_client.embed_batch([text for _, text in missing], model=embedding_model)
@@ -85,4 +89,4 @@ async def help_vectors(items: Sequence[tuple[str, str]], *, embedding_model: str
             warnings.append("embedding channel skipped some help topics: their embedding failed.")
         if fresh and writable:
             _write_disk(embedding_model, fresh)
-    return {i: _memory[(embedding_model, h)] for i, h in hashes.items() if (embedding_model, h) in _memory}, warnings
+    return {i: _memory[(embedding_model, h)] for i, h in hashes.items() if cached(h)}, warnings

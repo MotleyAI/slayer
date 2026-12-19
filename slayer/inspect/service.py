@@ -280,7 +280,7 @@ class InspectService:
             if entity_type not in _COLLECTION_KINDS:
                 raise ValueError(_COLLECTION_UNSUPPORTED)
             if entity_type == HELP_KIND:
-                collection = self._help_listing(fmt=fmt)
+                collection = self._help_listing(fmt=fmt, descriptions_max_chars=descriptions_max_chars)
             elif entity_type == "dataset":
                 collection = await self._inspect_collection_dataset(
                     compact=compact, fmt=fmt,
@@ -690,13 +690,14 @@ class InspectService:
             self._markdown_with_warnings(body or "", warnings),
         )
 
-    def _help_listing(self, *, fmt: str) -> str:
+    def _help_listing(self, *, fmt: str, descriptions_max_chars: int | None) -> str:
         """Every topic of the catalog in order, with its id and description."""
-        topics = self.help_catalog.topics
+        listed = [(t.reference, _truncate_description(text=t.description, max_chars=descriptions_max_chars))
+                  for t in self.help_catalog.topics]
         if fmt == "json":
             return json.dumps({"entity_type": HELP_KIND, "topics": [
-                {"canonical_id": t.reference, "description": t.description} for t in topics]}, indent=2)
-        return "\n".join(["# Help topics", "", *(f"- `{t.reference}` — {t.description}" for t in topics)])
+                {"canonical_id": ref, "description": description} for ref, description in listed]}, indent=2)
+        return "\n".join(["# Help topics", "", *(f"- `{ref}` — {description}" for ref, description in listed)])
 
     def _inspect_help(self, *, reference: str, fmt: str, descriptions_max_chars: int | None,
                       warnings: list[str]) -> _OneResult:
@@ -717,7 +718,8 @@ class InspectService:
         body = _truncate_description(text=topic.body, max_chars=descriptions_max_chars) or ""
         if fmt == "json":
             return _OneResult(topic.reference, False, json.dumps({
-                "canonical_id": topic.reference, "entity_type": HELP_KIND, "description": topic.description,
+                "canonical_id": topic.reference, "entity_type": HELP_KIND,
+                "description": _truncate_description(text=topic.description, max_chars=descriptions_max_chars),
                 "text": body, "warnings": warnings}))
         return _OneResult(topic.reference, False, self._markdown_with_warnings(body, warnings))
 
