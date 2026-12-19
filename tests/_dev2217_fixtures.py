@@ -23,7 +23,7 @@ from tests._engine_helpers import owned_query_engine
 from tests._ossie_case_scripts import model_entry
 
 DS = "wide_table"
-STRICT = "ossie-l3"
+STRICT = "ossie"
 NATIVE = "slayer"
 #: Ossie §8, in precedence order, then the JSON result binding's code.
 CODES = (

@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, List, Literal, Self, Sequence, Tuple
 from pydantic import BaseModel
 from typing_extensions import deprecated
 
+from slayer.core import value_codec  # a module reference: value_codec imports this module
 from slayer.core.enums import StrEnum, TimeGranularity
 
 if TYPE_CHECKING:
@@ -517,18 +518,19 @@ class OssieQueryError(SlayerError):
 
 
 class UnknownConformanceError(SlayerError):
-    """A conformance the door does not take: ``slayer`` or its ``other`` one."""
+    """A conformance the door does not take; ``statement`` marks a SLayer SQL door, which notes that Layer 3 is no
+    SQL."""
 
-    def __init__(self, value: Any, other: str = "ossie-l3") -> None:
+    def __init__(self, value: Any, *, statement: bool = False) -> None:
         self.value = value
-        self.other = other
-        layer3 = other == "ossie-l2" and str(value).strip().lower() == "ossie-l3"
+        self.statement = statement
+        layer3 = statement and str(value).strip().lower() == "ossie-l3"
         note = (" Ossie Layer 3 has no SQL query representation: the REST API, MCP, the Python client and the CLI "
-                "take conformance 'ossie-l3'.") if layer3 else ""
-        super().__init__(f"Unknown conformance {value!r}: use 'slayer' (the default) or {other!r}.{note}")
+                "take it as a native query under conformance 'ossie'.") if layer3 else ""
+        super().__init__(f"Unknown conformance {value!r}: use 'slayer' (the default) or 'ossie'.{note}")
 
     def __reduce__(self):
-        return type(self), (self.value, self.other)
+        return _rebuild_query_type_error, (type(self), self.args, self.__dict__)
 
 
 class ResultBindingError(SlayerError):
@@ -538,8 +540,8 @@ class ResultBindingError(SlayerError):
         self.value = value
         self.misplaced = misplaced
         if misplaced:
-            message = (f"result_binding {value!r} applies only under conformance 'ossie-l3'; drop it, or run the "
-                       "query with conformance 'ossie-l3'.")
+            message = (f"result_binding {value!r} applies only under conformance 'ossie'; drop it, or run the "
+                       "query with conformance 'ossie'.")
         else:
             message = f"Unknown result binding {value!r}: use 'json' (the default) or 'sql'."
         super().__init__(message)
@@ -2421,6 +2423,36 @@ if TYPE_CHECKING:
 
 
 from slayer.core import deprecation, vocabulary  # noqa: E402  # ALLOW(import-not-top): circular — vocabulary imports errors
+
+
+def encode_error(error: BaseException) -> dict[str, Any]:
+    """REST's body for a SLayer error: its message, class name and public attributes, never its cause."""
+    attributes = {k: value_codec.json_value(v) for k, v in vars(error).items()
+                  if not k.startswith("_") and not isinstance(v, BaseException)}
+    return {"detail": str(error), "error": type(error).__name__, "attributes": attributes}
+
+
+def _error_classes(cls: type[SlayerError]) -> list[type[SlayerError]]:
+    found = [cls]
+    for sub in cls.__subclasses__():
+        found += _error_classes(sub)
+    return found
+
+
+def decode_error(body: dict[str, Any]) -> SlayerError:
+    """The SLayer error ``body`` names (``encode_error``'s form), without re-running its constructor; a
+    ``SlayerError`` when SLayer has no class of that name."""
+    name, detail = body.get("error"), str(body.get("detail", ""))
+    cls = next((c for c in _error_classes(SlayerError) if isinstance(name, str) and c.__name__ == name
+                and not name.startswith("_") and c.__module__.startswith("slayer.")), SlayerError)
+    if cls is SlayerError:
+        return SlayerError(detail)
+    error = cls.__new__(cls)
+    Exception.__init__(error, detail)
+    attributes = body.get("attributes")
+    if isinstance(attributes, dict):
+        error.__dict__.update({k: v for k, v in attributes.items() if isinstance(k, str) and not k.startswith("_")})
+    return error
 
 
 _RETIRED_CLASSES = frozenset({"CanonicalAliasShadowsFieldError", "CanonicalAliasShadowsColumnError"})

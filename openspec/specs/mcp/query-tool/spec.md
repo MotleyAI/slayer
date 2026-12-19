@@ -7,20 +7,20 @@ Defines the MCP `query` tool's input contract — one polymorphic `query` argume
 
 ### Requirement: Single polymorphic query argument
 
-The MCP server SHALL expose exactly one query-execution tool, named `query`, whose input schema consists of a required `query` argument accepting a string, a single query object, or a list of query objects, plus only the execution-wrapper arguments `variables`, `refine`, `show_sql`, `dry_run`, `explain`, `format`, `conformance` (`slayer`, the default, or `ossie-l3`, selecting the strict Ossie Layer 3 binding of `queries/ossie-l3-binding`) and `result_binding` (`json`, the default, or `sql`, selecting the strict binding's result binding). Per-field query arguments (`population`, `metrics`, `dimensions`, `filters`, `time_dimensions`, `order`, `limit`, `offset`, `whole_periods_only`, `to_many_handling`, `distinct_dimension_values`) SHALL NOT appear in the tool schema, and no `query_nested` tool SHALL be registered.
+The MCP server SHALL expose exactly one query-execution tool, named `query`, whose input schema consists of a `query` argument accepting a string, a single query object, or a list of query objects, a `sql` argument holding a SLayer SQL statement (exactly one of the two, Requirement: Exactly one of query and sql), plus only the execution-wrapper arguments `variables`, `parameters`, `data_source`, `refine`, `show_sql`, `dry_run`, `explain`, `format`, `conformance` (`slayer`, the default, or `ossie`, selecting the strict Ossie Layer 3 binding of `queries/ossie-l3-binding` for a native query and Ossie Layer 2 only for a statement) and `result_binding` (`json`, the default, or `sql`, selecting the strict binding's result binding). Per-field query arguments (`population`, `metrics`, `dimensions`, `filters`, `time_dimensions`, `order`, `limit`, `offset`, `whole_periods_only`, `to_many_handling`, `distinct_dimension_values`) SHALL NOT appear in the tool schema, and no `query_nested` tool SHALL be registered.
 
 #### Scenario: Tool schema exposes only the unified arguments
 
 - **WHEN** an MCP client lists the server's tools
-- **THEN** the `query` tool's input schema contains exactly `query` (required), `variables`, `refine`, `show_sql`, `dry_run`, `explain`, `format`, `conformance` and `result_binding`, with `query` accepting string, object, and array forms
+- **THEN** the `query` tool's input schema contains exactly `query`, `sql`, `variables`, `parameters`, `data_source`, `refine`, `show_sql`, `dry_run`, `explain`, `format`, `conformance` and `result_binding`, none of them required, with `query` accepting string, object, and array forms and `conformance` advertising `slayer` and `ossie`
 - **AND** no tool named `query_nested` is present
 
 #### Scenario: The conformance argument selects the strict binding
-- **WHEN** `query` is called with `conformance="ossie-l3"` and `query={"metrics": ["orders.total_revenue"], "limit": 10}`
+- **WHEN** `query` is called with `conformance="ossie"` and `query={"metrics": ["orders.total_revenue"], "limit": 10}`
 - **THEN** the call fails with an error whose text starts with `OssieQueryError: E_INVALID_QUERY`, and the same call without `conformance` answers
 
 #### Scenario: The result binding argument selects the SQL result binding
-- **WHEN** `query` is called with `conformance="ossie-l3"`, `result_binding="sql"` and `query={"dimensions": ["customers.region"], "metrics": ["orders.total_amount", "returns.total_amount"]}`, in each `format`
+- **WHEN** `query` is called with `conformance="ossie"`, `result_binding="sql"` and `query={"dimensions": ["customers.region"], "metrics": ["orders.total_amount", "returns.total_amount"]}`, in each `format`
 - **THEN** the output's columns are `region`, `total_amount`, `total_amount` in order, each row's values in column order
 
 ### Requirement: Query-object execution
@@ -53,7 +53,7 @@ The `query` tool SHALL accept a non-empty list of query objects forming a multi-
 
 ### Requirement: Run-by-name string execution
 
-The `query` tool SHALL treat a bare string as run-by-name execution of a query-backed model, with exactly the engine's string semantics: a query-backed model's backing query runs (honoring `variables`, and merging an optional `refine` into its final stage as the engine does); a stored model that is not query-backed SHALL raise the engine's error directing the caller to pass a query object with `population` instead. A `refine` passed with a query object or a list SHALL raise the engine's error that a refinement applies only to a saved query run by name.
+The `query` tool SHALL treat a bare string as run-by-name execution of a query-backed model, with exactly the engine's string semantics: a query-backed model's backing query runs (honoring `variables`, and merging an optional `refine` into its final stage as the engine does); a stored model that is not query-backed SHALL raise the engine's error directing the caller to pass a query object with `population` instead. A `refine` passed with a query object, a list or a statement SHALL be ignored, the reply carrying an `ignored_argument` warning that a refinement applies only to a saved query run by name (Requirement: An inapplicable argument is ignored with a warning).
 
 #### Scenario: Query-backed model runs by name
 
@@ -73,15 +73,15 @@ The `query` tool SHALL treat a bare string as run-by-name execution of a query-b
 #### Scenario: Refine with a query object errors
 
 - **WHEN** `query` is called with a query object or a list and a `refine`
-- **THEN** an error states that a refinement applies only to a saved query run by name
+- **THEN** the query runs without the refinement, and the reply carries an `ignored_argument` warning stating that a refinement applies only to a saved query run by name
 
 ### Requirement: Execution wrappers and output shaping
 
-The `query` tool SHALL support, uniformly across all three input forms: `variables` (merged with precedence runtime > named-stage > outer-query > model query variables), `dry_run` (return generated SQL without executing, together with the run's warnings), `explain` (return SQL plus the query plan), `show_sql` (prefix results with the SQL), and `format` in {`markdown`, `json`, `csv`} case-insensitively — any other value SHALL be rejected with an error naming the valid options. When a result carries dimension/measure attribute metadata, the attributes SHALL be rendered machine-safely for the chosen format, regardless of input form: embedded inside the json payload, as leading `#` comment lines in csv, and as a prose footer (before any warnings) in markdown — never as trailing prose that would break `json.loads` or the csv column count. A dry run's warnings SHALL be rendered for the chosen format too: under json the reply SHALL be one object holding the SQL and, when any, the structured warnings; under csv each warning SHALL be a leading `#` comment line before the SQL; under markdown they SHALL follow the SQL as the warnings block.
+The `query` tool SHALL support, uniformly across its four input forms (a name, a query object, a list and a statement): `variables` (merged with precedence runtime > named-stage > outer-query > model query variables), `dry_run` (return generated SQL without executing, together with the run's warnings), `explain` (return SQL plus the query plan), `show_sql` (prefix results with the SQL), and `format` in {`markdown`, `json`, `csv`} case-insensitively — any other value SHALL be rejected with an error naming the valid options. When a result carries dimension/measure attribute metadata, the attributes SHALL be rendered machine-safely for the chosen format, regardless of input form: embedded inside the json payload, as leading `#` comment lines in csv, and as a prose footer (before any warnings) in markdown — never as trailing prose that would break `json.loads` or the csv column count. A dry run's warnings SHALL be rendered for the chosen format too: under json the reply SHALL be one object holding the SQL and, when any, the structured warnings; under csv each warning SHALL be a leading `#` comment line before the SQL; under markdown they SHALL follow the SQL as the warnings block.
 
 #### Scenario: Dry run returns SQL only
 
-- **WHEN** `query` is called with any valid `query` value and `dry_run=true`
+- **WHEN** `query` is called with any valid `query` or `sql` value and `dry_run=true`
 - **THEN** the response contains the generated SQL and no result rows
 
 #### Scenario: A dry run carries its warnings in every format
@@ -117,3 +117,94 @@ The `query` argument's form SHALL be selected by its JSON type — a string is a
 #### Scenario: Unsupported JSON type
 - **WHEN** the `query` tool is called with a number
 - **THEN** the call fails with exactly one validation error
+
+### Requirement: The query tool runs a SLayer SQL statement
+The `query` tool SHALL take a SLayer SQL statement as its `sql` argument and run it through `execute_slayer_sql`
+(`lang/entry-point`), with `parameters` bound to its positional placeholders (`lang/surfaces` › Positional values cross
+JSON as scalars or typed values), `variables` to its `{name}` placeholders, and `conformance` `slayer` or `ossie`
+(`lang/conformance`). `dry_run`, `explain`, `show_sql` and `format` SHALL shape the reply exactly as for a native query
+(Requirement: Execution wrappers and output shaping), and `DESCRIBE <relation>` SHALL run as any statement does. A
+refusal SHALL be the tool error whose text starts with the error's class name, such as `MeasureTypeError: `. The tool
+SHALL observe the native queries the statement converts to for usage reporting, never the statement's text.
+
+#### Scenario: A statement runs
+- **WHEN** `query` is called with `sql="SELECT deptno, AGG(sum_sal) AS s FROM scott_model.emp GROUP BY deptno ORDER BY deptno"`, in each `format`
+- **THEN** the reply holds the columns `deptno` and `s` and the three department rows
+
+#### Scenario: Parameters and variables
+- **WHEN** `query` is called with `sql="SELECT AGG(emp_count) AS n FROM scott_model.emp WHERE deptno = $1 AND sal > {s}"`, `parameters=[10]` and `variables={"s": 1500}`
+- **THEN** the reply holds `n` = `2`
+
+#### Scenario: The strict conformance
+- **WHEN** `query` is called with `sql="SELECT deptno, sum_sal FROM scott_model.emp GROUP BY deptno"` and `conformance="ossie"`, and again without `conformance`
+- **THEN** the first fails with a tool error starting `OssieL2RefusalError: `, and the second answers
+
+#### Scenario: A dry run and DESCRIBE
+- **WHEN** `query` is called with `sql="SELECT AGG(emp_count) AS n FROM scott_model.emp"` and `dry_run=true`, and with `sql="DESCRIBE scott_model.emp"`
+- **THEN** the first replies with the generated SQL and no rows, and the second with the columns `column_name`, `data_type`, `comment` and a row per field of `emp`
+
+#### Scenario: A typed refusal
+- **WHEN** `query` is called with `sql="SELECT AGG(sal) FROM scott_model.emp"`
+- **THEN** the call fails with a tool error starting `MeasureTypeError: `
+
+### Requirement: Exactly one of query and sql
+A `query` call SHALL carry exactly one of `query` and `sql`. A call with both, or with neither (a `null` counting as
+absent), SHALL fail with one error naming the two arguments; an empty `sql` SHALL run and be refused as the statement
+it is. A `query` argument SHALL keep reporting only its own form's errors (Requirement: Invalid query argument reports
+only its own form's errors).
+
+#### Scenario: Both or neither
+- **WHEN** `query` is called with `query={"population": "emp", "metrics": ["emp.emp_count"]}` and `sql="SELECT 1 AS n"`, then with neither, then with `query=null` alone
+- **THEN** each fails with one error naming `query` and `sql`
+
+#### Scenario: An empty statement
+- **WHEN** `query` is called with `sql=""`
+- **THEN** it fails with a tool error starting `SlayerSqlSyntaxError: `
+
+### Requirement: An inapplicable argument is ignored with a warning
+The `query` tool SHALL be forgiving: an argument that does not apply to the call SHALL be ignored, the call SHALL run
+without it, and the reply SHALL carry, in its warnings for the chosen format, one warning of kind `ignored_argument`
+naming the argument and why it does not apply. The inapplicable arguments SHALL be `refine` beside `sql`, a query
+object or a list; `result_binding` beside `sql`, or beside `query` under `slayer`; and `parameters` beside `query`. A
+conformance spelled `ossie-l3` or `ossie-l2` SHALL be read as `ossie` whichever form the call takes, the reply carrying
+one deprecation warning naming `ossie`. A value no argument can take — an unknown `format`, `conformance` or
+`result_binding` value, or a malformed parameter — SHALL still be refused.
+
+#### Scenario: Arguments the statement form does not take
+- **WHEN** `query` is called with `sql="SELECT AGG(emp_count) AS n FROM scott_model.emp"`, `refine={"dimensions": ["emp.job"]}` and `result_binding="sql"`
+- **THEN** the reply holds `n` = `14` and one `ignored_argument` warning for each of `refine` and `result_binding`
+
+#### Scenario: Parameters beside a native query
+- **WHEN** `query` is called with `query={"population": "emp", "metrics": ["emp.emp_count"]}` and `parameters=[10]`
+- **THEN** the reply holds the count and one `ignored_argument` warning naming `parameters`
+
+#### Scenario: A result binding under slayer
+- **WHEN** `query` is called with `query={"dimensions": ["customers.region"], "metrics": ["orders.total_amount"]}` and `result_binding="sql"`, without `conformance`
+- **THEN** it answers as without `result_binding`, with one `ignored_argument` warning naming `result_binding`
+
+#### Scenario: A crossed deprecated spelling
+- **WHEN** `query` is called with `sql="SELECT deptno, sum_sal FROM scott_model.emp GROUP BY deptno"` and `conformance="ossie-l3"`, and with `query={"metrics": ["orders.no_such_metric"]}` and `conformance="ossie-l2"`
+- **THEN** each runs under `ossie` — the first refused with `OssieL2RefusalError`, the second with `E_NAME_NOT_FOUND` — the replies carrying one deprecation warning naming `ossie`
+
+#### Scenario: A value no argument takes
+- **WHEN** `query` is called with `sql="SELECT 1 AS n"` and `parameters=[{"type": "date"}]`, or with `conformance="strict"`
+- **THEN** each fails naming the bad value, and nothing runs
+
+### Requirement: The datasource narrows names in both forms
+The `query` tool SHALL take `data_source`, the datasource names resolve in, and SHALL pass it to `execute` for a native
+query and to `execute_slayer_sql` for a statement.
+
+#### Scenario: A name two datasources share
+- **WHEN** two datasources each hold a dataset `emp`, and `query` is called with `query={"population": "emp", "metrics": ["emp.emp_count"]}` and with `sql="SELECT AGG(emp_count) AS n FROM emp"`, each with and without `data_source` naming one of them
+- **THEN** each call with `data_source` returns that datasource's count, and each without fails naming the ambiguity
+
+### Requirement: The query tool names SQL and its help topic
+The `query` tool's description SHALL say that it takes a SLayer SQL statement as `sql` and SHALL point at the help
+topic `help:sql`, within its description budget (`mcp/tool-surface` › Tool descriptions fit the client
+description budget). The topic SHALL say when to prefer a statement over a query object, how `{name}` variables and
+`$N` / `?` parameters differ, what each conformance accepts, what `DESCRIBE` returns, and the typed parameter form, and
+SHALL be listed wherever the other help topics are listed.
+
+#### Scenario: The topic is reachable
+- **WHEN** an MCP client lists the tools and calls `inspect(reference="help:sql", entity_type="help")`
+- **THEN** the `query` description names `sql` and `help:sql`, and the topic returns in full

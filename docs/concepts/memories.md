@@ -24,7 +24,7 @@ buckets. The split is implicit at save time: pass an entity list to
 `save_memory` to record a learning; pass a `SlayerQuery` and the
 memory carries that query.
 
-SLayer's conceptual help is not a memory: it is the read-only kind `help` (`help:intro` … `help:queries`, see [Help topics](../reference/mcp.md#help-topics)), shipped with the package and never written to the store. A memory can link a help topic (`linked_entities=["help:time"]`), and `search(entities=["help:time"])` returns the memories linked to it. Help memory rows written by earlier versions read as deleted; [`slayer storage upgrade`](../reference/cli.md#slayer-storage) deletes them.
+SLayer's conceptual help is not a memory: it is the read-only kind `help` (`help:intro` … `help:sql`, see [Help topics](../reference/mcp.md#help-topics)), shipped with the package and never written to the store. A memory can link a help topic (`linked_entities=["help:time"]`), and `search(entities=["help:time"])` returns the memories linked to it. Help memory rows written by earlier versions read as deleted; [`slayer storage upgrade`](../reference/cli.md#slayer-storage) deletes them.
 
 ## The canonical entity form
 

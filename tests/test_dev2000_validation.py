@@ -302,7 +302,7 @@ class TestUndeclaredWarning:
 # Ossie Layer 3 refuses a zone
 # ---------------------------------------------------------------------------
 
-STRICT = "ossie-l3"
+STRICT = "ossie"
 REVENUE = DatasetMetric(name="revenue", expression="sum(amount)")
 BY_DAY = {"dimensions": ["orders.order_day"], "metrics": ["orders.revenue"]}
 

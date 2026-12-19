@@ -339,7 +339,7 @@ On every Tier-1 dialect, `/` SHALL be true division: the quotient keeps its frac
 
 ### Requirement: The strict binding admits exactly the Ossie functions that run
 
-Under `conformance="ossie-l3"`, a scalar function call SHALL be admitted exactly when Ossie Layer 1 defines that spelling at that argument count and SLayer evaluates it with Ossie's meaning. Among the functions this capability adds, that is `IF`, `IFF`, `NVL`, `NVL2`, `ZEROIFNULL`, `NULLIFZERO`, `STARTSWITH`, `ENDSWITH`, `CHARINDEX` (2), `TRUNC` and `TRUNCATE` (2), `TO_DATE` and `TO_TIMESTAMP` (1), `RADIANS`, `DEGREES`, `REGEXP_COUNT` (2), `EXTRACT` / `DATE_PART` with `DAYOFWEEK` and `MILLISECOND`, and `TIMESTAMP_NTZ` literals. Every other call SHALL raise `E_INVALID_QUERY` and answer under `slayer` where it is SLayer syntax.
+Under `conformance="ossie"`, a scalar function call SHALL be admitted exactly when Ossie Layer 1 defines that spelling at that argument count and SLayer evaluates it with Ossie's meaning. Among the functions this capability adds, that is `IF`, `IFF`, `NVL`, `NVL2`, `ZEROIFNULL`, `NULLIFZERO`, `STARTSWITH`, `ENDSWITH`, `CHARINDEX` (2), `TRUNC` and `TRUNCATE` (2), `TO_DATE` and `TO_TIMESTAMP` (1), `RADIANS`, `DEGREES`, `REGEXP_COUNT` (2), `EXTRACT` / `DATE_PART` with `DAYOFWEEK` and `MILLISECOND`, and `TIMESTAMP_NTZ` literals. Every other call SHALL raise `E_INVALID_QUERY` and answer under `slayer` where it is SLayer syntax.
 
 #### Scenario: New Ossie functions are admitted
 

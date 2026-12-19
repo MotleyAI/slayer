@@ -25,12 +25,14 @@ from pydantic import BaseModel, Field, ValidationError
 from slayer import usage_reporting
 from slayer import otel
 from slayer.async_utils import run_sync
+from slayer.api.query_runner import run_statement
 from slayer.core.enums import Conformance, ResultBinding
 from slayer.core.deprecation import DeprecatedInputFutureWarning, deprecated_input, deprecations_on_one_line, unshown
 from slayer.core.document_text import parse_document_text
 from slayer.core.errors import OssieQueryError, SlayerError
 from slayer.core.models import DatasourceConfig, SlayerDataset
-from slayer.core.format import encode_json
+from slayer.core.format import encode_json, read_parameters
+from slayer.core.ossie_conformance import NATIVE_OSSIE, STATEMENT_OSSIE
 from slayer.core.recommend import render_recommendation_markdown
 from slayer.core.time_points import host_clock
 from slayer.core.vocabulary import ENTITY_KINDS, respelled_token
@@ -63,7 +65,7 @@ from slayer.engine.profiling import (
     refresh_all_table_backed_sampled,
     refresh_table_backed_dataset_sampled,
 )
-from slayer.engine.query_engine import SlayerQueryEngine
+from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from slayer.live_schema.schema_drift import (
     REPORT_ONLY_FINDINGS,
     DriftReportEntry,
@@ -338,6 +340,8 @@ def main():
         token = getattr(args, "usage_token", None)
         guard = _TerminationGuard(token=token) if args.command in _SERVER_COMMANDS else None
         try:
+            if args.command == "query":
+                _check_query_forms(args)  # a misused command is refused, like a parse error, before it is counted
             _run_command(parser, args, token=token, guard=guard)
         except Exception as exc:
             if args.debug:
@@ -706,17 +710,45 @@ examples:
   slayer query monthly_revenue --refine '{"dimensions": ["orders.status"]}'
 
   # Run an Ossie Layer 3 query under the strict binding
-  slayer query '{"dimensions": ["customers.region"], "metrics": ["orders.total_revenue"]}' --conformance ossie-l3
+  slayer query '{"dimensions": ["customers.region"], "metrics": ["orders.total_revenue"]}' --conformance ossie
+
+  # Run a SLayer SQL statement, its positional placeholders bound to --parameters
+  slayer query --sql 'SELECT deptno, AGG(sum_sal) AS s FROM scott_model.emp WHERE deptno = $1 GROUP BY deptno' \
+      --parameters '[10]'
+
+  # A statement from a file, or from standard input
+  slayer query --sql @statement.sql
+  cat statement.sql | slayer query --sql -
 """,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     query_parser.add_argument(
         "query_json",
+        nargs="?",
+        default=None,
         help=(
             "JSON query (e.g. '{\"population\": ...}'), @file.json to read "
             "from a file, or a dataset name to run a query-backed dataset's "
-            "stored backing query."
+            "stored backing query. Omit it with --sql."
         ),
+    )
+    query_parser.add_argument(
+        "--sql",
+        default=None,
+        metavar="STATEMENT|@file|-",
+        help="A SLayer SQL statement instead of the positional query: its text, @file, or - for standard input.",
+    )
+    query_parser.add_argument(
+        "--parameters",
+        default=None,
+        metavar="JSON|@file",
+        help=('With --sql: a JSON array of the values of its $1, $2, … (or ?) placeholders, each a JSON scalar or '
+              '{"type": "date"|"time"|"timestamp"|"timestamptz"|"decimal", "value": "<text>"}.'),
+    )
+    query_parser.add_argument(
+        "--data-source",
+        default=None,
+        help="With --sql: the datasource the statement's names resolve in.",
     )
     _add_storage_arg(query_parser)
     query_parser.add_argument(
@@ -729,15 +761,17 @@ examples:
     query_parser.add_argument("--explain", action="store_true", help="Run the database's EXPLAIN on the query")
     query_parser.add_argument(
         "--conformance",
-        choices=[c.value for c in Conformance],
+        choices=[*(c.value for c in Conformance), NATIVE_OSSIE, STATEMENT_OSSIE],
         default=Conformance.SLAYER.value,
-        help="slayer (default) or ossie-l3: accept only Ossie Layer 3 queries, with Ossie's error codes and result names",
+        help=("slayer (default) or ossie: accept only Ossie queries (Layer 3 for a query, Layer 2 for --sql), with "
+              f"Ossie's error codes and result names; {NATIVE_OSSIE} (a query) and {STATEMENT_OSSIE} (--sql) are "
+              "deprecated spellings of ossie"),
     )
     query_parser.add_argument(
         "--result-binding",
         choices=[b.value for b in ResultBinding],
         default=None,
-        help="Under ossie-l3: json (default; columns named by whole reference) or sql (names may repeat)",
+        help="A query under ossie: json (default; columns named by whole reference) or sql (names may repeat)",
     )
     query_parser.add_argument(
         "--refine",
@@ -2081,6 +2115,9 @@ def _read_at_file(value: str, *, label: str) -> tuple[str, bool]:
 @otel.request(surface="cli", token="query")
 def _run_query(args):  # NOSONAR S3776 — argparse-driven dispatch; one straight-line function reads better than threaded helpers
     runtime_kwarg = _parse_cli_variables(args)
+    if getattr(args, "sql", None) is not None:
+        _run_statement(args, variables=runtime_kwarg or None)
+        return
 
     storage = _resolve_storage(args)
     engine = SlayerQueryEngine(storage=storage)
@@ -2102,7 +2139,7 @@ def _run_query(args):  # NOSONAR S3776 — argparse-driven dispatch; one straigh
     if is_json:
         query = json.loads(query_input)
         # The strict binding refuses any list itself, with its code.
-        if isinstance(query, list) and not query and args.conformance != Conformance.OSSIE_L3.value:
+        if isinstance(query, list) and not query and args.conformance not in (Conformance.OSSIE.value, NATIVE_OSSIE):
             raise SystemExit("Query list cannot be empty.")
     if args.dry_run:
         usage_reporting.mark_dry_run()
@@ -2117,7 +2154,58 @@ def _run_query(args):  # NOSONAR S3776 — argparse-driven dispatch; one straigh
         result_binding=getattr(args, "result_binding", None),
     )
     usage_reporting.observe_executed(result)
+    _print_query_result(args, result)
 
+
+def _statement_text(value: str) -> str:
+    """``--sql``'s statement: the text itself, ``@file``'s text, or all of standard input (``-``) as UTF-8."""
+    if value != "-":
+        return _read_at_file(value, label="statement")[0]
+    buffer = getattr(sys.stdin, "buffer", None)
+    return buffer.read().decode("utf-8") if buffer is not None else sys.stdin.read()
+
+
+def _statement_parameters(value: str | None) -> list | None:
+    """``--parameters``: a JSON array of positional values (``@file`` holding one), read by the shared reader."""
+    if value is None:
+        return None
+    text = _read_at_file(value, label="parameters")[0]
+    try:
+        decoded = json.loads(text)
+    except json.JSONDecodeError as exc:
+        _fail(f"--parameters is no JSON array of positional values: {exc}")
+    return read_parameters(decoded)
+
+
+def _check_query_forms(args: argparse.Namespace) -> None:
+    """Refuse ``slayer query`` given both forms or neither, or a flag of the other form, before anything runs."""
+    if (args.query_json is None) == (args.sql is None):
+        _fail("pass exactly one of the positional query and --sql")
+    if args.sql is None:
+        own, other = ("--parameters", "parameters"), ("--data-source", "data_source")
+        misplaced = [flag for flag, name in (own, other) if getattr(args, name) is not None]
+        reason = "applies only with --sql"
+    else:
+        misplaced = [flag for flag, name in (("--refine", "refine"), ("--result-binding", "result_binding"))
+                     if getattr(args, name) is not None]
+        reason = "does not apply to --sql"
+    if misplaced:
+        _fail(f"{misplaced[0]} {reason}")
+
+
+def _run_statement(args: argparse.Namespace, *, variables: dict | None) -> None:
+    """``slayer query --sql``: the statement run through the engine, printed as a query's result is."""
+    text = _statement_text(args.sql)
+    parameters = _statement_parameters(args.parameters)
+    engine = SlayerQueryEngine(storage=_resolve_storage(args))
+    result = engine.run_sync(run_statement(
+        engine=engine, text=text, variables=variables, parameters=parameters, data_source=args.data_source,
+        dry_run=bool(args.dry_run), explain=bool(args.explain), conformance=args.conformance))
+    _print_query_result(args, result)
+
+
+def _print_query_result(args: argparse.Namespace, result: SlayerResponse) -> None:
+    """A query's or statement's result on stdout, its warnings on stderr."""
     _print_query_warnings(result)
 
     if args.dry_run:

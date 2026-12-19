@@ -1738,7 +1738,7 @@ failure SHALL be a SLayer client error naming the datasource, the limit and `con
 
 ### Requirement: The REST query endpoint reports a database failure by class
 
-When the database fails while `POST /query` runs a query, the endpoint SHALL answer HTTP 502 with the body `{"detail": {"error": "database_error", "kind": <kind>}}`. `kind` SHALL be `unavailable` when the database cannot be reached, `authentication` when it refuses the credentials, `refused` when a statement is refused as not a read, `not_found` when a named object does not exist, `timeout` when a statement is cancelled at the statement timeout, and `query_failed` for any other database failure. The answer SHALL be the same when the request asks for strict Ossie conformance (`conformance=ossie-l3`), because Ossie defines error codes for a refused query only. The endpoint's OpenAPI description SHALL list the 502 answer. The body SHALL NOT carry the failure's message; the server SHALL log it.
+When the database fails while `POST /query` runs a query, the endpoint SHALL answer HTTP 502 with the body `{"detail": {"error": "database_error", "kind": <kind>}}`. `kind` SHALL be `unavailable` when the database cannot be reached, `authentication` when it refuses the credentials, `refused` when a statement is refused as not a read, `not_found` when a named object does not exist, `timeout` when a statement is cancelled at the statement timeout, and `query_failed` for any other database failure. The answer SHALL be the same when the request asks for strict Ossie conformance (`conformance=ossie`), because Ossie defines error codes for a refused query only. The endpoint's OpenAPI description SHALL list the 502 answer. The body SHALL NOT carry the failure's message; the server SHALL log it.
 
 #### Scenario: Database unreachable
 - **WHEN** `POST /query` runs a valid query and the datasource's database cannot be reached
@@ -1757,7 +1757,7 @@ When the database fails while `POST /query` runs a query, the endpoint SHALL ans
 - **THEN** the answer is HTTP 502 with `kind` `timeout`
 
 #### Scenario: Strict conformance
-- **WHEN** `POST /query?conformance=ossie-l3` runs a valid query and the datasource's database cannot be reached
+- **WHEN** `POST /query?conformance=ossie` runs a valid query and the datasource's database cannot be reached
 - **THEN** the answer is HTTP 502 with `{"detail": {"error": "database_error", "kind": "unavailable"}}`
 
 #### Scenario: The OpenAPI description
