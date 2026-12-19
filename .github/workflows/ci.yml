@@ -349,7 +349,8 @@ jobs:
     # would fail otherwise and we'd rather not nag external contributors.
     # BigQuery bills per query, so bigquery-gate also limits which PR pushes run it.
     if: >-
-      ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      ${{ !cancelled()
+      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
       && needs.bigquery-gate.result == 'success' && needs.bigquery-gate.outputs.run == 'true'
       && (github.event_name != 'pull_request'
       || (needs.bigquery-tested-tree.result == 'success' && needs.bigquery-tested-tree.outputs.run == 'true')) }}

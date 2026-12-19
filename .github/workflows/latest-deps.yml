@@ -51,7 +51,7 @@ jobs:
   unit-test-latest-deps:
     needs: [deps-changed, tested-tree]
     if: >-
-      needs.deps-changed.outputs.run == 'true'
+      !cancelled() && needs.deps-changed.result == 'success' && needs.deps-changed.outputs.run == 'true'
       && (github.event_name != 'pull_request'
       || (needs.tested-tree.result == 'success' && needs.tested-tree.outputs.run == 'true'))
     runs-on: ubuntu-latest

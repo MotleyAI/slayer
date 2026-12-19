@@ -1654,6 +1654,36 @@ def test_the_lint_key_follows_the_merge_bases_with_1x(repo: GitRepo, monkeypatch
     assert after["key-lint"] != before["key-lint"]
 
 
+@pytest.mark.parametrize("side", ["head", "base"])
+def test_an_empty_commit_keeps_the_lint_key(repo: GitRepo, monkeypatch: pytest.MonkeyPatch, side: str) -> None:
+    with_one_x(repo)
+    base, head = feature_merge(repo)
+    before = tiers_outputs(repo, monkeypatch, event=lint_event(base=base, head=head))
+    repo.git("checkout", "-q", "feature" if side == "head" else "main")
+    repo.git("commit", "-q", "--allow-empty", "-m", "empty")
+    head, base = repo.git("rev-parse", "feature"), repo.git("rev-parse", "main")
+    repo.pr_merge()
+    after = tiers_outputs(repo, monkeypatch, event=lint_event(base=base, head=head))
+    assert after["key-lint"] == before["key-lint"] != ""
+
+
+def test_the_lint_key_follows_the_head_tree(repo: GitRepo, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The guard reads the head's specs: one merge tree from two head trees gives two keys."""
+    spec = "openspec/specs/x/spec.md"
+    with_one_x(repo)
+    feature_merge(repo)
+    repo.git("checkout", "-q", "main")
+    base = repo.commit("spec on main", write=[spec])
+    merge_without = repo.pr_merge()
+    without = tiers_outputs(repo, monkeypatch, event=lint_event(base=base, head=repo.git("rev-parse", "feature")))
+    repo.git("checkout", "-q", "feature")
+    head = repo.commit("same spec on the head", write=[spec])
+    merge_with = repo.pr_merge()
+    with_spec = tiers_outputs(repo, monkeypatch, event=lint_event(base=base, head=head))
+    assert repo.git("rev-parse", f"{merge_with}^{{tree}}") == repo.git("rev-parse", f"{merge_without}^{{tree}}")
+    assert with_spec["key-lint"] != without["key-lint"]
+
+
 @pytest.mark.parametrize("one_x", ["missing", "unrelated"])
 def test_a_lint_key_without_merge_bases_is_empty(repo: GitRepo, monkeypatch: pytest.MonkeyPatch, one_x: str) -> None:
     if one_x == "unrelated":

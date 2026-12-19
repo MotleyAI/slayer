@@ -120,8 +120,9 @@ one (or makes it a deciding job), and a structural test keeps it so.
   does. A missing ref gives an empty key, so `lint` runs.
 - [A recorded PR tree misses upstream drift between pushes] → the nightly run catches it (outside-input rule).
 - [Existing tests assert no `FutureWarning` when loading pre-2.0 stores] → aligned in pr-tests with per-file approval.
-- [A user filtering `UserWarning` alone no longer catches the pre-2.0 case] → it still is a
-  `SlayerStoredUpgradeNeededWarning`; documented in the upgrading entry.
+- [A user filtering `FutureWarning` now also catches the pre-2.0 case] → it still is a
+  `SlayerStoredUpgradeNeededWarning` and a `UserWarning`, so existing filters keep catching it; documented in the
+  upgrading entry.
 
 ## Migration Plan
 

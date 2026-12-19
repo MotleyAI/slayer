@@ -36,7 +36,9 @@ jobs:
 
   verify-example:
     needs: tested-tree
-    if: github.event_name != 'pull_request' || (needs.tested-tree.result == 'success' && needs.tested-tree.outputs.run == 'true')
+    if: >-
+      !cancelled() && (github.event_name != 'pull_request'
+      || (needs.tested-tree.result == 'success' && needs.tested-tree.outputs.run == 'true'))
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false

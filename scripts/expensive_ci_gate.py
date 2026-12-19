@@ -223,12 +223,13 @@ def one_x_merge_bases(*revs: str) -> list[str] | None:
         bases = _git("merge-base", "--all", rev, ONE_X)
         if not bases or not bases.split():
             return None
-        found.append(f"{rev} {' '.join(sorted(bases.split()))}")
+        found.append(" ".join(sorted(bases.split())))
     return found
 
 
 def lint_key(*, event_name: str, event: Json, commit: str, python: str) -> str | None:
-    """The ``ci-lint`` key: the whole tree, plus on a PR the base's and head's merge bases with 1.x."""
+    """The ``ci-lint`` key: the whole tree, plus on a PR the forward-merge guard's inputs: the base's and head's merge
+    bases with 1.x and the head's tree."""
     if event_name != "pull_request":
         return tree_key(commit=commit, tier=LINT_TIER, python=python, with_openspec=True)
     pr = event.get("pull_request") or {}
@@ -237,9 +238,10 @@ def lint_key(*, event_name: str, event: Json, commit: str, python: str) -> str |
         return None
     _git("fetch", "--no-tags", "origin", f"+refs/heads/1.x:refs/remotes/{ONE_X}")
     bases = one_x_merge_bases(base, head)
-    if bases is None:
+    head_tree = (_git("rev-parse", f"{head}^{{tree}}") or "").strip()
+    if bases is None or not head_tree:
         return None
-    return tree_key(commit=commit, tier=LINT_TIER, python=python, with_openspec=True, extra=bases)
+    return tree_key(commit=commit, tier=LINT_TIER, python=python, with_openspec=True, extra=[*bases, head_tree])
 
 
 def record_name(key: str) -> str:

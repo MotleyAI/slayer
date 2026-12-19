@@ -518,7 +518,9 @@ def test_the_push_guard_survives_a_failed_tiers_job(job_id: str) -> None:
 def test_a_skipped_bigquery_gate_skips_the_example() -> None:
     job = load("ci.yml")["jobs"]["bigquery-example"]
     assert set(needs(job)) == {"bigquery-gate", "bigquery-tested-tree"}
-    assert not any(term in condition(job) for term in STATUS_FUNCTIONS)
+    cond = condition(job)
+    values = failed_gate_values(cond, event_name="push", gate="bigquery-tested-tree")
+    assert not evaluate(cond, {**values, "needs.bigquery-gate.result": "skipped", "needs.bigquery-gate.outputs.run": ""})
 
 
 # --- the reusable full tier ----------------------------------------------------------------------------------------
@@ -1354,6 +1356,37 @@ def test_the_law_finds_the_jobs_a_passed_tree_still_runs() -> None:
         "record": {"needs": ["tested-tree", "guarded"], "steps": [{"uses": RECORD_ACTION}]},
     }}
     assert running_jobs(workflow, event_name="pull_request") == ["always-after-guarded", "free", "pr-only"]
+
+
+OUTSIDE_INPUT_JOBS = [
+    ("examples.yml", "verify-example"), ("graphql-core.yml", "graphql-core"), ("latest-deps.yml", "unit-test-latest-deps"),
+    ("ci.yml", "bigquery-example"), ("integration-snowflake.yml", "snowflake-integration"),
+    ("nightly.yml", "sqlglot-latest"),
+]
+
+
+def failed_gate_values(cond: str, *, event_name: str, gate: str) -> dict[str, str]:
+    """Each reference in ``cond``: ``gate`` failed, every other needed job passed and says run."""
+    fixed = {"github.event_name": event_name, "github.repository": "org/repo", HEAD_REPO_GUARD.split(" == ")[0]: "org/repo"}
+    values: dict[str, str] = {}
+    for ref in re.findall(r"[A-Za-z_][\w-]*(?:\.[\w-]+)+", cond):
+        if ref in fixed:
+            values[ref] = fixed[ref]
+        elif ref.startswith(f"needs.{gate}."):
+            values[ref] = "failure" if ref.endswith(".result") else ""
+        elif ref.startswith("needs."):
+            values[ref] = "success" if ref.endswith(".result") else "true"
+    return values
+
+
+@pytest.mark.parametrize(("name", "job_id"), OUTSIDE_INPUT_JOBS)
+def test_a_failed_record_gate_skips_an_outside_input_job_only_on_a_pr(name: str, job_id: str) -> None:
+    jobs = load(name)["jobs"]
+    [gate] = [n for n in needs(jobs[job_id]) if jobs[n].get("uses") == KEY_GATE]
+    cond = condition(jobs[job_id])
+    assert any(term in cond for term in STATUS_FUNCTIONS), "the implicit success() skips every run on a failed gate"
+    assert evaluate(cond, failed_gate_values(cond, event_name="schedule", gate=gate))
+    assert not evaluate(cond, failed_gate_values(cond, event_name="pull_request", gate=gate))
 
 
 # --- the CI description --------------------------------------------------------------------------------------------

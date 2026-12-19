@@ -55,7 +55,9 @@ jobs:
 
   graphql-core:
     needs: tested-tree
-    if: github.event_name != 'pull_request' || (needs.tested-tree.result == 'success' && needs.tested-tree.outputs.run == 'true')
+    if: >-
+      !cancelled() && (github.event_name != 'pull_request'
+      || (needs.tested-tree.result == 'success' && needs.tested-tree.outputs.run == 'true'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

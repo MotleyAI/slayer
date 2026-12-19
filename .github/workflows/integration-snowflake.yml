@@ -59,7 +59,8 @@ jobs:
     # Skip on forked-PR runs where the Snowflake secret isn't available — the
     # job would fail otherwise and we'd rather not nag external contributors.
     if: >-
-      ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      ${{ !cancelled()
+      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
       && needs.snowflake-gate.result == 'success' && needs.snowflake-gate.outputs.run == 'true'
       && (github.event_name != 'pull_request'
       || (needs.tested-tree.result == 'success' && needs.tested-tree.outputs.run == 'true')) }}
