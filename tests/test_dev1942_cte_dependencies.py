@@ -36,8 +36,9 @@ from tests._dev1832_fixtures import (
     month_td,
     monthly_q,
 )
+from tests._ossie_gate import TIER1
 
-DIALECTS = ["postgres", "sqlite", "duckdb", "mysql", "tsql", "bigquery", "snowflake"]
+DIALECTS = TIER1
 
 _X = "sum(monthly.amount, partition_by=[monthly.region, monthly.ordered_at])"
 _Y = "max(monthly.amount, partition_by=[monthly.region, monthly.ordered_at])"

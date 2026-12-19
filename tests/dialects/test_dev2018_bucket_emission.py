@@ -22,9 +22,9 @@ from slayer.sql.render.joins import build_grain_joinback_condition
 
 from tests._dev2018_fixtures import DS_GRANULARITIES, GRANULARITIES, bucket_type, mx_dataset, px_dataset
 from tests._engine_helpers import _engine_generate
+from tests._ossie_gate import TIER1
 from tests._time_points_fixtures import PinnedClock
 
-TIER1 = ["sqlite", "postgres", "duckdb", "mysql", "clickhouse", "tsql", "snowflake", "bigquery", "trino"]
 TIER2 = ["redshift"]
 PROMOTING = [d for d in TIER1 if d != "sqlite"] + TIER2
 UNITS = ["second", "hour", "day", "week", "week_sunday", "month", "quarter", "year", "fiscal_year", "quarter_hour"]
@@ -65,7 +65,7 @@ def _promote_pattern(dialect: str) -> re.Pattern[str]:
 # build_bucket(operand=…): every dialect, unit and source type.
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("dialect", TIER1 + TIER2)
+@pytest.mark.parametrize("dialect", [*TIER1, *TIER2])
 @pytest.mark.parametrize("unit", UNITS)
 @pytest.mark.parametrize("operand", OPERANDS, ids=lambda o: o.value)
 def test_bucket_is_valid_and_never_zoned(dialect, unit, operand) -> None:
@@ -91,7 +91,7 @@ def test_base_family_truncates_a_timestamp_and_casts_dates_back(dialect, unit, o
         _render(dialect, node))
 
 
-@pytest.mark.parametrize("dialect", TIER1 + TIER2)
+@pytest.mark.parametrize("dialect", [*TIER1, *TIER2])
 @pytest.mark.parametrize("unit", list(_CUSTOM))
 @pytest.mark.parametrize("operand", OPERANDS, ids=lambda o: o.value)
 def test_custom_bucket_demotes_exactly_when_the_rule_says_date(dialect, unit, operand, monkeypatch) -> None:
@@ -279,7 +279,7 @@ def test_sqlite_joinback_compares_in_canonical_form(pair) -> None:
     assert _joinback("sqlite", pair).count(SQLITE_CANONICAL) == 2
 
 
-@pytest.mark.parametrize("dialect", TIER1 + TIER2)
+@pytest.mark.parametrize("dialect", [*TIER1, *TIER2])
 @pytest.mark.parametrize("pair", [(DataType.DATE, None), (None, DataType.DATETIME)])
 def test_joinback_temporal_pair_of_unknown_type_fails_closed(dialect, pair) -> None:
     with pytest.raises(SlayerError):

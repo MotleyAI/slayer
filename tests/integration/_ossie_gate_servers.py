@@ -1,8 +1,9 @@
 """A seeded database per server Tier-1 engine for the Ossie compliance gate.
 
-Postgres runs on the ``pytest-postgresql`` server; MySQL, ClickHouse, SQL Server and Trino in testcontainers;
-Snowflake through ``~/.snowflake/connections.toml`` and BigQuery through Application Default Credentials and
-``$GCP_PROJECT_ID``. An engine ``$SLAYER_GATE_ENGINES`` names fails the run when it cannot start; others skip.
+Postgres runs on the ``pytest-postgresql`` server; MySQL, ClickHouse, SQL Server, Trino and Oracle (the release
+``$SLAYER_GATE_ORACLE_RELEASE`` selects) in testcontainers; Snowflake through ``~/.snowflake/connections.toml`` and
+BigQuery through Application Default Credentials and ``$GCP_PROJECT_ID``. An engine ``$SLAYER_GATE_ENGINES`` names
+fails the run when it cannot start; others skip.
 """
 
 from __future__ import annotations
@@ -10,11 +11,13 @@ from __future__ import annotations
 import contextlib
 import os
 import pathlib
+import time
 import tomllib
 from collections.abc import Generator, Sequence
 from typing import Any, Callable
 
 import docker
+import oracledb
 import psycopg
 import pyodbc
 import pytest
@@ -25,14 +28,16 @@ from pydantic import BaseModel, ConfigDict
 from testcontainers.clickhouse import ClickHouseContainer
 from testcontainers.mssql import SqlServerContainer
 from testcontainers.mysql import MySqlContainer
+from testcontainers.oracle import OracleDbContainer
 from testcontainers.trino import TrinoContainer
 
 from slayer.core.models import DatasourceConfig
 from slayer.database import engine_factory
 from tests._engine_helpers import disposable_engine
 from tests.integration._container_memory import TRINO_MEMORY
-from tests._ossie_gate import unavailable
-from tests._ossie_gate_fixtures import Placement, gate_schemas, run_token, seed_statements
+from tests._ossie_gate import oracle_release, release_problem, unavailable
+from tests._ossie_gate_fixtures import Placement, gate_schemas, run_token, seed_statements, select_statement
+from tests._ossie_gate_suite import seeded_tables
 
 #: The gate's SQL Server; 2025 adds the regular-expression functions.
 SQLSERVER_2022 = "mcr.microsoft.com/mssql/server:2022-latest"
@@ -41,6 +46,13 @@ _SA_PASSWORD = "YourStrong@Passw0rd1"  # NOSONAR(S2068) — testcontainer creden
 _ODBC = "ODBC Driver 18 for SQL Server"
 _SNOWFLAKE_TOML = pathlib.Path("~/.snowflake/connections.toml").expanduser()
 _SNOWFLAKE_CONNECTION = os.environ.get("SLAYER_SNOWFLAKE_CONNECTION", "slayer_test")
+#: Oracle release → (image, service name of its default pluggable database).
+ORACLE_IMAGES = {18: ("gvenzl/oracle-xe:18-slim-faststart", "XEPDB1"),
+                 21: ("gvenzl/oracle-xe:21-slim", "XEPDB1"),
+                 23: ("gvenzl/oracle-free:23-slim-faststart", "FREEPDB1")}
+_ORACLE_USER, _ORACLE_PASSWORD = "gate", "Gate_pw1"  # NOSONAR(S2068) — testcontainer credentials
+#: How long a read-only transaction may keep failing on a table created just before it (ORA-01466).
+_ORACLE_SNAPSHOT_WAIT_SECONDS = 60
 
 
 class ServerProvider(BaseModel):
@@ -51,6 +63,8 @@ class ServerProvider(BaseModel):
     placement: Placement
     fields: dict[str, Any]
     executor: Callable[[Sequence[str]], None]
+    #: The server's major release, where the gate runs several (Oracle).
+    release: int | None = None
 
     @property
     def engine(self) -> str:
@@ -202,6 +216,64 @@ def trino_provider() -> Generator[ServerProvider]:
         engine_factory.reset_cache()
 
 
+def _oracle_major(connect: dict[str, Any]) -> int:
+    connection = oracledb.connect(**connect)
+    try:
+        return int(str(connection.version).partition(".")[0])
+    finally:
+        connection.close()
+
+
+def _await_read_only_reads(provider: ServerProvider) -> None:
+    """Wait until a read-only transaction reads the last table seeded: one begun just after its DDL fails ORA-01466."""
+    deadline = time.monotonic() + _ORACLE_SNAPSHOT_WAIT_SECONDS
+    sql = select_statement(provider.placement, seeded_tables()[-1])
+    while True:
+        try:
+            provider.fetch(sql)
+            return
+        except Exception as exc:  # noqa: BLE001 — only ORA-01466 is waited out
+            if "ORA-01466" not in str(exc) or time.monotonic() > deadline:
+                raise
+            time.sleep(0.5)
+
+
+@contextlib.contextmanager
+def oracle_provider() -> Generator[ServerProvider]:
+    """The release ``$SLAYER_GATE_ORACLE_RELEASE`` selects; schemas are users, seeded as SYSTEM into the gate's."""
+    _require_docker("oracle")
+    release = oracle_release()
+    image, service_name = ORACLE_IMAGES[release]
+    token = run_token()
+    with OracleDbContainer(image, username=_ORACLE_USER, password=_ORACLE_PASSWORD) as container:
+        target = {"host": container.get_container_host_ip(), "port": int(container.get_exposed_port(1521)),
+                  "service_name": service_name}
+        system = {"user": "system", "password": container.oracle_password, **target}
+        started = _oracle_major(system)
+        problem = release_problem("oracle", started=started, selected=release)
+        if problem:
+            pytest.fail(problem)
+
+        def execute(statements: Sequence[str]) -> None:
+            connection = oracledb.connect(**system)
+            try:
+                with connection.cursor() as cursor:
+                    cursor.execute(f"ALTER SESSION SET CURRENT_SCHEMA = {_ORACLE_USER}")
+                    for statement in statements:
+                        cursor.execute(statement)
+                connection.commit()
+            finally:
+                connection.close()
+
+        execute([f"GRANT SELECT ANY TABLE TO {_ORACLE_USER}"])
+        fields = {"type": "oracle", "username": _ORACLE_USER, "password": _ORACLE_PASSWORD, **target}
+        provider = _seeded(ServerProvider(placement=Placement(engine="oracle", token=token, release=started),
+                                          fields=fields, executor=execute, release=started))
+        _await_read_only_reads(provider)
+        yield provider
+        engine_factory.reset_cache()
+
+
 def _snowflake_profile() -> dict[str, Any]:
     if not _SNOWFLAKE_TOML.is_file():
         unavailable("snowflake", f"{_SNOWFLAKE_TOML} not present")
@@ -300,6 +372,7 @@ def server_provider(engine: str, request: pytest.FixtureRequest) -> Generator[Se
             yield provider
         return
     providers = {"mysql": mysql_provider, "clickhouse": clickhouse_provider, "tsql": sqlserver_provider,
-                 "trino": trino_provider, "snowflake": snowflake_provider, "bigquery": bigquery_provider}
+                 "trino": trino_provider, "snowflake": snowflake_provider, "bigquery": bigquery_provider,
+                 "oracle": oracle_provider}
     with providers[engine]() as provider:
         yield provider

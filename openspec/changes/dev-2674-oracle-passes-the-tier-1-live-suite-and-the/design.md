@@ -34,8 +34,8 @@ change; no new package; every touched spec is an existing capability.
    to 19c, the release most production servers run. Alternatives: 21c and 23ai only (rejected: the pre-21 forms
    ship to 19c servers untested).
 2. **Version read once per connection** through the server-profile probe, as SQL Server does. (default)
-   - Before 21c: `ANY_VALUE` gets the fallback form, `INTERSECT ALL` / `EXCEPT ALL` the emulation, `GROUPS`
-     frames and `EXCLUDE` a `WindowFunctionError` naming 21c, `LISTAGG(DISTINCT)` an equivalent if emitted.
+   - Before 21c: `ANY_VALUE` gets the fallback form, `INTERSECT ALL` / `EXCEPT ALL` the emulation,
+     `LISTAGG(DISTINCT)` an equivalent if emitted.
    - Before 23ai: no `BOOLEAN`, `FROM dual` always, no `VALUES`, no `FILTER`, no `GROUP BY` alias, no
      `REGEXP_LIKE` as a value (`CASE` instead).
    - Unknown version (dry run): emit the form every release accepts; where the alternative is a refusal, emit
@@ -149,9 +149,6 @@ change; no new package; every touched spec is an existing capability.
       `oracle` entry per release, each setting it. (codex)
     - Boolean normalisation is release-aware: the provider reports the release it started, and an integer `0` / `1`
       reads as a boolean on Oracle only before 23ai (`INT_BOOLEANS` keyed by engine and release). (codex)
-    - Rejected (codex): "one declaration cannot hold 18c's `GROUPS` / `EXCLUDE` refusal". The Ossie corpus holds no
-      `GROUPS` or `EXCLUDE` frame; those scenarios run in the live suite, and a release differing from the
-      declaration fails the gate.
 15. **Live suite mirrors Trino's checklist**, through the shared `check_*` modules, each gaining an `oracle` entry;
     plus Oracle's own time-of-day, statement-timeout and 18c version-gate classes. The shared list checks gain a
     refusal mode, and Oracle asserts every list construct's plan-time refusal live instead of running the working

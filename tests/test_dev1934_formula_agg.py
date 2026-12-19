@@ -47,9 +47,9 @@ from tests._dev1910_fixtures import (
     SPEND_WAVG_SOUTH,
 )
 from tests._engine_helpers import _engine_generate, seeded_exec_engine
+from tests._ossie_gate import TIER1
 from tests._trusted import trusting
 
-TIER1 = ["postgres", "sqlite", "duckdb", "mysql", "clickhouse", "tsql", "snowflake", "bigquery"]
 
 _ROWS = [(1, 10.0, 2.0, 1.0), (2, 20.0, 5.0, 3.0), (3, 30.0, 0.0, 2.0)]
 WAVG_NETD_BY_QTY = 113.0 / 6.0
@@ -137,6 +137,7 @@ def _seed(db_path: str) -> None:
 _CAST = {
     "postgres": "DOUBLEPRECISION", "sqlite": "REAL", "duckdb": "DOUBLE", "mysql": "DOUBLE",
     "clickhouse": "Nullable(Float64)", "tsql": "FLOAT", "snowflake": "DOUBLE", "bigquery": "FLOAT64",
+    "trino": "DOUBLE", "oracle": "DOUBLEPRECISION",
 }
 
 

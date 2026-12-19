@@ -16,8 +16,7 @@ from slayer.core.models import DatasetField, SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.sql.dialects import dialect_for_ds_type
 from tests._engine_helpers import _engine_generate
-
-TIER1 = ["sqlite", "duckdb", "postgres", "mysql", "clickhouse", "tsql", "trino", "snowflake", "bigquery"]
+from tests._ossie_gate import TIER1
 
 ORDERS = SlayerDataset(
     name="orders", source="orders", data_source="test",

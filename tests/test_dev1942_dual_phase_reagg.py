@@ -44,9 +44,10 @@ from tests._dev1832_fixtures import (
 )
 from tests._dev1900_fixtures import pushed_filter_infos
 from tests._engine_helpers import _extract_cte_body, _join_aliases
+from tests._ossie_gate import TIER1
 from slayer.engine.query_engine import SlayerResponse
 
-DIALECTS = ["postgres", "sqlite", "duckdb", "mysql", "tsql", "bigquery", "snowflake"]
+DIALECTS = TIER1
 
 _X = "sum(monthly.amount, partition_by=[monthly.region, monthly.ordered_at])"
 REAGG_STANDALONE = f"min({_X}, partition_by=monthly.region)"      # combined phase

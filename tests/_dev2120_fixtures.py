@@ -33,6 +33,7 @@ from slayer.storage.sqlite_conn import transaction
 from tests._dev1737_fixtures import SERVER_TYPES, TableSpec, as_temporal, seed_backend
 from tests._dev2101_fixtures import emit
 from tests._engine_helpers import seeded_exec_engine
+from tests._multi_row_insert import insert_rows
 from tests._ossie_gate import TIER1 as TIER1  # re-exported: the one Tier-1 list
 from tests._slayer_sql_harvest import harvesting_now
 
@@ -736,6 +737,18 @@ def library_cases() -> list[Case]:
             *_json_cases(), *_returning_cases(), *_coercion_cases(), *_numeric_semantics_cases(), *_ossie_cases()]
 
 
+def library_cases_without_empty_text() -> list[Case]:
+    """``library_cases()`` with each ``''`` input of ``lib`` read as NULL (Oracle's rows)."""
+    stored = {rid: dict(row) for rid, row in ROWS.items()}
+    for row in ROWS.values():
+        row.update({k: None for k, v in row.items() if v == ""})
+    try:
+        return library_cases()
+    finally:
+        for rid, row in stored.items():
+            ROWS[rid].update(row)
+
+
 def required_names() -> frozenset[str]:
     return frozenset(SCALAR_SPECS) | NEW_FUNCTIONS | SPELLINGS | OPERATORS | OSSIE_FUNCTIONS | OSSIE_SPELLINGS
 
@@ -743,9 +756,12 @@ def required_names() -> frozenset[str]:
 # --------------------------------------------------------------------------- #
 # Assertions
 # --------------------------------------------------------------------------- #
-def assert_cell(actual: Any, expected: Any, *, where: str) -> None:
+def assert_cell(actual: Any, expected: Any, *, where: str, empty_is_null: bool = False) -> None:
+    """``empty_is_null``: an expected ``''`` is NULL (Oracle has no empty string)."""
     if isinstance(expected, Unspecified):
         return
+    if empty_is_null and expected == "":
+        expected = None
     if expected is None:
         assert actual is None, f"{where}: expected NULL, got {actual!r}"
         return
@@ -771,7 +787,7 @@ def assert_cell(actual: Any, expected: Any, *, where: str) -> None:
             f"{where}: expected {expected}, got {actual!r}")
 
 
-def assert_case(data: list[dict[str, Any]], case: Case) -> None:
+def assert_case(data: list[dict[str, Any]], case: Case, *, empty_is_null: bool = False) -> None:
     if case.keeps is not None:
         got = {int(r[f"{case.dataset}.id"]) for r in data}
         assert got == set(case.keeps), f"{case.case_id}: kept {sorted(got)}, expected {sorted(case.keeps)}"
@@ -780,7 +796,7 @@ def assert_case(data: list[dict[str, Any]], case: Case) -> None:
     got = {int(r[f"{case.dataset}.id"]): r["v"] for r in data}
     assert set(got) == set(case.values), f"{case.case_id}: row ids {sorted(got)}"
     for rid, expected in case.values.items():
-        assert_cell(got[rid], expected, where=f"{case.case_id} id={rid}")
+        assert_cell(got[rid], expected, where=f"{case.case_id} id={rid}", empty_is_null=empty_is_null)
 
 
 def lib_query(*dims: Any, **kw: Any) -> SlayerQuery:
@@ -818,10 +834,10 @@ def patch_profile(monkeypatch: Any, *, version: Optional[tuple[int, ...]] = None
     return calls
 
 
-async def run_case(engine: SlayerQueryEngine, case: Case) -> None:
+async def run_case(engine: SlayerQueryEngine, case: Case, *, empty_is_null: bool = False) -> None:
     resp = await engine.execute(case.query())
     try:
-        assert_case(resp.data, case)
+        assert_case(resp.data, case, empty_is_null=empty_is_null)
     except AssertionError as exc:
         raise AssertionError(f"{exc}\nSQL:\n{resp.sql}") from None
 
@@ -840,6 +856,7 @@ async def lib_engine(backend: str, *, datasets: Optional[list[SlayerDataset]] = 
 _SERVER_DECIMAL = {
     "postgres": "NUMERIC(10,3)", "mysql": "DECIMAL(10,3)", "clickhouse": "Nullable(Decimal(10,3))",
     "tsql": "DECIMAL(10,3)", "trino": "DECIMAL(10,3)", "snowflake": "NUMBER(10,3)", "bigquery": "NUMERIC",
+    "oracle": "NUMBER(10,3)",
 }
 SERVER_LIB_TYPES: dict[str, dict[str, str]] = {
     dialect: {**types, "DECIMAL": _SERVER_DECIMAL[dialect]}
@@ -851,7 +868,7 @@ SERVER_LIB_TYPES: dict[str, dict[str, str]] = {
         "bigquery": {"INT": "INT64", "DOUBLE": "FLOAT64", "TEXT": "STRING", "TIMESTAMP": "DATETIME"},
     }.items()
 }
-_TEMPORAL_PREFIX = {"trino": "TIMESTAMP", "bigquery": "DATETIME"}
+_TEMPORAL_PREFIX = {"trino": "TIMESTAMP", "bigquery": "DATETIME", "oracle": "TIMESTAMP"}
 _SUFFIX = {"clickhouse": " ENGINE = MergeTree ORDER BY tuple()"}
 
 
@@ -878,12 +895,12 @@ def server_table_statements(table: TableSpec, *, dialect: str, prefix: str = "")
     types = SERVER_LIB_TYPES[dialect]
     cols = ", ".join(f"{c} {types[k]}" for c, k in table.columns)
     kinds = [k for _, k in table.columns]
-    rows = ", ".join(
+    rows = [
         "(" + ", ".join(server_literal(v, kind=k, dialect=dialect) for v, k in zip(row, kinds)) + ")"
         for row in table.rows
-    )
+    ]
     name = f"{prefix}{table.name}"
-    return [f"CREATE TABLE {name} ({cols}){_SUFFIX.get(dialect, '')}", f"INSERT INTO {name} VALUES {rows}"]
+    return [f"CREATE TABLE {name} ({cols}){_SUFFIX.get(dialect, '')}", insert_rows(name, rows, dialect=dialect)]
 
 
 # --------------------------------------------------------------------------- #
@@ -918,19 +935,21 @@ REGEX_NAMES = frozenset({"regexp_like", "regexp_extract", "regexp_replace", "reg
 
 
 async def check_library(engine: SlayerQueryEngine, *, gated: frozenset[str] = frozenset(),
-                        refusal: str = "", cases: Optional[list[Case]] = None) -> None:
+                        refusal: str = "", cases: Optional[list[Case]] = None, empty_is_null: bool = False) -> None:
     """Every case (default: ``library_cases()``) on a live engine; a case covering a ``gated`` name must be
-    refused naming ``refusal``.
+    refused naming ``refusal``. ``empty_is_null`` (Oracle): ``''`` inputs read as NULL, an expected ``''`` is NULL.
 
     Failures are collected so one run reports them all.
     """
     failures: list[str] = []
-    for case in library_cases() if cases is None else cases:
+    if cases is None:
+        cases = library_cases_without_empty_text() if empty_is_null else library_cases()
+    for case in cases:
         try:
             if gated & set(case.covers):
                 problem = await _refusal_problem(engine, case, refusal=refusal)
             else:
-                await run_case(engine, case)
+                await run_case(engine, case, empty_is_null=empty_is_null)
                 problem = None
         except Exception as exc:  # noqa: BLE001 — report every failing case, not the first
             problem = f"{type(exc).__name__}: {exc}"
@@ -953,7 +972,7 @@ async def _refusal_problem(engine: SlayerQueryEngine, case: Case, *, refusal: st
 LIST_FUNCTIONS = frozenset({"contains", "contains_any", "contains_all", "length"})
 NATIVE_LIST_DIALECTS = ("postgres", "duckdb", "clickhouse", "trino", "snowflake", "bigquery")
 #: Dialects without native lists → the database name their refusal carries.
-NO_LIST_DATABASES = {"sqlite": "SQLite", "mysql": "MySQL", "tsql": "SQL Server"}
+NO_LIST_DATABASES = {"sqlite": "SQLite", "mysql": "MySQL", "tsql": "SQL Server", "oracle": "Oracle"}
 
 #: ``(name, kind)``; ``T[]`` is a list of ``T``.
 CONTRACTOR_COLUMNS: tuple[tuple[str, str], ...] = (
@@ -973,6 +992,11 @@ CONTRACTORS: tuple[dict[str, Any], ...] = (
      "skills": ["go"], "required": None, "scores": [5, None], "codes": ["6", None]},
 )
 LIST_COLUMNS = tuple(c for c, k in CONTRACTOR_COLUMNS if k.endswith("[]"))
+
+
+def is_list_construct(case: Case) -> bool:
+    """A list function applied to a list (``IS NULL`` and the TEXT meanings are not list constructs)."""
+    return bool(LIST_FUNCTIONS & set(case.covers)) and any(c in case.expr for c in LIST_COLUMNS)
 
 
 class ListStorage(BaseModel):
@@ -1160,6 +1184,8 @@ _SERVER_LIST_TYPES: dict[str, dict[str, str]] = {
     "bigquery": {"INT": "INT64", "TEXT": "STRING", "TEXT[]": "ARRAY<STRING>", "INT[]": "ARRAY<INT64>"},
     # Untyped ARRAY: the element type is inferred at ingest.
     "snowflake": {"INT": "NUMBER(38,0)", "TEXT": "TEXT", "TEXT[]": "ARRAY", "INT[]": "ARRAY"},
+    # No list type: lists as JSON text, as on SQLite.
+    "oracle": {"INT": "NUMBER(10)", "TEXT": "VARCHAR2(64)", "TEXT[]": "VARCHAR2(200)", "INT[]": "VARCHAR2(200)"},
 }
 
 
@@ -1176,6 +1202,8 @@ def _server_list_literal(value: Optional[list[Any]], *, kind: str, dialect: str)
         return f"{_SERVER_LIST_TYPES['bigquery'][kind]}[{items}]"
     if dialect == "snowflake":
         return f"ARRAY_CONSTRUCT({items})"
+    if dialect == "oracle":
+        return server_literal(json.dumps(value), kind="TEXT", dialect=dialect)
     return f"[{items}]"
 
 
@@ -1195,5 +1223,5 @@ def contractors_statements(*, dialect: str, prefix: str = "") -> list[str]:
         body = " UNION ALL ".join("SELECT " + ", ".join(row) for row in rows)
         insert = f"INSERT INTO {name} {body}"
     else:
-        insert = f"INSERT INTO {name} VALUES " + ", ".join("(" + ", ".join(row) + ")" for row in rows)
+        insert = insert_rows(name, ["(" + ", ".join(row) + ")" for row in rows], dialect=dialect)
     return [f"CREATE TABLE {name} ({cols}){_SUFFIX.get(dialect, '')}", insert]

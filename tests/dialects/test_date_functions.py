@@ -19,9 +19,9 @@ from tests._dev1737_fixtures import PARTS, dt_dataset, matrix_cases
 from tests._engine_helpers import _engine_generate
 from tests._failure_accumulator import FailureAccumulator
 from tests._golden_harness import bind_golden_tests, record_raise
+from tests._ossie_gate import TIER1
 
 GOLDEN_PATH = Path(__file__).parent.parent / "golden" / "dev1737_date_functions.json"
-TIER1 = ["sqlite", "postgres", "duckdb", "mysql", "clickhouse", "tsql", "snowflake", "bigquery"]
 SUB_DAY = [TimeGranularity.SECOND, TimeGranularity.MINUTE, TimeGranularity.HOUR]
 DAY_OR_COARSER = [g for g in TimeGranularity if g not in SUB_DAY]
 OPERANDS = [DataType.DATE, DataType.DATETIME]

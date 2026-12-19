@@ -13,9 +13,9 @@ from slayer.core.enums import DataType, TimeGranularity
 from slayer.sql.dialects import get_dialect
 
 from tests._engine_helpers import _engine_generate
+from tests._ossie_gate import TIER1
 from tests._time_points_fixtures import PinnedClock, customers_dataset, ev_dataset
 
-TIER1 = ["sqlite", "postgres", "duckdb", "mysql", "clickhouse", "tsql", "snowflake", "bigquery"]
 TYPED = [d for d in TIER1 if d not in ("sqlite", "bigquery")]
 CANONICAL = "SLAYER_TIMESTAMP_TEXT("
 

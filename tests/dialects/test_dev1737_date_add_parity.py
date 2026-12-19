@@ -13,9 +13,9 @@ from slayer.core.models import DatasetField, SlayerDataset
 from slayer.sql.dialects import SqlDialect, get_dialect
 from tests._engine_helpers import _engine_generate
 from tests._golden_harness import bind_golden_tests, record_raise
+from tests._ossie_gate import TIER1
 
 GOLDEN_PATH = Path(__file__).parent.parent / "golden" / "dev1737_date_add_parity.json"
-TIER1 = ["sqlite", "postgres", "duckdb", "mysql", "clickhouse", "tsql", "snowflake", "bigquery"]
 TG = TimeGranularity
 SHIFT_GRANULARITIES = [TG.HOUR, TG.DAY, TG.WEEK, TG.WEEK_SUNDAY, TG.MONTH, TG.QUARTER, TG.YEAR]
 

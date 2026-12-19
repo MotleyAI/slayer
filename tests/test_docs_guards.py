@@ -1,4 +1,5 @@
-"""Docs-site guards: nav, no issue numbers, every Mode-B example parses, links, anchors and redirects resolve."""
+"""Docs-site guards: nav, no issue numbers, every Mode-B example parses, links, anchors and redirects resolve, the
+support pages name the Tier-1 set."""
 
 from __future__ import annotations
 
@@ -19,6 +20,7 @@ import pytest
 from slayer.core.syntax import parse_expr
 
 from tests._doc_mode_b_examples import SKIP_MARKER, extract_markdown, extract_yaml_file, mode_b_values
+from tests._ossie_gate import DISPLAY, TIER1
 
 _ROOT = Path(__file__).resolve().parents[1]
 _DOCS = _ROOT / "docs"
@@ -694,3 +696,59 @@ def test_skip_marker_drops_a_rejected_example() -> None:
         "```json\n{\"filter\": [\"amount > 0\"]}\n```\n"
     )
     assert _texts(page) == ["amount > 0"]
+
+
+# --------------------------------------------------------------------------- #
+# The Tier-1 set in the support pages
+# --------------------------------------------------------------------------- #
+_SUPPORT = _DOCS / "database-support.md"
+#: The support pages' name for each Tier-1 engine where it differs from the compliance page's.
+_DOCS_NAMES = {**DISPLAY, "postgres": "Postgres"}
+_GETTING_STARTED_ALIASES = {"PostgreSQL": "Postgres", "MS SQL": "SQL Server"}
+_BOLD = re.compile(r"\*\*([^*]+)\*\*")
+
+
+def _section(text: str, heading: str) -> str:
+    """The body under ``heading`` up to the next heading of the same or a higher level."""
+    level = len(heading) - len(heading.lstrip("#"))
+    lines = text.splitlines()
+    start = lines.index(heading) + 1
+    end = next((i for i in range(start, len(lines))
+                if (m := re.match(r"^(#+) ", lines[i])) and len(m.group(1)) <= level), len(lines))
+    return "\n".join(lines[start:end])
+
+
+def _tier1_docs_names() -> set[str]:
+    return {_DOCS_NAMES[engine] for engine in TIER1}
+
+
+def test_the_tier1_table_lists_exactly_the_tier1_databases() -> None:
+    body = _section(_SUPPORT.read_text(encoding="utf-8"), "## Tier 1 — fully tested")
+    names = {m.group(1) for line in body.splitlines() if line.startswith("| **") and (m := _BOLD.match(line[2:]))}
+    assert names == _tier1_docs_names()
+
+
+def test_oracle_is_out_of_the_tier2_section() -> None:
+    assert "Oracle" not in _section(_SUPPORT.read_text(encoding="utf-8"), "## Tier 2 — code-covered")
+
+
+def test_oracle_has_a_caveats_section_stating_its_empty_string_rule() -> None:
+    body = _section(_SUPPORT.read_text(encoding="utf-8"), "### Oracle caveats")
+    assert "''" in body and "NULL" in body
+
+
+def test_the_exact_decimals_precision_cut_names_oracle() -> None:
+    body = _section(_SUPPORT.read_text(encoding="utf-8"), "## Exact decimals")
+    assert any(all(name in sentence for name in ("Trino", "SQL Server", "Oracle")) and "38" in sentence
+               for sentence in re.split(r"(?<=\.)\s+", body))
+
+
+def test_the_getting_started_table_marks_every_tier1_database_fully_tested() -> None:
+    body = _section((_DOCS / "getting-started" / "index.md").read_text(encoding="utf-8"), "## Supported Databases")
+    status: dict[str, str] = {}
+    for row in body.splitlines():
+        cells = [cell.strip() for cell in row.strip("|").split("|")]
+        if len(cells) == 3 and not set(cells[0]) <= set("-"):
+            for name in re.split(r"\s*[,/]\s*", cells[0]):
+                status[_GETTING_STARTED_ALIASES.get(name, name)] = cells[2]
+    assert {name: status.get(name) for name in _tier1_docs_names()} == dict.fromkeys(_tier1_docs_names(), "Fully tested")

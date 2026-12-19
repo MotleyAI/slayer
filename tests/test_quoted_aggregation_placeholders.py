@@ -24,8 +24,8 @@ from slayer.sql.sql_template import (
 from slayer.storage.sqlite_conn import transaction
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._engine_helpers import _engine_generate, seeded_exec_engine
+from tests._ossie_gate import TIER1
 
-TIER1 = ["postgres", "sqlite", "duckdb", "mysql", "clickhouse", "tsql", "snowflake", "bigquery"]
 
 _AMOUNTS = [10.0, 20.0, 30.0]
 TWICE_SUM = 2 * sum(_AMOUNTS)

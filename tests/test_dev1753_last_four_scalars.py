@@ -38,11 +38,7 @@ from slayer.sql.dialects import get_dialect
 from slayer.sql.render.value_expr import render_arithmetic, render_scalar_call
 from slayer.storage.sqlite_conn import transaction
 from slayer.storage.yaml_storage import YAMLStorage
-
-TIER1 = [
-    "sqlite", "postgres", "duckdb", "mysql",
-    "clickhouse", "tsql", "snowflake", "bigquery",
-]
+from tests._ossie_gate import TIER1
 
 
 def _emit(name: str, args, dialect_name: str) -> str:
@@ -123,6 +119,8 @@ _GREATEST_EXPECTED = {
     "tsql": _CASE.format("GREATEST"),
     "snowflake": "GREATEST(a, b)",
     "bigquery": "GREATEST(a, b)",
+    "trino": "GREATEST(a, b)",
+    "oracle": "GREATEST(a, b)",
 }
 _LEAST_EXPECTED = {
     "sqlite": "MIN(a, b)",
@@ -133,6 +131,8 @@ _LEAST_EXPECTED = {
     "tsql": _CASE.format("LEAST"),
     "snowflake": "LEAST(a, b)",
     "bigquery": "LEAST(a, b)",
+    "trino": "LEAST(a, b)",
+    "oracle": "LEAST(a, b)",
 }
 _TRUNC_EXPECTED = {
     "sqlite": "TRUNC(x)",
@@ -144,6 +144,8 @@ _TRUNC_EXPECTED = {
     "tsql": "ROUND(x, 0, 1)",
     "snowflake": "TRUNC(x)",
     "bigquery": "TRUNC(x)",
+    "trino": "TRUNCATE(x)",
+    "oracle": "TRUNC(x)",
 }
 
 
@@ -173,7 +175,7 @@ class TestPerDialectEmission:
     @pytest.mark.parametrize("dialect", TIER1)
     def test_mod_emits_percent_or_bigquery_func(self, dialect) -> None:
         out = _emit("mod", [exp.column("a"), exp.column("b")], dialect)
-        expected = "MOD(a, b)" if dialect == "bigquery" else "a % b"
+        expected = "MOD(a, b)" if dialect in ("bigquery", "oracle") else "a % b"
         assert out == expected
 
 

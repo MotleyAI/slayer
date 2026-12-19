@@ -34,7 +34,7 @@ CONSTRUCTS: dict[str, str] = {
     "conditional": "coalesce(shifts.ends_at, TIME '23:59:59')",
 }
 #: Tier-2 databases that render a ``TIME`` cast today, and those that refuse it.
-TIER2_CASTS = ("redshift", "oracle")
+TIER2_CASTS = ("redshift",)
 TIER2_NO_CAST = ("databricks", "spark")
 TIER2 = (*TIER2_CASTS, *TIER2_NO_CAST)
 NEW_YEAR = "2025-01-01 03:30:00"  # 22:30 the day before in New York

@@ -13,9 +13,8 @@ from slayer.core.query import SlayerQuery
 from slayer.engine.plan import plan_query
 from slayer.sql.generator import SQLGenerator
 from tests._dev2210_fixtures import bundle, table_datasets
+from tests._ossie_gate import TIER1
 from tests._trusted import trusting_all
-
-DIALECTS = ["postgres", "duckdb", "sqlite", "clickhouse", "bigquery", "tsql", "trino", "mysql", "snowflake"]
 
 SHAPES: dict[str, dict[str, Any]] = {
     "filtered-root": {"population": "done_orders", "dimensions": ["done_orders.id"]},
@@ -66,13 +65,13 @@ def _exists(tree: Expr, literal: str) -> list[exp.Exists]:
     return [e for e in tree.find_all(exp.Exists) if _mentions(e, literal)]
 
 
-@pytest.mark.parametrize("dialect", DIALECTS)
+@pytest.mark.parametrize("dialect", TIER1)
 @pytest.mark.parametrize("shape", list(SHAPES))
 def test_renders_valid_sql(shape, dialect):
     _tree(shape, dialect)
 
 
-@pytest.mark.parametrize("dialect", DIALECTS)
+@pytest.mark.parametrize("dialect", TIER1)
 class TestShapes:
     def test_filtered_root_is_a_derived_table(self, dialect):
         tree = _tree("filtered-root", dialect)

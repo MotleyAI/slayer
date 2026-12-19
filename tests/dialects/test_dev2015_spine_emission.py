@@ -10,9 +10,9 @@ from slayer.core.query import SlayerQuery
 
 from tests._dev2015_fixtures import DS_GRANULARITIES, TWO_FACTS, cg_orders_dataset, m, spine_datasets, spine_td
 from tests._engine_helpers import _engine_generate
+from tests._ossie_gate import TIER1
 from tests._time_points_fixtures import PinnedClock
 
-TIER1 = ["sqlite", "postgres", "duckdb", "mysql", "clickhouse", "tsql", "snowflake", "bigquery"]
 # Each dialect's integer-sequence primitive.
 SEQUENCE = {
     "sqlite": r"WITH\s+RECURSIVE",
@@ -23,6 +23,9 @@ SEQUENCE = {
     "tsql": r"GENERATE_SERIES\s*\(",
     "snowflake": r"GENERATOR\s*\(",
     "bigquery": r"GENERATE_ARRAY\s*\(",
+    "trino": r"\bSEQUENCE\s*\(",
+    # Oracle has no WITH RECURSIVE: a row generator or a recursive CTE without the keyword.
+    "oracle": r"^(?![\s\S]*\bWITH\s+RECURSIVE\b)[\s\S]*(\bCONNECT\s+BY\s+LEVEL\b|\b\w+\s*\(\s*\w+\s*\)\s+AS\s*\(\s*SELECT\b)",
 }
 
 

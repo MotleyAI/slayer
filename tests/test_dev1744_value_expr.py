@@ -89,6 +89,7 @@ from slayer.sql.render.value_expr import (
 from slayer.sql.scope import ScopeFrame
 from slayer.storage.yaml_storage import YAMLStorage
 from slayer.storage.sqlite_conn import transaction
+from tests._ossie_gate import TIER1
 
 
 # ===========================================================================
@@ -1841,11 +1842,7 @@ class TestNewlyAdmittedScalars:
             render_scalar_call(name=name, args=args, dialect=dialect)
 
     @pytest.mark.parametrize("name", NEW)
-    @pytest.mark.parametrize(
-        "dialect",
-        ["sqlite", "postgres", "duckdb", "mysql", "clickhouse",
-         "tsql", "bigquery", "snowflake"],
-    )
+    @pytest.mark.parametrize("dialect", TIER1)
     def test_every_tier1_dialect_emits_and_keeps_every_argument(
         self, name, dialect,
     ) -> None:

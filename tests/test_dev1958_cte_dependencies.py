@@ -26,8 +26,9 @@ from tests._dev1832_fixtures import (
     monthly_q,
 )
 from tests._engine_helpers import _extract_cte_body
+from tests._ossie_gate import TIER1
 
-DIALECTS = ["postgres", "sqlite", "duckdb", "mysql", "tsql", "bigquery", "snowflake"]
+DIALECTS = TIER1
 SHARE = "sum(monthly.amount) / sum(monthly.amount, partition_by=[monthly.ordered_at])"
 REGION_SHARE = "sum(monthly.amount) / sum(monthly.amount, partition_by=[monthly.region])"
 DEGENERATE_SHARE = "sum(monthly.amount) / max(sum(monthly.amount, partition_by=[monthly.region]), partition_by=monthly.region)"

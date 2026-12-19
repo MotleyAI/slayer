@@ -33,13 +33,19 @@ from tests._ossie_gate_suite import (
 
 #: The datasource type each Tier-1 engine is configured as.
 DS_TYPE = {"tsql": "mssql"}
+#: The connection fields each Tier-1 engine's datasource is configured with.
+DS_FIELDS = {"oracle": {"host": "h", "username": "u", "password": "p", "service_name": "s"}}
+
+
+def _datasource(name: str, engine: str) -> DatasourceConfig:
+    fields = DS_FIELDS.get(engine, {"host": "h", "database": "d"})
+    return DatasourceConfig.model_validate({"name": name, "type": DS_TYPE.get(engine, engine), **fields})
 
 
 async def _engine(engine: str, base: Path) -> SlayerQueryEngine:
     storage = YAMLStorage(base_dir=str(base))
     for name in (WIDE_TABLE_DS, MIXED_CASE_DS):
-        await storage.save_datasource(DatasourceConfig(name=name, type=DS_TYPE.get(engine, engine), host="h",
-                                                       database="d"))
+        await storage.save_datasource(_datasource(name, engine))
     for dataset in mixed_case_datasets():
         await storage.save_dataset(dataset, _validate=False)
     return SlayerQueryEngine(storage=storage)
@@ -47,8 +53,7 @@ async def _engine(engine: str, base: Path) -> SlayerQueryEngine:
 
 async def _odd_names_engine(engine: str, base: Path) -> SlayerQueryEngine:
     storage = YAMLStorage(base_dir=str(base))
-    await storage.save_datasource(DatasourceConfig(name=ODD_NAMES_DS, type=DS_TYPE.get(engine, engine), host="h",
-                                                   database="d"))
+    await storage.save_datasource(_datasource(ODD_NAMES_DS, engine))
     await store_document(storage, ODD_NAMES_MODEL, data_source=ODD_NAMES_DS)
     return SlayerQueryEngine(storage=storage)
 
@@ -61,8 +66,7 @@ async def _wide_table(root: Path) -> dict[str, dict[str, SlayerQueryEngine]]:
         for model, path in models.items():
             base = root / engine / model
             storage = YAMLStorage(base_dir=str(base))
-            await storage.save_datasource(DatasourceConfig(name=WIDE_TABLE_DS, type=DS_TYPE.get(engine, engine),
-                                                           host="h", database="d"))
+            await storage.save_datasource(_datasource(WIDE_TABLE_DS, engine))
             await store_document(storage, placed_model(path.read_text(encoding="utf-8"),
                                                        Placement(engine=engine, token="t")),
                                  data_source=WIDE_TABLE_DS)

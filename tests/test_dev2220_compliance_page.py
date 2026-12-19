@@ -220,6 +220,20 @@ def test_the_layer3_section_lists_exactly_its_default_refusals() -> None:
     assert listed(section(page_text(), "3"), "refused") == refused
 
 
+def test_the_claims_range_over_all_ten_tier1_databases() -> None:
+    """With no gap, the Layer 2 and Layer 3 claims name all ten Tier-1 databases."""
+    every = {"x": expand("x", (Declared(),))}
+    assert set(DISPLAY) == set(TIER1) and len(TIER1) == 10
+    assert len(layer2_claimed(every)) == len(layer3_claimed(every)) == 10
+
+
+def test_the_page_names_oracles_releases_and_its_empty_text_rule() -> None:
+    """Spec scenario: The page names Oracle's releases."""
+    lines = [line for line in page_text().splitlines() if "Oracle" in line]
+    assert any(all(r in line for r in ("18c", "21c", "23ai")) for line in lines), "the page names no Oracle release"
+    assert any("empty" in line and "NULL" in line for line in lines), "the page states no Oracle empty-text rule"
+
+
 def test_the_full_layer1_claim_follows_the_gaps() -> None:
     """Full Layer 1 is claimed if and only if no REQUIRED cell is a gap or a refusal."""
     claim = summary_row(page_text(), "1.")[1].lower()
