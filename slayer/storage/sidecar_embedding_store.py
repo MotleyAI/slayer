@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import threading
 
 from sqlglot import exp
 
@@ -43,6 +44,7 @@ class SidecarEmbeddingStore:
         self.db_path = db_path
         self._read_only = read_only
         self._v1_warned = False
+        self._v1_lock = threading.Lock()
         if not read_only:
             self._init_db()
 
@@ -85,8 +87,9 @@ class SidecarEmbeddingStore:
 
     def _warn_v1_converted(self) -> None:
         """One deprecation per store open for reading version-1 embeddings."""
-        if not self._v1_warned:
-            self._v1_warned = True
+        with self._v1_lock:
+            first, self._v1_warned = not self._v1_warned, True
+        if first:
             warn_deprecated(
                 f"embeddings in {self.db_path!r} are stored at version 1 (pre-2.0 entity kinds), converted when read; "
                 f"this conversion is deprecated and removed in SLayer 3.0: "

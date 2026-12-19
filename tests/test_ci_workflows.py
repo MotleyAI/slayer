@@ -1135,6 +1135,16 @@ def test_a_billed_job_records_its_pass(name: str, job_id: str, billed_gate: str,
                  events=("pull_request", "push"))
 
 
+@pytest.mark.parametrize(("name", "job_id", "billed_gate", "tier"), BILLED_KEYED)
+def test_a_billed_record_needs_the_suite_to_have_run(name: str, job_id: str, billed_gate: str, tier: str) -> None:
+    """A run without the secrets succeeds without running the suite, so it records nothing."""
+    workflow = load(name)
+    gate_id, _ = key_gate(workflow, tier)
+    record = record_of(workflow, f"needs.{gate_id}.outputs.key")
+    assert bare(str(record_step(record).get("if", ""))) == f"needs.{job_id}.outputs.ran == 'true'"
+    assert workflow["jobs"][job_id]["outputs"]["ran"] == "${{ steps.gate.outputs.skip == 'false' }}"
+
+
 NIGHTLY_KEYED = (*NIGHTLY_GROUPS, "sqlglot-latest")
 
 
