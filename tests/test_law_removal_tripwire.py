@@ -90,6 +90,8 @@ PINNED: dict[tuple[str, str], str] = {
     # The help seeding entry points, replaced by the help catalog.
     ("slayer/memories/help_seed.py", "seed_help_memories"): "3.0",
     ("slayer/memories/help_seed.py", "with_bundled_help"): "3.0",
+    # The seeded help-row ids, hidden and unwritable until help.* is an ordinary memory id.
+    ("slayer/memories/help_rows.py", "is reserved until 3.0"): "3.0",
 }
 
 

@@ -666,7 +666,7 @@ slayer memory forget kb.brooklyn-pos
 
 ### `slayer storage`
 
-Storage maintenance. `upgrade` stores every dataset, saved query, memory and datasource that loads in an older format in the current one; loads upgrade them in memory and never write. It also deletes the help memory rows (`help.<topic>`) that earlier versions seeded, with their embeddings. It prints one line per document (`upgraded`, `current`, `would upgrade`, `not upgraded: <reason>`, `conflict`, `deleted` or `would delete`) and exits 1 when a document is left behind. A document changed in the store while the command runs is a conflict and stays as it is; datasource priority and other embeddings are never touched.
+Storage maintenance. `upgrade` stores every dataset, saved query, memory and datasource that loads in an older format in the current one; loads upgrade them in memory and never write. It also deletes the help memory rows (`help.<topic>`) that earlier versions seeded, with their embeddings, and respells memory links `memory:help.<topic>` as `help:<topic>`. It prints one line per document (`upgraded`, `current`, `would upgrade`, `not upgraded: <reason>`, `conflict`, `deleted` or `would delete`) and exits 1 when a document is left behind. A document changed in the store while the command runs is a conflict and stays as it is; datasource priority and other embeddings are never touched.
 
 ```bash
 slayer storage upgrade --dry-run

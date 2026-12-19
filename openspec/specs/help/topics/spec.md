@@ -104,7 +104,7 @@ Until 3.0, `seed_help_memories(storage, topics=…)` SHALL emit a deprecation wa
 - **THEN** that server reports `help:motley.x` as unknown
 
 ### Requirement: Help rows left in a store read as deleted
-A stored memory whose id is `help.<topic>` for a topic of the active catalog, or the id of a retired built-in topic (`help.formulas`, `help.filters`, `help.extending`, `help.models`, `help.joins`), SHALL read as deleted on every surface: it is not listed, not returned by `search`, not returned by `inspect` as a memory, and its embedding is not used. A plain load or server start SHALL NOT delete such rows. `slayer storage upgrade` SHALL delete them and their embeddings, and SHALL report them in a dry run without deleting.
+Until 3.0, a stored memory whose id is `help.<topic>` for a topic of the active catalog, or the id of a retired built-in topic (`help.formulas`, `help.filters`, `help.extending`, `help.models`, `help.joins`), SHALL read as deleted on every surface: it is not listed, not returned by `search`, not returned by `inspect` as a memory, and its embedding is not used. Such an id SHALL NOT be writable: saving a memory under it SHALL be refused on every surface with an error naming the help topic, and nothing SHALL be written. From 3.0 such an id is an ordinary memory id. A plain load or server start SHALL NOT delete such rows. `slayer storage upgrade` SHALL delete them and their embeddings, and SHALL report them in a dry run without deleting.
 
 #### Scenario: A store seeded by an earlier version
 - **WHEN** a server starts over a store holding the memory rows `help.time` and `help.joins` written by an earlier version, and a search for a word of the old `help.time` body runs with `kinds=["memory"]`
@@ -117,3 +117,7 @@ A stored memory whose id is `help.<topic>` for a topic of the active catalog, or
 #### Scenario: A dry run reports without deleting
 - **WHEN** `slayer storage upgrade --dry-run` runs over that store
 - **THEN** it names both rows and the store is unchanged
+
+#### Scenario: A help row id cannot be written
+- **WHEN** `save_memory` is called with the id `help.time`, and again with the id `help.formulas`
+- **THEN** each call fails with an error naming the help topic, and the store is unchanged

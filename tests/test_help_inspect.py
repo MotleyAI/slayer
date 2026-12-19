@@ -103,6 +103,12 @@ class TestReadOptions:
         assert len(text) < len(body) // 2
         assert "truncated" in text
 
+    @pytest.mark.parametrize("reference", ["help:queries", None], ids=["topic", "listing"])
+    async def test_explicit_truncation_shortens_the_descriptions(self, tmp_path: Path, reference: str | None) -> None:
+        text = await InspectService(storage=YAMLStorage(base_dir=str(tmp_path))).inspect(
+            reference=reference, entity_type="help", format="json", descriptions_max_chars=5)
+        assert topic(CATALOG, "queries").description not in text
+
     async def test_a_json_batch_carries_every_body(self, tmp_path: Path) -> None:
         text = await InspectService(storage=YAMLStorage(base_dir=str(tmp_path))).inspect(
             reference=["help:intro", "help:time"], entity_type="help", format="json")
