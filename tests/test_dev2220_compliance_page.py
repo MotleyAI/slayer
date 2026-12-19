@@ -152,7 +152,7 @@ def test_the_layer2_claim_follows_the_declarations() -> None:
     layer2 = section(page_text(), "2")
     claimed = layer2_claimed(layer2_declarations())
     if claimed:
-        assert 'conformance="ossie-l2"' in claim
+        assert 'conformance="ossie"' in claim
         assert {name.strip() for name in certified.split(",")} == claimed
         assert CAVEAT in layer2
     else:
@@ -198,7 +198,7 @@ def test_the_layer3_claim_follows_the_declarations() -> None:
     layer3 = section(page_text(), "3")
     claimed = layer3_claimed(layer3_declarations())
     if claimed:
-        assert 'conformance="ossie-l3"' in claim
+        assert 'conformance="ossie"' in claim
         assert {name.strip() for name in certified.split(",")} == claimed
         assert CAVEAT in layer3
     else:

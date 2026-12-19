@@ -38,6 +38,8 @@ _DESCRIPTIONS: dict[str, str] = {
                      "aggregates, broadcast vs associate, anti-joins.",
     "queries": "Read when one query object is not enough: query shapes, stages and their column names, raw rows, "
                "variables, debugging.",
+    "sql": "Read before passing a SLayer SQL statement as `sql`: when to prefer it, {name} variables and $N / ? "
+           "parameters, typed parameter values, conformance, DESCRIBE, the row cap.",
 }
 
 
