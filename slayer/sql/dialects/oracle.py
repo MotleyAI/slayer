@@ -6,7 +6,7 @@ import gc
 import re
 import socket
 import ssl
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import date, datetime, time
 from decimal import Decimal
 from zoneinfo import ZoneInfo
@@ -18,6 +18,7 @@ from sqlalchemy.engine.url import URL, make_url
 from sqlglot import exp
 from sqlglot.expressions.core import Expression
 
+from slayer.core.format import encode_json
 from slayer.core.errors import IdentifierCollisionError, WindowFunctionError
 from slayer.core.enums import SUB_DAY_GRANULARITIES, DataType, DatePart, TimeGranularity, TypeKind
 from slayer.core.granularity import bucket_type
@@ -48,6 +49,7 @@ from slayer.sql.dialects.base import (
     is_not_null,
     iso_text,
     lit,
+    pad_fill,
     time_precision,
     trimmed_fraction,
 )
@@ -120,7 +122,8 @@ _TO_CHAR_PARTS = {DatePart.QUARTER: "Q", DatePart.WEEK: "IW", DatePart.DAY_OF_YE
 
 
 def _trunc(value: Expression, mask: str) -> Expression:
-    return exp.DateTrunc(this=value, unit=exp.Literal.string(mask))
+    """``TRUNC(value, mask)`` as written: sqlglot respells a ``DateTrunc`` mask (``'Q'`` as ``'QUARTER'``, ORA-01821)."""
+    return anon("TRUNC", value, exp.Literal.string(mask))
 
 
 def _seconds(amount: Expression) -> Expression:
@@ -168,6 +171,18 @@ _TIMESTAMP_6 = exp.DataType.build("TIMESTAMP(6)", dialect="oracle")
 _CLOCK_WITHOUT_SECONDS = re.compile(r"\s*\d{1,2}:\d{2}\s*")
 
 
+def _json_text(cell: Any) -> Any:
+    return cell if isinstance(cell, str) else encode_json(cell)
+
+
+def _planned(cell: Any, data_type: DataType) -> Any:
+    if data_type is DataType.DATE and isinstance(cell, datetime):
+        return cell.date()
+    if data_type is DataType.BOOLEAN and type(cell) in (int, Decimal) and cell in (0, 1):
+        return bool(cell)
+    return cell
+
+
 def _is_utc_read(value: Expression) -> bool:
     return isinstance(value, exp.Anonymous) and value.name.upper() == "SYS_EXTRACT_UTC"
 
@@ -180,7 +195,7 @@ def _wall_clock(utc: Expression, *, zone: str) -> Expression:
 
 def _offset(utc: Expression, *, zone: str) -> Expression:
     """``zone``'s UTC offset at the instant ``utc``, as a day-time interval."""
-    return exp.Paren(this=exp.Sub(this=_wall_clock(utc, zone=zone), expression=utc.copy()))
+    return exp.Paren(this=exp.Sub(this=_wall_clock(utc, zone=zone), expression=exp.Paren(this=utc.copy())))
 
 
 def _wall_instant(wall: Expression, *, zone: str) -> Expression:
@@ -262,6 +277,16 @@ def _boolean_operand(value: Expression) -> Expression:
     if is_predicate(inner) or isinstance(inner, exp.Boolean):
         return value
     return exp.Paren(this=exp.NEQ(this=value, expression=lit(0)))
+
+
+def _drop_boolean_comparison(node: exp.EQ | exp.NEQ) -> None:
+    """``p = TRUE`` as ``p``, ``p = FALSE`` as ``NOT p`` (and ``<>`` the other way): Oracle compares no predicate."""
+    for predicate, literal in ((node.this, node.expression), (node.expression, node.this)):
+        if isinstance(literal, exp.Boolean) and is_predicate(predicate.unnest()):
+            keep = bool(literal.this) is isinstance(node, exp.EQ)
+            inner = exp.Paren(this=predicate.unnest().copy())
+            node.replace(inner if keep else exp.Not(this=inner))
+            return
 
 
 def _number_boolean(node: Expression) -> None:
@@ -421,7 +446,7 @@ class OracleDialect(SqlDialect):
     sqlglot_name: str = "oracle"
     database_name: ClassVar[str] = "Oracle"
     library_functions: ClassVar[frozenset[str]] = PORTABLE_LIBRARY
-    native_functions: ClassVar[frozenset[NativeFn]] = frozenset({"LPAD", "RPAD", "GREATEST", "LEAST"})
+    native_functions: ClassVar[frozenset[NativeFn]] = frozenset({"GREATEST", "LEAST"})
     regex_flavour: ClassVar[Optional[RegexFlavour]] = ORACLE
     extremum_propagates_null: ClassVar[bool] = True
     ds_type_aliases: frozenset[str] = frozenset({"oracle"})
@@ -523,11 +548,15 @@ class OracleDialect(SqlDialect):
         and no ``FILTER``; before 21c no ``ANY_VALUE``. ``CAST(<predicate> AS BOOLEAN)`` is invalid on every release."""
         statement = statement.copy()
         native = self.native_booleans
+        for node in list(statement.find_all(exp.EQ, exp.NEQ)):  # NOSONAR(S7504) — each step edits the tree being walked
+            _drop_boolean_comparison(node)
         for node in reversed(list(statement.find_all(exp.Cast))):  # NOSONAR(S7504) — each step edits the tree being walked
             if node.to.this is exp.DataType.Type.BOOLEAN:
                 node.replace(_boolean_operand(node.this.copy()))
             elif _unsized_text(node.to):
                 node.set("to", _TEXT_TYPE.copy())
+            if native and node.to.this is not exp.DataType.Type.BOOLEAN and is_predicate(node.this.unnest()):
+                node.set("this", predicate_number(node.this.unnest().copy()))
         for node in reversed(list(statement.dfs())):  # NOSONAR(S7504) — each step edits the tree being walked
             if not native:
                 _number_boolean(node)
@@ -542,6 +571,14 @@ class OracleDialect(SqlDialect):
                 if select.args.get("from_") is None:
                     select.set("from_", exp.From(this=exp.to_table("dual")))
         return statement
+
+    def transaction_open(self, dbapi_connection: Any) -> bool:
+        """A SELECT opens no transaction here; ``SET TRANSACTION READ ONLY`` (before 23ai) does."""
+        return bool(getattr(dbapi_connection, "transaction_in_progress", True))
+
+    def result_readers(self, description: Sequence[Any]) -> dict[int, Callable[[Any], Any]]:
+        """Thin mode decodes a ``JSON`` cell: it is encoded back to JSON text."""
+        return {i: _json_text for i, d in enumerate(description) if str(getattr(d[1], "name", "")) == "DB_TYPE_JSON"}
 
     def cancel_statement(self, dbapi_connection: Any, *, limit: float) -> None:
         dbapi_connection.cancel()
@@ -618,12 +655,15 @@ class OracleDialect(SqlDialect):
         return _doubles(self.exact_tie_round(value, digits), keep=(value, digits))
 
     def text_repeat(self, value: Expression, count: Expression) -> Expression:
-        return exp.Pad(this=value.copy(), expression=exp.Mul(this=exp.Length(this=value.copy()), expression=count.copy()),
-                       fill_pattern=value.copy(), is_left=False)
+        """Each ``x`` of ``count`` ASCII ``x``s as ``value``: ``RPAD`` counts display width (an emoji is two)."""
+        marks = exp.Pad(this=lit("x"), expression=count.copy(), fill_pattern=lit("x"), is_left=False)
+        return anon("REPLACE", marks, lit("x"), value)
 
     def build_text_call(self, fn: TextFn, args: tuple[Expression, ...]) -> Expression:
         if fn == "reverse":
             return case((is_not_null(args[0]), _reversed(args[0])))
+        if fn in ("lpad", "rpad"):
+            return self.portable_pad(fn=fn, s=args[0], n=args[1], fill=pad_fill(args))
         if fn == "concat_ws":
             return _joined(args[0], args[1:])
         return super().build_text_call(fn, args)
@@ -758,6 +798,10 @@ class OracleDialect(SqlDialect):
         rounded = exp.Round(this=_interval_seconds(cast), decimals=lit(digits))
         return case((is_not_null(cast), _seconds(rounded)))
 
+    def declared_time_cast(self, value: Expression, to: exp.DataType) -> Expression:
+        """A value planned as a time of day is already an interval here."""
+        return value if isinstance(value, exp.Interval) else exp.Cast(this=value, to=_DAY_TO_SECOND.copy())
+
     def build_time_text(self, value: Expression) -> Expression:
         """``HH:MM:SS``, its fraction after it only when not zero."""
         moment = exp.Add(this=self.build_temporal_literal(value=datetime(2000, 1, 1), dt=DataType.DATETIME),
@@ -804,14 +848,14 @@ class OracleDialect(SqlDialect):
         return exp.DateStrToDate(this=text)
 
     def build_current_date(self) -> Expression:
-        return exp.DateTrunc(this=exp.CurrentDate(), unit=exp.Literal.string("DD"))
+        return _trunc(exp.CurrentDate(), "DD")
 
     def build_current_timestamp(self) -> Expression:
         return exp.Localtimestamp()
 
     def demote_to_date(self, expr: Expression) -> Expression:
         """The day of a midnight value: ``TRUNC`` keeps a ``DATE`` (a ``CAST`` would keep its time)."""
-        return exp.DateTrunc(this=expr, unit=exp.Literal.string("DD"))
+        return _trunc(expr, "DD")
 
     def build_date_trunc(
         self, *, col_expr: Expression, granularity: TimeGranularity, operand: DataType,
@@ -889,11 +933,12 @@ class OracleDialect(SqlDialect):
             node = exp.Extract(this=exp.var(self._EXTRACT_FIELDS[part]), expression=expr)
         return exp.Cast(this=node, to=exp.DataType.build("INT"))
 
-    def date_cells(self, rows: list[dict[str, Any]], *, columns: Sequence[str]) -> list[dict[str, Any]]:
-        """A ``DATE`` arrives as a ``datetime``: a ``Date`` cell is its day."""
+    def planned_cells(self, rows: list[dict[str, Any]], *, column_types: Mapping[str, DataType]) -> list[dict[str, Any]]:
+        """A ``DATE`` arrives as a ``datetime`` (a ``Date`` cell is its day), a boolean before 23ai as 1 / 0."""
+        columns = {c: t for c, t in column_types.items() if t in (DataType.DATE, DataType.BOOLEAN)}
         if not columns:
             return rows
-        return [{**row, **{c: row[c].date() for c in columns if isinstance(row.get(c), datetime)}} for row in rows]
+        return [{**row, **{c: _planned(row[c], columns[c]) for c in columns if c in row}} for row in rows]
 
     def build_null_safe_eq(self, left: Expression, right: Expression) -> Expression:
         """Oracle has no ``IS NOT DISTINCT FROM`` — emit the expanded two-valued form."""

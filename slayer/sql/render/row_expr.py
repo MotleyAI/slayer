@@ -376,7 +376,7 @@ def _cast_to_type(expr: Expression, dt: Optional[DataType], *, dialect: SqlDiale
         ):
             return expr
     if dt is DataType.TIME:
-        return dialect.build_time_cast(expr, target, source=None, try_=False)
+        return dialect.declared_time_cast(expr, target)
     return exp.Cast(this=expr, to=target)
 
 

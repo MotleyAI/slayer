@@ -4,6 +4,7 @@ Database time-of-day columns ingest as Time; queries/exact-decimals)."""
 from __future__ import annotations
 
 import asyncio
+import json
 import tempfile
 from collections.abc import AsyncGenerator, Iterator
 from contextlib import asynccontextmanager
@@ -147,6 +148,16 @@ class TestProbe:
         assert described.type is expected
 
 
+class TestJsonCells:
+    def test_a_decoded_json_cell_reads_as_json_text(self) -> None:
+        """Thin mode decodes a JSON column (numbers as Decimal); the cell is JSON text again."""
+        readers = ORACLE.result_readers([("o", oracledb.DB_TYPE_JSON, None, None, None, None, True),
+                                         ("n", oracledb.DB_TYPE_NUMBER, None, None, 10, 0, True)])
+        assert set(readers) == {0}
+        assert json.loads(readers[0]({"a": Decimal(1), "b": [True, None]})) == {"a": 1, "b": [True, None]}
+        assert readers[0]('{"a":1}') == '{"a":1}'
+
+
 @pytest.fixture
 def _fresh_engines() -> Iterator[None]:
     engine_factory.reset_cache()
@@ -232,16 +243,19 @@ class TestDecimalCells:
         assert type(row["total"]) is Decimal and row["total"] == Decimal(37), row
 
 
-class TestDateCells:
-    @pytest.mark.parametrize(("cell", "expected"), [
-        (datetime(2024, 3, 1), date(2024, 3, 1)), (datetime(2024, 3, 1, 10, 30), date(2024, 3, 1)),
-        (date(2024, 3, 1), date(2024, 3, 1)), (None, None),
+class TestPlannedCells:
+    @pytest.mark.parametrize(("cell", "planned", "expected"), [
+        (datetime(2024, 3, 1), D.DATE, date(2024, 3, 1)), (datetime(2024, 3, 1, 10, 30), D.DATE, date(2024, 3, 1)),
+        (date(2024, 3, 1), D.DATE, date(2024, 3, 1)), (None, D.DATE, None),
+        (1, D.BOOLEAN, True), (0, D.BOOLEAN, False), (Decimal(1), D.BOOLEAN, True), (True, D.BOOLEAN, True),
+        (None, D.BOOLEAN, None), (1, D.INTEGER, 1),
     ], ids=repr)
-    def test_a_date_cell_is_its_day(self, cell: Any, expected: date | None) -> None:
-        """An Oracle DATE arrives as a datetime: a Date column's cell is its day; other columns stay."""
-        [row] = ORACLE.date_cells([{"d": cell, "ts": datetime(2024, 3, 1, 10, 30)}], columns=["d"])
-        assert row == {"d": expected, "ts": datetime(2024, 3, 1, 10, 30)}
-        assert expected is None or type(row["d"]) is date
+    def test_a_cell_reads_as_its_planned_type(self, cell: Any, planned: DataType, expected: Any) -> None:
+        """An Oracle DATE arrives as a datetime, a boolean before 23ai as 1 / 0; other columns stay."""
+        [row] = ORACLE.planned_cells([{"v": cell, "ts": datetime(2024, 3, 1, 10, 30)}],
+                                     column_types={"v": planned, "ts": D.DATETIME})
+        assert row == {"v": expected, "ts": datetime(2024, 3, 1, 10, 30)}
+        assert type(row["v"]) is type(expected)
 
 
 class TestTimeOfDayCells:

@@ -1434,8 +1434,11 @@ class SqlDialect(BaseModel):
         """``rows`` with each cell of the ``Decimal`` ``columns`` as a decimal value; default: the driver's own."""
         return rows
 
-    def date_cells(self, rows: list[dict[str, Any]], *, columns: Sequence[str]) -> list[dict[str, Any]]:  # NOSONAR(S1172) — hook signature
-        """``rows`` with each cell of the ``Date`` ``columns`` as a date; default: the driver's own."""
+    def planned_cells(  # NOSONAR(S1172) — hook signature
+        self, rows: list[dict[str, Any]], *, column_types: Mapping[str, DataType],
+    ) -> list[dict[str, Any]]:
+        """``rows`` with each cell read as its column's planned type where the driver returns another; default: the
+        driver's own."""
         return rows
 
     def build_fixed_decimal_cast(self, value: Expression) -> Expression:
@@ -2472,6 +2475,10 @@ class SqlDialect(BaseModel):
         text = as_text(value)
         return case((self.build_regexp_like(text, parse_regex(TIME_OF_DAY_TEXT), False), exp.Cast(this=text.copy(), to=to)))
 
+    def declared_time_cast(self, value: Expression, to: exp.DataType) -> Expression:
+        """A value planned as a time of day, in this database's time-of-day type."""
+        return self.build_time_cast(value, to, source=None, try_=False)
+
     def build_time_text(self, value: Expression) -> Expression:
         """A time of day as ``HH:MM:SS``, followed by its fraction only when not zero."""
         return as_text(value)
@@ -3092,6 +3099,11 @@ class SqlDialect(BaseModel):
     def transaction_local_statement_timeout(self, timeout_seconds: int) -> Expression | None:  # NOSONAR(S1172) — no-op hook default
         """Hook: the timeout statement scoped to the current transaction, or ``None``."""
         return None
+
+    def transaction_open(self, dbapi_connection: Any) -> bool:  # NOSONAR(S1172) — no-op hook default
+        """Hook: whether ``dbapi_connection`` holds an open transaction; a connection returned without one is not
+        rolled back (where overridden)."""
+        return True
 
     def autocommit_in_force(self, dbapi_connection: Any) -> bool:  # NOSONAR(S1172) — no-op hook default
         """Hook (``dialect_autocommit``): whether ``dbapi_connection`` is in autocommit."""
