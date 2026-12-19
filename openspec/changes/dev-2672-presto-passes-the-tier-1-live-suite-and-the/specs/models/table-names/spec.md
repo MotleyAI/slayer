@@ -5,7 +5,7 @@
 Every schema spelling SLayer reads — the CLI `--schema`, the REST and MCP `schemas`, the persisted `datasource.schema_name` (connection setup included), and a dbt or import scope — SHALL read by SLayer's identifier rule: a single part names a schema of the connection's current catalog; two parts name a catalog and a schema, the catalog having to be one the connection reaches (on DuckDB, any attached catalog; elsewhere, the connection's current catalog, which on Presto is the catalog its datasource connects to). Unquoted spellings this rule cannot read as a reachable schema keep their old reading, deprecated (see `compatibility/legacy-call-forms`). The CLI `--schema` and the MCP `schemas` SHALL split their list only on commas outside quotes, a doubled quote inside quotes standing for one quote and an empty entry being ignored. Every schema spelling SLayer prints — the other-schemas hint, a skipped schema's reason entry, the available-schemas message of an empty ingest — SHALL be the spelling that reads back by this rule as the same schema.
 
 #### Scenario: A quoted dotted schema is one schema on every database
-- **WHEN** `--schema '"sales.v1"'` is passed on DuckDB, SQLite, Postgres, MySQL, ClickHouse, SQL Server, Trino, Presto or Snowflake, and schema `sales.v1` holds a table `orders`
+- **WHEN** `--schema '"sales.v1"'` is passed on DuckDB, SQLite, Postgres, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto or Snowflake, and schema `sales.v1` holds a table `orders`
 - **THEN** that schema's table `orders` is ingested
 
 #### Scenario: A catalog-qualified spelling on DuckDB
@@ -38,7 +38,7 @@ Every schema spelling SLayer reads — the CLI `--schema`, the REST and MCP `sch
 
 ### Requirement: A schema whose name holds a dot is ingested, listed and qualified on every database that allows one
 
-On DuckDB, SQLite, Postgres, MySQL, ClickHouse, SQL Server, Trino, Presto and Snowflake, a schema whose name holds a dot SHALL be ingested, listed and qualified as one schema: `all_schemas` includes it, a request names it, its tables' `sql_table`s name it as one quoted part, and re-ingesting changes nothing. A user schema whose name holds a dot SHALL NOT be taken for a system schema because of a part of its name (`"temp.x"`, `"information_schema.x"`).
+On DuckDB, SQLite, Postgres, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto and Snowflake, a schema whose name holds a dot SHALL be ingested, listed and qualified as one schema: `all_schemas` includes it, a request names it, its tables' `sql_table`s name it as one quoted part, and re-ingesting changes nothing. A user schema whose name holds a dot SHALL NOT be taken for a system schema because of a part of its name (`"temp.x"`, `"information_schema.x"`).
 
 #### Scenario: All schemas includes a dotted schema
 - **WHEN** a DuckDB database holds schemas `main` and `"sales.v1"`, each with a table, and the datasource is ingested with `all_schemas=True`
@@ -65,7 +65,7 @@ On DuckDB, SQLite, Postgres, MySQL, ClickHouse, SQL Server, Trino, Presto and Sn
 - **THEN** that schema's tables are ingested
 
 #### Scenario: Every Tier-1 database that allows a dotted schema
-- **WHEN** schema `sales.v1` holding table `orders` exists on SQLite (an attached database), Postgres, MySQL, ClickHouse, SQL Server, Trino, Presto or Snowflake, and the datasource is ingested with `all_schemas=True`, then again with the schema requested by its quoted spelling
+- **WHEN** schema `sales.v1` holding table `orders` exists on SQLite (an attached database), Postgres, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto or Snowflake, and the datasource is ingested with `all_schemas=True`, then again with the schema requested by its quoted spelling
 - **THEN** both ingests produce a model reading `orders` from that schema whose query returns its rows, and a following `validate_datasets` reports no drift for it
 
 ### Requirement: Live names compare by the database's own name equality
