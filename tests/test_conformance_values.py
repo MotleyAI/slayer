@@ -8,8 +8,9 @@ conformance, The native entry point does not take ossie-l2).
 from __future__ import annotations
 
 import asyncio
+import importlib
 import json
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -45,7 +46,23 @@ def _names_both(error: BaseException) -> None:
 
 def test_one_conformance_enum_holds_slayer_and_ossie() -> None:
     assert {c.value for c in enums.Conformance} == {"slayer", OSSIE}
-    assert not hasattr(enums, "SqlConformance")
+
+
+@pytest.mark.parametrize("removed", [
+    pytest.param(lambda: enums.Conformance.OSSIE_L3, id="Conformance.OSSIE_L3"),
+    pytest.param(lambda: enums.Conformance.OSSIE_L2, id="Conformance.OSSIE_L2"),
+    pytest.param(lambda: enums.Conformance(NATIVE_OLD), id="Conformance('ossie-l3')"),
+    pytest.param(lambda: enums.Conformance(STATEMENT_OLD), id="Conformance('ossie-l2')"),
+    pytest.param(lambda: importlib.import_module("slayer.core.enums").SqlConformance, id="SqlConformance"),
+])
+def test_a_removed_conformance_name_says_what_replaces_it(removed: Callable[[], object]) -> None:
+    with pytest.raises((AttributeError, ValueError, ImportError), match=r"was removed: use Conformance\.OSSIE"):
+        removed()
+
+
+def test_importing_sql_conformance_says_what_replaces_it() -> None:
+    with pytest.raises(ImportError, match=r"SqlConformance was removed: use Conformance\.OSSIE"):
+        exec("from slayer.core.enums import SqlConformance", {})
 
 
 # --------------------------------------------------------------------------- #

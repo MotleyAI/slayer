@@ -179,12 +179,30 @@ def pre_2_0_datatype(value: str, *, db_type: Optional[str] = None) -> DataType |
 
 
 
-class Conformance(StrEnum):
+_CONFORMANCE_REMOVED = ("{} was removed: use Conformance.OSSIE ('ossie'), which runs a native query under Ossie "
+                        "Layer 3 and a SLayer SQL statement under Layer 2")
+_REMOVED_CONFORMANCE_MEMBERS = {"OSSIE_L3": "ossie-l3", "OSSIE_L2": "ossie-l2"}
+
+
+class _ConformanceType(EnumType):
+    def __getattr__(cls, name: str) -> Any:
+        if name in _REMOVED_CONFORMANCE_MEMBERS:
+            raise AttributeError(_CONFORMANCE_REMOVED.format(f"Conformance.{name}"))
+        raise AttributeError(f"type object {cls.__name__!r} has no attribute {name!r}")
+
+
+class Conformance(StrEnum, metaclass=_ConformanceType):
     """The rules a query or statement runs under: SLayer's own language, or strict Ossie (Layer 3 for a native query,
     Layer 2 for a SLayer SQL statement)."""
 
     SLAYER = "slayer"
     OSSIE = "ossie"
+
+    @classmethod
+    def _missing_(cls, value: object) -> None:
+        if isinstance(value, str) and value.lower() in _REMOVED_CONFORMANCE_MEMBERS.values():
+            raise ValueError(_CONFORMANCE_REMOVED.format(f"Conformance({value!r})"))
+        return None
 
 
 class ResultBinding(StrEnum):
@@ -695,3 +713,11 @@ DEFAULT_AGGREGATIONS_BY_TYPE: dict[DataType, frozenset[str]] = {
 PRIMARY_KEY_AGGREGATIONS: frozenset[str] = frozenset({
     "count", "count_distinct", "count_distinct_approx", "min", "max", "collect", "array_agg",
 })
+
+
+def __getattr__(name: str) -> Any:
+    # ImportError, not AttributeError: ``from … import`` replaces an AttributeError's message with its own.
+    if name == "SqlConformance":
+        raise ImportError(_CONFORMANCE_REMOVED.format("SqlConformance") + "; Conformance.SLAYER is 'slayer'",
+                          name=__name__)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

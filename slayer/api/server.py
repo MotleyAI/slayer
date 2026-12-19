@@ -13,7 +13,6 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.encoders import jsonable_encoder
-from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
@@ -678,7 +677,9 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
                 refusal = OssieQueryError(OssieErrorCode.E_INVALID_QUERY,
                                           f"the request body is malformed: {exc.errors()}")
                 return JSONResponse(status_code=400, content={"detail": jsonable_encoder(refusal.detail())})
-        return await request_validation_exception_handler(request, exc)
+        # The default handler's renderer refuses a non-finite number the body held (``1e400``); ours writes null.
+        return Response(status_code=422, media_type="application/json",
+                        content=encode_json({"detail": jsonable_encoder(exc.errors())}))
 
     @route(
         "POST", "/query", writes=False,

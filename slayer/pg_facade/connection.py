@@ -444,7 +444,7 @@ class PgConnection:
         chosen = startup_settings(options)
         try:
             if CONFORMANCE_SETTING in chosen:
-                self._startup_conformance = await self._chosen_conformance(chosen[CONFORMANCE_SETTING])
+                self._startup_conformance = self._chosen_conformance(chosen[CONFORMANCE_SETTING])
             for name, value in chosen.items():
                 check_session_default(name, value)
                 if is_session_default(name):
@@ -1004,7 +1004,7 @@ class PgConnection:
             result = self._translate(sql, values=values)
             setting = _setting_of(result)
             if setting is not None and setting.name == CONFORMANCE_SETTING:
-                setting.value = await self._chosen_conformance(setting.value)
+                setting.value = self._chosen_conformance(setting.value)
             elif setting is not None:
                 check_session_default(setting.name, setting.value)
         except (TranslationError, ValueError) as exc:
@@ -1169,7 +1169,7 @@ class PgConnection:
         self._writer.write(proto.encode_ready_for_query(self._tx_state))
         await self._flush()
 
-    async def _chosen_conformance(self, value: str) -> str:
+    def _chosen_conformance(self, value: str) -> str:
         """``value`` as the conformance chosen, a deprecated spelling answered with one NOTICE."""
         choice = conformance_choice(value)
         deprecated = deprecation_text(choice)

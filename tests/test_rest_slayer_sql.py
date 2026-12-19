@@ -205,6 +205,17 @@ def test_malformed_typed_values(rest: TestClient, monkeypatch: pytest.MonkeyPatc
     assert calls == []
 
 
+
+def test_a_non_finite_json_number_is_answered_422_naming_its_position(rest: TestClient,
+                                                                       monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = spy_statements(monkeypatch)
+    seal_database(monkeypatch)
+    body = json.dumps({"sql": HIRED_AFTER, "parameters": ["__inf__"]}).replace('"__inf__"', "1e400")
+    response = rest.post("/sql", content=body, headers={"content-type": "application/json"})
+    assert response.status_code == 422, response.text
+    assert "parameter 1" in response.text.lower()
+    assert calls == []
+
 # --------------------------------------------------------------------------- #
 # The Python client
 # --------------------------------------------------------------------------- #

@@ -23,7 +23,7 @@ Every surface runs a statement through it:
 |---|---|
 | Python engine | `engine.execute_slayer_sql(...)` |
 | Python client | `client.execute_slayer_sql(...)` and `execute_slayer_sql_sync`, over a storage or a server's URL ([Python client](../reference/python-client.md)) |
-| REST | `POST /sql` with `{"sql": ..., "parameters": [...], "variables": {...}, "data_source": ..., "dry_run": ..., "explain": ...}` and `?conformance=` ([REST API](../reference/rest-api.md#post-sql)) |
+| REST | `POST /sql` with `{"sql": ..., "parameters": [...], "variables": {...}, "data_source": ..., "dry_run": ..., "explain": ...}` and `?conformance=` ([REST API](../reference/rest-api.md#slayer-sql)) |
 | MCP | the `query` tool's `sql` argument, instead of `query`, with `parameters` and `data_source` ([MCP](../reference/mcp.md)) |
 | CLI | `slayer query --sql "<statement>"`, `--sql @file` or `--sql -`, with `--parameters` and `--data-source` ([CLI](../reference/cli.md)) |
 | SQL API, Flight SQL | every data statement ([SQL API](pg-facade.md), [Flight SQL](flight-sql.md)) |
@@ -32,7 +32,7 @@ Over JSON (REST, MCP, the CLI's `--parameters`, the remote client) a positional 
 boolean or `null`, or a typed value `{"type": "date" | "time" | "timestamp" | "timestamptz" | "decimal", "value":
 "<text>"}`: an ISO date, an ISO time or timestamp without a zone, an ISO timestamp with its zone offset, or a decimal's
 exact text. A JSON string always binds as text. The remote client writes each `date`, `time`, `datetime` and `Decimal`
-as its typed value.
+as its typed value, and refuses a `time` with a zone offset.
 
 ## Positional placeholders
 

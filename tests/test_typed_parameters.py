@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import datetime
+import sys
 from decimal import Decimal
 from typing import Any
 
@@ -125,3 +126,12 @@ def test_the_writer_refuses_a_zoned_time() -> None:
     with pytest.raises(SlayerError) as raised:
         write(values)
     assert "parameter 2" in str(raised.value).lower(), raised.value
+
+
+def test_a_value_nested_past_the_recursion_limit_is_refused_naming_its_position() -> None:
+    nested: list[Any] = []
+    for _ in range(sys.getrecursionlimit() + 100):
+        nested = [nested]
+    with pytest.raises(SlayerError) as raised:
+        read([nested])
+    assert "parameter 1: a JSON array" in str(raised.value), raised.value

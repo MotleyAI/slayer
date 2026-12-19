@@ -141,7 +141,7 @@ slayer query monthly_revenue --variables region=US --variables threshold=100
 slayer query @query.json --variables-json '{"region": "US"}'
 
 # A SLayer SQL statement: inline, from a file, or from standard input
-slayer query --sql "SELECT status, count(*) AS n FROM orders WHERE ordered_at >= $1 GROUP BY status" \
+slayer query --sql 'SELECT status, count(*) AS n FROM orders WHERE ordered_at >= $1 GROUP BY status' \
     --parameters '[{"type": "date", "value": "2024-01-01"}]'
 slayer query --sql @statement.sql
 cat statement.sql | slayer query --sql -

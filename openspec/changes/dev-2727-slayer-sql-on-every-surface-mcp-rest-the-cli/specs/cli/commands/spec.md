@@ -18,11 +18,11 @@ output takes; a dry run SHALL print the generated SQL.
 - **THEN** each prints the columns `deptno` and `s` and the three department rows
 
 #### Scenario: Parameters, variables and a datasource
-- **WHEN** `slayer query --sql "SELECT AGG(emp_count) AS n FROM emp WHERE deptno = $1 AND sal > {s}" --parameters '[10]' --variables s=1500 --data-source <ds>` runs, `<ds>` the datasource of `scott_model`, in a catalog where a second datasource also has a dataset `emp`
+- **WHEN** `slayer query --sql 'SELECT AGG(emp_count) AS n FROM emp WHERE deptno = $1 AND sal > {s}' --parameters '[10]' --variables s=1500 --data-source <ds>` runs, `<ds>` the datasource of `scott_model`, in a catalog where a second datasource also has a dataset `emp`
 - **THEN** it prints `n` = `2`, and without `--data-source` it fails naming both datasets
 
 #### Scenario: A typed parameter
-- **WHEN** `slayer query --sql "SELECT AGG(emp_count) AS n FROM scott_model.emp WHERE hiredate > $1" --parameters '[{"type": "date", "value": "1981-06-01"}]'` runs
+- **WHEN** `slayer query --sql 'SELECT AGG(emp_count) AS n FROM scott_model.emp WHERE hiredate > $1' --parameters '[{"type": "date", "value": "1981-06-01"}]'` runs
 - **THEN** it prints `n` = `9`
 
 #### Scenario: Both or neither form is refused

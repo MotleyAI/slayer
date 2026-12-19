@@ -32,7 +32,7 @@ generated SQL on a dry run or explain), and a failure SHALL take `POST /query`'s
 
 #### Scenario: A database failure
 - **WHEN** a statement is posted to `/sql` and its database is unreachable
-- **THEN** the response is 502 with `{"error": "database_error", "kind": "unavailable"}`, as `POST /query` answers
+- **THEN** the response is 502 with `{"detail": {"error": "database_error", "kind": "unavailable"}}`, as `POST /query` answers
 
 ### Requirement: Positional values cross JSON as scalars or typed values
 On every JSON surface — REST, MCP, the CLI's `--parameters` and the remote client — a positional value SHALL be a JSON

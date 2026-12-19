@@ -39,7 +39,7 @@ carve_outs:
   - {name: UnsafeJoinInputError, file: slayer/core/errors.py, reason: "deprecated twin until 3.0"}
   - {name: column, file: slayer/core/errors.py, reason: "session-policy (RLS) name: physical column and SQL JOIN carve-out"}
   - {name: SemanticModelsUnsupportedError, file: slayer/core/errors.py, reason: "Ossie's semantic model (the document)"}
-  - {name: _join, file: slayer/core/format.py, reason: "string join, not a relationship"}
+  - {name: _join, file: slayer/core/value_codec.py, reason: "string join, not a relationship"}
   - {name: join_conditional_branch_types, file: slayer/core/keys.py, reason: "type-lattice join, not a relationship"}
   - {name: SOURCE_MEASURE_AGG, file: slayer/core/keys.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
   - {name: SourceMeasureKey, file: slayer/core/keys.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}

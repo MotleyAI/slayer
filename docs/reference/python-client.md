@@ -92,7 +92,8 @@ client.query_sync({
 `execute_slayer_sql(text, variables=None, *, parameters=None, dry_run=False, explain=False, data_source=None,
 conformance="slayer")` runs a [SLayer SQL](../interfaces/slayer-sql.md) statement, and `execute_slayer_sql_sync` is its
 twin. A client over a storage calls the engine; a client over a URL posts the statement to `POST /sql`, writing each
-`date`, `time`, `datetime` and `Decimal` parameter as its typed value, so both return the same response.
+`date`, `time`, `datetime` and `Decimal` parameter as its typed value (a `time` with a zone offset is refused), so both
+return the same response.
 
 ```python
 import datetime

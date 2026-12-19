@@ -710,7 +710,7 @@ examples:
   slayer query '{"dimensions": ["customers.region"], "metrics": ["orders.total_revenue"]}' --conformance ossie
 
   # Run a SLayer SQL statement, its positional placeholders bound to --parameters
-  slayer query --sql "SELECT deptno, AGG(sum_sal) AS s FROM scott_model.emp WHERE deptno = $1 GROUP BY deptno" \
+  slayer query --sql 'SELECT deptno, AGG(sum_sal) AS s FROM scott_model.emp WHERE deptno = $1 GROUP BY deptno' \
       --parameters '[10]'
 
   # A statement from a file, or from standard input

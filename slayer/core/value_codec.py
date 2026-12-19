@@ -303,6 +303,15 @@ def _typed_value(kind: str, text: str) -> object:
 _TYPED_READERS = ("date", "time", "timestamp", "timestamptz", "decimal")
 
 
+def _shape(value: object) -> str:
+    """What an invalid positional value is, without reading inside it."""
+    if isinstance(value, list):
+        return "a JSON array"
+    if isinstance(value, dict):
+        return f"an object with keys {sorted(str(key) for key in value)}"
+    return f"a {type(value).__name__}"
+
+
 def _parameter(position: int, value: object) -> object:
     if isinstance(value, float) and not math.isfinite(value):
         raise errors.SlayerSqlParameterError(reason=f"parameter {position}: {value!r} is no JSON number")
@@ -310,7 +319,7 @@ def _parameter(position: int, value: object) -> object:
         return value
     if not isinstance(value, dict) or set(value) != _TYPED_KEYS:
         raise errors.SlayerSqlParameterError(reason=(
-            f"parameter {position}: {encode_json(value)} is no positional value; give a JSON string, number, boolean "
+            f"parameter {position}: {_shape(value)} is no positional value; give a JSON string, number, boolean "
             f"or null, or a typed value {{\"type\": …, \"value\": …}} with exactly those keys"))
     kind, text = value["type"], value["value"]
     if kind not in _TYPED_READERS:

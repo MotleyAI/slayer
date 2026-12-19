@@ -43,7 +43,7 @@ should take a statement wherever it takes a native query, through the one engine
   `database/execution`, `facade/discovery`, `facade/statements`, `lang/compliance-cases`, `lang/discovery`,
   `lang/measures`, `lang/relations`, `lang/set-operations`, `lang/statements`, `models/semantic-model-documents`,
   `models/stored-upgrade`, `ontologies/concept-queries`, `queries/expression-grammar`, `queries/identifier-case`,
-  `queries/population`, `queries/references`, `queries/result-order`, `queries/scalar-functions`,
+  `queries/references`, `queries/result-order`, `queries/scalar-functions`,
   `queries/time-zones`.
 
 ## Impact
