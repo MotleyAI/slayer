@@ -38,7 +38,7 @@ from slayer.facade.catalog import CATALOG_NAME, FacadeField, FacadeTable, Readin
 from slayer.facade.catalog_sql import executor_for, measure_type_name
 from slayer.facade.datatypes import datatype_to_jdbc
 from slayer.facade.rows import RowBatch
-from slayer.facade.statements import DEFAULT_CONFORMANCE, conformance_value
+from slayer.facade.statements import DEFAULT_CONFORMANCE, conformance_choice, deprecation_text
 from slayer.facade.translator import (
     DataStatement,
     InfoSchemaResult,
@@ -576,8 +576,15 @@ class FlightHandlers:
 
 
 def _conformance(value: str | None) -> str:
-    """The conformance a call's header selects; raises ``UnknownConformanceError`` naming the two values."""
-    return DEFAULT_CONFORMANCE if value is None else conformance_value(value)
+    """The conformance a call's header selects, a deprecated spelling logged; raises ``UnknownConformanceError``
+    naming ``slayer`` and ``ossie``."""
+    if value is None:
+        return DEFAULT_CONFORMANCE
+    choice = conformance_choice(value)
+    deprecated = deprecation_text(choice)
+    if deprecated is not None:
+        logger.warning("Flight SQL header x-slayer-conformance: %s", deprecated)
+    return choice.conformance.value
 
 
 # --- top-level dispatch -------------------------------------------------------

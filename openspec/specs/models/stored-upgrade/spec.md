@@ -1094,7 +1094,7 @@ A relationship `SLAYER` entry written before this change SHALL be matched agains
 
 #### Scenario: A released one-to-one entry
 - **WHEN** a document stored by 2.1 holds `orders_to_invoices` (`from: orders`, `to: invoices`) with a `SLAYER` entry declaring it `one_to_one` on `orders`
-- **THEN** it loads as a one-to-one relationship of `orders` with no load warning about the entry, one upgrade warning names the document, and under `ossie-l3` `invoices` reaches `orders` as well as `orders` reaches `invoices`
+- **THEN** it loads as a one-to-one relationship of `orders` with no load warning about the entry, one upgrade warning names the document, and under `ossie` `invoices` reaches `orders` as well as `orders` reaches `invoices`
 
 #### Scenario: A released flipped one-to-many entry
 - **WHEN** a document stored by 2.1 holds a relationship `from: orders`, `to: customers` whose `SLAYER` entry declares it `one_to_many` on `customers`

@@ -17,7 +17,7 @@ from tests._ossie_gate_fixtures import QUERY_DS, Placement, Table
 from tests._slayer_sql_fixtures import Backend
 from tests._slayer_sql_roundtrip import round_trip_problem
 from tests._slayer_sql_fixtures import (
-    COLUMN_ERROR, CONFORMANCES, MEASURE_ERROR, MODULE_LOOP, OSSIE_L2, OSSIE_L2_ERROR, assert_rows, refused,
+    COLUMN_ERROR, CONFORMANCES, MEASURE_ERROR, MODULE_LOOP, OSSIE, OSSIE_L2_ERROR, assert_rows, refused,
     result_rows, run, scott_engine, scott_fixtures,
 )
 
@@ -257,8 +257,8 @@ async def test_a_use_of_a_measure_with_no_meaning_is_refused(scott: SlayerQueryE
 
 
 # --------------------------------------------------------------------------- #
-# FILTER on a measure: its definition filtered under slayer, refused under ossie-l2
-# Spec: lang/conformance › The default conformance accepts every native expression; ossie-l2 accepts Layer 2 only.
+# FILTER on a measure: its definition filtered under slayer, refused under ossie
+# Spec: lang/conformance › The default conformance accepts every native expression; ossie accepts Layer 2 only.
 # --------------------------------------------------------------------------- #
 CLERK_AVG_PAY = [(10, 1300), (20, 950), (30, 950)]
 AVG_PAY = "WITH v AS (SELECT deptno, job, METRIC(AGG(sum_sal) / AGG(emp_count)) AS avg_pay FROM scott_model.emp) "
@@ -288,7 +288,7 @@ async def test_filter_on_a_measure_filters_its_definition(scott: SlayerQueryEngi
 @MODULE_LOOP
 @pytest.mark.parametrize("name", sorted(FILTERED_MEASURES))
 async def test_filter_on_a_measure_is_refused_under_ossie_l2(scott: SlayerQueryEngine, name: str) -> None:
-    refusal = await refused(scott, FILTERED_MEASURES[name][0], OSSIE_L2_ERROR, conformance=OSSIE_L2)
+    refusal = await refused(scott, FILTERED_MEASURES[name][0], OSSIE_L2_ERROR, conformance=OSSIE)
     named = ("filter", "sum_sal") if name == "a bare dataset measure" else ("filter",)  # R1 may name the bare measure
     assert any(n in refusal.construct.lower() for n in named), refusal.construct
     assert refusal.clause == "SELECT"

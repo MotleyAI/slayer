@@ -39,6 +39,7 @@ list them all with `inspect(entity_type="help")`:
 - `help:relationships` — dotted paths, choosing the root, joined aggregates,
   anti-joins.
 - `help:queries` — query shapes, stages, raw rows, variables, debugging.
+- `help:sql` — SLayer SQL statements as `sql`: variables, parameters, conformance.
 - `help:workflow` — method, filter literals, verifying a result, error decoder.
 - `help:datasets` — authoring datasets: fields, saved metrics, semantic models and
   model-scoped metrics, relationships, filters, query-backed datasets.

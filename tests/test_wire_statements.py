@@ -26,7 +26,7 @@ from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from slayer.pg_facade import protocol as proto
 from tests._dev2172_fixtures import FacadeStore, serve
 from tests._dev2243_fixtures import dataset, document_text, field
-from tests._slayer_sql_fixtures import OSSIE_L2, SLAYER, assert_rows, run, seal_database
+from tests._slayer_sql_fixtures import OSSIE, SLAYER, assert_rows, run, seal_database
 from tests._slayer_sql_shop import ORDERS
 from tests._usage_reporting_helpers import end_process, quiet_config, show, usage
 from tests._wire_fixtures import (
@@ -593,7 +593,7 @@ REFUSALS = {
     "an invalid setting": (f"SELECT deptno FROM {EMP} WITH (nope = 1)", SLAYER, "22023"),
     "a form not supported yet": (f"SELECT AVG(AGG(sum_sal)) FROM {EMP}", SLAYER, "0A000"),
     "a measure used with no meaning": (f"SELECT AGG(sal) FROM {EMP}", SLAYER, "42000"),
-    "a statement refused under ossie-l2": (f"SELECT deptno, sum_sal FROM {EMP}", OSSIE_L2, "42000"),
+    "a statement refused under ossie": (f"SELECT deptno, sum_sal FROM {EMP}", OSSIE, "42000"),
 }
 
 

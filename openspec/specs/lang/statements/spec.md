@@ -108,7 +108,7 @@ in double quotes there.
 ### Requirement: A form lowered by a later change is refused by name
 A statement holding an aggregate whose argument holds an aggregate or `AGG` call, save under `native_names`
 (`lang/extensions`), SHALL fail, under every conformance, with one typed error naming the construct as written and
-stating that SLayer SQL does not support it yet. Under `ossie-l2` a statement with no `FROM` that reads a dataset SHALL
+stating that SLayer SQL does not support it yet. Under `ossie` a statement with no `FROM` that reads a dataset SHALL
 fail the same way; under `slayer` it is a root-less query (`lang/extensions`). The refusal SHALL be raised before any
 database is read.
 
@@ -121,8 +121,8 @@ database is read.
 - **THEN** only the last fails, with the typed error naming its construct; the others run (`lang/grouping-sets`, `lang/set-operations`, `lang/subqueries`)
 
 #### Scenario: No FROM
-- **WHEN** `SELECT AGG(emp.emp_count) AS n` and `SELECT 1 AS n` run under `ossie-l2`, and under `slayer`
-- **THEN** under `ossie-l2` the first fails with the typed error naming the missing `FROM`, and under `slayer` it returns `n = 14`; the second returns the one row `(1)` under both
+- **WHEN** `SELECT AGG(emp.emp_count) AS n` and `SELECT 1 AS n` run under `ossie`, and under `slayer`
+- **THEN** under `ossie` the first fails with the typed error naming the missing `FROM`, and under `slayer` it returns `n = 14`; the second returns the one row `(1)` under both
 
 ### Requirement: A SELECT without FROM is one row
 A `SELECT` without `FROM` SHALL read no relation: its select items, each a constant expression, SHALL be evaluated
@@ -153,7 +153,7 @@ conformance; a statement run with a value missing SHALL fail with a typed error 
 database is read. `{name}` placeholders (`lang/conformance`) are unchanged and MAY stand in the same statement.
 
 #### Scenario: A bound statement
-- **WHEN** `SELECT ename FROM scott_model.emp WHERE deptno = $1 AND sal > $2 ORDER BY ename LIMIT $3` runs with the values `10`, `2000`, `1`, under `slayer` and under `ossie-l2`
+- **WHEN** `SELECT ename FROM scott_model.emp WHERE deptno = $1 AND sal > $2 ORDER BY ename LIMIT $3` runs with the values `10`, `2000`, `1`, under `slayer` and under `ossie`
 - **THEN** each returns `CLARK`
 
 #### Scenario: Question marks
@@ -185,7 +185,7 @@ format as `queries/date-functions` gives, the date parts `dow` and `epoch` as `q
 number times an interval added to or subtracted from a temporal value as `queries/date-functions` gives. A quoted
 identifier SHALL be read as a name whatever characters it holds (spaces, `:`, `(`, `)`, `$`, `*`), as the alias of a
 select item, a derived table or a CTE and as a reference to one, and SHALL never be read as an expression. Each SHALL
-be accepted under `ossie-l2` only where `lang/conformance` accepts the form it is read as.
+be accepted under `ossie` only where `lang/conformance` accepts the form it is read as.
 
 #### Scenario: A zoned literal
 - **WHEN** `SELECT COUNT(*) AS n FROM scott_model.emp WHERE hiredate >= timestamp with time zone '1981-06-01 00:00:00Z'` runs

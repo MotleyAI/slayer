@@ -68,8 +68,8 @@ async def test_unknown_conformance_on_the_engine(tmp_path: Path) -> None:
     storage = await prepare_store(tmp_path)
     async with owned_query_engine(storage=storage) as engine:
         with pytest.raises(ValueError, match="slayer") as raised:
-            await engine.execute({"no_such_part": 1}, conformance="ossie")
-    assert "ossie-l3" in str(raised.value)
+            await engine.execute({"no_such_part": 1}, conformance="strict")
+    assert "'ossie'" in str(raised.value)
     assert not issubclass(type(raised.value), ossie_query_error())
 
 
@@ -85,8 +85,8 @@ async def test_embedded_client_async(tmp_path: Path) -> None:
     assert await client.sql(ADMITTED, conformance=STRICT)
     with pytest.raises(ossie_query_error()):
         await client.explain(LIMITED, conformance=STRICT)
-    with pytest.raises(ValueError, match="ossie-l3"):
-        await client.query(ADMITTED, conformance="ossie")
+    with pytest.raises(ValueError, match="'ossie'"):
+        await client.query(ADMITTED, conformance="strict")
 
 
 def test_embedded_client_sync(tmp_path: Path) -> None:
@@ -113,8 +113,8 @@ async def test_unknown_conformance_on_the_embedded_client(tmp_path: Path, method
     client = SlayerClient(storage=await prepare_store(tmp_path))
     run = getattr(client, method)
     with pytest.raises(ValueError, match="slayer") as raised:
-        await run(UNREADABLE, conformance="ossie")
-    assert "ossie-l3" in str(raised.value)
+        await run(UNREADABLE, conformance="strict")
+    assert "'ossie'" in str(raised.value)
 
 
 @pytest.mark.parametrize("method", CLIENT_METHODS)
@@ -122,8 +122,8 @@ def test_unknown_conformance_on_the_embedded_sync_client(tmp_path: Path, method:
     client = SlayerClient(storage=asyncio.run(prepare_store(tmp_path)))
     run = getattr(client, f"{method}_sync")
     with pytest.raises(ValueError, match="slayer") as raised:
-        run(UNREADABLE, conformance="ossie")
-    assert "ossie-l3" in str(raised.value)
+        run(UNREADABLE, conformance="strict")
+    assert "'ossie'" in str(raised.value)
 
 
 # --------------------------------------------------------------------------- #
@@ -186,9 +186,9 @@ def test_rest_strict_reads_execution_flags_as_validated(rest: TestClient) -> Non
 
 
 def test_rest_unknown_conformance(rest: TestClient) -> None:
-    response = rest.post("/query", params={"conformance": "ossie"}, json=ADMITTED)
+    response = rest.post("/query", params={"conformance": "strict"}, json=ADMITTED)
     assert 400 <= response.status_code < 500
-    assert "ossie-l3" in response.text
+    assert "'ossie'" in response.text
     assert "slayer" in response.text
 
 
@@ -255,9 +255,9 @@ async def test_unknown_conformance_on_the_remote_client(tmp_path: Path, monkeypa
     client = SlayerClient(url="http://testserver")
     run, run_sync = getattr(client, method), getattr(client, f"{method}_sync")
     with pytest.raises(Exception) as raised:  # noqa: PT011 — refused locally or by the server; never judged
-        await run(UNREADABLE, conformance="ossie")
+        await run(UNREADABLE, conformance="strict")
     with pytest.raises(Exception) as raised_sync:  # noqa: PT011
-        await asyncio.to_thread(run_sync, UNREADABLE, conformance="ossie")
+        await asyncio.to_thread(run_sync, UNREADABLE, conformance="strict")
     for exc in (raised.value, raised_sync.value):
         assert not issubclass(type(exc), (TypeError, ossie_query_error()))
 
@@ -329,7 +329,7 @@ async def test_mcp_reaches_the_same_binding(tmp_path: Path) -> None:
     data = out["data"] if isinstance(out, dict) else out
     assert [list(row) for row in data] == [["customers.region", "orders.total_revenue"]] * len(data)
     with pytest.raises(ToolError):
-        await _mcp_text(server, query=ADMITTED, conformance="ossie")
+        await _mcp_text(server, query=ADMITTED, conformance="strict")
 
 
 # --------------------------------------------------------------------------- #
@@ -374,15 +374,15 @@ def test_cli_default_conformance_keeps_native_keys(tmp_path: Path) -> None:
 
 
 def test_cli_refuses_an_unknown_conformance(tmp_path: Path) -> None:
-    result = _cli(tmp_path, ADMITTED, "--conformance", "ossie")
+    result = _cli(tmp_path, ADMITTED, "--conformance", "strict")
     assert result.returncode == 2
-    assert "ossie-l3" in result.stderr
+    assert "ossie" in result.stderr
 
 
 def test_rest_names_the_conformances_before_judging_the_body(rest: TestClient) -> None:
-    response = rest.post("/query", params={"conformance": "ossie"}, json={"metrics": 123})
+    response = rest.post("/query", params={"conformance": "strict"}, json={"metrics": 123})
     assert response.status_code == 400
-    assert "ossie-l3" in response.text
+    assert "'ossie'" in response.text
     assert "slayer" in response.text
 
 
