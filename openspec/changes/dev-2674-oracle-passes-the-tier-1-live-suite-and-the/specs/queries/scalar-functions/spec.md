@@ -77,12 +77,12 @@ Each dialect SHALL run a portable library function — the string, math, `greate
 
 ### Requirement: Oracle has no empty string
 
-Oracle stores and computes no empty text value: it reads `''` as NULL. On Oracle a `''` input SHALL be NULL, and a function or operator whose Postgres value is `''` SHALL yield NULL; every other value SHALL be the value Postgres returns for the same inputs, each `''` input read as NULL. `||` SHALL yield NULL when either operand is NULL, `concat` and `concat_ws` SHALL skip NULL arguments, and comparisons with `''` SHALL follow NULL's three-valued logic. `docs/database-support.md` SHALL state this rule.
+Oracle stores and computes no empty text value: it reads `''` as NULL. On Oracle a `''` input SHALL be NULL, and a function or operator whose Postgres value is `''` SHALL yield NULL; every other value SHALL be the value Postgres returns for the same inputs, each `''` input read as NULL. `||` and `concat` SHALL yield NULL when any operand is NULL, and `concat_ws` SHALL skip NULL arguments, and comparisons with `''` SHALL follow NULL's three-valued logic. `docs/database-support.md` SHALL state this rule.
 
 #### Scenario: Concatenation
 
 - **WHEN** dimensions are `'a' || NULL`, `concat('a', NULL, 'b')` and `concat_ws('-', 'a', NULL, 'b')` on Oracle
-- **THEN** they yield NULL, `'ab'` and `'a-b'`, as on Postgres
+- **THEN** they yield NULL, NULL and `'a-b'`, as on every Tier-1 database
 
 #### Scenario: An empty result is NULL
 

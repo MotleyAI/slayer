@@ -67,8 +67,8 @@ change; no new package; every touched spec is an existing capability.
      the value, through the decoding MySQL's durations use. (codex)
 6. **Empty string: `''` is NULL both ways; every other value is Postgres's.** (user) The engine holds no `''`.
    Alternative: refuse every function that can yield `''` (rejected: most of the text library refused for an
-   answer the database cannot represent). `||` gets a NULL-propagating wrap (Oracle's own `||` skips NULLs);
-   `concat` and `concat_ws` skip NULLs as on Postgres. (codex: corrected `concat` vs `||`.) The live checks and the
+   answer the database cannot represent). `||` and `concat` get a NULL-propagating wrap (Oracle's own `||` skips NULLs):
+   SLayer's `concat` is `||` on every Tier-1 database. `concat_ws` skips NULLs. The live checks and the
    Ossie gate compare an expected `''` text cell equal to NULL on Oracle only. (default)
 7. **The portable library, all of it.** (default; the issue's "refusal becomes a translation")
    - `TRY_CAST` is `CAST(… DEFAULT NULL ON CONVERSION ERROR)`, except integer-family targets, which follow

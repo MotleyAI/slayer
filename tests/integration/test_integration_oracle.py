@@ -1534,7 +1534,7 @@ class TestOracleText:
     async def test_concatenation(self, _oracle_texts) -> None:
         """Spec: Oracle has no empty string › Concatenation."""
         got = await _text_values(_oracle_texts, "'a' || NULL", "concat('a', NULL, 'b')", "concat_ws('-', 'a', NULL, 'b')")
-        assert got[1] == (None, "ab", "a-b")
+        assert got[1] == (None, None, "a-b")
 
     async def test_an_empty_result_is_null(self, _oracle_texts) -> None:
         """Spec: Oracle has no empty string › An empty result is NULL."""
