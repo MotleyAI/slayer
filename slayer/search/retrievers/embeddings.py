@@ -12,6 +12,8 @@ import hashlib
 import logging
 from collections.abc import Sequence
 
+from pydantic import BaseModel
+
 from slayer.core.models import SlayerDataset
 from slayer.embeddings import client as embedding_client
 from slayer.embeddings.client import current_model, embed_batch
@@ -21,6 +23,8 @@ from slayer.memories.models import Memory
 from slayer.memories.resolver import canonical_id_rooted_at
 from slayer.ontology.use import Annotations
 from slayer.search.concepts import concept_annotations
+from slayer.help import HELP_KIND
+from slayer.search.help_embeddings import help_vectors
 from slayer.search.index import Corpus
 from slayer.search.render import (
     collect_dataset_entity_pairs,
@@ -95,8 +99,16 @@ def _filter_embedding_corpus_by_datasource(
     ]
 
 
+class _Vector(BaseModel):
+    """One ranked document's vector: a stored embedding row, or a help topic's cached vector."""
+
+    canonical_id: str
+    kind: str
+    embedding: list[float]
+
+
 def _rank_embedding_kind(
-    *, rows, normalised_query, np, normalise_matrix, top_k_cosine,
+    *, rows: list[_Vector], normalised_query, np, normalise_matrix, top_k_cosine,
 ) -> list[str]:
     """Rank one kind of embedding rows by cosine similarity to the
     pre-normalised query vector. Returns the rows' ``canonical_id``
@@ -232,12 +244,8 @@ class EmbeddingRetriever(Retriever):
         # Drop sidecar rows that don't correspond to anything in the
         # live tantivy corpus.
         live_canonicals = corpus.canonical_to_kind.keys()
-        rows = [r for r in rows if r.canonical_id in live_canonicals]
-        if not rows:
-            return RetrievalResult(warnings=[
-                f"embedding channel skipped: no embedding rows for model "
-                f"{self._model_name!r}. Run `slayer ingest` to populate.",
-            ])
+        vectors = [_Vector(canonical_id=r.canonical_id, kind=r.entity_kind, embedding=r.embedding)
+                   for r in rows if r.canonical_id in live_canonicals]
 
         if np is None:
             # Same packaging gap as the is_available() check above, reached by
@@ -248,44 +256,47 @@ class EmbeddingRetriever(Retriever):
             )
             return RetrievalResult()
 
+        warnings: list[str] = []
+        no_rows = (f"embedding channel skipped: no embedding rows for model {self._model_name!r}. Run `slayer ingest` "
+                   f"to populate.")
+        help_items = [(c, corpus.canonical_to_text[c]) for c, k in corpus.canonical_to_kind.items() if k == HELP_KIND]
+        if not vectors and not help_items:
+            return RetrievalResult(warnings=[no_rows])
+
         query_vec = await self.embed_question(question or "")
         if query_vec is None:
+            return RetrievalResult(warnings=["embedding channel skipped: query embedding failed."])
+        if help_items:
+            # Help vectors are sized to the query, so a stale cached one is embedded again.
+            found, warnings = await help_vectors(
+                help_items, embedding_model=self._model_name, writable=self._storage.opened_read_only() is None,
+                dimension=len(query_vec))
+            vectors += [_Vector(canonical_id=c, kind=HELP_KIND, embedding=found[c]) for c, _ in help_items if c in found]
+        if not vectors:
+            return RetrievalResult(warnings=[*warnings, no_rows])
+        if len(vectors[0].embedding) != len(query_vec):
             return RetrievalResult(warnings=[
-                "embedding channel skipped: query embedding failed.",
-            ])
-        if len(rows[0].embedding) != len(query_vec):
-            return RetrievalResult(warnings=[
+                *warnings,
                 f"embedding channel skipped: dim mismatch "
-                f"(query={len(query_vec)}, corpus={len(rows[0].embedding)}). "
+                f"(query={len(query_vec)}, corpus={len(vectors[0].embedding)}). "
                 f"Re-run `slayer ingest` to refresh embeddings against "
                 f"the current model.",
             ])
 
-        memory_rows = [r for r in rows if r.entity_kind == "memory"]
-        entity_rows = [r for r in rows if r.entity_kind != "memory"]
         normalised_query = normalise(query_vec)
-        ranked_memory_canonicals = _rank_embedding_kind(
-            rows=memory_rows,
+        ranked = _rank_embedding_kind(
+            rows=vectors,
             normalised_query=normalised_query,
             np=np,
             normalise_matrix=normalise_matrix,
             top_k_cosine=top_k_cosine,
         )
-        memory_ranking: list[str] = []
-        for canonical in ranked_memory_canonicals:
-            memory_id = _memory_id_from_canonical(canonical)
-            if memory_id is not None:
-                memory_ranking.append(memory_id)
-        entity_ranking = _rank_embedding_kind(
-            rows=entity_rows,
-            normalised_query=normalised_query,
-            np=np,
-            normalise_matrix=normalise_matrix,
-            top_k_cosine=top_k_cosine,
-        )
+        memory_ranking = [m for c in ranked if (m := _memory_id_from_canonical(c)) is not None]
         return RetrievalResult(
             memory_ranking=memory_ranking,
-            entity_ranking=entity_ranking,
+            entity_ranking=[c for c in ranked if not c.startswith(_MEMORY_PREFIX)],
+            ranking=[c for c in ranked if not c.startswith(_MEMORY_PREFIX) or _memory_id_from_canonical(c)],
+            warnings=warnings,
         )
 
     # ------------------------------------------------------------------

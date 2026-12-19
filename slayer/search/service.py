@@ -1,21 +1,24 @@
 """SearchService: facade over the registered retrievers, RRF-fused into one flat hit list.
 
-A search validates inputs, resolves entities leniently (failures warn), applies the optional
-``cypher_filter`` allowlist to every channel before the ``max_results`` cap, surfaces user-named
-entities as themselves, fans out to retrievers in parallel and refreshes surfaced field samples.
-Retriever rankings are never truncated, so changing ``max_results`` never reorders hits. Writes fan
-out to every retriever with failures isolated as warnings; deletes stay with ``StorageBackend``.
+A search validates inputs, resolves entities leniently (failures warn), keeps only the hits of the ``kinds`` in force
+(and of the deprecated ``cypher_filter``) before the ``max_results`` cap, surfaces user-named entities as themselves,
+fans out to retrievers in parallel and refreshes surfaced field samples. Each retriever's one ranking over every kind
+is fused (``unified``), or its memory and entity rankings apart (``per_kind``). Retriever rankings are never
+truncated, so changing ``max_results`` never reorders hits. Writes fan out to every retriever with failures isolated
+as warnings; deletes stay with ``StorageBackend``.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
+import os
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 
 from pydantic import BaseModel, Field
 
+from slayer.core.deprecation import deprecated_input
 from slayer.core.document_text import parse_document_text
 from slayer.core.errors import (
     AmbiguousDatasetError, EntityResolutionError, OssieDocumentInvalidError, UnreadableDocumentError,
@@ -24,8 +27,11 @@ from slayer.core.models import SlayerDataset, listed
 from slayer.core.query import SlayerQuery
 from slayer.core.syntax import entity_segments
 from slayer.core.names import entity_reference
+from slayer.core.vocabulary import ENTITY_KINDS, respelled_token
+from slayer.core.warnings import DeprecatedInputWarning
 from slayer.engine.profiling import ensure_samples_fresh, refresh_table_backed_dataset_sampled
 from slayer.engine.query_engine import SlayerQueryEngine
+from slayer.help import HELP_KIND, HELP_PREFIX, HelpCatalog, HelpTopic, default_catalog
 from slayer.memories.models import MEMORY_CANONICAL_PREFIX as _MEMORY_PREFIX
 from slayer.memories.models import Memory
 from slayer.memories.resolver import (
@@ -36,7 +42,7 @@ from slayer.memories.resolver import (
 from slayer.search import graph as _search_graph
 from slayer.ontology.use import Annotations
 from slayer.search.concepts import CONCEPT_PREFIX, concept_annotations, concept_matches
-from slayer.search.cypher_labels import renamed_labels
+from slayer.search.cypher_labels import graph_labels, renamed_labels
 from slayer.search.cypher_naive import parse_naive_label_filter as _parse_naive_cypher
 from slayer.search.index import Corpus, build_in_memory_corpus
 from slayer.core.ossie_content import ai_instructions
@@ -68,14 +74,69 @@ logger = logging.getLogger(__name__)
 
 _RRF_K = 60
 
+#: The kinds of hit ``kinds`` selects; unset, every kind but ``help``.
+SEARCH_KINDS: tuple[str, ...] = (
+    "datasource", "dataset", "field", "metric", "aggregation", "semantic_model", "memory", HELP_KIND,
+)
+DEFAULT_KINDS: frozenset[str] = frozenset(SEARCH_KINDS) - {HELP_KIND}
+SEARCH_FUSION_ENV = "SLAYER_SEARCH_FUSION"
+FUSION_METHODS: tuple[str, ...] = ("unified", "per_kind")
+_MEMORY_KIND = "memory"
+
+
+def fusion_method(fusion: str | None) -> str:
+    """``fusion``, else ``SLAYER_SEARCH_FUSION`` (unset or empty: ``unified``); any other method is refused."""
+    if fusion is None:
+        value = os.environ.get(SEARCH_FUSION_ENV, "").strip()
+        if value and value not in FUSION_METHODS:
+            raise ValueError(f"{SEARCH_FUSION_ENV}={value!r} is not a search fusion method; use one of: "
+                             f"{', '.join(FUSION_METHODS)}.")
+        return value or "unified"
+    if fusion not in FUSION_METHODS:
+        raise ValueError(f"unknown search fusion method {fusion!r}; use one of: {', '.join(FUSION_METHODS)}.")
+    return fusion
+
+
+def cypher_filter_deprecation(*, emit: bool = True) -> DeprecatedInputWarning:
+    """The deprecation of ``cypher_filter`` in favour of ``kinds``; reported as a warning unless ``emit`` is off."""
+    return deprecated_input("cypher_filter", "kinds", removal="3.0", emit=emit)
+
+
+def kinds_in_force(kinds: Sequence[str] | None, *, warnings: list[str]) -> frozenset[str]:
+    """The kinds a search returns; pre-2.0 kind names convert with a warning, unknown ones are refused."""
+    if kinds is None:
+        return DEFAULT_KINDS
+    valid = f"valid kinds: {', '.join(SEARCH_KINDS)}"
+    if isinstance(kinds, str) or not kinds or not all(isinstance(k, str) for k in kinds):
+        raise ValueError(f"kinds must be a non-empty list of kinds; {valid}.")
+    renamed: list[DeprecatedInputWarning] = []
+    out = [respelled_token(k.strip(), ENTITY_KINDS, renamed) for k in kinds]
+    unknown = [k for k in out if k not in SEARCH_KINDS]
+    if unknown:
+        raise ValueError(f"unknown search kind(s): {', '.join(unknown)}; {valid}.")
+    warnings.extend(r.human_message() for r in renamed)
+    return frozenset(out)
+
+
+def _help_hit(*, topic: HelpTopic, score: float, compact: bool) -> SearchHit:
+    return SearchHit(kind=HELP_KIND, id=topic.reference, score=score, text="" if compact else topic.body,
+                     description=topic.description)
+
+
+def _help_pairs(catalog: HelpCatalog) -> list[RenderedEntity]:
+    """The catalog's topics as corpus documents: description and body searched together."""
+    return [RenderedEntity(canonical_id=t.reference, kind=HELP_KIND, text=f"{t.description}\n\n{t.body}",
+                           description=t.description) for t in catalog.topics]
+
 
 # --- Hit & response models ---
 
 
 class SearchHit(BaseModel):
     """A unified search result. ``kind`` is ``"memory"`` for
-    memories, or the entity kind string (``"datasource"``, ``"dataset"``,
-    ``"field"``, ``"metric"``, ``"aggregation"``) for entity hits.
+    memories, ``"help"`` for help topics (``id`` ``help:<topic>``), or the entity kind string
+    (``"datasource"``, ``"dataset"``, ``"field"``, ``"metric"``, ``"aggregation"``,
+    ``"semantic_model"``) for entity hits.
 
     ``id`` is the raw storage id for memories (suitable for
     ``forget_memory(id=hit.id)``) and the canonical entity string for
@@ -288,17 +349,19 @@ def _build_hit_from_fused_key(
     named_entities: dict[str, LookupFound] | None,
     valid_canonicals: set | None,
     candidate_ids: frozenset[str] | None,
-    kind_filter: set[str] | None,
+    kinds: frozenset[str],
+    catalog: HelpCatalog,
     compact: bool = True,
 ) -> SearchHit | None:
-    """Build one SearchHit from a fused key, or ``None`` when the cypher_filter allowlists exclude it."""
+    """Build one SearchHit from a fused key, or ``None`` when ``kinds`` or the cypher_filter allowlist exclude it."""
+    if key.startswith(HELP_PREFIX):
+        topic = catalog.get(key) if HELP_KIND in kinds else None
+        return _help_hit(topic=topic, score=score, compact=compact) if topic is not None else None
+    if candidate_ids is not None and key not in candidate_ids:
+        return None
     if key.startswith(_MEMORY_PREFIX):
         memory_id = key[len(_MEMORY_PREFIX):]
-        if candidate_ids is not None and key not in candidate_ids:
-            return None
-        if kind_filter is not None and "memory" not in kind_filter:
-            return None
-        mem = memory_by_id.get(memory_id)
+        mem = memory_by_id.get(memory_id) if _MEMORY_KIND in kinds else None
         if mem is None:
             return None
         return _build_memory_hit(
@@ -310,16 +373,12 @@ def _build_hit_from_fused_key(
             valid_canonicals=valid_canonicals,
             compact=compact,
         )
-    if candidate_ids is not None and key not in candidate_ids:
-        return None
     resolved = _resolve_entity_hit(
         canonical=key,
         corpus=corpus,
         named_entities=named_entities,
     )
-    if resolved is None:
-        return None
-    if kind_filter is not None and resolved.kind not in kind_filter:
+    if resolved is None or resolved.kind not in kinds:
         return None
     return SearchHit(
         id=key,
@@ -331,32 +390,39 @@ def _build_hit_from_fused_key(
     )
 
 
+def _fused_rankings(*, named: list[str], results: list[RetrievalResult], method: str) -> list[list[str]]:
+    """The rankings fusion merges: the named entities', then each retriever's one ranking (``unified``, when it gives
+    one) or its memory and entity rankings apart (``per_kind``)."""
+    out = [named]
+    for result in results:
+        if method == "unified" and result.ranking:
+            out.append(result.ranking)
+        else:
+            out += [[f"{_MEMORY_PREFIX}{m}" for m in result.memory_ranking], result.entity_ranking]
+    return [r for r in out if r]
+
+
 def _fuse_all_hits(
     *,
-    memory_rankings: list[list[str]],
-    entity_rankings: list[list[str]],
+    rankings: list[list[str]],
     memory_by_id: dict,
     text_by_id: dict[str, str],
     canonical_input_entities: list[str],
     corpus: Corpus | None,
     named_entities: dict[str, LookupFound] | None,
     max_results: int,
+    kinds: frozenset[str],
+    catalog: HelpCatalog,
     valid_canonicals: set | None = None,
     candidate_ids: frozenset[str] | None = None,
-    kind_filter: set[str] | None = None,
     compact: bool = True,
 ) -> list[SearchHit]:
-    """RRF-fuse memory and entity rankings into one flat list.
+    """RRF-fuse ``rankings`` (memories as ``memory:<id>``) into one flat list; equal scores keep the order of
+    ``rankings``.
 
     Allowlists apply before the ``max_results`` cap, so the cap counts surviving hits only.
     """
-    prefixed_memory_rankings = [
-        [f"{_MEMORY_PREFIX}{mid}" for mid in ranking]
-        for ranking in memory_rankings
-    ]
-    all_rankings = prefixed_memory_rankings + entity_rankings
-    non_empty = [r for r in all_rankings if r]
-    fused = rrf_fuse(rankings=non_empty, k=_RRF_K) if non_empty else {}
+    fused = rrf_fuse(rankings=rankings, k=_RRF_K) if rankings else {}
     fused_sorted = sorted(fused.items(), key=lambda kv: kv[1], reverse=True)
 
     results: list[SearchHit] = []
@@ -371,7 +437,8 @@ def _fuse_all_hits(
             named_entities=named_entities,
             valid_canonicals=valid_canonicals,
             candidate_ids=candidate_ids,
-            kind_filter=kind_filter,
+            kinds=kinds,
+            catalog=catalog,
             compact=compact,
         )
         if hit is not None:
@@ -505,6 +572,26 @@ async def _lookup_named_entity(
     )
 
 
+def _named_help_dropped(canonical: str, *, datasource: str | None, cypher_filtered: bool) -> str | None:
+    """Why the named help topic ``canonical`` is not returned; ``None`` when the cypher_filter warning covers it."""
+    if datasource is not None:
+        return f"entity {canonical!r} is a help topic, which belongs to no datasource; dropped."
+    if cypher_filtered:
+        return None
+    return f"entity {canonical!r} is a help topic, not among the kinds searched; add 'help' to kinds to return it."
+
+
+def _named_entity_dropped(canonical: str, *, result: LookupResult, kinds: frozenset[str]) -> str:
+    """Why the named entity ``canonical``, looked up as ``result``, is not returned."""
+    if isinstance(result, LookupHidden):
+        return (f"entity {canonical!r} is on a hidden {result.reason.removeprefix('hidden ')}; "
+                f"dropped from entities bucket.")
+    if isinstance(result, LookupMissing):
+        return f"entity {canonical!r} resolved but is no longer present in storage; dropped from entities bucket."
+    return (f"entity {canonical!r} is a {result.kind}, not among the kinds searched ({', '.join(sorted(kinds))}); "
+            f"dropped.")
+
+
 # --- Field-hit refresh helpers ---
 
 
@@ -538,10 +625,15 @@ class SearchService:
         storage: StorageBackend,
         engine: SlayerQueryEngine | None = None,
         retrievers: list[Retriever] | None = None,
+        help_catalog: HelpCatalog | None = None,
+        fusion: str | None = None,
     ) -> None:
-        """``engine`` is optional; without one the post-fusion field-hit refresh is a no-op."""
+        """``engine`` is optional; without one the post-fusion field-hit refresh is a no-op. ``help_catalog`` defaults
+        to the process default; ``fusion`` to ``SLAYER_SEARCH_FUSION``."""
         self._storage = storage
         self._engine = engine
+        self._help_catalog = help_catalog
+        self._fusion = fusion_method(fusion)
         self._retrievers: list[Retriever] = (
             list(retrievers) if retrievers is not None
             else self._default_retrievers(storage)
@@ -558,6 +650,10 @@ class SearchService:
     @property
     def retrievers(self) -> list[Retriever]:
         return self._retrievers
+
+    @property
+    def help_catalog(self) -> HelpCatalog:
+        return self._help_catalog or default_catalog()
 
     async def _refresh_stale_field_hits(
         self,
@@ -641,13 +737,15 @@ class SearchService:
         question: str | None = None,
         datasource: str | None = None,
         cypher_filter: str | None = None,
+        kinds: Sequence[str] | None = None,
         max_results: int = 10,
         compact: bool = True,
     ) -> SearchResponse:
+        """``kinds`` restricts the hits (unset: every kind but ``help``); ``cypher_filter`` is deprecated."""
         failures = DocumentLoadFailures()
         response = await self._search(
             entities=entities, query=query, question=question, datasource=datasource,
-            cypher_filter=cypher_filter, max_results=max_results, compact=compact, failures=failures,
+            cypher_filter=cypher_filter, kinds=kinds, max_results=max_results, compact=compact, failures=failures,
         )
         skipped = [w.human_message() for w in failures.warnings]
         return response.model_copy(update={"warnings": _dedup([*response.warnings, *skipped])}) if skipped else response
@@ -660,6 +758,7 @@ class SearchService:
         question: str | None,
         datasource: str | None,
         cypher_filter: str | None,
+        kinds: Sequence[str] | None,
         max_results: int,
         compact: bool,
         failures: DocumentLoadFailures,
@@ -668,12 +767,18 @@ class SearchService:
             raise ValueError(
                 f"max_results must be >= 1; got {max_results}."
             )
+        kind_warnings: list[str] = []
+        in_force = kinds_in_force(kinds, warnings=kind_warnings)
         await self._validate_datasource_known(datasource)
         concepts = await self._concepts(datasource)
+        catalog = self.help_catalog
 
         canonical_input_entities, warnings = await self._resolve_inputs(
             entities=entities, query=query, concepts=concepts, failures=failures,
         )
+        warnings = _dedup(kind_warnings + warnings)
+        in_force = self._narrowed_for_help(in_force, cypher_filter=cypher_filter, datasource=datasource,
+                                           named=canonical_input_entities, warnings=warnings)
         channel_1_active = (
             (entities is not None and len(entities) > 0) or query is not None
         )
@@ -687,12 +792,16 @@ class SearchService:
         )
         if early is not None:
             return early
-        if kind_filter is not None and "memory" not in kind_filter:
+        if kind_filter is not None:
+            in_force &= kind_filter
+        if _MEMORY_KIND not in in_force:
             for canonical in canonical_input_entities:
                 if canonical.startswith(_MEMORY_PREFIX):
                     warnings.append(
                         f"{canonical} excluded by cypher_filter kind filter "
-                        f"(allowed kinds: {sorted(kind_filter)!r})."
+                        f"(allowed kinds: {sorted(kind_filter)!r})." if kind_filter is not None
+                        and _MEMORY_KIND not in kind_filter else
+                        f"{canonical} excluded: 'memory' is not among the kinds searched ({sorted(in_force)!r})."
                     )
 
         if not channel_1_active and not question_active:
@@ -700,6 +809,7 @@ class SearchService:
                 datasource=datasource,
                 candidate_ids=candidate_ids,
                 kind_filter=kind_filter,
+                kinds=in_force,
                 max_results=max_results,
                 warnings=warnings,
                 compact=compact,
@@ -707,7 +817,7 @@ class SearchService:
             )
 
         # Datasource filter precedes cypher narrowing so each dropped ref gets the right warning.
-        datasource_filtered_memories: list[Memory] = (
+        all_memories: list[Memory] = (
             _filter_memories_by_datasource(
                 memories=await self._storage.list_memories(entities=None, failures=failures),
                 datasource=datasource,
@@ -716,21 +826,17 @@ class SearchService:
         warnings = _dedup(
             warnings + _memory_id_off_datasource_warnings(
                 canonical_input_entities=canonical_input_entities,
-                live_memory_ids={m.id for m in datasource_filtered_memories},
+                live_memory_ids={m.id for m in all_memories},
                 datasource=datasource,
             )
         )
         if candidate_ids is not None:
-            all_memories: list[Memory] = [
-                m for m in datasource_filtered_memories
-                if f"{_MEMORY_PREFIX}{m.id}" in candidate_ids
-            ]
-        else:
-            all_memories = datasource_filtered_memories
+            all_memories = [m for m in all_memories if f"{_MEMORY_PREFIX}{m.id}" in candidate_ids]
 
         valid_canonicals = await self._valid_canonical_set(
             all_memories=all_memories, datasource=datasource, failures=failures,
         )
+        valid_canonicals.update(t.reference for t in catalog.topics)
 
         corpus: Corpus | None = None
         if question_active:
@@ -742,7 +848,8 @@ class SearchService:
                 datasets=all_datasets,
                 datasources=datasources,
                 datasource_descriptions=datasource_descriptions,
-                extra_pairs=await self._document_pairs(datasource),
+                extra_pairs=[*await self._document_pairs(datasource),
+                             *(_help_pairs(catalog) if HELP_KIND in in_force else [])],
                 concepts=concepts,
             )
 
@@ -764,6 +871,8 @@ class SearchService:
             failures=failures,
             candidate_ids=candidate_ids,
             concepts=concepts,
+            kinds=in_force,
+            cypher_filtered=cypher_filter is not None,
         )
         warnings = _dedup(warnings + entity_surfacing_warnings)
 
@@ -806,20 +915,17 @@ class SearchService:
             )
 
         all_hits = _fuse_all_hits(
-            memory_rankings=[r.memory_ranking for r in results],
-            entity_rankings=(
-                [channel_1_entity_ranking]
-                + [r.entity_ranking for r in results]
-            ),
+            rankings=_fused_rankings(named=channel_1_entity_ranking, results=results, method=self._fusion),
             memory_by_id=memory_by_id,
             text_by_id=text_by_id,
             canonical_input_entities=canonical_input_entities,
             corpus=corpus,
             named_entities=named_entities,
             max_results=max_results,
+            kinds=in_force,
+            catalog=catalog,
             valid_canonicals=valid_canonicals,
             candidate_ids=candidate_ids,
-            kind_filter=kind_filter,
             compact=compact,
         )
 
@@ -849,6 +955,23 @@ class SearchService:
             warnings=warnings,
         )
 
+    @staticmethod
+    def _narrowed_for_help(in_force: frozenset[str], *, cypher_filter: str | None, datasource: str | None,
+                           named: list[str], warnings: list[str]) -> frozenset[str]:
+        """``in_force`` without ``help`` under a ``cypher_filter`` or a ``datasource``, each saying so when help was
+        asked for; the ``cypher_filter`` deprecation is reported here."""
+        if cypher_filter is not None:
+            warnings.append(cypher_filter_deprecation().human_message())
+            if HELP_KIND in in_force or any(c.startswith(HELP_PREFIX) for c in named):
+                warnings.append("cypher_filter cannot select help topics; no help topic is returned. Use kinds "
+                                "instead.")
+            return in_force - {HELP_KIND}
+        if datasource is not None and HELP_KIND in in_force:
+            warnings.append(f"help topics belong to no datasource; none is returned under datasource "
+                            f"{datasource!r}.")
+            return in_force - {HELP_KIND}
+        return in_force
+
     async def _apply_cypher_filter(
         self,
         *,
@@ -872,7 +995,7 @@ class SearchService:
         warnings.extend(w.human_message() for w in renamed)
         if await _search_graph.is_available_async():
             candidate_ids = await _search_graph.get_filtered_ids(
-                cypher=cypher_filter, storage=self._storage, failures=failures,
+                cypher=graph_labels(cypher_filter), storage=self._storage, failures=failures,
             )
             if not candidate_ids:
                 early_warnings = _dedup(
@@ -898,8 +1021,11 @@ class SearchService:
         failures: DocumentLoadFailures,
         candidate_ids: frozenset[str] | None = None,
         concepts: dict[str, Annotations] | None = None,
+        kinds: frozenset[str] = DEFAULT_KINDS,
+        cypher_filtered: bool = False,
     ) -> tuple[list[str], dict[str, LookupFound], list[str]]:
-        """Surface each user-named canonical as itself: ``(entity_ranking, named_entities, warnings)``.
+        """Surface each user-named canonical of the ``kinds`` in force as itself: ``(entity_ranking, named_entities,
+        warnings)``.
 
         ``named_entities`` backs canonicals the corpus lacks; every dropped ref is warned.
         """
@@ -910,38 +1036,39 @@ class SearchService:
             if canonical.startswith(_MEMORY_PREFIX):
                 # memory:<id> refs participate in the memory ranking only.
                 continue
-            if candidate_ids is not None and canonical not in candidate_ids:
-                warnings.append(
-                    f"entity {canonical!r} excluded by cypher_filter."
-                )
+            if canonical.startswith(HELP_PREFIX):
+                if HELP_KIND in kinds:
+                    entity_ranking.append(canonical)
+                elif (dropped := _named_help_dropped(canonical, datasource=datasource,
+                                                     cypher_filtered=cypher_filtered)) is not None:
+                    warnings.append(dropped)
                 continue
-            if datasource is not None and not canonical_id_rooted_at(
-                canonical_id=canonical, datasource=datasource,
-            ):
-                warnings.append(
-                    f"entity {canonical!r} is not rooted at datasource "
-                    f"{datasource!r}; dropped from entities bucket."
-                )
-                continue
-            result = await _lookup_named_entity(
-                canonical=canonical, storage=self._storage, corpus=corpus, failures=failures, concepts=concepts,
-            )
-            if isinstance(result, LookupHidden):
-                warnings.append(
-                    f"entity {canonical!r} is on a hidden "
-                    f"{result.reason.removeprefix('hidden ')}; "
-                    f"dropped from entities bucket."
-                )
-                continue
-            if isinstance(result, LookupMissing):
-                warnings.append(
-                    f"entity {canonical!r} resolved but is no longer "
-                    f"present in storage; dropped from entities bucket."
-                )
+            found, dropped = await self._named_entity(canonical, datasource=datasource, corpus=corpus,
+                                                      failures=failures, candidate_ids=candidate_ids,
+                                                      concepts=concepts, kinds=kinds)
+            if found is None:
+                warnings.append(dropped)
                 continue
             entity_ranking.append(canonical)
-            named_entities[canonical] = result
+            named_entities[canonical] = found
         return entity_ranking, named_entities, warnings
+
+    async def _named_entity(
+        self, canonical: str, *, datasource: str | None, corpus: Corpus | None, failures: DocumentLoadFailures,
+        candidate_ids: frozenset[str] | None, concepts: dict[str, Annotations] | None, kinds: frozenset[str],
+    ) -> tuple[LookupFound | None, str]:
+        """The named entity ``canonical`` as surfaced, else ``None`` and why it is dropped."""
+        if candidate_ids is not None and canonical not in candidate_ids:
+            return None, f"entity {canonical!r} excluded by cypher_filter."
+        if datasource is not None and not canonical_id_rooted_at(canonical_id=canonical, datasource=datasource):
+            return None, (f"entity {canonical!r} is not rooted at datasource {datasource!r}; dropped from entities "
+                          f"bucket.")
+        result = await _lookup_named_entity(
+            canonical=canonical, storage=self._storage, corpus=corpus, failures=failures, concepts=concepts,
+        )
+        if not isinstance(result, LookupFound) or result.kind not in kinds:
+            return None, _named_entity_dropped(canonical, result=result, kinds=kinds)
+        return result, ""
 
     # --- Write side ---
 
@@ -1097,9 +1224,7 @@ class SearchService:
             return found, [] if found else [f"entity {raw!r} dropped: no field or dataset you can see is mapped to "
                                             f"that concept or a subtype."]
         try:
-            result = await resolve_entity(
-                raw=raw, storage=self._storage,
-            )
+            result = await resolve_entity(raw=raw, storage=self._storage, help_catalog=self.help_catalog)
         except (EntityResolutionError, AmbiguousDatasetError) as exc:
             return [], [f"entity {raw!r} dropped: {exc}"]
         return list(result.canonical_forms), list(result.warnings)
@@ -1113,9 +1238,17 @@ class SearchService:
         candidate_ids: frozenset[str] | None = None,
         failures: DocumentLoadFailures,
         kind_filter: set[str] | None = None,
+        kinds: frozenset[str] = DEFAULT_KINDS,
         compact: bool = True,
     ) -> SearchResponse:
-        """Empty-input branch: newest memories under the same datasource / cypher_filter narrowing; no retrievers."""
+        """Empty-input branch: newest memories under the same datasource / cypher_filter narrowing; no retrievers.
+        Without ``memory`` among the ``kinds``, no hit."""
+        if _MEMORY_KIND not in kinds and kind_filter is None:
+            listing = (" List the help topics with inspect(entity_type='help')."
+                       if HELP_KIND in kinds else "")
+            warnings.append(f"no entities, query, or question supplied, and 'memory' is not among the kinds "
+                            f"searched; no results.{listing}")
+            return SearchResponse(results=[], resolved_input_entities=[], warnings=_dedup(warnings))
         warnings.append(
             "no entities, query, or question supplied; returning "
             "newest memories by recency."
@@ -1130,7 +1263,7 @@ class SearchService:
                 m for m in recency_memories
                 if f"{_MEMORY_PREFIX}{m.id}" in candidate_ids
             ]
-        if kind_filter is not None and "memory" not in kind_filter:
+        if _MEMORY_KIND not in kinds:
             recency_memories = []
         # Distinguish "the filter emptied the pool" from an empty corpus.
         filters_excluded_all = (

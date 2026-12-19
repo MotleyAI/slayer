@@ -22,6 +22,7 @@ from __future__ import annotations
 
 
 from slayer.core.query import SlayerQuery, broadcast_deprecations
+from slayer.help import HelpCatalog
 from slayer.memories.models import (
     ForgetMemoryResponse,
     SaveMemoryResponse,
@@ -95,8 +96,9 @@ class MemoryService:
     Memory write-side tools (``save_memory`` / ``forget_memory``).
     Retrieval is handled by :class:`slayer.search.service.SearchService`."""
 
-    def __init__(self, storage: StorageBackend) -> None:
+    def __init__(self, storage: StorageBackend, *, help_catalog: HelpCatalog | None = None) -> None:
         self._storage = storage
+        self._help_catalog = help_catalog
 
     # ---- save_memory ---------------------------------------------------
 
@@ -129,7 +131,7 @@ class MemoryService:
                         f"linked_entities list items must be strings; "
                         f"got {type(raw).__name__}."
                     )
-                result = await resolve_entity(raw, storage=self._storage)
+                result = await resolve_entity(raw, storage=self._storage, help_catalog=self._help_catalog)
                 canonical.extend(result.canonical_forms)
                 warnings.extend(result.warnings)
         else:

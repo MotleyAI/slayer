@@ -567,6 +567,7 @@ carve_outs:
   - {name: column_attr, file: slayer/pg_facade/protocol.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: column_count, file: slayer/pg_facade/protocol.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: collect_model_entity_pairs, file: slayer/search/render.py, reason: "deprecated twin until 3.0"}
+  - {name: embedding_model, file: slayer/search/help_embeddings.py, reason: "embedding model"}
   - {name: _model_name, file: slayer/search/retrievers/embeddings.py, reason: "embedding model"}
   - {name: model_name, file: slayer/search/retrievers/embeddings.py, reason: "embedding model"}
   - {name: ColumnSource, file: slayer/sql/column_sources.py, reason: "SQL column in a SQL AST, statement or wire surface"}
