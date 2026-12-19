@@ -7,7 +7,7 @@ import asyncio
 import tempfile
 from collections.abc import AsyncGenerator, Iterator
 from contextlib import asynccontextmanager
-from datetime import time, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any
 from unittest.mock import patch
@@ -60,7 +60,6 @@ INSPECTOR_TYPES: list[tuple[str, sa.types.TypeEngine, DataType]] = [
     ("interval-day-0", oracle.INTERVAL(day_precision=0, second_precision=6), D.TIME),
     ("interval-day-0-sec-3", oracle.INTERVAL(day_precision=0, second_precision=3), D.TIME),
     ("interval-day-9", oracle.INTERVAL(day_precision=9, second_precision=6), D.OPAQUE),
-    ("interval-day-default", oracle.INTERVAL(), D.OPAQUE),
     ("raw", oracle.RAW(16), D.OPAQUE),
     ("blob", sa.BLOB(), D.OPAQUE),
 ]
@@ -71,6 +70,13 @@ CATALOG_TYPES: list[tuple[str, str, DataType]] = [
     ("json", "JSON", D.OPAQUE),
     ("xmltype", "XMLTYPE", D.OPAQUE),
     ("collection", "NUMLIST", D.OPAQUE),
+]
+#: A reflected INTERVAL carries no precisions: its catalog type, and the type it ingests as.
+INTERVAL_CATALOG_TYPES: list[tuple[str, str, DataType]] = [
+    ("interval-day-0", "INTERVAL DAY(0) TO SECOND(6)", D.TIME),
+    ("interval-day-0-sec-3", "INTERVAL DAY(0) TO SECOND(3)", D.TIME),
+    ("interval-day-9", "INTERVAL DAY(9) TO SECOND(6)", D.OPAQUE),
+    ("interval-day-default", "INTERVAL DAY(2) TO SECOND(6)", D.OPAQUE),
 ]
 #: A thin-mode description's (type code, precision, scale) and the type the column-type probe reads.
 DESCRIPTIONS: list[tuple[str, Any, int | None, int | None, DataType]] = [
@@ -120,6 +126,13 @@ class TestIngestion:
     def test_a_type_the_driver_cannot_name_reads_its_catalog_type(self, name: str, declared: str,
                                                                  expected: DataType) -> None:
         raw = [{"name": name, "type": sa.types.NullType()}, {"name": "label", "type": oracle.VARCHAR2(10)}]
+        with patch.object(dialects_base, "fetch", return_value=[(name, declared)]):
+            assert _reflected(raw) == {name: expected, "label": D.STRING}
+
+    @pytest.mark.parametrize(("name", "declared", "expected"), INTERVAL_CATALOG_TYPES,
+                             ids=[n for n, _, _ in INTERVAL_CATALOG_TYPES])
+    def test_a_reflected_interval_reads_its_catalog_type(self, name: str, declared: str, expected: DataType) -> None:
+        raw = [{"name": name, "type": oracle.INTERVAL()}, {"name": "label", "type": oracle.VARCHAR2(10)}]
         with patch.object(dialects_base, "fetch", return_value=[(name, declared)]):
             assert _reflected(raw) == {name: expected, "label": D.STRING}
 
@@ -217,6 +230,18 @@ class TestDecimalCells:
                 {"population": "ledger", "metrics": [m("sum(ledger.amount)", "total")]}))
         [row] = resp.data
         assert type(row["total"]) is Decimal and row["total"] == Decimal(37), row
+
+
+class TestDateCells:
+    @pytest.mark.parametrize(("cell", "expected"), [
+        (datetime(2024, 3, 1), date(2024, 3, 1)), (datetime(2024, 3, 1, 10, 30), date(2024, 3, 1)),
+        (date(2024, 3, 1), date(2024, 3, 1)), (None, None),
+    ], ids=repr)
+    def test_a_date_cell_is_its_day(self, cell: Any, expected: date | None) -> None:
+        """An Oracle DATE arrives as a datetime: a Date column's cell is its day; other columns stay."""
+        [row] = ORACLE.date_cells([{"d": cell, "ts": datetime(2024, 3, 1, 10, 30)}], columns=["d"])
+        assert row == {"d": expected, "ts": datetime(2024, 3, 1, 10, 30)}
+        assert expected is None or type(row["d"]) is date
 
 
 class TestTimeOfDayCells:

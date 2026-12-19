@@ -3293,7 +3293,7 @@ class SqlDialect(BaseModel):
             self.column_of_sa_type(name=c["name"], sa_type=c["type"], comment=c.get("comment"), sa_dialect=sa_dialect)
             for c in raw
         ]
-        untyped = {c["name"] for c in raw if is_untyped_sa_type(c["type"])}
+        untyped = {c["name"] for c in raw if self.needs_catalog_type(c["type"])}
         catalog = self.catalog_types_query(location) if untyped else None
         if catalog is None:
             return columns
@@ -3303,6 +3303,10 @@ class SqlDialect(BaseModel):
             if c.name in untyped else c
             for c in columns
         ]
+
+    def needs_catalog_type(self, sa_type: sa.types.TypeEngine) -> bool:
+        """Hook: whether a column the Inspector types as ``sa_type`` reads its catalog type instead."""
+        return is_untyped_sa_type(sa_type)
 
     def catalog_types_query(self, location: TableLocation) -> Optional[exp.Select]:  # NOSONAR(S1172) — hook signature
         """``(column name, declared type)`` of one table, for the columns its driver cannot type; ``None``: such

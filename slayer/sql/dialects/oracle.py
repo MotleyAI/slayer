@@ -18,10 +18,11 @@ from sqlalchemy.engine.url import URL, make_url
 from sqlglot import exp
 from sqlglot.expressions.core import Expression
 
-from slayer.core.errors import IdentifierCollisionError
+from slayer.core.errors import IdentifierCollisionError, WindowFunctionError
 from slayer.core.enums import SUB_DAY_GRANULARITIES, DataType, DatePart, TimeGranularity, TypeKind
 from slayer.core.granularity import bucket_type
 from slayer.core.json_path import JsonPath, json_path_text
+from slayer.core.keys import WindowFrameSpec, WindowKey
 from slayer.core.regex_pattern import RegexPattern, RegexReplacement
 from slayer.sql.dialects._conditions import in_condition_position, is_predicate, number_condition, predicate_number
 from slayer.sql._identifier_fit import fit_identifier
@@ -39,6 +40,7 @@ from slayer.sql.dialects.base import (
     ServerProfile,
     MathFn,
     SqlDialect,
+    StatAgg1Name,
     TextFn,
     anon,
     any_null,
@@ -155,6 +157,12 @@ def _unsized_text(to: exp.DataType) -> bool:
     return to.this in _UNSIZED_TEXT and not to.expressions
 
 
+_HOLISTIC_LABELS = {"count_distinct": "COUNT(DISTINCT …)", "median": "MEDIAN", "percentile_cont": "PERCENTILE_CONT"}
+#: Windows Oracle refuses without an ORDER BY.
+_ORDERED_WINDOWS = frozenset({
+    "row_number", "rank", "dense_rank", "percent_rank", "cume_dist", "ntile", "lag", "lead",
+    "first_value", "last_value", "nth_value",
+})
 _DAY_TO_SECOND = exp.DataType.build("INTERVAL DAY TO SECOND", dialect="oracle")
 _TIMESTAMP_6 = exp.DataType.build("TIMESTAMP(6)", dialect="oracle")
 _CLOCK_WITHOUT_SECONDS = re.compile(r"\s*\d{1,2}:\d{2}\s*")
@@ -550,6 +558,11 @@ class OracleDialect(SqlDialect):
         type_name = None if is_untyped_sa_type(sa_type) else str(sa_type.compile(dialect=_SA_ORACLE))
         return _oracle_column(name=name, type_name=type_name, comment=comment, quoted=getattr(name, "quote", None) is True)
 
+    def needs_catalog_type(self, sa_type: sa.types.TypeEngine) -> bool:
+        """SQLAlchemy reflects an ``INTERVAL`` without its precisions, which decide ``Time`` from ``Opaque``."""
+        lost = isinstance(sa_type, sa_oracle.INTERVAL) and sa_type.day_precision is None and sa_type.second_precision is None
+        return is_untyped_sa_type(sa_type) or lost
+
     def column_of_type_name(self, *, name: str, data_type: str | None, comment: str | None) -> ReflectedColumn:
         return _oracle_column(name=name, type_name=data_type, comment=comment, quoted=False)
 
@@ -685,6 +698,27 @@ class OracleDialect(SqlDialect):
     def build_json_value(self, value: Expression, path: JsonPath, native: bool) -> Expression:
         """Native ``JSON_VALUE``: NULL for a missing key, a JSON null, an object, an array or invalid JSON."""
         return anon("JSON_VALUE", value, lit(json_path_text(path.steps)))
+
+    # Aggregates and windows (queries/window-functions)
+
+    windowed_holistic: ClassVar[frozenset[str]] = frozenset({"count_distinct", "median", "percentile_cont"})
+
+    def build_stat_agg_1arg(self, agg_name: StatAgg1Name, col_expr: Expression) -> Expression:
+        """Oracle's own names: its ``VARIANCE`` / ``STDDEV`` are 0 over one row, not NULL."""
+        return anon(agg_name.upper(), col_expr)
+
+    def finish_window(self, key: WindowKey, window: exp.Window, *, frame: Optional[WindowFrameSpec]) -> Expression:
+        """A holistic aggregate takes only ``PARTITION BY`` (ORA-30487); a ranking, offset or framed window without an
+        order orders by a constant (ORA-30485)."""
+        if key.function in _HOLISTIC_LABELS and (key.order or key.frame is not None):
+            raise WindowFunctionError(
+                summary=f"{_HOLISTIC_LABELS[key.function]} under OVER on Oracle takes only PARTITION BY, not ORDER BY "
+                f"or a frame.",
+                suggestion="Drop the ORDER BY and frame, or run the query on a database that windows it.",
+            )
+        if window.args.get("order") is None and (key.function in _ORDERED_WINDOWS or window.args.get("spec") is not None):
+            window.set("order", exp.Order(expressions=[exp.Ordered(this=exp.Null())]))
+        return window
 
     # Time of day (queries/time-of-day): a day-time interval, ``DAY(0)`` stored, ``DAY TO SECOND`` computed (sqlglot
     # cannot read a cast to ``INTERVAL DAY(0) TO SECOND(6)``).
