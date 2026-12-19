@@ -4,16 +4,17 @@ This page states how far SLayer 2.0 complies with [Ossie](https://github.com/apa
 claim is measured against Ossie 0.3.0, the frozen specification vendored in SLayer's test suite: apache/ossie commit
 `225f0d1b666db3e32137b899aff8777097f5d960` (15 December 2026, no release tag yet). Each claim names the tests that back
 it.
-The Tier-1 databases are SQLite, DuckDB, PostgreSQL, MySQL, ClickHouse, SQL Server, Trino, Snowflake and BigQuery. The
-compliance gate runs on SQLite and DuckDB on every pull request (`tests/test_ossie_gate.py`), and on all nine nightly
-on the vendored corpus (`tests/integration/test_integration_ossie_gate.py` for the server databases). The corpus moves
-only when SLayer re-vendors at a new Ossie release. ClickHouse is measured on server 25.12.
+The Tier-1 databases are SQLite, DuckDB, PostgreSQL, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Snowflake and
+BigQuery. The compliance gate runs on SQLite and DuckDB on every pull request (`tests/test_ossie_gate.py`), and on all
+ten nightly on the vendored corpus (`tests/integration/test_integration_ossie_gate.py` for the server databases). The
+corpus moves only when SLayer re-vendors at a new Ossie release. ClickHouse is measured on server 25.12, MariaDB on
+11.8.
 
 | Layer | Claim | Certified on |
 |---|---|---|
-| 1. Expression language | sound: every expression SLayer accepts has Ossie's meaning; some constructs are refused or planned | SQLite, DuckDB, PostgreSQL, MySQL, ClickHouse, SQL Server, Trino, Snowflake, BigQuery |
-| 2. SQL queries | full, under `conformance="ossie-l2"` | SQLite, DuckDB, PostgreSQL, MySQL, ClickHouse, SQL Server, Trino, Snowflake, BigQuery |
-| 3. Wide-table queries | full, under `conformance="ossie-l3"` | SQLite, DuckDB, PostgreSQL, MySQL, ClickHouse, SQL Server, Trino, Snowflake, BigQuery |
+| 1. Expression language | sound: every expression SLayer accepts has Ossie's meaning; some constructs are refused or planned | SQLite, DuckDB, PostgreSQL, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Snowflake, BigQuery |
+| 2. SQL queries | full, under `conformance="ossie-l2"` | SQLite, DuckDB, PostgreSQL, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Snowflake, BigQuery |
+| 3. Wide-table queries | full, under `conformance="ossie-l3"` | SQLite, DuckDB, PostgreSQL, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Snowflake, BigQuery |
 | 4. Ontologies and mappings | not claimed: Ossie defines no Layer 4 compliance suite | — |
 | Semantic-model format | the vendored corpus loads, round-trips and grades portable, except the two `DateTimeTz` behaviours listed below | DuckDB |
 
@@ -38,6 +39,7 @@ cases are:
 | DuckDB | 229 | 0 | 0 |
 | PostgreSQL | 229 | 0 | 0 |
 | MySQL | 228 | 1 | 0 |
+| MariaDB | 228 | 1 | 0 |
 | ClickHouse | 229 | 0 | 0 |
 | SQL Server | 225 | 4 | 0 |
 | Trino | 229 | 0 | 0 |
@@ -46,7 +48,7 @@ cases are:
 
 | Construct | Example | Status |
 |---|---|---|
-| `REGEXP_COUNT` | `REGEXP_COUNT(orders.status, 'n')` (RECOMMENDED), on MySQL and on SQL Server before 2025 | refused |
+| `REGEXP_COUNT` | `REGEXP_COUNT(orders.status, 'n')` (RECOMMENDED), on MySQL, on MariaDB and on SQL Server before 2025 | refused |
 | `REGEXP_LIKE` | `REGEXP_LIKE(orders.status, '^pe')`, on SQL Server before 2025 | refused |
 | `REGEXP_EXTRACT` | `REGEXP_EXTRACT(orders.status, 'e.d')`, on SQL Server before 2025 | refused |
 | `REGEXP_REPLACE` | `REGEXP_REPLACE(orders.status, 'n', 'N')`, on SQL Server before 2025 | refused |
@@ -88,6 +90,7 @@ are:
 | DuckDB | 62 | 0 | 0 |
 | PostgreSQL | 62 | 0 | 0 |
 | MySQL | 62 | 0 | 0 |
+| MariaDB | 62 | 0 | 0 |
 | ClickHouse | 62 | 0 | 0 |
 | SQL Server | 62 | 0 | 0 |
 | Trino | 62 | 0 | 0 |

@@ -48,7 +48,7 @@ CONTRACT_TEST = "tests/test_contributing_guide.py"
 INTEGRATION_DIR = "tests/integration/"
 DB_SPECIFIC = frozenset(
     f"tests/integration/test_integration_{db}.py"
-    for db in ("mysql", "clickhouse", "sqlserver", "trino", "oracle", "presto", "spark", "ossie_gate")
+    for db in ("mysql", "mariadb", "clickhouse", "sqlserver", "trino", "oracle", "presto", "spark", "ossie_gate")
 )
 ESCALATION_SHARE = 0.25
 DURATIONS_PATH = "tests/shard_durations.json"

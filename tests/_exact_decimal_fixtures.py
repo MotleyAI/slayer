@@ -26,6 +26,7 @@ from slayer.engine.binding import bind_expr
 from slayer.engine.key_metadata import SlotTyping
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from slayer.ir.source_bundle import ResolvedSourceBundle
+from slayer.sql.dialects import dialect_for_ds_type
 from tests._engine_helpers import _engine_generate, seed_tables, seeded_exec_engine
 from tests._ossie_gate import TIER1 as TIER1  # re-exported: the one Tier-1 list
 from tests._pg_helpers import pg_database, pg_query_engine
@@ -150,7 +151,8 @@ def planned_type(expression: str, *, dialect: str = "duckdb", dataset: Optional[
     """The type ``expression`` derives over ``big`` (or ``dataset``) on ``dialect``."""
     dataset = dataset or big_dataset()
     scope = DatasetScope(population=dataset)
-    bundle = ResolvedSourceBundle(dialect=dialect, population=dataset)
+    bundle = ResolvedSourceBundle(dialect=dialect_for_ds_type(dialect).sqlglot_name, datasource_type=dialect,
+                                  population=dataset)
     key = bind_expr(parse_expr(expression), scope=scope, bundle=bundle).value_key
     return SlotTyping(scope=scope, bundle=bundle).value_type(key)
 
