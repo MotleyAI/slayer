@@ -19,6 +19,8 @@ from tests._time_of_day_fixtures import d, q
 from tests._time_of_day_fixtures import emit as emit_shifts
 
 _DAY_TIME = re.compile(r"DAY\s*\(\s*0\s*\)\s+TO\s+SECOND\s*\(\s*6\s*\)", re.IGNORECASE)
+#: A computed time of day's cast: sqlglot cannot read ``CAST(… AS INTERVAL DAY(0) TO SECOND(6))``.
+_DAY_TO_SECOND = re.compile(r"AS\s+INTERVAL\s+DAY\s+TO\s+SECOND\b", re.IGNORECASE)
 
 
 @pytest.fixture(autouse=True)
@@ -61,9 +63,10 @@ class TestTimeOfDay:
         assert "10:30:00" in sql, sql
         assert "'0 10:30'" not in sql, sql
 
-    async def test_a_text_column_cast_is_a_day_free_interval(self) -> None:
+    async def test_a_text_column_cast_is_a_day_to_second_interval(self) -> None:
         sql = await _shift("CAST(shifts.label AS TIME)")
-        assert _DAY_TIME.search(sql), sql
+        assert _DAY_TO_SECOND.search(sql), sql
+        assert not _DAY_TIME.search(sql), sql
 
     @pytest.mark.parametrize("expression", ["TRY_CAST('25:00:00' AS TIME)", "TRY_CAST(shifts.label AS TIME)"])
     async def test_try_cast_reads_null_on_a_conversion_error(self, expression: str) -> None:

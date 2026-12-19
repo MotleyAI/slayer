@@ -55,8 +55,11 @@ change; no new package; every touched spec is an existing capability.
      fails ORA-01867).
    - `TRY_CAST(… AS TIME)` uses `DEFAULT NULL ON CONVERSION ERROR`: NULL for `'25:00:00'` and for non-time text.
      (codex)
-   - Timestamp / `DATE` to time: `CAST(ts - CAST(TRUNC(ts) AS TIMESTAMP(6)) AS INTERVAL DAY(0) TO SECOND(6))`;
+   - Timestamp / `DATE` to time: `CAST(ts - CAST(TRUNC(ts) AS TIMESTAMP(6)) AS INTERVAL DAY TO SECOND)`;
      `current_time()` the same over `LOCALTIMESTAMP`.
+   - A computed time of day is cast to `INTERVAL DAY TO SECOND` (`DAY(2) TO SECOND(6)`), never to
+     `INTERVAL DAY(0) TO SECOND(6)`: sqlglot cannot read that cast, and its compiled parser cannot be extended. A
+     stored or literal time of day keeps `DAY(0)`; the column-type probe reads a computed one as `Opaque`.
    - Time to text: `TO_CHAR(TIMESTAMP '2000-01-01 00:00:00' + v, 'HH24:MI:SS.FF6')`, fraction trimmed to the
      spec's form.
    - Result decoding is strict and separate from `TRY_CAST`: a fetched duration outside `[00:00, 24:00)` (only

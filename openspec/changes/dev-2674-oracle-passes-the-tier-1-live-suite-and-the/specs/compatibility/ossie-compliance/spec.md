@@ -13,7 +13,7 @@ The gate SHALL consist of these suites, read from the corpus root:
 
 A case script's data and model SHALL be the ones the script itself names: `connect("<name>")` reads the fixture SQL `<name>/<name>.sql` beside the scripts, and each `modelFile(…)` the model document it names. The gate SHALL keep no list of fixtures of its own: every fixture a script of the corpus root connects to SHALL be seeded and every model a script names SHALL be stored, and a fixture or model a script names that is missing or cannot be loaded SHALL fail the gate naming the script.
 
-The Tier-1 databases SHALL be SQLite, DuckDB, Postgres, MySQL, ClickHouse, SQL Server, Trino, Snowflake, BigQuery and Oracle; every requirement that names the Tier-1 databases or dialects SHALL mean this set. Oracle SHALL run every executed suite on each of its releases 18c, 21c and 23ai against one declared state per cell, and a release whose result differs from that state SHALL fail the gate. Every executed suite SHALL seed each database from one canonical form of its fixture: upstream's fixture SQL of every fixture a case script connects to, the Appendix A fixture, the exact-aggregates fixture and the Layer 1 seed SHALL load into every Tier-1 database with the same rows, and a database that cannot be seeded SHALL fail the gate rather than skip. The exact-aggregates fixture SHALL keep every digit of its values on every database; on SQLite, which has no decimal type, its column SHALL hold them as decimal text. EXPERIMENTAL constructs SHALL NOT be part of the gate.
+The Tier-1 databases SHALL be SQLite, DuckDB, Postgres, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Snowflake, BigQuery and Oracle; every requirement that names the Tier-1 databases or dialects SHALL mean this set. Oracle SHALL run every executed suite on each of its releases 18c, 21c and 23ai against one declared state per cell, and a release whose result differs from that state SHALL fail the gate. Every executed suite SHALL seed each database from one canonical form of its fixture: upstream's fixture SQL of every fixture a case script connects to, the Appendix A fixture, the exact-aggregates fixture and the Layer 1 seed SHALL load into every Tier-1 database with the same rows, and a database that cannot be seeded SHALL fail the gate rather than skip. The exact-aggregates fixture SHALL keep every digit of its values on every database; on SQLite, which has no decimal type, its column SHALL hold them as decimal text. EXPERIMENTAL constructs SHALL NOT be part of the gate.
 
 #### Scenario: A wide-table case runs on a server database
 - **WHEN** the gate runs on MySQL
@@ -91,7 +91,7 @@ The compliance page SHALL claim Ossie Layer 3 under `conformance="ossie-l3"` on 
 
 #### Scenario: The Layer 3 claim names every database
 - **WHEN** the page check reads the Layer 3 row
-- **THEN** it names exactly the Tier-1 databases on which every wide-table cell passes, all ten when no wide-table cell is a gap
+- **THEN** it names exactly the Tier-1 databases on which every wide-table cell passes, all eleven when no wide-table cell is a gap
 
 #### Scenario: Layer 3 is not claimed while a case is planned
 - **WHEN** a wide-table case is declared gap on a database
@@ -115,7 +115,7 @@ The compliance page SHALL claim Ossie Layer 3 under `conformance="ossie-l3"` on 
 
 #### Scenario: The Layer 2 claim names every database
 - **WHEN** the page check reads the Layer 2 row
-- **THEN** it names exactly the Tier-1 databases on which every Layer 2 cell passes, all ten when no Layer 2 cell is a gap, and the Layer 2 section states that expressions inside a query are subject to the listed Layer 1 gaps
+- **THEN** it names exactly the Tier-1 databases on which every Layer 2 cell passes, all eleven when no Layer 2 cell is a gap, and the Layer 2 section states that expressions inside a query are subject to the listed Layer 1 gaps
 
 #### Scenario: An exact-aggregates gap withdraws the Layer 2 claim
 - **WHEN** the exact-aggregates case is declared gap on a database

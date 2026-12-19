@@ -221,7 +221,7 @@ def test_the_layer3_section_lists_exactly_its_default_refusals() -> None:
 
 
 def test_the_claims_range_over_all_ten_tier1_databases() -> None:
-    """With no gap, the Layer 2 and Layer 3 claims name all ten Tier-1 databases."""
+    """With no gap, the Layer 2 and Layer 3 claims name all eleven Tier-1 databases."""
     every = {"x": expand("x", (Declared(),))}
     assert set(DISPLAY) == set(TIER1) and len(TIER1) == 10
     assert len(layer2_claimed(every)) == len(layer3_claimed(every)) == 10
