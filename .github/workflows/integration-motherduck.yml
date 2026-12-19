@@ -35,7 +35,7 @@ jobs:
           install-args: "-E postgres"
 
       - name: Run MotherDuck integration tests
-        timeout-minutes: 20
+        timeout-minutes: 35
         env:
           SLAYER_MOTHERDUCK_TOKEN: ${{ secrets.SLAYER_MOTHERDUCK_TOKEN }}
           SLAYER_MOTHERDUCK_REGION: ${{ vars.SLAYER_MOTHERDUCK_REGION }}
