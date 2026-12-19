@@ -332,7 +332,6 @@ class BigqueryDialect(DottedAliasManglingMixin, SqlDialect):
     regex_flavour: ClassVar[Optional[RegexFlavour]] = RE2
     like_escape_clause: ClassVar[bool] = False
     zoned_timestamp_db_types: ClassVar[frozenset[str]] = frozenset({"TIMESTAMP"})
-    instant_fields_since: ClassVar[Optional[int]] = 31
     naive_instant_reads: ClassVar[bool] = True
 
     def emulates_full_join(self, *, equality: bool) -> bool:
@@ -450,7 +449,7 @@ class BigqueryDialect(DottedAliasManglingMixin, SqlDialect):
         wide = scale > _NUMERIC_SCALE or len(digits) - scale > _NUMERIC_INTEGER_DIGITS
         return self.build_cast(lit(format(value, "f")), _BIGNUMERIC.copy() if wide else _NUMERIC.copy())
 
-    def quotient_dividend_type(self, scale: int) -> exp.DataType:
+    def quotient_dividend_type(self, scale: int, *, dividend: Expression) -> exp.DataType:  # NOSONAR(S1172) — hook signature
         """``BIGNUMERIC``: ``CAST`` takes no type parameters, and ``NUMERIC`` has nine fractional digits."""
         return _BIGNUMERIC.copy()
 

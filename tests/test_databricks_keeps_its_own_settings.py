@@ -33,8 +33,9 @@ def test_timeout_hooks() -> None:
 
 def test_zone_conversion_is_refused() -> None:
     """Spec: queries/time-zones › Databricks fails when converting."""
+    column, utc = exp.column("ordered_at"), ZoneInfo("UTC")
     with pytest.raises(TimeZoneError) as info:
-        DATABRICKS.convert_zone(exp.column("ordered_at"), source=None, target=ZoneInfo("UTC"))
+        DATABRICKS.convert_zone(column, source=None, target=utc)
     assert "Databricks" in str(info.value)
 
 
@@ -49,8 +50,9 @@ async def test_a_query_converting_a_timestamp_is_refused() -> None:
 @pytest.mark.parametrize("text", ["current_time()", "CURRENT_TIME", "CURRENT_TIME()"])
 async def test_the_clock_is_refused(text: str) -> None:
     """Spec: queries/time-of-day › Databricks keeps refusing."""
+    query = q(dimensions=[d(text)])
     with pytest.raises(UnsupportedServerFunctionError) as info:
-        await emit(q(dimensions=[d(text)]), dialect="databricks")
+        await emit(query, dialect="databricks")
     assert "current_time" in str(info.value).lower()
     assert "Databricks" in str(info.value)
 
@@ -59,14 +61,16 @@ async def test_the_clock_is_refused(text: str) -> None:
                                   "SECOND(shifts.starts_at)"])
 async def test_the_parts_of_a_time_of_day_are_refused(text: str) -> None:
     """Spec: queries/time-of-day › Databricks keeps refusing."""
+    query = q(dimensions=[d(text)])
     with pytest.raises(SlayerError) as info:
-        await emit(q(dimensions=[d(text)]), dialect="databricks")
+        await emit(query, dialect="databricks")
     assert "Databricks" in str(info.value)
 
 
 @pytest.mark.parametrize("text", ["CAST('10:30:00' AS TIME)", "TIME '10:30:00'"])
 async def test_a_time_of_day_cast_is_refused(text: str) -> None:
     """Spec: queries/time-of-day › Databricks keeps refusing."""
+    query = q(dimensions=[d(text)])
     with pytest.raises(CastTypeError) as info:
-        await emit(q(dimensions=[d(text)]), dialect="databricks")
+        await emit(query, dialect="databricks")
     assert "databricks" in str(info.value).lower()

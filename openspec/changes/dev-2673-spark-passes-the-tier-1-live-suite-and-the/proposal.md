@@ -66,6 +66,9 @@ None.
 - `slayer/sql/dialects/spark.py`, `slayer/sql/dialects/databricks.py`: the shared family and each
   dialect's own settings.
 - `slayer/sql/reserved_keywords.py`: Spark's reserved words.
+- `slayer/engine/query_engine.py`, `slayer/engine/response_meta.py`: the list columns' element types reach two
+  new dialect hooks (the executed statement, the list cells); `slayer/database/engine_factory.py`: the statement
+  timeout listener.
 - `tests/integration/test_integration_spark.py` and about 15 shared fixture modules that gain Spark
   seeding.
 - `tests/test_dev2169_dialect_library_support.py`, `tests/dialects/test_time_of_day_emission.py`,

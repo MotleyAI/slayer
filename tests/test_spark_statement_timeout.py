@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import re
 from collections.abc import Callable
+from unittest.mock import MagicMock
 
 import pytest
 import sqlglot
@@ -49,9 +50,20 @@ def run(request: pytest.FixtureRequest) -> Runner:
     return _run_sync if request.param == "sync" else _run_async
 
 
+class _DescribingRecorder(Recorder):
+    """Answers ``DESCRIBE`` as the Thrift server does: a ``col_name`` / ``data_type`` row per column."""
+
+    def _run(self, sql: str, link: Link) -> MagicMock:
+        result = super()._run(sql, link)
+        if sql.lstrip().upper().startswith("DESCRIBE"):
+            result.keys.return_value = ["col_name", "data_type", "comment"]
+            result.fetchall.return_value = [("x", "int", None)]
+        return result
+
+
 @pytest.fixture
 def rec(monkeypatch: pytest.MonkeyPatch) -> Recorder:
-    recorder = Recorder()
+    recorder = _DescribingRecorder()
     recorder.install(monkeypatch)
     return recorder
 

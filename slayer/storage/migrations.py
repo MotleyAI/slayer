@@ -22,7 +22,7 @@ from slayer.core.vocabulary import extension_dataset, is_extension_object
 
 # Per-entity current version. Bump independently when an entity's schema changes.
 CURRENT_VERSIONS: dict[str, int] = {
-    "SlayerModel": 37,
+    "SlayerModel": 36,
     "SlayerQuery": 25,
     "DatasourceConfig": 6,
     "Memory": 19,

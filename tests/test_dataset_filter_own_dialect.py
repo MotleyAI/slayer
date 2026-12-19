@@ -19,8 +19,8 @@ ESCAPED = "status = 'a\\\\\\'b'"
 
 
 def _esc(*filters: str) -> SlayerDataset:
-    return SlayerDataset(name="esc", sql_table="esc", data_source="test", filters=list(filters), fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+    return SlayerDataset(name="esc", source="esc", data_source="test", filters=list(filters), primary_key=["id"], fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER),
         DatasetField(name="status", datatype=DataType.STRING),
     ])
 
@@ -37,8 +37,9 @@ def test_text_that_does_not_tokenize_holds_no_window() -> None:
 def test_the_filter_check_reads_the_datasource_dialect(ds_type: str) -> None:
     dialect = dialect_for_ds_type(ds_type)
     check_dataset_filters(dataset=_esc(ESCAPED), reachable={}, dialect=dialect)
+    windowed = _esc("row_number() OVER (ORDER BY id) = 1")
     with pytest.raises(DatasetFilterCycleError):
-        check_dataset_filters(dataset=_esc("row_number() OVER (ORDER BY id) = 1"), reachable={}, dialect=dialect)
+        check_dataset_filters(dataset=windowed, reachable={}, dialect=dialect)
 
 
 @pytest.mark.parametrize(("dialect", "literal"), [("spark", "'a\\\\\\'b'"), ("mysql", "'a\\\\''b'")])

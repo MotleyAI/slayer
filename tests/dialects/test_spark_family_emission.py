@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 import sqlglot
 from sqlglot import exp
-from sqlglot.expressions import Expression
+from sqlglot.expressions.core import Expression
 
 from slayer.core.enums import DataType
 from slayer.core.errors import ScalarArgumentError, UnsupportedServerFunctionError, WindowFunctionError
@@ -278,10 +278,10 @@ class TestLists:
 # --------------------------------------------------------------------------- #
 # ARRAY_AGG (spec: aggregations/array-agg › ARRAY_AGG runs where the database can hold its value)
 # --------------------------------------------------------------------------- #
-async def _array_agg(dialect: str, expression: str, *, filters: tuple[str, ...] = ()) -> str:
+async def _array_agg(dialect: str, expression: str, *, filters: tuple[str, ...] = (), raw: bool = False) -> str:
     query = SlayerQuery.model_validate(array_agg_body(expression, filters=filters))
-    return _unquoted(" ".join((await _engine_generate(query=query, dataset=array_agg_orders(),
-                                                      dialect=dialect)).split()))
+    sql = " ".join((await _engine_generate(query=query, dataset=array_agg_orders(), dialect=dialect)).split())
+    return sql if raw else _unquoted(sql)
 
 
 def _guards_an_empty_list(sql: str, *, dialect: str) -> bool:
@@ -316,7 +316,7 @@ class TestArrayAgg:
     @pytest.mark.parametrize("expression", ["ARRAY_AGG(orders.status)", "ARRAY_AGG(DISTINCT orders.status)"])
     async def test_no_element_is_null(self, dialect: str, expression: str) -> None:
         """A gathered list with no element (no rows, or a filter keeping none) is NULL."""
-        sql = await _array_agg(dialect, expression, filters=("orders.amount > 1000",))
+        sql = await _array_agg(dialect, expression, filters=("orders.amount > 1000",), raw=True)
         assert _guards_an_empty_list(sql, dialect=dialect), sql
 
     @pytest.mark.parametrize("second", TWO_KEY_ORDERS)
@@ -383,6 +383,13 @@ class TestRounding:
         assert _calls(sql, "ROUND", "FLOOR", "CEIL", "CEILING"), sql
 
 
+@pytest.mark.parametrize("dialect", FAMILY)
+async def test_a_decimal_trunc_stays_decimal(dialect: str) -> None:
+    """Spark's ``SIGN`` is a DOUBLE: a truncated decimal quotient steps back by an integer sign."""
+    sql = await decimal_emit(decimal_q(metrics=[decimal_m("trunc(sum(big.small) / sum(big.qty), 2)")]), dialect=dialect)
+    assert not _calls(sql, "SIGN", "SIGNUM"), sql
+
+
 @pytest.mark.parametrize("expression", ["round(lib.fh, lib.k - 1)", "trunc(lib.g, 2)", "trunc(lib.x, lib.n)"])
 async def test_databricks_renders_the_spark_rounding(expression: str) -> None:
     """Spec: queries/scalar-functions › Spark divides and rounds as every Tier-1 dialect does."""
@@ -424,7 +431,8 @@ async def test_a_rounded_quotient_reaches_n_plus_10_digits(dialect: str) -> None
     quotient = next((q for q in quotients if q is not None), None)
     assert quotient is not None, sql
     dividend, divisor = _decimal_type(quotient.this), _decimal_type(quotient.expression)
-    assert dividend is not None and divisor is not None, sql
+    assert dividend is not None, sql
+    assert divisor is not None, sql
     assert _spark_quotient_scale(dividend, divisor) >= 12, sql
 
 

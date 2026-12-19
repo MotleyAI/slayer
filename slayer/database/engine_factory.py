@@ -456,7 +456,8 @@ def _build_engine(*, datasource: DatasourceConfig, connection_string: str) -> sa
             engine=engine, datasource=datasource, connection_string=connection_string, dialect=dialect,
         )
         _attach_connect_failure_listener(engine=engine, datasource=datasource, dialect=dialect)
-        _attach_statement_timeout_listener(engine=engine, datasource=datasource, dialect=dialect)
+        if dialect.reports_statement_timeouts:
+            _attach_statement_timeout_listener(engine=engine, datasource=datasource, dialect=dialect)
     except BaseException:
         _discard_unused(engine, reason="its build failed")
         raise

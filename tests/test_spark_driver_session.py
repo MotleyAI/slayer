@@ -10,7 +10,6 @@ import types
 from typing import Any
 
 import pytest
-import sqlalchemy as sa
 from sqlglot import exp
 
 from slayer.core.enums import DataType
@@ -20,6 +19,7 @@ from slayer.database.errors import StatementTimedOut
 from slayer.sql.dialects import dialect_for_ds_type
 from slayer.sql.dialects.reflection import TableLocation
 from slayer.sql.dialects.spark import _share_one_session
+from tests._engine_helpers import disposable_engine
 
 SPARK = dialect_for_ds_type("spark")
 TIMED_OUT_STATE = 8
@@ -201,16 +201,18 @@ class _TimingOutDialect:
 
 
 def test_a_server_timeout_is_a_statement_timed_out() -> None:
-    engine = sa.create_engine("sqlite://")
-    engine_factory._attach_statement_timeout_listener(
-        engine=engine, datasource=DatasourceConfig(name="ds", type="sqlite", database=":memory:"),
-        dialect=_TimingOutDialect(),  # pyright: ignore[reportArgumentType]
-    )
-    try:
+    with disposable_engine("sqlite://") as engine:
+        engine_factory._attach_statement_timeout_listener(
+            engine=engine, datasource=DatasourceConfig(name="ds", type="sqlite", database=":memory:"),
+            dialect=_TimingOutDialect(),  # pyright: ignore[reportArgumentType]
+        )
         with engine.connect() as conn, pytest.raises(StatementTimedOut, match="'ds'"):
             conn.exec_driver_sql("SELECT * FROM missing")
-    finally:
-        engine.dispose()
+
+
+def test_only_a_dialect_reading_server_timeouts_gets_the_listener() -> None:
+    assert dialect_for_ds_type("spark").reports_statement_timeouts
+    assert not dialect_for_ds_type("sqlite").reports_statement_timeouts
 
 
 # ---------------------------------------------------------------------------
@@ -264,7 +266,8 @@ def test_a_table_without_a_comment() -> None:
 
 def test_the_type_probe_is_described() -> None:
     statement = SPARK.describe_result_statement(exp.National(this="SELECT a FROM t"))
-    assert statement is not None and statement.sql(dialect="spark") == "DESCRIBE QUERY SELECT a FROM t"
+    assert statement is not None
+    assert statement.sql(dialect="spark") == "DESCRIBE QUERY SELECT a FROM t"
     types_ = SPARK.read_result_description([
         {"col_name": "a", "data_type": "timestamp_ntz"}, {"col_name": "b", "data_type": "timestamp"},
         {"col_name": "c", "data_type": "array<int>"}, {"col_name": "d", "data_type": "bigint"},

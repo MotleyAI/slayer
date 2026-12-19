@@ -154,7 +154,9 @@ Decisions taken after merging main (DEV-2499, DEV-2664, DEV-2697 and DEV-2452 la
 16. **`ARRAY_AGG` runs on the Spark family with SQL's meaning.** Spark's own `array_agg` drops NULLs,
     so each input is wrapped in a struct (`collect_list`, `collect_set` for `DISTINCT`), a list
     with no element is NULL, and an `ORDER BY` is a comparator `array_sort`. `tests/_array_agg_fixtures.py`
-    `REFUSING_DATABASES` loses Spark and Databricks. Alternative: keep refusing, with the reason
+    `REFUSING_DATABASES` loses Spark and Databricks. An importer reading Spark or Databricks SQL treats its `array_agg`
+    as one that drops NULL inputs and gives `[]` over no rows, as it treats Snowflake's. Alternative: keep refusing,
+    with the reason
     corrected to "drops NULL elements", against the brief (the engine can). `(user)`
 17. **Exact decimals on Spark**, live-tested by the shared decimal scenarios. Spark's division cuts a
     wide quotient's scale to 6, so the family renders a rounded quotient with operands typed so its
@@ -170,6 +172,13 @@ Decisions taken after merging main (DEV-2499, DEV-2664, DEV-2697 and DEV-2452 la
     Server and in the Ossie gate, whose Spark provider is DEV-2676. `(default)`
 21. **The Spark suite's deprecated key spellings are respelled** (`source`, a dataset `primary_key`,
     `filters`), as main did in every other suite. `(default)`
+22. **List results reach the client as JSON on the Spark family.** The Thrift server's own text of a list quotes
+    no date and escapes no quote (probed: `["a"b",null,"x, y"]`, `[2024-01-01,null]`), so each list column of the
+    outer SELECT is sent as `TO_JSON(…)` with microsecond `timestampFormat` / `timestampNTZFormat` options, and its
+    cells are read back by the column's planned element type (`date`, `datetime`, `Decimal` digits as written,
+    `float`). Databricks renders the same SQL (decision 2). No query sorts by a list, so no sort key reads the
+    text. Alternatives: parsing the server's text with type guesses (ambiguous); element types other than text and
+    numbers returned as text (breaks finding C9). `(user)`
 
 Codex findings on the plan, all folded:
 

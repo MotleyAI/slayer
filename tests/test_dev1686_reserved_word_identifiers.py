@@ -198,6 +198,10 @@ class TestDialectReservedKeywords:
         """Each fails as a bare table alias on Spark 3.5 and on Spark 4."""
         assert exp.to_identifier(word).sql(dialect="spark") == f"`{word}`"
 
+    def test_spark_4_live_probed_word_is_quoted(self) -> None:
+        """``varbyte`` fails as a bare table alias on Spark 4.3."""
+        assert exp.to_identifier("varbyte").sql(dialect="spark") == "`varbyte`"
+
     def test_dialect_words_stay_bare_elsewhere(self) -> None:
         assert exp.to_identifier("index").sql(dialect="postgres") == "index"
 

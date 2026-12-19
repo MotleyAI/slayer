@@ -7,8 +7,9 @@ import functools
 import getpass
 import json
 import sys
-from collections.abc import Callable, Sequence
-from datetime import datetime, time
+from collections.abc import Callable, Mapping, Sequence
+from datetime import date, datetime, time
+from decimal import Decimal
 from typing import TYPE_CHECKING, Any, ClassVar, Optional
 from zoneinfo import ZoneInfo
 
@@ -22,27 +23,33 @@ from slayer.core.enums import SUB_DAY_GRANULARITIES, DataType, DatePart, TimeGra
 from slayer.core.errors import ScalarArgumentError
 from slayer.core.json_path import JsonPath
 from slayer.core.keys import CastTypeParts
+from slayer.core.minting import mint
 from slayer.core.regex_pattern import RegexPattern, RegexReplacement, parse_regex
 from slayer.sql.dialects.schema_names import persisted_schema_part
 from slayer.sql import connection_policy
 from slayer.sql.dialects import ca_files
 from slayer.sql.dialects._ordered_set_split import complement_fraction, discrete_percentile, split_percentile_selects
 from slayer.sql.dialects.base import (
+    FIXED_DECIMAL_PRECISION,
     LIST_POSITION,
     LIST_VALUE,
     PORTABLE_LIBRARY,
     TIME_OF_DAY_TEXT,
+    ArrayAggOrder,
     ListRelation,
     NativeFn,
     SqlDialect,
     anon,
     as_text,
     case,
+    decimal_parts,
     element_lambda,
+    fresh_name,
     is_not_null,
     is_null,
     iso_text,
     lit,
+    literal_int,
     non_null_elements,
     time_precision,
     trimmed_fraction,
@@ -236,6 +243,26 @@ def _json_list(value: Any) -> Any:
     return json.loads(value) if isinstance(value, (str, bytes)) else value
 
 
+#: ``TO_JSON`` options: an instant with its offset, a naive timestamp without one, both to the microsecond.
+_JSON_OPTIONS = anon("MAP", lit("timestampFormat"), lit("yyyy-MM-dd'T'HH:mm:ss.SSSSSSXXX"),
+                     lit("timestampNTZFormat"), lit("yyyy-MM-dd'T'HH:mm:ss.SSSSSS"))
+_JSON_READERS: dict[DataType, Callable[[Any], Any]] = {
+    DataType.DATE: date.fromisoformat, DataType.DATETIME: datetime.fromisoformat,
+    DataType.DATETIME_TZ: datetime.fromisoformat, DataType.DECIMAL: Decimal, DataType.FLOAT: float,
+}
+
+
+def _json_cell(value: Any, element: Optional[DataType]) -> Any:
+    """A ``TO_JSON`` list cell as a list of ``element`` values (a DECIMAL's digits as written; ``"NaN"`` a float)."""
+    if not isinstance(value, (str, bytes)):
+        return value
+    values = json.loads(value, parse_float=Decimal if element is DataType.DECIMAL else float)
+    read = _JSON_READERS.get(element) if element is not None else None
+    if read is None or values is None:
+        return values
+    return [None if v is None else read(str(v) if element is DataType.DECIMAL else v) for v in values]
+
+
 def _byte_hex(value: Expression) -> Expression:
     return anon("LPAD", anon("HEX", value), lit(2), lit("0"))
 
@@ -303,6 +330,7 @@ class SparkFamilyDialect(SqlDialect):
     ilike_native: ClassVar[bool] = True
     regex_flavour: ClassVar[Optional[RegexFlavour]] = JAVA
     native_lists: ClassVar[bool] = True
+    array_agg_drops_nulls: ClassVar[bool] = True
     array_cast_types: ClassVar[bool] = True
     windowed_holistic: ClassVar[frozenset[str]] = frozenset({"median", "percentile_cont"})
     explain_prefix: str | None = "EXPLAIN EXTENDED"
@@ -318,7 +346,7 @@ class SparkFamilyDialect(SqlDialect):
         ``PERCENTILE`` (sqlglot would write the approximate one)."""
         statement = split_percentile_selects(statement.copy(), columns=lambda node: (
             discrete_percentile if isinstance(node.this, exp.PercentileDisc) else None))
-        return statement.transform(_exact_percentile)
+        return _rewritten(statement, _exact_percentile)
 
     def build_percentile(
         self, p: Expression, col_expr: Expression, *, input_type: Optional[DataType] = None,
@@ -331,9 +359,27 @@ class SparkFamilyDialect(SqlDialect):
     def build_try_cast(self, value: Expression, to: exp.DataType) -> Expression:
         return _try_cast(as_text(value), to)
 
+    def build_round(self, value: Expression, digits: Expression, *, floating: bool) -> Optional[Expression]:
+        """``ROUND`` takes a constant digit count only."""
+        return None if literal_int(digits) is not None else self.exact_tie_round(value, digits)
+
+    def quotient_dividend_type(self, scale: int, *, dividend: Expression) -> exp.DataType:
+        """A dividend of a declared DECIMAL type keeps only its integer digits: Spark cuts a quotient's scale where
+        its precision would pass 38 digits."""
+        declared = _declared_decimal(dividend)
+        if declared is None or declared[0] - declared[1] + scale > FIXED_DECIMAL_PRECISION:
+            return super().quotient_dividend_type(scale, dividend=dividend)
+        return self.decimal_type(declared[0] - declared[1] + scale, scale)
+
+    def build_sign(self, value: Expression) -> Expression:
+        """An integer: ``SIGN`` is a DOUBLE."""
+        return case((exp.GT(this=value.copy(), expression=lit(0)), lit(1)),
+                    (exp.LT(this=value.copy(), expression=lit(0)), lit(-1)), default=lit(0))
+
     def build_trunc(self, value: Expression, digits: Expression, *, integer: bool) -> Expression:
         """There is no numeric ``TRUNC``."""
-        return self.rounded_trunc(value, digits, integer=integer)
+        constant = literal_int(digits) is not None
+        return self.rounded_trunc(value, digits, integer=integer, round_to=None if constant else self.exact_tie_round)
 
     def truncate(self, value: Expression) -> Expression:
         positive = exp.GTE(this=value.copy(), expression=lit(0))
@@ -367,8 +413,8 @@ class SparkFamilyDialect(SqlDialect):
 
     def build_json_value(self, value: Expression, path: JsonPath, native: bool) -> Expression:
         """``GET_JSON_OBJECT``, which reads an object or an array as its text: NULL where ``FROM_JSON`` finds one."""
-        container = exp.or_(is_not_null(_leaf(value, path, leaf_type="map<string,string>")),
-                            is_not_null(_leaf(value, path, leaf_type="array<string>")))
+        container = exp.Or(this=is_not_null(_leaf(value, path, leaf_type="map<string,string>")),
+                           expression=is_not_null(_leaf(value, path, leaf_type="array<string>")))
         return case((container, exp.Null()), default=anon("GET_JSON_OBJECT", value, lit(_spark_path(path))))
 
     def json_fraction(self, value: Expression, path: JsonPath, native: bool) -> Optional[Expression]:
@@ -392,12 +438,13 @@ class SparkFamilyDialect(SqlDialect):
         positioned: bool = False,
     ) -> ListRelation:
         """``EXPLODE`` (``POSEXPLODE`` when positioned) of the non-NULL elements."""
-        unnested = exp.to_identifier("__slayer_u")
+        unnested = exp.to_identifier(fresh_name("u", values))
         kept = non_null_elements(values)
         if positioned:
+            offset = mint("p", taken=(LIST_VALUE, LIST_POSITION))
             source = exp.Table(this=anon("POSEXPLODE", kept), alias=exp.TableAlias(
-                this=unnested.copy(), columns=[exp.to_identifier("__slayer_p"), exp.to_identifier(LIST_VALUE)]))
-            position = exp.Add(this=exp.column("__slayer_p", table=unnested.name), expression=lit(1))
+                this=unnested.copy(), columns=[exp.to_identifier(offset), exp.to_identifier(LIST_VALUE)]))
+            position = exp.Add(this=exp.column(offset, table=unnested.name), expression=lit(1))
             rows = exp.select(exp.column(LIST_VALUE, table=unnested.name),
                               position.as_(exp.to_identifier(LIST_POSITION))).from_(source)
         else:
@@ -430,10 +477,55 @@ class SparkFamilyDialect(SqlDialect):
         """The Thrift server returns an ``ARRAY`` cell as its JSON text."""
         return {i: _json_list for i, d in enumerate(description) if d[1] == "ARRAY"}
 
+    def result_statement(self, statement: Expr, *, lists: Mapping[str, Optional[DataType]]) -> Expr:
+        """Each outer list column as ``TO_JSON`` text, timestamps to the microsecond: the Thrift server's own text of a
+        list quotes no date and escapes no quote. No query sorts by a list."""
+        if not lists or not isinstance(statement, exp.Select):
+            return statement
+        statement = statement.copy()
+        projections = []
+        for projection in statement.expressions:
+            name = projection.alias_or_name
+            if name in lists:
+                value = projection.this if isinstance(projection, exp.Alias) else projection
+                projection = exp.alias_(anon("TO_JSON", value, _JSON_OPTIONS), exp.to_identifier(name, quoted=True))
+            projections.append(projection)
+        statement.set("expressions", projections)
+        return statement
+
+    def list_cells(
+        self, rows: list[dict[str, Any]], *, columns: Mapping[str, Optional[DataType]],
+    ) -> list[dict[str, Any]]:
+        """Each list cell's JSON text as a list of its element type's values."""
+        if not columns:
+            return rows
+        return [{**row, **{c: _json_cell(row[c], element) for c, element in columns.items() if c in row}}
+                for row in rows]
+
     def build_collect(self, value: Expression, element: Optional[DataType]) -> Expression:
         kept = exp.Filter(this=exp.ArrayAgg(this=exp.Distinct(expressions=[value.copy()])),
                           expression=exp.Where(this=is_not_null(value)))
         return exp.Coalesce(this=anon("ARRAY_SORT", kept), expressions=[self.empty_list()])
+
+    def build_array_agg(
+        self, value: Expression, element: Optional[DataType], *, distinct: bool, order: Sequence[ArrayAggOrder],
+        mask: Optional[Expression],
+    ) -> Expression:
+        """Each input gathered in a struct (``ARRAY_AGG`` drops NULLs), sorted by a comparator over its keys, NULL when
+        none is gathered; a DISTINCT orders by ``value`` itself."""
+        keys = [] if distinct else [o.value for o in order]
+        fields = [value, *keys]
+        row = anon("NAMED_STRUCT", *(e for i, f in enumerate(fields) for e in (lit(_field(i)), f)))
+        gathered: Expression = anon("COLLECT_SET" if distinct else "COLLECT_LIST", row)
+        if mask is not None:
+            gathered = exp.Filter(this=gathered, expression=exp.Where(this=mask.copy()))
+        scope = (*fields, *(() if mask is None else (mask,)))
+        if order:
+            sorted_by = [(0 if distinct else i + 1, o) for i, o in enumerate(order)]
+            gathered = anon("ARRAY_SORT", gathered, _comparator(sorted_by, scope=scope))
+        each = exp.to_identifier(fresh_name("s", *scope))
+        values = anon("TRANSFORM", gathered, exp.Lambda(this=_struct_field(each, 0), expressions=[each]))
+        return case((exp.GT(this=anon("ARRAY_SIZE", gathered), expression=lit(0)), values))
 
     # -- Dates ------------------------------------------------------------------------------------
 
@@ -497,6 +589,48 @@ class SparkFamilyDialect(SqlDialect):
             this=exp.select(explode), alias=exp.TableAlias(this=exp.to_identifier("_seq"))))
 
 
+def _rewritten(tree: Expression, fn: Callable[[Expr], Expr]) -> Expression:
+    """``tree.transform(fn)``, which keeps an expression an expression."""
+    out = tree.transform(fn)
+    assert isinstance(out, Expression)
+    return out
+
+
+def _declared_decimal(value: Expression) -> Optional[tuple[int, int]]:
+    """``(precision, scale)`` of a value cast to a DECIMAL with both written, else ``None``."""
+    while isinstance(value, exp.Paren):
+        value = value.this
+    parts = decimal_parts(value.to) if isinstance(value, exp.Cast) else None
+    if parts is None or parts[0] is None or parts[1] is None:
+        return None
+    return parts[0], parts[1]
+
+
+def _field(i: int) -> str:
+    return f"f{i}"
+
+
+def _struct_field(row: exp.Identifier, i: int) -> Expression:
+    return exp.Dot(this=exp.column(row.copy()), expression=exp.to_identifier(_field(i)))
+
+
+def _comparator(keys: Sequence[tuple[int, ArrayAggOrder]], *, scope: Sequence[Expression]) -> exp.Lambda:
+    """``(l, r) -> -1 | 0 | 1`` ordering two gathered structs by ``keys`` (field index, order), NULLs placed as each
+    key says."""
+    left, right = (exp.to_identifier(fresh_name(n, *scope)) for n in ("l", "r"))
+    branches = []
+    for i, key in keys:
+        lv, rv = _struct_field(left, i), _struct_field(right, i)
+        first = -1 if key.nulls_first else 1
+        before = 1 if key.descending else -1
+        branches += [
+            (exp.and_(is_null(lv), is_not_null(rv)), lit(first)), (exp.and_(is_not_null(lv), is_null(rv)), lit(-first)),
+            (exp.LT(this=lv.copy(), expression=rv.copy()), lit(before)),
+            (exp.GT(this=lv.copy(), expression=rv.copy()), lit(-before)),
+        ]
+    return exp.Lambda(this=case(*branches, default=lit(0)), expressions=[left, right])
+
+
 def _exact_percentile(node: Expr) -> Expr:
     """A remaining ``PERCENTILE_CONT(p) WITHIN GROUP (ORDER BY v)`` as ``PERCENTILE(v, p)``."""
     if not (isinstance(node, exp.WithinGroup) and isinstance(node.this, exp.PercentileCont)):
@@ -514,7 +648,6 @@ class SparkDialect(SparkFamilyDialect):
         schemas=LevelEquality(rule="lower"), tables=LevelEquality(rule="lower"),
     )
     zoned_timestamp_db_types: ClassVar[frozenset[str]] = frozenset({"TIMESTAMP", "TIMESTAMP_LTZ"})
-    instant_fields_since: ClassVar[Optional[int]] = 37
     time_of_day_parts: ClassVar[bool] = True
     ds_type_aliases: frozenset[str] = frozenset({"spark"})
     sa_backend_names: frozenset[str] = frozenset({_IMPALA})
@@ -527,7 +660,7 @@ class SparkDialect(SparkFamilyDialect):
 
     def rewrite_statement(self, statement: Expression) -> Expression:
         """SLayer's naive timestamp is ``TIMESTAMP_NTZ``: a bare ``TIMESTAMP`` is an instant here."""
-        return super().rewrite_statement(statement).transform(_naive_timestamp)
+        return _rewritten(super().rewrite_statement(statement), _naive_timestamp)
 
     def naive_timestamp_type(self) -> exp.DataType:
         return exp.DataType.build("TIMESTAMPNTZ")

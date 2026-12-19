@@ -48,23 +48,23 @@ Notes for every stage:
 
 ## 3. Dialect
 
-- [ ] 3.1 Introduce the Spark family class holding the shared grammar; `SparkDialect` and `DatabricksDialect` extend it and keep their own connection, reflection and naming settings; verify task 1.7 and the dialect registry tests pass
-- [ ] 3.2 Translate the whole portable library on the family (text, math, regex, `json_value`, `TRY_CAST`, quote escaping); verify tasks 1.1 and 1.3 and the live portable-library group pass on both versions
-- [ ] 3.3 Implement list fields, the list functions, `collect` and `ARRAY_AGG` (decision 16) on the family; verify the list emission tests, task 1.10 and the live list and `ARRAY_AGG` groups pass on both versions
-- [ ] 3.4 Implement exact percentiles, `percentile_disc` by rank for non-numbers, `percentile_approx` and the windowed median; verify the live aggregate and window groups pass on both versions
-- [ ] 3.5 Implement the date functions, buckets and the integer sequence on the family, with `TIMESTAMP_NTZ` as the naive timestamp; verify the live date groups pass on both versions
-- [ ] 3.6 Implement Spark's text time of day on every path of finding C2; verify task 1.2 and the live time-of-day group pass on both versions
-- [ ] 3.7 Implement Spark's zone conversion and instant typing; verify tasks 1.4 and 1.5 and the live time-zone group pass on both versions
-- [ ] 3.8 Implement Spark's statement timeout through the per-connection statement path; verify task 1.6 and the live timeout group pass on both versions
-- [ ] 3.9 Add Spark's reserved keywords, found by the live reserved-alias probe, to the static set; verify task 1.8 and the live reserved-alias test pass
-- [ ] 3.10 Re-bless `tests/golden/dev1934_dialect_hooks.json` for the `spark|…` and `databricks|…` entries only; verify the diff touches no other dialect's entries
-- [ ] 3.11 Remove the stored retype (decision 8, finding C11): restore `slayer/storage/instant_field_migration.py` and its caller in `slayer/storage/base.py` to main's form exactly (BigQuery-only v31 typing kept), `CURRENT_VERSIONS["SlayerModel"]` back to 36, and remove this change's `instant_fields_since` hook from `SqlDialect`, `BigqueryDialect` and `SparkDialect`; keep `holds_instant` true for a `DateTime` field over `TIMESTAMP` / `TIMESTAMP_LTZ`; verify task 1.5 and the storage tests it names pass
-- [ ] 3.12 Implement exact decimals on the family: the rounded quotient whose scale reaches `n + 10` over any operand scales, and `Decimal` cells returned as decimals (decision 17); verify tasks 1.12–1.13 and the live decimal group pass on both versions
-- [ ] 3.13 Implement `round` with a non-constant digit count (through the base `exact_tie_round`, as MySQL and Snowflake do, finding C10) and numeric `trunc(x, d)` on the family (decision 18); verify tasks 1.11 and 2.12 pass on both versions
+- [x] 3.1 Introduce the Spark family class holding the shared grammar; `SparkDialect` and `DatabricksDialect` extend it and keep their own connection, reflection and naming settings; verify task 1.7 and the dialect registry tests pass
+- [x] 3.2 Translate the whole portable library on the family (text, math, regex, `json_value`, `TRY_CAST`, quote escaping); verify tasks 1.1 and 1.3 and the live portable-library group pass on both versions
+- [x] 3.3 Implement list fields, the list functions, `collect` and `ARRAY_AGG` (decision 16) on the family; verify the list emission tests, task 1.10 and the live list and `ARRAY_AGG` groups pass on both versions
+- [x] 3.4 Implement exact percentiles, `percentile_disc` by rank for non-numbers, `percentile_approx` and the windowed median; verify the live aggregate and window groups pass on both versions
+- [x] 3.5 Implement the date functions, buckets and the integer sequence on the family, with `TIMESTAMP_NTZ` as the naive timestamp; verify the live date groups pass on both versions
+- [x] 3.6 Implement Spark's text time of day on every path of finding C2; verify task 1.2 and the live time-of-day group pass on both versions
+- [x] 3.7 Implement Spark's zone conversion and instant typing; verify tasks 1.4 and 1.5 and the live time-zone group pass on both versions
+- [x] 3.8 Implement Spark's statement timeout through the per-connection statement path; verify task 1.6 and the live timeout group pass on both versions
+- [x] 3.9 Add Spark's reserved keywords, found by the live reserved-alias probe, to the static set; verify task 1.8 and the live reserved-alias test pass
+- [x] 3.10 Re-bless `tests/golden/dev1934_dialect_hooks.json` for the `spark|…` and `databricks|…` entries only; verify the diff touches no other dialect's entries
+- [x] 3.11 Remove the stored retype (decision 8, finding C11): restore `slayer/storage/instant_field_migration.py` and its caller in `slayer/storage/base.py` to main's form exactly (BigQuery-only v31 typing kept), `CURRENT_VERSIONS["SlayerModel"]` back to 36, and remove this change's `instant_fields_since` hook from `SqlDialect`, `BigqueryDialect` and `SparkDialect`; keep `holds_instant` true for a `DateTime` field over `TIMESTAMP` / `TIMESTAMP_LTZ`; verify task 1.5 and the storage tests it names pass
+- [x] 3.12 Implement exact decimals on the family: the rounded quotient whose scale reaches `n + 10` over any operand scales, and `Decimal` cells returned as decimals (decision 17); verify tasks 1.12–1.13 and the live decimal group pass on both versions
+- [x] 3.13 Implement `round` with a non-constant digit count (through the base `exact_tie_round`, as MySQL and Snowflake do, finding C10) and numeric `trunc(x, d)` on the family (decision 18); verify tasks 1.11 and 2.12 pass on both versions
 
 ## 4. CI and docs
 
-- [ ] 4.1 Make `.github/workflows/integration-spark.yml` a two-version matrix with `SLAYER_REQUIRE_LIVE_ENV=1` and the driver import check, nightly and dispatch only; update `.github/workflows/README.md`; verify task 1.9, `tests/test_ci_workflows.py` and `tests/test_expensive_ci_gate.py` pass
-- [ ] 4.2 Update `docs/database-support.md`: the Spark and Databricks columns of the portable-library table, the lists sentence and its `ARRAY_AGG` sentence, the exact-decimals section, the time-of-day section, the Tier-2 paragraph, and a Spark caveats section (versions tested, the Thrift server, text time of day, the timeout, ANSI mode and a decimal overflow, changed values, a stored `TIMESTAMP` field keeping `DateTime` until re-ingest); verify `TestDocsSupportTable` passes
-- [ ] 4.3 Update the sentences that say Spark refuses in `docs/configuration/datasources.md`, `docs/concepts/time.md` and `docs/upgrading/2.0.md`; verify by grep that no doc still says Spark refuses a construct it now runs
-- [ ] 4.4 Run the full live Spark suite on both versions, the local test scope, `ruff`, `basedpyright` and the enforcement bundle; verify all pass
+- [x] 4.1 Make `.github/workflows/integration-spark.yml` a two-version matrix with `SLAYER_REQUIRE_LIVE_ENV=1` and the driver import check, nightly and dispatch only; update `.github/workflows/README.md`; verify task 1.9, `tests/test_ci_workflows.py` and `tests/test_expensive_ci_gate.py` pass
+- [x] 4.2 Update `docs/database-support.md`: the Spark and Databricks columns of the portable-library table, the lists sentence and its `ARRAY_AGG` sentence, the exact-decimals section, the time-of-day section, the Tier-2 paragraph, and a Spark caveats section (versions tested, the Thrift server, text time of day, the timeout, ANSI mode and a decimal overflow, changed values, a stored `TIMESTAMP` field keeping `DateTime` until re-ingest); verify `TestDocsSupportTable` passes
+- [x] 4.3 Update the sentences that say Spark refuses in `docs/configuration/datasources.md`, `docs/concepts/time.md` and `docs/upgrading/2.0.md`; verify by grep that no doc still says Spark refuses a construct it now runs
+- [x] 4.4 Run the full live Spark suite on both versions, the local test scope, `ruff`, `basedpyright` and the enforcement bundle; verify all pass

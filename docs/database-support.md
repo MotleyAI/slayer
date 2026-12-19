@@ -45,7 +45,7 @@ only on the first push, on the push that archives the PR's OpenSpec change,
 and after a failed run (`.github/workflows/expensive-job-gate.yml`). Every push
 to `main` runs them.
 
-[List fields](concepts/filters.md#list-fields), the list functions and `collect` run on Postgres, DuckDB, BigQuery, Snowflake, ClickHouse, Trino, Presto, Spark and Databricks, and fail at plan time on SQLite, MySQL, MariaDB, SQL Server, Redshift and Oracle. `ARRAY_AGG` runs on Postgres, DuckDB, Snowflake, Trino and Presto; ClickHouse and BigQuery also refuse it, since their lists cannot hold its NULLs.
+[List fields](concepts/filters.md#list-fields), the list functions and `collect` run on Postgres, DuckDB, BigQuery, Snowflake, ClickHouse, Trino, Presto, Spark and Databricks, and fail at plan time on SQLite, MySQL, MariaDB, SQL Server, Redshift and Oracle. `ARRAY_AGG` runs on Postgres, DuckDB, Snowflake, Trino, Presto, Spark and Databricks; ClickHouse and BigQuery also refuse it, since their lists cannot hold its NULLs.
 On ClickHouse, an element filter on a list reached through a relationship, like any filter across a to-many hop, needs server 25.4 or later, while a list field of the query's own dataset filters on every version. A filter across a to-many hop in a query that also reads a list's elements needs 25.8 or later. A dataset filter that reads a joined dataset across a hop not proven to-one also needs 25.4 or later.
 
 ## Tier 2 — code-covered
@@ -146,7 +146,7 @@ MariaDB behaves as MySQL; Redshift and Oracle keep the `TIME` cast for the liter
 
 ## Exact decimals
 
-An [exact decimal](concepts/datasets.md#exact-decimals) is the database's own decimal type everywhere except SQLite, which holds it as decimal text computed by registered functions. On ClickHouse a decimal product is widened to `Decimal256` and a remainder's operands take one scale, and a fractional literal beside a decimal is written as a decimal (on BigQuery as `NUMERIC`). Trino and SQL Server cut fractional digits from a result whose precision would pass 38 digits, as their own decimal rules do.
+An [exact decimal](concepts/datasets.md#exact-decimals) is the database's own decimal type everywhere except SQLite, which holds it as decimal text computed by registered functions. On ClickHouse a decimal product is widened to `Decimal256` and a remainder's operands take one scale, and a fractional literal beside a decimal is written as a decimal (on BigQuery as `NUMERIC`). Trino, SQL Server, Spark and Databricks cut fractional digits from a result whose precision would pass 38 digits, as their own decimal rules do.
 
 ## How names compare
 
@@ -413,14 +413,15 @@ patch of each line; Databricks shares Spark's SQL, tested by emission only.
 - **The Thrift server.** SLayer connects through impyla to a Spark Thrift server, the endpoint it supports.
 - **ANSI mode.** Spark 3.5 has `spark.sql.ansi.enabled` off by default and Spark 4 on; SLayer's SQL returns the same
   values under either setting and sets no session option but the statement timeout. An author's own `CAST` and an
-  overflow keep the server's behaviour.
+  overflow keep the server's behaviour: a decimal overflow is NULL on Spark 3.5 and an error on Spark 4.
 - **Statement timeout.** SLayer sets `spark.sql.thriftServer.queryTimeout` once per connection and again only when
   the value changes. Databricks keeps its own behaviour.
 - **Time of day as text.** No Spark version returns or stores a `TIME` value, so a time of day is canonical text
   `HH:MM:SS.ffffff`; a `Time` field reads a text column, and text naming no time of day fails the query.
-- **Time zones.** A `TIMESTAMP` or `TIMESTAMP_LTZ` column is an instant and ingests as `DateTimeTz` (a stored
-  `DateTime` field with `db_type: TIMESTAMP` loads as one); SLayer's own naive timestamps are `TIMESTAMP_NTZ`, and a
-  converted value does not depend on the session's time zone. Databricks refuses zone conversion.
+- **Time zones.** A `TIMESTAMP` or `TIMESTAMP_LTZ` column is an instant and ingests as `DateTimeTz`; a stored
+  `DateTime` field with `db_type: TIMESTAMP` keeps its type until re-ingested, and still converts as an instant.
+  SLayer's own naive timestamps are `TIMESTAMP_NTZ`, and a converted value does not depend on the session's time
+  zone. Databricks refuses zone conversion.
 - **Changed values.** `median` and `percentile` were approximate before this release and are exact now; day and
   sub-day time buckets were NULL and are now their bucket start.
 - **No dotted database names, no JSON type.** Spark refuses a database name holding a dot, and has no JSON column type

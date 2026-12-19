@@ -272,7 +272,7 @@ def _storage(base_dir: str, datasource: DatasourceConfig, datasets: Iterable[Sla
 
 
 def _native(expression: str) -> ExpressionObject:
-    return ExpressionObject(dialects=[DialectEntry(dialect="SPARK", expression=expression)])
+    return ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SPARK", expression=expression)])
 
 
 def _literal(text: str) -> str:
@@ -624,7 +624,8 @@ class TestSparkQueries:
             "metrics": [{"metric": "sum(orders.total) / count(refunds.id)", "alias": "per_refund"}],
         }))
         got = {r["orders.status"]: r["per_refund"] for r in result.data}
-        assert got["pending"] is None and got["cancelled"] is None, result.sql
+        assert got["pending"] is None, result.sql
+        assert got["cancelled"] is None, result.sql
         assert float(got["completed"]) == pytest.approx(225.0), result.sql
 
     @pytest.mark.parametrize("column", ["created_at", "created_on"])
@@ -1076,8 +1077,10 @@ async def test_log10_log2_round_trip(spark_log_env: SlayerQueryEngine) -> None:
     assert float(result.data[0]["l10"]) == pytest.approx(math.log10(300.0), rel=1e-9)
     assert float(result.data[0]["l2"]) == pytest.approx(math.log2(300.0), rel=1e-9)
     sql = (result.sql or "").lower().replace(" ", "")
-    assert "log10(" in sql and "log2(" in sql, result.sql
-    assert "log(10," not in sql and "log(2," not in sql, result.sql
+    assert "log10(" in sql, result.sql
+    assert "log2(" in sql, result.sql
+    assert "log(10," not in sql, result.sql
+    assert "log(2," not in sql, result.sql
 
 
 @pytest.fixture
@@ -1226,7 +1229,7 @@ class TestSparkIngestion:
 
     def test_no_keys_or_joins_discovered(self, spark_ingest_ds: DatasourceConfig) -> None:
         orders = _ingested(spark_ingest_ds, "orders")
-        assert [c.name for c in orders.fields if c.primary_key] == []
+        assert orders.primary_key == []
         assert orders.relationships == []
 
     async def test_reingest_is_idempotent_and_shows_no_drift(self, spark_ingest_ds: DatasourceConfig,
@@ -1638,17 +1641,20 @@ class TestSparkWindows:
             "population": "orders", "distinct_dimension_values": False,
             "dimensions": ["orders.id", {"field": "MEDIAN(orders.amount) OVER ()", "alias": "v"}],
         }))
-        assert resp.data and {float(r["v"]) for r in resp.data} == {40.0}, resp.sql
+        assert resp.data, resp.sql
+        assert {float(r["v"]) for r in resp.data} == {40.0}, resp.sql
 
     async def test_a_windowed_distinct_count_is_refused_unsent(self, spark_windows: SlayerQueryEngine,
                                                                spark_container: DockerContainer) -> None:
         before = len(_submitted(spark_container))
+        query = SlayerQuery.model_validate({
+            "population": "orders", "distinct_dimension_values": False,
+            "dimensions": ["orders.id", {"field": "COUNT(DISTINCT orders.region) OVER ()", "alias": "v"}],
+        })
         with pytest.raises(core_errors.SlayerError) as info:
-            await spark_windows.execute(SlayerQuery.model_validate({
-                "population": "orders", "distinct_dimension_values": False,
-                "dimensions": ["orders.id", {"field": "COUNT(DISTINCT orders.region) OVER ()", "alias": "v"}],
-            }))
-        assert "COUNT" in str(info.value).upper() and "Spark" in str(info.value), info.value
+            await spark_windows.execute(query)
+        assert "COUNT" in str(info.value).upper(), info.value
+        assert "Spark" in str(info.value), info.value
         assert not [s for s in _submitted(spark_container)[before:] if "OVER" in s.upper()]
 
 
@@ -1776,15 +1782,17 @@ class TestSparkExactDecimals:
         """Spec: queries/exact-decimals › The decimal scenarios on Spark."""
         await check_decimal_scenarios(SlayerQueryEngine(storage=_spark_big), dialect="spark")
 
-    async def test_a_quotient_over_a_fractional_divisor(self, _spark_big: YAMLStorage) -> None:
-        """Spec: queries/exact-decimals › A quotient over a fractional divisor."""
+    async def test_a_quotient_past_38_digits(self, _spark_big: YAMLStorage) -> None:
+        """Spec: queries/exact-decimals › A quotient past 38 digits."""
         resp = await SlayerQueryEngine(storage=_spark_big).execute(SlayerQuery.model_validate({
             "population": "big", "metrics": [
                 {"metric": "round(sum(big.amount) / sum(big.small), 2)", "alias": "r"},
                 {"metric": "sum(big.amount)", "alias": "s"}]}))
         [row] = resp.data
-        assert isinstance(row["r"], Decimal) and row["r"] == Decimal("860926004270192.98"), (row, resp.sql)
-        assert isinstance(row["s"], Decimal) and row["s"] == SUM_AMOUNT, (row, resp.sql)
+        assert isinstance(row["r"], Decimal), (row, resp.sql)
+        assert row["r"] == Decimal("860926004270192.98"), (row, resp.sql)
+        assert isinstance(row["s"], Decimal), (row, resp.sql)
+        assert row["s"] == SUM_AMOUNT, (row, resp.sql)
 
 
 # ---------------------------------------------------------------------------
@@ -2042,9 +2050,9 @@ class TestSparkTimeOfDay:
 
     async def test_text_naming_no_time_fails_the_query(self, shifts_env: SlayerQueryEngine) -> None:
         """Spec: queries/time-of-day › Non-time text on Spark."""
+        query = SlayerQuery.model_validate({"population": "odd_shifts", "dimensions": ["odd_shifts.starts_at"]})
         with pytest.raises(core_errors.SlayerError) as info:
-            await shifts_env.execute(SlayerQuery.model_validate(
-                {"population": "odd_shifts", "dimensions": ["odd_shifts.starts_at"]}))
+            await shifts_env.execute(query)
         assert "odd_shifts.starts_at" in str(info.value)
         assert "noon" in str(info.value)
 

@@ -252,7 +252,8 @@ async def test_spark_converts_every_read_alike(name: str, shape: str) -> None:
     found = reads(parse(sql, "spark"), name)
     assert found, sql
     depths = {conversions_above(c) for c in found}
-    assert len(depths) == 1 and min(depths) >= 1, f"{sorted(depths)} conversions per read\n{sql}"
+    assert len(depths) == 1, f"{sorted(depths)} conversions per read\n{sql}"
+    assert min(depths) >= 1, f"{sorted(depths)} conversions per read\n{sql}"
 
 
 async def test_spark_without_a_zone_nothing_converts() -> None:

@@ -9,8 +9,12 @@ On Spark, a value typed `Decimal` SHALL be typed, computed and returned as this 
 - **THEN** every check returns its oracle value, each `Decimal` cell as an exact decimal
 
 #### Scenario: A quotient over a fractional divisor
-- **WHEN** `round(sum(big.amount) / sum(big.small), 2)` runs on Spark, `amount` a `DECIMAL(38,10)` and `small` a `DECIMAL(7,2)` column
+- **WHEN** `round(CAST(big.small AS DECIMAL(12,2)) / CAST(big.qty AS DECIMAL(7,2)), 2)` is rendered for Spark
 - **THEN** the quotient is carried to at least 12 fractional digits before it is rounded once, half away from zero
+
+#### Scenario: A quotient past 38 digits
+- **WHEN** `round(sum(big.amount) / sum(big.small), 2)` runs on Spark, `amount` a `DECIMAL(38,10)` and `small` a `DECIMAL(7,2)` column
+- **THEN** it returns the oracle's value as an exact decimal, the quotient's fractional digits cut as Spark's decimal division cuts them
 
 #### Scenario: Databricks renders the Spark SQL
 - **WHEN** `round(sum(big.small) / sum(big.qty), 2)` is rendered for Databricks
