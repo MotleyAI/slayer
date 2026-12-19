@@ -47,6 +47,7 @@ Exceptions, all accepted:
 | `integration-athena.yml` | by hand | `athena-gate`, `athena-integration` | `expensive-job-gate.yml` |
 | `integration-databricks.yml` | by hand | `databricks-gate`, `databricks-integration` | `expensive-job-gate.yml` |
 | `integration-motherduck.yml` | nightly; by hand (also on the branch of a PR that touches the MotherDuck route) | `motherduck-gate`, `motherduck-integration` | `expensive-job-gate.yml`; skips without the `SLAYER_MOTHERDUCK_TOKEN` secret |
+| `integration-mariadb.yml` | nightly; by hand | `pytest` | none |
 | `integration-oracle.yml` | nightly; by hand | `pytest` | none |
 | `integration-presto.yml` | nightly; by hand | `pytest` | none |
 | `integration-spark.yml` | nightly; by hand | `pytest` | none |

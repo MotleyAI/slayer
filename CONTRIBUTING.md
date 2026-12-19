@@ -42,6 +42,7 @@ poetry run pytest -m "not integration"
 poetry run pytest tests/ -m "integration and not metabase_e2e" --timeout=180 --durations=25 \
   -n logical --dist loadscope \
   --ignore=tests/integration/test_integration_mysql.py \
+  --ignore=tests/integration/test_integration_mariadb.py \
   --ignore=tests/integration/test_integration_clickhouse.py \
   --ignore=tests/integration/test_integration_sqlserver.py \
   --ignore=tests/integration/test_integration_trino.py \
