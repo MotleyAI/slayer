@@ -197,12 +197,12 @@ resp = run_sync(client.search(
 ))
 
 for hit in resp.results:
-    # kind: "memory" | "datasource" | "dataset" | "field" | "metric" | "aggregation"
+    # kind: "memory" | "datasource" | "dataset" | "field" | "metric" | "aggregation" | "semantic_model"
     # hit.query is not None marks a saved example query
     print(hit.kind, hit.id, round(hit.score, 3), hit.text[:80])
 ```
 
-`client.search` also accepts `cypher_filter` for graph-shaped narrowing — full openCypher with the `advanced_search` extra (LadybugDB property graph with `Memory` / `Datasource` / `Dataset` / `DatasetField` / `Metric` / `Aggregation` nodes and `MENTIONS` / `CONTAINS` / `RELATIONSHIPS` edges), naive `MATCH (n:Label) RETURN n.id AS id` kind-filter otherwise. Without `advanced_search` (or a provider API key) the dense-embedding channel emits a single warning into `SearchResponse.warnings` and search degrades to BM25 + Tantivy. Field hits embed the structured `sampled_values` snapshot (top 50 by frequency, JSON-encoded; overflow fields are marked `50+ distinct` in the text snapshot); stale profiles are refreshed lazily inside `search()`.
+`client.search` also accepts `kinds` to keep only some kinds of hit (`kinds=["field", "metric"]`); by default every kind except `help` is returned, and `kinds=["help"]` searches SLayer's help topics. Without `advanced_search` (or a provider API key) the dense-embedding channel emits a single warning into `SearchResponse.warnings` and search degrades to BM25 + Tantivy. Field hits embed the structured `sampled_values` snapshot (top 50 by frequency, JSON-encoded; overflow fields are marked `50+ distinct` in the text snapshot); stale profiles are refreshed lazily inside `search()`.
 
 See [Search](../concepts/search.md), [Memories](../concepts/memories.md), and the [Python Client Reference](../reference/python-client.md#memories-semantic-search) for the full signature.
 

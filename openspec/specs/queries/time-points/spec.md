@@ -362,7 +362,7 @@ The SQL emitted for time-point comparisons, `date_range` bounds and `date_trunc`
 
 ### Requirement: SLAYER_NOW pins the default clock
 
-An engine built without an explicit clock SHALL read the environment variable `SLAYER_NOW` once, when it is built, and use it as its clock: a naive ISO-8601 datetime pins "now" to that wall-clock reading, a date-only value pins midnight of that day, and an unset, empty or whitespace-only value leaves the host's local wall clock in place. An explicit clock SHALL take precedence over `SLAYER_NOW`. A timezone-aware value or an unparseable value SHALL be rejected when the engine is built, with an error naming `SLAYER_NOW` and the offending value. This holds for every surface that builds an engine — MCP server, REST server, CLI commands, Flight SQL and Postgres facades, Python client. The `slayer` CLI SHALL validate `SLAYER_NOW` before running any command, and the MCP and REST server factories SHALL validate it before seeding help memories or ingesting, so an invalid value causes no side effects. The pin covers every use of "now": relative tokens, and the `whole_periods_only` and time-spine default upper bounds.
+An engine built without an explicit clock SHALL read the environment variable `SLAYER_NOW` once, when it is built, and use it as its clock: a naive ISO-8601 datetime pins "now" to that wall-clock reading, a date-only value pins midnight of that day, and an unset, empty or whitespace-only value leaves the host's local wall clock in place. An explicit clock SHALL take precedence over `SLAYER_NOW`. A timezone-aware value or an unparseable value SHALL be rejected when the engine is built, with an error naming `SLAYER_NOW` and the offending value. This holds for every surface that builds an engine — MCP server, REST server, CLI commands, Flight SQL and Postgres facades, Python client. The `slayer` CLI SHALL validate `SLAYER_NOW` before running any command, and the MCP and REST server factories SHALL validate it before ingesting, so an invalid value causes no side effects. The pin covers every use of "now": relative tokens, and the `whole_periods_only` and time-spine default upper bounds.
 
 #### Scenario: A pinned datetime drives relative tokens
 
@@ -412,7 +412,7 @@ An engine built without an explicit clock SHALL read the environment variable `S
 #### Scenario: Server factories fail before side effects
 
 - **WHEN** `SLAYER_NOW` is invalid and the MCP server or the REST app is created with startup ingestion requested
-- **THEN** creation fails with the `SLAYER_NOW` error, and neither help-memory seeding nor ingestion has run
+- **THEN** creation fails with the `SLAYER_NOW` error, ingestion has not run and the store is unchanged
 
 #### Scenario: The CLI fails before running a command
 

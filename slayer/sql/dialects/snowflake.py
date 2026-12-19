@@ -26,7 +26,7 @@ from slayer.sql import connection_policy
 from slayer.sql.schema_spelling import read_schema_spelling
 from slayer.sql.dialects.schema_names import persisted_schema_location
 from slayer.sql.dialects.base import (
-    ArrayAggOrder, LIST_POSITION, LIST_VALUE, PORTABLE_LIBRARY, IdentifierFolding, NativeFn, TransactionMode, ListRelation, SqlDialect, TextFn, anon, as_text,
+    ArrayAggOrder, LIST_VALUE, fresh_name, PORTABLE_LIBRARY, IdentifierFolding, NativeFn, TransactionMode, ListRelation, SqlDialect, TextFn, anon, as_text,
     case, either,
     element_lambda, lit, operand_copy, setting, text_try_cast,
     iso_text,
@@ -382,11 +382,12 @@ class SnowflakeDialect(SqlDialect):
 
     def list_element_types_query(self, *, table: exp.Table, column: exp.Identifier) -> Optional[exp.Select]:
         """The distinct ``TYPEOF`` of an untyped ARRAY's elements, a few rows."""
+        alias = fresh_name("f", table, column)
         flattened = exp.TableFromRows(
             this=exp.Explode(this=exp.Kwarg(this=exp.var("INPUT"), expression=exp.column(column.copy()))),
-            alias=exp.TableAlias(this=exp.to_identifier("__slayer_f")),
+            alias=exp.TableAlias(this=exp.to_identifier(alias)),
         )
-        kind = anon("TYPEOF", exp.column(LIST_VALUE, table="__slayer_f"))
+        kind = anon("TYPEOF", exp.column(LIST_VALUE, table=alias))
         return exp.select(kind).distinct().from_(table.copy()).join(
             exp.Lateral(this=flattened.this, alias=flattened.args["alias"]), join_type="CROSS",
         ).limit(_TYPEOF_SAMPLE)
@@ -431,11 +432,11 @@ class SnowflakeDialect(SqlDialect):
         rows = exp.Explode(this=exp.Kwarg(this=exp.var("INPUT"), expression=_typed_elements(values, element)))
         return ListRelation(relation=exp.TableFromRows(this=rows, alias=exp.TableAlias(this=alias.copy())))
 
-    def read_column(self, column: Expression, *, zoned: bool) -> Expression:
-        """A list element's position reads as FLATTEN's own ``INDEX``."""
-        if isinstance(column, exp.Column) and column.name == LIST_POSITION:
+    def read_list_position(self, column: Expression) -> Expression:
+        """FLATTEN's own ``INDEX``."""
+        if isinstance(column, exp.Column):
             return exp.Column(this=exp.to_identifier("INDEX"), table=column.args.get("table"))
-        return super().read_column(column, zoned=zoned)
+        return column
 
     def list_exists(
         self, values: Expression, *, alias: exp.Identifier, element: Optional[DataType], predicate: Expr,

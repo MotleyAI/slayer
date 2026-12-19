@@ -602,11 +602,8 @@ class TestRejection:
     def test_double_underscore_inside_dotted_part_now_parses(self):
         assert parse_expr("customers.foo__bar") is not None
 
-    def test_reserved_slayer_prefix_still_rejected(self):
-        # P3: the `__slayer_` prefix stays reserved so user input cannot spoof
-        # the colon-agg placeholder the preprocessor mints internally.
-        with pytest.raises(ValueError, match="__slayer_"):
-            parse_expr("__slayer_agg_0__")
+    def test_slayer_prefix_parses_as_an_identifier(self):
+        assert parse_expr("__slayer_agg_0__") is not None
 
     def test_chained_comparison_rejected(self):
         # `1 < x < 10` in Python is a chained comparison — DSL rejects

@@ -443,11 +443,12 @@ def test_a_variable_only_inside_a_block_gets_no_stand_in(tmp_path: Path) -> None
 
 
 def test_a_reserved_variable_gets_no_stand_in(tmp_path: Path) -> None:
+    """Spec scenario (title kept): a ``__slayer_`` variable gets the stand-in ``0`` like any other."""
     storage = build_parameter_shop(tmp_path, orders=variable_orders(),
                                    customers=parameter_customers(filters=["region = '{__slayer_region}'"]))
     _, queries = _typing(storage)
     for variables in _variables(queries, population="orders"):
-        assert variables == {"max_amount": 0, "wanted": 0}
+        assert variables == {"max_amount": 0, "wanted": 0, "__slayer_region": 0}
 
 
 @pytest.mark.parametrize("database", TIER1_DIALECTS)

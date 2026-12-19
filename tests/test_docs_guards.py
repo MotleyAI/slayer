@@ -22,7 +22,7 @@ from tests._doc_mode_b_examples import SKIP_MARKER, extract_markdown, extract_ya
 
 _ROOT = Path(__file__).resolve().parents[1]
 _DOCS = _ROOT / "docs"
-_HELP = _ROOT / "slayer" / "memories" / "help_content"
+_HELP = _ROOT / "slayer" / "help" / "content"
 
 #: Pages deliberately outside the nav.
 NAV_EXEMPT = frozenset({
@@ -162,11 +162,11 @@ NAV_SECTIONS: dict[str, set[str]] = {
         "concepts/queries.md", "concepts/expressions.md", "concepts/time.md", "concepts/filters.md",
         "concepts/cross-dataset-queries.md", "concepts/saved-and-multistage-queries.md", "concepts/references.md",
     },
-    "Agent context": {"concepts/memories.md", "concepts/search.md"},
+    "Agent context": {"concepts/memories.md", "concepts/search.md", "configuration/search.md"},
     "Operate": {
         "concepts/row-level-security.md", "concepts/query-cache.md", "reference/opentelemetry.md",
         "reference/usage-reporting.md", "upgrading/2.0.md", "upgrading/stored-format.md",
-        "upgrading/sql-interfaces.md",
+        "upgrading/sql-interfaces.md", "upgrading/help-and-search.md",
     },
     "Tutorials": {
         "examples/01_dynamic/dynamic.md",

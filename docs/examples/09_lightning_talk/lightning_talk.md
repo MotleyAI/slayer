@@ -55,9 +55,9 @@ The notebook saves two memories — one learning (Brooklyn POS) and one query-be
 - **tantivy** full-text over learning text plus canonical entities. Best for natural-language questions and entity discovery.
 - **embeddings** (dense cosine, via litellm). Optional — degrades gracefully without an API key; runs once added.
 
-Ranks are merged via Reciprocal Rank Fusion into a single flat `results: List[SearchHit]`. Each hit carries a `kind` discriminator (`"memory"`, `"datasource"`, `"dataset"`, `"field"`, `"metric"`, `"aggregation"`); the agent splits the list itself rather than picking a channel.
+Ranks are merged via Reciprocal Rank Fusion into a single flat `results: List[SearchHit]`. Each hit carries a `kind` discriminator (`"memory"`, `"datasource"`, `"dataset"`, `"field"`, `"metric"`, `"aggregation"`, `"semantic_model"`); the agent splits the list itself rather than picking a channel.
 
-The same call also accepts `cypher_filter` — a graph pre-narrowing pass run before all three channels (full openCypher with `advanced_search` installed, naive `MATCH (n:Label) RETURN n.id AS id` kind-filter without).
+The same call also accepts `kinds`, which keeps only the listed kinds of hit (`kinds=["memory"]`).
 
 ## Try it in Claude Code
 
@@ -71,7 +71,7 @@ Then ask Claude in any project: *"What stores are in jaffle_shop and which one h
 
 ## What's here
 
-**Here today:** MIT-licensed. Interfaces: MCP, CLI, REST, Python, Flight SQL. Auto-ingestion. Postgres, MySQL, Snowflake, BigQuery, DuckDB, ClickHouse, SQLite. Multistage queries, named metrics, custom aggregations, memories with embedding search. Graph-backed `cypher_filter` pre-filter — full openCypher with the `advanced_search` extra (Memory / Datasource / Dataset / DatasetField / Metric / Aggregation nodes; MENTIONS / CONTAINS / RELATIONSHIPS edges), naive label-only fallback without.
+**Here today:** MIT-licensed. Interfaces: MCP, CLI, REST, Python, Flight SQL. Auto-ingestion. Postgres, MySQL, Snowflake, BigQuery, DuckDB, ClickHouse, SQLite. Multistage queries, named metrics, custom aggregations, memories with embedding search, filterable by kind of hit.
 
 ## Links
 

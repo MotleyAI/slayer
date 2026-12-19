@@ -29,7 +29,7 @@ from slayer.sql.dialects.base import (
     AngleFn,
     DecimalArithmeticOp,
     NativeFn,
-    LIST_ELEMENT,
+    fresh_name,
     LIST_POSITION,
     LIST_VALUE,
     PORTABLE_LIBRARY,
@@ -71,7 +71,6 @@ from slayer.sql.dialects.reflection import (
 #: A ``DateTime`` / ``DateTime64`` type naming its zone: an instant.
 _ZONED_DATETIME = re.compile(r"^DateTime(64)?\s*\(.*'[^']+'\s*\)$", re.I)
 #: Byte-based string functions and their character (UTF-8) counterparts.
-_INDEX = "__slayer_i"
 _UTF8_FUNCTIONS = {exp.Substring: "substringUTF8", exp.Lower: "lowerUTF8", exp.Upper: "upperUTF8"}
 _JSON_SCALAR_TYPES = ("Int64", "UInt64", "Double", "Bool")
 #: Types ClickHouse refuses inside ``Nullable``.
@@ -111,7 +110,7 @@ def _json_parts(value: Expression, path: JsonPath, *, native: bool) -> tuple[Exp
 
 def _compact(values: Expression) -> Expression:
     """``arrayFilter(e -> e IS NOT NULL, values)`` (the lambda comes first here)."""
-    element = exp.to_identifier(LIST_ELEMENT)
+    element = exp.to_identifier(fresh_name("e", values))
     keep = exp.Lambda(this=is_not_null(exp.Column(this=element.copy())), expressions=[element])
     return exp.Anonymous(this="arrayFilter", expressions=[keep, values.copy()])
 
@@ -119,7 +118,7 @@ def _compact(values: Expression) -> Expression:
 def _positioned_rows(values: Expression, *, kind: str) -> Expression:
     """``arrayMap(i -> CAST(tuple(values[i], i) AS Tuple(value T, pos)), arrayFilter(i -> values[i] IS NOT NULL,
     arrayEnumerate(values)))``: NULLs leave before the cast to the non-Nullable ``T``."""
-    index = exp.to_identifier(_INDEX)
+    index = exp.to_identifier(fresh_name("i", values))
     row_type = exp.DataType.build(f"STRUCT<{LIST_VALUE} {kind}, {LIST_POSITION} BIGINT>")
 
     def element(i: Expression) -> Expression:
@@ -400,7 +399,7 @@ class ClickhouseDialect(SqlDialect):
     ) -> ListRelation:
         """``ARRAY JOIN`` of named tuples, so the element reads as ``alias.value``; ``positioned``: one array of
         ``(value, position)`` tuples, compacted once."""
-        element_name = exp.to_identifier(LIST_ELEMENT)
+        element_name = exp.to_identifier(fresh_name("e", values))
         kind = (element or DataType.OPAQUE).kind.value
         if positioned:
             return ListRelation(relation=exp.Alias(this=_positioned_rows(values, kind=kind), alias=alias.copy()),

@@ -358,8 +358,6 @@ def unwindowable_reason(function: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-# The ``__slayer_`` prefix is reserved from user input (P3).
-_RESERVED_EXPR_PREFIX = "__slayer_"
 # Masked ``{name}`` placeholders: the braces become private-use sentinels, so offsets hold.
 _PH_OPEN, _PH_CLOSE = "", ""
 _VAR_NAME = r"(?a:[A-Za-z_]\w*)"
@@ -648,20 +646,11 @@ class _Word:
         self.quoted = quoted
 
 
-def _check_reserved(name: str) -> None:
-    if name.startswith(_RESERVED_EXPR_PREFIX):
-        raise _Problem(
-            f"the identifier {name!r} uses the reserved {_RESERVED_EXPR_PREFIX!r} prefix, which is "
-            f"reserved for SLayer-internal names."
-        )
-
-
 def _bare_word(s: str, loc: int, toks: pp.ParseResults) -> _Word:
     raw = _first(toks)
     name = unicodedata.normalize("NFKC", raw)
     if not name.isidentifier():
         raise pp.ParseException(s, loc, f"{raw!r} is not an identifier")
-    _check_reserved(name)
     return _Word(raw=raw, name=name, quoted=False)
 
 
@@ -670,7 +659,6 @@ def _quoted_word(toks: List[Any]) -> _Word:
     name = raw[1:-1].replace('""', '"')
     if not name:
         raise _Problem('an empty quoted identifier "" names nothing.')
-    _check_reserved(name)
     return _Word(raw=raw, name=name, quoted=True)
 
 
