@@ -21,6 +21,8 @@ from tests._ossie_gate_fixtures import QUERY_DS, Placement, model_text, placed_m
 
 #: The datasource type each Tier-1 engine is configured as.
 DS_TYPE = {"tsql": "mssql"}
+#: Where each engine's datasource points; Presto names a catalog and schema, not a database.
+DS_PLACE = {"presto": {"catalog": "memory", "schema_name": "gate", "username": "u"}}
 #: Dialects with no ``FULL JOIN`` at all, and those with none over a predicate holding no equality.
 NO_FULL = {"mysql", "mariadb"}
 NO_FULL_WITHOUT_EQUALITY = {"bigquery"}
@@ -28,8 +30,8 @@ NO_FULL_WITHOUT_EQUALITY = {"bigquery"}
 
 async def _engine(engine: str, base: Path) -> SlayerQueryEngine:
     storage = YAMLStorage(base_dir=str(base))
-    await storage.save_datasource(DatasourceConfig(name=QUERY_DS, type=DS_TYPE.get(engine, engine), host="h",
-                                                   database="d"))
+    await storage.save_datasource(DatasourceConfig.model_validate(
+        {"name": QUERY_DS, "type": DS_TYPE.get(engine, engine), "host": "h", **DS_PLACE.get(engine, {"database": "d"})}))
     text = model_text("scott_model")
     await store_document(storage, placed_model(text, Placement(engine=engine, token="t")), data_source=QUERY_DS)
     return SlayerQueryEngine(storage=storage)

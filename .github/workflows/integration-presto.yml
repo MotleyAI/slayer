@@ -1,6 +1,6 @@
 name: Integration - Presto
 
-# Per-dialect CI for Presto — the container smoke test. Runs nightly on main, and by hand.
+# Per-dialect CI for Presto — the Presto-family live suite. Runs nightly on main, and by hand; never per PR.
 
 permissions:
   contents: read
@@ -18,6 +18,9 @@ concurrency:
 jobs:
   pytest:
     runs-on: ubuntu-latest
+    # Environment skips (Docker, a service never ready) fail, so a green run means the suite ran.
+    env:
+      SLAYER_REQUIRE_LIVE_ENV: "1"
     steps:
       - uses: actions/checkout@v4
 

@@ -490,7 +490,9 @@ class SnowflakeDialect(SqlDialect):
         digits = anon("REGEXP_LIKE", anon("TRIM", as_text(value)), lit("[+-]?[0-9]+"))
         return case((digits, exp.Null()), default=converted)
 
-    def build_round(self, value: Expression, digits: Expression, *, floating: bool) -> Optional[Expression]:
+    def build_round(
+        self, value: Expression, digits: Expression, *, floating: bool, integer: bool = False,
+    ) -> Optional[Expression]:
         """A FLOAT takes the exact-tie form: ``ROUND`` overflows near the maximum and is NaN past ±308 digits."""
         return self.exact_tie_round(value, digits) if floating else None
 
