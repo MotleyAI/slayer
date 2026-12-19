@@ -17,6 +17,8 @@ from slayer.core.errors import MaterialisationStageError
 from slayer.core.format import NumberFormat
 from slayer.core.granularity import Granularity
 from slayer.core.keys import (
+    display_token,
+    KeyPath,
     CLOCK_FUNCTIONS,
     is_slot_composite,
     AggregateKey,
@@ -235,7 +237,7 @@ class SpineFactor(BaseModel):
     upper: datetime
     size: int = Field(ge=1)
     #: The host's path to the spine field.
-    path: Tuple[str, ...] = ()
+    path: KeyPath = ()
 
 
 class MaskEntry(BaseModel):
@@ -332,7 +334,7 @@ class SemiJoinHop(BaseModel):
     quoted: Tuple[Tuple[bool, bool], ...] = ()
     #: Per pair, each side's derived key (``None``: a physical key).
     computed: Tuple[Tuple[Optional[DerivedKey], Optional[DerivedKey]], ...] = ()
-    node_path: Tuple[str, ...]
+    node_path: KeyPath
     #: The declared edge is LEFT (default) rather than INNER — the null-rejection
     #: analysis's input (a declared-INNER hop is never null-extended).
     declared_left: bool = True
@@ -346,7 +348,7 @@ class SemiJoinHop(BaseModel):
 
     @property
     def node_id(self) -> str:
-        return "/".join(self.node_path)
+        return "/".join(map(display_token, self.node_path))
 
     @staticmethod
     def key_args(keys: Sequence[Tuple[DatasetField, DatasetField]]) -> KeyArgs:

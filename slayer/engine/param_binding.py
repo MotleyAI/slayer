@@ -27,6 +27,7 @@ from slayer.core.relationship_walker import (
     walk_terminal,
 )
 from slayer.core.keys import (
+    KeyPath,
     FieldKey,
     FieldSqlKey,
     SqlFragmentKey,
@@ -225,7 +226,7 @@ class _Ctx:
     ) -> None:
         self.agg = agg
         self.owner = owner
-        self.owner_path: Path = source_anchor_path(source)
+        self.owner_path: KeyPath = source_anchor_path(source)
         self.bundle = bundle
         self.root = bundle.population
 
@@ -336,7 +337,7 @@ def _sqlglot_name(bundle: ResolvedSourceBundle) -> str:
 
 
 def _field_key(
-    *, root: SlayerDataset, path: Path, leaf: str, spelled: str, bundle: ResolvedSourceBundle,
+    *, root: SlayerDataset, path: KeyPath, leaf: str, spelled: str, bundle: ResolvedSourceBundle,
 ) -> FieldRef:
     terminal = walk_key_path(dataset=root, path=path, bundle=bundle)
     if terminal is None:
@@ -357,9 +358,9 @@ def _field_key(
 
 
 def resolve_default_path(
-    *, qualifiers: Path, leaf: str, root_dataset: SlayerDataset, owner_path: Path,
-    root_path: Path, bundle: ResolvedSourceBundle,
-) -> Path:
+    *, qualifiers: Path, leaf: str, root_dataset: SlayerDataset, owner_path: KeyPath,
+    root_path: KeyPath, bundle: ResolvedSourceBundle,
+) -> KeyPath:
     """The absolute path of a default reference: owner-first with cancellation, else
     the query root; unreachable from both, or circular from the root, fails closed."""
     mbn = bundle.datasets_by_name
@@ -388,7 +389,7 @@ def resolve_default_path(
 
 def _anchored_default_path(
     *, qualifiers: Path, leaf: str, reader: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
-) -> Optional[Path]:
+) -> Optional[KeyPath]:
     """A default's qualifier read as a query reference (Principle 1): anchored at its first segment, reached from
     ``reader`` by its only to-one path, else its only route; ``None`` when it names no dataset (an ambiguous route
     raises)."""
@@ -408,9 +409,9 @@ def resolve_default_qualifier_path(
     qualifiers: Path,
     leaf: str,
     root_dataset: SlayerDataset,
-    owner_path: Path,
+    owner_path: KeyPath,
     datasets_by_name: Dict[str, SlayerDataset],
-) -> Optional[Path]:
+) -> Optional[KeyPath]:
     """Owner-first resolution of a default's qualifier chain with reverse-hop
     cancellation, from ``root_dataset`` walked along ``owner_path``: the absolute path, or
     ``None`` on a clean first-token miss (the caller retries at the root). A revisit
@@ -452,7 +453,7 @@ def resolve_default_qualifier_path(
 
 
 def _raise_if_circular(
-    *, qualifiers: Path, leaf: str, root_dataset: SlayerDataset, owner_path: Path,
+    *, qualifiers: Path, leaf: str, root_dataset: SlayerDataset, owner_path: KeyPath,
     datasets_by_name: Dict[str, SlayerDataset],
 ) -> None:
     revisit = cancelling_revisit(
@@ -483,9 +484,9 @@ def default_reference_sites(definition: Aggregation) -> List[Tuple[Path, str]]:
 
 
 def resolve_default_reference_paths(
-    *, parsed: Expression, owner_path: Path,
-    root_dataset: SlayerDataset, root_path: Path, bundle: ResolvedSourceBundle,
-) -> List[Tuple[Path, str]]:
+    *, parsed: Expression, owner_path: KeyPath,
+    root_dataset: SlayerDataset, root_path: KeyPath, bundle: ResolvedSourceBundle,
+) -> List[Tuple[KeyPath, str]]:
     """``(absolute path, leaf)`` per root-scope reference of a parsed default, each
     resolved in its own frame (reference-site order)."""
     return [

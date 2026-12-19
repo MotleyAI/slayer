@@ -11,7 +11,7 @@ aliases would false-flag); ``allow_rls_correlation`` admits the session policy's
 from __future__ import annotations
 
 import os
-from typing import Dict, Optional
+from typing import AbstractSet, Dict, FrozenSet, Optional
 
 import sqlglot
 from pydantic import BaseModel, ConfigDict
@@ -121,9 +121,11 @@ def _containing_cte_index(*, tbl: exp.Table, with_node: exp.With) -> Optional[in
 
 
 def check_scope_closed(
-    sql: str, *, dialect: str = "postgres", allow_rls_correlation: bool = False
+    sql: str, *, dialect: str = "postgres", allow_rls_correlation: bool = False,
+    minted_columns: AbstractSet[str] = frozenset(),
 ) -> ScopeCheckResult:
-    """Analyse ``sql`` into a :class:`ScopeCheckResult`; never raises for a leak."""
+    """Analyse ``sql`` into a :class:`ScopeCheckResult`; never raises for a leak. ``minted_columns``: the column
+    names the statement minted, which a star exports only from a source projecting them."""
     ast = sqlglot.parse_one(sql, dialect=dialect)
     if ast is None:
         return ScopeCheckResult(closed=True, skipped=True, skip_reason="empty parse")
@@ -137,7 +139,8 @@ def check_scope_closed(
     leaks: list[ScopeLeak] = []
     seen: set = set()
     scopes = traverse_scope(ast)
-    columns = _Columns(dialect=dialect, scopes={id(s.expression): s for s in scopes})
+    columns = _Columns(dialect=dialect, scopes={id(s.expression): s for s in scopes},
+                       minted=frozenset(n.casefold() for n in minted_columns))
     for scope in scopes:
         for leak in _scope_leaks(scope, columns=columns, allow_rls_correlation=allow_rls_correlation):
             key = (leak.kind, leak.reference, leak.scope)
@@ -148,21 +151,24 @@ def check_scope_closed(
 
 
 def assert_scope_closed(
-    sql: str, *, dialect: str = "postgres", allow_rls_correlation: bool = False
+    sql: str, *, dialect: str = "postgres", allow_rls_correlation: bool = False,
+    minted_columns: AbstractSet[str] = frozenset(),
 ) -> None:
     """Raise :class:`ScopeLeakError` if ``sql`` is not scope-closed."""
     result = check_scope_closed(
-        sql, dialect=dialect, allow_rls_correlation=allow_rls_correlation
+        sql, dialect=dialect, allow_rls_correlation=allow_rls_correlation, minted_columns=minted_columns,
     )
     if result.leaks:
         raise ScopeLeakError(_format_leaks(result.leaks, sql))
 
 
-def maybe_validate_scopes(sql: str, *, dialect: str = "postgres", allow_rls_correlation: bool = False) -> None:
+def maybe_validate_scopes(sql: str, *, dialect: str = "postgres", allow_rls_correlation: bool = False,
+                          minted_columns: AbstractSet[str] = frozenset()) -> None:
     """Run the closure, CTE-name and CTE-order checks iff ``SLAYER_VALIDATE_SCOPES`` is truthy (read per call)."""
     value = os.environ.get(_ENV_FLAG)
     if value is not None and value.strip().lower() in _TRUTHY:
-        assert_scope_closed(sql=sql, dialect=dialect, allow_rls_correlation=allow_rls_correlation)
+        assert_scope_closed(sql=sql, dialect=dialect, allow_rls_correlation=allow_rls_correlation,
+                            minted_columns=minted_columns)
         assert_unique_cte_names(sql=sql, dialect=dialect)
         assert_dependency_ordered_ctes(sql=sql, dialect=dialect)
 
@@ -235,8 +241,6 @@ def _is_lateral(scope: Scope) -> bool:
 
 #: Databases whose column names are case-insensitive though sqlglot normalises them case-sensitively.
 _CASE_INSENSITIVE_COLUMNS = frozenset({"mysql"})
-#: SLayer's minted column prefix, refused in a dataset's own fields at save time.
-_RESERVED_PREFIX = "__slayer_"
 
 
 class _Columns(BaseModel):
@@ -247,12 +251,14 @@ class _Columns(BaseModel):
     dialect: str
     #: Each scope by ``id`` of its expression.
     scopes: Dict[int, Scope]
+    #: The column names the statement minted, case-folded (no declared name equals one in any case).
+    minted: FrozenSet[str] = frozenset()
 
     def key(self, name: str) -> str:
         return name.lower() if self.dialect in _CASE_INSENSITIVE_COLUMNS else name
 
     def projects(self, inner: Scope, name: str) -> bool:
-        """Whether ``inner`` projects ``name``; a star exports what its ``EXCEPT`` list keeps, a reserved name only
+        """Whether ``inner`` projects ``name``; a star exports what its ``EXCEPT`` list keeps, a minted name only
         from a source projecting it."""
         expr = inner.expression
         if inner.scope_type == ScopeType.UDTF:
@@ -308,9 +314,9 @@ class _Columns(BaseModel):
 
     def _star_exports(self, select: exp.Expr, projection: exp.Expr, name: str) -> bool:
         """Whether star ``projection`` of ``select`` exports ``name``: any plain name (unverifiable without a schema);
-        a reserved one only from a source of ``select`` projecting it."""
+        a minted one only from a source of ``select`` projecting it."""
         scope = self.scopes.get(id(select))
-        if not name.lower().startswith(_RESERVED_PREFIX) or scope is None:
+        if name.casefold() not in self.minted or scope is None:
             return True
         qualifier = projection.table if isinstance(projection, exp.Column) else ""
         if qualifier:

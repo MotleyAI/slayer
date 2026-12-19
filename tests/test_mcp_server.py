@@ -2942,9 +2942,8 @@ class TestFormatTable:
         assert "showing first 10" in result
 
 
-# The `help` MCP tool was removed. Conceptual help now ships as
-# seeded `memory:help.*` memories read via `inspect(entity_type="memory")`;
-# see tests/test_help_seed.py.
+# The `help` MCP tool was removed. Conceptual help ships as `help:<topic>`
+# ids read via `inspect(entity_type="help")`; see tests/test_help_inspect.py.
 
 
 

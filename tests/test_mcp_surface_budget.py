@@ -35,7 +35,7 @@ from tests._mcp_idiom_fixtures import (
 DESCRIPTION_BUDGET = 2048
 # The query schema ships with every request; the measured size + ~10%, raised for the SQL-grammar guidance.
 QUERY_SCHEMA_BUDGET = 32_000
-FIVE_TOPICS = {"help.aggregations", "help.transforms", "help.time", "help.relationships", "help.queries"}
+FIVE_TOPICS = {"aggregations", "transforms", "time", "relationships", "queries"}
 
 #: Distinctive guidance phrase → its one owning ($defs model, field) in the query schema.
 MARKER_OWNERS: dict[str, tuple[str, str]] = {
@@ -138,10 +138,11 @@ def _query_texts() -> dict[tuple[str, ...], str]:
 
 
 def _inspect_call_refs(text: str) -> list[set[str]]:
-    """The ``memory:help.*`` ids inside each ``inspect(...)`` call in ``text``."""
+    """The ``help:<topic>`` ids inside each ``inspect(..., entity_type='help')`` call in ``text``."""
     return [
-        set(re.findall(r"memory:(help(?:\.\w+)+)", call))
+        set(re.findall(r"help:(\w+(?:\.\w+)*)", call))
         for call in re.findall(r"inspect\((.*?)\)", text, re.S)
+        if re.search(r"""entity_type=['"]help['"]""", call)
     ]
 
 
@@ -323,7 +324,7 @@ def test_name_describes_when_a_stage_is_needed() -> None:
         "filters). Compute the value in an inner stage and filter in the outer one. An outer stage sees the "
         "inner result's columns with dotted paths flattened to __: an inner dimension customers.regions.name "
         "is customers__regions__name outside; a metric keeps its name. More: "
-        'inspect(reference=["memory:help.queries"], entity_type="memory").'
+        'inspect(reference=["help:queries"], entity_type="help").'
     )
 
 
@@ -411,7 +412,7 @@ def test_no_example_groups_by_an_id() -> None:
 
 def test_intro_time_deep_dive_line_drops_gaps() -> None:
     intro = next(t.learning for t in load_help_topics() if t.id == "help.intro")
-    line = re.search(r"^- `memory:help\.time`.*?(?=^- |\Z)", intro, re.M | re.S)
+    line = re.search(r"^- `help:time`.*?(?=^- |\Z)", intro, re.M | re.S)
     assert line is not None
     assert "gaps" not in line.group(0)
 
