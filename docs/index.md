@@ -1,7 +1,7 @@
 # SLayer
 
-SLayer is a semantic layer for AI agents. You describe your tables once. Your agent asks for numbers, and SLayer
-writes the SQL.
+SLayer is an expressive, embeddable semantic layer for AI agents and humans. You describe your tables once. Your agent
+asks for numbers, and SLayer writes the SQL.
 
 <figure class="slayer-flow">
 <svg viewBox="0 0 760 150" role="img" aria-label="Your agent sends a query to SLayer. SLayer sends SQL to your database and returns the rows." xmlns="http://www.w3.org/2000/svg" width="760" height="150" style="max-width:100%;height:auto;font-family:inherit">
@@ -31,8 +31,14 @@ writes the SQL.
 </svg>
 </figure>
 
-SLayer is open source under the MIT licence, built by [MotleyAI](https://github.com/motleyai).
-[GitHub](https://github.com/MotleyAI/slayer) · [PyPI](https://pypi.org/project/motley-slayer/)
+Your agent reads your data and metrics through SLayer, not through raw SQL, so you get reliable answers. SLayer
+connects to your database read-only, writes the SQL for it and does the common calculations.
+
+SLayer implements [Apache Ossie](https://github.com/apache/ossie), the open standard for semantic models. Ossie
+models work with SLayer as they are. See [Ossie compliance](interfaces/ossie-compliance.md).
+
+SLayer is open source under the MIT licence. It is at the core of [Motley](https://motley.ai), and the same team
+maintains it. [GitHub](https://github.com/MotleyAI/slayer) · [PyPI](https://pypi.org/project/motley-slayer/)
 
 ## How it works
 
@@ -124,76 +130,44 @@ This query returns revenue for each month, and the change from the month before.
 | 2026-10-01 | $204.49K | -0.140 |
 | 2026-11-01 | $207.83K | 0.016 |
 
-Your agent writes those eight lines. SLayer writes about sixty lines of SQL:
+## How SLayer is different
 
-??? note "The SQL for this query"
+### From agents writing SQL
 
-    ```sql
-    WITH base AS (
-      SELECT
-        CAST(DATE_TRUNC('MONTH', CAST(orders.ordered_at AS TIMESTAMP)) AS DATE) AS "orders.ordered_at",
-        CAST(SUM(orders.order_total) AS DOUBLE) AS "orders.total_revenue",
-        SUM(orders.order_total) AS "orders.order_total_sum"
-      FROM orders AS orders
-      WHERE
-        (
-          orders.ordered_at >= CAST('2026-08-01' AS DATE)
-          AND orders.ordered_at < CAST('2026-12-01' AS DATE)
-        )
-      GROUP BY
-        CAST(DATE_TRUNC('MONTH', CAST(orders.ordered_at AS TIMESTAMP)) AS DATE)
-    ), shifted__time_shift_inner AS (
-      SELECT
-        CAST(DATE_TRUNC('MONTH', CAST(orders.ordered_at AS TIMESTAMP)) AS DATE) AS "ordered_at",
-        SUM(orders.order_total) AS "order_total_sum"
-      FROM orders AS orders
-      WHERE
-        orders.ordered_at >= CAST('2026-07-01' AS DATE)
-        AND orders.ordered_at < CAST('2026-11-01' AS DATE)
-      GROUP BY
-        CAST(DATE_TRUNC('MONTH', CAST(orders.ordered_at AS TIMESTAMP)) AS DATE)
-    ), sjoin__time_shift_inner AS (
-      SELECT
-        base."orders.ordered_at",
-        base."orders.total_revenue",
-        base."orders.order_total_sum",
-        shifted__time_shift_inner."order_total_sum" AS "_time_shift_inner"
-      FROM base
-      LEFT JOIN shifted__time_shift_inner
-        ON CAST(base."orders.ordered_at" - INTERVAL 1 MONTH AS DATE) IS NOT DISTINCT FROM shifted__time_shift_inner."ordered_at"
-    ), step1 AS (
-      SELECT
-        "orders.ordered_at",
-        "orders.total_revenue",
-        "orders.order_total_sum",
-        "_time_shift_inner",
-        (
-          "orders.order_total_sum" - "_time_shift_inner"
-        ) / NULLIF(NULLIF("_time_shift_inner", 0), 0) AS "orders.change_pct_total_revenue"
-      FROM sjoin__time_shift_inner
-    )
-    SELECT
-      "orders.ordered_at",
-      "orders.total_revenue",
-      "orders.change_pct_total_revenue"
-    FROM (
-      SELECT
-        "orders.ordered_at",
-        "orders.total_revenue",
-        "orders.order_total_sum",
-        "_time_shift_inner",
-        "orders.change_pct_total_revenue"
-      FROM step1
-    ) AS _outer
-    ORDER BY
-      "orders.ordered_at" ASC
-    ```
+An LLM can write SQL, and that works well enough for a demo. With business data it soon gets hard.
 
-## Why use it
+- **Definitions get guessed.** You can give them as context, but nothing enforces them, so one question can get
+  different answers. With SLayer, your agent reads one source of truth, not the raw database. It keeps to your
+  definitions, and stays flexible through [expressions](concepts/expressions.md).
+- **Joins are worked out again in every query.** A wrong join gives no error. It returns a wrong number. SLayer works
+  out the join path from the relationships in your datasets, the same way every time. Your agent only names the
+  metrics it needs.
+- **Business context has a home.** SLayer stores it as [memories](concepts/memories.md), linked to your datasets.
+  [Search](concepts/search.md) returns the matching definitions together with their memories.
+- **Access control needs no custom wiring.** [Row-level security](concepts/row-level-security.md) limits the rows a
+  tenant sees. [Access-filtered storage](configuration/storage-in-python.md#access-filtered-storage) limits the
+  datasets. Both work from the Python library only.
 
-- **The numbers agree.** Your agent uses the metrics you saved. Revenue means the same thing in every answer.
-- **No joins to guess.** Your agent names a field in another table, and SLayer joins it.
-- **Changes are live.** You can change a dataset while the server runs. There is no build step.
+??? note "Example: the same question as SQL and as a SLayer query"
+
+    The question, on the demo database: "show monthly revenue by store, with month-over-month % change". On the
+    left is SQL an LLM wrote. On the right is the SLayer query.
+
+    ![A 17-line SQL query with a CTE, a join and two LAG window functions, next to the SLayer query {"population": "orders", "metrics": ["sum(orders.order_total)", "change_pct(sum(orders.order_total))"], "dimensions": ["stores.name", "date_trunc('month', orders.ordered_at)"]}](images/sql-vs-slayer.png)
+
+### From traditional semantic layers
+
+In a traditional semantic layer, you define every metric and its aggregation before anyone can query it. That suits
+dashboards. An agent often needs something nobody defined: a ratio of two metrics, a comparison with last year, an
+average where you saved a sum. Each of those would need a change to the model.
+
+- **SLayer is expressive.** Define a field once, then query it with [expressions](concepts/expressions.md) such as
+  `sum(orders.order_total)`, `avg(orders.order_total)` or `time_shift(sum(orders.order_total), -1, 'year')`.
+  [Multistage queries](concepts/saved-and-multistage-queries.md) work too.
+- **Datasets change while SLayer runs.** An agent or a person, if you allow it, creates and edits datasets through
+  MCP, the API or YAML files. Changes are live at once.
+- **[Ingestion](concepts/ingestion.md) drafts the first version.** It reads your schema and writes datasets and
+  relationships, so you do not start from an empty file.
 
 ## Start here
 

@@ -50,10 +50,13 @@ the model pages.
 - Show the smallest thing that works: a dataset, a query, the rows. Add power one line at a time, in two or three steps.
 - One path and no choices: MCP with the demo first, your own database second. Other interfaces are links at the end.
 - Every step is one command and what the reader should see. No flags explained, no alternatives. Link to the reference.
-- Use only these terms: dataset, query, metric, dimension. Everything else gets one line under "When you need more".
+- Up to "One more line", use only these terms: dataset, query, metric, dimension. Everything else gets one line
+  under "When you need more".
+- The home page's section "How SLayer is different" is the README's pitch, told by these rules. When the pitch
+  changes in `README.md`, change it here too, and the other way round.
 - The quickstart includes one edit to a dataset, so the reader sees that they define terms and the agent uses them.
 - Use the same demo query on every intro page.
-- No internals, no class names, no feature lists, no arguments against other tools.
+- No internals, no class names, no feature lists, no arguments against a named tool.
 
 ## Upgrade pages
 
