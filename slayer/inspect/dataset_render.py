@@ -627,12 +627,13 @@ async def _oriented_hops(
 
 
 def _linking_sections(memory: Memory, *, wanted: list[str]) -> list[tuple[str, str]]:
-    """``(memory:<id>#<anchor>, text)`` of each section of ``memory`` linking ``wanted``, when the memory matches only
-    through its links and has headings; else none, so it shows whole."""
+    """``(memory:<id>#<anchor>, text)`` of each section of ``memory`` linking ``wanted`` in its heading or its text,
+    when the memory matches only through its links and has headings; else none, so it shows whole."""
     if set(wanted) & set(memory.entities) or not section_anchors(memory.learning):
         return []
     return [(f"memory:{memory.id}#{s.anchor}" if s.anchor else f"memory:{memory.id}", s.text.strip())
-            for s in markdown_sections(memory.learning) if set(link_targets(s.text)) & set(wanted)]
+            for s in markdown_sections(memory.learning)
+            if set(link_targets(memory.learning[s.start:s.end])) & set(wanted)]
 
 
 async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + cache-miss + dual markdown/json render is intentionally a single linear pass

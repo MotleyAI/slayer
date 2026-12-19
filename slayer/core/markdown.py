@@ -76,11 +76,12 @@ def unescaped(destination: str) -> str:
     return _PUNCTUATION_ESCAPE.sub(r"\1", destination)
 
 
-def _lines(text: str) -> list[tuple[int, str]]:
-    out: list[tuple[int, str]] = []
+def _lines(text: str) -> list[tuple[int, str, int]]:
+    """Each line's offset, its text without the line ending, and the offset of the next line."""
+    out: list[tuple[int, str, int]] = []
     offset = 0
     for line in text.splitlines(keepends=True):
-        out.append((offset, line.rstrip("\r\n")))
+        out.append((offset, line.rstrip("\r\n"), offset + len(line)))
         offset += len(line)
     return out
 
@@ -299,6 +300,7 @@ class _BlockScanner:
         self.paragraph: list[tuple[int, str]] = []
         self.fence: tuple[str, int] | None = None
         self.in_list = False
+        self.next_line = 0
 
     def flush(self) -> None:
         if self.paragraph:
@@ -327,10 +329,10 @@ class _BlockScanner:
         underline = _SETEXT.match(line)
         if not underline or not self.paragraph or _LIST_ITEM.match(self.paragraph[0][1]):
             return False
-        heading = " ".join(p[1].strip() for p in self.paragraph)
+        heading = _heading_text(" ".join(p[1].strip() for p in self.paragraph))
         start = self.paragraph[0][0]
         self.flush()
-        self.out.headings.append(_Heading(start=start, body_start=offset + len(line) + 1,
+        self.out.headings.append(_Heading(start=start, body_start=self.next_line,
                                           level=1 if underline.group(1)[0] == "=" else 2, text=heading))
         self.in_list = False
         return True
@@ -340,8 +342,8 @@ class _BlockScanner:
         if found is None:
             return False
         self.flush()
-        self.out.headings.append(_Heading(start=offset, body_start=offset + len(line) + 1, level=found[0],
-                                          text=found[1]))
+        self.out.headings.append(_Heading(start=offset, body_start=self.next_line, level=found[0],
+                                          text=_heading_text(found[1])))
         self.out.inline.append((offset, offset + len(line)))
         self.in_list = False
         return True
@@ -371,9 +373,25 @@ class _BlockScanner:
         self.paragraph.append((offset, line))
 
 
+def _heading_text(raw: str) -> str:
+    """A heading's text as read: each inline link as its label."""
+    out, i = [], 0
+    while i < len(raw):
+        close = _bracket_end(raw, i) if raw[i] == "[" and (i == 0 or raw[i - 1] != "!") else None
+        tail = _inline_tail(raw, close + 1) if close is not None and raw[close + 1:close + 2] == "(" else None
+        if close is None or tail is None:
+            out.append(raw[i])
+            i += 1
+            continue
+        out.append(raw[i + 1:close])
+        i = tail[2]
+    return "".join(out)
+
+
 def _blocks(text: str) -> _Blocks:
     scanner = _BlockScanner()
-    for offset, line in _lines(text):
+    for offset, line, next_line in _lines(text):
+        scanner.next_line = next_line
         scanner.line(offset, line)
     scanner.flush()
     return scanner.out

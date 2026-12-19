@@ -377,3 +377,11 @@ class TestLearnings:
         assert "AMOUNTMARK" in learnings
         assert "MARGINMARK" in learnings
         assert "memory:glossary#amount" not in learnings
+
+
+async def test_a_link_in_a_heading_selects_its_section(storage: YAMLStorage) -> None:
+    text = "## Margin\n\nMARGINMARK costs.\n\n## [Amount](shop.orders.amount)\n\nAMOUNTMARK net of refunds."
+    await _save(storage, learning=text, id="headed")
+    learnings = await _inspect(storage, "shop.orders", entity_type="dataset")
+    assert "AMOUNTMARK" in learnings
+    assert "MARGINMARK" not in learnings

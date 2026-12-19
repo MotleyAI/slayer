@@ -212,3 +212,13 @@ class TestSections:
     def test_the_slug(self, heading: str, slug: str) -> None:
         [section] = markdown_sections(f"## {heading}\nbody\n")
         assert section.anchor == slug
+
+
+def test_crlf_section_texts_hold_no_line_ending_of_their_heading() -> None:
+    _, first, second = markdown_sections("Intro\r\n\r\n## A\r\nbody a\r\n## B\r\nbody b\r\n")
+    assert (first.text, second.text) == ("body a\r\n", "body b\r\n")
+
+
+def test_a_heading_reads_a_link_as_its_label() -> None:
+    [section] = markdown_sections("## Net [Amount](shop.orders.amount) rules\nbody\n")
+    assert (section.heading, section.anchor) == ("Net Amount rules", "net-amount-rules")
