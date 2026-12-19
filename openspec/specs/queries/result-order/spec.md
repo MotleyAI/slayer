@@ -62,7 +62,7 @@ SHALL each order the rows as they do alone.
 #### Scenario: A dimension selected bare and aliased answers everywhere
 - **WHEN** upstream's wide-table case `a09_aliases` (`customers.region` bare and as `area`, and two metrics each bare
   and aliased, with no order) runs on the `retail` data and `retail_model`, under the default conformance and under
-  `conformance="ossie-l3"`
+  `conformance="ossie"`
 - **THEN** it returns its expected rows, sorted by region, on every Tier-1 database, SQL Server included
 
 #### Scenario: An order naming a field and its alias

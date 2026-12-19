@@ -107,7 +107,7 @@ measured from `from` to `to`.
 - A relationship entry written by 2.0 or 2.1 is read as the core key on load, and `slayer storage upgrade` stores it
   that way.
 
-**Strict Layer 3 (`conformance="ossie-l3"`) only:** a one-to-one relationship now steps both ways, so a path that was
+**Strict Layer 3 (`conformance="ossie"`) only:** a one-to-one relationship now steps both ways, so a path that was
 the only one can become one of two (`E_AMBIGUOUS_PATH`). A many-to-many or unset-cardinality relationship of a
 document gives no step. SLayer's own queries are unaffected.
 

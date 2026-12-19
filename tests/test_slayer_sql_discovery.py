@@ -23,7 +23,7 @@ from tests._dev2243_fixtures import dataset, document_text, field, metric, relat
 from tests._ossie_gate import IN_PROCESS
 from tests._ossie_gate_fixtures import QUERY_DS, Table
 from tests._slayer_sql_fixtures import (
-    CARDINALITY_ERROR, CONFORMANCES, MEASURE_ERROR, MODULE_LOOP, OSSIE_L2, OSSIE_L2_ERROR, RELATION_ERROR,
+    CARDINALITY_ERROR, CONFORMANCES, MEASURE_ERROR, MODULE_LOOP, OSSIE, OSSIE_L2_ERROR, RELATION_ERROR,
     SYNTAX_ERROR, Backend, error, parse_statement, refused, result_rows, run, scott_engine, seal_database,
 )
 
@@ -301,7 +301,7 @@ async def test_a_set_operation_column_has_the_common_type(scott: SlayerQueryEngi
     ("SELECT AGG(sal) FROM scott_model.emp", MEASURE_ERROR, "slayer"),
     ("SELECT x FROM scott_model.nope", RELATION_ERROR, "slayer"),
     ("SELECT deptno FROM", SYNTAX_ERROR, "slayer"),
-    ("SELECT deptno, sum_sal FROM scott_model.emp GROUP BY deptno", OSSIE_L2_ERROR, OSSIE_L2),
+    ("SELECT deptno, sum_sal FROM scott_model.emp GROUP BY deptno", OSSIE_L2_ERROR, OSSIE),
 ])
 async def test_a_refused_statement_is_refused_by_describe(scott: SlayerQueryEngine, text: str, name: str,
                                                           conformance: str,
@@ -314,13 +314,13 @@ async def test_a_refused_statement_is_refused_by_describe(scott: SlayerQueryEngi
 
 
 @MODULE_LOOP
-@pytest.mark.parametrize("value", ["ossie-l3", "ossie"])
+@pytest.mark.parametrize("value", ["ossie-l3", "strict"])
 async def test_describe_refuses_an_unknown_conformance(scott: SlayerQueryEngine, value: str) -> None:
     describe = getattr(scott, "describe_slayer_sql")
     with pytest.raises(SlayerError) as raised:
         await describe("not a statement", conformance=value)
     assert "'slayer'" in str(raised.value)
-    assert "'ossie-l2'" in str(raised.value)
+    assert "'ossie'" in str(raised.value)
 
 
 @MODULE_LOOP
@@ -385,4 +385,4 @@ async def test_a_statement_with_unbound_placeholders_is_described(scott: SlayerQ
 @MODULE_LOOP
 @pytest.mark.parametrize("case", [c for c in suite.query_cases() if c.error is None], ids=lambda c: c.name)
 async def test_types_hold_when_run(scott: SlayerQueryEngine, backend: str, case: suite.QueryCase) -> None:
-    await assert_types_hold(scott, case.query, backend=backend, conformance=OSSIE_L2)
+    await assert_types_hold(scott, case.query, backend=backend, conformance=OSSIE)
