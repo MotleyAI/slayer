@@ -7,8 +7,9 @@ import re
 import socket
 import ssl
 from collections.abc import Iterable, Sequence
-from datetime import date, datetime
+from datetime import date, datetime, time
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 from typing import TYPE_CHECKING, Any, ClassVar, Optional
 
 import sqlalchemy as sa
@@ -45,6 +46,8 @@ from slayer.sql.dialects.base import (
     is_not_null,
     iso_text,
     lit,
+    time_precision,
+    trimmed_fraction,
 )
 from slayer.sql.dialects.connection import refusal, require, require_one, unverified_tls, url_option
 from slayer.sql.dialects.drivers import import_driver
@@ -150,6 +153,46 @@ def _unsized_text(to: exp.DataType) -> bool:
     """A text type without a length: bare ``VARCHAR2`` is invalid (ORA-00906), and a ``CLOB`` cannot be grouped
     (ORA-22849)."""
     return to.this in _UNSIZED_TEXT and not to.expressions
+
+
+_DAY_TO_SECOND = exp.DataType.build("INTERVAL DAY TO SECOND", dialect="oracle")
+_TIMESTAMP_6 = exp.DataType.build("TIMESTAMP(6)", dialect="oracle")
+_CLOCK_WITHOUT_SECONDS = re.compile(r"\s*\d{1,2}:\d{2}\s*")
+
+
+def _is_utc_read(value: Expression) -> bool:
+    return isinstance(value, exp.Anonymous) and value.name.upper() == "SYS_EXTRACT_UTC"
+
+
+def _wall_clock(utc: Expression, *, zone: str) -> Expression:
+    """The UTC instant ``utc`` (a naive TIMESTAMP) as ``zone``'s wall clock, without a zone."""
+    instant = anon("FROM_TZ", exp.Cast(this=utc.copy(), to=exp.DataType.build("TIMESTAMP")), lit("UTC"))
+    return exp.Cast(this=exp.AtTimeZone(this=instant, zone=lit(zone)), to=exp.DataType.build("TIMESTAMP"))
+
+
+def _offset(utc: Expression, *, zone: str) -> Expression:
+    """``zone``'s UTC offset at the instant ``utc``, as a day-time interval."""
+    return exp.Paren(this=exp.Sub(this=_wall_clock(utc, zone=zone), expression=utc.copy()))
+
+
+def _wall_instant(wall: Expression, *, zone: str) -> Expression:
+    """The UTC instant of ``zone`` wall clock ``wall`` by the Postgres rule (one transition within a day assumed)."""
+    day = anon("NUMTODSINTERVAL", lit(1), lit("DAY"))
+    before = _offset(exp.Sub(this=wall.copy(), expression=day.copy()), zone=zone)
+    after = _offset(exp.Add(this=wall.copy(), expression=day), zone=zone)
+    later = exp.Sub(this=wall.copy(), expression=after)
+    holds = exp.EQ(this=_offset(later, zone=zone), expression=after.copy())
+    return case((holds, later.copy()), default=exp.Sub(this=wall.copy(), expression=before))
+
+
+def _clock_text(value: Expression) -> Expression:
+    """Time-of-day text with ``HH:MM`` padded to ``HH:MM:SS`` (an interval reads no shorter form)."""
+    if isinstance(value, exp.Literal) and value.is_string:
+        text = value.name.strip()
+        return lit(f"{text}:00" if _CLOCK_WITHOUT_SECONDS.fullmatch(text) else text)
+    text = exp.Trim(this=_text(value))
+    short = exp.RegexpLike(this=text, expression=lit(r"^[0-9]{1,2}:[0-9]{2}$"), flag=lit("c"))
+    return case((short, exp.DPipe(this=text.copy(), expression=lit(":00"))), default=text.copy())
 
 
 def _text(value: Expression) -> Expression:
@@ -642,6 +685,80 @@ class OracleDialect(SqlDialect):
     def build_json_value(self, value: Expression, path: JsonPath, native: bool) -> Expression:
         """Native ``JSON_VALUE``: NULL for a missing key, a JSON null, an object, an array or invalid JSON."""
         return anon("JSON_VALUE", value, lit(json_path_text(path.steps)))
+
+    # Time of day (queries/time-of-day): a day-time interval, ``DAY(0)`` stored, ``DAY TO SECOND`` computed (sqlglot
+    # cannot read a cast to ``INTERVAL DAY(0) TO SECOND(6)``).
+
+    time_of_day_parts: ClassVar[bool] = True
+
+    def time_of_day_type(self) -> exp.DataType:
+        return _DAY_TO_SECOND.copy()
+
+    def build_time_literal(self, value: time) -> Expression:
+        span = exp.IntervalSpan(this=exp.Day(this=lit(0)), expression=exp.Second(this=lit(6)))
+        return exp.Interval(this=lit(f"0 {value.isoformat()}"), unit=span)
+
+    def build_current_time(self) -> Expression:
+        return self._time_of(self.build_current_timestamp())
+
+    def _time_of(self, moment: Expression) -> Expression:
+        """A timestamp's time of day: its distance from its own midnight."""
+        midnight = exp.Cast(this=_trunc(moment.copy(), "DD"), to=_TIMESTAMP_6.copy())
+        return exp.Cast(this=exp.Paren(this=exp.Sub(this=moment, expression=midnight)), to=_DAY_TO_SECOND.copy())
+
+    def build_time_cast(
+        self, value: Expression, to: exp.DataType, *, source: Optional[DataType], try_: bool,
+    ) -> Expression:
+        """A time of day as it is; a timestamp's own; text as ``'0 HH:MM:SS'`` (``HH:MM`` padded), out of the day
+        an error, or NULL under ``TRY_CAST``. ``TIME(p)`` rounds to ``p`` digits."""
+        if source is DataType.TIME:
+            cast = value
+        elif source is not None:
+            cast = self._time_of(self.promote_to_timestamp(value) if source is DataType.DATE else value)
+        else:
+            cast = exp.Cast(this=exp.DPipe(this=lit("0 "), expression=_clock_text(value)), to=_DAY_TO_SECOND.copy(),
+                            default=exp.Null() if try_ else None)
+        digits = time_precision(to)
+        if digits is None or digits >= 6:
+            return cast
+        rounded = exp.Round(this=_interval_seconds(cast), decimals=lit(digits))
+        return case((is_not_null(cast), _seconds(rounded)))
+
+    def build_time_text(self, value: Expression) -> Expression:
+        """``HH:MM:SS``, its fraction after it only when not zero."""
+        moment = exp.Add(this=self.build_temporal_literal(value=datetime(2000, 1, 1), dt=DataType.DATETIME),
+                         expression=value.copy())
+        return trimmed_fraction(exp.ToChar(this=moment, format=lit("HH24:MI:SS.FF6")))
+
+    def build_time_part(self, part: DatePart, expr: Expression) -> Expression:
+        node: Expression = exp.Extract(this=exp.var(part.value.upper()), expression=expr.copy())
+        if part is DatePart.SECOND:
+            node = exp.Floor(this=node)
+        return exp.Cast(this=node, to=exp.DataType.build("INT"))
+
+    # Zones (queries/time-zones): every zoned value reads as a TIMESTAMP (thin mode cannot fetch a named-zone value,
+    # DPY-3022); a naive value leaves its zone through offsets read at UTC instants (``FROM_TZ`` of a skipped wall
+    # time fails, ORA-01878).
+
+    naive_instant_reads: ClassVar[bool] = True
+
+    def read_column(self, column: Expression, *, zoned: bool) -> Expression:
+        return anon("SYS_EXTRACT_UTC", column) if zoned else column
+
+    def instant_literal(self, value: datetime) -> Optional[Expression]:
+        return anon("FROM_TZ", self.build_temporal_literal(value=value, dt=DataType.DATETIME), lit("UTC"))
+
+    def convert_zone(self, value: Expression, *, source: Optional[ZoneInfo], target: ZoneInfo) -> Expression:
+        """``value`` as ``target`` wall clock. A wall time a forward transition skips takes the offset before it, a
+        repeated one its later occurrence: the offset a day after, where it holds, else the offset a day before."""
+        if source is None:
+            utc = value if _is_utc_read(value) else anon("SYS_EXTRACT_UTC", value)
+        else:
+            wall = self._timestamp_operand(value)
+            utc = wall if source.key == "UTC" else _wall_instant(wall, zone=source.key)
+        if target.key != "UTC":
+            return _wall_clock(utc, zone=target.key)
+        return utc if isinstance(utc, exp.Cast) or _is_utc_read(utc) else exp.Cast(this=utc, to=self.naive_timestamp_type())
 
     # Dates (queries/date-functions): ``TRUNC`` masks, ``ADD_MONTHS``, day-time intervals; a ``DATE`` holds a time.
 
