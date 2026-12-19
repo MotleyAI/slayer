@@ -15,7 +15,7 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime, time
 from zoneinfo import ZoneInfo
-from typing import TYPE_CHECKING, Any, ClassVar, Optional
+from typing import TYPE_CHECKING, Any, ClassVar, Optional, get_args
 
 from pydantic import Field
 from sqlalchemy.engine.url import URL
@@ -315,13 +315,14 @@ class MysqlDialect(SqlDialect):
     def build_regexp_extract(
         self, value: Expression, pattern: RegexPattern, group: int, case_insensitive: bool,
     ) -> Expression:
-        """The first match, then (for a group) that match re-read whole by the pattern."""
+        """The first match, or (for a group) the whole value replaced by that group of its first match."""
         self._require_mysql(_MYSQL_8_0, "regexp_extract()")
         match = anon("REGEXP_SUBSTR", value, self.regex_text(pattern), lit(1), lit(1), _match_type(False))
         if group == 0:
             return match
-        return anon("REGEXP_REPLACE", match, self.regex_text(pattern, anchored=True), lit(f"${group}"), lit(1),
+        read = anon("REGEXP_REPLACE", value, self.regex_text(pattern, spanning=True), lit(f"${group}"), lit(1),
                     lit(0), _match_type(False))
+        return case((exp.Not(this=exp.Is(this=match, expression=exp.Null())), read))
 
     def build_regexp_replace(
         self, value: Expression, pattern: RegexPattern, replacement: RegexReplacement, case_insensitive: bool,
@@ -596,9 +597,18 @@ class MysqlDialect(SqlDialect):
         )
 
 
+#: The statistics emitted as ``exp.Anonymous`` (``build_stat_agg_1arg``, the covariance decomposition).
+_ANONYMOUS_STATISTICS = frozenset(name.upper() for name in get_args(StatAgg1Name))
+
+
+def _aggregates(value: Expression) -> Iterable[Expr]:
+    yield from value.find_all(exp.AggFunc)
+    yield from (node for node in value.find_all(exp.Anonymous) if str(node.this).upper() in _ANONYMOUS_STATISTICS)
+
+
 def _is_aggregate(value: Expression) -> bool:
     """Whether ``value`` aggregates (outside any window)."""
-    return any(node.find_ancestor(exp.Window) is None for node in value.find_all(exp.AggFunc))
+    return any(node.find_ancestor(exp.Window) is None for node in _aggregates(value))
 
 
 def _instr_match(value: Expression, pattern: Expression) -> Expression:
@@ -640,12 +650,13 @@ class MariadbDialect(MysqlDialect):
     def build_regexp_extract(
         self, value: Expression, pattern: RegexPattern, group: int, case_insensitive: bool,
     ) -> Expression:
-        """The first match (NULL on no match), then (for a group) that match re-read whole by the pattern."""
+        """The first match, or (for a group) the whole value replaced by that group of its first match; NULL on no
+        match."""
         text = self.regex_text(pattern, case_insensitive=case_insensitive)
         extracted: Expression = exp.RegexpSubstr(this=value.copy(), expression=text.copy())
         if group:
-            anchored = self.regex_text(pattern, case_insensitive=case_insensitive, anchored=True)
-            extracted = exp.RegexpReplace(this=extracted, expression=anchored, replacement=lit(f"\\{group}"))
+            spanning = self.regex_text(pattern, case_insensitive=case_insensitive, spanning=True)
+            extracted = exp.RegexpReplace(this=value.copy(), expression=spanning, replacement=lit(f"\\{group}"))
         return case((_instr_match(value, text), extracted))
 
     def build_regexp_replace(

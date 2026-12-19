@@ -70,8 +70,10 @@ gate run against MariaDB 11.4 with `type: mariadb`, found exactly these divergen
    (`(?s-i)`, a new flavour field) so a case-insensitive collation never decides; end anchor `\z`; groups `\N`; `&`
    literal. `regexp_like` → `REGEXP_INSTR(x, p) > 0` (the compiled sqlglot cannot build the `REGEXP` operator as
    AST); `regexp_extract` → `CASE WHEN REGEXP_INSTR(x, p) > 0 THEN REGEXP_SUBSTR(x, p) END`
-   (NULL on no match, `''` for a group that did not take part), a group re-read from the match by an anchored
-   `REGEXP_REPLACE(…, '\N')`; `regexp_replace` → `REGEXP_REPLACE(x, p, r)`. (default)
+   (NULL on no match, `''` for a group that did not take part), a group read from the whole value by
+   `REGEXP_REPLACE(x, '^.*?(?:p).*\z', '\N')`, so anchors and lookarounds see the original text (a re-read of the
+   extracted match lets `^`, `$` and lookbehinds match at its edges); `regexp_replace` → `REGEXP_REPLACE(x, p, r)`.
+   (default)
 10. **Numeric `TRY_CAST`** keeps MySQL's lowering — validity grammar, integer range check, decimal precision check —
     with the grammar guard written `REGEXP_INSTR(…) > 0`. (default, codex)
 11. **`json_value`** keeps MySQL's lowering (JSON validity and array-parent guards); a JSON boolean reads as `true` /

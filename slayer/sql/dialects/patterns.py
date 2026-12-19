@@ -132,15 +132,15 @@ def _escaped_bracket(ranges: List[Tuple[str, str]]) -> str:
 
 def emit_regex(
     pattern: RegexPattern, flavour: RegexFlavour, *, case_insensitive: bool = False,
-    capture: Optional[int] = None, wrap: bool = False, anchored: bool = False,
+    capture: Optional[int] = None, wrap: bool = False, spanning: bool = False,
 ) -> str:
     """``pattern`` in ``flavour``'s syntax. ``capture`` keeps only that group capturing (0: none); ``wrap``
-    captures the whole match as group 1; ``anchored`` makes it match the whole string."""
+    captures the whole match as group 1; ``spanning`` matches the whole string around the pattern's first match."""
     body = _Emitter(flavour, capture=capture).alt(pattern.root)
     if wrap:
         body = f"({body})"
-    if anchored:
-        body = f"^(?:{body}){flavour.end_anchor}"
+    if spanning:
+        body = f"^.*?(?:{body}).*{flavour.end_anchor}"
     if flavour.inline_flags:
         sensitive = "(?s-i)" if flavour.clears_case else "(?s)"
         body = ("(?si)" if case_insensitive else sensitive) + body

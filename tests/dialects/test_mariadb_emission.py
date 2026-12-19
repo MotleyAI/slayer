@@ -111,19 +111,33 @@ class TestRegexExtract:
         assert _text(branch.args["true"].expression) == "(?s-i)[a-z]+"
         assert case.args.get("default") is None, case.sql("mysql")
 
-    async def test_a_group_is_reread_from_the_match_by_an_anchored_replace(self) -> None:
+    async def test_a_group_is_read_from_the_whole_value_by_a_spanning_replace(self) -> None:
         tree = _tree(await _mariadb("regexp_extract(lib.tag, '@(.+)$', 1)"))
-        [case] = [c for c in tree.find_all(exp.Case) if c.find(exp.RegexpSubstr)]
+        [case] = [c for c in tree.find_all(exp.Case) if c.find(exp.RegexpReplace)]
         group = case.args["ifs"][0].args["true"]
         assert isinstance(group, exp.RegexpReplace), case.sql("mysql")
         assert _set_args(group) == {"this", "expression", "replacement"}, case.sql("mysql")
-        assert isinstance(group.this, exp.RegexpSubstr)
-        assert _set_args(group.this) == {"this", "expression"}
-        anchored = _text(group.expression)
-        assert anchored is not None, anchored
-        assert anchored.startswith("(?s-i)^"), anchored
-        assert anchored.endswith("\\z"), anchored
+        assert isinstance(group.this, exp.Column), case.sql("mysql")
+        spanning = _text(group.expression)
+        assert spanning is not None, spanning
+        assert spanning.startswith("(?s-i)^.*?(?:"), spanning
+        assert spanning.endswith(").*\\z"), spanning
         assert _text(group.args["replacement"]) == "\\1"
+
+    async def test_mysql_reads_a_group_from_the_whole_value(self) -> None:
+        tree = _tree(await emit_lib(lib_query("regexp_extract(lib.tag, '@(.+)$', 1)"), dialect="mysql"))
+        [read] = list(tree.find_all(exp.RegexpReplace))
+        assert isinstance(read.this, exp.Column), read.sql("mysql")
+        spanning = _text(read.expression)
+        assert spanning is not None, spanning
+        assert spanning.startswith("(?s)^.*?(?:"), spanning
+        assert spanning.endswith(").*\\z"), spanning
+        case = read.find_ancestor(exp.Case)
+        assert case is not None, tree.sql("mysql")
+        guard = case.args["ifs"][0].this
+        assert isinstance(guard, exp.Not), case.sql("mysql")
+        assert isinstance(guard.this, exp.Is), case.sql("mysql")
+        assert isinstance(guard.this.this, exp.RegexpSubstr), case.sql("mysql")
 
     @pytest.mark.parametrize("expr", [
         "regexp_extract(lib.code, '(x)?b', 1)", "regexp_extract(lib.code, 'x*')",
@@ -132,7 +146,7 @@ class TestRegexExtract:
     async def test_every_extract_shape_renders(self, expr: str) -> None:
         sql = await _mariadb(expr)
         assert "REGEXP_LIKE" not in sql.upper(), sql
-        assert "REGEXP_SUBSTR" in sql.upper(), sql
+        assert "REGEXP_INSTR" in sql.upper(), sql
 
 
 class TestRegexReplace:
@@ -327,6 +341,15 @@ class TestAggregateNullKey:
         plain = [o.this for order in _tree(sql).find_all(exp.Order) for o in order.expressions
                  if not isinstance(o.this, exp.Case)]
         assert [p.name for p in plain] == ["s"], sql
+
+    @pytest.mark.parametrize("metric", ["var_pop(lib.d)", "var_samp(lib.d)", "corr(lib.d, lib.e)"])
+    async def test_the_null_key_repeats_a_statistic(self, metric: str) -> None:
+        sql = await _emit({"dimensions": ["lib.tag"], "metrics": [{"metric": metric, "alias": "v"}],
+                           "order": [{"field": metric, "direction": "asc", "nulls": "last"}]})
+        [operand] = _null_keys(sql)
+        assert not isinstance(operand, exp.Column), sql
+        [projection] = [p for p in _tree(sql).expressions if p.alias_or_name == "v"]
+        assert operand == projection.this, sql
 
     async def test_a_dimension_null_key_keeps_its_column(self) -> None:
         [operand] = _null_keys(await _emit(_ordered("lib.tag", "asc", "last")))

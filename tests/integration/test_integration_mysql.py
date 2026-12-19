@@ -2885,7 +2885,9 @@ class TestMySQLServerParity:
     @pytest.mark.parametrize(("expr", "expected"), [
         ("regexp_extract(lib.code, 'x*')", {i: (None if i == 5 else "") for i in range(1, 11)}),
         ("regexp_extract(lib.s, '(\\w+) (\\w+)', 2)", {i: ("Lovelace" if i == 6 else None) for i in range(1, 11)}),
-    ], ids=["zero-length-match", "several-captures"])
+        ("regexp_extract(lib.s, '(^b)|(b)', 2)", {i: ("b" if i in (3, 8, 9) else None) for i in range(1, 11)}),
+        ("regexp_extract(lib.s, '(b$)|(b)', 2)", {i: {3: "b", 8: "", 9: "b"}.get(i) for i in range(1, 11)}),
+    ], ids=["zero-length-match", "several-captures", "start-anchor-in-a-later-match", "end-anchor-mid-value"])
     async def test_regexp_extract_edges(self, _mysql_dev2120_storage, expr: str, expected: dict[int, Any]) -> None:
         resp = await SlayerQueryEngine(storage=_mysql_dev2120_storage).execute(lib_query(expr))
         assert {int(r["lib.id"]): r["v"] for r in resp.data} == expected, resp.sql
