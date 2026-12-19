@@ -262,7 +262,7 @@ class AccessFilteredStorage(StorageBackend):
             view.memories[memory.id] = memory.model_copy(update={
                 "entities": [e for e in memory.entities if e not in dropped],
                 "query": None if withheld_query is not None else memory.query,
-            })
+            }).withholding(frozenset(links))
             if dropped or links or withheld_query is not None:
                 view.withheld[memory.id] = _Withheld(entities=dropped, links=links, query=withheld_query)
         return view
@@ -739,7 +739,7 @@ class AccessFilteredStorage(StorageBackend):
         view = await self._view()
         return [
             m.model_copy(deep=True) for m in view.memories.values()
-            if wanted is None or wanted & {e for e in m.effective_entities if not view.hides(e)}
+            if wanted is None or wanted & set(m.effective_entities)
         ], []
 
     async def withheld_link_destinations(self, memory_id: str) -> frozenset[str]:

@@ -27,7 +27,9 @@ from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.help import builtin_catalog
 from slayer.inspect.service import InspectService
+from slayer.memories.models import Memory
 from slayer.memories.service import MemoryService
+from slayer.search.render import memory_section_documents
 from slayer.search.service import SearchService
 from slayer.storage.base import StorageBackend
 from slayer.storage.sqlite_storage import SQLiteStorage
@@ -385,3 +387,24 @@ async def test_a_link_in_a_heading_selects_its_section(storage: YAMLStorage) -> 
     learnings = await _inspect(storage, "shop.orders", entity_type="dataset")
     assert "AMOUNTMARK" in learnings
     assert "MARGINMARK" not in learnings
+
+
+async def test_json_learnings_carry_only_the_linking_sections(storage: YAMLStorage) -> None:
+    await _save(storage, learning=GLOSSARY, id="glossary")
+    payload = json.loads(await _inspect(storage, "shop.orders", entity_type="dataset", fmt="json"))
+    [entry] = [e for e in payload["learnings"] if e["id"] == "glossary"]
+    assert "MARGINMARK" not in json.dumps(entry)
+    assert [s["section"] for s in entry["sections"]] == ["memory:glossary#amount"]
+
+
+async def test_an_escaped_in_text_anchor_names_its_section(storage: YAMLStorage) -> None:
+    text = "## date_range\n\nSee [below](#date\\_range)."
+    await _save(storage, learning=text, linked_entities=TAG, id="escaped")
+    assert (await storage.get_memory("escaped")).learning == text
+
+
+def test_a_headed_memory_keeps_its_tags_in_its_full_text_only() -> None:
+    memory = Memory(id="advice", learning="# Advice\n\nUse net revenue.", entities=["shop.orders"])
+    [section] = memory_section_documents(memory)
+    assert "shop.orders" in section.lexical
+    assert "shop.orders" not in section.embedding

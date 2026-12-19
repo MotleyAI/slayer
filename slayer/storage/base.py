@@ -897,6 +897,25 @@ def _repointed_key_field(*, old: DatasetField | None, new: DatasetField | None) 
     return not new.is_base or new.physical_name != old.physical_name
 
 
+def _with_document_index(dataset: SlayerDataset, *, stored: SlayerDataset | None) -> SlayerDataset:
+    """``dataset`` keeping ``stored``'s document index when it was given none, checked by ``checked_document_index``."""
+    if "document_index" not in dataset.model_fields_set and stored is not None and stored.document_index is not None:
+        dataset = dataset.model_copy(update={"document_index": stored.document_index})
+    return checked_document_index(dataset)
+
+
+def _without_repointed_enforced_keys(dataset: SlayerDataset, *, stored: SlayerDataset | None) -> SlayerDataset:
+    """``dataset`` without the enforced keys a changed source, or a re-pointed key field, leaves describing
+    ``stored``."""
+    if not dataset.enforced_keys or stored is None:
+        return dataset
+    if (stored.ossie_source(), stored.source_queries) != (dataset.ossie_source(), dataset.source_queries):
+        return dataset.model_copy(update={"enforced_keys": []})
+    kept = [key for key in dataset.enforced_keys if not any(
+        _repointed_key_field(old=stored.get_field(name), new=dataset.get_field(name)) for name in key)]
+    return dataset if kept == dataset.enforced_keys else dataset.model_copy(update={"enforced_keys": kept})
+
+
 #: The 1.x methods and hooks a custom backend may still override, by their 2.0 names.
 HOOK_RENAMES = {
     "get_model": "get_dataset", "save_model": "save_dataset", "delete_model": "delete_dataset",
@@ -1433,41 +1452,26 @@ class StorageBackend(ABC):
                                   failures: DocumentLoadFailures | None) -> SlayerDataset:
         """``dataset`` in its stored spellings, checked by ``validate_for_save``."""
         check_whole(dataset)
-        dataset = checked_document_index(await self._with_stored_document_index(dataset))
+        stored = await self._stored_copy(dataset)
+        dataset = _with_document_index(dataset, stored=stored)
         dataset = with_portable_sql(with_canonical_spellings(dataset)[0])
         datasource = await self.get_datasource(dataset.data_source) if dataset.data_source else None
         if datasource is not None and not dataset.source_queries:
             dataset = with_converted_sql(dataset, ds_type=datasource.type)
-        dataset = await self._without_repointed_enforced_keys(dataset)
+        dataset = _without_repointed_enforced_keys(dataset, stored=stored)
         await self.validate_for_save(dataset, failures=failures)
         warn_library_shadows(dataset)
         return dataset
 
-    async def _with_stored_document_index(self, dataset: SlayerDataset) -> SlayerDataset:
-        """``dataset`` keeping its stored copy's document index when it was given none."""
-        if "document_index" in dataset.model_fields_set:
-            return dataset
-        stored = None
-        with contextlib.suppress(Exception):
-            stored = await self.get_dataset(dataset.name, data_source=dataset.data_source)
-        if stored is None or stored.document_index is None:
-            return dataset
-        return dataset.model_copy(update={"document_index": stored.document_index})
-
-    async def _without_repointed_enforced_keys(self, dataset: SlayerDataset) -> SlayerDataset:
-        """``dataset`` without the enforced keys a changed source, or a re-pointed key field, leaves describing the old."""
-        if not dataset.enforced_keys:
-            return dataset
-        stored = None
-        with contextlib.suppress(Exception):
-            stored = await self.get_dataset(dataset.name, data_source=dataset.data_source)
-        if stored is None:
-            return dataset
-        if (stored.ossie_source(), stored.source_queries) != (dataset.ossie_source(), dataset.source_queries):
-            return dataset.model_copy(update={"enforced_keys": []})
-        kept = [key for key in dataset.enforced_keys if not any(
-            _repointed_key_field(old=stored.get_field(name), new=dataset.get_field(name)) for name in key)]
-        return dataset if kept == dataset.enforced_keys else dataset.model_copy(update={"enforced_keys": kept})
+    async def _stored_copy(self, dataset: SlayerDataset) -> SlayerDataset | None:
+        """The stored copy a save of ``dataset`` replaces, when the save reads it (no document index given, or
+        enforced keys): the form it was read as, else read; a failed read raises."""
+        if "document_index" in dataset.model_fields_set and not dataset.enforced_keys:
+            return None
+        base = dataset._read_as
+        if base is not None and (base.name, base.data_source) == (dataset.name, dataset.data_source):
+            return base
+        return await self.get_dataset(dataset.name, data_source=dataset.data_source)
 
     async def _owner_of(self, name: str, *, data_source: str) -> str | None:
         """The one owner lookup: the model holding dataset ``name`` (a 2.0 standalone one: its datasource model, on a
@@ -1482,7 +1486,8 @@ class StorageBackend(ABC):
         """Write a document dataset's SLayer content as ``SLAYER`` entries, leaving its document's Ossie core as it is
         but for a field's label and extended metadata, which only core holds."""
         check_whole(dataset)
-        dataset = await self._without_repointed_enforced_keys(dataset)
+        stored = await self._stored_copy(dataset)
+        dataset = _without_repointed_enforced_keys(_with_document_index(dataset, stored=stored), stored=stored)
         check_enforced_keys(dataset)
         owner = await self._owner_of(dataset.name, data_source=dataset.data_source)
         if owner is None:

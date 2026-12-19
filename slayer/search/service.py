@@ -133,7 +133,7 @@ def _section_hit(text: str, *, reference: str | None) -> _SectionHit:
     """The section ``reference`` (``<owner>`` or ``<owner>#<anchor>``) of ``text``; nothing for a text without
     headings or an unknown section."""
     sections = markdown_sections(text)
-    if reference is None or not any(s.anchor for s in sections):
+    if reference is None or all(s.anchor is None for s in sections):
         return _SectionHit()
     anchor = split_anchor(reference)[1]
     found = next((s for s in sections if s.anchor == anchor), None)

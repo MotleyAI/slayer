@@ -38,14 +38,18 @@ _UPSERT = ("INSERT OR REPLACE INTO embeddings (canonical_id, embedding_model_nam
            "created_at) VALUES (?, ?, ?, ?, ?, ?)")
 
 
-def _like_escaped(text: str) -> str:
-    """``text`` with SQLite ``LIKE`` wildcards escaped by ``\\``."""
-    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+def descendants_prefix(prefix: str) -> str:
+    """The id prefix of ``prefix``'s descendants: a memory's sections (``#``), else dotted children."""
+    return prefix + ("#" if prefix.startswith(_MEMORY_PREFIX) else ".")
 
 
-def descendants_pattern(prefix: str) -> str:
-    """The ``LIKE`` pattern of ``prefix``'s descendants: a memory's sections (``#``), else dotted children."""
-    return _like_escaped(prefix) + ("#%" if prefix.startswith(_MEMORY_PREFIX) else ".%")
+def _self_or_under(descendants: str) -> tuple[exp.Expr, tuple[object, ...]]:
+    """A case-sensitive test for ``canonical_id`` being the id ``descendants`` extends or starting with it, and its
+    parameters."""
+    column = exp.column("canonical_id")
+    under = exp.Anonymous(this="substr", expressions=[column, exp.Literal.number(1), exp.Placeholder()])
+    return (exp.or_(column.eq(exp.Placeholder()), under.eq(exp.Placeholder())),
+            (descendants[:-1], len(descendants), descendants))
 
 
 class SidecarEmbeddingStore:
@@ -191,27 +195,22 @@ class SidecarEmbeddingStore:
         return rows
 
     def _delete_by_prefix_sync(self, prefix: str) -> int:
+        matches, params = _self_or_under(descendants_prefix(prefix))
         with transaction(self.db_path) as conn:
-            cursor = conn.execute(
-                "DELETE FROM embeddings "
-                "WHERE canonical_id = ? OR canonical_id LIKE ? ESCAPE '\\'",
-                (prefix, descendants_pattern(prefix)),
-            )
+            cursor = conn.execute(exp.delete("embeddings").where(matches).sql(dialect="sqlite"), params)
             return int(cursor.rowcount or 0)
 
     def _under_sync(self, canonical_id: str, embedding_model_name: str) -> list[tuple[str, str, str, str, str, str]]:
         if not self._holds_table():
             return []
+        matches, params = _self_or_under(f"{canonical_id}#")
         select = (
             exp.select(*_FIELDS).from_("embeddings")
             .where(exp.column("embedding_model_name").eq(exp.Placeholder()))
-            .where(exp.or_(exp.column("canonical_id").eq(exp.Placeholder()),
-                           exp.Escape(this=exp.column("canonical_id").like(exp.Placeholder()),
-                                      expression=exp.Literal.string("\\"))))
+            .where(matches)
         )
         with transaction(self.db_path, read_only=self._read_only) as conn:
-            return conn.execute(select.sql(dialect="sqlite"),
-                                (embedding_model_name, canonical_id, _like_escaped(canonical_id) + "#%")).fetchall()
+            return conn.execute(select.sql(dialect="sqlite"), (embedding_model_name, *params)).fetchall()
 
     def _replace_sync(self, rows: list[Embedding], delete: list[str]) -> None:
         with transaction(self.db_path) as conn:

@@ -7,7 +7,6 @@ leaves no stale embedding; Forgetting a memory spares its dotted neighbour).
 from __future__ import annotations
 
 import os
-from collections.abc import AsyncIterator
 from pathlib import Path
 
 import pytest
@@ -27,11 +26,11 @@ RENAMED = "## Margin\n\nMARGIN costs.\n\n## Escalations\n\nESCALATION queue.\n"
 
 
 @pytest.fixture(params=["yaml", "sqlite"])
-async def storage(request: pytest.FixtureRequest, tmp_path: Path) -> AsyncIterator[StorageBackend]:
+async def storage(request: pytest.FixtureRequest, tmp_path: Path) -> StorageBackend:
     store: StorageBackend = (YAMLStorage(base_dir=str(tmp_path / "store")) if request.param == "yaml"
                              else SQLiteStorage(db_path=os.path.join(tmp_path, "store.db")))
     await seed_warehouse_datasets(store)
-    yield store
+    return store
 
 
 @pytest.fixture
@@ -99,3 +98,15 @@ async def test_forgetting_a_sectioned_memory_deletes_its_sections_only(storage: 
     assert await _memory_rows(storage, "notes") == set()
     assert await _memory_rows(storage, "notes.q1") == {
         "memory:notes.q1#alpha", "memory:notes.q1#bravo", "memory:notes.q1#charlie"}
+
+
+async def test_a_case_variant_memory_keeps_its_sections(tmp_path: Path, calls: EmbedCalls) -> None:
+    storage = SQLiteStorage(db_path=os.path.join(tmp_path, "cased.db"))  # YAML refuses ids differing only by case
+    await seed_warehouse_datasets(storage)
+    await _save(storage, memory_id="NOTES", learning=THREE)
+    await _save(storage, memory_id="notes", learning=THREE)
+    await _save(storage, memory_id="notes", learning="## Alpha\n\nALPHA note.\n")
+    assert await _memory_rows(storage, "NOTES") == {"memory:NOTES#alpha", "memory:NOTES#bravo", "memory:NOTES#charlie"}
+    await MemoryService(storage=storage).forget_memory(identifier="notes")
+    assert await _memory_rows(storage, "notes") == set()
+    assert len(await _memory_rows(storage, "NOTES")) == 3

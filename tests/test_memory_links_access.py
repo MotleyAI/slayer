@@ -94,3 +94,24 @@ class TestVisibleMemory:
         with pytest.raises(core_errors.MemoryLinkError, match="shop.payroll.bonus"):
             await service.save_memory(learning=added, linked_entities=["shop.orders"], id="mix")
         assert (await storage.get_memory("mix")).learning == MIXED
+
+
+async def test_a_hidden_link_is_no_entity_of_the_memory(view: AccessFilteredStorage) -> None:
+    assert (await view.get_memory("mix")).effective_entities == ["shop.orders.amount"]
+
+
+async def test_a_hidden_link_does_not_match_its_datasource(storage: YAMLStorage) -> None:
+    await storage.save_datasource(DatasourceConfig(name="hr", type="sqlite", database=":memory:"))
+    await storage.save_dataset(SlayerDataset(name="staff", source="staff", data_source="hr", access_tags=["hr"],
+                                             fields=[DatasetField(name="id", datatype=DataType.INTEGER)],
+                                             primary_key=["id"]))
+    await storage.save_memory(id="cross", learning="Use [amount](shop.orders.amount) CROSSMARK; [staff](hr.staff).",
+                              entities=[])
+    service = SearchService(storage=AccessFilteredStorage(storage, tags={"fin"}, bypass=False))
+
+    async def found(datasource: str) -> bool:
+        response = await service.search(question="CROSSMARK", datasource=datasource, max_results=50)
+        return "cross" in [h.id for h in response.results if h.kind == "memory"]
+
+    assert await found("shop")
+    assert not await found("hr")

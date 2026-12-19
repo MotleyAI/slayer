@@ -3393,11 +3393,11 @@ def _run_memory_save(args, service):
         _fail("--entities or --query must be supplied (one or the other), unless the learning links an entity.")
     if args.entities and args.query:
         _fail("--entities and --query are mutually exclusive.")
-    linked = (
-        [e.strip() for e in args.entities.split(",") if e.strip()]
-        if args.entities
-        else _load_query_arg(args.query) if args.query else None
-    )
+    linked = None
+    if args.entities:
+        linked = [e.strip() for e in args.entities.split(",") if e.strip()]
+    elif args.query:
+        linked = _load_query_arg(args.query)
     response = run_sync(
         service.save_memory(
             learning=args.learning,

@@ -46,6 +46,7 @@ from slayer.core.keys import (
 )
 from slayer.core.models import (
     WINDOW_PARAM,
+    DatasetDocumentIndex,
     DatasetField,
     DatasourceConfig,
     DatasetRelationship,
@@ -1121,11 +1122,26 @@ class OssieRenderer:
             # The keys core cannot hold (a member is not a plain, unfiltered core field).
             primary_key=list(dataset.primary_key) if list(dataset.primary_key) != ds.primary_key else [],
             unique_keys=[list(k) for k in dataset.unique_keys if list(k) not in ds.unique_keys],
-            document_index=dataset.document_index,
+            document_index=self._exported_document_index(ds),
         )
         self._extensions(entity, dataset.nonportable_extensions, payload=payload, dataset=dataset.name,
                          ossie=source_digest(ds.source, reader=self.target))
         return entity
+
+    def _exported_document_index(self, ds: RenderedDataset) -> DatasetDocumentIndex | None:
+        """The dataset's document index when every field it names is exported; else ``None``, reported dropped."""
+        index = ds.dataset.document_index
+        if index is None or not self.extensions:
+            return index
+        exported = {*ds.osi_fields, *(f.name for f in ds.slayer_fields)}
+        missing = sorted({index.content, index.title, index.url, index.id} - exported - {None})
+        if not missing:
+            return index
+        name = ds.dataset.name
+        self._report(f"The document index of {name!r} names {missing}, which are not exported; not exported.",
+                     severity="dropped", category="subset", suggestion="Export the datasets its fields read.",
+                     dataset=name)
+        return None
 
     def _relationship_entity(self, rel: _Relationship) -> dict[str, Any]:
         entity: dict[str, Any] = {"name": rel.name, "from": rel.from_dataset, "to": rel.to,

@@ -492,12 +492,16 @@ class SectionDocument(BaseModel):
     embedding: str
 
 
-def _section_documents(*, owner: str, text: str, description: str | None) -> list[SectionDocument]:
+def _section_documents(*, owner: str, text: str, description: str | None,
+                       tags: list[str] | None = None) -> list[SectionDocument]:
+    """One document per section; ``tags`` join only the lexical text, so a tag edit leaves embeddings unchanged."""
     out: list[SectionDocument] = []
+    tagged = "Tagged entities: " + ", ".join(tags) if tags else ""
     for order, section in enumerate(markdown_sections(text)):
         body = "\n".join(p for p in (*section.heading_trail, section.text.strip(), description or "") if p)
         reference = owner if section.anchor is None else f"{owner}#{section.anchor}"
-        out.append(SectionDocument(reference=reference, owner=owner, order=order, lexical=body, embedding=body))
+        lexical = "\n".join(p for p in (body, tagged) if p)
+        out.append(SectionDocument(reference=reference, owner=owner, order=order, lexical=lexical, embedding=body))
     return out
 
 
@@ -507,7 +511,8 @@ def memory_section_documents(memory: Memory) -> list[SectionDocument]:
     if not section_anchors(memory.learning):
         return [SectionDocument(reference=owner, owner=owner, order=0, lexical=render_memory_text(memory=memory),
                                 embedding=render_memory_text_for_embedding(memory=memory))]
-    return _section_documents(owner=owner, text=memory.learning, description=memory.description)
+    return _section_documents(owner=owner, text=memory.learning, description=memory.description,
+                              tags=memory.entities)
 
 
 def help_section_documents(topic: HelpTopic) -> list[SectionDocument]:

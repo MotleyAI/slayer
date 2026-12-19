@@ -21,7 +21,7 @@ must use the ``memory:<id>`` prefix.
 from datetime import datetime, timezone
 from typing import Any
 
-from pydantic import BaseModel, Field, ModelWrapValidatorHandler, field_validator, model_validator
+from pydantic import BaseModel, Field, ModelWrapValidatorHandler, PrivateAttr, field_validator, model_validator
 
 from slayer.core.markdown import link_targets
 from slayer.core.query import SlayerQuery
@@ -94,6 +94,8 @@ class Memory(BaseModel):
     entities: list[str] = Field(default_factory=list)
     query: SlayerQuery | None = None
     created_at: datetime = Field(default_factory=_utcnow)
+    # Runtime-only: link destinations the access view withholds from its reader; they read as dangling.
+    _withheld_links: frozenset[str] = PrivateAttr(default_factory=frozenset)
 
     @model_validator(mode="wrap")
     @classmethod
@@ -160,8 +162,15 @@ class Memory(BaseModel):
 
     @property
     def link_entities(self) -> list[str]:
-        """The entity-link destinations of ``learning``, without anchors, in text order."""
-        return link_targets(self.learning)
+        """The entity-link destinations of ``learning``, without anchors, in text order; none withheld from the
+        reader."""
+        return [t for t in link_targets(self.learning) if t not in self._withheld_links]
+
+    def withholding(self, links: frozenset[str]) -> "Memory":
+        """A copy whose ``links`` read as dangling: not among its entities."""
+        out = self.model_copy(deep=True)
+        out._withheld_links = links
+        return out
 
     @property
     def effective_entities(self) -> list[str]:

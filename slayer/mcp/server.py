@@ -49,6 +49,8 @@ from slayer.core.models import (
     dropped_keys,
     keys_without,
     checked_ai_context,
+    refuse_document_index_data,
+    refuse_document_index_input,
 )
 from slayer.core.format import encode_json, encode_text
 from slayer.core.granularity import CustomGranularity
@@ -1153,6 +1155,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
                     "Use 'query' alone to create from a query, or provide table details without 'query'."
                 )
             try:
+                refuse_document_index_data({"nonportable_extensions": nonportable_extensions}, dataset=name)
                 # Accept a single SlayerQuery dict or a list of stage dicts.
                 if isinstance(query, list):
                     parsed_query = [query_list_entry(q) for q in query]
@@ -1198,7 +1201,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             semantic_model=semantic_model,
         ), **given_source}
         try:
-            dataset = SlayerDataset.model_validate(data)
+            dataset = refuse_document_index_input(SlayerDataset.model_validate(data))
         except (ValidationError, SlayerError) as exc:
             return f"Invalid dataset '{name}': {exc}"
         existed = (

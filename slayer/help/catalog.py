@@ -98,7 +98,7 @@ class HelpCatalog(BaseModel):
         by_id = {t.id: t for t in self.topics}
         for t in self.topics:
             for link in markdown_links(t.body):
-                problem = _link_problem(link.destination, kind=link.kind, topic=t, topics=by_id)
+                problem = _link_problem(link.value, kind=link.kind, topic=t, topics=by_id)
                 if problem is not None:
                     raise ValueError(f"help topic '{t.id}' links '{link.destination}': {problem}.")
         return self

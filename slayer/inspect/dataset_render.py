@@ -631,9 +631,21 @@ def _linking_sections(memory: Memory, *, wanted: list[str]) -> list[tuple[str, s
     when the memory matches only through its links and has headings; else none, so it shows whole."""
     if set(wanted) & set(memory.entities) or not section_anchors(memory.learning):
         return []
-    return [(f"memory:{memory.id}#{s.anchor}" if s.anchor else f"memory:{memory.id}", s.text.strip())
+    return [(f"memory:{memory.id}" if s.anchor is None else f"memory:{memory.id}#{s.anchor}", s.text.strip())
             for s in markdown_sections(memory.learning)
             if set(link_targets(memory.learning[s.start:s.end])) & set(wanted)]
+
+
+def _learning_entry(memory: Memory, *, wanted: list[str]) -> dict[str, Any]:
+    """``memory`` as a JSON ``learnings`` entry: by its linking sections when it has them, else whole."""
+    shown = _linking_sections(memory, wanted=wanted)
+    entry: dict[str, Any] = {"id": memory.id}
+    if not shown:
+        entry["learning"] = memory.learning
+    entry["matched_entities"] = sorted(set(wanted) & set(memory.effective_entities))
+    if shown:
+        entry["sections"] = [{"section": ref, "text": text} for ref, text in shown]
+    return entry
 
 
 async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + cache-miss + dual markdown/json render is intentionally a single linear pass
@@ -1117,17 +1129,7 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
                 payload["sample_sql"] = sample_sql
 
         if "learnings" in included_set and relevant_learnings:
-            payload["learnings"] = [
-                {
-                    "id": memory.id,
-                    "learning": memory.learning,
-                    "matched_entities": sorted(
-                        set(wanted) & set(memory.effective_entities)
-                    ),
-                } | ({"sections": [{"section": ref, "text": text} for ref, text in shown]}
-                     if (shown := _linking_sections(memory, wanted=wanted)) else {})
-                for memory in relevant_learnings
-            ]
+            payload["learnings"] = [_learning_entry(memory, wanted=wanted) for memory in relevant_learnings]
 
         if saved_queries:
             payload["saved_queries"] = saved_queries

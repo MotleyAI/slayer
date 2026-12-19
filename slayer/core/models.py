@@ -2680,9 +2680,24 @@ def checked_document_index(dataset: SlayerDataset) -> SlayerDataset:
     return dataset if index == dataset.document_index else dataset.model_copy(update={"document_index": index})
 
 
+def _document_index_refused(*, path: str, dataset: str) -> UnknownKeyError:
+    return UnknownKeyError(key="document_index", path=path, dataset=dataset,
+                           keys="no surface takes a dataset's document index")
+
+
+def refuse_document_index_data(data: Mapping[str, Any], *, dataset: str) -> None:
+    """Refuse a surface's dataset input ``data`` declaring a document index, as a key or in its ``SLAYER`` entry: no
+    surface takes one yet."""
+    if "document_index" in data:
+        raise _document_index_refused(path="document_index", dataset=dataset)
+    if "document_index" in vocabulary.slayer_entry_keys(data):
+        raise _document_index_refused(path="nonportable_extensions.SLAYER.document_index", dataset=dataset)
+
+
 def refuse_document_index_input(dataset: SlayerDataset) -> SlayerDataset:
-    """``dataset`` as a surface takes it: refused when it carries a document index, which no surface takes yet."""
+    """``dataset`` as a surface takes it: refused when it declares a document index, as a key or in the ``SLAYER``
+    entry it was given."""
     if "document_index" in dataset.model_fields_set:
-        raise UnknownKeyError(key="document_index", path="document_index", dataset=dataset.name,
-                              keys="no surface takes a dataset's document index")
+        raise _document_index_refused(path="document_index", dataset=dataset.name)
+    refuse_document_index_data(dataset.given_entity or {}, dataset=dataset.name)
     return dataset

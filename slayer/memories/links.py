@@ -5,7 +5,7 @@ from __future__ import annotations
 from pydantic import BaseModel, ConfigDict, Field
 
 from slayer.core.errors import AmbiguousDatasetError, MemoryLinkError
-from slayer.core.markdown import MarkdownLink, markdown_links, section_anchors, split_anchor, unescaped
+from slayer.core.markdown import MarkdownLink, markdown_links, section_anchors, split_anchor
 from slayer.core.syntax import entity_segments
 from slayer.help import HELP_PREFIX, HelpCatalog, default_catalog
 from slayer.memories.models import MEMORY_CANONICAL_PREFIX, RewrittenLink
@@ -69,11 +69,11 @@ class _LinkContext(BaseModel):
 async def _stored_destination(link: MarkdownLink, *, ctx: _LinkContext, warnings: list[str]) -> str | None:
     """The canonical destination ``link`` is stored as; ``None`` when it stays as written."""
     if link.kind == "anchor":
-        if link.destination[1:] not in ctx.own:
+        if link.value[1:] not in ctx.own:
             raise MemoryLinkError(link.destination, f"this memory has no section of that anchor; "
                                                     f"{_anchors_note(ctx.own)}")
         return None
-    given = unescaped(link.destination)
+    given = link.value
     target, anchor = split_anchor(given)
     if link.kind != "entity" or target in ctx.kept:
         return None
@@ -128,7 +128,7 @@ def _anchored(text: str) -> dict[str, set[str]]:
     out: dict[str, set[str]] = {}
     for link in markdown_links(text):
         if link.kind == "entity":
-            target, anchor = split_anchor(unescaped(link.destination))
+            target, anchor = split_anchor(link.value)
             out.setdefault(target, set()).update([anchor] if anchor is not None else [])
     return out
 

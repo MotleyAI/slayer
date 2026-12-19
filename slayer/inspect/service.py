@@ -679,7 +679,8 @@ class InspectService:
         canonical = f"memory:{mem.id}"
         if anchor is not None:
             return self._section_result(text=mem.learning, reference=f"{canonical}#{anchor}", anchor=anchor,
-                                        entity_type="memory", fmt=fmt, warnings=warnings)
+                                        entity_type="memory", fmt=fmt, max_chars=descriptions_max_chars,
+                                        warnings=warnings)
         description = (
             mem.description
             if mem.description
@@ -710,13 +711,15 @@ class InspectService:
         )
 
     def _section_result(self, *, text: str, reference: str, anchor: str, entity_type: str, fmt: str,
-                        warnings: list[str]) -> _OneResult:
-        """The section ``anchor`` of ``text`` with its nested sections; an unknown anchor lists the text's anchors."""
-        section = section_subtree(text, anchor)
-        if section is None:
+                        max_chars: int | None, warnings: list[str]) -> _OneResult:
+        """The section ``anchor`` of ``text`` with its nested sections, capped at ``max_chars``; an unknown anchor
+        lists the text's anchors."""
+        subtree = section_subtree(text, anchor)
+        if subtree is None:
             anchors = section_anchors(text)
             known = f"its anchors: {', '.join(anchors)}" if anchors else "it has no headings"
             return _OneResult(None, True, f"No section '{anchor}' in '{reference.partition('#')[0]}'; {known}.")
+        section = _truncate_description(text=subtree, max_chars=max_chars) or ""
         if fmt == "json":
             return _OneResult(reference, False, json.dumps({
                 "canonical_id": reference, "entity_type": entity_type, "text": section, "warnings": warnings}))
@@ -751,7 +754,8 @@ class InspectService:
             warnings = [*warnings, *spelled[1]]
         if anchor is not None:
             return self._section_result(text=topic.body, reference=f"{topic.reference}#{anchor}", anchor=anchor,
-                                        entity_type=HELP_KIND, fmt=fmt, warnings=warnings)
+                                        entity_type=HELP_KIND, fmt=fmt, max_chars=descriptions_max_chars,
+                                        warnings=warnings)
         body = _truncate_description(text=topic.body, max_chars=descriptions_max_chars) or ""
         linked = [LinkedEntity(id=t.reference, kind=HELP_KIND, description=t.description)
                   for t in help_links(topic, catalog=catalog)]

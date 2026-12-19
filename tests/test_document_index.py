@@ -29,6 +29,7 @@ from slayer.core import models as core_models
 from slayer.core.models import DatasourceConfig, SlayerDataset
 from slayer.database import client as sql_client
 from slayer.engine.query_engine import SlayerQueryEngine
+from slayer.osi.exporter import export_osi
 from slayer.osi.importer import import_osi
 from slayer.storage.base import StorageBackend
 from slayer.storage.sqlite_conn import transaction
@@ -420,3 +421,94 @@ def test_the_cli_takes_no_document_index(tmp_path: Path) -> None:
     assert "document_index" in created.stderr
     assert asyncio.run(reopen("yaml", tmp_path).get_dataset(NAME, data_source=DS)) is None
     assert asyncio.run(storage.get_dataset(NAME, data_source=DS)) is None
+
+
+# --------------------------------------------------------------------------- #
+# Review fixes
+# --------------------------------------------------------------------------- #
+async def _exported_entity(base: Path, *, datasets: list[str] | None = None,
+                           extra: tuple[SlayerDataset, ...] = (), dataset: SlayerDataset | None = None,
+                           ) -> tuple[dict[str, Any], str]:
+    """``dataset`` (default: the indexed playbooks) saved with ``extra`` and exported with extensions: its exported
+    entity and the export's report."""
+    storage = await store_with_datasource("yaml", base)
+    for other in extra:
+        await storage.save_dataset(other)
+    await storage.save_dataset(dataset or indexed(INDEX))
+    engine = SlayerQueryEngine(storage)
+    try:
+        result = await export_osi(engine=engine, datasource=DS, datasets=datasets, extensions=True)
+    finally:
+        await engine.aclose()
+    [entity] = [d for d in result.document["datasets"] if d["name"] == NAME]
+    return {**entity, "data_source": DS}, result.render_report()
+
+
+def _entry_mcp_args(entity: dict[str, Any]) -> dict[str, Any]:
+    return {"name": NAME, "source": entity["source"], "data_source": DS, "fields": entity["fields"],
+            "nonportable_extensions": entity["nonportable_extensions"]}
+
+
+async def test_no_surface_takes_an_index_in_a_slayer_entry(tmp_path: Path) -> None:
+    entity, _ = await _exported_entity(tmp_path / "source")
+    assert "document_index" in yaml.safe_dump(entity["nonportable_extensions"])
+    storage = await store_with_datasource("yaml", tmp_path / "target")
+    with TestClient(create_app(storage=storage)) as client:
+        created = client.post("/datasets", json=entity)
+    assert created.status_code in (400, 422), created.text
+    assert "document_index" in created.text
+    reply = await mcp_call(storage, "create_dataset", **_entry_mcp_args(entity))
+    assert "document_index" in reply, reply
+    client = SlayerClient(storage=storage)
+    with pytest.raises(ValueError, match="document_index"):
+        await client.create_dataset(entity)
+    assert await storage.get_dataset(NAME, data_source=DS) is None
+
+
+async def test_an_extension_save_checks_the_index(tmp_path: Path) -> None:
+    storage = await store_with_datasource("yaml", tmp_path)
+    await storage.save_dataset(indexed(INDEX))
+    index = getattr(core_models, "DatasetDocumentIndex").model_validate({**INDEX, "url": "nowhere"})
+    broken = (await loaded(storage)).model_copy(update={"document_index": index})
+    with pytest.raises(ValueError) as caught:
+        await storage.save_dataset_extensions(broken)
+    assert is_document_index_error(caught.value), repr(caught.value)
+    assert index_of(await loaded(reopen("yaml", tmp_path))) == INDEX
+
+
+async def test_a_failed_lookup_refuses_a_save_that_omits_the_index(tmp_path: Path,
+                                                                   monkeypatch: pytest.MonkeyPatch) -> None:
+    storage = await store_with_datasource("yaml", tmp_path)
+    await storage.save_dataset(indexed(INDEX))
+    lookup = storage.get_dataset
+    calls: list[str] = []
+
+    async def failing_once(name: str, data_source: str | None = None) -> SlayerDataset | None:
+        calls.append(name)
+        if len(calls) == 1:
+            raise RuntimeError("lookup failed")
+        return await lookup(name, data_source=data_source)
+
+    edited = SlayerDataset.model_validate({**plain(), "description": "edited"})
+    monkeypatch.setattr(storage, "get_dataset", failing_once)
+    with pytest.raises(RuntimeError, match="lookup failed"):
+        await storage.save_dataset(edited)
+    monkeypatch.undo()
+    after = await loaded(reopen("yaml", tmp_path))
+    assert (index_of(after), after.description) == (INDEX, None)
+
+
+async def test_a_subset_export_drops_an_index_naming_a_field_it_leaves_out(tmp_path: Path) -> None:
+    regions = SlayerDataset.model_validate({"name": "regions", "data_source": DS, "source": "regions",
+                                            "fields": [{"name": "region_id"}, {"name": "home_url"}],
+                                            "primary_key": ["region_id"]})
+    joined = SlayerDataset.model_validate({
+        **plain(fields=tuple(f for f in FIELDS if f != "page_url")), "document_index": INDEX,
+        "fields": [*({"name": f} for f in FIELDS if f != "page_url"),
+                   {"name": "page_url", "expression": {"sql": "regions.home_url"}}],
+        "relationships": [{"name": "playbooks_to_regions", "to": "regions", "from_columns": ["region"],
+                           "to_columns": ["region_id"], "cardinality": "many_to_one"}]})
+    entity, report = await _exported_entity(tmp_path, datasets=[NAME], extra=(regions,), dataset=joined)
+    assert "page_url" not in [f["name"] for f in entity.get("fields") or []]
+    assert "document_index" not in yaml.safe_dump(entity)
+    assert "document index" in report, report

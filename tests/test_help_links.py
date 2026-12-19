@@ -161,3 +161,8 @@ class TestGraph:
                 question="look back date range paid amounts", kinds=["memory", "help"], cypher_filter=cypher)
         assert MEMORY_ID in [h.id for h in response.results]
         assert "help" not in {h.kind for h in response.results}
+
+
+def test_an_escaped_destination_composes() -> None:
+    catalog = _host("## A_b\n\nSee [this](help:motley\\.links#a\\_b) and [here](#a\\_b).")
+    assert "motley.links" in catalog.ids

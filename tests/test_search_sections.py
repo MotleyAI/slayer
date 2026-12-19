@@ -243,3 +243,23 @@ class TestReadSection:
                               entity_type="help")
         for anchor in ("decks", "escalation-paths"):
             assert anchor in text, text
+
+
+async def test_a_heading_without_slug_text_is_its_own_section(storage: YAMLStorage) -> None:
+    await storage.save_memory(id="punct", learning="## !!!\n\nQUOKKA burrow note.\n", entities=[])
+    [hit] = _memory_hits(await _search(storage, question="quokka burrow", compact=False), "punct")
+    assert (hit.section, hit.heading_trail, hit.text.strip()) == ("memory:punct#", ["!!!"], "QUOKKA burrow note.")
+
+
+@pytest.mark.parametrize(("reference", "entity_type", "full"), [
+    ("memory:glossary#escalation", "memory", ESCALATION_TEXT), ("help:motley.guide#escalation-paths", "help",
+                                                                 "ZEPHYR tickets go to the support desk.")])
+@pytest.mark.parametrize("fmt", ["markdown", "json"])
+async def test_reading_a_section_keeps_the_text_cap(storage: YAMLStorage, reference: str, entity_type: str,
+                                                    full: str, fmt: str) -> None:
+    raw = await _inspect(storage, catalog=_guide_catalog(), reference=reference, entity_type=entity_type,
+                         compact=False, descriptions_max_chars=16, format=fmt)
+    assert not raw.startswith("Error"), raw
+    text = json.loads(raw)["text"] if fmt == "json" else raw
+    assert text.startswith("## Escalation")
+    assert full not in text

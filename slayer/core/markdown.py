@@ -18,16 +18,23 @@ _MAX_INDENT = 3
 
 
 class MarkdownLink(BaseModel):
-    """One link destination: its raw text and ``[start, end)`` span in the source, its kind, and whether it is a
-    reference definition."""
+    """One link destination: its raw text and ``[start, end)`` span in the source, its value as read (escapes
+    decoded), its kind, and whether it is a reference definition."""
 
     model_config = ConfigDict(frozen=True)
 
     destination: str
+    value: str
     start: int
     end: int
     kind: LinkKind
     definition: bool = False
+
+
+def _link(destination: str, *, start: int, end: int, definition: bool = False) -> MarkdownLink:
+    value = unescaped(destination)
+    return MarkdownLink(destination=destination, value=value, start=start, end=end, kind=link_kind(value),
+                        definition=definition)
 
 
 class MarkdownSection(BaseModel):
@@ -55,11 +62,12 @@ class _Heading(BaseModel):
 
 
 class _Blocks(BaseModel):
-    """A text's headings, its inline regions ``(start, end)`` and its reference-definition links."""
+    """A text's headings, its inline regions ``(start, end)``, its reference-definition links and their labels."""
 
     headings: list[_Heading] = []
     inline: list[tuple[int, int]] = []
     definitions: list[MarkdownLink] = []
+    labels: set[str] = set()
 
 
 def link_kind(destination: str) -> LinkKind:
@@ -239,8 +247,7 @@ def _link_at(region: str, i: int, *, end: int) -> tuple[MarkdownLink | None, int
     dest_start, dest_end, after = tail
     if image:
         return None, after
-    destination = region[dest_start:dest_end]
-    return MarkdownLink(destination=destination, start=dest_start, end=dest_end, kind=link_kind(destination)), after
+    return _link(region[dest_start:dest_end], start=dest_start, end=dest_end), after
 
 
 def _inline_links(text: str, start: int, end: int) -> list[MarkdownLink]:
@@ -263,8 +270,8 @@ def _inline_links(text: str, start: int, end: int) -> list[MarkdownLink]:
     return out
 
 
-def _definition_label_end(line: str) -> int | None:
-    """The index past ``[label]:`` opening a reference definition, else ``None``."""
+def _definition_label(line: str) -> tuple[str, int] | None:
+    """The label of ``[label]:`` opening a reference definition and the index past it, else ``None``."""
     body = _outdented(line)
     if not body or body[0] != "[":
         return None
@@ -274,21 +281,25 @@ def _definition_label_end(line: str) -> int | None:
         return None
     if close + 1 >= len(line) or line[close + 1] != ":":
         return None
-    return _skip_spaces(line, close + 2, newlines=False)
+    return line[opening + 1:close], _skip_spaces(line, close + 2, newlines=False)
 
 
-def _definition(offset: int, line: str) -> MarkdownLink | None:
-    head = _definition_label_end(line)
-    found = _destination(line, head) if head is not None else None
-    if found is None:
+def _normal_label(label: str) -> str:
+    """A link label as CommonMark matches it: case-folded, its whitespace collapsed."""
+    return " ".join(label.split()).casefold()
+
+
+def _definition(offset: int, line: str) -> tuple[MarkdownLink, str] | None:
+    """The reference definition on ``line`` and its normalised label, else ``None``."""
+    head = _definition_label(line)
+    found = _destination(line, head[1]) if head is not None else None
+    if head is None or found is None:
         return None
     start, end, after = found
     rest = line[after:]
     if rest.strip() and (not rest[:1].isspace() or _title_end(rest.strip(), 0) != len(rest.strip())):
         return None
-    destination = line[start:end]
-    return MarkdownLink(destination=destination, start=offset + start, end=offset + end, kind=link_kind(destination),
-                        definition=True)
+    return _link(line[start:end], start=offset + start, end=offset + end, definition=True), _normal_label(head[0])
 
 
 class _BlockScanner:
@@ -325,11 +336,11 @@ class _BlockScanner:
         self.fence = (opened[0], opened[1])
         return True
 
-    def setext(self, offset: int, line: str) -> bool:
+    def setext(self, line: str) -> bool:
         underline = _SETEXT.match(line)
         if not underline or not self.paragraph or _LIST_ITEM.match(self.paragraph[0][1]):
             return False
-        heading = _heading_text(" ".join(p[1].strip() for p in self.paragraph))
+        heading = " ".join(p[1].strip() for p in self.paragraph)
         start = self.paragraph[0][0]
         self.flush()
         self.out.headings.append(_Heading(start=start, body_start=self.next_line,
@@ -342,8 +353,7 @@ class _BlockScanner:
         if found is None:
             return False
         self.flush()
-        self.out.headings.append(_Heading(start=offset, body_start=self.next_line, level=found[0],
-                                          text=_heading_text(found[1])))
+        self.out.headings.append(_Heading(start=offset, body_start=self.next_line, level=found[0], text=found[1]))
         self.out.inline.append((offset, offset + len(line)))
         self.in_list = False
         return True
@@ -356,12 +366,13 @@ class _BlockScanner:
         if _indented(line) and not self.paragraph and not self.in_list:
             return True
         if not self.paragraph and (definition := _definition(offset, line)) is not None:
-            self.out.definitions.append(definition)
+            self.out.definitions.append(definition[0])
+            self.out.labels.add(definition[1])
             return True
         return False
 
     def line(self, offset: int, line: str) -> None:
-        if self.in_fence(line) or self.opens_fence(line) or self.setext(offset, line) or self.atx(offset, line):
+        if self.in_fence(line) or self.opens_fence(line) or self.setext(line) or self.atx(offset, line):
             return
         if self.block(offset, line):
             return
@@ -373,18 +384,38 @@ class _BlockScanner:
         self.paragraph.append((offset, line))
 
 
-def _heading_text(raw: str) -> str:
-    """A heading's text as read: each inline link as its label."""
+def _link_end(raw: str, i: int, *, labels: set[str]) -> tuple[int, int] | None:
+    """The link opening at ``raw[i] == "["``: ``(label end, index past the link)``; inline, or a full, collapsed or
+    shortcut reference whose label ``labels`` defines. ``None`` when ``[`` opens no link."""
+    close = _bracket_end(raw, i)
+    if close is None:
+        return None
+    if raw[close + 1:close + 2] == "(" and (tail := _inline_tail(raw, close + 1)) is not None:
+        return close, tail[2]
+    if raw[close + 1:close + 2] == "[" and (ref_close := _bracket_end(raw, close + 1)) is not None:
+        ref = raw[close + 2:ref_close] or raw[i + 1:close]
+        return (close, ref_close + 1) if _normal_label(ref) in labels else None
+    return (close, close + 1) if _normal_label(raw[i + 1:close]) in labels else None
+
+
+def _heading_text(raw: str, *, labels: set[str]) -> str:
+    """A heading's text as read: each link as its label; code spans and escapes as written."""
     out, i = [], 0
     while i < len(raw):
-        close = _bracket_end(raw, i) if raw[i] == "[" and (i == 0 or raw[i - 1] != "!") else None
-        tail = _inline_tail(raw, close + 1) if close is not None and raw[close + 1:close + 2] == "(" else None
-        if close is None or tail is None:
-            out.append(raw[i])
-            i += 1
+        ch = raw[i]
+        found = _link_end(raw, i, labels=labels) if ch == "[" and (i == 0 or raw[i - 1] != "!") else None
+        if found is not None:
+            out.append(_heading_text(raw[i + 1:found[0]], labels=labels))
+            i = found[1]
             continue
-        out.append(raw[i + 1:close])
-        i = tail[2]
+        step = 1
+        if ch == "\\":
+            step = 2
+        elif ch == "`":
+            after = _code_span_end(raw, i)
+            step = (after if after is not None else i + len(raw[i:]) - len(raw[i:].lstrip("`"))) - i
+        out.append(raw[i:i + step])
+        i += step
     return "".join(out)
 
 
@@ -394,7 +425,10 @@ def _blocks(text: str) -> _Blocks:
         scanner.next_line = next_line
         scanner.line(offset, line)
     scanner.flush()
-    return scanner.out
+    blocks = scanner.out
+    for heading in blocks.headings:
+        heading.text = _heading_text(heading.text, labels=blocks.labels)
+    return blocks
 
 
 @lru_cache(maxsize=1024)
@@ -452,6 +486,7 @@ def markdown_sections(text: str) -> list[MarkdownSection]:
 
 
 def section_anchors(text: str) -> list[str]:
+    """The anchors of ``text``'s headed sections, in text order; a heading of only punctuation has anchor ``""``."""
     return [s.anchor for s in markdown_sections(text) if s.anchor is not None]
 
 
@@ -472,7 +507,7 @@ def _link_targets(text: str) -> tuple[str, ...]:
     seen: dict[str, None] = {}
     for link in _parsed_links(text):
         if link.kind == "entity":
-            seen.setdefault(split_anchor(unescaped(link.destination))[0], None)
+            seen.setdefault(split_anchor(link.value)[0], None)
     return tuple(t for t in seen if t)
 
 

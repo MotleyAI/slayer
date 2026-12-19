@@ -222,3 +222,28 @@ def test_crlf_section_texts_hold_no_line_ending_of_their_heading() -> None:
 def test_a_heading_reads_a_link_as_its_label() -> None:
     [section] = markdown_sections("## Net [Amount](shop.orders.amount) rules\nbody\n")
     assert (section.heading, section.anchor) == ("Net Amount rules", "net-amount-rules")
+
+
+def test_a_code_span_in_a_heading_holds_no_link() -> None:
+    [section] = markdown_sections("## `[Amount](shop.orders.amount)`\nbody\n")
+    assert section.anchor == "amountshopordersamount"
+
+
+@pytest.mark.parametrize("heading", ["[Amount][a]", "[Amount][A]", "[a][]", "[a]"])
+def test_a_heading_reads_a_reference_link_as_its_label(heading: str) -> None:
+    sections = markdown_sections(f"## {heading}\nbody\n\n[a]: shop.orders.amount\n")
+    label = "a" if heading.startswith("[a]") else "Amount"
+    assert (sections[0].heading, sections[0].anchor) == (label, label.lower())
+
+
+@pytest.mark.parametrize(("heading", "slug"), [("[Amount][zz]", "amountzz"), (r"\[Amount](x)", "amountx")])
+def test_an_undefined_reference_or_escaped_bracket_stays_literal(heading: str, slug: str) -> None:
+    [section] = markdown_sections(f"## {heading}\nbody\n")
+    assert section.anchor == slug
+
+
+def test_a_destination_is_read_with_its_escapes_decoded() -> None:
+    entity, anchor = markdown_links(r"[x](memory:notes#date\_range) [y](\#top)")
+    assert (entity.destination, entity.value, entity.kind) == (r"memory:notes#date\_range", "memory:notes#date_range",
+                                                               "entity")
+    assert (anchor.value, anchor.kind) == ("#top", "anchor")
