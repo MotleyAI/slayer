@@ -2017,7 +2017,8 @@ def _typed_rows_sync(conn, result, *, sql: str, dialect: SqlDialect, json_text: 
     """A result's rows, first reading its column types on ``conn`` when the dialect's wire leaves them out."""
     fetched = _fetched(result)
     types_sql = dialect.result_types_statement(sql, fetched.description) if fetched else None
-    types = dialect.result_types(_exec_verbatim(conn, types_sql).fetchall()) if types_sql else ()
+    types = dialect.result_types(_exec_verbatim(conn, types_sql).fetchall(), columns=fetched.columns) \
+        if fetched and types_sql else ()
     return _read_rows(fetched, dialect=dialect, json_text=json_text, column_types=types)
 
 
@@ -2025,7 +2026,8 @@ async def _typed_rows_async(conn, result, *, sql: str, dialect: SqlDialect, json
     """Async sibling of ``_typed_rows_sync``."""
     fetched = _fetched(result)
     types_sql = dialect.result_types_statement(sql, fetched.description) if fetched else None
-    types = dialect.result_types((await _exec_verbatim_async(conn, types_sql)).fetchall()) if types_sql else ()
+    types = dialect.result_types((await _exec_verbatim_async(conn, types_sql)).fetchall(), columns=fetched.columns) \
+        if fetched and types_sql else ()
     return _read_rows(fetched, dialect=dialect, json_text=json_text, column_types=types)
 
 

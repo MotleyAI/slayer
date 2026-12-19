@@ -2120,8 +2120,11 @@ class SqlDialect(BaseModel):
             return None
         return f"{self.result_types_prefix} {sql}"
 
-    def result_types(self, rows: Sequence[Sequence[Any]]) -> tuple[str, ...]:  # NOSONAR(S1172) — hook default
-        """Hook: the column types, one per result column, in the rows ``result_types_statement`` returned."""
+    def result_types(
+        self, rows: Sequence[Sequence[Any]], *, columns: Sequence[str],  # NOSONAR(S1172) — hook default
+    ) -> tuple[str, ...]:
+        """Hook: the types of ``columns``, in the rows ``result_types_statement`` returned; none when they describe
+        other columns."""
         return ()
 
     def list_relation(

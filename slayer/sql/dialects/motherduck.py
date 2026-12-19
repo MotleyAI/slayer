@@ -160,8 +160,10 @@ class MotherDuckDialect(DuckdbDialect):
     def result_types_needed(self, description: Sequence[Any]) -> bool:
         return any(d[1] in NESTED_OIDS for d in description)
 
-    def result_types(self, rows: Sequence[Sequence[Any]]) -> tuple[str, ...]:
-        """``DESCRIBE``'s ``column_type`` per result column."""
+    def result_types(self, rows: Sequence[Sequence[Any]], *, columns: Sequence[str]) -> tuple[str, ...]:
+        """``DESCRIBE``'s ``column_type`` per result column, when its ``column_name``s are ``columns``."""
+        if [str(row[0]) for row in rows] != list(columns):
+            return ()
         return tuple(str(row[1]) for row in rows)
 
     def result_readers(

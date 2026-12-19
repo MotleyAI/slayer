@@ -292,6 +292,15 @@ def _quoted(text: str, i: int, *, end: int) -> tuple[str, int]:
     return "".join(buf), i + 1
 
 
+def _pg_array_item(text: str, i: int, *, end: int) -> tuple[Optional[str], int]:
+    """The element at ``text[i]`` (quoted, bare or ``NULL``) and the index after it."""
+    if text[i] == '"':
+        return _quoted(text, i, end=end)
+    stop = text.find(",", i, end)
+    stop = end if stop < 0 else stop
+    return (None if text[i:stop] == "NULL" else text[i:stop]), stop
+
+
 def _pg_array_items(text: str) -> list[Optional[str]]:
     """The elements of a one-dimensional Postgres array literal (``{"{'a': 1}",NULL}``)."""
     if not (text.startswith("{") and text.endswith("}")):
@@ -299,14 +308,11 @@ def _pg_array_items(text: str) -> list[Optional[str]]:
     out: list[Optional[str]] = []
     i, end = 1, len(text) - 1
     while i < end:
-        if text[i] == '"':
-            item, i = _quoted(text, i, end=end)
-        else:
-            stop = text.find(",", i, end)
-            stop = end if stop < 0 else stop
-            item, i = (None if text[i:stop] == "NULL" else text[i:stop]), stop
+        item, i = _pg_array_item(text, i, end=end)
         out.append(item)
-        i += i < end and text[i] == ","
+        if i < end and (text[i] != "," or i + 1 == end):
+            raise UnreadableResultValueError(f"unreadable MotherDuck array {text!r}")
+        i += 1
     return out
 
 

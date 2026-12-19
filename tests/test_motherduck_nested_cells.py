@@ -70,6 +70,13 @@ def test_a_list_of_structs_reads_from_its_postgres_array() -> None:
     assert read("{}") == []
 
 
+@pytest.mark.parametrize("text", ['{"{\'a\': 1}",NULL,}', '{"{\'a\': 1}"x}', '{"{\'a\': 1}'])
+def test_a_malformed_postgres_array_fails_closed(text: str) -> None:
+    read = nested_reader(STRUCT_ARRAY_OID, "STRUCT(a INTEGER)[]")
+    with pytest.raises(UnreadableResultValueError):
+        read(text)
+
+
 @pytest.mark.parametrize("type_text", [
     "INTERVAL[][]", "BLOB[][]", "JSON[][]", "TIMESTAMP WITH TIME ZONE[][]", "STRUCT(a INTERVAL)", "MAP(VARCHAR, BLOB)",
 ])
@@ -140,6 +147,18 @@ def test_a_nested_result_reads_its_types_in_the_same_read_only_transaction(serve
 
 def _run_async(client: SlayerSQLClient) -> Any:
     return asyncio.run(client.execute(_NESTED_SQL))
+
+
+def test_types_describing_other_columns_fail_closed(server: fake.FakeServer) -> None:
+    server.answers("DESCRIBE SELECT [[1]] AS m", columns=[("column_name", 25), ("column_type", 25)],
+                   rows=[("other", "INTEGER[][]")])
+    server.answers("SELECT [[1]] AS m", columns=[("m", NESTED_LIST_OID)], rows=[(b"[[1]]",)])
+    client = SlayerSQLClient(fake.datasource())
+    try:
+        with pytest.raises(UnreadableResultValueError):
+            client.execute_sync("SELECT [[1]] AS m")
+    finally:
+        client.close()
 
 
 def test_a_flat_result_reads_no_types(server: fake.FakeServer) -> None:
