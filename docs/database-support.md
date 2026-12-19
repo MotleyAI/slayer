@@ -452,8 +452,8 @@ DuckDB wherever this page names DuckDB, and its column on the tables on this pag
   [Read-only connections](#read-only-connections)).
 - **Nested values.** The endpoint sends a `STRUCT`, `MAP` or nested list as text, so a result holding one costs a
   second request, a `DESCRIBE` of the statement reading its column types, and returns the value DuckDB returns. A
-  nested value holding an `INTERVAL`, `BLOB`, `BIT`, `JSON`, `UNION` or time-zoned value fails with
-  `UnreadableResultValueError`.
+  `UNION` value, whose text does not say its member, and a nested value holding an `INTERVAL`, `BLOB`, `BIT`, `JSON`
+  or time-zoned value fail with `UnreadableResultValueError`.
 
 ## Window functions
 

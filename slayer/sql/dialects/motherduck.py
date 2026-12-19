@@ -18,7 +18,7 @@ from sqlglot import exp
 from slayer.core.enums import DataType
 from slayer.sql import connection_policy
 from slayer.sql.dialects import ca_files
-from slayer.sql.dialects._motherduck_cells import NESTED_OIDS, nested_reader
+from slayer.sql.dialects._motherduck_cells import NESTED_OIDS, cell_reader
 from slayer.sql.dialects.base import LocalDatabase, ReadOnlyEngineArgs
 from slayer.sql.dialects.connection import refusal, require, unverified_tls, url_option
 from slayer.sql.dialects.drivers import refuse_unsupported_driver
@@ -169,11 +169,10 @@ class MotherDuckDialect(DuckdbDialect):
     def result_readers(
         self, description: Sequence[Any], *, column_types: Sequence[str] = (),
     ) -> dict[int, Callable[[Any], Any]]:
-        """A nested column's text cells, read by its DuckDB type."""
-        return {
-            i: nested_reader(d[1], column_types[i] if i < len(column_types) else None)
-            for i, d in enumerate(description) if d[1] in NESTED_OIDS
-        }
+        """Each column the endpoint sends in another form than DuckDB returns it, read as DuckDB returns it."""
+        readers = {i: cell_reader(d[1], column_types[i] if i < len(column_types) else None)
+                   for i, d in enumerate(description)}
+        return {i: read for i, read in readers.items() if read is not None}
 
     def cancel_statement(self, dbapi_connection: Any, *, limit: float) -> None:
         """psycopg 3.2's bounded, encrypted cancel; before it, the blocking one."""

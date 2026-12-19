@@ -1,12 +1,14 @@
-"""Readers for MotherDuck's text cells of DuckDB's nested types: a STRUCT, a MAP, a nested list, a list of STRUCTs.
+"""Readers for MotherDuck's cells that arrive in another form than in-process DuckDB returns them: the text of a
+STRUCT, a MAP, a nested list or a list of them, an ENUM list, a UNION, and a FLOAT at double precision.
 
-The endpoint sends them as DuckDB's own display text, which reads only by the column's DuckDB type: ``[[1]]`` is the
-same text for ``INTEGER[][]`` and ``VARCHAR[][]``. A type or value this module cannot read fails closed.
+The endpoint sends a nested value as DuckDB's own display text, which reads only by the column's DuckDB type: ``[[1]]``
+is the same text for ``INTEGER[][]`` and ``VARCHAR[][]``. A type or value this module cannot read fails closed.
 """
 
 from __future__ import annotations
 
 import re
+import struct
 import uuid
 from collections.abc import Callable
 from datetime import date, datetime, time
@@ -17,20 +19,35 @@ from pydantic import BaseModel, ConfigDict
 
 from slayer.core.errors import UnreadableResultValueError
 
-#: The endpoint's type OIDs of DuckDB's nested types; a list of STRUCTs is a Postgres array of STRUCT texts.
+#: The endpoint's type OIDs of DuckDB's nested types; a list of STRUCTs or MAPs is a Postgres array of their texts.
 NESTED_LIST_OID = 17000
 STRUCT_OID = 17001
 STRUCT_ARRAY_OID = 17002
 MAP_OID = 17003
-NESTED_OIDS = frozenset({NESTED_LIST_OID, STRUCT_OID, STRUCT_ARRAY_OID, MAP_OID})
+MAP_ARRAY_OID = 17004
+#: The types whose text reads only by the column's DuckDB type, which ``DESCRIBE`` names.
+NESTED_OIDS = frozenset({NESTED_LIST_OID, STRUCT_OID, STRUCT_ARRAY_OID, MAP_OID, MAP_ARRAY_OID})
+_PG_ARRAY_OIDS = frozenset({STRUCT_ARRAY_OID, MAP_ARRAY_OID})
+ENUM_ARRAY_OID = 17006
+UNION_OID = 17007
+UNION_ARRAY_OID = 17008
+FLOAT_OID = 700
+FLOAT_ARRAY_OID = 1021
 
 _INTEGERS = frozenset({
     "TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT", "UTINYINT", "USMALLINT", "UINTEGER", "UBIGINT", "UHUGEINT",
 })
 _BOOLEANS = {"true": True, "false": False}
+
+
+def binary32(value: float) -> float:
+    """``value`` rounded to a FLOAT and widened back, as in-process DuckDB returns a FLOAT."""
+    return struct.unpack("f", struct.pack("f", value))[0]
+
+
 _SCALARS: dict[str, Callable[[str], Any]] = {
     **dict.fromkeys(_INTEGERS, int),
-    "FLOAT": float, "DOUBLE": float, "VARCHAR": str, "BOOLEAN": _BOOLEANS.__getitem__,
+    "FLOAT": lambda text: binary32(float(text)), "DOUBLE": float, "VARCHAR": str, "BOOLEAN": _BOOLEANS.__getitem__,
     "DATE": date.fromisoformat, "TIMESTAMP": datetime.fromisoformat, "TIME": time.fromisoformat, "UUID": uuid.UUID,
 }
 _FIXED_SIZE = re.compile(r"\[\d*\]")
@@ -225,7 +242,9 @@ class _ValueText:
         if kind.kind == "map":
             key, value = kind.children
             pairs = self.items("}", lambda: (self.value(key, "="), self.after("=", value, ",}")))
-            return dict(pairs)
+            if key.kind == "scalar":
+                return dict(pairs)
+            return {"key": [k for k, _ in pairs], "value": [v for _, v in pairs]}  # DuckDB's form for unhashable keys
         out: dict[str, Any] = {}
         for position, (name, child) in enumerate(zip(kind.fields, kind.children)):
             if position:
@@ -256,7 +275,7 @@ class _ValueText:
             raise self.fail(f"a {kind.name} element is not readable from its text")
         try:
             return read(text)
-        except (ValueError, KeyError, InvalidOperation) as exc:
+        except (ValueError, KeyError, InvalidOperation, OverflowError, struct.error) as exc:
             raise self.fail(f"{text!r} is not a {kind.name}") from exc
 
 
@@ -318,18 +337,49 @@ def _pg_array_items(text: str) -> list[Optional[str]]:
     return out
 
 
+def _failing(why: str) -> Callable[[Any], Any]:
+    def unread(value: Any) -> Any:
+        raise UnreadableResultValueError(f"MotherDuck sent {why}: {value!r}")
+    return unread
+
+
 def nested_reader(oid: int, type_text: Optional[str]) -> Callable[[Any], Any]:
     """The reader of a nested column's text cells by its DuckDB type; without one, every non-NULL cell fails."""
     if type_text is None:
-        def unread(value: Any) -> Any:
-            raise UnreadableResultValueError(f"MotherDuck sent a nested value without its type: {value!r}")
-        return unread
+        return _failing("a nested value without its type")
     kind = parse_type(type_text)
 
     def read(value: Any) -> Any:
         if not isinstance(value, str):
             return value
-        if oid == STRUCT_ARRAY_OID and kind.kind == "list":
+        if oid in _PG_ARRAY_OIDS and kind.kind == "list":
             return [None if item is None else read_value(item, kind.children[0]) for item in _pg_array_items(value)]
         return read_value(value, kind)
     return read
+
+
+def _enum_list(value: Any) -> Any:
+    """Each element of the Postgres array is the label itself."""
+    return _pg_array_items(value) if isinstance(value, str) else value
+
+
+def _float(value: Any) -> Any:
+    return binary32(value) if isinstance(value, float) else value
+
+
+def _float_list(value: Any) -> Any:
+    return [_float(v) for v in value] if isinstance(value, list) else value
+
+
+_UNTYPED: dict[int, Callable[[Any], Any]] = {
+    ENUM_ARRAY_OID: _enum_list, FLOAT_OID: _float, FLOAT_ARRAY_OID: _float_list,
+    **dict.fromkeys((UNION_OID, UNION_ARRAY_OID), _failing("a UNION value, whose text does not say its member")),
+}
+
+
+def cell_reader(oid: int, type_text: Optional[str]) -> Optional[Callable[[Any], Any]]:
+    """The reader of a column's non-NULL cells, by its type OID (and DuckDB type, for a nested one); ``None``: the
+    driver's value is DuckDB's."""
+    if oid in NESTED_OIDS:
+        return nested_reader(oid, type_text)
+    return _UNTYPED.get(oid)

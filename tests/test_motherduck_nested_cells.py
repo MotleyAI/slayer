@@ -17,8 +17,10 @@ from slayer.core.errors import UnreadableResultValueError
 from slayer.database import engine_factory
 from slayer.database.client import SlayerSQLClient
 from slayer.sql.dialects._motherduck_cells import (
-    MAP_OID, NESTED_LIST_OID, STRUCT_ARRAY_OID, STRUCT_OID, nested_reader, parse_type, read_value,
+    ENUM_ARRAY_OID, FLOAT_ARRAY_OID, FLOAT_OID, MAP_ARRAY_OID, MAP_OID, NESTED_LIST_OID, STRUCT_ARRAY_OID, STRUCT_OID,
+    UNION_ARRAY_OID, UNION_OID, cell_reader, nested_reader, parse_type, read_value,
 )
+from slayer.sql.dialects.motherduck import MotherDuckDialect
 from tests import _motherduck_fake as fake
 
 #: Nested literals whose display text in-process DuckDB renders as the endpoint sends it.
@@ -31,6 +33,8 @@ LITERALS = [
     "{'a': UUID '00000000-0000-0000-0000-000000000001'}", "{'a': 123456789012345678901234567890::HUGEINT}",
     "MAP {'k': 1}", "MAP {'k=v': 'x, y'}", "MAP {'k': NULL}", "MAP {1: 'x'}", "MAP {'k': [1]}",
     "[[1.5::DECIMAL(4,2)]]", "[[1e300::DOUBLE]]", "{'a': [{'b': MAP {'x': [1]}}]}", "[[{'a': 1}], NULL]",
+    "{'a': 1.2::FLOAT}", "[[0.1::FLOAT, NULL]]", "MAP {[1, 2]: 3}", "MAP {{'x': 1}: 3}", "MAP {MAP {1: 2}: 3}",
+    "MAP([]::INTEGER[][], []::INTEGER[])", "{'m': MAP {[1]: 'x'}}",
 ]
 
 
@@ -68,6 +72,42 @@ def test_a_list_of_structs_reads_from_its_postgres_array() -> None:
     read = nested_reader(STRUCT_ARRAY_OID, "STRUCT(a VARCHAR)[]")
     assert read('{"{\'a\': 1}",NULL,"{\'a\': \'x, \\"y\\"\'}"}') == [{"a": "1"}, None, {"a": 'x, "y"'}]
     assert read("{}") == []
+
+
+def test_a_list_of_maps_reads_from_its_postgres_array() -> None:
+    assert nested_reader(MAP_ARRAY_OID, "MAP(INTEGER, INTEGER)[]")('{"{1=2}",NULL}') == [{1: 2}, None]
+    assert nested_reader(MAP_ARRAY_OID, "MAP(INTEGER[], INTEGER)[]")('{"{[1]=2}"}') == [{"key": [[1]], "value": [2]}]
+
+
+def test_an_enum_list_reads_each_label_verbatim() -> None:
+    read = cell_reader(ENUM_ARRAY_OID, None)
+    assert read is not None
+    assert read('{a,"NULL",NULL,"x, y","it\'s"}') == ["a", "NULL", None, "x, y", "it's"]
+
+
+@pytest.mark.parametrize(("oid", "text"), [(UNION_OID, "1"), (UNION_ARRAY_OID, "{1}")])
+def test_a_union_fails_closed(oid: int, text: str) -> None:
+    read = cell_reader(oid, None)
+    assert read is not None
+    with pytest.raises(UnreadableResultValueError, match="UNION"):
+        read(text)
+
+
+def test_a_float_widens_as_duckdb_returns_it() -> None:
+    expected = _duckdb("[1.2::FLOAT, 0.1::FLOAT]")[2]
+    read, read_list = cell_reader(FLOAT_OID, None), cell_reader(FLOAT_ARRAY_OID, None)
+    assert read is not None
+    assert read_list is not None
+    assert [read(1.2), read(0.1)] == expected
+    assert read_list([1.2, None, 0.1]) == [expected[0], None, expected[1]]
+
+
+def test_only_a_nested_type_costs_a_describe() -> None:
+    dialect = MotherDuckDialect()
+    for oid in (ENUM_ARRAY_OID, UNION_OID, UNION_ARRAY_OID, FLOAT_OID, FLOAT_ARRAY_OID):
+        assert not dialect.result_types_needed([("c", oid)])
+    assert dialect.result_types_needed([("c", MAP_ARRAY_OID)])
+    assert set(dialect.result_readers([("a", 23), ("b", FLOAT_OID), ("c", ENUM_ARRAY_OID)])) == {1, 2}
 
 
 @pytest.mark.parametrize("text", ['{"{\'a\': 1}",NULL,}', '{"{\'a\': 1}"x}', '{"{\'a\': 1}', "{,}", '{NULL,,NULL}'])
@@ -117,7 +157,7 @@ def test_without_its_type_a_nested_cell_fails_closed(oid: int) -> None:
 _NESTED_SQL = "SELECT [[1, 2]] AS a, [['1']] AS b, {'x': 1} AS c, 7 AS n"
 
 
-@pytest.fixture()
+@pytest.fixture
 def server(monkeypatch: pytest.MonkeyPatch) -> Generator[fake.FakeServer]:
     engine_factory.reset_cache()
     server = fake.install(monkeypatch)

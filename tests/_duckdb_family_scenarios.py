@@ -90,7 +90,21 @@ NESTED = [
     ("[{'a': 1}]", [{"a": 1}]),
     ("MAP {'k': 1}", {"k": 1}),
     ("[1.5, 2.25]::DECIMAL(10,2)[]", [Decimal("1.50"), Decimal("2.25")]),
+    ("1.2::FLOAT", 1.2000000476837158),
+    ("{'f': [1.2::FLOAT]}", {"f": [1.2000000476837158]}),
+    ("MAP {[1, 2]: 3}", {"key": [[1, 2]], "value": [3]}),
+    ("[MAP {1: 2}, NULL]", [{1: 2}, None]),
+    ("['a'::ENUM('a', 'b'), NULL]", ["a", None]),
 ]
+
+
+def _typed(value: Any) -> Any:
+    """``value`` with each leaf beside its type, so ``Decimal('1.5')`` and ``1.5`` differ."""
+    if isinstance(value, list):
+        return [_typed(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _typed(v) for k, v in value.items()}
+    return (type(value), value)
 
 
 class NestedValueChecks:
@@ -107,8 +121,7 @@ class NestedValueChecks:
     def test_a_nested_value_reads_as_duckdb_returns_it(self, nested: DatasourceConfig, sql: str,
                                                        expected: Any) -> None:
         [row] = _rows(nested, f"SELECT {sql} AS v")
-        assert row["v"] == expected
-        assert type(row["v"]) is type(expected)
+        assert _typed(row["v"]) == _typed(expected)
 
     def test_a_nested_list_column_reads_as_a_list(self, nested: DatasourceConfig) -> None:
         rows = _rows(nested, "SELECT id, cells FROM grid ORDER BY id")
