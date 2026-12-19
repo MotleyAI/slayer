@@ -95,7 +95,7 @@ once). `METRIC` SHALL NOT be an aggregate: the definition SHALL NOT make its sub
 a whole select item of a `SELECT` that is not aggregated. `METRIC(…)` in the outermost select list SHALL be judged as
 any select item returning an unevaluated measure is (`lang/conformance`). `<expr> TO MEASURE AS name` SHALL be read as
 `METRIC(<expr>) AS name` under `slayer`, with a deprecation warning naming `METRIC` and its removal in 3.0, and refused
-under `ossie-l2` (`lang/conformance`).
+under `ossie` (`lang/conformance`).
 
 #### Scenario: A base measure
 - **WHEN** `WITH v AS (SELECT deptno, METRIC(SUM(sal)) AS payroll FROM scott_model.emp WHERE job = 'CLERK') SELECT deptno, AGG(payroll) AS payroll FROM v GROUP BY deptno ORDER BY deptno` runs
@@ -125,15 +125,15 @@ naming the construct and the clause it stands in:
   shared column names include a measure column of either side.
 
 `AGG(m) FILTER (WHERE …)` has a meaning under `slayer` (`lang/conformance` › The default conformance accepts every
-native expression) and is refused under `ossie-l2` (`lang/conformance` › ossie-l2 accepts Layer 2 queries only).
+native expression) and is refused under `ossie` (`lang/conformance` › ossie accepts Layer 2 queries only).
 
 #### Scenario: AGG of a field and of an expression
 - **WHEN** `SELECT AGG(sal) FROM scott_model.emp` and `SELECT AGG(sum_sal + sum_comm) FROM scott_model.emp` run
 - **THEN** each fails with the typed error naming the `AGG` argument; the second suggests `AGG(sum_sal) + AGG(sum_comm)`
 
 #### Scenario: AGG with FILTER
-- **WHEN** `SELECT deptno, AGG(sum_sal) FILTER (WHERE job = 'CLERK') FROM scott_model.emp GROUP BY deptno` runs under `ossie-l2` and under `slayer`
-- **THEN** under `ossie-l2` it fails with the typed error naming the `FILTER` clause on `AGG`, and under `slayer` it returns `(10, 1300.00)`, `(20, 1900.00)`, `(30, 950.00)`
+- **WHEN** `SELECT deptno, AGG(sum_sal) FILTER (WHERE job = 'CLERK') FROM scott_model.emp GROUP BY deptno` runs under `ossie` and under `slayer`
+- **THEN** under `ossie` it fails with the typed error naming the `FILTER` clause on `AGG`, and under `slayer` it returns `(10, 1300.00)`, `(20, 1900.00)`, `(30, 950.00)`
 
 #### Scenario: METRIC over a non-aggregate
 - **WHEN** `WITH v AS (SELECT deptno, METRIC(sal) AS m FROM scott_model.emp) SELECT AGG(m) FROM v` runs
