@@ -70,7 +70,7 @@ def test_a_list_of_structs_reads_from_its_postgres_array() -> None:
     assert read("{}") == []
 
 
-@pytest.mark.parametrize("text", ['{"{\'a\': 1}",NULL,}', '{"{\'a\': 1}"x}', '{"{\'a\': 1}'])
+@pytest.mark.parametrize("text", ['{"{\'a\': 1}",NULL,}', '{"{\'a\': 1}"x}', '{"{\'a\': 1}', "{,}", '{NULL,,NULL}'])
 def test_a_malformed_postgres_array_fails_closed(text: str) -> None:
     read = nested_reader(STRUCT_ARRAY_OID, "STRUCT(a INTEGER)[]")
     with pytest.raises(UnreadableResultValueError):

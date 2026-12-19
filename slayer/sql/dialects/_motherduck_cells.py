@@ -298,6 +298,8 @@ def _pg_array_item(text: str, i: int, *, end: int) -> tuple[Optional[str], int]:
         return _quoted(text, i, end=end)
     stop = text.find(",", i, end)
     stop = end if stop < 0 else stop
+    if stop == i:  # an empty element is quoted (``""``)
+        raise UnreadableResultValueError(f"unreadable MotherDuck array {text!r}")
     return (None if text[i:stop] == "NULL" else text[i:stop]), stop
 
 
