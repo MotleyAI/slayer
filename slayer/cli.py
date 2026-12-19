@@ -65,7 +65,7 @@ from slayer.engine.profiling import (
     refresh_all_table_backed_sampled,
     refresh_table_backed_dataset_sampled,
 )
-from slayer.engine.query_engine import SlayerQueryEngine
+from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from slayer.live_schema.schema_drift import (
     REPORT_ONLY_FINDINGS,
     DriftReportEntry,
@@ -2177,7 +2177,7 @@ def _statement_parameters(value: str | None) -> list | None:
     return read_parameters(decoded)
 
 
-def _check_query_forms(args) -> None:
+def _check_query_forms(args: argparse.Namespace) -> None:
     """Refuse ``slayer query`` given both forms or neither, or a flag of the other form, before anything runs."""
     if (args.query_json is None) == (args.sql is None):
         _fail("pass exactly one of the positional query and --sql")
@@ -2193,7 +2193,7 @@ def _check_query_forms(args) -> None:
         _fail(f"{misplaced[0]} {reason}")
 
 
-def _run_statement(args, *, variables: dict | None) -> None:
+def _run_statement(args: argparse.Namespace, *, variables: dict | None) -> None:
     """``slayer query --sql``: the statement run through the engine, printed as a query's result is."""
     text = _statement_text(args.sql)
     parameters = _statement_parameters(args.parameters)
@@ -2204,7 +2204,7 @@ def _run_statement(args, *, variables: dict | None) -> None:
     _print_query_result(args, result)
 
 
-def _print_query_result(args, result) -> None:
+def _print_query_result(args: argparse.Namespace, result: SlayerResponse) -> None:
     """A query's or statement's result on stdout, its warnings on stderr."""
     _print_query_warnings(result)
 

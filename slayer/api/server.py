@@ -82,11 +82,12 @@ __all__ = ["QueryListRequest", "QueryRequest", "create_app"]
 
 _MCP_MOUNT = "/mcp"
 _RESPONSE_START = "http.response.start"
+_JSON = "application/json"
 
 
 def _slayer_error_response(error: SlayerError) -> Response:
     """A SLayer error as REST answers it: 400 with its message, class name and attributes."""
-    return Response(content=encode_json(encode_error(error)), status_code=400, media_type="application/json")
+    return Response(content=encode_json(encode_error(error)), status_code=400, media_type=_JSON)
 
 
 def _dumped(warnings: list[SlayerWarning]) -> list[dict[str, Any]]:
@@ -659,7 +660,7 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
             response.sql = result.sql
         body = {"data": response.data, "rows": response.rows,
                 **response.model_dump(mode="json", exclude={"data", "rows"})}
-        return Response(content=encode_json(body), media_type="application/json")
+        return Response(content=encode_json(body), media_type=_JSON)
 
     @app.exception_handler(RequestValidationError)
     async def _strict_malformed(request: Request, exc: RequestValidationError) -> Any:
@@ -677,7 +678,7 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
                                           f"the request body is malformed: {exc.errors()}")
                 return JSONResponse(status_code=400, content={"detail": jsonable_encoder(refusal.detail())})
         # The default handler's renderer refuses a non-finite number the body held (``1e400``); ours writes null.
-        return Response(status_code=422, media_type="application/json",
+        return Response(status_code=422, media_type=_JSON,
                         content=encode_json({"detail": jsonable_encoder(exc.errors())}))
 
     @route(
