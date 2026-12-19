@@ -98,7 +98,7 @@ line), region `eu-central-1`, admin database `slayer_probe`. Export them as `SLA
       `test_motherduck_skips_without_its_token…`, the `("integration-motherduck.yml", "motherduck-gate")` entry;
       incl. fail-without-secret) — an existing-test alignment: ask the user's approval first; verify
       `tests/test_ci_workflows.py`
-- [ ] 5.4 After push: `gh workflow run integration-motherduck.yml --ref <branch>` and `gh workflow run
+- [x] 5.4 After push: `gh workflow run integration-motherduck.yml --ref <branch>` and `gh workflow run
       ossie-compliance.yml --ref <branch>`, both green before merge
 
 ## 6. Docs
