@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -209,3 +210,26 @@ async def test_the_upgrade_respells_links_to_a_seeded_row(seeded: tuple[str, Pat
     linked = await writable(kind, path).get_memory_row("kb.linked")
     assert linked is not None
     assert linked.entities == ["warehouse.orders", "help:relationships", "warehouse.orders", "help:time"]
+
+
+async def test_a_row_still_linked_after_a_conflict_is_kept(seeded: tuple[str, Path],
+                                                           monkeypatch: pytest.MonkeyPatch) -> None:
+    kind, path = seeded
+    await writable(kind, path).save_memory(id="kb.linked", learning="See time.", entities=["memory:help.time"])
+    store_class = type(writable(kind, path))
+    original = store_class._write_raw_if_unchanged
+
+    async def edited_meanwhile(self, *, kind: str, data_source: str | None, name: str, expected: Any, data: Any) -> bool:
+        return False if name == "kb.linked" else await original(self, kind=kind, data_source=data_source, name=name,
+                                                               expected=expected, data=data)
+
+    monkeypatch.setattr(store_class, "_write_raw_if_unchanged", edited_meanwhile)
+    run = upgrade(str(path))
+    monkeypatch.undo()
+    assert run.code == 1, run.out
+    storage = writable(kind, path)
+    assert await storage.get_memory_row("help.time") is not None
+    linked = await storage.get_memory_row("kb.linked")
+    assert linked is not None
+    assert linked.entities == ["memory:help.time"]
+    assert await storage.get_memory_row("help.joins") is None

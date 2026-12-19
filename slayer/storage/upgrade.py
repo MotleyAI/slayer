@@ -22,7 +22,7 @@ from slayer.core.models import DatasourceConfig, SlayerDataset
 from slayer.core.semantic_model import OSSIE_VERSION, ossie_validity_errors
 from slayer.core.warnings import SlayerStoredUpgradeNeededWarning
 from slayer.embeddings.models import Embedding
-from slayer.memories.models import Memory
+from slayer.memories.models import MEMORY_CANONICAL_PREFIX, Memory
 from slayer.ontology.documents import upgraded_ontology_text
 from slayer.storage.base import (
     CLIENT_SOURCE, DATASOURCE_TYPES, ClientSource, LiveRefinementRequiredError, StorageBackend, _memory_in_datasource,
@@ -46,6 +46,7 @@ WOULD_DELETE: Final = "would delete"
 NOT_UPGRADED: Final = "not upgraded"
 SEMANTIC_MODEL: Final = "semantic model"
 _LEFT_AS_IS: Final = "changed in the store since the upgrade read it; left as it is"
+_KEPT_LINKED: Final = "kept: a memory linking it was not upgraded; run the upgrade again"
 
 
 class Refusal(BaseModel):
@@ -463,6 +464,17 @@ async def _outcome(storage: StorageBackend, plan: _Plan, *, dry_run: bool) -> Do
     return DocumentOutcome(kind=plan.kind, name=plan.shown, status="upgraded")
 
 
+def _still_linked(plans: Sequence[_Plan], outcomes: Sequence[DocumentOutcome], *,
+                  links: Mapping[str, str]) -> set[str]:
+    """The memory ids that a memory left unwritten still links under a spelling ``links`` respells."""
+    held: set[str] = set()
+    for plan, outcome in zip(plans, outcomes, strict=True):
+        entities = plan.raw.get("entities")
+        if plan.kind == "memory" and outcome.status not in ("upgraded", WOULD_UPGRADE) and isinstance(entities, list):
+            held.update(e.removeprefix(MEMORY_CANONICAL_PREFIX) for e in entities if e in links)
+    return held
+
+
 async def _deleted_memory(storage: StorageBackend, memory_id: str, *, reason: str, dry_run: bool) -> DocumentOutcome:
     """Delete the memory ``memory_id`` and its embeddings, unless ``dry_run``."""
     if not dry_run:
@@ -496,7 +508,9 @@ async def upgrade_store(
                                              memory_links=memory_links)
             written = [await _outcome(storage, plan, dry_run=dry_run) for plan in plans]
             # After the writes: a deletion strips its row's links from every memory not yet respelled.
-            deleted = [await _deleted_memory(storage, m, reason=retired_reason, dry_run=dry_run) for m in retired]
+            linked = _still_linked(plans, written, links=memory_links or {})
+            deleted = [DocumentOutcome(kind="memory", name=m, status=NOT_UPGRADED, detail=_KEPT_LINKED) if m in linked
+                       else await _deleted_memory(storage, m, reason=retired_reason, dry_run=dry_run) for m in retired]
             outcomes = copied + deleted + unreadable + written
             for baseline in baselines:
                 outcomes += await _into_documents(storage, baseline, dry_run=dry_run)
