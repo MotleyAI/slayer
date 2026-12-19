@@ -36,7 +36,7 @@ from sqlglot import exp
 
 from slayer.core.enums import DataType
 from slayer.sql.dialects import get_dialect
-from slayer.sql.dialects.base import cast_target, cast_type_of
+from slayer.sql.dialects.base import SqlDialect, cast_target, cast_type_of
 from slayer.sql.dialects.sqlite import rewrite_sqlite_json_extract
 from slayer.sql.render.parse import rewrite_log_aliases
 from slayer.sql.window_detect import has_window_function as _has_window_function
@@ -117,14 +117,14 @@ def has_window_function(text: str) -> bool:
     return _has_window_function(text)
 
 
-def build_cast_type(type_text: str, *, dialect: str) -> exp.DataType:
+def build_cast_type(type_text: str, *, dialect: SqlDialect) -> exp.DataType:
     """The author's cast type as ``dialect``'s ``DataType``; ``ValueError`` when it cannot express it."""
-    return cast_target(type_text, dialect=get_dialect(dialect))
+    return cast_target(type_text, dialect=dialect)
 
 
-def cast_slayer_type(type_text: str, *, dialect: str) -> tuple[DataType, Optional[DataType]]:
+def cast_slayer_type(type_text: str, *, dialect: SqlDialect) -> tuple[DataType, Optional[DataType]]:
     """SLayer's type of a cast to ``type_text`` on ``dialect``, with its elements' for an array."""
-    return cast_type_of(type_text, dialect=get_dialect(dialect))
+    return cast_type_of(type_text, dialect=dialect)
 
 
 def native_json_type(db_type: str, *, dialect: str) -> Optional[str]:

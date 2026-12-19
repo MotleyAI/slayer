@@ -169,18 +169,18 @@ A `$1` inside a string, a quoted name, a comment or a dollar-quoted body is text
 ## Conformance
 
 A connection reads its data statements under a [conformance](slayer-sql.md#conformances): `slayer` (the default) or
-`ossie-l2`.
+`ossie`. The earlier spelling `ossie-l2` is still read as `ossie`, its choice answered with a deprecation NOTICE.
 
 ```sql
-SET slayer.conformance = 'ossie-l2';
+SET slayer.conformance = 'ossie';
 SHOW slayer.conformance;
 RESET slayer.conformance;   -- back to the value the connection started with
 ```
 
-To start a connection under a conformance, pass the startup option `options=-c slayer.conformance=ossie-l2`.
+To start a connection under a conformance, pass the startup option `options=-c slayer.conformance=ossie`.
 `current_setting('slayer.conformance')` returns the current value. Any other value is refused with SQLSTATE `22023`;
 `ossie-l3` is refused too, because Ossie Layer 3 has no SQL query representation — the REST API, MCP, the Python client and the CLI
-take it. The conformance never changes what the catalog lists.
+take it with a native query under `ossie`. The conformance never changes what the catalog lists.
 
 ## Session settings
 
@@ -283,7 +283,7 @@ A failed data statement is reported by the type of its error:
 | Scalar subquery returning more than one row | `21000` |
 | Invalid setting or conformance value | `22023` |
 | A form SLayer SQL does not support yet | `0A000` |
-| Any other refusal (a measure used with no meaning, a statement refused under `ossie-l2`, …) | `42000` |
+| Any other refusal (a measure used with no meaning, a statement refused under `ossie`, …) | `42000` |
 | A database's own error | the database's SQLSTATE, else `XX000` |
 
 The same mapping applies to a simple query, `Parse`, `Bind`, `Describe` and `Execute`.

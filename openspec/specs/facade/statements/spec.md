@@ -61,7 +61,7 @@ accepted: joins of every type, subqueries, CTEs, set operators, grouping sets, `
 - **THEN** each returns the rows `execute_slayer_sql` returns for it; the last returns the one row `(1)`, not rows of the dataset `emp`
 
 #### Scenario: Upstream's Layer 2 cases over the wire
-- **WHEN** every case of upstream's `compliance/query` runs through the Postgres wire on DuckDB, under `slayer` and under `ossie-l2`
+- **WHEN** every case of upstream's `compliance/query` runs through the Postgres wire on DuckDB, under `slayer` and under `ossie`
 - **THEN** each has the state the gate declares for it through `execute_slayer_sql`: a result case returns its expected rows, an error case is refused
 
 #### Scenario: Unaliased result names
@@ -115,7 +115,7 @@ A wire protocol SHALL report a failed data statement by the type of its error, n
 wire: a syntax error `42601`; an unknown relation `42P01`; an ambiguous relation `42P09`; an unknown column `42703`;
 an ambiguous column `42702`; a set-operation column mismatch `42804`; a scalar subquery returning more than one row
 `21000`; an invalid setting or conformance value `22023`; a form SLayer SQL does not support yet `0A000`; a measure
-used with no meaning, a statement refused under `ossie-l2`, and every other refusal of SLayer SQL or the engine
+used with no meaning, a statement refused under `ossie`, and every other refusal of SLayer SQL or the engine
 `42000`; a database's own error, the database's SQLSTATE where it gives one. The message SHALL be the error's message,
 with its position for a syntax error. Flight SQL SHALL report the same failures as `INVALID_ARGUMENT` with the same
 message, and a database's own error as it does today. The same mapping SHALL apply to a simple query, `Parse`,

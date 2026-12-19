@@ -122,7 +122,7 @@ def test_a_statement_that_times_out_is_its_own_kind() -> None:
 
 def test_strict_conformance_keeps_the_502_body(tmp_path: Path) -> None:
     with TestClient(create_app(storage=build_unreachable(tmp_path))) as client:
-        response = client.post("/query?conformance=ossie-l3", json={"metrics": ["orders.revenue"]})
+        response = client.post("/query?conformance=ossie", json={"metrics": ["orders.revenue"]})
     assert response.status_code == 502
     assert response.json() == {"detail": {"error": "database_error", "kind": "unavailable"}}
 

@@ -151,8 +151,8 @@ NO_REGEX = "tsql"
 MILLISECOND_TIME = "presto"
 #: REQUIRED cells refused where the database has no translation.
 REQUIRED_REFUSALS = frozenset({("REGEXP_LIKE", NO_REGEX), ("TIME '10:30:00'", MILLISECOND_TIME)})
-#: MySQL has no translation of ``REGEXP_COUNT``.
-NO_REGEXP_COUNT = "mysql"
+#: MySQL and MariaDB have no translation of ``REGEXP_COUNT``.
+NO_REGEXP_COUNT = ("mysql", "mariadb")
 
 
 def _regex(section: str, form: str, expression: str, value: Any) -> Row:
@@ -162,9 +162,9 @@ def _regex(section: str, form: str, expression: str, value: Any) -> Row:
 
 def _regexp_count(section: str, form: str, expression: str, value: Any) -> Row:
     return Row(section=section, form=form, expression=expression, value=value,
-               states=(passes(*(e for e in TIER1 if e not in (NO_REGEX, NO_REGEXP_COUNT))),
+               states=(passes(*(e for e in TIER1 if e != NO_REGEX and e not in NO_REGEXP_COUNT)),
                        refused_state(ServerVersionError, NO_REGEX),
-                       refused_state(UnsupportedServerFunctionError, NO_REGEXP_COUNT)))
+                       refused_state(UnsupportedServerFunctionError, *NO_REGEXP_COUNT)))
 
 
 def _window(section: str, form: str, expression: str, value: Any) -> Row:

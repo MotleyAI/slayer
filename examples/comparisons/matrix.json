@@ -2478,7 +2478,7 @@
     "slayer": {
      "verdict": "yes",
      "text": "MCP, REST, CLI and Python.",
-     "caveat": "Queries are schema-validated JSON."
+     "caveat": "Queries are schema-validated JSON or SLayer SQL."
     },
     "malloy": {
      "verdict": "yes",

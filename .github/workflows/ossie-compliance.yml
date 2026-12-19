@@ -40,7 +40,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        engine: [postgres, mysql, clickhouse, tsql, trino, presto, snowflake, bigquery]
+        engine: [postgres, mysql, mariadb, clickhouse, tsql, trino, presto, snowflake, bigquery]
     concurrency:
       group: ${{ format('ossie-gate-{0}-{1}', matrix.engine, github.run_id) }}
       cancel-in-progress: false

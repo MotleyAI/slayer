@@ -16,7 +16,7 @@ When several declared names have that normalized form and none is spelled exactl
 
 Scope:
 - These rules SHALL hold in every namespace: model names in a datasource, stage names in a query list (where a stage overrides a model whose name it matches), a model's columns and saved measures (one namespace), join names, model aggregations, and a query's result names (measure and dimension names).
-- They SHALL hold for native models and Ossie documents alike, and under strict (`ossie-l3`) binding.
+- They SHALL hold for native models and Ossie documents alike, and under strict (`ossie`) binding.
 - Quoting SHALL apply per path segment: in `"Orders".amount` the first segment is quoted and the second unquoted.
 - Function names (scalar functions, aggregations, transforms, date-part aliases and `date_trunc` units) SHALL match case-insensitively.
 - Mode-A SQL, physical source-column reads (`source."x"` and a row definition's bare source column) and `{variable}` names SHALL be unaffected.
@@ -63,7 +63,7 @@ Scope:
 - **THEN** each normalized form equals the one upstream `validation/validate.py` computes for that declared name
 
 #### Scenario: Strict binding uses the same rule
-- **WHEN** a query bound with `conformance="ossie-l3"` has dimension `"CUSTOMERS".region` over a document dataset `customers`, and another has dimension `"Customers".region`
+- **WHEN** a query bound with `conformance="ossie"` has dimension `"CUSTOMERS".region` over a document dataset `customers`, and another has dimension `"Customers".region`
 - **THEN** the first resolves to `customers.region`, and the second fails with `E_NAME_NOT_FOUND`
 
 #### Scenario: A source column keeps the database's quoting

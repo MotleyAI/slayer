@@ -77,7 +77,7 @@ conformance, returning its values with the listed type. Every measure it lists S
 the listed base type.
 
 #### Scenario: Every column of every relation
-- **WHEN** each column listed for the scott model is selected as above over the Postgres wire and over Flight SQL, under `slayer` and under `ossie-l2`
+- **WHEN** each column listed for the scott model is selected as above over the Postgres wire and over Flight SQL, under `slayer` and under `ossie`
 - **THEN** every selection succeeds and returns values of the listed type
 
 ### Requirement: Relationships are RELATIONSHIP constraints

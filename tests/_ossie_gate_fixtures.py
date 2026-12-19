@@ -34,6 +34,7 @@ from tests._dev2215_fixtures import DS_FIELDS, NOW, TABLES, dev2215_datasets
 from tests._dev2243_fixtures import dataset, document_text, field, metric, store_document
 from tests._engine_helpers import owned_query_engine
 from tests._ossie_case_scripts import cases, fixture_inventory, fixture_sql, model_entry
+from tests._ossie_gate import sqlglot_name
 from tests._time_points_fixtures import PinnedClock
 
 Kind = Literal["INT", "DOUBLE", "TEXT", "BOOLEAN", "DATE", "TIMESTAMP", "DECIMAL"]
@@ -261,6 +262,8 @@ TYPES: dict[str, dict[Kind, str]] = {
                  "DATE": "DATE", "TIMESTAMP": "TIMESTAMP", "DECIMAL": "NUMERIC(18,4)"},
     "mysql": {"INT": "INT", "DOUBLE": "DOUBLE", "TEXT": "VARCHAR(255)", "BOOLEAN": "BOOLEAN", "DATE": "DATE",
               "TIMESTAMP": "DATETIME", "DECIMAL": "DECIMAL(18,4)"},
+    "mariadb": {"INT": "INT", "DOUBLE": "DOUBLE", "TEXT": "VARCHAR(255)", "BOOLEAN": "BOOLEAN", "DATE": "DATE",
+                "TIMESTAMP": "DATETIME", "DECIMAL": "DECIMAL(18,4)"},
     "clickhouse": {"INT": "Nullable(Int64)", "DOUBLE": "Nullable(Float64)", "TEXT": "Nullable(String)",
                    "BOOLEAN": "Nullable(Bool)", "DATE": "Nullable(Date32)", "TIMESTAMP": "Nullable(DateTime64(0))",
                    "DECIMAL": "Nullable(Decimal(18,4))"},
@@ -276,9 +279,9 @@ TYPES: dict[str, dict[Kind, str]] = {
                  "TIMESTAMP": "DATETIME", "DECIMAL": "NUMERIC(18,4)"},
 }
 _PLAIN = re.compile(r"^[a-z_][a-z0-9_]*$")
-_BACKSLASH_ESCAPES = frozenset({"mysql", "clickhouse", "snowflake", "bigquery"})
+_BACKSLASH_ESCAPES = frozenset({"mysql", "mariadb", "clickhouse", "snowflake", "bigquery"})
 #: Engines reading a temporal column's ISO text without a typed literal.
-_TEXT_TEMPORALS = frozenset({"sqlite", "mysql", "clickhouse", "snowflake"})
+_TEXT_TEMPORALS = frozenset({"sqlite", "mysql", "mariadb", "clickhouse", "snowflake"})
 _TEMPORAL_LITERAL = {"bigquery": {"DATE": "DATE", "TIMESTAMP": "DATETIME"}}
 
 
@@ -295,7 +298,7 @@ class Placement(BaseModel):
 
     def ident(self, name: str) -> str:
         """A plain lower-case name bare (each engine folds it alike), any other quoted."""
-        return name if _PLAIN.match(name) else exp.to_identifier(name, quoted=True).sql(dialect=self.engine)
+        return name if _PLAIN.match(name) else exp.to_identifier(name, quoted=True).sql(dialect=sqlglot_name(self.engine))
 
     def ref(self, table: Table) -> str:
         if table.schema_name is None:
@@ -349,7 +352,7 @@ def schema_statements(placement: Placement, name: str) -> list[str]:
     ident = placement.ident(placement.schema(name))
     if placement.engine == "sqlite":
         return []
-    if placement.engine in ("mysql", "clickhouse"):
+    if placement.engine in ("mysql", "mariadb", "clickhouse"):
         return [f"CREATE DATABASE {ident}"]
     if placement.engine in ("trino", "presto"):
         return [f"CREATE SCHEMA memory.{ident}"]

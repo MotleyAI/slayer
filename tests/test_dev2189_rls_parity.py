@@ -49,6 +49,7 @@ from tests._dev2189_fixtures import (
     stub_has_column,
 )
 from tests._engine_helpers import owned_query_engine
+from tests._ossie_gate import sqlglot_name
 from tests._module_engines import MODULE_LOOP, checked
 from tests._pg_helpers import client_datasource
 
@@ -74,7 +75,7 @@ async def _assert_parity(
     async with owned_query_engine(storage=engine.storage, policy=POLICIES[policy]) as scoped:
         if executed:
             has_column = await scoped._has_column(
-                statement=sqlglot.parse_one(unscoped, read=dialect), datasource=ds, policy=POLICIES[policy],
+                statement=sqlglot.parse_one(unscoped, read=sqlglot_name(dialect)), datasource=ds, policy=POLICIES[policy],
             )
         else:
             monkeypatch.setattr(scoped, "_column_present", stub_column_present)

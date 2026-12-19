@@ -61,7 +61,7 @@ Pass `client_factory=` to run every database access through your own client — 
 
 Each also takes `variables=` — runtime values for `{placeholders}`, overriding saved defaults.
 
-`query`, `sql` and `explain` (and their sync twins) take `conformance="ossie-l3"` to run the strict [Ossie Layer 3 binding](../interfaces/ossie-layer-3.md), and `result_binding="sql"` beside it for the SQL result binding; a refusal raises `OssieQueryError`, in remote mode too.
+`query`, `sql` and `explain` (and their sync twins) take `conformance="ossie"` to run the strict [Ossie Layer 3 binding](../interfaces/ossie-layer-3.md), and `result_binding="sql"` beside it for the SQL result binding; a refusal raises `OssieQueryError`, in remote mode too.
 
 ```python
 # Multi-stage DAG
@@ -84,6 +84,28 @@ client.query_sync({
     "distinct_dimension_values": False,
 })
 ```
+
+`ossie-l3` is a deprecated spelling of `conformance="ossie"`, read with a `deprecated_input` warning.
+
+### SLayer SQL
+
+`execute_slayer_sql(text, variables=None, *, parameters=None, dry_run=False, explain=False, data_source=None,
+conformance="slayer")` runs a [SLayer SQL](../interfaces/slayer-sql.md) statement, and `execute_slayer_sql_sync` is its
+twin. A client over a storage calls the engine; a client over a URL posts the statement to `POST /sql`, writing each
+`date`, `time`, `datetime` and `Decimal` parameter as its typed value (a `time` with a zone offset is refused), so both
+return the same response.
+
+```python
+import datetime
+
+client.execute_slayer_sql_sync(
+    "SELECT status, count(*) AS n FROM orders WHERE ordered_at >= $1 GROUP BY status ORDER BY status",
+    parameters=[datetime.date(2024, 1, 1)],
+)
+```
+
+Over a URL a SLayer error the server answers is raised again as its class (`MeasureTypeError`,
+`SlayerSqlSyntaxError`, …) with its attributes, for `query` too; an unknown class name raises a `SlayerError`.
 
 ### Other Methods
 

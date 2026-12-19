@@ -13,6 +13,8 @@ from typing import Any, Literal, NoReturn, Optional
 import pytest
 from pydantic import BaseModel, ConfigDict
 
+from slayer.sql.dialects import dialect_for_ds_type
+
 VENDORED = Path(__file__).parent / "fixtures" / "ossie_corpus"
 CORPUS_ENV = "SLAYER_OSSIE_CORPUS"
 #: Comma-separated server engines a run requires; unset runs every server engine available.
@@ -25,14 +27,19 @@ def corpus_root() -> Path:
 
 
 IN_PROCESS = ("sqlite", "duckdb")
-SERVER = ("postgres", "mysql", "clickhouse", "tsql", "trino", "presto", "snowflake", "bigquery")
+SERVER = ("postgres", "mysql", "mariadb", "clickhouse", "tsql", "trino", "presto", "snowflake", "bigquery")
 TIER1 = (*IN_PROCESS, *SERVER)
 #: The compliance page's name for each engine.
 DISPLAY = {"sqlite": "SQLite", "duckdb": "DuckDB", "postgres": "PostgreSQL", "mysql": "MySQL",
-           "clickhouse": "ClickHouse", "tsql": "SQL Server", "trino": "Trino", "presto": "Presto",
-           "snowflake": "Snowflake", "bigquery": "BigQuery"}
+           "mariadb": "MariaDB", "clickhouse": "ClickHouse", "tsql": "SQL Server", "trino": "Trino",
+           "presto": "Presto", "snowflake": "Snowflake", "bigquery": "BigQuery"}
 #: Engines whose boolean results arrive as 1 / 0.
-INT_BOOLEANS = frozenset({"sqlite", "mysql", "tsql"})
+INT_BOOLEANS = frozenset({"sqlite", "mysql", "mariadb", "tsql"})
+
+
+def sqlglot_name(engine: str) -> str:
+    """The sqlglot dialect ``engine`` reads and writes (``mariadb`` → ``mysql``)."""
+    return dialect_for_ds_type(engine).sqlglot_name
 
 
 def required_servers() -> tuple[str, ...]:

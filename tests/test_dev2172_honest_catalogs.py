@@ -19,7 +19,7 @@ from tests._wire_fixtures import (
     EMP_FIELDS,
     EMP_MEASURES,
     MODEL,
-    OSSIE_L2,
+    OSSIE,
     SLAYER,
     TYPE_NAME_KEY,
     field_metadata,
@@ -30,7 +30,7 @@ from tests._wire_fixtures import (
     scott_servers,
 )
 
-CONFORMANCES = (SLAYER, OSSIE_L2)
+CONFORMANCES = (SLAYER, OSSIE)
 THING_FIELDS = ("id", "team_id", "name", "tags", "payload", "uid", "price", "blob", "span", "ts")
 THING_MEASURES = ("uids", "prices")
 
