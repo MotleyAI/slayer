@@ -33,4 +33,4 @@
 ## 5. Gates and archive
 
 - [x] 5.1 Run the local test scope, `ruff check slayer/ tests/`, `basedpyright` (no new errors) and `la-arch-check`; verify each is green
-- [ ] 5.2 At archive, reword the Purpose of `openspec/specs/lang/conformance/spec.md` and `openspec/specs/queries/ossie-l3-binding/spec.md` to `ossie` (a delta cannot carry a Purpose); verify `openspec validate --all --strict` passes
+- [x] 5.2 At archive, reword the Purpose of `openspec/specs/lang/conformance/spec.md` and `openspec/specs/queries/ossie-l3-binding/spec.md` to `ossie` (a delta cannot carry a Purpose); verify `openspec validate --all --strict` passes
