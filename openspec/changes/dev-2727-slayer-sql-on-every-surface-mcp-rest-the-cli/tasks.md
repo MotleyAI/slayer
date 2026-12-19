@@ -17,7 +17,7 @@
 ## 3. Surfaces
 
 - [x] 3.1 MCP `query`: `sql`, `parameters`, `data_source`, exactly-one, `ignored_argument` warnings, `slayer|ossie` with deprecated spellings, the statement row cap, usage reporting via `observe` (design 13, 14, 24, 30, 34); verify `mcp/query-tool` and `mcp/response-row-cap` scenarios pass
-- [x] 3.2 MCP help topic `memory:help.sql` and the one-sentence tool-description pointer, within budget; verify the tool-surface budget tests and the help-topic scenario pass
+- [x] 3.2 MCP help topic `help:sql` and the one-sentence tool-description pointer, within budget; verify the tool-surface budget tests and the help-topic scenario pass
 - [x] 3.3 REST `POST /sql` with its closed body and URL conformance; the typed error body on `/sql` and `/query` in the dispatch order of design 25; `?conformance=ossie` on `/query`; verify `lang/surfaces` and `results/errors` REST scenarios pass
 - [x] 3.4 CLI `slayer query --sql TEXT|@file|-`, `--parameters`, `--data-source`, strict refusals, `--conformance slayer|ossie` with deprecated spellings (design 15, 31, 32); verify the `cli/commands` scenarios pass
 - [x] 3.5 `SlayerClient.execute_slayer_sql` / `_sync`, local and remote; typed parameter writing; typed error raising for `query` too; `conformance="ossie"` on `query` / `sql` / `explain`; verify the client scenarios pass in both modes

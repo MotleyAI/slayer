@@ -33,7 +33,7 @@ input form.
 
 1. MCP form: a `sql` argument on `query`, exactly one of `query` and `sql`, over a separate tool — keeps the single
    query tool and its one-query guidance. (user)
-2. MCP SQL guidance lives in the help topic `memory:help.sql`; the tool description states only that `sql` exists and
+2. MCP SQL guidance lives in the help topic `help:sql`; the tool description states only that `sql` exists and
    points there. "When to prefer SQL" moves there from the issue's tool-description item. (user, approved
    simplification)
 3. Conformance values `slayer | ossie`, the layer following from the input form. (user)

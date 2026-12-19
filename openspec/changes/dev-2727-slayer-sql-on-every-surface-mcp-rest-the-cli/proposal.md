@@ -9,7 +9,7 @@ should take a statement wherever it takes a native query, through the one engine
 - MCP `query` takes a statement as `sql` (exactly one of `query` and `sql`), with `parameters` and `data_source`
   (`data_source` for both forms); it is forgiving: an argument that does not apply is ignored with an
   `ignored_argument` warning, including the `refine` and `result_binding` mismatches it refuses today. Statements are
-  capped at 20 rows unless they set their own limit. A new help topic `memory:help.sql`.
+  capped at 20 rows unless they set their own limit. A new help topic `help:sql`.
 - REST gets a strict `POST /sql`; `POST /query` stays native-only.
 - `slayer query --sql TEXT|@file|-` with `--parameters` and `--data-source`, strict.
 - `SlayerClient.execute_slayer_sql` and `execute_slayer_sql_sync`, local and remote alike.

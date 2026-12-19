@@ -82,14 +82,14 @@ query and to `execute_slayer_sql` for a statement.
 
 ### Requirement: The query tool names SQL and its help topic
 The `query` tool's description SHALL say that it takes a SLayer SQL statement as `sql` and SHALL point at the help
-topic `memory:help.sql`, within its description budget (`mcp/tool-surface` › Tool descriptions fit the client
+topic `help:sql`, within its description budget (`mcp/tool-surface` › Tool descriptions fit the client
 description budget). The topic SHALL say when to prefer a statement over a query object, how `{name}` variables and
 `$N` / `?` parameters differ, what each conformance accepts, what `DESCRIBE` returns, and the typed parameter form, and
 SHALL be listed wherever the other help topics are listed.
 
 #### Scenario: The topic is reachable
-- **WHEN** an MCP client lists the tools and calls `inspect(reference="memory:help.sql", entity_type="memory")`
-- **THEN** the `query` description names `sql` and `memory:help.sql`, and the topic returns in full
+- **WHEN** an MCP client lists the tools and calls `inspect(reference="help:sql", entity_type="help")`
+- **THEN** the `query` description names `sql` and `help:sql`, and the topic returns in full
 
 ## MODIFIED Requirements
 
