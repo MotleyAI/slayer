@@ -46,9 +46,9 @@ def descendants_prefix(prefix: str) -> str:
 def _self_or_under(descendants: str) -> tuple[exp.Expr, tuple[object, ...]]:
     """A case-sensitive test for ``canonical_id`` being the id ``descendants`` extends or starting with it, and its
     parameters."""
-    column = exp.column("canonical_id")
-    under = exp.Anonymous(this="substr", expressions=[column, exp.Literal.number(1), exp.Placeholder()])
-    return (exp.or_(column.eq(exp.Placeholder()), under.eq(exp.Placeholder())),
+    canonical = exp.column("canonical_id")
+    under = exp.Anonymous(this="substr", expressions=[canonical, exp.Literal.number(1), exp.Placeholder()])
+    return (exp.or_(canonical.eq(exp.Placeholder()), under.eq(exp.Placeholder())),
             (descendants[:-1], len(descendants), descendants))
 
 
