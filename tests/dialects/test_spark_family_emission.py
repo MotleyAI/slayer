@@ -69,6 +69,14 @@ def _calls(sql: str, *names: str) -> bool:
     return re.search(rf"(?<![A-Z0-9_])({'|'.join(names)})\s*\(", sql.upper()) is not None
 
 
+def _truncs_dates_only(sql: str) -> bool:
+    """Whether every ``TRUNC`` takes a ``CAST(… AS DATE)``: of a timestamp it is NULL below a week."""
+    text = sql.upper()
+    every = re.findall(r"(?<![A-Z0-9_])TRUNC\(", text)
+    of_dates = re.findall(r"(?<![A-Z0-9_])TRUNC\(CAST\([^']*? AS DATE\), '", text)
+    return len(every) == len(of_dates)
+
+
 async def _lists(dialect: str, **body: Any) -> str:
     return await emit(SlayerQuery.model_validate(body), dialect=dialect, datasets=all_datasets())
 
@@ -103,17 +111,18 @@ class TestPercentiles:
 @pytest.mark.parametrize("dialect", FAMILY)
 class TestDates:
     @pytest.mark.parametrize("granularity", GRANULARITIES)
-    async def test_a_timestamp_bucket_is_date_trunc(self, dialect: str, granularity: str) -> None:
-        """Spec: queries/date-functions › Day and hour buckets; Databricks buckets."""
+    async def test_a_timestamp_bucket_is_built_in_civil_time(self, dialect: str, granularity: str) -> None:
+        """Spec: queries/date-functions › Day and hour buckets; Databricks buckets; A naive time in a daylight-saving
+        gap."""
         sql = _unquoted(await _orders(dialect, metrics=[{"metric": "count(orders.*)"}], time_dimensions=[
             {"field": "orders.created_at", "granularity": granularity}]))
-        assert _calls(sql, "DATE_TRUNC"), sql
-        assert not _calls(sql, "TRUNC"), sql
+        assert not _calls(sql, "DATE_TRUNC"), sql
+        assert _truncs_dates_only(sql), sql
 
     async def test_date_trunc_of_a_day_is_not_trunc(self, dialect: str) -> None:
         sql = await _dimension(dialect, "date_trunc('day', orders.created_at)")
-        assert _calls(sql, "DATE_TRUNC"), sql
-        assert not _calls(sql, "TRUNC"), sql
+        assert not _calls(sql, "DATE_TRUNC"), sql
+        assert _truncs_dates_only(sql), sql
 
     @pytest.mark.parametrize("part", ["isoyear", "isodow", "week", "epoch"])
     @pytest.mark.parametrize("field", ["order_date", "created_at"])
@@ -206,6 +215,18 @@ class TestLibrary:
         sql = _unquoted(await _orders(dialect, metrics=[
             {"metric": "sum(orders.amount) / count(orders.refunds)", "alias": "v"}]))
         assert _calls(sql, "NULLIF", "TRY_DIVIDE"), sql
+
+    async def test_a_json_key_holding_a_question_mark_is_refused(self, dialect: str) -> None:
+        """Spark 3.5 reads a bracket-quoted key holding ``?`` as NULL."""
+        query = lib_query("json_value(lib.payload, '$.\"a?b\"')")
+        with pytest.raises(ScalarArgumentError, match=r"a quote, a bracket or a \?"):
+            await emit_lib(query, dialect=dialect)
+
+    async def test_a_root_json_number_is_read_through_a_wrapping_object(self, dialect: str) -> None:
+        """``from_json`` takes no scalar schema: the root is a member of an object."""
+        sql = await emit_lib(lib_query("json_value(lib.payload, '$' RETURNING INT)"), dialect=dialect)
+        assert not re.search(r"'(double|bigint|int)'", sql, re.IGNORECASE), sql
+        assert "struct<v:" in sql, sql
 
     async def test_regexp_count_of_an_empty_matching_pattern_is_refused(self, dialect: str) -> None:
         """Spec: queries/scalar-functions › Spark runs the whole library."""
@@ -369,6 +390,16 @@ class TestRounding:
         assert _rounds_to_constant_digits(sql, dialect=dialect), sql
         assert _reads(sql, *columns), sql
         assert _calls(sql, "POWER", "POW"), sql  # the exact-tie form scales by a power of ten
+
+    async def test_a_double_with_constant_digits_takes_the_reference_round(self, dialect: str) -> None:
+        """Spark's ``ROUND`` rounds a DOUBLE by its shortest decimal text (``1.005`` to ``1.01``)."""
+        sql = await emit_lib(lib_query("round(lib.fh, 2)"), dialect=dialect)
+        assert not _calls(sql, "ROUND"), sql
+        assert _calls(sql, "FLOOR"), sql
+
+    async def test_a_decimal_with_constant_digits_keeps_round(self, dialect: str) -> None:
+        sql = await decimal_emit(decimal_q(dimensions=[decimal_d("round(big.small, 2)")]), dialect=dialect)
+        assert _calls(sql, "ROUND"), sql
 
     @pytest.mark.parametrize(("expression", "columns"), [
         ("trunc(lib.g, 2)", ("g",)), ("trunc(lib.g, -1)", ("g",)), ("trunc(lib.x, lib.n)", ("x", "n")),

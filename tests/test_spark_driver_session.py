@@ -52,8 +52,13 @@ class _Server:
         self.sessions: list[_Session] = []
         self.ran: list[tuple[int, str]] = []
         self.transport_closed = False
+        #: A statement that fails, and whether opening a session fails.
+        self.refused: str | None = None
+        self.unreachable = False
 
     def open_session(self, user: str, configuration: Any) -> _Session:
+        if self.unreachable:
+            raise ConnectionError("transport dropped")
         return _Session(self, configuration)
 
     def close(self) -> None:
@@ -70,6 +75,8 @@ class _Cursor:
         if self.session.closed:
             raise _OperationalError("Invalid SessionHandle")
         self.session.server.ran.append((self.session.number, operation))
+        if operation == self.session.server.refused:
+            raise _OperationalError("Operation is in ERROR_STATE")
         self._last_operation_active = True
         state = TIMED_OUT_STATE if operation.startswith("SLOW") else 2
         if operation.startswith("SLOW"):
@@ -183,6 +190,43 @@ def test_another_failure_keeps_the_session() -> None:
     assert len(connection.service.sessions) == 1
 
 
+def test_an_ordinary_error_keeps_the_session() -> None:
+    connection = _shared()
+    connection.service.refused = "BAD"
+    with pytest.raises(_OperationalError) as info:
+        _run(connection, "BAD")
+    assert not SPARK.statement_timed_out(info.value)
+    _run(connection, "SELECT 1")
+    assert connection.service.ran[-1] == (0, "SELECT 1")
+    assert len(connection.service.sessions) == 1
+
+
+_TIMEOUT_30 = "SET spark.sql.thriftServer.queryTimeout = 30"
+
+
+def test_a_failed_setting_replay_closes_the_new_session_and_keeps_the_timeout() -> None:
+    connection = _shared()
+    _run(connection, _TIMEOUT_30)
+    connection.service.refused = _TIMEOUT_30
+    with pytest.raises(_OperationalError) as info:
+        _run(connection, "SLOW")
+    assert SPARK.statement_timed_out(info.value)
+    assert any("Renewing the server session failed" in note for note in info.value.__notes__)
+    assert connection.service.sessions[1].closed
+
+
+def test_after_a_failed_renewal_the_next_cursor_opens_a_session() -> None:
+    connection = _shared()
+    _run(connection, _TIMEOUT_30)
+    connection.service.unreachable = True
+    with pytest.raises(_OperationalError) as info:
+        _run(connection, "SLOW")
+    assert SPARK.statement_timed_out(info.value)
+    connection.service.unreachable = False
+    _run(connection, "SELECT 1")
+    assert connection.service.ran[-2:] == [(1, _TIMEOUT_30), (1, "SELECT 1")]
+
+
 def test_closing_closes_the_session_then_the_transport() -> None:
     connection = _shared()
     connection.close()
@@ -248,6 +292,14 @@ def test_columns_are_read_from_describe() -> None:
         ("skills", DataType.ARRAY, DataType.STRING, None), ("price", DataType.DECIMAL, None, None),
         ("day", DataType.DATE, None, None),
     ]
+
+
+def test_a_column_named_with_a_hash_is_a_column() -> None:
+    rows = [("id", "int", None), ("#flag", "boolean", None), ("amount", "double", None)]  # probed on 3.5 and 4.3
+    catalog = _Catalog({"DESCRIBE sales.orders": rows})
+    columns = SPARK.reflect_columns(connection=catalog, inspector=None, table="orders",  # pyright: ignore[reportArgumentType]
+                                    schema="sales", catalog=None)
+    assert [c.name for c in columns] == ["id", "#flag", "amount"]
 
 
 def test_the_table_comment_is_read_from_describe_extended() -> None:

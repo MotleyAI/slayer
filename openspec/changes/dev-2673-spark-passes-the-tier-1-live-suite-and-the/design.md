@@ -179,6 +179,11 @@ Decisions taken after merging main (DEV-2499, DEV-2664, DEV-2697 and DEV-2452 la
     `float`). Databricks renders the same SQL (decision 2). No query sorts by a list, so no sort key reads the
     text. Alternatives: parsing the server's text with type guesses (ambiguous); element types other than text and
     numbers returned as text (breaks finding C9). `(user)`
+23. **Naive buckets and clocks in civil time on Spark.** `DATE_TRUNC` and `DATE_FORMAT` take only Spark's instant, so
+    they read a `TIMESTAMP_NTZ` through the session's zone and move a time its daylight-saving gap skips (probed on
+    3.5.10 and 4.3.0 under `America/New_York`: `02:30` becomes `03:30`). A bucket is built from the date's `TRUNC` and
+    the clock fields, a cast to a time of day from the value's own text. Alternative: pinning the session zone to
+    UTC, which changes how every instant cell reads. `(review)`
 
 Codex findings on the plan, all folded:
 

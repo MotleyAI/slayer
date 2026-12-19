@@ -3,6 +3,7 @@ impyla only."""
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import getpass
 import json
@@ -95,6 +96,8 @@ _DATE_TRUNC_UNITS = {
     TimeGranularity.DAY: "DAY", TimeGranularity.WEEK: "WEEK", TimeGranularity.MONTH: "MONTH",
     TimeGranularity.QUARTER: "QUARTER", TimeGranularity.YEAR: "YEAR",
 }
+#: A timestamp's clock fields, coarsest first.
+_CLOCK_UNITS = ("HOUR", "MINUTE", "SECOND")
 _NAIVE_WORDS = (("TIMESTAMP",), ("TIMESTAMP", "WITHOUT", "TIME", "ZONE"))
 _MICROS_PER_DAY = 86_400_000_000
 
@@ -140,19 +143,28 @@ class _OneSession:
         self._settings: dict[str, str] = {}
         self._close_service = connection.close
         connection.cursor, connection.close = self.cursor, self.close
-        self._session = self._opened()
+        #: ``None`` after a failed renewal: the next cursor opens the session.
+        self._session: Any = self._opened()
 
     def _opened(self) -> Any:
+        """A new session with every kept setting made again; closed if one fails."""
         session = self._service.open_session(getpass.getuser(), self._configuration)
-        for statement in self._settings.values():
-            cursor = self._cursor_class(session, owner=None)
-            try:
-                cursor.execute(statement)
-            finally:
-                cursor.close()
+        try:
+            for statement in self._settings.values():
+                cursor = self._cursor_class(session, owner=None)
+                try:
+                    cursor.execute(statement)
+                finally:
+                    cursor.close()
+        except BaseException:
+            with contextlib.suppress(Exception):  # the setting's own error is the one raised
+                session.close()
+            raise
         return session
 
     def cursor(self, **_options: Any) -> Any:
+        if self._session is None:
+            self._session = self._opened()
         return self._cursor_class(self._session, owner=self)
 
     def ran(self, operation: str) -> None:
@@ -161,15 +173,16 @@ class _OneSession:
             self._settings[operation.lstrip()[4:].partition("=")[0].strip()] = operation
 
     def renew(self) -> None:
-        try:
-            self._session.close()
-        except Exception:  # noqa: BLE001 — Spark 4 has closed it already
-            pass
+        session, self._session = self._session, None
+        if session is not None:
+            with contextlib.suppress(Exception):  # Spark 4 has closed it already
+                session.close()
         self._session = self._opened()
 
     def close(self) -> None:
         try:
-            self._session.close()
+            if self._session is not None:
+                self._session.close()
         finally:
             self._close_service()
 
@@ -194,7 +207,10 @@ def _shared_session_cursor(driver: Any) -> type:
             except driver.OperationalError as exc:
                 if str(exc) == _TIMED_OUT_MESSAGE and self._owner is not None:
                     self._last_operation_active = False  # gone with its session
-                    self._owner.renew()
+                    try:
+                        self._owner.renew()
+                    except Exception as renewal:  # noqa: BLE001 — the statement's error stays the timeout
+                        exc.add_note(f"Renewing the server session failed: {renewal!r}")
                 raise
             if self._owner is not None:
                 self._owner.ran(operation)
@@ -289,9 +305,9 @@ def _spark_path(path: JsonPath) -> str:
             out.append(f"[{step}]")
         elif step.isidentifier():
             out.append(f".{step}")
-        elif "'" in step or "]" in step:
+        elif "'" in step or "]" in step or "?" in step:  # Spark 3.5 reads a quoted key holding ``?`` as NULL
             raise ScalarArgumentError(
-                summary=f"The JSON path key {step!r} cannot be read on Spark: it holds a quote or a bracket.",
+                summary=f"The JSON path key {step!r} cannot be read on Spark: it holds a quote, a bracket or a ?.",
                 suggestion="Read the value in the field's own SQL (DatasetField.sql).",
             )
         else:
@@ -300,7 +316,12 @@ def _spark_path(path: JsonPath) -> str:
 
 
 def _leaf(value: Expression, path: JsonPath, *, leaf_type: str) -> Expression:
-    """The node at ``path`` parsed with ``from_json`` as ``leaf_type``: NULL unless the node is of that kind."""
+    """The node at ``path`` parsed with ``from_json`` as ``leaf_type``: NULL unless the node is of that kind. The root
+    is read as a member of a wrapping object: ``from_json`` takes no scalar schema."""
+    if not path.steps:
+        wrapped = anon("CONCAT", lit('{"v":'), value, lit("}"))
+        return exp.Dot(this=anon("FROM_JSON", wrapped, lit(f"struct<v:{leaf_type}>")),
+                       expression=exp.to_identifier("v", quoted=True))
     schema = leaf_type
     for step in reversed(path.steps):
         schema = f"array<{schema}>" if isinstance(step, int) else "struct<`" + step.replace("`", "``") + f"`:{schema}>"
@@ -360,8 +381,8 @@ class SparkFamilyDialect(SqlDialect):
         return _try_cast(as_text(value), to)
 
     def build_round(self, value: Expression, digits: Expression, *, floating: bool) -> Optional[Expression]:
-        """``ROUND`` takes a constant digit count only."""
-        return None if literal_int(digits) is not None else self.exact_tie_round(value, digits)
+        """``ROUND`` takes a constant digit count only, and rounds a DOUBLE by its shortest decimal text."""
+        return self.exact_tie_round(value, digits) if floating or literal_int(digits) is None else None
 
     def quotient_dividend_type(self, scale: int, *, dividend: Expression) -> exp.DataType:
         """A dividend of a declared DECIMAL type keeps only its integer digits: Spark cuts a quotient's scale where
@@ -378,8 +399,7 @@ class SparkFamilyDialect(SqlDialect):
 
     def build_trunc(self, value: Expression, digits: Expression, *, integer: bool) -> Expression:
         """There is no numeric ``TRUNC``."""
-        constant = literal_int(digits) is not None
-        return self.rounded_trunc(value, digits, integer=integer, round_to=None if constant else self.exact_tie_round)
+        return self.rounded_trunc(value, digits, integer=integer, exact=literal_int(digits) is None)
 
     def truncate(self, value: Expression) -> Expression:
         positive = exp.GTE(this=value.copy(), expression=lit(0))
@@ -537,13 +557,22 @@ class SparkFamilyDialect(SqlDialect):
     def build_date_trunc(
         self, *, col_expr: Expression, granularity: TimeGranularity, operand: DataType,
     ) -> Expression:
-        """``DATE_TRUNC`` (``TRUNC`` is NULL below a week), back in the naive type: it returns Spark's instant."""
+        """The bucket in civil time, from the date's ``TRUNC`` and the clock fields: ``DATE_TRUNC`` reads a naive
+        value as an instant in the session's zone, moving a time its daylight-saving gap skips."""
         if granularity is TimeGranularity.WEEK_SUNDAY:
             return super().build_date_trunc(col_expr=col_expr, granularity=granularity, operand=operand)
-        trunc = anon("DATE_TRUNC", lit(_DATE_TRUNC_UNITS[granularity]), self._timestamp_operand(col_expr))
-        if operand is DataType.DATE and granularity not in SUB_DAY_GRANULARITIES:
-            return self.demote_to_date(trunc)
-        return exp.Cast(this=trunc, to=self.naive_timestamp_type())
+        value = self._timestamp_operand(col_expr)
+        day: Expression = exp.Cast(this=value.copy(), to=exp.DataType.build("DATE"))
+        if granularity in SUB_DAY_GRANULARITIES:
+            units = _CLOCK_UNITS[: _CLOCK_UNITS.index(_DATE_TRUNC_UNITS[granularity]) + 1]
+            count: Expression = anon(units[0], value.copy())
+            for unit in units[1:]:  # Horner: ((h * 60) + m) * 60 + s
+                count = exp.Add(this=exp.Mul(this=exp.Paren(this=count), expression=lit(60)),
+                                expression=anon(unit, value.copy()))
+            return anon("TIMESTAMPADD", exp.var(units[-1]), count, self.promote_to_timestamp(day))
+        if granularity is not TimeGranularity.DAY:
+            day = anon("TRUNC", day, lit(_DATE_TRUNC_UNITS[granularity]))
+        return day if operand is DataType.DATE else self.promote_to_timestamp(day)
 
     def epoch_part(self, expr: Expression) -> Expression:
         """Microseconds from the epoch's wall clock to ``expr``'s, in seconds."""
@@ -722,6 +751,9 @@ class SparkDialect(SparkFamilyDialect):
         fails the statement)."""
         if source is DataType.TIME:
             return value
+        if source is DataType.DATETIME:  # its civil clock: DATE_FORMAT reads it in the session's zone
+            return _canonical_clock(anon("SUBSTRING_INDEX", exp.Cast(this=value, to=exp.DataType.build("STRING")),
+                                         lit(" "), lit(-1)))
         if source is not None:
             return anon("DATE_FORMAT", value, lit(_CLOCK_FORMAT))
         text = as_text(value)
@@ -865,10 +897,11 @@ class SparkDialect(SparkFamilyDialect):
 
 
 def _described_columns(rows: list[tuple[Any, ...]]) -> list[tuple[str, str, Optional[str]]]:
-    """``DESCRIBE``'s column rows: those before its first blank or ``#`` section row."""
+    """``DESCRIBE``'s column rows: those before its first blank or ``#`` section row (one with no type; a column may be
+    named ``#…``)."""
     columns = []
     for name, data_type, comment, *_ in rows:
-        if not name or str(name).startswith("#"):
+        if not name or (str(name).startswith("#") and not data_type):
             break
         columns.append((str(name), str(data_type), comment))
     return columns

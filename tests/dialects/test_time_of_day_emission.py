@@ -4,6 +4,8 @@ time of day)."""
 
 from __future__ import annotations
 
+import re
+
 import pytest
 import sqlglot
 from sqlglot import exp
@@ -122,9 +124,11 @@ class TestSparkText:
     @pytest.mark.parametrize("text", ["shifts.created_at::TIME", "CAST(shifts.created_at AS TIME)",
                                       "date_part('second', CAST(shifts.created_at AS TIME))"])
     async def test_a_timestamp_cast_formats_its_clock_as_canonical_text(self, text: str) -> None:
-        """Spec: queries/time-of-day › A timestamp cast to a time of day on Spark."""
+        """Spec: queries/time-of-day › A timestamp cast to a time of day on Spark; A timestamp cast in a daylight-saving
+        gap on Spark."""
         sql = await emit(q(dimensions=[d(text)]), dialect="spark")
-        assert "HH:mm:ss.SSSSSS" in sql, sql
+        assert re.search(r"CAST\([^()]*created_at[^()]* AS STRING\)", sql), sql
+        assert "DATE_FORMAT" not in sql.upper(), sql
         assert not _names_time(sql), sql
 
     @pytest.mark.parametrize("text", ["date_part('hour', shifts.starts_at)", "EXTRACT(MINUTE FROM shifts.starts_at)",

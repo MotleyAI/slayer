@@ -138,7 +138,7 @@ Each database runs a [portable library function](concepts/references.md) only wh
 
 ## Time of day
 
-A [time of day](concepts/references.md#time-of-day) is the database's own microsecond time type on DuckDB, PostgreSQL, MySQL, SQL Server, Trino, Snowflake and BigQuery, and canonical text `HH:MM:SS.ffffff` on SQLite, where stored time text is read in any of the literal's forms, and on Spark, where no server version returns a `TIME` value.
+A [time of day](concepts/references.md#time-of-day) is the database's own microsecond time type on DuckDB, PostgreSQL, MySQL, SQL Server, Trino, Snowflake and BigQuery, and canonical text `HH:MM:SS.ffffff` on SQLite, where stored time text is read in any of the literal's forms, and on Spark, which has no `TIME` type before 4.1 and leaves it off by default from 4.1 (`spark.sql.timeType.enabled`).
 
 On ClickHouse it needs server 25.6 or later: from 25.12 the query runs as written, on 25.6 to 25.11 SLayer sends `enable_time_time64_type = 1` with the statement (a `readonly = 1` user without that setting is refused), and an older or unknown server is refused before the query runs; computed values are `Time64(6)`.
 
@@ -416,8 +416,9 @@ patch of each line; Databricks shares Spark's SQL, tested by emission only.
   overflow keep the server's behaviour: a decimal overflow is NULL on Spark 3.5 and an error on Spark 4.
 - **Statement timeout.** SLayer sets `spark.sql.thriftServer.queryTimeout` once per connection and again only when
   the value changes. Databricks keeps its own behaviour.
-- **Time of day as text.** No Spark version returns or stores a `TIME` value, so a time of day is canonical text
-  `HH:MM:SS.ffffff`; a `Time` field reads a text column, and text naming no time of day fails the query.
+- **Time of day as text.** Spark has no `TIME` type before 4.1 and leaves it off by default from 4.1
+  (`spark.sql.timeType.enabled`), so a time of day is canonical text `HH:MM:SS.ffffff` whatever that setting; a
+  `Time` field reads a text column, and text naming no time of day fails the query.
 - **Time zones.** A `TIMESTAMP` or `TIMESTAMP_LTZ` column is an instant and ingests as `DateTimeTz`; a stored
   `DateTime` field with `db_type: TIMESTAMP` keeps its type until re-ingested, and still converts as an instant.
   SLayer's own naive timestamps are `TIMESTAMP_NTZ`, and a converted value does not depend on the session's time
@@ -425,7 +426,8 @@ patch of each line; Databricks shares Spark's SQL, tested by emission only.
 - **Changed values.** `median` and `percentile` were approximate before this release and are exact now; day and
   sub-day time buckets were NULL and are now their bucket start.
 - **No dotted database names, no JSON type.** Spark refuses a database name holding a dot, and has no JSON column type
-  (Spark 4's `VARIANT` is not read natively).
+  (Spark 4's `VARIANT` is not read natively). `json_value` fails at plan time on a path key holding a quote, a
+  bracket or `?`, which `get_json_object` cannot address on every Spark version.
 - **No keys.** The metastore records no primary or foreign keys, so hand-declare `DatasetRelationship`s.
 
 ### BigQuery caveats

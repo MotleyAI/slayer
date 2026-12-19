@@ -36,7 +36,7 @@ from slayer.core.models import DatasetField, DatasetRelationship, DatasourceConf
 from slayer.core.query import OrderItem, QueryDimension, QueryMetric, SlayerQuery, TimeDimension
 from slayer.database import engine_factory
 from slayer.database.client import SlayerSQLClient, get_result_column_types_sync, render_type_probe
-from slayer.database.errors import SqlClientError, WriteStatementRefused
+from slayer.database.errors import SqlClientError, StatementTimedOut, WriteStatementRefused
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.live_schema import ingestion
 from slayer.live_schema.ingestion import ingest_datasource_idempotent
@@ -1320,7 +1320,7 @@ class TestSparkStatementTimeout:
     async def test_timeout_stops_long_query(self, spark_client: SlayerSQLClient) -> None:
         started = clock.monotonic()
         try:
-            with pytest.raises(SqlClientError):
+            with pytest.raises(StatementTimedOut):
                 await spark_client.execute(sql=_SLOW_SQL, timeout_seconds=1)
             assert clock.monotonic() - started < 15
             assert (await spark_client.execute(sql="SELECT 1 AS x")).rows == [{"x": 1}]
@@ -1329,7 +1329,7 @@ class TestSparkStatementTimeout:
 
     def test_timeout_stops_long_query_sync(self, spark_client: SlayerSQLClient) -> None:
         started = clock.monotonic()
-        with pytest.raises(SqlClientError):
+        with pytest.raises(StatementTimedOut):
             spark_client.execute_sync(_SLOW_SQL, timeout_seconds=1)
         assert clock.monotonic() - started < 15
         assert spark_client.execute_sync("SELECT 1 AS x").rows == [{"x": 1}]
@@ -1345,6 +1345,10 @@ class TestSparkStatementTimeout:
         sent = _submitted(spark_container)[before:]
         assert _timeouts_sent(sent) == ["30", "5"], sent
         assert len(sent) == 6, sent
+        at = {name: next(i for i, s in enumerate(sent) if name in s) for name in ("tm1", "tm3", "tm4")}
+        sets = [i for i, s in enumerate(sent) if s.upper().startswith("SET") and _TIMEOUT_SETTING in s]
+        assert sets[0] < at["tm1"], sent
+        assert at["tm3"] < sets[1] < at["tm4"], sent
 
     async def test_type_probe_is_timed(self, spark_client: SlayerSQLClient, spark_container: DockerContainer) -> None:
         """Spec: database/execution › The type probe is timed."""
@@ -2055,6 +2059,47 @@ class TestSparkTimeOfDay:
             await shifts_env.execute(query)
         assert "odd_shifts.starts_at" in str(info.value)
         assert "noon" in str(info.value)
+
+
+#: A session zone whose 2025 daylight-saving gap skips the seeded naive time.
+_GAP_ZONE = "America/New_York"
+
+
+@pytest.fixture(scope="module")
+def _spark_gap(spark_server: Server, tmp_path_factory: pytest.TempPathFactory) -> Iterator[tuple[SlayerQueryEngine, str]]:
+    seed = ["CREATE TABLE gap_stamps (id INT, ordered_at TIMESTAMP_NTZ) USING parquet",
+            "INSERT INTO gap_stamps VALUES (1, TIMESTAMP_NTZ '2025-03-09 02:30:45.1')"]
+    with _seeded_database(spark_server, seed) as database:
+        storage = _storage(str(tmp_path_factory.mktemp("spark_gap")), _datasource(*spark_server, schema_name=database), [
+            SlayerDataset(name="gap_stamps", source="gap_stamps", primary_key=["id"], data_source=_DS, fields=[
+                DatasetField(name="id", datatype=DataType.INTEGER),
+                DatasetField(name="ordered_at", datatype=DataType.DATETIME)])])
+        yield SlayerQueryEngine(storage=storage), database
+
+
+async def _in_the_gap_zone(server: Server, gap: tuple[SlayerQueryEngine, str], **fields: Any) -> tuple[tuple[Any, ...], str]:
+    """The one row SLayer's SQL for ``fields`` returns in a session of :data:`_GAP_ZONE`."""
+    engine, database = gap
+    dry = await engine.execute(SlayerQuery.model_validate({"population": "gap_stamps", **fields}), dry_run=True)
+    assert dry.sql is not None
+    [row] = _run(server, [f"SET spark.sql.session.timeZone={_GAP_ZONE}", dry.sql], database=database)
+    return row, dry.sql
+
+
+class TestSparkDaylightSavingGap:
+    async def test_buckets_keep_the_civil_time(self, spark_server: Server,
+                                               _spark_gap: tuple[SlayerQueryEngine, str]) -> None:
+        """Spec: queries/date-functions › A naive time in a daylight-saving gap."""
+        row, sql = await _in_the_gap_zone(spark_server, _spark_gap, time_dimensions=[
+            {"field": "gap_stamps.ordered_at", "granularity": g} for g in ("second", "minute", "hour")])
+        assert sorted(row) == [datetime(2025, 3, 9, 2), datetime(2025, 3, 9, 2, 30), datetime(2025, 3, 9, 2, 30, 45)], sql
+
+    async def test_a_time_of_day_cast_keeps_the_clock(self, spark_server: Server,
+                                                      _spark_gap: tuple[SlayerQueryEngine, str]) -> None:
+        """Spec: queries/time-of-day › A timestamp cast in a daylight-saving gap on Spark."""
+        row, sql = await _in_the_gap_zone(spark_server, _spark_gap, dimensions=[
+            {"field": "CAST(gap_stamps.ordered_at AS TIME)", "alias": "v"}])
+        assert row == ("02:30:45.100000",), sql
 
 
 # ---------------------------------------------------------------------------

@@ -22,4 +22,8 @@ On Spark, `date_part` (every part, the ISO week parts and `epoch` included), `da
 
 #### Scenario: Databricks buckets
 - **WHEN** a query with a `day` time dimension is rendered for Databricks
-- **THEN** the bucket is rendered with `DATE_TRUNC`, as on Spark
+- **THEN** the bucket is rendered as on Spark
+
+#### Scenario: A naive time in a daylight-saving gap
+- **WHEN** on Spark 3.5 and on Spark 4, under the session zone `America/New_York`, `second`, `minute` and `hour` time dimensions read the naive timestamp `2025-03-09 02:30:45.1`, which that zone's daylight-saving gap skips
+- **THEN** they yield `2025-03-09 02:30:45`, `2025-03-09 02:30:00` and `2025-03-09 02:00:00`, as under UTC

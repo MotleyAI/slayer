@@ -45,6 +45,7 @@ Notes for every stage:
 - [x] 2.10 Add the `ARRAY_AGG` group: a Spark seed for `tests/_array_agg_fixtures.py` and a `check_array_agg` test on both versions, plus Spark cases for DATE, DECIMAL and TIMESTAMP elements, an `ORDER BY` over a DATE key, `length` / `contains` over the result and the result as a later stage's list column (finding C9); verify collection and failure first
 - [x] 2.11 Add the exact-decimal group: a `"spark"` entry in `_SERVER_COLUMNS` and `_SUFFIX` (`USING parquet`) of `tests/_exact_decimal_fixtures.py`, a `check_decimal_scenarios(..., dialect="spark")` test on both versions, and the fractional-divisor quotient of `queries/exact-decimals` › A quotient over a fractional divisor, asserting every `Decimal` cell arrives as a `decimal.Decimal` (finding C8); verify collection and failure first
 - [x] 2.12 Confirm the library matrix's numeric-semantics cases (`tests/_dev2120_fixtures.py`, new on main: column-valued `round` digits, ±400 digits, near DOUBLE max, `greatest` / `least` NULL propagation) are collected on both versions, and add the `trunc(d, 2)` case of `queries/scalar-functions` › trunc to digits if the matrix lacks it; verify the failing ones fail first
+- [x] 2.13 Add the daylight-saving-gap cases (buckets and the time-of-day cast under `America/New_York`) to the live suite; verify they fail first
 
 ## 3. Dialect
 
@@ -61,6 +62,7 @@ Notes for every stage:
 - [x] 3.11 Remove the stored retype (decision 8, finding C11): restore `slayer/storage/instant_field_migration.py` and its caller in `slayer/storage/base.py` to main's form exactly (BigQuery-only v31 typing kept), `CURRENT_VERSIONS["SlayerModel"]` back to 36, and remove this change's `instant_fields_since` hook from `SqlDialect`, `BigqueryDialect` and `SparkDialect`; keep `holds_instant` true for a `DateTime` field over `TIMESTAMP` / `TIMESTAMP_LTZ`; verify task 1.5 and the storage tests it names pass
 - [x] 3.12 Implement exact decimals on the family: the rounded quotient whose scale reaches `n + 10` over any operand scales, and `Decimal` cells returned as decimals (decision 17); verify tasks 1.12–1.13 and the live decimal group pass on both versions
 - [x] 3.13 Implement `round` with a non-constant digit count (through the base `exact_tie_round`, as MySQL and Snowflake do, finding C10) and numeric `trunc(x, d)` on the family (decision 18); verify tasks 1.11 and 2.12 pass on both versions
+- [x] 3.14 Build Spark buckets and the time-of-day cast of a naive value in civil time (decision 23); verify task 2.13 passes on both versions
 
 ## 4. CI and docs
 

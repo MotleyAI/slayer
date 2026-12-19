@@ -1515,16 +1515,16 @@ class SqlDialect(BaseModel):
         """``value``'s sign, -1, 0 or 1, in a type that keeps a decimal product exact."""
         return exp.Sign(this=value.copy())
 
-    def rounded_trunc(
-        self, value: Expression, digits: Expression, *, integer: bool,
-        round_to: Optional[Callable[[Expression, Expression], Expression]] = None,
-    ) -> Expression:
-        """``trunc(value, digits)`` from ``ROUND`` (or ``round_to``): a rounding away from zero steps one unit back
-        toward it. An integer takes exact remainder arithmetic instead: ``ROUND`` and ``ABS`` overflow at its type's
-        limits."""
+    def rounded_trunc(self, value: Expression, digits: Expression, *, integer: bool, exact: bool = False) -> Expression:
+        """``trunc(value, digits)`` from ``ROUND`` (``exact``: from :meth:`exact_tie_round`): a rounding away from
+        zero steps one unit back toward it. An integer takes exact remainder arithmetic instead: ``ROUND`` and ``ABS``
+        overflow at its type's limits."""
         if integer:
             return self.integer_trunc(value, digits)
-        round_to = round_to or (lambda v, d: exp.Round(this=v.copy(), decimals=d.copy()))
+
+        def round_to(v: Expression, d: Expression) -> Expression:
+            return self.exact_tie_round(v, d) if exact else exp.Round(this=v.copy(), decimals=d.copy())
+
         rounded = round_to(value, digits)
         known = literal_int(digits)
         # An exact literal within DECIMAL's 38 digits; past them the unit is 0 or infinite and ROUND alone answers.

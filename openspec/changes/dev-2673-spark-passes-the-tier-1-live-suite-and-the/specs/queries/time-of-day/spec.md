@@ -24,6 +24,10 @@ A time of day SHALL be held as the database's own time-of-day type at microsecon
 - **WHEN** on Spark the dimension `CAST(ordered_at AS TIME)` reads the timestamp `2025-01-01 03:30:00.5`, and another dimension is `date_part('second', CAST(ordered_at AS TIME))`
 - **THEN** they yield 03:30:00.5 and the seconds value every Tier-1 database yields for that time
 
+#### Scenario: A timestamp cast in a daylight-saving gap on Spark
+- **WHEN** on Spark 3.5 and on Spark 4, under the session zone `America/New_York`, the dimension `CAST(ordered_at AS TIME)` reads the naive timestamp `2025-03-09 02:30:45.1`
+- **THEN** it yields 02:30:45.1
+
 #### Scenario: The clock on Spark
 - **WHEN** a query on Spark has the dimension `current_time()` twice
 - **THEN** both cells are the same time of day, read from the query's one clock reading

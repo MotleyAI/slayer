@@ -1135,10 +1135,11 @@ def test_spark_runs_nightly_and_by_hand_only() -> None:
 def test_spark_runs_one_job_per_server_version() -> None:
     """Spec: database/execution › Both versions run."""
     job = spark_job()
-    images = [
-        value for combo in combos(job) for value in spark_suite_env(job, combo).values()
-        if value.startswith("apache/spark:")
-    ]
+    matrix = job["strategy"]["matrix"]
+    assert "include" not in matrix, matrix  # combos would not see it
+    assert "exclude" not in matrix, matrix
+    images = [spark_suite_env(job, combo)["SLAYER_SPARK_IMAGE"] for combo in combos(job)]
+    assert images == [combo["image"] for combo in combos(job)]
     assert sorted(images) == SPARK_IMAGES
     assert len(combos(job)) == len(SPARK_IMAGES)
 

@@ -42,6 +42,15 @@ def test_the_filter_check_reads_the_datasource_dialect(ds_type: str) -> None:
         check_dataset_filters(dataset=windowed, reachable={}, dialect=dialect)
 
 
+@pytest.mark.parametrize("ds_type", ["spark", "mysql"])
+def test_a_window_holding_the_escaped_literal_is_found(ds_type: str) -> None:
+    """Text only its own dialect tokenizes: read in the default dialect, it would hold no window."""
+    windowed = _esc(f"row_number() OVER (ORDER BY {ESCAPED}) = 1")
+    dialect = dialect_for_ds_type(ds_type)
+    with pytest.raises(DatasetFilterCycleError):
+        check_dataset_filters(dataset=windowed, reachable={}, dialect=dialect)
+
+
 @pytest.mark.parametrize(("dialect", "literal"), [("spark", "'a\\\\\\'b'"), ("mysql", "'a\\\\''b'")])
 async def test_a_variable_holding_a_backslash_and_a_quote(dialect: str, literal: str) -> None:
     query = SlayerQuery.model_validate({"population": "esc", "dimensions": ["esc.id"], "variables": {"v": "a\\'b"}})
