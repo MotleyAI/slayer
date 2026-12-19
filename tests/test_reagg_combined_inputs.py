@@ -18,7 +18,7 @@ import sqlglot
 from sqlglot import exp
 
 from slayer.core.errors import AssociationError, ParameterGrainError
-from slayer.core.keys import AggregateKey, FieldKey, Grain, anchor_token
+from slayer.core.keys import KeyPath, AggregateKey, FieldKey, Grain, anchor_token
 from slayer.core.models import Aggregation, AggregationParam, SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.engine.compile import stages
@@ -318,12 +318,12 @@ AT_HOME = "weighted_avg(sum(orders.amount), weight=count(orders.*) - 1)"
 
 
 @pytest.fixture
-def reduced_homes(monkeypatch: pytest.MonkeyPatch) -> list[Optional[tuple[str, ...]]]:
+def reduced_homes(monkeypatch: pytest.MonkeyPatch) -> list[Optional[KeyPath]]:
     """The home each weighted re-aggregation was dispatched to."""
-    seen: list[Optional[tuple[str, ...]]] = []
+    seen: list[Optional[KeyPath]] = []
     original = stages._reduced_home
 
-    def spy(root: AggregateKey, **kw: Any) -> Optional[tuple[str, ...]]:
+    def spy(root: AggregateKey, **kw: Any) -> Optional[KeyPath]:
         home = original(root, **kw)
         if root.agg == "weighted_avg":
             seen.append(home)

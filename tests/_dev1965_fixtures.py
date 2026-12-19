@@ -29,8 +29,8 @@ from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.storage.sqlite_conn import transaction
 
 from tests._engine_helpers import _engine_generate, seeded_exec_engine
-from tests._ossie_gate import TIER1
-
+from tests._ossie_gate import TIER1 as TIER1  # re-exported: the one Tier-1 list
+from tests._ossie_gate import sqlglot_name
 OUTER_ALIAS = "_outer"
 
 ORDERS_ROWS = [
@@ -136,7 +136,7 @@ def month_key(value) -> str:
 # Statement-shape helpers.
 # --------------------------------------------------------------------------- #
 def parse(sql: str, dialect: str) -> exp.Select:
-    tree = sqlglot.parse_one(sql, dialect=dialect)
+    tree = sqlglot.parse_one(sql, dialect=sqlglot_name(dialect))
     assert isinstance(tree, exp.Select), sql
     return tree
 
@@ -187,7 +187,7 @@ def post_filter_where(sql: str, dialect: str = "postgres") -> str:
     assert from_name(final) == names[-1], sql
     where = where_of(final)
     assert where is not None, f"no post-phase WHERE on the chain's final select:\n{sql}"
-    return where.sql(dialect=dialect)
+    return where.sql(dialect=sqlglot_name(dialect))
 
 
 def outer_order(sql: str, dialect: str) -> list[tuple[str, str, bool]]:

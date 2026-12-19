@@ -14,6 +14,8 @@ from sqlglot.dialects.dialect import Dialect
 from sqlglot.errors import SqlglotError
 from sqlglot.tokenizer_core import Token, TokenType
 
+from slayer.core.names import text_words
+from slayer.core.minting import mint
 from slayer.core.enums import BUILTIN_AGGREGATION_PARAM_ORDER, RANKED_AGGREGATIONS
 from slayer.core.errors import AggregationArgumentError, SlayerError
 from slayer.core.models import (
@@ -145,7 +147,8 @@ class SqlTemplate(BaseModel):
         tokens = _tokenize(text=self.text, dialect=self.dialect)
         _reject_other_literal_kinds(tokens=tokens, text=self.text)
         taken = self.text.lower()  # a sentinel may occur nowhere, not even inside a literal
-        fresh = (s for s in (f"__slayer_ph{i}__" for i in count()) if s not in taken)
+        words = text_words(self.text)
+        fresh = (s for s in (mint(f"ph{i}__", taken=words) for i in count()) if s.lower() not in taken)
         names: dict[str, str] = {}
         literals: dict[str, LiteralParts] = {}
         spans: list[tuple[int, int, str]] = []

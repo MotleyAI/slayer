@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, Dict, FrozenSet, List, Literal, Optional,
 
 from pydantic import BaseModel, InstanceOf, ConfigDict, Field
 
+from slayer.core.keys import KeyPath
 from slayer.core.enums import JoinType
 from slayer.core.errors import (
     SlayerError,
@@ -250,30 +251,31 @@ def _flag(quoted: Sequence[bool], i: int) -> bool:
 def resolve_path(
     hops: Sequence[str], *, root: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
     quoted: Sequence[bool] = (),
-) -> Optional[Tuple[Tuple[str, ...], List[OrientedRelationship]]]:
+) -> Optional[Tuple[KeyPath, List[OrientedRelationship]]]:
     """``hops`` from ``root`` as the binder resolves them — its own qualifier dropped, walked, a lone unmatched hop
     short-form routed — with the edges walked; ``None`` when unresolvable or ambiguous. A hop flagged in ``quoted``
     matches only its exact spelling."""
     written = tuple(hops)
-    hops = drop_root_hop(written, root.spelling, head_quoted=_flag(quoted, 0))
-    quoted = tuple(quoted[len(written) - len(hops):])
+    own = drop_root_hop(written, root.spelling, head_quoted=_flag(quoted, 0))
+    quoted = tuple(quoted[len(written) - len(own):])
+    path: KeyPath = tuple(own)
     try:
-        chain = walk(root=root, path=hops, datasets_by_name=datasets_by_name, quoted=quoted)
-        if chain is None and len(hops) == 1 and resolve_hop(
-                current=root, token=hops[0], datasets_by_name=datasets_by_name, quoted=_flag(quoted, 0)) is None:
+        chain = walk(root=root, path=own, datasets_by_name=datasets_by_name, quoted=quoted)
+        if chain is None and len(own) == 1 and resolve_hop(
+                current=root, token=own[0], datasets_by_name=datasets_by_name, quoted=_flag(quoted, 0)) is None:
             route = dimension_routing.short_form_route_or_none(
-                root=root, target_dataset=hops[0], datasets_by_name=datasets_by_name)
-            hops = tuple(route or ())
-            chain = walk(root=root, path=(), via=hops, datasets_by_name=datasets_by_name) if route else None
+                root=root, target_dataset=own[0], datasets_by_name=datasets_by_name)
+            path = tuple(route or ())
+            chain = walk(root=root, path=(), via=path, datasets_by_name=datasets_by_name) if route else None
     except (AmbiguousRelationshipPathError, CircularRelationshipPathError):
         return None
-    return (hops, chain) if chain is not None else None
+    return (path, chain) if chain is not None else None
 
 
 def resolve_anchored_path(
     hops: Sequence[str], *, reader: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
     quoted: Sequence[bool] = (),
-) -> Optional[Tuple[Tuple[str, ...], List[OrientedRelationship]]]:
+) -> Optional[Tuple[KeyPath, List[OrientedRelationship]]]:
     """A query reference's ``hops`` from ``reader`` as the binder resolves them — the first an anchor reached by the
     shared anchor resolver, the rest an explicit route — with the edges walked; ``None`` when refused. A hop flagged
     in ``quoted`` matches only its exact spelling."""

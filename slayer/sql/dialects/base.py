@@ -43,7 +43,9 @@ from slayer.core.keys import CastTypeParts, ValueKey, WindowFrameSpec, WindowKey
 from slayer.core.like_pattern import LikePattern
 from slayer.core.regex_pattern import RegexPattern, RegexReplacement, parse_regex
 from slayer.core.source_measures import MeasureRelation, MeasureRelationColumn, UnsupportedMeasureRelation
+from slayer.core.minting import mint
 from slayer.sql.column_sources import ColumnSource
+from slayer.sql.minted_columns import identifiers_in
 from slayer.sql.dialects.connection import (
     CHECKED_WITH_URL,
     CONNECTION_FIELDS,
@@ -347,8 +349,12 @@ def is_not_null(value: Expression) -> Expression:
 
 
 ListFn = Literal["contains", "contains_any", "contains_all", "length"]
-#: The element variable of a list lambda (reserved prefix: never a user name).
-LIST_ELEMENT = "__slayer_e"
+
+
+def fresh_name(base: str, *nodes: Expr) -> str:
+    """A name minted from ``base`` against every identifier ``nodes`` spell: a dialect-local alias or variable no
+    name in scope of the statement part it is declared in has."""
+    return mint(base, taken=identifiers_in(*nodes))
 
 
 def is_list_fn(name: str) -> TypeGuard[ListFn]:
@@ -361,7 +367,7 @@ def is_empty_array(node: Expression) -> bool:
 
 def non_null_elements(values: Expression, *, filter_name: str = "FILTER") -> Expression:
     """``filter_name(values, e -> e IS NOT NULL)`` (a list lambda filter)."""
-    element = exp.to_identifier(LIST_ELEMENT)
+    element = exp.to_identifier(fresh_name("e", values))
     return exp.Anonymous(this=filter_name, expressions=[
         values.copy(), exp.Lambda(this=is_not_null(exp.Column(this=element.copy())), expressions=[element]),
     ])
@@ -499,13 +505,14 @@ def cast_target(type_text: str, *, dialect: "SqlDialect") -> exp.DataType:
     sqlglot_name = dialect.sqlglot_name
     parts = cast_type_parts(type_text)
     if parts.array_rank > 1:
-        raise ValueError(f"CAST to {type_text} cannot be expressed on {sqlglot_name}: there is no array of arrays.")
+        raise ValueError(f"CAST to {type_text} cannot be expressed on {dialect.database_name}: there is no array of "
+                         "arrays.")
     readings = [r for r in (_read_type(type_text, readers=(reader,)) for reader in (sqlglot_name, "postgres")) if r]
     built = next((r for r in readings if _keeps_author_parts(parts, r) and dialect.cast_type_supported(r)),
                  readings[0] if readings else None)
     if (built is None or built.this == exp.DataType.Type.USERDEFINED or not dialect.cast_type_supported(built)
             or not _keeps_author_parts(parts, built) or not _renders_losslessly(built, dialect=dialect)):
-        raise ValueError(f"CAST to {type_text} cannot be expressed on {sqlglot_name}.")
+        raise ValueError(f"CAST to {type_text} cannot be expressed on {dialect.database_name}.")
     if not parts.sizes and built.this in DECIMAL_CAST_TYPES:
         built.set("expressions", [])  # a reader's default precision is not the author's
     return built
@@ -704,8 +711,10 @@ def _build_covar_decomposition(
     var_fn_samp: str,
     var_fn_pop: str,
     stddev_fn: str,
+    input_type: Optional[exp.DataType] = None,
 ) -> Expression:
-    """corr / covar via ``cov(x, y) = (Var(x+y) - Var(x) - Var(y)) / 2`` for dialects without them.
+    """corr / covar via ``cov(x, y) = (Var(x+y) - Var(x) - Var(y)) / 2`` for dialects without them; each statistic's
+    input cast to ``input_type`` when given.
 
     Each leg is NULL-guarded by the other; ``exp.Anonymous`` calls dodge sqlglot's
     MySQL VAR_SAMP → VARIANCE (= VAR_POP) rewrite.
@@ -721,8 +730,9 @@ def _build_covar_decomposition(
     x_guarded = _guarded(col_expr, other_expr)
     y_guarded = _guarded(other_expr, col_expr)
 
-    def _call(fn: str, *args: Expression) -> exp.Anonymous:
-        return exp.Anonymous(this=fn, expressions=[a.copy() for a in args])
+    def _call(fn: str, arg: Expression) -> exp.Anonymous:
+        value = arg.copy() if input_type is None else exp.Cast(this=arg.copy(), to=input_type.copy())
+        return exp.Anonymous(this=fn, expressions=[value])
 
     xy_sum = exp.Add(this=x_guarded.copy(), expression=y_guarded.copy())
     covar = exp.Div(
@@ -823,10 +833,8 @@ def ascii_lower(name: str) -> str:
 
 #: A list child's element column, as every list relation exposes it.
 LIST_VALUE = "value"
-#: A positioned list relation's element position (``__slayer_`` is reserved: no stored field collides).
-LIST_POSITION = "__slayer_position"
-_UNNESTED = "__slayer_u"
-_EACH = "__slayer_each"
+#: A positioned list relation's element position: its other column is its element.
+LIST_POSITION = mint("position", taken=(LIST_VALUE,))
 
 
 class ListRelation(BaseModel):
@@ -851,7 +859,7 @@ def unnest_elements(values: Expression, *, alias: exp.Identifier) -> exp.Unnest:
 
 def element_lambda(predicate: Expr, *, alias: exp.Identifier) -> exp.Lambda:
     """``e -> predicate`` with each ``alias.value`` read as the lambda's element ``e``."""
-    element_name = exp.to_identifier(LIST_ELEMENT)
+    element_name = exp.to_identifier(fresh_name("e", predicate))
 
     def bind(node: Expression) -> Expression:
         if isinstance(node, exp.Column) and node.name == LIST_VALUE and node.table == alias.name:
@@ -863,16 +871,18 @@ def element_lambda(predicate: Expr, *, alias: exp.Identifier) -> exp.Lambda:
 
 def kept_elements(values: Expression) -> exp.Select:
     """``SELECT u.value FROM UNNEST(values) AS u(value) WHERE u.value IS NOT NULL``."""
-    unnested = exp.to_identifier(_UNNESTED)
-    value = exp.column(LIST_VALUE, table=_UNNESTED)
+    name = fresh_name("u", values)
+    unnested = exp.to_identifier(name)
+    value = exp.column(LIST_VALUE, table=name)
     return exp.select(value).from_(unnest_elements(values, alias=unnested)).where(is_not_null(value))
 
 
 def ordinal_elements(values: Expression) -> exp.Select:
     """``SELECT u.value, u.pos FROM UNNEST(values) WITH ORDINALITY AS u(value, pos)``."""
-    unnested = unnest_elements(values, alias=exp.to_identifier(_UNNESTED))
+    name = fresh_name("u", values)
+    unnested = unnest_elements(values, alias=exp.to_identifier(name))
     unnested.set("offset", exp.to_identifier(LIST_POSITION))
-    return exp.select(exp.column(LIST_VALUE, table=_UNNESTED), exp.column(LIST_POSITION, table=_UNNESTED)).from_(unnested)
+    return exp.select(exp.column(LIST_VALUE, table=name), exp.column(LIST_POSITION, table=name)).from_(unnested)
 
 
 class ServerProfile(BaseModel):
@@ -1086,6 +1096,9 @@ class SqlDialect(BaseModel):
     correlated_subqueries_gated: bool = False
     # A semi-join into a joined relation, correlated by key equalities alone, runs as the outer keys ``IN`` its keys.
     joined_membership: bool = False
+    #: Whether a semi-join's spine projects the outer row's keys; else it projects a constant and each first-level hop
+    #: correlates in its ``ON`` (an engine rejecting an outer reference inside a derived table).
+    spine_carries_outer_keys: ClassVar[bool] = True
 
     # Whether setting the statement timeout depends on the server profile (probed only then).
     timeout_reads_profile: bool = False
@@ -1255,6 +1268,10 @@ class SqlDialect(BaseModel):
 
     def read_column(self, column: Expression, *, zoned: bool) -> Expression:  # NOSONAR(S1172) — hook parameter read by dialect overrides
         """A column as SLayer reads it; default: as stored."""
+        return column
+
+    def read_list_position(self, column: Expression) -> Expression:
+        """A list element's position column as SLayer reads it; default: as its relation names it."""
         return column
 
     # Time zones (queries/time-zones): a stage renders through a copy carrying its zone and its "now".
@@ -1823,10 +1840,10 @@ class SqlDialect(BaseModel):
 
     def regex_text(
         self, pattern: RegexPattern, *, case_insensitive: bool = False, capture: Optional[int] = None,
-        wrap: bool = False, anchored: bool = False,
+        wrap: bool = False, spanning: bool = False,
     ) -> Expression:
         return lit(emit_regex(pattern, self._flavour(), case_insensitive=case_insensitive, capture=capture,
-                              wrap=wrap, anchored=anchored))
+                              wrap=wrap, spanning=spanning))
 
     def replacement_text(self, replacement: RegexReplacement) -> Expression:
         return lit(emit_replacement(replacement, self._flavour()))
@@ -1954,8 +1971,9 @@ class SqlDialect(BaseModel):
     def list_each(self, fn: ListFn, values: Expression, other: Expression, *, element: DataType) -> Expression:
         """``contains_any`` / ``contains_all`` as ``contains(values, e)`` over each element ``e`` of ``other``, a TEXT
         ``e`` read as a number (unconvertible: not an element)."""
-        alias = exp.to_identifier(_EACH)
-        wanted: Expression = exp.column(LIST_VALUE, table=_EACH)
+        each = fresh_name("each", values, other)
+        alias = exp.to_identifier(each)
+        wanted: Expression = exp.column(LIST_VALUE, table=each)
         if element is DataType.STRING:
             wanted = self.build_try_cast(wanted, self.try_cast_type(exp.DataType.build("DOUBLE"), data_type=DataType.FLOAT))
         found = self.list_contains(values, wanted)

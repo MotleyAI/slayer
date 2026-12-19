@@ -47,9 +47,8 @@ from tests._dev1910_fixtures import (
     SPEND_WAVG_SOUTH,
 )
 from tests._engine_helpers import _engine_generate, seeded_exec_engine
-from tests._ossie_gate import TIER1
+from tests._ossie_gate import TIER1, sqlglot_name
 from tests._trusted import trusting
-
 
 _ROWS = [(1, 10.0, 2.0, 1.0), (2, 20.0, 5.0, 3.0), (3, 30.0, 0.0, 2.0)]
 WAVG_NETD_BY_QTY = 113.0 / 6.0
@@ -135,9 +134,9 @@ def _seed(db_path: str) -> None:
 
 
 _CAST = {
-    "postgres": "DOUBLEPRECISION", "sqlite": "REAL", "duckdb": "DOUBLE", "mysql": "DOUBLE",
-    "clickhouse": "Nullable(Float64)", "tsql": "FLOAT", "snowflake": "DOUBLE", "bigquery": "FLOAT64",
-    "trino": "DOUBLE", "oracle": "DOUBLEPRECISION",
+    "postgres": "DOUBLEPRECISION", "sqlite": "REAL", "duckdb": "DOUBLE", "mysql": "DOUBLE", "mariadb": "DOUBLE",
+    "clickhouse": "Nullable(Float64)", "tsql": "FLOAT", "trino": "DOUBLE", "snowflake": "DOUBLE", "bigquery": "FLOAT64",
+    "oracle": "DOUBLEPRECISION",
 }
 
 
@@ -161,7 +160,7 @@ class TestCompoundValueKeepsGrouping:
     @pytest.mark.parametrize("dialect", TIER1)
     async def test_weighted_avg_multiplies_the_whole_value(self, dialect: str) -> None:
         sql = await _sql("weighted_avg(orders.netd, weight=orders.quantity)", dialect=dialect)
-        tree = sqlglot.parse_one(sql, dialect=dialect)
+        tree = sqlglot.parse_one(sql, dialect=sqlglot_name(dialect))
         mul = next(m for m in tree.find_all(exp.Mul) if m.find_ancestor(exp.Sum))
         left_cols = {c.name for c in mul.this.find_all(exp.Column)}
         assert left_cols == {"price", "discount"}, sql
@@ -188,7 +187,7 @@ class TestCompoundValueKeepsGrouping:
     @pytest.mark.parametrize("dialect", TIER1)
     async def test_custom_repeated_placeholder_renders_each_occurrence(self, dialect: str) -> None:
         sql = await _sql("sumsq(orders.netd)", dialect=dialect, aggs=(_SUMSQ,))
-        tree = sqlglot.parse_one(sql, dialect=dialect)
+        tree = sqlglot.parse_one(sql, dialect=sqlglot_name(dialect))
         mul = next(m for m in tree.find_all(exp.Mul) if m.find_ancestor(exp.Sum))
         assert mul.this is not mul.expression
         for side in (mul.this, mul.expression):

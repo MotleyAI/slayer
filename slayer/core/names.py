@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import re
 from functools import lru_cache
-from typing import Iterable, List, Optional, Sequence, Tuple
+from typing import Callable, Iterable, List, Optional, Sequence, Tuple
 
 import sqlglot
 from sqlglot import exp
@@ -20,22 +20,15 @@ NAME_PATTERN = re.compile(r"^[a-zA-Z_]\w*$", re.ASCII)
 IDENTIFIER_RE = re.compile(r"^[a-zA-Z_]\w*$")
 
 
-#: The prefix of SLayer-internal names; a declared name holding it cannot be referenced yet.
-RESERVED_NAME_PREFIX = "__slayer_"
-
-
 def is_regular_name(name: str) -> bool:
     """Whether ``name`` is a regular identifier: an unquoted name that, written bare, reads back as itself."""
     return NAME_PATTERN.match(name) is not None and _reads_unquoted(name)
 
 
 def name_rule_problem(name: str, *, label: str) -> Optional[str]:
-    """Why ``name`` cannot be a declared name (empty, or the reserved prefix), else ``None``."""
+    """Why ``name`` cannot be a declared name (empty), else ``None``."""
     if not name:
         return f"{label} must be a non-empty string."
-    if name.startswith(RESERVED_NAME_PREFIX):
-        return (f"{label} '{name}' must not start with {RESERVED_NAME_PREFIX!r}; that prefix is reserved for "
-                f"SLayer-internal identifiers.")
     return None
 
 
@@ -176,3 +169,22 @@ def folded_collisions(names: Iterable[str]) -> list[list[str]]:
     for name in dict.fromkeys(names):
         groups.setdefault(name.casefold(), []).append(name)
     return [sorted(g) for g in groups.values() if len(g) > 1]
+
+
+_WORD = re.compile(r"\w+")
+
+
+def text_words(text: str) -> set[str]:
+    """Every word of ``text``: a placeholder minted against them never equals one."""
+    return set(_WORD.findall(text))
+
+
+def begins_a_word(text: str) -> Callable[[str], bool]:
+    """Whether a name begins a word of ``text``, without case: a prefix minted to avoid it begins none."""
+    words = [w.casefold() for w in text_words(text)]
+
+    def begins(name: str) -> bool:
+        folded = name.casefold()
+        return any(w.startswith(folded) for w in words)
+
+    return begins

@@ -13,7 +13,7 @@ from sqlglot import exp
 from sqlglot.expressions.core import Expression
 
 from slayer.core.enums import DataType, DatePart, TimeGranularity
-from slayer.sql.dialects import get_dialect
+from slayer.sql.dialects import dialect_for_ds_type
 from slayer.sql.render.value_expr import render_scalar_call
 from tests._dev1737_fixtures import PARTS, dt_dataset, matrix_cases
 from tests._engine_helpers import _engine_generate
@@ -74,7 +74,7 @@ def _col(name: str = "ts") -> exp.Column:
 
 
 def _sql(node: Expression, dialect: str) -> str:
-    return node.sql(dialect=get_dialect(dialect).sqlglot_name)
+    return node.sql(dialect=dialect_for_ds_type(dialect).sqlglot_name)
 
 
 def _assert_well_formed(node: Expression, dialect: str, *inputs: Expression) -> str:
@@ -88,7 +88,7 @@ def _assert_well_formed(node: Expression, dialect: str, *inputs: Expression) -> 
     for i in inputs:
         assert i.parent is None, "hook adopted its input operand"
     sql = _sql(node, dialect)
-    sqlglot.parse_one(sql, read=get_dialect(dialect).sqlglot_name)
+    sqlglot.parse_one(sql, read=dialect_for_ds_type(dialect).sqlglot_name)
     return sql
 
 
@@ -98,29 +98,29 @@ def test_date_part_enum() -> None:
 
 def _hook_date_part(dialect: str, part: DatePart, operand: DataType) -> None:
     col = _col()
-    _assert_well_formed(get_dialect(dialect).build_date_part(part=part, expr=col, operand=operand), dialect, col)
+    _assert_well_formed(dialect_for_ds_type(dialect).build_date_part(part=part, expr=col, operand=operand), dialect, col)
 
 
 def _hook_date_diff(dialect: str, unit: TimeGranularity, operand: DataType) -> None:
     start, end = _col("s"), _col("e")
-    node = get_dialect(dialect).build_date_diff(unit=unit, start=start, end=end, operand=operand)
+    node = dialect_for_ds_type(dialect).build_date_diff(unit=unit, start=start, end=end, operand=operand)
     _assert_well_formed(node, dialect, start, end)
 
 
 def _hook_date_add(dialect: str, unit: TimeGranularity, operand: DataType) -> None:
     col, count = _col(), exp.Literal.number(-2)
-    node = get_dialect(dialect).build_date_add(expr=col, count=count, unit=unit, operand=operand)
+    node = dialect_for_ds_type(dialect).build_date_add(expr=col, count=count, unit=unit, operand=operand)
     _assert_well_formed(node, dialect, col, count)
 
 
 def _hook_clock(dialect: str) -> None:
-    d = get_dialect(dialect)
+    d = dialect_for_ds_type(dialect)
     _assert_well_formed(d.build_current_date(), dialect)
     _assert_well_formed(d.build_current_timestamp(), dialect)
 
 
 def _hook_temporal_literal(dialect: str, value: date, dt: DataType) -> None:
-    sql = _assert_well_formed(get_dialect(dialect).build_temporal_literal(value=value, dt=dt), dialect)
+    sql = _assert_well_formed(dialect_for_ds_type(dialect).build_temporal_literal(value=value, dt=dt), dialect)
     assert "2024-02-29" in sql
     assert ("10:15:30" in sql) is (dt is DataType.DATETIME)
 
@@ -162,7 +162,7 @@ async def test_hooks(dialect: str) -> None:
 class TestDialectBranches:
     def test_tsql_weekday_ignores_datefirst(self) -> None:
         for operand in OPERANDS:
-            sql = _sql(get_dialect("tsql").build_date_part(
+            sql = _sql(dialect_for_ds_type("tsql").build_date_part(
                 part=DatePart.DAY_OF_WEEK, expr=_col(), operand=operand), "tsql").upper()
             assert "DATEFIRST" not in sql
             assert not re.search(r"DATEPART\(\s*(WEEKDAY|DW)\b", sql), sql
@@ -170,7 +170,7 @@ class TestDialectBranches:
 
     @pytest.mark.parametrize("unit", DAY_OR_COARSER)
     def test_bigquery_date_add_on_date_stays_date(self, unit: TimeGranularity) -> None:
-        sql = _sql(get_dialect("bigquery").build_date_add(
+        sql = _sql(dialect_for_ds_type("bigquery").build_date_add(
             expr=_col(), count=exp.Literal.number(1), unit=unit, operand=DataType.DATE), "bigquery")
         assert re.search(r"\bDATE_(ADD|SUB)\(", sql), sql
         assert "TIMESTAMP" not in sql, sql
@@ -178,7 +178,7 @@ class TestDialectBranches:
     @pytest.mark.parametrize("unit", SUB_DAY)
     @pytest.mark.parametrize("operand", OPERANDS)
     def test_bigquery_sub_day_add_is_datetime(self, unit: TimeGranularity, operand: DataType) -> None:
-        sql = _sql(get_dialect("bigquery").build_date_add(
+        sql = _sql(dialect_for_ds_type("bigquery").build_date_add(
             expr=_col(), count=exp.Literal.number(1), unit=unit, operand=operand), "bigquery")
         assert "DATETIME_ADD(" in sql, sql
         assert not re.search(r"\bDATE_(ADD|SUB)\(", sql), sql
@@ -186,7 +186,7 @@ class TestDialectBranches:
     @pytest.mark.parametrize("unit", list(TimeGranularity))
     @pytest.mark.parametrize("operand", OPERANDS)
     def test_bigquery_never_emits_unsupported_timestamp_parts(self, unit: TimeGranularity, operand: DataType) -> None:
-        d = get_dialect("bigquery")
+        d = dialect_for_ds_type("bigquery")
         for node in (
             d.build_date_add(expr=_col(), count=exp.Literal.number(1), unit=unit, operand=operand),
             d.build_date_diff(unit=unit, start=_col("s"), end=_col("e"), operand=operand),
@@ -196,13 +196,13 @@ class TestDialectBranches:
 
     @pytest.mark.parametrize("unit", DAY_OR_COARSER)
     def test_bigquery_date_diff_on_date_uses_date_functions(self, unit: TimeGranularity) -> None:
-        sql = _sql(get_dialect("bigquery").build_date_diff(
+        sql = _sql(dialect_for_ds_type("bigquery").build_date_diff(
             unit=unit, start=_col("s"), end=_col("e"), operand=DataType.DATE), "bigquery")
         assert "TIMESTAMP" not in sql, sql
 
     @pytest.mark.parametrize("unit", SUB_DAY)
     def test_bigquery_sub_day_diff_uses_datetime_functions(self, unit: TimeGranularity) -> None:
-        sql = _sql(get_dialect("bigquery").build_date_diff(
+        sql = _sql(dialect_for_ds_type("bigquery").build_date_diff(
             unit=unit, start=_col("s"), end=_col("e"), operand=DataType.DATETIME), "bigquery")
         assert "DATETIME_DIFF(" in sql, sql
         assert "DATE_DIFF(" not in sql, sql
@@ -210,33 +210,33 @@ class TestDialectBranches:
     @pytest.mark.parametrize("dialect", ["postgres", "duckdb"])
     @pytest.mark.parametrize("unit", DAY_OR_COARSER)
     def test_date_add_on_date_casts_back_to_date(self, dialect: str, unit: TimeGranularity) -> None:
-        node = get_dialect(dialect).build_date_add(
+        node = dialect_for_ds_type(dialect).build_date_add(
             expr=_col(), count=exp.Literal.number(1), unit=unit, operand=DataType.DATE)
         assert isinstance(node, exp.Cast), _sql(node, dialect)
         assert node.to.is_type(exp.DataType.Type.DATE), _sql(node, dialect)
 
     @pytest.mark.parametrize("unit", SUB_DAY)
     def test_tsql_sub_day_add_promotes_date(self, unit: TimeGranularity) -> None:
-        sql = _sql(get_dialect("tsql").build_date_add(
+        sql = _sql(dialect_for_ds_type("tsql").build_date_add(
             expr=_col(), count=exp.Literal.number(1), unit=unit, operand=DataType.DATE), "tsql")
         assert "DATETIME2" in sql.upper(), sql
 
     @pytest.mark.parametrize("unit", list(TimeGranularity))
     @pytest.mark.parametrize("operand", OPERANDS)
     def test_sqlite_date_add_uses_the_udf(self, unit: TimeGranularity, operand: DataType) -> None:
-        sql = _sql(get_dialect("sqlite").build_date_add(
+        sql = _sql(dialect_for_ds_type("sqlite").build_date_add(
             expr=_col(), count=exp.Literal.number(1), unit=unit, operand=operand), "sqlite")
         assert "slayer_date_add(" in sql.lower(), sql
 
     @pytest.mark.parametrize("part", list(DatePart))
     def test_sqlite_avoids_unsupported_strftime_codes(self, part: DatePart) -> None:
         for operand in OPERANDS:
-            sql = _sql(get_dialect("sqlite").build_date_part(part=part, expr=_col(), operand=operand), "sqlite")
+            sql = _sql(dialect_for_ds_type("sqlite").build_date_part(part=part, expr=_col(), operand=operand), "sqlite")
             assert not re.search(r"%[VuGg]", sql), sql
 
 
 def _trunc_function(dialect: str) -> str:
-    snippet = _sql(render_scalar_call(name="trunc", args=[exp.column("n")], dialect=get_dialect(dialect)), dialect)
+    snippet = _sql(render_scalar_call(name="trunc", args=[exp.column("n")], dialect=dialect_for_ds_type(dialect)), dialect)
     return snippet.split("(", 1)[0]
 
 

@@ -45,6 +45,9 @@ from slayer.core.warnings import (
 from slayer.database.client import schema_locations_of
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.engine.response_meta import FieldMetadata, ResponseAttributes
+from slayer.help import set_default_catalog
+from slayer.memories.help_rows import without_help_rows
+from slayer.memories.help_seed import HELP_TOPICS, seed_help_memories, with_bundled_help
 from slayer.search import graph as search_graph
 from slayer.search.service import SearchService
 from slayer.sql.dialects import get_dialect
@@ -75,7 +78,8 @@ Surface = Literal[
     "dataset key", "query key", "refinement key", "extension key", "datatype value", "root-relative reference",
     "REST route", "CLI", "MCP argument", "search vocabulary", "environment", "Python name", "attribute", "method",
     "error", "storage hook", "Mode-B spelling", "strict", "source_model extension", "field sql", "broadcast",
-    "notice", "stored", "expression key", "SLayer SQL", "schema spelling", "MCP transport",
+    "notice", "stored", "expression key", "SLayer SQL", "schema spelling", "MCP transport", "search argument",
+    "help seeding",
 ]
 Kind = Literal["deprecated_input", "deprecated_spelling", "notice", "silent"]
 #: ``python``: a ``FutureWarning`` per conversion; ``stderr``: the CLI prints it as one ``Deprecated: …`` line.
@@ -596,9 +600,9 @@ MCP: tuple[Case, ...] = (
                new={"entity_type": "dataset", "reference": _SHOP_ORDERS, "compact": False, "sections": [new]})
       for old, new in (("columns", "fields"), ("measures", "metrics"), ("joins", "relationships"))),
     *(_inspect(f"help {old}", old={"entity_type": "memory", "reference": old, "compact": False},
-               new={"entity_type": "memory", "reference": new, "compact": False})
-      for old, new in (("memory:help.models", "memory:help.datasets"),
-                       ("memory:help.joins", "memory:help.relationships"))),
+               new={"entity_type": "help", "reference": new, "compact": False})
+      for old, new in (("memory:help.models", "help:datasets"),
+                       ("memory:help.joins", "help:relationships"))),
 )
 
 _QUESTION = "orders amount paid revenue customers email"
@@ -613,7 +617,7 @@ async def _search_agrees(ctx: Ctx, *, old: str, new: str, naive: bool = True) ->
     converted = await service.search(question=_QUESTION, max_results=50, cypher_filter=old)
     assert expected.results
     assert sorted(h.id for h in converted.results) == sorted(h.id for h in expected.results)
-    return Observed(warnings=[w for w in converted.warnings if "3.0" in w])
+    return Observed(warnings=[w for w in converted.warnings if "3.0" in w and "cypher_filter" not in w])
 
 
 def _label(old: str, new: str) -> Case:
@@ -630,6 +634,62 @@ SEARCH: tuple[Case, ...] = (
          surfaced=True, check=partial(_search_agrees, naive=False,
                                       old="MATCH (a:Dataset)-[:JOINS]->(n:Dataset) RETURN n.id AS id",
                                       new="MATCH (a:Dataset)-[:RELATIONSHIPS]->(n:Dataset) RETURN n.id AS id")),
+)
+
+_FIELD_CYPHER = "MATCH (n:DatasetField) RETURN n.id AS id"
+
+
+async def _cypher_filter_reads_as_kinds(ctx: Ctx) -> Observed:
+    """``cypher_filter`` keeps working and is reported, against the ``kinds`` that replace it."""
+    ctx.monkeypatch.setattr(search_graph, "is_available", lambda: False)
+    service = SearchService(storage=ctx.env.search)
+    expected = await service.search(question=_QUESTION, max_results=50, kinds=["field"])
+    converted = await service.search(question=_QUESTION, max_results=50, cypher_filter=_FIELD_CYPHER)
+    assert expected.results
+    assert [h.id for h in converted.results] == [h.id for h in expected.results]
+    return Observed(warnings=[w for w in converted.warnings if "3.0" in w])
+
+
+SEARCH_ARGUMENTS: tuple[Case, ...] = (
+    Case(id="search argument:cypher_filter", pinned=("slayer/search/service.py", "cypher_filter"),
+         surface="search argument", kind="deprecated_input", surfaced=True, check=_cypher_filter_reads_as_kinds),
+    Case(id="CLI:--cypher-filter", pinned=("slayer/cli.py", "--cypher-filter"), surface="CLI",
+         kind="deprecated_input", channel="stderr",
+         check=partial(_cli_agrees, old=["search", _QUESTION, "--cypher-filter", _FIELD_CYPHER],
+                       new=["search", _QUESTION, "--kind", "field"])),
+)
+
+
+async def _seeding_writes_nothing(ctx: Ctx) -> Observed:
+    storage = YAMLStorage(base_dir=str(ctx.tmp_path / "seeded"))
+    try:
+        assert await seed_help_memories(storage, topics=HELP_TOPICS) == 0
+    finally:
+        set_default_catalog(None)
+    assert await storage.list_memories() == []
+    return Observed()
+
+
+async def _bundled_help_is_the_storage(ctx: Ctx) -> Observed:  # NOSONAR(S7503) — a catalogue check is async
+    storage = YAMLStorage(base_dir=str(ctx.tmp_path / "bundled"))
+    assert with_bundled_help(storage) is storage
+    return Observed()
+
+
+async def _help_row_id_is_refused(ctx: Ctx) -> Observed:
+    storage = without_help_rows(YAMLStorage(base_dir=str(ctx.tmp_path / "reserved")))
+    with pytest.raises(ValueError, match="reserved until 3.0"):
+        await storage.save_memory(id="help.time", learning="Mine.", entities=[])
+    return Observed()
+
+
+HELP_SEEDING: tuple[Case, ...] = (
+    Case(id="help seeding:reserved help-row ids", pinned=("slayer/memories/help_rows.py", "is reserved until 3.0"),
+         surface="help seeding", kind="silent", check=_help_row_id_is_refused),
+    Case(id="help seeding:seed_help_memories", pinned=("slayer/memories/help_seed.py", "seed_help_memories"),
+         surface="help seeding", kind="deprecated_spelling", check=_seeding_writes_nothing),
+    Case(id="help seeding:with_bundled_help", pinned=("slayer/memories/help_seed.py", "with_bundled_help"),
+         surface="help seeding", kind="deprecated_spelling", check=_bundled_help_is_the_storage),
 )
 
 _OLD_DEPTH = "SLAYER_MEASURE_EXPANSION_DEPTH"
@@ -1208,4 +1268,5 @@ CASES: tuple[Case, ...] = (
     *DATASET_KEYS, *DATATYPE_VALUES, *QUERY_KEYS, *REST_ROUTES, *CLI, *MCP, *SEARCH, *ENVIRONMENT, *PYTHON_NAMES,
     *ERRORS, *METHODS, *ATTRIBUTES, *STORAGE_HOOKS, *MODE_B, *STRICT_CASES, *ROOT_EXTENSIONS, *FIELD_SQL, *EXPRESSION_KEYS,
     *ROOT_RELATIVE, *BROADCAST_CASES, *NOTICES, *STORED, *SLAYER_SQL, *SCHEMA_FORMS, *MCP_TRANSPORTS,
+    *SEARCH_ARGUMENTS, *HELP_SEEDING,
 )

@@ -66,7 +66,7 @@ Dataset names may contain `__`; it is matched as part of the exact name, not a
 relationship-path delimiter (dots are the only path separator). Auto-ingestion preserves
 the faithful object name: an object named `reports__patient__drug` becomes a
 dataset named `reports__patient__drug`, and `a__b` and `a_b` are distinct datasets.
-Only the `__slayer_` prefix is reserved for SLayer-internal identifiers.
+No prefix is reserved: a name starting with `__slayer_` works like any other.
 
 A dataset, field, metric or relationship name may be any non-empty string, spaces, dots, colons, double quotes,
 non-ASCII letters, keywords and a leading digit included. A reference double-quotes a name that is not a regular
@@ -113,7 +113,7 @@ A field is the unit of structure on the dataset. The same field entry can serve 
 
 | Field | Type | Required | Default | Description |
 |-------|------|----------|---------|-------------|
-| `name` | string | Yes | — | Unique within the dataset. Any non-empty string; the `__slayer_` prefix is reserved |
+| `name` | string | Yes | — | Unique within the dataset. Any non-empty string |
 | `description` | string | No | — | Clarifies meaning for agents and users |
 | `ai_context` | string or object | No | — | [Agent context](#agent-context): a string, or `{instructions, synonyms, examples}` |
 | `dimension` | object | No | — | Ossie's `{is_time}`: the field's [time role](#the-time-role); unset follows its datatype |

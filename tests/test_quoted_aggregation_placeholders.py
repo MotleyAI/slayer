@@ -24,8 +24,7 @@ from slayer.sql.sql_template import (
 from slayer.storage.sqlite_conn import transaction
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._engine_helpers import _engine_generate, seeded_exec_engine
-from tests._ossie_gate import TIER1
-
+from tests._ossie_gate import TIER1, sqlglot_name
 
 _AMOUNTS = [10.0, 20.0, 30.0]
 TWICE_SUM = 2 * sum(_AMOUNTS)
@@ -66,7 +65,7 @@ async def _dry(expression: str, *, agg: Aggregation, dialect: str = "postgres", 
 
 
 def _then_literal(sql: str, *, dialect: str) -> Expression:
-    case = sqlglot.parse_one(sql, read=dialect).find(exp.Case)
+    case = sqlglot.parse_one(sql, read=sqlglot_name(dialect)).find(exp.Case)
     assert case is not None, sql
     return case.args["ifs"][0].args["true"]
 
@@ -126,12 +125,12 @@ class TestQuotedPlaceholderIsRead:
 
     @pytest.mark.parametrize("dialect", TIER1)
     def test_placeholder_names_include_quoted(self, dialect: str) -> None:
-        assert placeholder_names(_SUM_N, dialect) == frozenset({"value", "n"})
+        assert placeholder_names(_SUM_N, sqlglot_name(dialect)) == frozenset({"value", "n"})
 
     @pytest.mark.parametrize("dialect", TIER1)
     def test_aggregation_reads_include_quoted(self, dialect: str) -> None:
         agg = _agg(_SUM_N, name="sum_n", n="2")
-        assert "n" in aggregation_reads(agg="sum_n", definition=agg, dialect=dialect)
+        assert "n" in aggregation_reads(agg="sum_n", definition=agg, dialect=sqlglot_name(dialect))
 
 
 class TestDoubledBraces:
@@ -240,7 +239,7 @@ class TestTypedLiteral:
     @pytest.mark.parametrize("dialect", TIER1)
     async def test_typed_literal_placeholder_renders(self, dialect: str, kind: str) -> None:
         agg = _agg(_DATED.replace("{kind}", kind), name="dated", d="'2024-01-02'")
-        check_aggregation_definition(where="w", agg=agg, dialect=dialect)
+        check_aggregation_definition(where="w", agg=agg, dialect=sqlglot_name(dialect))
         sql = await _dry("dated(orders.amount)", agg=agg, dialect=dialect)
         literals = [lit.this for lit in _then_literal(sql, dialect=dialect).find_all(exp.Literal)]
         assert literals == ["2024-01-02"], sql

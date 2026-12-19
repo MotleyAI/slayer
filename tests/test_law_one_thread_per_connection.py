@@ -185,8 +185,6 @@ def test_a_nested_in_memory_checkout_fails_at_once() -> None:
 # Every engine SLayer builds hands each connection to one caller at a time
 # ---------------------------------------------------------------------------
 
-# One datasource type per Tier 1 database.
-TIER1_TYPES = tuple("sqlserver" if engine == "tsql" else engine for engine in TIER1)
 
 
 def _exclusive(pool: Pool) -> bool:
@@ -223,7 +221,7 @@ def isolated_engines(monkeypatch: pytest.MonkeyPatch) -> Generator[None]:
 
 
 @pytest.mark.usefixtures("isolated_engines")
-@pytest.mark.parametrize("ds_type", TIER1_TYPES)
+@pytest.mark.parametrize("ds_type", TIER1)
 async def test_every_engine_hands_each_connection_to_one_caller(ds_type: str, tmp_path: Path) -> None:
     configs = [_config(ds_type, tmp_path)]
     if ds_type == "sqlite":

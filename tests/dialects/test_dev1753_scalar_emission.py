@@ -7,7 +7,7 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.expressions.core import Expression
 
-from slayer.sql.dialects import get_dialect
+from slayer.sql.dialects import dialect_for_ds_type
 from slayer.sql.render.value_expr import render_scalar_call
 from tests._ossie_gate import TIER1
 
@@ -35,7 +35,7 @@ CASES = [(name, argc, d) for (name, argc) in EXPECTED for d in TIER1]
 
 
 def _emit(name: str, argc: int, dialect: str) -> str:
-    d = get_dialect(dialect)
+    d = dialect_for_ds_type(dialect)
     args: list[Expression] = [exp.column(c) for c in "abc"[:argc]]
     return render_scalar_call(name=name, args=args, dialect=d).sql(dialect=d.sqlglot_name)
 
@@ -47,7 +47,7 @@ def test_exact_emission(name: str, argc: int, dialect: str) -> None:
 
 @pytest.mark.parametrize("name,argc,dialect", CASES)
 def test_emission_reparses_in_its_dialect(name: str, argc: int, dialect: str) -> None:
-    sqlglot.parse_one(_emit(name, argc, dialect), read=get_dialect(dialect).sqlglot_name)
+    sqlglot.parse_one(_emit(name, argc, dialect), read=dialect_for_ds_type(dialect).sqlglot_name)
 
 
 def test_tsql_two_arg_substr_gets_a_length() -> None:

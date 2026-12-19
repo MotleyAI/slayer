@@ -17,7 +17,7 @@ from slayer.core.errors import SlayerError
 from slayer.core.granularity import CustomGranularity, Granularity
 from slayer.core.models import SlayerDataset
 from slayer.core.query import SlayerQuery
-from slayer.sql.dialects import get_dialect
+from slayer.sql.dialects import dialect_for_ds_type
 from slayer.sql.render.joins import build_grain_joinback_condition
 
 from tests._dev2018_fixtures import DS_GRANULARITIES, GRANULARITIES, bucket_type, mx_dataset, px_dataset
@@ -25,8 +25,8 @@ from tests._engine_helpers import _engine_generate
 from tests._ossie_gate import TIER1
 from tests._time_points_fixtures import PinnedClock
 
-TIER2 = ["redshift"]
-PROMOTING = [d for d in TIER1 if d != "sqlite"] + TIER2
+TIER2 = ("redshift",)
+PROMOTING = [*(d for d in TIER1 if d != "sqlite"), *TIER2]
 UNITS = ["second", "hour", "day", "week", "week_sunday", "month", "quarter", "year", "fiscal_year", "quarter_hour"]
 OPERANDS = [DataType.DATE, DataType.DATETIME]
 ZONED = {exp.DataType.Type.TIMESTAMPTZ, exp.DataType.Type.TIMESTAMPLTZ}
@@ -39,11 +39,11 @@ def _unit(name: str) -> Granularity:
 
 
 def _bucket(dialect: str, unit: str, operand: DataType, column: str = "t") -> Expression:
-    return get_dialect(dialect).build_bucket(col_expr=exp.column(column), granularity=_unit(unit), operand=operand)
+    return dialect_for_ds_type(dialect).build_bucket(col_expr=exp.column(column), granularity=_unit(unit), operand=operand)
 
 
 def _render(dialect: str, node: Expression) -> str:
-    return node.sql(dialect=get_dialect(dialect).sqlglot_name)
+    return node.sql(dialect=dialect_for_ds_type(dialect).sqlglot_name)
 
 
 def _flat(sql: str) -> str:
@@ -52,7 +52,7 @@ def _flat(sql: str) -> str:
 
 def _promoted(dialect: str, column: Expression) -> str:
     """``column`` as the dialect's midnight-TIMESTAMP reading of a DATE, rendered."""
-    return _render(dialect, get_dialect(dialect).promote_to_timestamp(column))
+    return _render(dialect, dialect_for_ds_type(dialect).promote_to_timestamp(column))
 
 
 def _promote_pattern(dialect: str) -> re.Pattern[str]:
@@ -70,7 +70,7 @@ def _promote_pattern(dialect: str) -> re.Pattern[str]:
 @pytest.mark.parametrize("operand", OPERANDS, ids=lambda o: o.value)
 def test_bucket_is_valid_and_never_zoned(dialect, unit, operand) -> None:
     node = _bucket(dialect, unit, operand)
-    sqlglot.parse_one(_render(dialect, node), read=get_dialect(dialect).sqlglot_name)
+    sqlglot.parse_one(_render(dialect, node), read=dialect_for_ds_type(dialect).sqlglot_name)
     assert not [dt for dt in node.find_all(exp.DataType) if dt.this in ZONED], _render(dialect, node)
 
 
@@ -95,7 +95,7 @@ def test_base_family_truncates_a_timestamp_and_casts_dates_back(dialect, unit, o
 @pytest.mark.parametrize("unit", list(_CUSTOM))
 @pytest.mark.parametrize("operand", OPERANDS, ids=lambda o: o.value)
 def test_custom_bucket_demotes_exactly_when_the_rule_says_date(dialect, unit, operand, monkeypatch) -> None:
-    cls = type(get_dialect(dialect))
+    cls = type(dialect_for_ds_type(dialect))
     original = cls.demote_to_date
     calls: list[Expression] = []
 
@@ -143,7 +143,7 @@ def test_bigquery_bucket_has_its_logical_type(unit, operand) -> None:
 @pytest.mark.parametrize("unit", ["day", "hour"])
 def test_tsql_computed_timestamp_bucket_truncates_a_datetime2(unit) -> None:
     computed = exp.Add(this=exp.column("a"), expression=exp.column("b"))
-    node = get_dialect("tsql").build_bucket(col_expr=computed, granularity=TimeGranularity(unit), operand=DataType.DATETIME)
+    node = dialect_for_ds_type("tsql").build_bucket(col_expr=computed, granularity=TimeGranularity(unit), operand=DataType.DATETIME)
     sql = _render("tsql", node)
     assert "AS DATETIME2)" in sql, sql
 
@@ -156,7 +156,7 @@ def test_snowflake_bucket_timestamps_are_ntz(unit, operand) -> None:
 
 
 def test_snowflake_timestamp_literal_is_ntz() -> None:
-    node = get_dialect("snowflake").build_temporal_literal(value=datetime(2025, 3, 1, 6), dt=DataType.DATETIME)
+    node = dialect_for_ds_type("snowflake").build_temporal_literal(value=datetime(2025, 3, 1, 6), dt=DataType.DATETIME)
     assert _render("snowflake", node) == "CAST('2025-03-01 06:00:00' AS TIMESTAMPNTZ)"
 
 
@@ -252,7 +252,7 @@ async def test_sqlite_temporal_pair_compares_in_canonical_form(filt) -> None:
 def _joinback(dialect: str, *pairs: tuple[DataType | None, DataType | None]) -> str:
     built = build_grain_joinback_condition(
         pairs=[(exp.column(f"l{i}"), lt, exp.column(f"r{i}"), rt) for i, (lt, rt) in enumerate(pairs)],
-        dialect=get_dialect(dialect),
+        dialect=dialect_for_ds_type(dialect),
     )
     assert built is not None
     return _render(dialect, built)
@@ -313,7 +313,7 @@ def _axis_comparisons(tree: Expr) -> list[Expression]:
 @pytest.mark.parametrize("granularity", ["month", "hour"])
 async def test_spine_over_a_date_axis(dialect, granularity) -> None:
     sql = await _sql(dialect, _spine(granularity, ["2024-05-15 06:00:00", "2024-08-01"]), model=px_dataset())
-    read = get_dialect(dialect).sqlglot_name
+    read = dialect_for_ds_type(dialect).sqlglot_name
     tree = sqlglot.parse_one(sql, read=read)
     ons = [_flat(j.args["on"].sql(dialect=read)) for j in tree.find_all(exp.Join) if j.args.get("on") is not None]
     assert ons, sql

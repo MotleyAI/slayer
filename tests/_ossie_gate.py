@@ -13,6 +13,8 @@ from typing import Any, Literal, NoReturn, Optional
 import pytest
 from pydantic import BaseModel, ConfigDict
 
+from slayer.sql.dialects import dialect_for_ds_type
+
 VENDORED = Path(__file__).parent / "fixtures" / "ossie_corpus"
 CORPUS_ENV = "SLAYER_OSSIE_CORPUS"
 #: Comma-separated server engines a run requires; unset runs every server engine available.
@@ -25,20 +27,25 @@ def corpus_root() -> Path:
 
 
 IN_PROCESS = ("sqlite", "duckdb")
-SERVER = ("postgres", "mysql", "clickhouse", "tsql", "trino", "snowflake", "bigquery", "oracle")
+SERVER = ("postgres", "mysql", "mariadb", "clickhouse", "tsql", "trino", "snowflake", "bigquery", "oracle")
 TIER1 = (*IN_PROCESS, *SERVER)
 #: The compliance page's name for each engine.
 DISPLAY = {"sqlite": "SQLite", "duckdb": "DuckDB", "postgres": "PostgreSQL", "mysql": "MySQL",
-           "clickhouse": "ClickHouse", "tsql": "SQL Server", "trino": "Trino", "snowflake": "Snowflake",
-           "bigquery": "BigQuery", "oracle": "Oracle"}
+           "mariadb": "MariaDB", "clickhouse": "ClickHouse", "tsql": "SQL Server", "trino": "Trino",
+           "snowflake": "Snowflake", "bigquery": "BigQuery", "oracle": "Oracle"}
 #: The Oracle release a run starts: ``18``, ``21`` or ``23``; 23ai when unset.
 ORACLE_RELEASE_ENV = "SLAYER_GATE_ORACLE_RELEASE"
 ORACLE_RELEASES = (18, 21, 23)
 #: Engines whose boolean results arrive as 1 / 0, by the releases that do (None: every release).
-INT_BOOLEANS: dict[str, Optional[frozenset[int]]] = {"sqlite": None, "mysql": None, "tsql": None,
+INT_BOOLEANS: dict[str, Optional[frozenset[int]]] = {"sqlite": None, "mysql": None, "mariadb": None, "tsql": None,
                                                      "oracle": frozenset({18, 21})}
 #: Engines holding no empty text: an expected ``''`` compares equal to NULL there.
 EMPTY_TEXT_IS_NULL = frozenset({"oracle"})
+
+
+def sqlglot_name(engine: str) -> str:
+    """The sqlglot dialect ``engine`` reads and writes (``mariadb`` → ``mysql``)."""
+    return dialect_for_ds_type(engine).sqlglot_name
 
 
 def oracle_release() -> int:

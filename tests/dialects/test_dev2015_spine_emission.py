@@ -19,11 +19,14 @@ SEQUENCE = {
     "postgres": r"GENERATE_SERIES\s*\(",
     "duckdb": r"\b(RANGE|GENERATE_SERIES)\s*\(",
     "mysql": r"cte_max_recursion_depth",
+    # Cross-joined digits: neither a recursive CTE (capped at 1000) nor the ignored SET_VAR hint.
+    "mariadb": r"^(?![\s\S]*\bRECURSIVE\b)(?![\s\S]*cte_max_recursion_depth)[\s\S]*\bSELECT\s+0\s+AS\s+d\s+UNION\s+ALL\s+"
+               r"SELECT\s+1\s+AS\s+d\b",
     "clickhouse": r"\bnumbers\s*\(",
     "tsql": r"GENERATE_SERIES\s*\(",
+    "trino": r"UNNEST\s*\(\s*SEQUENCE\s*\(",
     "snowflake": r"GENERATOR\s*\(",
     "bigquery": r"GENERATE_ARRAY\s*\(",
-    "trino": r"\bSEQUENCE\s*\(",
     # Oracle has no WITH RECURSIVE: a row generator or a recursive CTE without the keyword.
     "oracle": r"^(?![\s\S]*\bWITH\s+RECURSIVE\b)[\s\S]*(\bCONNECT\s+BY\s+LEVEL\b|\b\w+\s*\(\s*\w+\s*\)\s+AS\s*\(\s*SELECT\b)",
 }

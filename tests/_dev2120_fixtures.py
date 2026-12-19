@@ -28,6 +28,7 @@ from slayer.engine.key_metadata import SlotTyping
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from slayer.database.client import SlayerSQLClient
 from slayer.ir.source_bundle import ResolvedSourceBundle
+from slayer.sql.dialects import dialect_for_ds_type
 from slayer.sql.dialects.base import ServerProfile
 from slayer.storage.sqlite_conn import transaction
 from tests._dev1737_fixtures import SERVER_TYPES, TableSpec, as_temporal, seed_backend
@@ -60,7 +61,7 @@ OSSIE_SPELLINGS = frozenset({
     "TIMESTAMP_NTZ", "dayofweek", "millisecond",
 })
 #: Library functions a Tier-1 dialect refuses for want of a translation.
-REFUSED_FUNCTIONS = {"mysql": frozenset({"regexp_count"})}
+REFUSED_FUNCTIONS = {"mysql": frozenset({"regexp_count"}), "mariadb": frozenset({"regexp_count"})}
 #: Mode-B operators whose meaning the library fixes.
 OPERATORS = frozenset({
     "=", "<>", "<", "<=", ">", ">=", "IN", "BETWEEN", "IS DISTINCT FROM",
@@ -130,7 +131,8 @@ def derived_type(expr: str, *, dialect: str, decimal: Iterable[str] = ()) -> Opt
     dataset.fields = [f.model_copy(update={"datatype": DataType.DECIMAL}) if f.name in decimal else f
                       for f in dataset.fields]
     scope = DatasetScope(population=dataset)
-    bundle = ResolvedSourceBundle(dialect=dialect, population=dataset)
+    bundle = ResolvedSourceBundle(dialect=dialect_for_ds_type(dialect).sqlglot_name, datasource_type=dialect,
+                                  population=dataset)
     return SlotTyping(scope=scope, bundle=bundle).value_type(bind_expr(parse_expr(expr), scope=scope, bundle=bundle).value_key)
 
 
@@ -972,7 +974,8 @@ async def _refusal_problem(engine: SlayerQueryEngine, case: Case, *, refusal: st
 LIST_FUNCTIONS = frozenset({"contains", "contains_any", "contains_all", "length"})
 NATIVE_LIST_DIALECTS = ("postgres", "duckdb", "clickhouse", "trino", "snowflake", "bigquery")
 #: Dialects without native lists → the database name their refusal carries.
-NO_LIST_DATABASES = {"sqlite": "SQLite", "mysql": "MySQL", "tsql": "SQL Server", "oracle": "Oracle"}
+NO_LIST_DATABASES = {"sqlite": "SQLite", "mysql": "MySQL", "mariadb": "MariaDB", "tsql": "SQL Server",
+                     "oracle": "Oracle"}
 
 #: ``(name, kind)``; ``T[]`` is a list of ``T``.
 CONTRACTOR_COLUMNS: tuple[tuple[str, str], ...] = (

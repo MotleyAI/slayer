@@ -10,7 +10,7 @@ import pytest
 from sqlglot import exp
 
 from slayer.core.enums import DataType, TimeGranularity
-from slayer.sql.dialects import get_dialect
+from slayer.sql.dialects import dialect_for_ds_type
 
 from tests._engine_helpers import _engine_generate
 from tests._ossie_gate import TIER1
@@ -38,7 +38,7 @@ async def _sql(
 
 def _literal(dialect: str, value: date) -> str:
     dt = DataType.DATETIME if isinstance(value, datetime) else DataType.DATE
-    d = get_dialect(dialect)
+    d = dialect_for_ds_type(dialect)
     return d.build_temporal_literal(value=value, dt=dt).sql(dialect=d.sqlglot_name)
 
 
@@ -83,7 +83,7 @@ async def test_one_sided_range_renders_a_single_bound(dialect) -> None:
 @pytest.mark.parametrize("dialect", TIER1)
 async def test_granularity_call_non_literal_comparison_truncates_both_sides(dialect) -> None:
     sql = _flat(await _sql(dialect, filters=["date_trunc('month', ev.ts) = date_trunc('month', ev.shipped_at)"], granularity="day"))
-    d = get_dialect(dialect)
+    d = dialect_for_ds_type(dialect)
     for col in ("ts", "shipped_at"):
         trunc = d.build_date_trunc(col_expr=exp.column(col, table="ev"), granularity=TimeGranularity.MONTH, operand=DataType.DATETIME).sql(dialect=d.sqlglot_name)
         assert _flat(trunc) in sql, (col, sql)
