@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import math
 import statistics
-import tempfile
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -353,6 +352,16 @@ async def _ingest(ds: DatasourceConfig, **kwargs: Any) -> list[SlayerDataset]:
         client.close()
 
 
+async def _rollup_engine(env: tuple[list[SlayerDataset], DatasourceConfig], base: Path) -> SlayerQueryEngine:
+    """An engine over the ingested datasets, stored under ``base``."""
+    models, ds = env
+    storage = YAMLStorage(base_dir=str(base))
+    await storage.save_datasource(ds)
+    for m in models:
+        await storage.save_dataset(m)
+    return SlayerQueryEngine(storage=storage)
+
+
 class _IngestEnv:
     """Tables with FK relationships in the mixin's own ``ingest_namespace``, ingested via rollup.
 
@@ -448,16 +457,10 @@ class IngestionChecks(_IngestEnv):
         col_names = [c.name for c in orders.fields]
         assert "amount" in col_names
 
-    async def test_rollup_query_group_by_customer(self, duckdb_ingest_env: tuple[list[SlayerDataset], DatasourceConfig]) -> None:
+    async def test_rollup_query_group_by_customer(self, duckdb_ingest_env: tuple[list[SlayerDataset], DatasourceConfig],
+                                                  tmp_path: Path) -> None:
         """Query orders grouped by rolled-up customer name."""
-        models, ds = duckdb_ingest_env
-
-        tmpdir = tempfile.mkdtemp()
-        storage = YAMLStorage(base_dir=tmpdir)
-        await storage.save_datasource(ds)
-        for m in models:
-            await storage.save_dataset(m)
-        engine = SlayerQueryEngine(storage=storage)
+        engine = await _rollup_engine(duckdb_ingest_env, tmp_path)
 
         query = SlayerQuery.model_validate({
             "population": "orders",
@@ -471,16 +474,10 @@ class IngestionChecks(_IngestEnv):
         assert by_name["Globex"] == 1
         assert by_name["Initech"] == 1
 
-    async def test_rollup_query_group_by_region(self, duckdb_ingest_env: tuple[list[SlayerDataset], DatasourceConfig]) -> None:
+    async def test_rollup_query_group_by_region(self, duckdb_ingest_env: tuple[list[SlayerDataset], DatasourceConfig],
+                                                tmp_path: Path) -> None:
         """Query orders grouped by transitively rolled-up region name."""
-        models, ds = duckdb_ingest_env
-
-        tmpdir = tempfile.mkdtemp()
-        storage = YAMLStorage(base_dir=tmpdir)
-        await storage.save_datasource(ds)
-        for m in models:
-            await storage.save_dataset(m)
-        engine = SlayerQueryEngine(storage=storage)
+        engine = await _rollup_engine(duckdb_ingest_env, tmp_path)
 
         query = SlayerQuery.model_validate({
             "population": "orders",

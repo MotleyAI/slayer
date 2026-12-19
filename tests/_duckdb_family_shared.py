@@ -257,8 +257,8 @@ class BooleanAggregationChecks:
         row = resp.data[0]
         assert row["s"] == FLAG_TOTALS["sum"]
         assert float(row["a"]) == pytest.approx(FLAG_TOTALS["avg"])
-        assert bool(row["mn"]) is FLAG_TOTALS["min"]
-        assert bool(row["mx"]) is FLAG_TOTALS["max"]
+        assert row["mn"] is FLAG_TOTALS["min"]
+        assert row["mx"] is FLAG_TOTALS["max"]
         assert row["c"] == FLAG_TOTALS["count"]
 
     async def test_predicate_inputs(self, _booleans_storage: YAMLStorage) -> None:
@@ -269,7 +269,7 @@ class BooleanAggregationChecks:
         row = resp.data[0]
         assert row["s"] == GT15_TOTALS["sum"]
         assert row["c"] == GT15_TOTALS["count"]
-        assert bool(row["mx"]) is True
+        assert row["mx"] is True
 
     async def test_avg_is_fractional(self, _booleans_storage: YAMLStorage) -> None:
         engine = SlayerQueryEngine(storage=_booleans_storage)
@@ -286,7 +286,7 @@ class BooleanAggregationChecks:
             dimensions=["orders.region"], metrics=[bool_metric("sum(orders.amount) > 50")]))
         values = bool_by_dim(resp, "region")
         assert values["west"] is None
-        assert bool(values["east"]) is True
+        assert values["east"] is True
 
     @pytest.mark.parametrize("having", ["max(orders.flag) = true", "sum(orders.flag) > 1", "sum(orders.amount > 15) > 1"])
     async def test_post_aggregation_filters(self, _booleans_storage: YAMLStorage, having: str) -> None:

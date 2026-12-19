@@ -22,7 +22,7 @@ import duckdb
 import psycopg
 import pytest
 from psycopg import sql as pg_sql
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from sqlglot import exp
 
 from slayer.async_utils import run_sync
@@ -95,7 +95,7 @@ class MotherDuckFamily(FamilyProvider):
     """One schema per namespace in ``database``, the run's own; every ``run`` opens and closes its connection."""
 
     engine: Engine = "motherduck"
-    token: str
+    token: str = Field(repr=False)
     region: str
     admin_database: str
     database: str
@@ -152,7 +152,10 @@ def stale_run_databases(names: Iterable[str], *, now: datetime.datetime) -> list
         match = _RUN_NAME.match(name)
         if match is None:
             continue
-        stamped = datetime.datetime.strptime(match.group(1), _STAMP).replace(tzinfo=datetime.UTC)
+        try:
+            stamped = datetime.datetime.strptime(match.group(1), _STAMP).replace(tzinfo=datetime.UTC)
+        except ValueError:  # not a stamp this suite writes
+            continue
         if now - stamped > STALE_AFTER:
             stale.append(name)
     return sorted(stale)

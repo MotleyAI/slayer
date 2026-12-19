@@ -11,21 +11,10 @@ import pytest
 
 import tests._duckdb_family as family_module
 from slayer.database import engine_factory
-from tests._duckdb_family import RUN_PREFIX, FileFamily, motherduck_family, run_database_name, stale_run_databases
-from tests._duckdb_family_scenarios import (
-    DriftScenarioChecks, IngestionScenarioChecks, NestedValueChecks, ProviderRoundTripChecks, TimeOfDayChecks,
+from tests._duckdb_family import (
+    RUN_PREFIX, FileFamily, MotherDuckFamily, motherduck_family, run_database_name, stale_run_databases,
 )
-from tests._duckdb_family_shared import (
-    ArrayAggChecks, BooleanAggregationChecks, CastChecks, ConsecutivePeriodChecks, DateFunctionChecks,
-    DottedSchemaFamilyChecks, ExactDecimalChecks, GrammarChecks, JsonCellChecks, LibraryChecks, ListChecks,
-    LogicalTypeChecks, PercentileChecks, RepeatedOrderChecks, ReservedAliasChecks, SqlModeRetypeChecks,
-    TimeSpineChecks, TimeZoneChecks, WindowChecks, WindowFrameChecks,
-)
-from tests._duckdb_family_suite import (
-    CrossJoinFirstLastChecks, DerivedChainChecks, DerivedSharedGrainChecks, GreatestLeastNullChecks,
-    IngestCommentChecks, IngestionChecks, MedianPercentileChecks, QueryChecks, SchemaDriftChecks,
-    SemanticValueChecks, SiblingProtectionChecks, StatAggregationChecks, WindowedFilterChecks,
-)
+from tests._duckdb_family_checks import family_tests
 
 NOW = datetime.datetime(2026, 12, 18, 12, 0, tzinfo=datetime.UTC)
 
@@ -35,156 +24,7 @@ def family(tmp_path_factory: pytest.TempPathFactory) -> FileFamily:
     return FileFamily(base=tmp_path_factory.mktemp("duckdb_family"))
 
 
-class TestProviderRoundTrip(ProviderRoundTripChecks):
-    pass
-
-
-class TestTimeOfDay(TimeOfDayChecks):
-    pass
-
-
-class TestNestedValues(NestedValueChecks):
-    pass
-
-
-class TestIngestionScenario(IngestionScenarioChecks):
-    pass
-
-
-class TestDriftScenario(DriftScenarioChecks):
-    pass
-
-
-class TestQueries(QueryChecks):
-    pass
-
-
-class TestIngestion(IngestionChecks):
-    pass
-
-
-class TestIngestComments(IngestCommentChecks):
-    pass
-
-
-class TestMedianPercentile(MedianPercentileChecks):
-    pass
-
-
-class TestStatAggregations(StatAggregationChecks):
-    pass
-
-
-class TestWindowedFilter(WindowedFilterChecks):
-    pass
-
-
-class TestDerivedChain(DerivedChainChecks):
-    pass
-
-
-class TestCrossJoinFirstLast(CrossJoinFirstLastChecks):
-    pass
-
-
-class TestSiblingProtection(SiblingProtectionChecks):
-    pass
-
-
-class TestSemanticValues(SemanticValueChecks):
-    pass
-
-
-class TestDerivedSharedGrain(DerivedSharedGrainChecks):
-    pass
-
-
-class TestGreatestLeastNull(GreatestLeastNullChecks):
-    pass
-
-
-class TestSchemaDrift(SchemaDriftChecks):
-    pass
-
-
-class TestCast(CastChecks):
-    pass
-
-
-class TestDateFunction(DateFunctionChecks):
-    pass
-
-
-class TestTimeZone(TimeZoneChecks):
-    pass
-
-
-class TestLogicalType(LogicalTypeChecks):
-    pass
-
-
-class TestBooleanAggregation(BooleanAggregationChecks):
-    pass
-
-
-class TestGrammar(GrammarChecks):
-    pass
-
-
-class TestPercentile(PercentileChecks):
-    pass
-
-
-class TestLibrary(LibraryChecks):
-    pass
-
-
-class TestList(ListChecks):
-    pass
-
-
-class TestArrayAgg(ArrayAggChecks):
-    pass
-
-
-class TestSqlModeRetype(SqlModeRetypeChecks):
-    pass
-
-
-class TestWindow(WindowChecks):
-    pass
-
-
-class TestWindowFrame(WindowFrameChecks):
-    pass
-
-
-class TestTimeSpine(TimeSpineChecks):
-    pass
-
-
-class TestConsecutivePeriod(ConsecutivePeriodChecks):
-    pass
-
-
-class TestRepeatedOrder(RepeatedOrderChecks):
-    pass
-
-
-class TestDottedSchemaFamily(DottedSchemaFamilyChecks):
-    pass
-
-
-class TestExactDecimal(ExactDecimalChecks):
-    pass
-
-
-class TestReservedAlias(ReservedAliasChecks):
-    pass
-
-
-class TestJsonCell(JsonCellChecks):
-    pass
+globals().update(family_tests(__name__))
 
 
 # --------------------------------------------------------------------------- #
@@ -192,7 +32,8 @@ class TestJsonCell(JsonCellChecks):
 # --------------------------------------------------------------------------- #
 def test_a_run_database_is_named_by_its_utc_stamp() -> None:
     assert run_database_name(NOW, suffix="ab12cd34") == f"{RUN_PREFIX}20261218120000_ab12cd34"
-    assert run_database_name(NOW) != run_database_name(NOW)
+    first, second = run_database_name(NOW), run_database_name(NOW)
+    assert first != second
 
 
 def test_the_sweep_drops_only_run_databases_older_than_six_hours() -> None:
@@ -201,6 +42,17 @@ def test_the_sweep_drops_only_run_databases_older_than_six_hours() -> None:
     names = [old, f"{old}_dotted", fresh, f"{fresh}_dotted", "slayer_probe", "my_db",
              f"{RUN_PREFIX}notastamp_0c", f"x{old}", f"{RUN_PREFIX}2026_0d"]
     assert stale_run_databases(names, now=NOW) == [old, f"{old}_dotted"]
+
+
+def test_the_sweep_skips_a_name_whose_stamp_is_no_date() -> None:
+    old = run_database_name(NOW - datetime.timedelta(hours=7), suffix="0a")
+    assert stale_run_databases([f"{RUN_PREFIX}20261301000000_deadbeef", old], now=NOW) == [old]
+
+
+def test_the_token_stays_out_of_the_familys_repr() -> None:
+    provider = MotherDuckFamily(token="sekret-token", region="us-east-1", admin_database="a", database="d")
+    assert "sekret-token" not in repr(provider)
+    assert provider.token == "sekret-token"
 
 
 class _Admin:

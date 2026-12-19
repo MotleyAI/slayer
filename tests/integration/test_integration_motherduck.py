@@ -24,20 +24,7 @@ from slayer.database import engine_factory
 from slayer.database.client import SlayerSQLClient
 from slayer.database.errors import AuthenticationRefused, SqlClientError, StatementTimedOut
 from tests._duckdb_family import MotherDuckFamily, host, motherduck_family
-from tests._duckdb_family_scenarios import (
-    DriftScenarioChecks, IngestionScenarioChecks, NestedValueChecks, ProviderRoundTripChecks, TimeOfDayChecks,
-)
-from tests._duckdb_family_shared import (
-    ArrayAggChecks, BooleanAggregationChecks, CastChecks, ConsecutivePeriodChecks, DateFunctionChecks,
-    DottedSchemaFamilyChecks, ExactDecimalChecks, GrammarChecks, JsonCellChecks, LibraryChecks, ListChecks,
-    LogicalTypeChecks, PercentileChecks, RepeatedOrderChecks, ReservedAliasChecks, SqlModeRetypeChecks,
-    TimeSpineChecks, TimeZoneChecks, WindowChecks, WindowFrameChecks,
-)
-from tests._duckdb_family_suite import (
-    CrossJoinFirstLastChecks, DerivedChainChecks, DerivedSharedGrainChecks, GreatestLeastNullChecks,
-    IngestCommentChecks, IngestionChecks, MedianPercentileChecks, QueryChecks, SchemaDriftChecks,
-    SemanticValueChecks, SiblingProtectionChecks, StatAggregationChecks, WindowedFilterChecks,
-)
+from tests._duckdb_family_checks import family_tests
 from tests.integration._one_request import MARKERS, PATHS, run_three
 from tests.integration._tier2_smoke import assert_fails_cleanly
 
@@ -62,156 +49,7 @@ def _fresh_engines() -> Iterator[None]:
     engine_factory.reset_cache()
 
 
-class TestProviderRoundTrip(ProviderRoundTripChecks):
-    pass
-
-
-class TestTimeOfDay(TimeOfDayChecks):
-    pass
-
-
-class TestNestedValues(NestedValueChecks):
-    pass
-
-
-class TestIngestionScenario(IngestionScenarioChecks):
-    pass
-
-
-class TestDriftScenario(DriftScenarioChecks):
-    pass
-
-
-class TestQueries(QueryChecks):
-    pass
-
-
-class TestIngestion(IngestionChecks):
-    pass
-
-
-class TestIngestComments(IngestCommentChecks):
-    pass
-
-
-class TestMedianPercentile(MedianPercentileChecks):
-    pass
-
-
-class TestStatAggregations(StatAggregationChecks):
-    pass
-
-
-class TestWindowedFilter(WindowedFilterChecks):
-    pass
-
-
-class TestDerivedChain(DerivedChainChecks):
-    pass
-
-
-class TestCrossJoinFirstLast(CrossJoinFirstLastChecks):
-    pass
-
-
-class TestSiblingProtection(SiblingProtectionChecks):
-    pass
-
-
-class TestSemanticValues(SemanticValueChecks):
-    pass
-
-
-class TestDerivedSharedGrain(DerivedSharedGrainChecks):
-    pass
-
-
-class TestGreatestLeastNull(GreatestLeastNullChecks):
-    pass
-
-
-class TestSchemaDrift(SchemaDriftChecks):
-    pass
-
-
-class TestCast(CastChecks):
-    pass
-
-
-class TestDateFunction(DateFunctionChecks):
-    pass
-
-
-class TestTimeZone(TimeZoneChecks):
-    pass
-
-
-class TestLogicalType(LogicalTypeChecks):
-    pass
-
-
-class TestBooleanAggregation(BooleanAggregationChecks):
-    pass
-
-
-class TestGrammar(GrammarChecks):
-    pass
-
-
-class TestPercentile(PercentileChecks):
-    pass
-
-
-class TestLibrary(LibraryChecks):
-    pass
-
-
-class TestList(ListChecks):
-    pass
-
-
-class TestArrayAgg(ArrayAggChecks):
-    pass
-
-
-class TestSqlModeRetype(SqlModeRetypeChecks):
-    pass
-
-
-class TestWindow(WindowChecks):
-    pass
-
-
-class TestWindowFrame(WindowFrameChecks):
-    pass
-
-
-class TestTimeSpine(TimeSpineChecks):
-    pass
-
-
-class TestConsecutivePeriod(ConsecutivePeriodChecks):
-    pass
-
-
-class TestRepeatedOrder(RepeatedOrderChecks):
-    pass
-
-
-class TestDottedSchemaFamily(DottedSchemaFamilyChecks):
-    pass
-
-
-class TestExactDecimal(ExactDecimalChecks):
-    pass
-
-
-class TestReservedAlias(ReservedAliasChecks):
-    pass
-
-
-class TestJsonCell(JsonCellChecks):
-    pass
+globals().update(family_tests(__name__))
 
 
 # --------------------------------------------------------------------------- #
@@ -297,8 +135,8 @@ def _queries(trace: Path) -> list[str]:
 
 def assert_one_read_only_request_each(requests: Sequence[str]) -> None:
     """Each marker's statement is exactly ``BEGIN READ ONLY``, the statement and ``ROLLBACK``."""
+    assert [sum(marker in r for r in requests) for marker in MARKERS] == [1] * len(MARKERS), list(requests)
     found = [next((i for i, r in enumerate(requests) if marker in r), None) for marker in MARKERS]
-    assert None not in found, f"markers {MARKERS} not all sent: {list(requests)}"
     for index in found:
         assert index is not None
         assert list(requests[index - 1:index + 2]) == ["BEGIN READ ONLY", requests[index], "ROLLBACK"], requests
@@ -319,3 +157,10 @@ def test_each_statement_is_one_read_only_request(shop: DatasourceConfig, monkeyp
     finally:
         sink.close()
     assert_one_read_only_request_each(_queries(trace))
+
+
+def test_a_repeated_marked_statement_fails_the_one_request_check() -> None:
+    once = [r for marker in MARKERS for r in ("BEGIN READ ONLY", f"SELECT '{marker}' AS m", "ROLLBACK")]
+    assert_one_read_only_request_each(once)
+    with pytest.raises(AssertionError):
+        assert_one_read_only_request_each([*once, *once[-3:]])
