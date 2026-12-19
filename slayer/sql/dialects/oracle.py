@@ -2,15 +2,21 @@
 
 from __future__ import annotations
 
+import gc
 import re
+import socket
 import ssl
-from typing import TYPE_CHECKING, Any, ClassVar
+from collections.abc import Iterable, Sequence
+from decimal import Decimal
+from typing import TYPE_CHECKING, Any, ClassVar, Optional
 
 import sqlalchemy as sa
+from sqlalchemy.dialects import oracle as sa_oracle
 from sqlalchemy.engine.url import URL, make_url
 from sqlglot import exp
 from sqlglot.expressions.core import Expression
 
+from slayer.core.enums import DataType
 from slayer.sql.dialects.schema_names import listing_has, persisted_schema_location
 from slayer.sql import connection_policy
 from slayer.sql.dialects.base import (
@@ -24,7 +30,22 @@ from slayer.sql.dialects.base import (
 )
 from slayer.sql.dialects.connection import refusal, require, require_one, unverified_tls, url_option
 from slayer.sql.dialects.drivers import import_driver
-from slayer.sql.dialects.reflection import CatalogConnection, NameEquality, SchemaLocation, col, fetch, recover, relation
+from slayer.sql.dialects.reflection import (
+    CatalogConnection,
+    NameEquality,
+    ReflectedColumn,
+    ResultColumnType,
+    SchemaLocation,
+    TableLocation,
+    call,
+    clean_comment,
+    col,
+    eq_literal,
+    fetch,
+    is_untyped_sa_type,
+    recover,
+    relation,
+)
 
 if TYPE_CHECKING:
     from slayer.core.models import DatasourceConfig
@@ -39,9 +60,85 @@ _REJECTED_CREDENTIALS = "ORA-01017"
 _DN_MATCH = re.compile(r"SSL_SERVER_DN_MATCH\s*=\s*([^)\s]*)", re.IGNORECASE)
 _DN_MATCH_ON = frozenset({"on", "yes", "true"})
 _PROTOCOL = re.compile(r"PROTOCOL\s*=\s*([^)\s]*)", re.IGNORECASE)
+_VERSION = re.compile(r"\s*(\d+)\.(\d+)\.(\d+)")
+#: Releases whose forms differ: 21c (``ANY_VALUE``, ``INTERSECT ALL``), 23ai (``BOOLEAN``, ``FROM``-less SELECT).
+_ORACLE_21 = (21, 0, 0)
+_ORACLE_23 = (23, 0, 0)
+#: How many object levels below a thin connection its socket may sit (2 in oracledb 2 and 3).
+_SOCKET_DEPTH = 4
 #: A name Oracle reads unquoted, upper-casing it: a letter of any script, then letters, digits, ``_``, ``$``, ``#``.
 _PLAIN_IDENTIFIER = re.compile(r"[^\W\d_][\w$#]*")
+_SA_ORACLE = sa_oracle.dialect()
 _CURRENT_SCHEMA_SQL = "SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') FROM dual"
+
+
+_NUMBER = re.compile(r"(?:NUMBER|NUMERIC|DECIMAL|DEC)(?:\(\s*(\d+|\*)\s*(?:,\s*(-?\d+)\s*)?\))?")
+_DAY_FREE_INTERVAL = re.compile(r"INTERVAL DAY\(0\) TO SECOND(?:\(\d\))?")
+_ZONED = re.compile(r"TIMESTAMP(?:\(\d\))? WITH (?:LOCAL )?TIME ZONE")
+_TEXT_TYPES = frozenset({"VARCHAR2", "NVARCHAR2", "VARCHAR", "CHAR", "NCHAR", "CLOB", "NCLOB", "LONG", "CHARACTER"})
+_FLOAT_TYPES = frozenset({"BINARY_FLOAT", "BINARY_DOUBLE", "FLOAT", "DOUBLE PRECISION", "REAL"})
+_INTEGER_TYPES = frozenset({"INTEGER", "INT", "SMALLINT"})
+#: A thin-mode description's type code (its name less ``DB_TYPE_``) → the Oracle type name it reports.
+_DESCRIBED_NAMES = {
+    "VARCHAR": "VARCHAR2", "NVARCHAR": "NVARCHAR2", "TIMESTAMP_TZ": "TIMESTAMP WITH TIME ZONE",
+    "TIMESTAMP_LTZ": "TIMESTAMP WITH LOCAL TIME ZONE", "LONG_VARCHAR": "LONG", "BINARY_INTEGER": "INTEGER",
+}
+
+
+def _type_name(text: str) -> str:
+    return " ".join(text.upper().replace(" CHAR)", ")").replace(" BYTE)", ")").split())
+
+
+def oracle_type(text: str | None) -> DataType:
+    """The one Oracle type map: a type name (as the catalog, SQLAlchemy or the driver spells it) → its SLayer type."""
+    name = _type_name(text or "")
+    number = _NUMBER.fullmatch(name)
+    if number is not None:
+        precision, scale = number.groups()
+        return DataType.INTEGER if scale == "0" or (precision is not None and scale is None) else DataType.DECIMAL
+    base = name.split("(")[0].strip()
+    if base in _INTEGER_TYPES:
+        return DataType.INTEGER
+    if base in _FLOAT_TYPES:
+        return DataType.FLOAT
+    if base in _TEXT_TYPES:
+        return DataType.STRING
+    if _ZONED.fullmatch(name):
+        return DataType.DATETIME_TZ
+    if base in ("DATE", "TIMESTAMP"):
+        return DataType.DATETIME
+    if _DAY_FREE_INTERVAL.fullmatch(name):
+        return DataType.TIME
+    return DataType.BOOLEAN if name == "BOOLEAN" else DataType.OPAQUE
+
+
+def _described_name(code: Any, precision: Any, scale: Any) -> str | None:
+    """A thin-mode ``cursor.description`` type as the Oracle type name it reports; ``None`` for a foreign code."""
+    code_name = str(getattr(code, "name", "")).removeprefix("DB_TYPE_")
+    if not code_name:
+        return None
+    if code_name == "NUMBER":
+        if scale == -127:
+            return f"FLOAT({precision})" if precision else "NUMBER"
+        return f"NUMBER({precision},{scale})"
+    if code_name == "INTERVAL_DS":
+        return f"INTERVAL DAY({precision}) TO SECOND({scale})"
+    if code_name == "INTERVAL_YM":
+        return f"INTERVAL YEAR({precision}) TO MONTH"
+    return _DESCRIBED_NAMES.get(code_name, code_name)
+
+
+def _oracle_column(*, name: str, type_name: str | None, comment: str | None, quoted: bool) -> ReflectedColumn:
+    """A live column of Oracle type ``type_name``, shaped as every reader shapes one (``Decimal``: an exact-numeric
+    ``Float``)."""
+    data_type = oracle_type(type_name)
+    stored = {DataType.DECIMAL: DataType.FLOAT, DataType.DATETIME_TZ: DataType.DATETIME}.get(data_type, data_type)
+    lossy = data_type in (DataType.OPAQUE, DataType.DATETIME_TZ) or _NUMBER.fullmatch(_type_name(type_name or ""))
+    return ReflectedColumn(
+        name=name, type=stored, is_float=data_type in (DataType.DECIMAL, DataType.FLOAT),
+        db_type=type_name if lossy else None, comment=clean_comment(comment), type_name=type_name, quoted=quoted,
+        instant=data_type is DataType.DATETIME_TZ,
+    )
 
 
 def _over_tcps(url: URL) -> bool:
@@ -67,6 +164,22 @@ def _session_read_only(dbapi_connection: Any) -> bool:
     """Whether the connected server has a session read-only mode."""
     major = str(getattr(dbapi_connection, "version", "") or "").partition(".")[0]
     return major.isdigit() and int(major) >= _SESSION_READ_ONLY_MAJOR
+
+
+def _thin_socket(dbapi_connection: Any) -> socket.socket:
+    """The socket under a thin-mode connection: the driver exposes none, its objects hold it a few levels down."""
+    frontier, seen = [dbapi_connection._impl], set()
+    for _ in range(_SOCKET_DEPTH):
+        below = []
+        for node in frontier:
+            for ref in gc.get_referents(node):
+                if isinstance(ref, socket.socket):
+                    return ref
+                if id(ref) not in seen and type(ref).__module__.startswith("oracledb"):
+                    seen.add(id(ref))
+                    below.append(ref)
+        frontier = below
+    raise RuntimeError("no socket found under the oracledb connection")
 
 
 def _run(dbapi_connection: Any, sql: str) -> None:
@@ -107,6 +220,82 @@ class OracleDialect(SqlDialect):
         "host", "port", "username", "password", "service_name", "sid", "schema_name", "tls", "ca_certificate",
         "connect_timeout",
     })
+
+    # No INFORMATION_SCHEMA: keys come from the Inspector alone.
+    primary_key_inspector_only: bool = True
+    client_side_timeout: ClassVar[bool] = True
+    set_operations_profiled: ClassVar[bool] = True
+
+    def server_profile_sql(self) -> str | None:
+        return "SELECT MAX(version) FROM product_component_version WHERE product LIKE 'Oracle%'"
+
+    def parse_server_profile(
+        self, *, base_row: Sequence[Any] | None, correlated_row: Sequence[Any] | None = None,
+        time_row: Sequence[Any] | None = None,
+    ) -> ServerProfile:
+        text = base_row[0] if base_row else None
+        match = _VERSION.match(text) if isinstance(text, str) else None
+        return ServerProfile(version=None if match is None else tuple(int(part) for part in match.groups()))
+
+    def profile_needed(self, keys: Iterable[object]) -> bool:
+        """Booleans, ``FROM``-less selects and set operators differ by release: every statement reads it."""
+        return True
+
+    def _from(self, minimum: tuple[int, int, int]) -> bool:
+        """Whether the server is known to be ``minimum`` or later."""
+        version = self.server_profile.version
+        return version is not None and version >= minimum
+
+    @property
+    def native_booleans(self) -> bool:
+        return self._from(_ORACLE_23)
+
+    def set_operation_native(self, operation: str, *, all_rows: bool) -> bool:
+        return operation == "union" or self._from(_ORACLE_21)
+
+    def cancel_statement(self, dbapi_connection: Any, *, limit: float) -> None:
+        dbapi_connection.cancel()
+
+    def abort_connection(self, dbapi_connection: Any) -> None:
+        """Shut the thin driver's socket down: the statement's thread then fails on its next read."""
+        _thin_socket(dbapi_connection).shutdown(socket.SHUT_RDWR)
+
+    # The one type map (``oracle_type``) types ingestion, drift, the column-type probe and results.
+
+    def column_of_sa_type(
+        self, *, name: str, sa_type: sa.types.TypeEngine, comment: str | None, sa_dialect: Any,
+    ) -> ReflectedColumn:
+        type_name = None if is_untyped_sa_type(sa_type) else str(sa_type.compile(dialect=_SA_ORACLE))
+        return _oracle_column(name=name, type_name=type_name, comment=comment, quoted=getattr(name, "quote", None) is True)
+
+    def column_of_type_name(self, *, name: str, data_type: str | None, comment: str | None) -> ReflectedColumn:
+        return _oracle_column(name=name, type_name=data_type, comment=comment, quoted=False)
+
+    def catalog_types_query(self, location: TableLocation) -> Optional[exp.Select]:
+        """``ALL_TAB_COLUMNS``, each name spelled as SQLAlchemy reports it (an upper-case one lower-cased)."""
+        name = col("column_name")
+        normalized = exp.Case(ifs=[exp.If(this=exp.EQ(this=name, expression=exp.Upper(this=name.copy())),
+                                          true=exp.Lower(this=name.copy()))], default=name.copy())
+        schema = location.schema_name
+        owner = (exp.Literal.string(_SA_ORACLE.denormalize_name(schema)) if schema else
+                 call("SYS_CONTEXT", exp.Literal.string("USERENV"), exp.Literal.string("CURRENT_SCHEMA")))
+        return exp.select(normalized, col("data_type")).from_(relation("all_tab_columns")).where(exp.and_(
+            eq_literal(col("table_name"), _SA_ORACLE.denormalize_name(location.name)),
+            exp.EQ(this=col("owner"), expression=owner),
+        ))
+
+    def describe_cursor_column(self, description_row: Sequence[Any]) -> ResultColumnType | None:
+        type_name = _described_name(description_row[1], description_row[4], description_row[5])
+        return None if type_name is None else ResultColumnType(type=oracle_type(type_name), db_type=type_name)
+
+    def is_zoned_db_type(self, db_type: Optional[str]) -> bool:
+        return bool(db_type) and oracle_type(db_type) is DataType.DATETIME_TZ
+
+    def decimal_cells(self, rows: list[dict[str, Any]], *, columns: Sequence[str]) -> list[dict[str, Any]]:
+        """A whole-valued ``Decimal`` cell arrives as ``int`` (SQLAlchemy's handler reads scale 0 so)."""
+        if not columns:
+            return rows
+        return [{**row, **{c: Decimal(row[c]) for c in columns if type(row.get(c)) is int}} for row in rows]
 
     def build_null_safe_eq(self, left: Expression, right: Expression) -> Expression:
         """Oracle has no ``IS NOT DISTINCT FROM`` — emit the expanded two-valued form."""

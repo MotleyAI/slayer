@@ -3260,13 +3260,23 @@ class SqlDialect(BaseModel):
             recover(connection)
         rows = fetch(connection, self.columns_query(location), dialect=self.sqlglot_name)
         comments = self._column_comments(connection=connection, location=location)
-        return [
-            column_from_type_string(
-                name=name, data_type=dtype, comment=comments.get(name), zoned_types=self.zoned_timestamp_db_types,
-                json_types=self.json_db_types, instant=self.is_instant_db_type,
-            )
-            for name, dtype in rows
-        ]
+        return [self.column_of_type_name(name=name, data_type=dtype, comment=comments.get(name)) for name, dtype in rows]
+
+    def column_of_type_name(self, *, name: str, data_type: str | None, comment: str | None) -> ReflectedColumn:
+        """Hook: a live column the catalog types as ``data_type``."""
+        return column_from_type_string(
+            name=name, data_type=data_type, comment=comment, zoned_types=self.zoned_timestamp_db_types,
+            json_types=self.json_db_types, instant=self.is_instant_db_type,
+        )
+
+    def column_of_sa_type(
+        self, *, name: str, sa_type: sa.types.TypeEngine, comment: str | None, sa_dialect: Any,
+    ) -> ReflectedColumn:
+        """Hook: a live column the Inspector types as ``sa_type``."""
+        return column_from_sa_type(
+            name=name, sa_type=sa_type, comment=comment, zoned_types=self.zoned_timestamp_db_types,
+            json_types=self.json_db_types, sa_dialect=sa_dialect, instant=self.is_instant_db_type,
+        )
 
     def columns_from_inspector(
         self, raw: list[dict[str, Any]], *, connection: CatalogConnection | None, inspector: Any,  # NOSONAR(S1172) — hook signature
@@ -3276,11 +3286,7 @@ class SqlDialect(BaseModel):
         type (``NullType``, e.g. ``JSON``) reads its catalog type."""
         sa_dialect = getattr(inspector, "dialect", None)
         columns = [
-            column_from_sa_type(
-                name=c["name"], sa_type=c["type"], comment=c.get("comment"),
-                zoned_types=self.zoned_timestamp_db_types, json_types=self.json_db_types, sa_dialect=sa_dialect,
-                instant=self.is_instant_db_type,
-            )
+            self.column_of_sa_type(name=c["name"], sa_type=c["type"], comment=c.get("comment"), sa_dialect=sa_dialect)
             for c in raw
         ]
         untyped = {c["name"] for c in raw if is_untyped_sa_type(c["type"])}
@@ -3289,11 +3295,8 @@ class SqlDialect(BaseModel):
             return columns
         declared = dict(fetch(connection, catalog, dialect=self.sqlglot_name))
         return [
-            column_from_type_string(
-                name=c.name, data_type=declared.get(c.name), comment=c.comment,
-                zoned_types=self.zoned_timestamp_db_types, json_types=self.json_db_types,
-                instant=self.is_instant_db_type,
-            ) if c.name in untyped else c
+            self.column_of_type_name(name=c.name, data_type=declared.get(c.name), comment=c.comment)
+            if c.name in untyped else c
             for c in columns
         ]
 
