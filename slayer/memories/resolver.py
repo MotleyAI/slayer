@@ -67,12 +67,40 @@ from slayer.core.syntax import (
     walk_parsed_refs,
 )
 from slayer.core.names import entity_reference
+from slayer.core.vocabulary import deprecated_spelling
+from slayer.help import HELP_PREFIX, RENAMED_TOPICS, HelpCatalog, HelpTopic, default_catalog
 from slayer.memories.models import (
     MEMORY_CANONICAL_PREFIX as _MEMORY_PREFIX,
     _validate_memory_id_charset,
 )
 from slayer.storage.base import StorageBackend
 from slayer.storage.document_loading import DocumentLoadFailures, all_or_raise
+
+_OLD_HELP_PREFIX = f"{_MEMORY_PREFIX}help."
+
+def named_help_topic(raw: str, *, catalog: HelpCatalog) -> tuple[HelpTopic, bool] | None:
+    """``(topic, deprecated)`` for a help reference ``raw``, reporting nothing; ``memory:help.<topic>`` of a catalog
+    topic is the deprecated spelling. ``None`` when ``raw`` is no help reference."""
+    if raw.startswith(HELP_PREFIX):
+        topic = catalog.get(raw)
+        if topic is None:
+            raise EntityResolutionError(f"No help topic {raw!r}; known topics: "
+                                        f"{', '.join(t.reference for t in catalog.topics)}.")
+        return topic, False
+    if not raw.startswith(_OLD_HELP_PREFIX):
+        return None
+    old = raw[len(_OLD_HELP_PREFIX):]
+    topic = catalog.get(RENAMED_TOPICS.get(old, old))
+    return (topic, True) if topic is not None else None
+
+
+def help_spelling(raw: str, *, catalog: HelpCatalog) -> tuple[str, list[str]] | None:
+    """``(help:<topic>, warnings)`` for a help reference ``raw``, the deprecated spelling reported."""
+    named = named_help_topic(raw, catalog=catalog)
+    if named is None:
+        return None
+    topic, deprecated = named
+    return topic.reference, [deprecated_spelling(raw, topic.reference).human_message()] if deprecated else []
 
 
 def canonical_id_rooted_at(canonical_id: str, datasource: str) -> bool:
@@ -221,6 +249,7 @@ async def resolve_entity(
     *,
     storage: StorageBackend,
     source_dataset: SlayerDataset | None = None,
+    help_catalog: HelpCatalog | None = None,
 ) -> EntityResolution:
     """Resolve a single entity reference.
 
@@ -236,6 +265,11 @@ async def resolve_entity(
     raw = raw.strip()
     if not raw:
         raise EntityResolutionError("entity reference is empty")
+    catalog = help_catalog or default_catalog()
+    help_reference = help_spelling(raw, catalog=catalog)
+    if help_reference is not None:
+        canonical, warnings = help_reference
+        return EntityResolution(canonical_forms=[canonical], warnings=warnings)
 
     # ``memory:<id>`` runs before the parser, which would refuse it as a colon spelling. Memory ids are
     # opaque strings (with a small charset forbidden); the resolver checks existence via ``get_memory_row``.
