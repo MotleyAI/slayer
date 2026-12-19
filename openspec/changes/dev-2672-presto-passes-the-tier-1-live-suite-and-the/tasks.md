@@ -78,7 +78,7 @@ Calibration (from the plan's probe; design.md › Probe outcomes):
 
 ## 5. CI, docs, gates
 
-- [ ] 5.1 `integration-presto.yml`: run the family suite nightly on main and by hand (never per PR),
+- [x] 5.1 `integration-presto.yml`: run the family suite nightly on main and by hand (never per PR),
       `SLAYER_REQUIRE_LIVE_ENV=1`, the timeout sized to the measured run; `ossie-compliance.yml` matrix + `presto`;
       `engine-setup` action's engine list and the `testcontainers.core` / `pyhive.presto` import check; verify with
       `workflow_dispatch` runs of both workflows on the branch
