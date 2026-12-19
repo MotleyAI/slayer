@@ -1551,8 +1551,10 @@ class SqlDialect(BaseModel):
 
     def build_author_cast(
         self, value: Expression, to: exp.DataType, *, source: Optional[DataType], try_: bool,
+        temporal: Optional[DataType] = None,  # NOSONAR(S1172) — hook parameter read by dialect overrides
     ) -> Expression:
-        """An author's ``CAST`` / ``TRY_CAST``, one meaning on every dialect; ``source``: ``CastKey.numeric_source``."""
+        """An author's ``CAST`` / ``TRY_CAST``, one meaning on every dialect; ``source``: ``CastKey.numeric_source``,
+        ``temporal``: ``CastKey.temporal_source``."""
         if to.is_type(exp.DataType.Type.BOOLEAN) and source is not None:
             return self.number_to_boolean(value)
         length = text_length(to)

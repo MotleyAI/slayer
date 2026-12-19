@@ -291,6 +291,20 @@ def _boolean_operand(value: Expression) -> Expression:
     return exp.Paren(this=exp.NEQ(this=value, expression=lit(0)))
 
 
+#: ``NUMBER``'s magnitude range: a literal past it overflows (ORA-01426) and is read as a ``BINARY_DOUBLE``.
+_NUMBER_MAX, _NUMBER_MIN = Decimal("1E126"), Decimal("1E-130")
+
+
+def _past_number(node: exp.Literal) -> bool:
+    if node.is_string or (isinstance(node.parent, exp.Anonymous) and node.parent.name.upper() == "TO_BINARY_DOUBLE"):
+        return False
+    try:
+        magnitude = abs(Decimal(node.name))
+    except ArithmeticError:
+        return False
+    return magnitude >= _NUMBER_MAX or Decimal(0) < magnitude < _NUMBER_MIN
+
+
 def _drop_boolean_comparison(node: exp.EQ | exp.NEQ) -> None:
     """``p = TRUE`` as ``p``, ``p = FALSE`` as ``NOT p`` (and ``<>`` the other way): Oracle compares no predicate."""
     for predicate, literal in ((node.this, node.expression), (node.expression, node.this)):
@@ -566,8 +580,6 @@ class OracleDialect(SqlDialect):
         and no ``FILTER``; before 21c no ``ANY_VALUE``. ``CAST(<predicate> AS BOOLEAN)`` is invalid on every release."""
         statement = statement.copy()
         native = self.native_booleans
-        for node in list(statement.find_all(exp.EQ, exp.NEQ)):  # NOSONAR(S7504) — each step edits the tree being walked
-            _drop_boolean_comparison(node)
         for node in reversed(list(statement.find_all(exp.Cast))):  # NOSONAR(S7504) — each step edits the tree being walked
             if node.to.this is exp.DataType.Type.BOOLEAN:
                 node.replace(_boolean_operand(node.this.copy()))
@@ -575,6 +587,11 @@ class OracleDialect(SqlDialect):
                 node.set("to", _TEXT_TYPE.copy())
             elif node.to.this in (exp.DataType.Type.DATE, exp.DataType.Type.TIMESTAMP) and node.args.get("default") is None:
                 node.replace(self._temporal_cast(node))
+        for node in list(statement.find_all(exp.EQ, exp.NEQ)):  # NOSONAR(S7504) — each step edits the tree being walked
+            _drop_boolean_comparison(node)
+        for node in list(statement.find_all(exp.Literal)):  # NOSONAR(S7504) — each step edits the tree being walked
+            if _past_number(node):
+                node.replace(anon("TO_BINARY_DOUBLE", lit(node.name)))
         for node in list(statement.find_all(exp.IntDiv)):  # NOSONAR(S7504) — each step edits the tree being walked
             node.replace(anon("TRUNC", exp.Div(this=node.this.copy(), expression=node.expression.copy())))
         for node in list(statement.find_all(exp.Cast)) if native else ():
@@ -682,6 +699,22 @@ class OracleDialect(SqlDialect):
         moment = case((exp.EQ(this=valid, expression=lit(1)),
                        exp.StrToTime(this=iso.copy(), format=lit(_TIMESTAMP_FORMAT))))
         return _trunc(moment, "DD") if to.this is exp.DataType.Type.DATE else moment
+
+    def build_author_cast(
+        self, value: Expression, to: exp.DataType, *, source: Optional[DataType], try_: bool,
+        temporal: Optional[DataType] = None,
+    ) -> Expression:
+        """A date or timestamp target: a date or timestamp as it is (a ``DATE`` truncated to its day), text by its
+        ISO format (a ``CAST`` reads the session's)."""
+        date_target = to.this is exp.DataType.Type.DATE
+        if source is not None or to.this not in (exp.DataType.Type.DATE, exp.DataType.Type.TIMESTAMP):
+            return super().build_author_cast(value, to, source=source, try_=try_, temporal=temporal)
+        if temporal is not None:
+            return _trunc(value, "DD") if date_target else exp.Cast(this=value, to=self.naive_timestamp_type())
+        if try_:
+            return self.build_try_cast(value, to)
+        moment = exp.StrToTime(this=anon("REPLACE", _text(value), lit("T"), lit(" ")), format=lit(_TIMESTAMP_FORMAT))
+        return _trunc(moment, "DD") if date_target else moment
 
     def build_cast(self, value: Expression, to: exp.DataType) -> Expression:
         """Text to a boolean by its words (Oracle casts no text to ``BOOLEAN``, and none at all before 23ai)."""
