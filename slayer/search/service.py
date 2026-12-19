@@ -262,15 +262,15 @@ def _dedup(items: list[str]) -> list[str]:
 
 
 def _filter_memories_by_datasource(
-    *, memories: list[Memory], datasource: str | None,
+    *, memories: list[Memory], datasource: str | None, live: set[str],
 ) -> list[Memory]:
-    """Keep memories with an entity rooted at ``datasource``; ``None`` is a no-op."""
+    """Keep memories with a ``live`` entity rooted at ``datasource``; ``None`` is a no-op."""
     if datasource is None:
         return memories
     return [
         m for m in memories
         if any(
-            canonical_id_rooted_at(canonical_id=e, datasource=datasource)
+            e in live and canonical_id_rooted_at(canonical_id=e, datasource=datasource)
             for e in m.effective_entities
         )
     ]
@@ -872,10 +872,11 @@ class SearchService:
             )
 
         # Datasource filter precedes cypher narrowing so each dropped ref gets the right warning.
+        live = await self._live_canonical_set(datasource=datasource, failures=failures)
         all_memories: list[Memory] = (
             _filter_memories_by_datasource(
                 memories=await self._storage.list_memories(entities=None, failures=failures),
-                datasource=datasource,
+                datasource=datasource, live=live,
             )
         )
         warnings = _dedup(
@@ -888,9 +889,7 @@ class SearchService:
         if candidate_ids is not None:
             all_memories = [m for m in all_memories if f"{_MEMORY_PREFIX}{m.id}" in candidate_ids]
 
-        valid_canonicals = await self._valid_canonical_set(
-            all_memories=all_memories, datasource=datasource, failures=failures,
-        )
+        valid_canonicals = live | _collect_memory_canonicals(all_memories)
         valid_canonicals.update(t.reference for t in catalog.topics)
 
         corpus: Corpus | None = None
@@ -1309,9 +1308,10 @@ class SearchService:
             "no entities, query, or question supplied; returning "
             "newest memories by recency."
         )
+        live = await self._live_canonical_set(datasource=datasource, failures=failures)
         recency_memories = _filter_memories_by_datasource(
             memories=await self._storage.list_memories(entities=None, failures=failures),
-            datasource=datasource,
+            datasource=datasource, live=live,
         )
         had_candidates_pre_filter = bool(recency_memories)
         if candidate_ids is not None:
@@ -1333,9 +1333,7 @@ class SearchService:
                 "empty-input recency fallback; no results."
             )
         recency_memories.sort(key=lambda m: m.created_at, reverse=True)
-        valid_canonicals = await self._valid_canonical_set(
-            all_memories=recency_memories, datasource=datasource, failures=failures,
-        )
+        valid_canonicals = live | _collect_memory_canonicals(recency_memories)
         hits: list[SearchHit] = []
         for m in recency_memories:
             if len(hits) >= max_results:
@@ -1363,14 +1361,10 @@ class SearchService:
             warnings=warnings,
         )
 
-    async def _valid_canonical_set(
-        self,
-        *,
-        all_memories: list[Memory],
-        datasource: str | None,
-        failures: DocumentLoadFailures,
-    ) -> set:
-        canonicals: set = set()
+    async def _live_canonical_set(self, *, datasource: str | None, failures: DocumentLoadFailures) -> set[str]:
+        """The canonical ids of the live datasources, datasets and their members, and documents (scoped to
+        ``datasource`` when given)."""
+        canonicals: set[str] = set()
         canonicals.update(
             await self._collect_datasource_canonicals(datasource=datasource)
         )
@@ -1379,7 +1373,6 @@ class SearchService:
                 datasource=datasource, failures=failures,
             )
         )
-        canonicals.update(_collect_memory_canonicals(all_memories))
         canonicals.update(pair.canonical_id for pair in await self._document_pairs(datasource))
         return canonicals
 
@@ -1398,8 +1391,12 @@ class SearchService:
             entity_reference(ds, name) for ds, name in await self._storage._list_all_dataset_identities()
             if datasource is None or ds == datasource
         }
-        for dataset in failures.skip(await self._storage.load_datasets(data_source=datasource)):
+        datasets = failures.skip(await self._storage.load_datasets(data_source=datasource))
+        for ds_name in await self._collect_datasource_canonicals(datasource=datasource):
+            datasets.extend(await self._storage.builtin_datasets(ds_name))
+        for dataset in datasets:
             ds, name = dataset.data_source, dataset.name
+            out.add(entity_reference(ds, name))
             for field in dataset.fields:
                 out.add(entity_reference(ds, name, field.name))
             for metric in dataset.metrics:

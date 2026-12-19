@@ -408,3 +408,24 @@ def test_a_headed_memory_keeps_its_tags_in_its_full_text_only() -> None:
     [section] = memory_section_documents(memory)
     assert "shop.orders" in section.lexical
     assert "shop.orders" not in section.embedding
+
+
+async def test_a_link_to_a_deleted_entity_matches_nothing(any_storage: StorageBackend) -> None:
+    await _save(any_storage, learning="The [note](shop.orders.note) and [amount](shop.orders.amount).", id="n")
+    await SlayerQueryEngine(storage=any_storage).edit_dataset_remove(dataset_name="orders", data_source="shop",
+                                                                     remove_fields=["note"])
+    assert [m.id for m in await any_storage.list_memories(entities=["shop.orders.note"])] == []
+    assert [m.id for m in await any_storage.list_memories(entities=["shop.orders.amount"])] == ["n"]
+
+
+async def test_a_link_to_a_deleted_dataset_does_not_match_its_datasource(storage: YAMLStorage) -> None:
+    await _save(storage, learning="Use [amount](shop.orders.amount) DEADMARK; see [misc](other.misc).", id="dead")
+    await storage.delete_dataset("misc", data_source="other")
+    service = SearchService(storage=storage)
+
+    async def found(datasource: str) -> bool:
+        response = await service.search(question="DEADMARK", datasource=datasource, max_results=50)
+        return "dead" in [h.id for h in response.results if h.kind == "memory"]
+
+    assert await found("shop")
+    assert not await found("other")

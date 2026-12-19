@@ -138,21 +138,10 @@ async def _leaf_entity(canonical: str, *, storage: StorageBackend) -> LinkedEnti
     segments = entity_segments(canonical)
     if not segments or segments[0] not in await storage.list_datasources():
         return LinkedEntity(id=canonical, dangling=True, canonical=False)
-    ds, *rest = segments
-    if not rest:
-        config = await storage.get_datasource(ds)
-        return LinkedEntity(id=canonical, kind="datasource", description=config.description if config else None)
-    dataset = await storage.get_dataset_or_builtin(rest[0], data_source=ds)
-    if dataset is None or len(rest) > 2:
-        return LinkedEntity(id=canonical, dangling=True, canonical=len(rest) <= 2)
-    if len(rest) == 1:
-        return LinkedEntity(id=canonical, kind="dataset", description=dataset.description)
-    leaf = rest[1]
-    for kind, member in (("field", dataset.get_field(leaf)), ("metric", dataset.get_metric(leaf)),
-                         ("aggregation", dataset.get_aggregation(leaf))):
-        if member is not None:
-            return LinkedEntity(id=canonical, kind=kind, description=member.description)
-    return LinkedEntity(id=canonical, dangling=True)
+    live = await storage.live_entity(canonical)
+    if live is None:
+        return LinkedEntity(id=canonical, dangling=True, canonical=len(segments) <= 3)
+    return LinkedEntity(id=canonical, kind=live[0], description=live[1])
 
 
 async def linked_entity(canonical: str, *, anchors: set[str], storage: StorageBackend,

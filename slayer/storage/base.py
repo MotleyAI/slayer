@@ -83,7 +83,7 @@ from slayer.core.models import (
 )
 from slayer.core.query import JoinedRelation, SlayerQuery, check_joined_population, mode_a_texts
 from slayer.core.semantic_model import OSSIE_VERSION, ModelScopedMetric, SemanticModelDocument, ossie_validity_errors
-from slayer.core.syntax import parse_expr, text_references
+from slayer.core.syntax import entity_segments, parse_expr, text_references
 from slayer.core.vocabulary import Spellings, bridge_renamed_hooks, method_twin
 from slayer.core.warnings import (
     SlayerUnreadConnectionFieldWarning,
@@ -895,6 +895,12 @@ def _repointed_key_field(*, old: DatasetField | None, new: DatasetField | None) 
     if old is None or new is None or not old.is_base:
         return False
     return not new.is_base or new.physical_name != old.physical_name
+
+
+def _catalog_entity(canonical: str) -> bool:
+    """Whether ``canonical`` is a prefixed id the store does not hold (``help:<topic>``): not ``memory:``, not dotted."""
+    head = canonical.partition(".")[0]
+    return ":" in head and not canonical.startswith(_MEMORY_PREFIX)
 
 
 def _with_document_index(dataset: SlayerDataset, *, stored: SlayerDataset | None) -> SlayerDataset:
@@ -4074,9 +4080,40 @@ class StorageBackend(ABC):
         return [m.id for m in memories] + [e.name for e in errors]
 
     async def load_memories(self, *, entities: list[str] | None = None) -> Loaded[Memory]:
-        """The memories ``list_memories`` returns, and the ones that failed to load."""
+        """The memories ``list_memories`` returns, and the ones that failed to load; a memory matched by ``entities``
+        only through its links is kept when one of them names a live entity, so a link to a deleted entity matches
+        nothing (a ``help:`` topic is a surface's, not the store's, and always counts as live)."""
         with one_upgrade_pass():
-            return await self._list_memories_rows(entities=entities)
+            rows, failed = await self._list_memories_rows(entities=entities)
+        if entities is None:
+            return rows, failed
+        wanted = set(entities)
+        live = {e for e in wanted if _catalog_entity(e) or await self.live_entity(e) is not None}
+        return [m for m in rows if wanted & set(m.entities) or live & set(m.link_entities)], failed
+
+    async def live_entity(self, canonical: str) -> tuple[str, str | None] | None:
+        """The kind and description of the ``<ds>[.<dataset>[.<leaf>]]`` or ``memory:<id>`` entity ``canonical``
+        names in this store; ``None`` when it names none. Looked up, never resolved."""
+        if canonical.startswith(_MEMORY_PREFIX):
+            row = await self._get_memory_row(canonical[len(_MEMORY_PREFIX):])
+            return None if row is None else ("memory", row.description)
+        segments = list(entity_segments(canonical) or ())
+        if not segments or len(segments) > 3 or segments[0] not in await self.list_datasources():
+            return None
+        ds, rest = segments[0], segments[1:]
+        if not rest:
+            config = await self.get_datasource(ds)
+            return "datasource", config.description if config is not None else None
+        dataset = await self.get_dataset_or_builtin(rest[0], data_source=ds)
+        if dataset is None:
+            return None
+        if len(rest) == 1:
+            return "dataset", dataset.description
+        for kind, member in (("field", dataset.get_field(rest[1])), ("metric", dataset.get_metric(rest[1])),
+                             ("aggregation", dataset.get_aggregation(rest[1]))):
+            if member is not None:
+                return kind, member.description
+        return None
 
     async def list_memories(
         self, *, entities: list[str] | None = None, failures: DocumentLoadFailures | None = None,
