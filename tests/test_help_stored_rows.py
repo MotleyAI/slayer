@@ -7,18 +7,23 @@ vocabulary (An old help reference resolves; Retired help topics leave a warm sto
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 
+from slayer.api.server import create_app
+from slayer.client.slayer_client import SlayerClient
 from slayer.embeddings.models import Embedding
 from slayer.help import builtin_catalog
 from slayer.memories.help_rows import without_help_rows
 from slayer.storage.base import StorageBackend
+from slayer.storage.yaml_storage import YAMLStorage
 from tests._cli_inprocess import run_cli_in_process
 from tests._deprecated_input_helpers import recorded
-from tests._help_fixtures import mcp_call, stub_embeddings, tail, topic, warehouse
+from tests._help_fixtures import host_catalog, mcp_call, stub_embeddings, tail, topic, warehouse
 from tests._read_only_storage_fixtures import changed, seed_store, snapshot, store_path, store_root, writable
 from tests._storage_upgrade_cli import upgrade
 
@@ -147,3 +152,60 @@ async def test_the_view_keeps_documents_that_fail_to_load(tmp_path: Path) -> Non
     (tmp_path / "semantic_models" / "warehouse" / "orders.dataset.yaml").write_text("name: orders\nfields: [unclosed\n")
     _, failed = await without_help_rows(storage).load_datasets(data_source="warehouse")
     assert [(e.kind, e.name) for e in failed] == [("semantic_model", "sales")]
+
+
+def _save_on(surface: str, storage: YAMLStorage, memory_id: str) -> str:
+    """``save_memory`` under ``memory_id`` on ``surface``; the reply, or the error text."""
+    args = {"learning": "Mine.", "linked_entities": ["warehouse.orders"], "id": memory_id}
+    if surface == "mcp":
+        return asyncio.run(mcp_call(storage, "save_memory", **args))
+    if surface == "rest":
+        with TestClient(create_app(storage=storage)) as client:
+            return str(client.post("/memories", json=args).json())
+    if surface == "cli":
+        result = run_cli_in_process(["memory", "--storage", storage.base_dir, "save", "--learning", "Mine.",
+                                     "--entities", "warehouse.orders", "--id", memory_id])
+        return result.stdout + result.stderr
+    try:
+        return str(asyncio.run(SlayerClient(storage=storage).save_memory(**args)))
+    except ValueError as exc:
+        return str(exc)
+
+
+class TestUnwritable:
+    @pytest.mark.parametrize("surface", ["mcp", "rest", "cli", "client"])
+    @pytest.mark.parametrize(("memory_id", "named"), [("help.time", "help:time"), ("help.formulas", "formulas")])
+    def test_a_help_row_id_cannot_be_written(self, tmp_path: Path, surface: str, memory_id: str, named: str) -> None:
+        storage = asyncio.run(warehouse(tmp_path))
+        reply = _save_on(surface, storage, memory_id)
+        assert "reserved until 3.0" in reply, reply
+        assert named in reply, reply
+        assert memory_id not in asyncio.run(storage._raw_memory_dicts())
+
+    async def test_another_help_id_stays_writable(self, tmp_path: Path) -> None:
+        storage = await warehouse(tmp_path)
+        await without_help_rows(storage).save_memory(id="help.mynotes", learning="Mine.", entities=[])
+        assert await without_help_rows(storage).get_memory_row("help.mynotes") is not None
+
+
+class TestViews:
+    async def test_views_hiding_different_rows_have_different_cache_identities(self, tmp_path: Path) -> None:
+        storage = await warehouse(tmp_path)
+        builtin = await without_help_rows(storage, catalog=CATALOG).cache_identity()
+        assert builtin != await without_help_rows(storage, catalog=host_catalog()).cache_identity()
+
+    async def test_a_view_for_another_catalog_hides_its_rows(self, tmp_path: Path) -> None:
+        storage = await warehouse(tmp_path)
+        await storage.save_memory(id="help.motley.x", learning="Old host row.", entities=[])
+        view = without_help_rows(without_help_rows(storage, catalog=CATALOG), catalog=host_catalog())
+        assert "help.motley.x" not in [m.id for m in await view.list_memories()]
+
+
+async def test_the_upgrade_respells_links_to_a_seeded_row(seeded: tuple[str, Path]) -> None:
+    kind, path = seeded
+    await writable(kind, path).save_memory(id="kb.linked", learning="See time.", entities=[
+        "memory:help.time", "warehouse.orders", "memory:help.joins", "warehouse.orders", "help:time"])
+    assert upgrade(str(path)).code == 0
+    linked = await writable(kind, path).get_memory_row("kb.linked")
+    assert linked is not None
+    assert linked.entities == ["warehouse.orders", "help:relationships", "warehouse.orders", "help:time"]

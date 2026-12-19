@@ -83,7 +83,7 @@ from slayer.osi.yaml_writer import dump_yaml
 from slayer.storage.yaml_storage import YAMLStorage
 from slayer.pg_facade.cli import add_pg_serve_subparser
 from slayer.pg_facade.server import run_pg_serve
-from slayer.memories.help_rows import stored_help_rows, without_help_rows
+from slayer.memories.help_rows import help_links, stored_help_rows, without_help_rows
 from slayer.search.service import SearchService, cypher_filter_deprecation
 from slayer.storage import migrations as _mig
 from slayer.storage.base import StorageBackend, default_storage_path, resolve_storage
@@ -1884,7 +1884,7 @@ def _run_storage_upgrade(args) -> None:
         retired = engine.run_sync(stored_help_rows(inner))
         report = engine.run_sync(upgrade_store(
             inner, data_source=args.data_source, dry_run=bool(args.dry_run), datasource_types=datasource_types,
-            client_source=engine.client_for, retired_memories=retired,
+            client_source=engine.client_for, retired_memories=retired, memory_links=help_links(),
             retired_reason="a help topic seeded by an earlier version; help is served from the help catalog",
         ))
     finally:
@@ -3429,7 +3429,7 @@ def _run_memory(args):
     if handler is None:
         _fail("usage: slayer memory {save,forget}")
     storage = _resolve_storage(args)
-    handler(args, MemoryService(storage=storage))
+    handler(args, MemoryService(storage=without_help_rows(storage)))
 
 
 if __name__ == "__main__":

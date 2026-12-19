@@ -136,9 +136,27 @@ async def _dataset_plan(storage: StorageBackend, *, data_source: str, name: str,
                           awaits_type=await _awaits_type(storage, data=raw, data_source=data_source))
 
 
-async def _memory_plan(storage: StorageBackend, *, memory_id: str, raw: dict[str, Any]) -> _Plan:
+async def _memory_plan(storage: StorageBackend, *, memory_id: str, raw: dict[str, Any],
+                       links: Mapping[str, str]) -> _Plan:
     plan = _Plan(kind="memory", data_source=None, name=memory_id, shown=memory_id, raw=raw)
-    return await _planned(plan, storage._upgraded_memory(memory_id=memory_id, data=copy.deepcopy(raw)))
+    return _relinked(await _planned(plan, storage._upgraded_memory(memory_id=memory_id, data=copy.deepcopy(raw))),
+                     links=links)
+
+
+def _relinked(plan: _Plan, *, links: Mapping[str, str]) -> _Plan:
+    """``plan`` with each of its memory's ``entities`` named in ``links`` respelled."""
+    data = plan.upgraded if plan.upgraded is not None else plan.raw
+    entities = data.get("entities")
+    if plan.refused is not None or not isinstance(entities, list) or not any(e in links for e in entities):
+        return plan
+    respelled: list[Any] = []
+    for entity in entities:
+        new = links.get(entity)
+        if new is None:
+            respelled.append(entity)
+        elif new not in entities and new not in respelled:  # one link per topic, other entries untouched
+            respelled.append(new)
+    return plan.model_copy(update={"upgraded": {**data, "entities": respelled}})
 
 
 async def _datasource_plan(storage: StorageBackend, *, name: str, raw: dict[str, Any]) -> _Plan:
@@ -403,10 +421,10 @@ def _diff(plan: _Plan) -> str:
                                         tofile=f"{plan.shown} (upgraded)"))
 
 
-async def _plans(storage: StorageBackend, *, data_source: str | None,
-                 skipped_memories: Collection[str] = ()) -> tuple[list[_Plan], list[DocumentOutcome]]:
-    """Every in-scope document but ``skipped_memories`` read first, then upgraded in memory; the unreadable ones as
-    outcomes."""
+async def _plans(storage: StorageBackend, *, data_source: str | None, skipped_memories: Collection[str] = (),
+                 memory_links: Mapping[str, str] | None = None) -> tuple[list[_Plan], list[DocumentOutcome]]:
+    """Every in-scope document but ``skipped_memories`` read first, then upgraded in memory, memory links respelled
+    per ``memory_links``; the unreadable ones as outcomes."""
     identities = await storage._list_all_dataset_identities()
     # A semantic-model document's datasets are its own; the document is reported whole.
     datasets = [(d, n) for d, n in identities
@@ -423,7 +441,7 @@ async def _plans(storage: StorageBackend, *, data_source: str | None,
                                               detail=await _unreadable(storage.get_dataset(n, data_source=d))))
         else:
             plans.append(await _dataset_plan(storage, data_source=d, name=n, raw=raw))
-    plans += [await _memory_plan(storage, memory_id=m, raw=raw) for m, raw in memories.items()]
+    plans += [await _memory_plan(storage, memory_id=m, raw=raw, links=memory_links or {}) for m, raw in memories.items()]
     plans += [await _datasource_plan(storage, name=n, raw=raw) for n, raw in datasources.items()]
     unreadable += await _unreadable_outcomes(storage, data_source=data_source, memories=memories,
                                              datasources=datasources)
@@ -459,10 +477,12 @@ async def upgrade_store(
     storage: StorageBackend, *, data_source: str | None = None, dry_run: bool = False,
     datasource_types: Mapping[str, str] | None = None, client_source: ClientSource | None = None,
     retired_memories: Collection[str] = (), retired_reason: str = "retired",
+    memory_links: Mapping[str, str] | None = None,
 ) -> StoreUpgradeReport:
     """Store every in-scope document the upgrade changes in the current format, in no particular order, each only if
-    unchanged since read; ``client_source`` refines documents below v8 against their live datasource. An unscoped
-    upgrade deletes the ``retired_memories`` and their embeddings, reported with ``retired_reason``."""
+    unchanged since read; ``client_source`` refines documents below v8 against their live datasource. Memory links
+    named in ``memory_links`` are respelled. An unscoped upgrade then deletes the ``retired_memories`` and their
+    embeddings, reported with ``retired_reason``."""
     retired = list(retired_memories) if data_source is None else []
     types_token = DATASOURCE_TYPES.set(dict(datasource_types or {}))
     client_token = CLIENT_SOURCE.set(client_source)
@@ -472,10 +492,12 @@ async def upgrade_store(
             ontologies = await _ontology_outcomes(storage, data_source=data_source, dry_run=dry_run)
             copied = ontologies + await _gated_outcomes(storage, data_source=data_source, dry_run=dry_run)
             baselines = await _baselines(storage, data_source=data_source, dry_run=dry_run)
+            plans, unreadable = await _plans(storage, data_source=data_source, skipped_memories=retired,
+                                             memory_links=memory_links)
+            written = [await _outcome(storage, plan, dry_run=dry_run) for plan in plans]
+            # After the writes: a deletion strips its row's links from every memory not yet respelled.
             deleted = [await _deleted_memory(storage, m, reason=retired_reason, dry_run=dry_run) for m in retired]
-            plans, outcomes = await _plans(storage, data_source=data_source, skipped_memories=retired)
-            outcomes = copied + deleted + outcomes
-            outcomes += [await _outcome(storage, plan, dry_run=dry_run) for plan in plans]
+            outcomes = copied + deleted + unreadable + written
             for baseline in baselines:
                 outcomes += await _into_documents(storage, baseline, dry_run=dry_run)
             outcomes += [await _semantic_model_outcome(storage, data_source=d, name=n, dry_run=dry_run)

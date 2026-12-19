@@ -257,22 +257,23 @@ class EmbeddingRetriever(Retriever):
             return RetrievalResult()
 
         warnings: list[str] = []
+        no_rows = (f"embedding channel skipped: no embedding rows for model {self._model_name!r}. Run `slayer ingest` "
+                   f"to populate.")
         help_items = [(c, corpus.canonical_to_text[c]) for c, k in corpus.canonical_to_kind.items() if k == HELP_KIND]
-        if help_items:
-            found, warnings = await help_vectors(
-                help_items, embedding_model=self._model_name, writable=self._storage.opened_read_only() is None)
-            vectors += [_Vector(canonical_id=c, kind=HELP_KIND, embedding=found[c]) for c, _ in help_items if c in found]
-        if not vectors:
-            return RetrievalResult(warnings=[*warnings,
-                f"embedding channel skipped: no embedding rows for model "
-                f"{self._model_name!r}. Run `slayer ingest` to populate.",
-            ])
+        if not vectors and not help_items:
+            return RetrievalResult(warnings=[no_rows])
 
         query_vec = await self.embed_question(question or "")
         if query_vec is None:
-            return RetrievalResult(warnings=[
-                *warnings, "embedding channel skipped: query embedding failed.",
-            ])
+            return RetrievalResult(warnings=["embedding channel skipped: query embedding failed."])
+        if help_items:
+            # Help vectors are sized to the query, so a stale cached one is embedded again.
+            found, warnings = await help_vectors(
+                help_items, embedding_model=self._model_name, writable=self._storage.opened_read_only() is None,
+                dimension=len(query_vec))
+            vectors += [_Vector(canonical_id=c, kind=HELP_KIND, embedding=found[c]) for c, _ in help_items if c in found]
+        if not vectors:
+            return RetrievalResult(warnings=[*warnings, no_rows])
         if len(vectors[0].embedding) != len(query_vec):
             return RetrievalResult(warnings=[
                 *warnings,
