@@ -24,7 +24,7 @@ from collections.abc import Awaitable, Callable, Generator, Hashable, Iterable, 
 from pydantic import BaseModel, ConfigDict
 from typing_extensions import deprecated
 
-from slayer.core.deprecation import outside_stacklevel
+from slayer.core.deprecation import deprecated_stored_upgrade, outside_stacklevel
 from slayer.core.enums import DataType, RESERVED_NAMES, TimeGranularity
 from slayer.core.granularity import granularity_key, resolve_granularity, unknown_granularity_message
 from slayer.core.stored_rewrites import collecting_rewrites
@@ -3096,9 +3096,13 @@ class StorageBackend(ABC):
             self._warn_upgrade_needed(StoredUpgradeNeededWarning(document_kind="semantic_model", data_source=data_source,
                                                                  name=name))
 
-    def _warn_upgrade_needed(self, payload: StoredUpgradeNeededWarning) -> None:
-        """One upgrade-needed warning per document per storage instance."""
-        if _mark_shown(self, "_upgrade_warned", (payload.document_kind, payload.data_source, payload.name)):
+    def _warn_upgrade_needed(self, payload: StoredUpgradeNeededWarning, *, pre_2_0: bool = False) -> None:
+        """One upgrade-needed warning per document per storage instance; a 3.0 deprecation for a ``pre_2_0`` form."""
+        if not _mark_shown(self, "_upgrade_warned", (payload.document_kind, payload.data_source, payload.name)):
+            return
+        if pre_2_0:
+            deprecated_stored_upgrade(payload, removal="3.0")
+        else:
             warnings.warn(SlayerStoredUpgradeNeededWarning(payload), stacklevel=outside_stacklevel())
 
     async def _cached_raw_dataset_dict(self, *, name: str, data_source: str) -> dict | None:
@@ -3304,7 +3308,7 @@ class StorageBackend(ABC):
                 warnings.warn(SlayerNameCollisionWarning(payload), stacklevel=2)
         if changes:
             self._warn_upgrade_needed(StoredUpgradeNeededWarning(
-                document_kind="dataset", data_source=data_source, name=name))
+                document_kind="dataset", data_source=data_source, name=name), pre_2_0=_mig.is_pre_2_0("SlayerModel", data))
         return dataset, changes
 
     async def _passed_dataset(self, *, name: str, data: Any, data_source: str) -> tuple[SlayerDataset, bool]:
@@ -3763,7 +3767,8 @@ class StorageBackend(ABC):
         """A stored datasource dict upgraded in memory and validated (env vars unresolved); never written back."""
         datasource, changes = await self._upgraded_datasource(name=name, data=data)
         if changes:
-            self._warn_upgrade_needed(StoredUpgradeNeededWarning(document_kind="datasource", name=name))
+            self._warn_upgrade_needed(StoredUpgradeNeededWarning(document_kind="datasource", name=name),
+                                      pre_2_0=_mig.is_pre_2_0("DatasourceConfig", data))
         return datasource
 
     async def _upgraded_datasource(self, *, name: str, data: Any) -> tuple[DatasourceConfig, bool]:
@@ -3935,9 +3940,11 @@ class StorageBackend(ABC):
     async def _memory_from_stored(self, *, memory_id: str, decode: Callable[[], Any]) -> Memory:
         """Decode, upgrade in memory and validate one stored memory inside its load boundary; never written back."""
         with stored_document_boundary(kind="memory", name=memory_id), one_upgrade_pass():
-            memory, changes = await self._upgraded_memory(memory_id=memory_id, data=decode())
+            data = decode()
+            memory, changes = await self._upgraded_memory(memory_id=memory_id, data=data)
         if changes:
-            self._warn_upgrade_needed(StoredUpgradeNeededWarning(document_kind="memory", name=memory_id))
+            self._warn_upgrade_needed(StoredUpgradeNeededWarning(document_kind="memory", name=memory_id),
+                                      pre_2_0=_mig.is_pre_2_0("Memory", data))
         return memory
 
     async def _upgraded_memory(self, *, memory_id: str, data: Any) -> tuple[Memory, bool]:

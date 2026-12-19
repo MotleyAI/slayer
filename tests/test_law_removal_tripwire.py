@@ -233,7 +233,8 @@ def test_at_3_0_the_tripwire_names_the_pre_2_0_stored_upgrade_paths(monkeypatch:
     """Spec scenario: The pre-2.0 stored upgrade paths are marked sites (and no storage site of a 2.x form)."""
     named = _named_at("3.0.0", monkeypatch)
     assert set(STORED_UPGRADE_PATHS) <= named
-    assert {f for f in named if f is not None and f[0].startswith("slayer/storage/")} == set(STORED_UPGRADE_PATHS)
+    assert {f for f in named if f is not None and f[0].startswith("slayer/storage/")
+            and not f[1].startswith("slayer.")} == set(STORED_UPGRADE_PATHS)
 
 
 def test_storage_code_emits_deprecations_only_through_the_helpers() -> None:

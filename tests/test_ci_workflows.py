@@ -517,7 +517,7 @@ def test_the_push_guard_survives_a_failed_tiers_job(job_id: str) -> None:
 
 def test_a_skipped_bigquery_gate_skips_the_example() -> None:
     job = load("ci.yml")["jobs"]["bigquery-example"]
-    assert needs(job) == ["bigquery-gate"]
+    assert set(needs(job)) == {"bigquery-gate", "bigquery-tested-tree"}
     assert not any(term in condition(job) for term in STATUS_FUNCTIONS)
 
 

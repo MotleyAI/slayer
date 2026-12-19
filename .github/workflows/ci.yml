@@ -22,11 +22,10 @@ concurrency:
 
 jobs:
   # Full basedpyright check against the committed ratchet baseline; parallel, as it needs ~3 GB.
-  # Push guard (also on lint and bigquery-gate): always on a PR; on a push only for an unrecorded tree, or when tiers
-  # failed.
+  # Skips a tree with its own record (ci-type-check), on a PR as on a push; runs when tiers failed.
   type-check:
     needs: tiers
-    if: ${{ !cancelled() && (github.event_name == 'pull_request' || needs.tiers.outputs.recorded != 'true') }}
+    if: ${{ !cancelled() && needs.tiers.outputs.type-check-recorded != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -39,9 +38,10 @@ jobs:
       - name: Type-check (no new errors vs .basedpyright/baseline.json)
         run: poetry run basedpyright
 
+  # Skips a tree with its own record (ci-lint: the whole tree, and on a PR the merge bases with 1.x).
   lint:
     needs: tiers
-    if: ${{ !cancelled() && (github.event_name == 'pull_request' || needs.tiers.outputs.recorded != 'true') }}
+    if: ${{ !cancelled() && needs.tiers.outputs.lint-recorded != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -88,10 +88,15 @@ jobs:
       record-light: ${{ steps.tiers.outputs.record-light }}
       key: ${{ steps.tiers.outputs.key }}
       key-py314: ${{ steps.tiers.outputs.key-py314 }}
+      key-lint: ${{ steps.tiers.outputs.key-lint }}
+      lint-recorded: ${{ steps.tiers.outputs.lint-recorded }}
+      key-type-check: ${{ steps.tiers.outputs.key-type-check }}
+      type-check-recorded: ${{ steps.tiers.outputs.type-check-recorded }}
     steps:
       - uses: actions/checkout@v4
         with:
-          # The fast set diffs the merge commit against its first parent; the archive rule walks the PR's history.
+          # The fast set diffs the merge commit against its first parent; the archive rule walks the PR's history;
+          # the lint key reads the merge bases with 1.x.
           fetch-depth: 0
 
       - name: Decide the tiers
@@ -212,7 +217,7 @@ jobs:
           exit "$rc"
 
   # Marks this tree as having passed the full tier, so later runs of it (this PR's archive push, the push to main)
-  # skip the tiers and the push-guarded jobs. Only a complete pass from this repository's branches records: a full
+  # skip the tiers and bigquery-gate. Only a complete pass from this repository's branches records: a full
   # pass, or a light pass over a recorded base tree.
   record-tested-tree:
     needs: [tiers, full-tier, full-tier-py314, fast-tier]
@@ -249,6 +254,39 @@ jobs:
       - uses: ./.github/actions/record-tested-tree
         with:
           key: ${{ needs.tiers.outputs.key-py314 }}
+
+  # lint's and type-check's own records: a later run of this tree skips the job.
+  record-lint:
+    needs: [tiers, lint]
+    if: >-
+      !cancelled() && needs.tiers.result == 'success' && needs.lint.result == 'success'
+      && needs.tiers.outputs.key-lint != ''
+      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/actions
+
+      - uses: ./.github/actions/record-tested-tree
+        with:
+          key: ${{ needs.tiers.outputs.key-lint }}
+
+  record-type-check:
+    needs: [tiers, type-check]
+    if: >-
+      !cancelled() && needs.tiers.result == 'success' && needs.type-check.result == 'success'
+      && needs.tiers.outputs.key-type-check != ''
+      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/actions
+
+      - uses: ./.github/actions/record-tested-tree
+        with:
+          key: ${{ needs.tiers.outputs.key-type-check }}
 
   # The required check on main: passes only when this tree passed the full tier, recorded or in this run, or the light
   # tier in this run. It always runs, since GitHub counts a skipped required check as passed.
@@ -295,14 +333,26 @@ jobs:
       workflow: ci.yml
       jobs: bigquery-example
 
+  # On a PR, BigQuery also skips a tree it already passed (tier bigquery-example).
+  bigquery-tested-tree:
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/tested-tree-gate.yml
+    with:
+      tier: bigquery-example
+      python-version: "3.11"
+
   bigquery-example:
-    needs: bigquery-gate
+    needs: [bigquery-gate, bigquery-tested-tree]
     # Skip on forked-PR runs where the GCP secrets aren't available — the job
     # would fail otherwise and we'd rather not nag external contributors.
     # BigQuery bills per query, so bigquery-gate also limits which PR pushes run it.
     if: >-
       ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-      && needs.bigquery-gate.outputs.run == 'true' }}
+      && needs.bigquery-gate.result == 'success' && needs.bigquery-gate.outputs.run == 'true'
+      && (github.event_name != 'pull_request'
+      || (needs.bigquery-tested-tree.result == 'success' && needs.bigquery-tested-tree.outputs.run == 'true')) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -379,5 +429,21 @@ jobs:
             kill "$SLAYER_PID" 2>/dev/null || true
           fi
           rm -f "$RUNNER_TEMP/sa-key.json"
+
+  record-bigquery:
+    needs: [bigquery-tested-tree, bigquery-example]
+    if: >-
+      !cancelled() && needs.bigquery-tested-tree.result == 'success' && needs.bigquery-example.result == 'success'
+      && needs.bigquery-tested-tree.outputs.key != ''
+      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/actions
+
+      - uses: ./.github/actions/record-tested-tree
+        with:
+          key: ${{ needs.bigquery-tested-tree.outputs.key }}
 
   # The live Snowflake suite lives in integration-snowflake.yml (path-gated: Snowflake bills per query).

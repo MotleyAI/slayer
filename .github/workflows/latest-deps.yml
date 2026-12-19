@@ -36,11 +36,24 @@ jobs:
       - id: check
         run: python3 -m scripts.expensive_ci_gate deps --also .github/workflows/latest-deps.yml
 
+  # On a PR, skips a tree this workflow already passed; it reads input outside the tree, so other runs never skip.
+  tested-tree:
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/tested-tree-gate.yml
+    with:
+      tier: latest-deps.yml
+      python-version: "3.11"
+
   # What a fresh `pip install motley-slayer[all]` resolves: every dependency at its newest allowed
   # version, in a clean venv with no lockfile.
   unit-test-latest-deps:
-    needs: deps-changed
-    if: needs.deps-changed.outputs.run == 'true'
+    needs: [deps-changed, tested-tree]
+    if: >-
+      needs.deps-changed.outputs.run == 'true'
+      && (github.event_name != 'pull_request'
+      || (needs.tested-tree.result == 'success' && needs.tested-tree.outputs.run == 'true'))
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -134,3 +147,19 @@ jobs:
           path: ${{ runner.temp }}/hang-reports
           if-no-files-found: ignore
           retention-days: 14
+
+  record-tested-tree:
+    needs: [tested-tree, unit-test-latest-deps]
+    if: >-
+      !cancelled() && needs.tested-tree.result == 'success' && needs.unit-test-latest-deps.result == 'success'
+      && needs.tested-tree.outputs.key != ''
+      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/actions
+
+      - uses: ./.github/actions/record-tested-tree
+        with:
+          key: ${{ needs.tested-tree.outputs.key }}

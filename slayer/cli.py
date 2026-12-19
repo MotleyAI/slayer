@@ -26,7 +26,13 @@ from slayer import usage_reporting
 from slayer import otel
 from slayer.async_utils import run_sync
 from slayer.core.enums import Conformance, ResultBinding
-from slayer.core.deprecation import DeprecatedInputFutureWarning, deprecated_input, deprecations_on_one_line, unshown
+from slayer.core.deprecation import (
+    DeprecatedInputFutureWarning,
+    deprecated_input,
+    deprecations_ignored,
+    deprecations_on_one_line,
+    unshown,
+)
 from slayer.core.document_text import parse_document_text
 from slayer.core.errors import OssieQueryError, SlayerError
 from slayer.core.models import DatasourceConfig, SlayerDataset
@@ -1878,17 +1884,18 @@ def _datasource_types(values: list[str]) -> dict[str, str]:
 def _run_storage_upgrade(args) -> None:
     """Store every in-scope document in the current format; exit 1 when one is left behind."""
     datasource_types = _datasource_types(args.datasource_types)
-    inner = _resolve_storage(args)
-    engine = SlayerQueryEngine(storage=inner)
-    try:
-        retired = engine.run_sync(stored_help_rows(inner))
-        report = engine.run_sync(upgrade_store(
-            inner, data_source=args.data_source, dry_run=bool(args.dry_run), datasource_types=datasource_types,
-            client_source=engine.client_for, retired_memories=retired, memory_links=help_links(),
-            retired_reason="a help topic seeded by an earlier version; help is served from the help catalog",
-        ))
-    finally:
-        engine.close()
+    with deprecations_ignored():  # opening the store performs its pre-2.0 moves
+        inner = _resolve_storage(args)
+        engine = SlayerQueryEngine(storage=inner)
+        try:
+            retired = engine.run_sync(stored_help_rows(inner))
+            report = engine.run_sync(upgrade_store(
+                inner, data_source=args.data_source, dry_run=bool(args.dry_run), datasource_types=datasource_types,
+                client_source=engine.client_for, retired_memories=retired, memory_links=help_links(),
+                retired_reason="a help topic seeded by an earlier version; help is served from the help catalog",
+            ))
+        finally:
+            engine.close()
     for outcome in report.outcomes:
         print(outcome.line())
     if not report.complete:

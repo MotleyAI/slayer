@@ -27,6 +27,7 @@ import os
 
 from sqlglot import exp
 
+from slayer.core.deprecation import outside_stacklevel, warn_deprecated
 from slayer.embeddings.models import Embedding
 from slayer.storage.ossie_vocabulary_migration import ENTITY_KINDS
 from slayer.storage.sqlite_conn import transaction
@@ -41,6 +42,7 @@ class SidecarEmbeddingStore:
     def __init__(self, db_path: str, *, read_only: bool = False) -> None:
         self.db_path = db_path
         self._read_only = read_only
+        self._v1_warned = False
         if not read_only:
             self._init_db()
 
@@ -74,10 +76,22 @@ class SidecarEmbeddingStore:
                 "CREATE INDEX IF NOT EXISTS idx_embeddings_model "
                 "ON embeddings(embedding_model_name)"
             )
-            conn.executemany(  # pre-2.0 row kinds; the sidecar carries no version
+            converted = conn.executemany(  # pre-2.0 row kinds; the sidecar carries no version
                 "UPDATE embeddings SET entity_kind = ? WHERE entity_kind = ?",
                 [(new, old) for old, new in ENTITY_KINDS.items()],
-            )
+            ).rowcount
+        if converted and converted > 0:
+            self._warn_v1_converted()
+
+    def _warn_v1_converted(self) -> None:
+        """One deprecation per store open for reading version-1 embeddings."""
+        if not self._v1_warned:
+            self._v1_warned = True
+            warn_deprecated(
+                f"embeddings in {self.db_path!r} are stored at version 1 (pre-2.0 entity kinds), converted when read; "
+                f"this conversion is deprecated and removed in SLayer 3.0: "
+                f"upgrade older stores with `slayer storage upgrade`",
+                removal="3.0", stacklevel=outside_stacklevel())
 
     # ------------------------------------------------------------------
     # Sync core
@@ -94,12 +108,13 @@ class SidecarEmbeddingStore:
             row.created_at.isoformat(),
         )
 
-    @staticmethod
-    def _row_from_db(raw: tuple[str, str, str, str, str, str]) -> Embedding:
+    def _row_from_db(self, raw: tuple[str, str, str, str, str, str]) -> Embedding:
+        if raw[2] in ENTITY_KINDS:  # a read-only store keeps pre-2.0 kinds
+            self._warn_v1_converted()
         return Embedding.model_validate({
             "canonical_id": raw[0],
             "embedding_model_name": raw[1],
-            "entity_kind": ENTITY_KINDS.get(raw[2], raw[2]),  # a read-only store keeps pre-2.0 kinds
+            "entity_kind": ENTITY_KINDS.get(raw[2], raw[2]),
             "content_hash": raw[3],
             "embedding": json.loads(raw[4]),
             "created_at": raw[5],

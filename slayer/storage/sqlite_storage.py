@@ -18,6 +18,7 @@ from typing import Any
 
 from sqlglot import exp
 
+from slayer.core.deprecation import outside_stacklevel, warn_deprecated
 from slayer.core.errors import ReadOnlyOpenError, StoredDocumentLoadError, upgrade_needed
 from slayer.core.models import DatasourceConfig, SlayerDataset
 from slayer.core.query import SlayerQuery
@@ -221,7 +222,12 @@ class SQLiteStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
             self._embeddings_store = SidecarEmbeddingStore(db_path=db_path, read_only=True)
             return
         # Idempotent: rebuilds a v3 ``models`` table if needed; no-op on v4.
-        migrate_sqlite_schema(db_path)
+        if migrate_sqlite_schema(db_path):
+            warn_deprecated(
+                f"SQLite store {db_path!r} had its models table in the pre-v4 schema, rebuilt on open; "
+                f"rebuilding a pre-2.0 store on open is deprecated and removed in SLayer 3.0: "
+                f"upgrade older stores with `slayer storage upgrade`",
+                removal="3.0", stacklevel=outside_stacklevel())
         self._migrate_memories_to_text_pk()
         self._init_db()
         # The embeddings sidecar owns its own table
@@ -298,6 +304,11 @@ class SQLiteStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
                 ])
             script_parts.append("COMMIT;")
             conn.executescript("\n".join(script_parts))
+        warn_deprecated(
+            f"SQLite store {self.db_path!r} had memories tables with integer ids, rebuilt on open; "
+            f"rebuilding a pre-2.0 store on open is deprecated and removed in SLayer 3.0: "
+            f"upgrade older stores with `slayer storage upgrade`",
+            removal="3.0", stacklevel=outside_stacklevel())
 
     @staticmethod
     def _memories_needs_text_pk(conn: sqlite3.Connection) -> bool:

@@ -173,7 +173,7 @@ def test_a_pre_2_0_store_opening_move_warns_once(tmp_path: Path, move: ps.Openin
     assert move.done(tmp_path)
     [warning] = ps.future_warnings(record)
     assert "SLayer 3.0" in str(warning.message)
-    assert warning.filename == __file__
+    assert warning.filename == ps.__file__
     with recorded() as again:
         ps.open_store(tmp_path, backend=move.backend)
     assert ps.future_warnings(again) == []
