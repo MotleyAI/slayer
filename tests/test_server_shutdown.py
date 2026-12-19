@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import shutil
 import signal
 import subprocess
@@ -17,8 +16,6 @@ import psycopg2
 import pytest
 
 from slayer import cli as slayer_cli
-from slayer.memories.help_seed import seed_help_memories
-from slayer.storage.yaml_storage import YAMLStorage
 from slayer.usage_reporting.recorder import NOTICE
 from tests._checked_setup import checked_setup
 from tests._usage_reporting_helpers import (
@@ -102,11 +99,10 @@ def quiet(usage_reporting_env) -> dict[str, str]:
 
 @pytest.fixture(scope="module")
 def seeded_template(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """``build_storage`` with the help memories seeded, built once per module."""
+    """``build_storage``, built once per module."""
     root = tmp_path_factory.mktemp("seeded_store")
     with checked_setup():
-        store = build_storage(root)
-        asyncio.run(seed_help_memories(storage=YAMLStorage(base_dir=store)))
+        build_storage(root)
     return root
 
 

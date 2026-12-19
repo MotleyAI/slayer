@@ -64,7 +64,6 @@ from slayer.core.vocabulary import DATASET_KEYS, Spellings, converted_document, 
 from slayer.core.warnings import (
     DeprecatedInputWarning, IgnoredArgumentWarning, ResponseTruncationWarning, SlayerWarning,
 )
-from slayer import async_utils
 from slayer.live_schema import ingestion as engine_ingestion
 from slayer.live_schema.ingestion import (
     _empty_ingest_message as _shared_empty_ingest_message,
@@ -84,7 +83,8 @@ from slayer.search.service import handle_edit_refresh
 from slayer.engine.query_engine import ClientFactory, SaveWarningProvider, SlayerQueryEngine, SlayerResponse
 from slayer.engine.response_meta import FieldMetadata, ResponseAttributes
 from slayer.database.client import SqlClient, SqlClientError
-from slayer.memories.help_seed import seed_help_memories, with_bundled_help
+from slayer.help import HelpCatalog, default_catalog
+from slayer.memories.help_rows import without_help_rows
 from slayer.ontology.documents import content_text, document_name
 from slayer.inspect.dataset_render import (  # noqa: F401 — re-exported for backward-compat (tests + other modules import these names from slayer.mcp.server)
     _build_sample_query_args,
@@ -167,7 +167,7 @@ SERVER_DESCRIPTION_READ_ONLY = (
 )
 _INSTRUCTIONS_BODY = """SLayer is a semantic layer for querying databases: describe the data you want (metrics, dimensions, filters) and SLayer writes the SQL, joins included.
 ONE QUESTION = ONE QUERY. Build the whole answer in a single `query` call. Do NOT split it into several queries, do NOT combine or recompute query results yourself (by hand or in Python), and do NOT add stages for what one stage can do. One SLayer query computes all of these together: totals at any coarser grain and shares of them, ranks and top N per group, period-over-period changes, running totals, trailing windows, aggregates of aggregates, and aggregates over several joined datasets. Each aggregate runs over its own dataset's rows, so one query NEVER fans out or double counts. Explore the data first if you need to; then write the one query.
-The query syntax is in the descriptions of the query tool's input fields. Overview: inspect(reference='memory:help.intro', entity_type='memory'). Full reference: inspect(reference=['memory:help.aggregations', 'memory:help.transforms', 'memory:help.time', 'memory:help.relationships', 'memory:help.queries'], entity_type='memory').
+The query syntax is in the descriptions of the query tool's input fields. Overview: inspect(reference='help:intro', entity_type='help'). Full reference: inspect(reference=['help:aggregations', 'help:transforms', 'help:time', 'help:relationships', 'help:queries'], entity_type='help').
 Typical workflow: search(question='...') → inspect the dataset → query."""
 SERVER_INSTRUCTIONS = _INSTRUCTIONS_BODY + """
 To connect a new database: create_datasource → describe_datasource (verify + list tables) → ingest_datasource → datasets_summary."""
@@ -832,30 +832,22 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
     save_warning_providers: Sequence[SaveWarningProvider] = (),
     _seed_help: bool = True,
     read_only_storage: bool = False,
+    help_catalog: HelpCatalog | None = None,
 ):
-    """``read_only_storage`` lists only the read-only tools, names no other in what it tells agents, and reads the
-    bundled help topics."""
+    """``read_only_storage`` lists only the read-only tools and names no other in what it tells agents.
+    ``help_catalog`` (default: the process default) serves the help topics; ``_seed_help`` is ignored."""
+    del _seed_help
     if read_only_storage and (ingest_on_startup or demo_setup is not None):
         raise ValueError("read_only_storage cannot be combined with a startup demo or ingest, which write to the store.")
     instructions = SERVER_INSTRUCTIONS_READ_ONLY if read_only_storage else SERVER_INSTRUCTIONS
     _check_budget(what="MCP server instructions", text=instructions)
     if read_only_storage:
         check_opened_read_only(storage)
-        storage = with_bundled_help(storage)
+    if isinstance(storage, StorageBackend):
+        storage = without_help_rows(storage, catalog=help_catalog or default_catalog())
     # Built first: an invalid SLAYER_NOW must fail before any side effect.
     engine = SlayerQueryEngine(storage=storage, client_factory=client_factory)
     engine.save_warning_providers.extend(save_warning_providers)
-    # Seed conceptual-help memories (idempotent; _seed_help=False when
-    # create_app already seeds). Best-effort — never abort the build on a
-    # seed failure, and skip for metadata-only (non-StorageBackend) builds.
-    if _seed_help and not read_only_storage and isinstance(storage, StorageBackend):
-        try:
-            # Via the modules so tests can monkeypatch both seams.
-            async_utils.run_sync(seed_help_memories(storage=storage))
-        except Exception as exc:  # noqa: BLE001 — seeding must not abort the build
-            logger.warning(
-                "SLayer help-memory seeding skipped: %s", exc, exc_info=True
-            )
 
     raw_storage = storage
 
@@ -903,7 +895,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         query: Annotated[QueryArgument | SkipJsonSchema[None], Field(
             description="A query object, a list of query objects (stages), or a saved query-backed dataset's name.",
         )] = None,
-        sql: Annotated[str | None, Field(description="A SLayer SQL statement instead of `query`: memory:help.sql.")] = None,
+        sql: Annotated[str | None, Field(description="A SLayer SQL statement instead of `query`: help:sql.")] = None,
         variables: Annotated[dict[str, Any] | None, Field(
             description=(
                 "Values for {placeholder}s in conditions, expressions, date_range bounds and dataset SQL; "
@@ -938,9 +930,9 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         - aggregate fields of joined datasets over their own rows, without double counting;
         - nest aggregates (the average of per-city totals) and chain stages.
 
-        The syntax is in the descriptions of the query object's fields: metrics, filters, order, time_dimensions[].date_range, population and dimensions. Full reference: inspect(reference=["memory:help.aggregations", "memory:help.transforms", "memory:help.time", "memory:help.relationships", "memory:help.queries"], entity_type="memory").
+        The syntax is in the descriptions of the query object's fields: metrics, filters, order, time_dimensions[].date_range, population and dimensions. Full reference: inspect(reference=["help:aggregations", "help:transforms", "help:time", "help:relationships", "help:queries"], entity_type="help").
 
-        `query` is a query object, a list of them (stages: all but the last carry a name; later stages use earlier ones as population), or a saved query-backed dataset's name (optionally with `refine`). Or pass a SLayer SQL statement as `sql` instead: memory:help.sql.
+        `query` is a query object, a list of them (stages: all but the last carry a name; later stages use earlier ones as population), or a saved query-backed dataset's name (optionally with `refine`). Or pass a SLayer SQL statement as `sql` instead: help:sql.
 
         First inspect the dataset and search for saved learnings. Then run the final query and check the row count, each aggregate's scope, NULLs and the sort. Without a `limit`, responses stop at 20 rows.
         """
@@ -1086,8 +1078,8 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
     async def inspect(
         entity_type: Annotated[str, Field(
             description=(
-                "Required: datasource, dataset, field, metric, aggregation, memory, semantic_model, ontology or "
-                "ontology_mapping (<datasource>.<name>). Asserts the "
+                "Required: datasource, dataset, field, metric, aggregation, memory, semantic_model, ontology, "
+                "ontology_mapping (<datasource>.<name>) or help. Asserts the "
                 "resolved kind and disambiguates a name shared by, e.g., a field and an aggregation."
             ),
         )],
@@ -1095,13 +1087,13 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             description=(
                 "One reference, a list of same-kind references (batch), or omitted for the collection. "
                 "Canonical (mydb, mydb.orders, mydb.orders.amount), a bare name, a relationship path "
-                "(orders.customers.region), or memory:<id>."
+                "(orders.customers.region), memory:<id>, or help:<topic>."
             ),
         )] = None,
         compact: Annotated[bool, Field(
             description=(
                 "Default true: the description only for field / metric / aggregation / datasource / "
-                "memory (never shortens a help.* topic), a schema skeleton without "
+                "memory (a help topic is always whole), a schema skeleton without "
                 "database calls for a dataset. False: the full render."
             ),
         )] = True,
@@ -1122,11 +1114,11 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
 
         Before using a field as a filter, projection, group-by or relationship key, inspect it with compact=false and read its Description (the author's intent) and Sample values (stored literal forms; a top-N sample). Build text conditions from these, never from a guessed spelling, and never pick a field by its name alone.
 
-        Collection: omit `reference` with entity_type "dataset" (every dataset, grouped by datasource) or "datasource".
+        Collection: omit `reference` with entity_type "dataset" (every dataset, grouped by datasource), "datasource" or "help" (every help topic).
         Batch: a list of same-kind references returns one block per id in input order (a JSON array in json); a bad id does not sink the batch.
-        Help: reference "memory:help.intro" (entity_type "memory") for the overview; batch several help topics in one call.
+        Help: reference "help:intro" (entity_type "help") for the overview; batch several help topics in one call.
         """
-        return await InspectService(storage=storage, engine=engine).inspect(
+        return await InspectService(storage=storage, engine=engine, help_catalog=help_catalog).inspect(
             reference=reference,
             entity_type=entity_type,
             compact=compact,
@@ -1200,7 +1192,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
 
         Example: create_dataset(name="orders", source="public.orders", data_source="mydb", primary_key=["id"], fields=[{"name": "id", "datatype": "Integer"}, {"name": "amount", "datatype": "Float"}], metrics=[{"name": "aov", "expression": "sum(amount) / count(*)"}])
 
-        A custom aggregation named sum_sq is called like a built-in: sum_sq(field). Authoring guide: inspect(reference="memory:help.datasets", entity_type="memory").
+        A custom aggregation named sum_sq is called like a built-in: sum_sq(field). Authoring guide: inspect(reference="help:datasets", entity_type="help").
         """
         notes: list[SlayerWarning] = []
         given_source = old_source()
@@ -2412,7 +2404,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
 
     # Unified Memory surface
 
-    memory_service = MemoryService(storage=storage)
+    memory_service = MemoryService(storage=storage, help_catalog=help_catalog)
 
     def _format_resolution_error(exc: Exception) -> str:
         """Convert a typed resolution / not-found / ambiguous error into
@@ -2478,7 +2470,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
 
     # Semantic search. Pass the engine so the search service's post-fusion
     # field-hit hook can auto-refresh stale categorical fields.
-    search_service = SearchService(storage=storage, engine=engine)
+    search_service = SearchService(storage=storage, engine=engine, help_catalog=help_catalog)
 
     @tool(title="Search memories and entities", hints=reads_db)
     async def search(
@@ -2495,14 +2487,11 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         )] = None,
         datasource: Annotated[str | None, Field(description="Restrict every hit to this datasource.")] = None,
         max_results: Annotated[int, Field(description="Maximum hits returned (default 10).")] = 10,
-        cypher_filter: Annotated[str | None, Field(
-            description=(
-                "openCypher MATCH ... RETURN <node>.id AS id pre-filtering hits to the returned ids, e.g. "
-                "MATCH (n:DatasetField) RETURN n.id AS id to spend max_results on fields only. Labels: "
-                "Memory, Datasource, Dataset, DatasetField, Metric, Aggregation; without the "
-                "advanced_search extra only such label filters work."
-            ),
+        kinds: Annotated[list[str] | None, Field(
+            description=("Return only hits of these kinds: datasource, dataset, field, metric, aggregation, "
+                         "semantic_model, memory, help. Default: every kind but help."),
         )] = None,
+        cypher_filter: Annotated[str | None, Field(description="Deprecated: use kinds.")] = None,
         compact: Annotated[bool, Field(
             description="Default true: one-line hits. False returns full renders; avoid it for broad searches.",
         )] = True,
@@ -2511,7 +2500,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
 
         Call it before `query` to surface notes and example queries saved against the entities you plan to use. Discovery, not detail: hits are one-line descriptions; read the ones you need with `inspect`, batching same-kind ids in one call.
 
-        Hits from all channels are fused into one ranked list. With no input it returns the newest memories, with a warning.
+        Hits from all channels are fused into one ranked list; `kinds` keeps only some kinds. Help topics are searched only when `kinds` includes "help"; list them with inspect(entity_type="help"). With no input it returns the newest memories, with a warning.
         """
         try:
             response = await search_service.search(
@@ -2521,6 +2510,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
                 datasource=datasource,
                 max_results=max_results,
                 cypher_filter=cypher_filter,
+                kinds=kinds,
                 compact=compact,
             )
         except (SlayerError, ValueError) as exc:

@@ -6,10 +6,12 @@ import contextlib
 import copy
 import json
 import os
+import re
 import signal
 import sys
 import tempfile
 import threading
+import warnings
 from collections.abc import Callable, Coroutine, Sequence
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
@@ -25,7 +27,7 @@ from slayer import otel
 from slayer.async_utils import run_sync
 from slayer.api.query_runner import run_statement
 from slayer.core.enums import Conformance, ResultBinding
-from slayer.core.deprecation import deprecations_on_one_line, unshown
+from slayer.core.deprecation import DeprecatedInputFutureWarning, deprecated_input, deprecations_on_one_line, unshown
 from slayer.core.document_text import parse_document_text
 from slayer.core.errors import OssieQueryError, SlayerError
 from slayer.core.models import DatasourceConfig, SlayerDataset
@@ -83,8 +85,8 @@ from slayer.osi.yaml_writer import dump_yaml
 from slayer.storage.yaml_storage import YAMLStorage
 from slayer.pg_facade.cli import add_pg_serve_subparser
 from slayer.pg_facade.server import run_pg_serve
-from slayer.memories.help_seed import seed_help_memories
-from slayer.search.service import SearchService
+from slayer.memories.help_rows import help_links, stored_help_rows, without_help_rows
+from slayer.search.service import SearchService, cypher_filter_deprecation
 from slayer.storage import migrations as _mig
 from slayer.storage.base import StorageBackend, default_storage_path, resolve_storage
 from slayer.storage.document_loading import DocumentLoadFailures
@@ -592,9 +594,10 @@ common workflows:
   slayer ingest --datasource my_pg --storage slayer.db
 
 conceptual help:
-  # SLayer's concepts ship as help memories — read them with inspect:
-  slayer inspect memory:help.intro --type memory
-  slayer search --question "how do transforms work"
+  # SLayer's concepts ship as help topics — list and read them with inspect:
+  slayer inspect --type help
+  slayer inspect help:intro --type help
+  slayer search --question "how do transforms work" --kind help
 
 docs: https://docs.motley.ai/slayer/
 """,
@@ -1469,7 +1472,7 @@ examples:
         dest="entity_type",
         choices=[
             "datasource", "dataset", "field", "metric", "aggregation",
-            "memory", "semantic_model", "ontology", "ontology_mapping",
+            "memory", "semantic_model", "ontology", "ontology_mapping", "help",
         ],
         help="Required. The entity kind to inspect.",
     )
@@ -1573,17 +1576,20 @@ examples:
         help="Maximum total number of hits to return (default 10).",
     )
     search_parser.add_argument(
+        "--kind",
+        action="append",
+        default=None,
+        dest="kinds",
+        help=(
+            "Return only hits of this kind (repeatable): datasource, dataset, field, metric, aggregation, "
+            "semantic_model, memory, help. Default: every kind but help."
+        ),
+    )
+    search_parser.add_argument(
         "--cypher-filter",
         default=None,
         dest="cypher_filter",
-        help=(
-            "openCypher MATCH query returning '… AS id' to pre-filter all "
-            "channels to matching canonical IDs. When advanced_search is not "
-            "installed, only simple MATCH (n:Label1:Label2) RETURN n.id AS id "
-            "patterns are supported as a kind filter (multi-label uses union "
-            "semantics; allowed labels: Memory, Datasource, Dataset, Field, "
-            "Metric, Aggregation)."
-        ),
+        help="Deprecated: use --kind.",
     )
     search_parser.add_argument(
         "--format",
@@ -1605,9 +1611,7 @@ examples:
         ),
     )
 
-    # The standalone `slayer help` subcommand is removed. SLayer's
-    # concepts ship as help memories — read them with
-    # `slayer inspect memory:help.intro --type memory` (see the epilog above).
+    # No `slayer help` subcommand: read the help topics with `slayer inspect --type help` (see the epilog above).
 
     # ── usage reporting ─────────────────────────────────────────────────────
     usage_reporting_parser = subparsers.add_parser(
@@ -1724,10 +1728,7 @@ def _dispatch(parser: argparse.ArgumentParser, args) -> None:  # NOSONAR(S3776) 
 
 def _run_inspect(*, args, storage) -> None:
     """Run ``slayer inspect`` — a single-entity point-lookup."""
-    # Ensure the help.* memories exist so `inspect memory:help.intro`
-    # works on a fresh store (idempotent / warm no-op).
-    run_sync(seed_help_memories(storage=storage))
-    engine = SlayerQueryEngine(storage=storage)
+    engine = SlayerQueryEngine(storage=without_help_rows(storage))
     service = InspectService(storage=engine.storage, engine=engine)
     # argparse ``nargs="*"`` always yields a list; map zero positionals to
     # ``None`` (the collection sentinel) and a single positional back
@@ -1857,20 +1858,29 @@ def _run_search(args) -> None:
 
 
 def _run_search_query(args, storage) -> None:
-    """Call the SearchService and emit JSON or pretty text."""
-    # Seed help.* memories so concept searches surface them on a fresh store.
-    run_sync(seed_help_memories(storage=storage))
-    service = SearchService(storage=storage)
+    """Call the SearchService and emit JSON or pretty text; ``--cypher-filter`` is reported once, as a flag."""
+    service = SearchService(storage=without_help_rows(storage))
     query_input = _load_query_arg(args.query) if args.query else None
-    response = run_sync(service.search(
+    search = service.search(
         entities=args.entities,
         query=query_input,
         question=args.question,
         datasource=args.datasource,
         max_results=args.max_results,
         cypher_filter=args.cypher_filter,
+        kinds=getattr(args, "kinds", None),
         compact=not getattr(args, "verbose", False),
-    ))
+    )
+    if args.cypher_filter is None:
+        response = run_sync(search)
+    else:
+        flag = deprecated_input("--cypher-filter", "--kind", removal="3.0")
+        service_text = cypher_filter_deprecation(emit=False).human_message()
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message=re.escape(service_text), category=DeprecatedInputFutureWarning)
+            response = run_sync(search)
+        response = response.model_copy(update={"warnings": [
+            flag.human_message() if w == service_text else w for w in response.warnings]})
     if args.format == "json":
         print(response.model_dump_json(indent=2))
     else:
@@ -1905,9 +1915,11 @@ def _run_storage_upgrade(args) -> None:
     inner = _resolve_storage(args)
     engine = SlayerQueryEngine(storage=inner)
     try:
+        retired = engine.run_sync(stored_help_rows(inner))
         report = engine.run_sync(upgrade_store(
             inner, data_source=args.data_source, dry_run=bool(args.dry_run), datasource_types=datasource_types,
-            client_source=engine.client_for,
+            client_source=engine.client_for, retired_memories=retired, memory_links=help_links(),
+            retired_reason="a help topic seeded by an earlier version; help is served from the help catalog",
         ))
     finally:
         engine.close()
@@ -3505,7 +3517,7 @@ def _run_memory(args):
     if handler is None:
         _fail("usage: slayer memory {save,forget}")
     storage = _resolve_storage(args)
-    handler(args, MemoryService(storage=storage))
+    handler(args, MemoryService(storage=without_help_rows(storage)))
 
 
 if __name__ == "__main__":

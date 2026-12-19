@@ -16,7 +16,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from slayer import usage_reporting
 from slayer.mcp.server import create_mcp_server
-from slayer.memories.help_seed import HELP_TOPICS
+from slayer.help import builtin_catalog
 from tests._mcp_results import text_blocks
 from tests._ossie_l3_binding_fixtures import json_columns_and_rows, retail_store, table_lines
 from tests._saved_query_refinement_fixtures import build_refine_storage
@@ -259,15 +259,21 @@ async def test_the_topic_is_reachable(scott_base: Path) -> None:
     server = create_mcp_server(storage=open_store(scott_base))
     tool = next(t for t in await server.list_tools() if t.name == "query")
     assert "sql" in (tool.description or "")
-    assert "memory:help.sql" in (tool.description or "")
-    topic = next(t for t in HELP_TOPICS if t.id == "help.sql")
-    reply = text_blocks(await server.call_tool(name="inspect", arguments={"reference": "memory:help.sql",
-                                                                           "entity_type": "memory"}))[0].text
-    assert topic.learning.strip() in reply
+    assert "help:sql" in (tool.description or "")
+    topic = _sql_topic()
+    reply = text_blocks(await server.call_tool(name="inspect", arguments={"reference": "help:sql",
+                                                                           "entity_type": "help"}))[0].text
+    assert topic.strip() in reply
+
+
+def _sql_topic() -> str:
+    found = builtin_catalog().get("sql")
+    assert found is not None
+    return found.body
 
 
 def test_the_topic_covers_statements() -> None:
-    topic = next(t for t in HELP_TOPICS if t.id == "help.sql").learning
+    topic = _sql_topic()
     for token in ("{", "$1", "?", "DESCRIBE", "slayer", "ossie", '"type"'):
         assert token in topic, token
 

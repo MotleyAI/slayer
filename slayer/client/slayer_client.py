@@ -46,6 +46,7 @@ from slayer.memories.models import (
     SaveMemoryResponse,
 )
 from slayer.memories.service import MemoryService
+from slayer.memories.help_rows import without_help_rows
 from slayer.ontology.documents import content_text, document_name
 from slayer.search.service import SearchResponse, SearchService
 from slayer.storage.base import StorageBackend
@@ -148,6 +149,7 @@ class SlayerClient:
         self._storage: StorageBackend | None = storage
         self._engine = None
         if storage is not None:
+            storage = without_help_rows(storage)
             self._engine = SlayerQueryEngine(storage=storage, policy=policy, client_factory=client_factory)
             self._storage = self._engine.storage
         elif policy is not None:
@@ -819,11 +821,14 @@ class SlayerClient:
         max_results: int = 10,
         cypher_filter: str | None = None,
         compact: bool = True,
+        kinds: list[str] | None = None,
     ) -> "SearchResponse":
         """Up-to-three-channel semantic search (BM25 + full-text + optional
         embeddings, RRF-fused) over memories and canonical entities.
         ``datasource`` scopes results to one datasource; an unknown one raises
-        ``ValueError`` in local mode, HTTP 400 in remote mode."""
+        ``ValueError`` in local mode, HTTP 400 in remote mode. ``kinds`` keeps
+        only those kinds of hit (default: every kind but ``help``);
+        ``cypher_filter`` is deprecated in favour of it."""
         coerced_query: Any = None
         if query is not None:
             coerced_query = (
@@ -838,6 +843,7 @@ class SlayerClient:
                 datasource=datasource,
                 max_results=max_results,
                 cypher_filter=cypher_filter,
+                kinds=kinds,
                 compact=compact,
             )
         body: dict[str, Any] = {
@@ -854,6 +860,8 @@ class SlayerClient:
             body["datasource"] = datasource
         if cypher_filter is not None:
             body["cypher_filter"] = cypher_filter
+        if kinds is not None:
+            body["kinds"] = kinds
         result = await self._request(method="POST", path="/search", json=body)
         return SearchResponse.model_validate(result)
 
@@ -870,8 +878,8 @@ class SlayerClient:
         descriptions_max_chars: int | None = None,
     ) -> str:
         """Point-lookup one entity, a same-kind batch (``reference`` a list), or
-        a whole collection (``reference`` ``None``/``[]``; ``dataset``/
-        ``datasource`` only). ``entity_type`` is required and applies to every
+        a whole collection (``reference`` ``None``/``[]``; ``dataset``,
+        ``datasource`` or ``help`` only). ``entity_type`` is required and applies to every
         id; a list returns one block per id with per-id error isolation."""
         if self._storage is not None:
             return await InspectService(

@@ -24,7 +24,7 @@ buckets. The split is implicit at save time: pass an entity list to
 `save_memory` to record a learning; pass a `SlayerQuery` and the
 memory carries that query.
 
-SLayer also seeds its conceptual help as memories (`help.intro`, `help.datasets`, `help.workflow`, `help.aggregations`, `help.transforms`, `help.time`, `help.relationships`, `help.queries`, `help.sql`), which `compact` never shortens in `inspect` (`descriptions_max_chars` still does).
+SLayer's conceptual help is not a memory: it is the read-only kind `help` (`help:intro` … `help:sql`, see [Help topics](../reference/mcp.md#help-topics)), shipped with the package and never written to the store. A memory can link a help topic (`linked_entities=["help:time"]`), and `search(entities=["help:time"])` returns the memories linked to it. Help memory rows written by earlier versions read as deleted; [`slayer storage upgrade`](../reference/cli.md#slayer-storage) deletes them.
 
 ## The canonical entity form
 
@@ -68,7 +68,8 @@ Persist a memory. `linked_entities` accepts either form:
 
 - **List of entity strings** — each is resolved strictly; ambiguous
   bare-field matches and unknown segments raise. `memory:<id>`
-  references to other memories are also valid (cross-memory linking).
+  references to other memories are also valid (cross-memory linking),
+  and so are `help:<topic>` references to help topics.
 - **An inline `SlayerQuery` (dict)** — the entity extractor walks
   `population`, `dimensions`, `time_dimensions`, `metrics`, and
   `filters`; resolution warnings are non-fatal. The query is also

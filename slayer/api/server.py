@@ -49,7 +49,6 @@ from slayer.core.format import NumberFormat, encode_json
 from slayer.core.models import DatasourceConfig, SlayerDataset
 from slayer.core.vocabulary import deprecated_spelling
 from slayer.core.warnings import SlayerWarning
-from slayer.async_utils import run_sync
 from slayer.live_schema import ingestion as engine_ingestion
 from slayer.engine.query_engine import ClientFactory, SlayerQueryEngine, SlayerResponse
 from slayer.engine.response_meta import ResultColumn
@@ -69,7 +68,8 @@ from slayer.api.query_runner import (
 )
 from slayer.live_schema.schema_scope import validate_scope_args
 from slayer.inspect.service import InspectService
-from slayer.memories.help_seed import seed_help_memories, with_bundled_help
+from slayer.help import HelpCatalog, default_catalog
+from slayer.memories.help_rows import without_help_rows
 from slayer.memories.service import MemoryService
 from slayer.ontology.documents import content_text, document_name
 from slayer.search.service import SearchService
@@ -270,7 +270,10 @@ class SearchRequest(BaseModel):
     question: str | None = None
     datasource: str | None = None
     max_results: int = Field(default=10, ge=1)
-    cypher_filter: str | None = None
+    kinds: list[str] | None = Field(default=None, description=(
+        "Return only hits of these kinds: datasource, dataset, field, metric, aggregation, semantic_model, memory, "
+        "help. Default: every kind but help."))
+    cypher_filter: str | None = Field(default=None, description="Deprecated: use kinds.")
     compact: bool = True
 
 
@@ -492,27 +495,23 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
     host: str = "127.0.0.1",
     graphiql: bool = False,
     read_only_storage: bool = False,
+    help_catalog: HelpCatalog | None = None,
 ) -> FastAPI:
     """The REST app with the MCP server at ``/mcp`` over Streamable HTTP, and over SSE at ``/mcp/sse`` (deprecated);
-    a loopback ``host`` keeps its DNS-rebinding check. ``read_only_storage`` serves no write route and reads the
-    bundled help topics."""
+    a loopback ``host`` keeps its DNS-rebinding check. ``read_only_storage`` serves no write route; ``help_catalog``
+    (default: the process default) serves the help topics."""
     if read_only_storage and ingest_on_startup:
         raise ValueError("read_only_storage cannot be combined with ingest_on_startup, which writes to the store.")
     if read_only_storage:
         check_opened_read_only(storage)
-        storage = with_bundled_help(storage)
+    if isinstance(storage, StorageBackend):
+        storage = without_help_rows(storage, catalog=help_catalog or default_catalog())
     # Built first: an invalid SLAYER_NOW must fail before any side effect.
     engine = SlayerQueryEngine(storage=storage, client_factory=client_factory)
     graphql_settings = GraphQLSettings.from_env()
     register_name_warnings(engine)
     # Every route reads datasets, and the live database, through the server's engine.
     storage = engine.storage
-    # Seed conceptual-help memories once here; the embedded MCP
-    # server below is created with _seed_help=False so the pass never fires
-    # twice (mirrors the ingest_on_startup single-orchestration rule).
-    if not read_only_storage:
-        run_sync(seed_help_memories(storage=storage))
-
     if ingest_on_startup:
         engine.run_sync(
             # Via the module so tests can monkeypatch the seam.
@@ -558,8 +557,8 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
     # No `ingest_on_startup` here: it ran once, above.
     mcp = create_mcp_server(
         storage=storage, always_load_query=always_load_query, client_factory=client_factory,
-        save_warning_providers=list(engine.save_warning_providers), _seed_help=False,
-        read_only_storage=read_only_storage,
+        save_warning_providers=list(engine.save_warning_providers), read_only_storage=read_only_storage,
+        help_catalog=help_catalog,
     )
     security = _transport_security(host)
     streamable = _StreamableHttp(mcp._lowlevel_server, security=security)
@@ -927,7 +926,7 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
 
     # Pass the engine so the search service's post-fusion
     # field-hit hook can auto-refresh stale categorical fields.
-    search_service = SearchService(storage=storage, engine=engine)
+    search_service = SearchService(storage=storage, engine=engine, help_catalog=help_catalog)
 
     @route("GET", "/ontologies", writes=False)
     async def list_ontologies() -> list[dict[str, str]]:
@@ -1220,7 +1219,7 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
 
     # ---------- Memory endpoints ------------------------------
 
-    memory_service = MemoryService(storage=storage)
+    memory_service = MemoryService(storage=storage, help_catalog=help_catalog)
 
     @route(
         "POST", "/memories", writes=True,
@@ -1284,13 +1283,14 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
                 datasource=request.datasource,
                 max_results=request.max_results,
                 cypher_filter=request.cypher_filter,
+                kinds=request.kinds,
                 compact=request.compact,
             )
         except ValueError as exc:  # SlayerError is a ValueError subclass
             raise HTTPException(status_code=400, detail=str(exc))
         return response.model_dump(mode="json")
 
-    inspect_service = InspectService(storage=storage, engine=engine)
+    inspect_service = InspectService(storage=storage, engine=engine, help_catalog=help_catalog)
 
     @route(
         "POST", "/inspect", writes=False,
