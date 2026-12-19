@@ -10,7 +10,7 @@ from slayer.core.query import SlayerQuery
 
 from tests._dev2015_fixtures import DS_GRANULARITIES, TWO_FACTS, cg_orders_dataset, m, spine_datasets, spine_td
 from tests._engine_helpers import _engine_generate
-from tests._ossie_gate import TIER1
+from tests._ossie_gate import TIER1_DIALECTS
 from tests._time_points_fixtures import PinnedClock
 
 # Each dialect's integer-sequence primitive.
@@ -38,7 +38,7 @@ async def _sql(dialect: str, query: dict) -> str:
     )
 
 
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 @pytest.mark.parametrize("granularity", ["month", "quarter_hour"])
 async def test_spine_is_a_generated_series(dialect, granularity) -> None:
     sql = await _sql(dialect, {"metrics": TWO_FACTS, "time_dimensions": [spine_td(granularity=granularity)]})
@@ -46,7 +46,7 @@ async def test_spine_is_a_generated_series(dialect, granularity) -> None:
     assert not re.search(r"\b(FROM|JOIN)\s+[`\"\[]?time_spine\b", sql, flags=re.IGNORECASE), sql
 
 
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 async def test_custom_bucketing_renders(dialect) -> None:
     sql = await _sql(dialect, {
         "population": "orders", "metrics": [m("sum(orders.amount)", "s")],

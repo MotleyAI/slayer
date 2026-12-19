@@ -51,7 +51,9 @@ SLayer uses [sqlglot](https://github.com/tobymao/sqlglot) for dialect-aware SQL 
 
 #### First-class support
 
-These databases are verified by integration tests and runnable Docker examples. Regressions are caught in CI.
+These databases are verified by integration tests and runnable Docker examples (MotherDuck, a managed service, has
+none). Regressions are caught in CI. MotherDuck connects from typed fields (see
+[Typed-field connections](#typed-field-connections)) or a `connection_string`.
 
 | Type | Install Extra | Connection String |
 |------|---------------|-------------------|
@@ -64,6 +66,7 @@ These databases are verified by integration tests and runnable Docker examples. 
 | `mssql` / `sqlserver` / `tsql` | `motley-slayer[sqlserver]` (plus the system ODBC Driver 18) | `mssql+pyodbc://user:pass@host:1433/db?driver=ODBC+Driver+18+for+SQL+Server` |
 | `bigquery` | `motley-slayer[bigquery]` | `bigquery://project/dataset` |
 | `trino` | `motley-slayer[trino]` | `trino://user@host:8080/catalog/schema` |
+| `motherduck` | `motley-slayer[postgres]` (psycopg, the only driver) | `postgresql://postgres:TOKEN@pg.eu-central-1-aws.motherduck.com:5432/db?sslmode=verify-full` |
 
 A `connection_string` naming no driver (`postgresql://`, `mysql://`) uses the type's default driver (psycopg for Postgres, pymysql for MySQL/MariaDB); name one explicitly to use another.
 SLayer runs every statement and metadata read on the driver your `connection_string` names, and the extras install only the default driver, so install any other (psycopg2, asyncpg, aiomysql) yourself.
@@ -78,8 +81,8 @@ with `database: ":memory:"` is; it creates no file.
 
 #### Tier 2 with an install extra
 
-SQL generation is covered by unit tests; Oracle, Presto, Spark and MotherDuck also have a connection smoke test
-against a live server. Each connects from typed fields (see [Tier-2 connections](#tier-2-connections)) or a `connection_string`.
+SQL generation is covered by unit tests; Oracle, Presto and Spark also have a connection smoke test against a live
+server. Each connects from typed fields (see [Typed-field connections](#typed-field-connections)) or a `connection_string`.
 
 | Type | Install Extra | Connection String |
 |------|---------------|-------------------|
@@ -88,7 +91,6 @@ against a live server. Each connects from typed fields (see [Tier-2 connections]
 | `athena` | `motley-slayer[athena]` (PyAthena) | `awsathena+rest://KEY_ID:SECRET@athena.eu-west-1.amazonaws.com:443/schema?s3_staging_dir=s3%3A%2F%2Fbucket%2F` |
 | `presto` | `motley-slayer[presto]` (PyHive) | `presto://user@host:8080/catalog/schema` |
 | `spark` | `motley-slayer[spark]` (impyla) | `impala://host:10000/database` |
-| `motherduck` | `motley-slayer[postgres]` (psycopg, the only driver) | `postgresql://postgres:TOKEN@pg.eu-central-1-aws.motherduck.com:5432/db?sslmode=verify-full` |
 
 #### Additional support
 
@@ -171,14 +173,14 @@ Statement-level timeout is enforced via
     Mixed-case names like `"Revenue"` get double-quoted by sqlglot and
     become case-sensitive — they must match the stored case exactly.
 
-### Tier-2 connections
+### Typed-field connections
 
 Databricks, Oracle, Athena, Presto, Spark and MotherDuck connect from the typed fields below. Their fields are checked when the
 datasource is saved and again when it connects: a missing or conflicting field, or one the type does not read, is
 refused with an error naming the fields (never their values). With a `connection_string` the URL replaces the fields
 that form one; `connect_timeout` still applies, as do `ca_certificate` on Oracle, Presto, Spark and MotherDuck and `schema_name`
 on Oracle and MotherDuck. Databricks and Athena do not read `ca_certificate` and refuse it with or without a
-`connection_string`. On every other type a Tier-2 field only warns at save. `schema_name` is the default namespace on
+`connection_string`. On every other type such a field only warns at save. `schema_name` is the default namespace on
 all six.
 
 **Connect limit.** Establishing a connection, and each single exchange with an HTTP-based server, is bounded by 30
@@ -291,7 +293,7 @@ schema_name: shop
 | `s3_staging_dir` / `workgroup` | string | No | Athena: the query results location and the workgroup (at least one) |
 | `transport` | string | No | Spark: `binary` (default) or `http` |
 | `auth_mechanism` | string | No | Spark: `nosasl`, `plain` (default) or `ldap` |
-| `connect_timeout` | number | No | Tier 2: seconds a connection may take to establish (default 30) |
+| `connect_timeout` | number | No | Databricks, Oracle, Athena, Presto, Spark, MotherDuck: seconds a connection may take to establish (default 30) |
 | `transaction_pooler` | bool | No | Postgres only: set it when the datasource is reached through a transaction-mode pooler (e.g. PgBouncer `pool_mode = transaction`), so the statement timeout is set per transaction instead of once per connection (default `false`) |
 | `granularities` | list | No | [Custom granularities](../concepts/time.md#custom-granularities) `{name, base, multiple, origin, renamed_from}` |
 | `time_zone` | string | No | IANA zone its datasets' `DateTime` columns are stored in, unless a field declares its own; see [Time zones](../concepts/time.md#time-zones) (CLI: `--time-zone`) |

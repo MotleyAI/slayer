@@ -16,7 +16,7 @@ from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._dev2243_fixtures import store_document
 from tests._dev2501_fixtures import KINDS, join, joined, self_join
-from tests._ossie_gate import TIER1, sqlglot_name
+from tests._ossie_gate import TIER1_DIALECTS, sqlglot_name
 from tests._ossie_gate_fixtures import QUERY_DS, Placement, model_text, placed_model
 
 #: The datasource type each Tier-1 engine is configured as.
@@ -49,14 +49,14 @@ METRICS = ["e.emp_count", "e.sum_sal", "m.emp_count", "m.sum_sal"]
 
 
 @pytest.mark.parametrize("kind", KINDS)
-@pytest.mark.parametrize("engine", TIER1)
+@pytest.mark.parametrize("engine", TIER1_DIALECTS)
 async def test_each_join_type_compiles_on_each_dialect(tmp_path: Path, engine: str, kind: str) -> None:
     tree = await _sql(engine, tmp_path, {"population": self_join(kind), "metrics": METRICS})
     if kind == "full" and engine in NO_FULL:
         assert "full" not in _sides(tree), tree.sql()
 
 
-@pytest.mark.parametrize("engine", TIER1)
+@pytest.mark.parametrize("engine", TIER1_DIALECTS)
 async def test_raw_rows_of_a_full_join_compile_on_each_dialect(tmp_path: Path, engine: str) -> None:
     tree = await _sql(engine, tmp_path, {"population": self_join("full"), "dimensions": ["e.ename", "m.ename"],
                                          "distinct_dimension_values": False})
@@ -64,7 +64,7 @@ async def test_raw_rows_of_a_full_join_compile_on_each_dialect(tmp_path: Path, e
         assert "full" not in _sides(tree), tree.sql()
 
 
-@pytest.mark.parametrize("engine", TIER1)
+@pytest.mark.parametrize("engine", TIER1_DIALECTS)
 async def test_a_full_join_without_an_equality_compiles_on_each_dialect(tmp_path: Path, engine: str) -> None:
     population = joined("emp", "e", join("full", "salgrade", "s", on="e.sal BETWEEN s.losal AND s.hisal"))
     tree = await _sql(engine, tmp_path, {"population": population, "metrics": ["e.emp_count", "s.grade_count"]})
@@ -72,7 +72,7 @@ async def test_a_full_join_without_an_equality_compiles_on_each_dialect(tmp_path
         assert "full" not in _sides(tree), tree.sql()
 
 
-@pytest.mark.parametrize("engine", TIER1)
+@pytest.mark.parametrize("engine", TIER1_DIALECTS)
 async def test_using_and_natural_compile_on_each_dialect(tmp_path: Path, engine: str) -> None:
     for index, population in enumerate((joined("emp", "e", join("left", "dept", "d", using=["deptno"])),
                                         joined("emp", "e", join("full", "dept", "d", natural=True)))):
@@ -93,7 +93,7 @@ async def test_a_null_safe_join_key_is_clickhouses_join_key(tmp_path: Path) -> N
     assert '"m__mgr" IS NOT DISTINCT FROM' in sql, sql
 
 
-@pytest.mark.parametrize("engine", TIER1)
+@pytest.mark.parametrize("engine", TIER1_DIALECTS)
 async def test_a_filter_across_aliases_reads_each_alias_row_once(tmp_path: Path, engine: str) -> None:
     """Every row of an alias is in its joined relation: the semi-join back to it is never NULL-extended."""
     tree = await _sql(engine, tmp_path, _ACROSS_ALIASES)
@@ -152,7 +152,7 @@ STAGE_K = {"name": "s", "population": "emp", "dimensions": [{"field": "emp.deptn
     [{"name": "r", "population": self_join("inner"), "dimensions": ["e.ename"], "distinct_dimension_values": False},
      {"population": "r", "metrics": ["r.m.sum_sal"]}],
 ], ids=["a stage", "a joined relation", "a raw-row stage over a joined relation"])
-@pytest.mark.parametrize("engine", TIER1)
+@pytest.mark.parametrize("engine", TIER1_DIALECTS)
 async def test_a_column_of_slayers_own_relation_is_read_as_declared(tmp_path: Path, engine: str, query: Any) -> None:
     """Snowflake folds an unquoted name and not a quoted one: a read must spell a column exactly as declared."""
     tree = await _sql(engine, tmp_path, query)
@@ -169,7 +169,7 @@ async def test_a_raw_row_stage_reads_its_aliases_identities_from_the_joined_rela
     assert read == {"__slayer_joined_0"}, stage.sql()
 
 
-@pytest.mark.parametrize("engine", TIER1)
+@pytest.mark.parametrize("engine", TIER1_DIALECTS)
 async def test_a_measure_through_an_alias_reads_its_column_not_a_string(tmp_path: Path, engine: str) -> None:
     """MySQL reads a double-quoted name as a string: an alias's column is never written as SQL text."""
     tree = await _sql(engine, tmp_path, {"population": self_join("left"), "metrics": ["m.sum_sal"]})

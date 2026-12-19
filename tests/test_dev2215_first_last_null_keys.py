@@ -11,7 +11,7 @@ from sqlglot import exp
 
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests import _dev1915_fixtures as W
-from tests._dev2215_fixtures import BACKENDS, TIER1, check_events, dev2215_engine, events_dataset, events_query, m, q
+from tests._dev2215_fixtures import BACKENDS, TIER1_DIALECTS, check_events, dev2215_engine, events_dataset, events_query, m, q
 from tests._engine_helpers import _engine_generate
 from tests._ossie_gate import sqlglot_name
 
@@ -88,7 +88,7 @@ async def test_windowed_interval_of_only_null_keys(windowed: SlayerQueryEngine) 
 # --------------------------------------------------------------------------- #
 # Emission: the null flag is AST, on every Tier-1 dialect
 # --------------------------------------------------------------------------- #
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 async def test_plain_first_last_order_by_a_null_flag(dialect: str) -> None:
     sql = await _engine_generate(query=events_query(), dataset=events_dataset(), dialect=dialect)
     orders = ranking_orders(sql, dialect=dialect)
@@ -96,7 +96,7 @@ async def test_plain_first_last_order_by_a_null_flag(dialect: str) -> None:
     assert all(has_null_flag(o) for o in orders), sql
 
 
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 async def test_windowed_first_last_order_by_a_null_flag(dialect: str) -> None:
     sql = await W.gen(W.q(time_dimensions=W.month_td(), metrics=[
         {"metric": "last(orders.amount, orders.updated_at, window='90d')", "alias": "l"},

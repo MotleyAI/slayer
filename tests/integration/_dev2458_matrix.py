@@ -62,6 +62,7 @@ _TYPES: dict[str, tuple[str, str, str, str]] = {
     "bigquery": ("INT64", "STRING", "NUMERIC", "DATE"),
     "snowflake": ("NUMBER(38,0)", "VARCHAR", "NUMBER(10,2)", "DATE"),
     "clickhouse": ("Nullable(Int32)", "Nullable(String)", "Nullable(Decimal(10,2))", "Nullable(Date)"),
+    "duckdb": ("INTEGER", "VARCHAR", "DECIMAL(10,2)", "DATE"),
 }
 _SUFFIX = {"clickhouse": " ENGINE = MergeTree ORDER BY id"}
 

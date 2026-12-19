@@ -2106,9 +2106,33 @@ class SqlDialect(BaseModel):
         """Hook: the context SLayer's client executes a statement and fetches its rows in (default: none)."""
         return contextlib.nullcontext()
 
-    def result_readers(self, description: Sequence[Any]) -> dict[int, Callable[[Any], Any]]:  # NOSONAR(S1172) — hook default
-        """Per result-column position, how to read a non-NULL cell the driver returns as text (default: none)."""
+    def result_readers(
+        self, description: Sequence[Any],  # NOSONAR(S1172) — hook default
+        *, column_types: Sequence[str] = (),  # NOSONAR(S1172) — hook default
+    ) -> dict[int, Callable[[Any], Any]]:
+        """Per result-column position, how to read a non-NULL cell the driver returns as text; ``column_types``
+        are what ``result_types_statement`` read (default: none)."""
         return {}
+
+    #: The keywords before a rendered statement naming its result's column types; ``None``: never needed.
+    result_types_prefix: ClassVar[str | None] = None
+
+    def result_types_needed(self, description: Sequence[Any]) -> bool:  # NOSONAR(S1172) — hook default
+        """Hook: whether a result's cells read only by its column types, which the wire leaves out (default: no)."""
+        return False
+
+    def result_types_statement(self, sql: str, description: Sequence[Any]) -> str | None:
+        """The statement reading rendered ``sql``'s column types, when its result needs them."""
+        if self.result_types_prefix is None or not self.result_types_needed(description):
+            return None
+        return f"{self.result_types_prefix} {sql}"
+
+    def result_types(
+        self, rows: Sequence[Sequence[Any]], *, columns: Sequence[str],  # NOSONAR(S1172) — hook default
+    ) -> tuple[str, ...]:
+        """Hook: the types of ``columns``, in the rows ``result_types_statement`` returned; none when they describe
+        other columns."""
+        return ()
 
     def list_relation(
         self, values: Expression, *, alias: exp.Identifier,

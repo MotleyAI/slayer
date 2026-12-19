@@ -23,7 +23,7 @@ from tests._dev2217_fixtures import sql_engine
 from tests._dev2243_fixtures import dataset, document_text, field, metric
 from tests._dev2373_fixtures import stage_columns
 from tests._exact_decimal_fixtures import (
-    BACKENDS, BY_ROW, DEC, FLOAT, INT, SUM_AMOUNT, TIER1, assert_decimal, big_dataset, big_engine, d, filtered_ids, m,
+    BACKENDS, BY_ROW, DEC, FLOAT, INT, SUM_AMOUNT, TIER1_DIALECTS, assert_decimal, big_dataset, big_engine, d, filtered_ids, m,
     planned_type, q, row_value,
 )
 from tests._ossie_gate import sqlglot_name
@@ -226,7 +226,7 @@ class TestTyping:
         assert (column.datatype, column.element_type) == (DataType.ARRAY, DEC)
 
 
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 @pytest.mark.parametrize(("expression", "expected"), [
     ("big.small + big.qty", DEC), ("big.small - 1", DEC), ("big.small * big.qty", DEC), ("big.small % 2", DEC),
     ("big.small + big.ratio", FLOAT), ("big.small / big.qty", FLOAT), ("big.qty / 2", FLOAT),

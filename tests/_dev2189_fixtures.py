@@ -32,13 +32,13 @@ from slayer.sql.session_policy import ScopedTable, apply_session_policy
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._dev1739_fixtures import transaction
 from tests._engine_helpers import owned_query_engine
-from tests._ossie_gate import TIER1, sqlglot_name
+from tests._ossie_gate import TIER1_DIALECTS, sqlglot_name
 
 TENANT = "org"
 TENANT_VALUE = "a"
 
 EXECUTED_DIALECTS = ("sqlite", "duckdb", "postgres")
-EMITTED_DIALECTS = tuple(d for d in TIER1 if d not in EXECUTED_DIALECTS)
+EMITTED_DIALECTS = tuple(d for d in TIER1_DIALECTS if d not in EXECUTED_DIALECTS)
 NO_LIST_DIALECTS = frozenset({"sqlite", "mysql", "mariadb", "tsql"})
 
 #: Tables carrying the tenant column; ``regions`` is shared reference data without it.

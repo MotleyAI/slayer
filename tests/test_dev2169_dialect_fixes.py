@@ -20,7 +20,7 @@ from slayer.sql.dialects.sqlite import register_sqlite_udfs
 from slayer.storage.sqlite_conn import open_connection
 from tests._dev2120_fixtures import (
     NATIVE_LIST_DIALECTS,
-    TIER1,
+    TIER1_DIALECTS,
     emit_contractors,
     emit_lib,
     lib_engine,
@@ -236,7 +236,7 @@ async def test_literal_in_domain_accepted(sqlite_engine, expr: str) -> None:
     await sqlite_engine.execute(lib_query(expr))
 
 
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 @pytest.mark.parametrize("expr", ["ln(0)", "sqrt(-1)", "log(1, lib.x)", "pow(-8, 0.5)"])
 async def test_literal_rejected_before_emission(dialect: str, expr: str) -> None:
     query = lib_query(expr)

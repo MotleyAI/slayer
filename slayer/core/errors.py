@@ -359,6 +359,10 @@ class ExplainUnsupportedError(SlayerError):
     """An EXPLAIN its dialect, or the client serving it, cannot run."""
 
 
+class UnreadableResultValueError(SlayerError):
+    """A result cell the database sent in a form SLayer cannot read as the value it stands for."""
+
+
 class DatasetSqlValidationError(SlayerError, ValueError):
     """Raw-``sql`` dataset source rejected by its reachable datasource at save time.
 

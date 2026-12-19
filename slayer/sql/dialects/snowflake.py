@@ -374,7 +374,9 @@ class SnowflakeDialect(SqlDialect):
     })
     extremum_propagates_null: ClassVar[bool] = True
 
-    def result_readers(self, description: Sequence[Any]) -> dict[int, Callable[[Any], Any]]:
+    def result_readers(
+        self, description: Sequence[Any], *, column_types: Sequence[str] = (),  # NOSONAR(S1172) — unread here
+    ) -> dict[int, Callable[[Any], Any]]:
         """The connector returns an ARRAY (type code 10) as JSON text."""
         return {i: _json_list for i, d in enumerate(description) if d[1] == _ARRAY_TYPE_CODE}
 

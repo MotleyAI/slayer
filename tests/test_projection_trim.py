@@ -26,7 +26,7 @@ from slayer.storage.yaml_storage import YAMLStorage
 
 from tests._engine_helpers import _engine_generate
 from tests._field_builders import col, pk, to_customers
-from tests._ossie_gate import TIER1, sqlglot_name
+from tests._ossie_gate import TIER1_DIALECTS, sqlglot_name
 
 
 # SQL inspection helpers — implementation-agnostic. They walk the rendered
@@ -746,7 +746,7 @@ class TestMultiStageSourceQueries:
 
 # Group H — Multi-dialect smoke.
 class TestMultiDialectProjectionTrim:
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     async def test_repro2_column_count_matches_declaration(
         self, dialect: str, funds_dataset: SlayerDataset,
     ) -> None:
