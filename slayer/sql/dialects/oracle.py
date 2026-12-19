@@ -33,7 +33,9 @@ from slayer.sql.dialects.schema_names import listing_has, persisted_schema_locat
 from slayer.sql import connection_policy
 from slayer.sql.dialects.base import (
     _INTERVAL_UNITS,
+    FALSE_WORDS,
     SET_TRANSACTION_READ_ONLY,
+    TRUE_WORDS,
     PORTABLE_LIBRARY,
     AngleFn,
     IdentifierFolding,
@@ -169,6 +171,16 @@ _ORDERED_WINDOWS = frozenset({
 _DAY_TO_SECOND = exp.DataType.build("INTERVAL DAY TO SECOND", dialect="oracle")
 _TIMESTAMP_6 = exp.DataType.build("TIMESTAMP(6)", dialect="oracle")
 _CLOCK_WITHOUT_SECONDS = re.compile(r"\s*\d{1,2}:\d{2}\s*")
+
+
+def _text_boolean(text: Expression) -> Expression:
+    """Text read as a boolean by its words (any case, spaces ignored); NULL for any other."""
+    word = exp.Lower(this=exp.Trim(this=text))
+
+    def among(words: Sequence[str]) -> Expression:
+        return exp.In(this=word.copy(), expressions=[lit(w) for w in words])
+
+    return case((among(TRUE_WORDS), exp.true()), (among(FALSE_WORDS), exp.false()))
 
 
 def _json_text(cell: Any) -> Any:
@@ -534,6 +546,12 @@ class OracleDialect(SqlDialect):
     def rewrite_target_ast(self, tree: Expression) -> Expression:
         """``concat`` / ``||``: NULL when any operand is NULL (Oracle's own ``||`` and ``CONCAT`` skip NULLs)."""
         def _fix(node: Expression) -> Expression:
+            if isinstance(node, exp.Sign):
+                # A BINARY_DOUBLE's SIGN is its sign bit: 1 for 0.
+                x = node.this
+                return case((exp.GT(this=x.copy(), expression=lit(0)), lit(1)),
+                            (exp.LT(this=x.copy(), expression=lit(0)), lit(-1)),
+                            (exp.EQ(this=x.copy(), expression=lit(0)), lit(0)))
             if not isinstance(node, exp.Concat):
                 return node
             parts = [e.copy() for e in node.expressions]
@@ -555,7 +573,12 @@ class OracleDialect(SqlDialect):
                 node.replace(_boolean_operand(node.this.copy()))
             elif _unsized_text(node.to):
                 node.set("to", _TEXT_TYPE.copy())
-            if native and node.to.this is not exp.DataType.Type.BOOLEAN and is_predicate(node.this.unnest()):
+            elif node.to.this in (exp.DataType.Type.DATE, exp.DataType.Type.TIMESTAMP) and node.args.get("default") is None:
+                node.replace(self._temporal_cast(node))
+        for node in list(statement.find_all(exp.IntDiv)):  # NOSONAR(S7504) — each step edits the tree being walked
+            node.replace(anon("TRUNC", exp.Div(this=node.this.copy(), expression=node.expression.copy())))
+        for node in list(statement.find_all(exp.Cast)) if native else ():
+            if is_predicate(node.this.unnest()):
                 node.set("this", predicate_number(node.this.unnest().copy()))
         for node in reversed(list(statement.dfs())):  # NOSONAR(S7504) — each step edits the tree being walked
             if not native:
@@ -579,6 +602,15 @@ class OracleDialect(SqlDialect):
     def result_readers(self, description: Sequence[Any]) -> dict[int, Callable[[Any], Any]]:
         """Thin mode decodes a ``JSON`` cell: it is encoded back to JSON text."""
         return {i: _json_text for i, d in enumerate(description) if str(getattr(d[1], "name", "")) == "DB_TYPE_JSON"}
+
+    def _temporal_cast(self, node: exp.Cast) -> Expression:
+        """A cast to ``DATE`` / ``TIMESTAMP``: ISO text by its format (a ``CAST`` reads the session's), a ``DATE``
+        truncated to its day (Oracle's holds a time)."""
+        value, date_target = node.this, node.to.this is exp.DataType.Type.DATE
+        if isinstance(value, exp.Literal) and value.is_string:
+            moment = exp.StrToTime(this=lit(value.name.strip().replace("T", " ")), format=lit(_TIMESTAMP_FORMAT))
+            return _trunc(moment, "DD") if date_target else moment
+        return _trunc(value.copy(), "DD") if date_target else node
 
     def cancel_statement(self, dbapi_connection: Any, *, limit: float) -> None:
         dbapi_connection.cancel()
@@ -638,6 +670,10 @@ class OracleDialect(SqlDialect):
         """``CAST(… DEFAULT NULL ON CONVERSION ERROR)`` of the text; a date or timestamp reads ISO text by its format,
         checked by ``VALIDATE_CONVERSION`` (a format-less cast reads the session's)."""
         text = _text(value)
+        if to.this in exp.DataType.TEXT_TYPES:
+            return exp.Cast(this=text, to=to.copy())
+        if to.this is exp.DataType.Type.BOOLEAN:
+            return _text_boolean(text)
         if to.this not in (exp.DataType.Type.DATE, exp.DataType.Type.TIMESTAMP, exp.DataType.Type.DATETIME):
             return exp.Cast(this=text, to=to.copy(), default=exp.Null())
         iso = anon("REPLACE", text, lit("T"), lit(" "))
@@ -646,6 +682,12 @@ class OracleDialect(SqlDialect):
         moment = case((exp.EQ(this=valid, expression=lit(1)),
                        exp.StrToTime(this=iso.copy(), format=lit(_TIMESTAMP_FORMAT))))
         return _trunc(moment, "DD") if to.this is exp.DataType.Type.DATE else moment
+
+    def build_cast(self, value: Expression, to: exp.DataType) -> Expression:
+        """Text to a boolean by its words (Oracle casts no text to ``BOOLEAN``, and none at all before 23ai)."""
+        if to.this is exp.DataType.Type.BOOLEAN and not (is_predicate(value) or isinstance(value, exp.Boolean)):
+            return _text_boolean(_text(value))
+        return super().build_cast(value, to)
 
     def build_round(self, value: Expression, digits: Expression, *, floating: bool) -> Optional[Expression]:
         """A ``BINARY_DOUBLE`` tie rounds to even here: the exact-tie form, its constants ``BINARY_DOUBLE`` (as
@@ -736,8 +778,13 @@ class OracleDialect(SqlDialect):
         return anon("REGEXP_COUNT", value, self.regex_text(pattern), lit(1), _regex_flags(case_insensitive))
 
     def build_json_value(self, value: Expression, path: JsonPath, native: bool) -> Expression:
-        """Native ``JSON_VALUE``: NULL for a missing key, a JSON null, an object, an array or invalid JSON."""
-        return anon("JSON_VALUE", value, lit(json_path_text(path.steps)))
+        """``JSON_VALUE``: NULL for a missing key, a JSON null, an object, an array or invalid JSON. Its path is lax
+        (an array unwrapped before a key, an object read as ``[0]``), so each step's container is checked first."""
+        steps = path.steps
+        checks = [exp.EQ(this=anon("JSON_VALUE", value, lit(f"{json_path_text(steps[:i])}.type()")),
+                         expression=lit("object" if isinstance(step, str) else "array")) for i, step in enumerate(steps)]
+        found = anon("JSON_VALUE", value, lit(json_path_text(steps)))
+        return case((exp.and_(*checks), found)) if checks else found
 
     # Aggregates and windows (queries/window-functions)
 
