@@ -158,7 +158,7 @@ NAV_SECTIONS: dict[str, set[str]] = {
         "dbt/dbt_import.md", "dbt/slayer_vs_dbt.md", "cube/cube_import.md", "osi/osi_import.md", "osi/osi_export.md",
     },
     "Operate": {
-        "configuration/storage.md", "reference/opentelemetry.md", "reference/usage-reporting.md",
+        "configuration/storage.md", "reference/opentelemetry.md",
         "upgrading/2.0.md", "upgrading/stored-format.md", "upgrading/sql-interfaces.md",
     },
     "Build with Python": {
@@ -192,7 +192,7 @@ NAV_SECTIONS: dict[str, set[str]] = {
     },
     "Reference": {
         "reference/mcp.md", "reference/rest-api.md", "reference/graphql.md", "reference/cli.md",
-        "interfaces/pg-facade.md", "interfaces/flight-sql.md",
+        "interfaces/pg-facade.md", "interfaces/flight-sql.md", "reference/usage-reporting.md",
         "concepts/terminology.md", "interfaces/ossie-layer-3.md", "interfaces/slayer-sql.md",
         "interfaces/ossie-compliance.md", "interfaces/engine-compliance.md",
     },

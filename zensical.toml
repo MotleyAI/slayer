@@ -59,7 +59,6 @@ nav = [
   { "Operate" = [
     { "Storage" = "configuration/storage.md" },
     { "OpenTelemetry" = "reference/opentelemetry.md" },
-    { "Usage reporting" = "reference/usage-reporting.md" },
     { "Upgrading" = [
       { "To 2.0" = "upgrading/2.0.md" },
       { "To the Ossie stored format" = "upgrading/stored-format.md" },
@@ -153,6 +152,7 @@ nav = [
     { "Ossie Layer 3" = "interfaces/ossie-layer-3.md" },
     { "Ossie compliance" = "interfaces/ossie-compliance.md" },
     { "Engine compliance" = "interfaces/engine-compliance.md" },
+    { "Anonymous usage reporting" = "reference/usage-reporting.md" },
     { "Glossary" = "concepts/terminology.md" },
   ]},
   { "Contributing" = "development.md" },

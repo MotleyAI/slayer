@@ -1,4 +1,4 @@
-# Usage reporting
+# Anonymous usage reporting
 
 SLayer sends anonymous usage counts to Motley AI, the maintainer of SLayer. The counts show which commands, tools,
 databases and query features people use. They never hold your queries, your data or your names.
