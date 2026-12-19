@@ -54,7 +54,9 @@ See proposal.md for motivation. Current state:
 1. **A fresh MotherDuck database per run.** A raw psycopg autocommit connection (`verify-full`, the host's CA file)
    opens in `$SLAYER_MOTHERDUCK_DATABASE`, runs `CREATE DATABASE slayer_ci_<utc-stamp>_<rand>`, seeds through it, and
    at teardown runs `engine_factory.reset_cache()`, closes itself and drops exactly that database. A session-start
-   sweep drops `slayer_ci_*` databases whose stamp is over 6 hours old. Options: per-run database; per-run schema in
+   sweep drops `slayer_ci_*` databases whose stamp is over 6 hours old.
+   The dotted-schema check, whose `--all-schemas` ingestion reads a whole database, seeds a second database of the
+   run, `slayer_ci_<utc-stamp>_<rand>_dotted`, created and dropped with it. Options: per-run database; per-run schema in
    the configured database (schema listings, whole-database ingestion and drift would see other runs). `(user)`
    Teardown order and exact-owned drop `(codex)`. Removing the age sweep: rejected (codex) — a crashed run would leak
    databases forever against an unknown plan limit; 6 hours is far above every job timeout.
@@ -90,7 +92,7 @@ See proposal.md for motivation. Current state:
     to the user. `(codex)` Every MotherDuck wide-table, query-case and exact-aggregates cell is pass, as the spec
     requires at the pinned release: one that cannot pass is put to the user, never declared gap or refused.
     `(default)`
-12. **One request per statement on MotherDuck** is `START TRANSACTION READ ONLY`, the statement and `COMMIT`, captured on
+12. **One request per statement on MotherDuck** is `BEGIN READ ONLY`, the statement and `ROLLBACK`, captured on
     the client connection's wire; the seeding connection is closed before capture. `(codex)`
 13. **`integration-motherduck.yml`** runs nightly on `main` and by hand; its commented PR/push triggers, their
     "restore when Tier 1" comment and its `expensive-job-gate` job are removed; a missing secret fails the run rather
@@ -116,7 +118,8 @@ See proposal.md for motivation. Current state:
     "behaves as DuckDB" requirement gains a scenario for each of the first two. `(default)`
 20. **The module runs the union of the server suites' shared checks.** Every shared check module any Tier-1 server
     suite imports (`_cast_fixtures` and `_dev2046_fixtures` included) joins it, Postgres's suite counted; a check of a
-    construct only one server has is excluded and named here once the audit (task 2.0) has run. `(codex)`
+    construct only one server has is excluded: `_dev2399_fixtures` (BigQuery's `GRAPH_EXPAND` measure relations).
+    `(codex)`
 21. **"Behaves as DuckDB" covers planning, results, typing and ingestion, not connections.** Connection and
     file-database requirements stay those of `motherduck`; the SQL may differ by a MotherDuck translation that returns
     DuckDB's result, a refusal only where none exists. `(codex)`

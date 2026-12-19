@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import re
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -180,6 +181,22 @@ def layer3_listed(state: str) -> set[str]:
 def layer3_claimed(declarations: dict[str, dict[str, Declared]]) -> set[str]:
     """The databases Layer 3 is claimed on: every wide-table cell there passes."""
     return {DISPLAY[e] for e in TIER1 if all(cells[e].state == "pass" for cells in declarations.values())}
+
+
+def test_the_page_has_a_motherduck_column() -> None:
+    """Spec scenario: The page has a MotherDuck column."""
+    assert page_counts(section(page_text(), "1"))["MotherDuck"] == declared_counts("motherduck")
+    assert page_counts(section(page_text(), "2"))["MotherDuck"] == layer2_counts("motherduck")
+
+
+@pytest.mark.parametrize(("layer", "claimed"), [("2.", lambda: layer2_claimed(layer2_declarations())),
+                                                ("3.", lambda: layer3_claimed(layer3_declarations()))])
+def test_the_claims_name_all_ten_databases(layer: str, claimed: Callable[[], set[str]]) -> None:
+    """Spec scenarios: The Layer 2 / Layer 3 claim names every database."""
+    _, _, certified = summary_row(page_text(), layer)
+    assert claimed() == set(DISPLAY.values())
+    assert len(claimed()) == 10
+    assert {name.strip() for name in certified.split(",")} == claimed()
 
 
 def test_the_layer3_claim_rule() -> None:

@@ -59,7 +59,7 @@ line), region `eu-central-1`, admin database `slayer_probe`. Export them as `SLA
       re-ingest), drift; verify all pass on in-process DuckDB (unmarked, unit suite)
 - [ ] 3.4 MotherDuck-only checks in the module's MotherDuck suite: read-only refusal of writes, client-side timeout
       (fails in about 1 s naming the datasource, connection usable after), wrong token, certificate by IP, one request
-      per statement as `START TRANSACTION READ ONLY` + statement + `COMMIT` captured on the client wire (seeder closed
+      per statement as `BEGIN READ ONLY` + statement + `ROLLBACK` captured on the client wire (seeder closed
       first); verify on the live endpoint
 - [ ] 3.5 Rewrite `tests/integration/test_integration_motherduck.py` to run the module on the MotherDuck provider
       (marked `integration`; skips without `SLAYER_MOTHERDUCK_*`, fails with `SLAYER_MOTHERDUCK_REQUIRED=1`); the

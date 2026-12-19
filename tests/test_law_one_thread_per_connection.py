@@ -185,7 +185,9 @@ def test_a_nested_in_memory_checkout_fails_at_once() -> None:
 # ---------------------------------------------------------------------------
 
 # One datasource type per Tier 1 database (docs/database-support.md).
-TIER1_TYPES = ("sqlite", "postgres", "duckdb", "mysql", "clickhouse", "sqlserver", "trino", "snowflake", "bigquery")
+TIER1_TYPES = (
+    "sqlite", "postgres", "duckdb", "mysql", "clickhouse", "sqlserver", "trino", "snowflake", "bigquery", "motherduck",
+)
 
 
 def _exclusive(pool: Pool) -> bool:
@@ -202,6 +204,8 @@ def _config(ds_type: str, directory: Path) -> DatasourceConfig:
         return DatasourceConfig(
             name="d", type=ds_type, connection_string="bigquery://proj/dset", oauth_credentials_json=json.dumps(grant),
         )
+    if ds_type == "motherduck":
+        return DatasourceConfig(name="d", type=ds_type, region="us-east-1", password="p", database="d")  # NOSONAR(S2068) — placeholder token
     return DatasourceConfig(
         name="d", type=ds_type, host="pool.invalid", port=1234, database="d", username="u", password="p",
         warehouse="wh",
