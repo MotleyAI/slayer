@@ -13,6 +13,7 @@ from typing import Any
 from sqlalchemy.exc import DatabaseError, OperationalError
 
 from slayer.core.enums import DataType, NUMERIC_DATATYPES
+from slayer.core.markdown import link_targets, markdown_sections, section_anchors
 from slayer.core.relationship_edges import edge_reference
 from slayer.core.relationship_walker import OrientedRelationship, canonical_token, neighbors
 from pydantic import BaseModel
@@ -34,6 +35,7 @@ from slayer.live_schema.ingestion import _friendly_db_error
 from slayer.engine.profiling import ensure_samples_fresh
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.database.client import ResultColumnType
+from slayer.memories.models import Memory
 from slayer.storage.base import StorageBackend
 from slayer.storage.document_loading import DocumentLoadFailures
 from slayer.search.render import ai_context_lines, time_role_text
@@ -624,6 +626,28 @@ async def _oriented_hops(
     return neighbors(dataset=dataset, datasets_by_name={**peers, dataset.name: dataset}), peers
 
 
+def _linking_sections(memory: Memory, *, wanted: list[str]) -> list[tuple[str, str]]:
+    """``(memory:<id>#<anchor>, text)`` of each section of ``memory`` linking ``wanted`` in its heading or its text,
+    when the memory matches only through its links and has headings; else none, so it shows whole."""
+    if set(wanted) & set(memory.entities) or not section_anchors(memory.learning):
+        return []
+    return [(f"memory:{memory.id}" if s.anchor is None else f"memory:{memory.id}#{s.anchor}", s.text.strip())
+            for s in markdown_sections(memory.learning)
+            if set(link_targets(memory.learning[s.start:s.end])) & set(wanted)]
+
+
+def _learning_entry(memory: Memory, *, wanted: list[str]) -> dict[str, Any]:
+    """``memory`` as a JSON ``learnings`` entry: by its linking sections when it has them, else whole."""
+    shown = _linking_sections(memory, wanted=wanted)
+    entry: dict[str, Any] = {"id": memory.id}
+    if not shown:
+        entry["learning"] = memory.learning
+    entry["matched_entities"] = sorted(set(wanted) & set(memory.effective_entities))
+    if shown:
+        entry["sections"] = [{"section": ref, "text": text} for ref, text in shown]
+    return entry
+
+
 async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + cache-miss + dual markdown/json render is intentionally a single linear pass
     *,
     dataset: SlayerDataset,
@@ -949,11 +973,13 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
         if relevant_learnings:
             lines = [f"## Learnings ({len(relevant_learnings)})", ""]
             for memory in relevant_learnings:
-                matched = sorted(set(wanted) & set(memory.entities))
+                matched = sorted(set(wanted) & set(memory.effective_entities))
                 matched_md = ", ".join(f"`{e}`" for e in matched)
-                lines.append(
-                    f"- **M{memory.id}** ({matched_md}): {memory.learning}"
-                )
+                shown = _linking_sections(memory, wanted=wanted)
+                if not shown:
+                    lines.append(f"- **M{memory.id}** ({matched_md}): {memory.learning}")
+                for reference, text in shown:
+                    lines.append(f"- **{reference}** ({matched_md}): {text}")
             out_sections.append("\n".join(lines))
 
     saved_queries: list[dict[str, Any]] = []
@@ -1103,16 +1129,7 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
                 payload["sample_sql"] = sample_sql
 
         if "learnings" in included_set and relevant_learnings:
-            payload["learnings"] = [
-                {
-                    "id": memory.id,
-                    "learning": memory.learning,
-                    "matched_entities": sorted(
-                        set(wanted) & set(memory.entities)
-                    ),
-                }
-                for memory in relevant_learnings
-            ]
+            payload["learnings"] = [_learning_entry(memory, wanted=wanted) for memory in relevant_learnings]
 
         if saved_queries:
             payload["saved_queries"] = saved_queries

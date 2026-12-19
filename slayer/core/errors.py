@@ -87,6 +87,22 @@ class EntityResolutionError(SlayerError):
     """An entity ref can't resolve to canonical ``<datasource>.<dataset>[.<leaf>]`` form; distinct from ``AmbiguousDatasetError`` (the dataset leg of bare-name resolution)."""
 
 
+class MemoryLinkError(SlayerError):
+    """A memory text's link does not resolve, resolves ambiguously, or names an unknown anchor."""
+
+    def __init__(self, link: str, reason: str) -> None:
+        self.link = link
+        super().__init__(f"memory link '{link}': {reason}")
+
+
+class DocumentIndexError(SlayerError):
+    """A dataset's document index names a field the dataset lacks, or has no id to use."""
+
+    def __init__(self, dataset: str, reason: str) -> None:
+        self.dataset = dataset
+        super().__init__(f"dataset '{dataset}' document index: {reason}")
+
+
 class DatasetNotFoundError(SlayerError):
     """A query names a dataset that does not exist in storage; ``context`` names where it was named."""
 

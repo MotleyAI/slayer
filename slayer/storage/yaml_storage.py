@@ -1150,7 +1150,7 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
         if entities is None:
             return memories, errors
         wanted = set(entities)
-        return [m for m in memories if wanted & set(m.entities)], errors
+        return [m for m in memories if wanted & set(m.effective_entities)], errors
 
     async def _delete_memory_row(self, memory_id: str) -> bool:
         with self._memories_file_lock():

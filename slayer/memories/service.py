@@ -21,8 +21,10 @@ wrappers catch and format them per their convention.
 from __future__ import annotations
 
 
+from slayer.core.markdown import link_targets
 from slayer.core.query import SlayerQuery, broadcast_deprecations
 from slayer.help import HelpCatalog
+from slayer.memories.links import canonical_text
 from slayer.memories.models import (
     ForgetMemoryResponse,
     SaveMemoryResponse,
@@ -106,10 +108,11 @@ class MemoryService:
         self,
         *,
         learning: str,
-        linked_entities: LinkedEntities,
+        linked_entities: LinkedEntities | None = None,
         id: str | None = None,  # noqa: A002 — public kwarg
         description: str | None = None,
     ) -> SaveMemoryResponse:
+        """``linked_entities`` may be omitted when ``learning`` links an entity; each link is stored canonical."""
         if not learning or not learning.strip():
             raise ValueError("learning text must be a non-empty string.")
         if id is not None:
@@ -119,13 +122,14 @@ class MemoryService:
         warnings: list[str] = []
         attached_query: SlayerQuery | None = None
 
-        if isinstance(linked_entities, list):
-            if not linked_entities:
+        linked = await canonical_text(learning, memory_id=id, storage=self._storage, help_catalog=self._help_catalog)
+        if linked_entities is None or isinstance(linked_entities, list):
+            if not linked_entities and not link_targets(linked.text):
                 raise ValueError(
                     "linked_entities must be a non-empty list of entity "
-                    "references (or a SlayerQuery / dict)."
+                    "references (or a SlayerQuery / dict), unless the learning links an entity."
                 )
-            for raw in linked_entities:
+            for raw in linked_entities or []:
                 if not isinstance(raw, str):
                     raise ValueError(
                         f"linked_entities list items must be strings; "
@@ -146,9 +150,9 @@ class MemoryService:
             warnings.extend(extraction.warnings)
 
         canonical = _dedup(canonical)
-        warnings = _dedup(warnings)
+        warnings = _dedup(warnings + linked.warnings)
         memory = await self._storage.save_memory(
-            learning=learning,
+            learning=linked.text,
             entities=canonical,
             query=attached_query,
             id=id,
@@ -157,11 +161,13 @@ class MemoryService:
         # Every registered retriever reacts; SearchService returns their failures as prefixed warnings.
         embed_warnings = await SearchService(
             storage=self._storage,
+            help_catalog=self._help_catalog,
         ).upsert_memory(memory)
         warnings = _dedup(warnings + embed_warnings)
         return SaveMemoryResponse(
             memory_id=memory.id,
-            resolved_entities=canonical,
+            resolved_entities=memory.effective_entities,
+            rewritten_links=linked.rewritten,
             warnings=warnings,
         )
 
