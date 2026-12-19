@@ -17,6 +17,7 @@ from sqlalchemy.dialects import oracle as sa_oracle
 from sqlalchemy.engine.url import URL, make_url
 from sqlglot import exp
 from sqlglot.expressions.core import Expression
+from sqlglot.expressions.datatypes import DType
 
 from slayer.core.format import encode_json
 from slayer.core.errors import IdentifierCollisionError, WindowFunctionError
@@ -33,6 +34,7 @@ from slayer.sql.dialects.schema_names import listing_has, persisted_schema_locat
 from slayer.sql import connection_policy
 from slayer.sql.dialects.base import (
     _INTERVAL_UNITS,
+    DEFAULT_DECIMAL_PRECISION,
     FALSE_WORDS,
     SET_TRANSACTION_READ_ONLY,
     TRUE_WORDS,
@@ -47,6 +49,7 @@ from slayer.sql.dialects.base import (
     TextFn,
     anon,
     any_null,
+    decimal_parts,
     case,
     is_not_null,
     iso_text,
@@ -168,9 +171,21 @@ _ORDERED_WINDOWS = frozenset({
     "row_number", "rank", "dense_rank", "percent_rank", "cume_dist", "ntile", "lag", "lead",
     "first_value", "last_value", "nth_value",
 })
+#: An IEEE double: Oracle's ``DOUBLE PRECISION`` is ``FLOAT(126)``, a ``NUMBER`` (no 1e308, no NaN); sqlglot respells a
+#: named ``BINARY_DOUBLE`` as that.
+_BINARY_DOUBLE = exp.DataType(this=exp.DataType.Type.USERDEFINED, kind="BINARY_DOUBLE")
 _DAY_TO_SECOND = exp.DataType.build("INTERVAL DAY TO SECOND", dialect="oracle")
 _TIMESTAMP_6 = exp.DataType.build("TIMESTAMP(6)", dialect="oracle")
 _CLOCK_WITHOUT_SECONDS = re.compile(r"\s*\d{1,2}:\d{2}\s*")
+
+
+def _decimal_try_cast(text: Expression, *, precision: int, scale: int) -> Expression:
+    """Numeric text as ``NUMBER(precision, scale)``, NULL past the precision: a cast with ``DEFAULT … ON CONVERSION
+    ERROR`` ignores the type's precision and scale."""
+    number = exp.Cast(this=text, to=exp.DataType.build("NUMBER", dialect="oracle"), default=exp.Null())
+    rounded = exp.Round(this=number, decimals=lit(scale))
+    fits = exp.LT(this=exp.Abs(this=rounded.copy()), expression=lit(10 ** (precision - scale)))
+    return case((fits, exp.Cast(this=rounded.copy(), to=exp.DataType.build(f"NUMBER({precision}, {scale})", dialect="oracle"))))
 
 
 def _text_boolean(text: Expression) -> Expression:
@@ -474,6 +489,10 @@ class OracleDialect(SqlDialect):
     library_functions: ClassVar[frozenset[str]] = PORTABLE_LIBRARY
     native_functions: ClassVar[frozenset[NativeFn]] = frozenset({"GREATEST", "LEAST"})
     regex_flavour: ClassVar[Optional[RegexFlavour]] = ORACLE
+    # Every integer type is an alias of NUMBER(38): its range is checked here.
+    aliased_integer_types: ClassVar[frozenset[DType]] = frozenset({
+        exp.DataType.Type.TINYINT, exp.DataType.Type.SMALLINT, exp.DataType.Type.INT, exp.DataType.Type.BIGINT,
+    })
     extremum_propagates_null: ClassVar[bool] = True
     ds_type_aliases: frozenset[str] = frozenset({"oracle"})
     identifier_folding: ClassVar[IdentifierFolding] = "upper"
@@ -557,8 +576,9 @@ class OracleDialect(SqlDialect):
 
         return rename_introduced(statement, rename=rename), frozenset(owner)
 
-    def rewrite_target_ast(self, tree: Expression) -> Expression:
-        """``concat`` / ``||``: NULL when any operand is NULL (Oracle's own ``||`` and ``CONCAT`` skip NULLs)."""
+    def rewrite_library_ast(self, tree: Expression) -> Expression:
+        """``concat`` / ``||``: NULL when any operand is NULL (Oracle's own ``||`` and ``CONCAT`` skip NULLs); the
+        ``sign`` of a double zero is 0 (author SQL keeps Oracle's own)."""
         def _fix(node: Expression) -> Expression:
             if isinstance(node, exp.Sign):
                 # A BINARY_DOUBLE's SIGN is its sign bit: 1 for 0.
@@ -585,6 +605,8 @@ class OracleDialect(SqlDialect):
                 node.replace(_boolean_operand(node.this.copy()))
             elif _unsized_text(node.to):
                 node.set("to", _TEXT_TYPE.copy())
+            elif node.to.this is exp.DataType.Type.DOUBLE:
+                node.set("to", _BINARY_DOUBLE.copy())
             elif node.to.this in (exp.DataType.Type.DATE, exp.DataType.Type.TIMESTAMP) and node.args.get("default") is None:
                 node.replace(self._temporal_cast(node))
         for node in list(statement.find_all(exp.EQ, exp.NEQ)):  # NOSONAR(S7504) — each step edits the tree being walked
@@ -691,6 +713,9 @@ class OracleDialect(SqlDialect):
             return exp.Cast(this=text, to=to.copy())
         if to.this is exp.DataType.Type.BOOLEAN:
             return _text_boolean(text)
+        parts = decimal_parts(to)
+        if parts is not None:
+            return _decimal_try_cast(text, precision=parts[0] or DEFAULT_DECIMAL_PRECISION, scale=parts[1] or 0)
         if to.this not in (exp.DataType.Type.DATE, exp.DataType.Type.TIMESTAMP, exp.DataType.Type.DATETIME):
             return exp.Cast(this=text, to=to.copy(), default=exp.Null())
         iso = anon("REPLACE", text, lit("T"), lit(" "))
@@ -715,6 +740,10 @@ class OracleDialect(SqlDialect):
             return self.build_try_cast(value, to)
         moment = exp.StrToTime(this=anon("REPLACE", _text(value), lit("T"), lit(" ")), format=lit(_TIMESTAMP_FORMAT))
         return _trunc(moment, "DD") if date_target else moment
+
+    def build_varchar_cast(self, value: Expression, length: int) -> Expression:
+        """The first ``length`` characters (a ``VARCHAR2(n)`` holds ``n`` bytes)."""
+        return exp.Substring(this=_text(value), start=lit(1), length=lit(length))
 
     def build_cast(self, value: Expression, to: exp.DataType) -> Expression:
         """Text to a boolean by its words (Oracle casts no text to ``BOOLEAN``, and none at all before 23ai)."""
@@ -949,7 +978,8 @@ class OracleDialect(SqlDialect):
             whole = exp.Floor(this=exp.Extract(this=exp.var("SECOND"), expression=ts.copy()))
             start = exp.Add(this=_trunc(ts, "MI"), expression=_seconds(whole))
             return exp.Cast(this=start, to=self.naive_timestamp_type())
-        trunc = _trunc(col_expr.copy(), _TRUNC_MASKS[granularity])
+        operand_read = col_expr.copy() if isinstance(col_expr, (exp.Column, exp.Cast)) else self._timestamp_operand(col_expr)
+        trunc = _trunc(operand_read, _TRUNC_MASKS[granularity])
         if bucket_type(operand, granularity) is DataType.DATE:
             return trunc
         return exp.Cast(this=trunc, to=self.naive_timestamp_type())
@@ -977,6 +1007,13 @@ class OracleDialect(SqlDialect):
                            expression=lit(1))
         moved_ts = exp.Sub(this=exp.Cast(this=added, to=self.naive_timestamp_type()), expression=back)
         return exp.Add(this=moved_ts, expression=_seconds(fraction))
+
+    def build_integer_sequence(self, *, size: int) -> exp.Select:
+        """``CONNECT BY LEVEL``: Oracle has no ``WITH RECURSIVE`` (``LEVEL`` a pseudo-column, never quoted)."""
+        level = exp.var("LEVEL")
+        sequence = exp.select(exp.Sub(this=level, expression=lit(1)).as_("i")).from_("dual")
+        sequence.set("connect", exp.Connect(connect=exp.LTE(this=level.copy(), expression=lit(size))))
+        return sequence
 
     def _day_gap(self, *, start: Expression, end: Expression) -> Expression:
         return exp.Sub(this=_trunc(end, "DD"), expression=_trunc(start, "DD"))

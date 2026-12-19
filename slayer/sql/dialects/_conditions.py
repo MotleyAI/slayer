@@ -14,11 +14,11 @@ def is_predicate(node: Expr) -> bool:
 
 
 def in_condition_position(node: Expr) -> bool:
-    """WHERE / HAVING / JOIN ON / CASE WHEN condition, or an operand of a connective."""
+    """WHERE / HAVING / JOIN ON / CASE WHEN / CONNECT BY condition, or an operand of a connective."""
     child, parent = node, node.parent
     while isinstance(parent, exp.Paren):
         child, parent = parent, parent.parent
-    if isinstance(parent, (exp.Where, exp.Having, exp.Connector, exp.Not)):
+    if isinstance(parent, (exp.Where, exp.Having, exp.Connector, exp.Not, exp.Connect)):
         return True
     if isinstance(parent, exp.Join):
         return child.arg_key == "on"

@@ -33,13 +33,14 @@ from slayer.storage.yaml_storage import YAMLStorage
 from tests._dev1739_fixtures import transaction
 from tests._engine_helpers import owned_query_engine
 from tests._ossie_gate import TIER1, sqlglot_name
+from tests._tier2_connect import minimal_fields
 
 TENANT = "org"
 TENANT_VALUE = "a"
 
 EXECUTED_DIALECTS = ("sqlite", "duckdb", "postgres")
 EMITTED_DIALECTS = tuple(d for d in TIER1 if d not in EXECUTED_DIALECTS)
-NO_LIST_DIALECTS = frozenset({"sqlite", "mysql", "mariadb", "tsql"})
+NO_LIST_DIALECTS = frozenset({"sqlite", "mysql", "mariadb", "tsql", "oracle"})
 
 #: Tables carrying the tenant column; ``regions`` is shared reference data without it.
 TENANT_TABLES = frozenset({"customers", "orders", "items"})
@@ -187,7 +188,7 @@ async def file_engine(backend: str) -> AsyncGenerator[tuple[SlayerQueryEngine, D
 async def emission_engine(dialect: str) -> AsyncGenerator[tuple[SlayerQueryEngine, DatasourceConfig]]:
     """A policy-free engine on a ``dialect``-typed datasource with no database behind it."""
     with tempfile.TemporaryDirectory() as tmp:
-        ds = DatasourceConfig(name="test", type=dialect)
+        ds = DatasourceConfig(name="test", type=dialect, **minimal_fields(dialect))
         storage = YAMLStorage(base_dir=tmp)
         await storage.save_datasource(ds)
         async with owned_query_engine(storage=storage) as engine:
