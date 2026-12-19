@@ -36,6 +36,9 @@ Presto-family check takes; Presto's own suite is a three-test smoke file.
   case and the new fixtures. Appendix A.7 holds with the sized JVM.
 - **Family suite**: `test_decimals_are_exact` passes on Presto and Trino; `test_array_agg_same_value` passes on Trino
   and fails on Presto only on list cells as JSON text (decision 15).
+- **Skipped local times** (19 Dec 2026): `CAST('2025-03-09 02:30:00.000 America/New_York' AS TIMESTAMP WITH TIME
+  ZONE)` fails with `Value cannot be cast to timestamp with time zone` (`parse_datetime` too); the offset arithmetic of
+  decision 7 gives the instant of one of the two offsets.
 - **Decimal overflow**: a decimal result whose precision would pass 38 digits fails on Presto with `Decimal overflow`
   (`NUMERIC_VALUE_OUT_OF_RANGE`), where Trino cuts fractional digits; `queries/exact-decimals` already lets an overflow
   reach the caller, so only the docs state it.
@@ -72,8 +75,10 @@ positions are not `OFFSET` and stay as they are).
 6. **`OFFSET`** (default): emulated with `ROW_NUMBER()` over the statement's order on Presto, because a stock server
    disables the clause and the issue turns refusals into translations. Every OFFSET SLayer renders goes through the
    emulation; a unit check asserts no Presto statement holds one.
-7. **Zone conversion** (default): translated with `AT TIME ZONE` / `at_timezone` and text casts at millisecond
-   precision, Presto lacking `with_timezone`; the live check sits in the family suite, so it runs on Trino too.
+7. **Zone conversion** (default; revised after the live run, user): an instant converts with `AT TIME ZONE`; a naive
+   wall clock becomes its instant by offset arithmetic: read as UTC, less the source zone's offset found in two passes,
+   because Presto refuses the text cast of a skipped time. Millisecond precision, Presto lacking `with_timezone`; the
+   live check sits in the family suite, so it runs on Trino too.
 8. **Athena** (default): inherits every SQL translation (each valid on its engine, which also holds milliseconds); the
    PyHive pieces (cell readers, poll interval, session-property timeout) stay Presto-only.
 9. **Engine limits kept and documented** (default): millisecond precision; no table comment on a connector without

@@ -24,7 +24,7 @@ pytest.importorskip("trino.sqlalchemy")
 
 import docker  # ALLOW(import-not-top): optional DB driver, gated by pytest.importorskip above
 from testcontainers.trino import TrinoContainer  # ALLOW(import-not-top): optional DB driver, gated by pytest.importorskip above
-from tests.integration._presto_family_suite import (  # ALLOW(import-not-top): imports the drivers gated above
+from tests.integration._presto_family_suite import (  # ALLOW(import-not-top): imports the drivers gated above  # noqa: F401 — collected fixtures
     CATALOG,
     DOTTED_CATALOG_PROPERTIES,
     DS,
@@ -57,8 +57,6 @@ from tests.integration._presto_family_suite import (  # ALLOW(import-not-top): i
     WindowsChecks,
     pooled_run_time,
     seconds,
-)
-from tests.integration._presto_family_suite import (  # noqa: F401 — fixtures and checks pytest collects here
     base_env,
     base_storage,
     comments_ds,

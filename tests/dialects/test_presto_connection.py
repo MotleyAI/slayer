@@ -42,7 +42,8 @@ def _reader(type_code: str, *, column: str = "c") -> Callable[[Any], Any]:
 class TestCellReaders:
     def test_date(self) -> None:
         value = _reader("date")("2024-01-01")
-        assert type(value) is date and value == date(2024, 1, 1)
+        assert type(value) is date
+        assert value == date(2024, 1, 1)
 
     @pytest.mark.parametrize(("text", "expected"), [
         ("2024-01-01 10:00:00.123", datetime(2024, 1, 1, 10, 0, 0, 123000)),
@@ -50,7 +51,9 @@ class TestCellReaders:
     ])
     def test_naive_timestamp(self, text: str, expected: datetime) -> None:
         value = _reader("timestamp")(text)
-        assert type(value) is datetime and value.tzinfo is None and value == expected
+        assert type(value) is datetime
+        assert value.tzinfo is None
+        assert value == expected
 
     @pytest.mark.parametrize(("text", "zone"), [
         ("2024-01-01 10:00:00.123 UTC", timezone.utc),
@@ -60,14 +63,18 @@ class TestCellReaders:
     def test_zoned_timestamp(self, text: str, zone: Any) -> None:
         expected = datetime(2024, 1, 1, 10, 0, 0, 123000, tzinfo=zone)
         value = _reader("timestamp with time zone")(text)
-        assert isinstance(value, datetime) and value.tzinfo is not None
-        assert value == expected and value.utcoffset() == expected.utcoffset()
+        assert isinstance(value, datetime)
+        assert value.tzinfo is not None
+        assert value == expected
+        assert value.utcoffset() == expected.utcoffset()
 
     @pytest.mark.parametrize(("text", "expected"), [("10:30:00.123", time(10, 30, 0, 123000)),
                                                     ("10:30:00.000", time(10, 30))])
     def test_time(self, text: str, expected: time) -> None:
         value = _reader("time")(text)
-        assert type(value) is time and value.tzinfo is None and value == expected
+        assert type(value) is time
+        assert value.tzinfo is None
+        assert value == expected
 
     @pytest.mark.parametrize(("type_code", "text", "expected"), [
         ("array(varchar)", '[ "Oslo", "Rome" ]', ["Oslo", "Rome"]),

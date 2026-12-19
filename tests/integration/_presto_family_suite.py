@@ -1630,10 +1630,13 @@ class ResultCellsChecks:
         finally:
             await client.aclose()
             client.close()
-        assert type(row["d"]) is date and row["d"] == date(2024, 1, 2), row
-        assert isinstance(row["ts"], datetime) and row["ts"].tzinfo is None, row
+        assert type(row["d"]) is date, row
+        assert row["d"] == date(2024, 1, 2), row
+        assert isinstance(row["ts"], datetime), row
+        assert row["ts"].tzinfo is None, row
         assert row["ts"] == datetime(2024, 1, 2, 10, 30, 0, 123000), row
-        assert isinstance(row["tz"], datetime) and row["tz"].utcoffset() == timedelta(0), row
+        assert isinstance(row["tz"], datetime), row
+        assert row["tz"].utcoffset() == timedelta(0), row
         assert row["tz"].replace(tzinfo=None) == datetime(2024, 1, 2, 10, 30, 0, 123000), row
         assert row["t"] == time_of_day(10, 30, 0, 123000), row
         assert row["cities"] == ["Oslo", "Rome"], row
@@ -1641,7 +1644,8 @@ class ResultCellsChecks:
         assert all(isinstance(p, Decimal) for p in row["prices"]), row
         assert row["nested"] == [[1, 2], [3]], row
         assert row["holes"] == [1, None, 3], row
-        assert row["nd"] is None and row["na"] is None, row
+        assert row["nd"] is None, row
+        assert row["na"] is None, row
 
 
 # ---------------------------------------------------------------------------
@@ -1719,7 +1723,8 @@ class FamilyDottedSchemaChecks(DottedSchemaChecks):
         storage = YAMLStorage(base_dir=str(tmp_path))
         await storage.save_datasource(ds)
         stdout = cli_ingest(ds, storage_dir=str(tmp_path), scope=["--schema", f'{DOTTED_CATALOG}."sales.v1"'])
-        assert "warn" not in stdout.lower() and "deprecat" not in stdout.lower(), stdout
+        assert "warn" not in stdout.lower(), stdout
+        assert "deprecat" not in stdout.lower(), stdout
         await check_answers_without_drift(storage, ds=ds, dataset=await dotted_orders(storage, ds=ds, seed=self.seed))
 
 
@@ -1860,7 +1865,8 @@ class TimeOfDayChecks:
     async def test_current_time_is_the_time_of_day_of_now(self, base_env: SlayerQueryEngine) -> None:
         row = await _one_row(base_env, "current_time()", "now()")
         clock, now = row["v0"], row["v1"]
-        assert type(clock) is time_of_day and clock.tzinfo is None, row
+        assert type(clock) is time_of_day, row
+        assert clock.tzinfo is None, row
         apart = abs((datetime.combine(date.min, clock) - datetime.combine(date.min, naive(now).time())).total_seconds())
         assert min(apart, 86400 - apart) <= 1, row
 

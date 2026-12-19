@@ -9,9 +9,11 @@ from sqlalchemy.engine.url import URL, make_url
 
 from slayer.sql.dialects.schema_names import persisted_schema_part
 from slayer.sql import connection_policy
+from slayer.sql.dialects.base import SqlDialect
 from slayer.sql.dialects.connection import refusal, require, require_one
 from slayer.sql.dialects.drivers import import_driver
 from slayer.sql.dialects.presto import PrestoDialect
+from slayer.sql.dialects.reflection import NameEquality
 
 if TYPE_CHECKING:
     from slayer.core.models import DatasourceConfig
@@ -31,6 +33,18 @@ class AthenaDialect(PrestoDialect):
     connection_fields: ClassVar[frozenset[str] | None] = frozenset({
         "region", "username", "password", "s3_staging_dir", "workgroup", "catalog", "schema_name", "connect_timeout",
     })
+
+    name_equality: ClassVar[NameEquality] = NameEquality()  # Glue's: not read, so exact
+    # Presto's PyHive pieces stay Presto's: PyAthena types its cells, reflects its own catalog and sends no session
+    # properties.
+    result_readers = SqlDialect.result_readers
+    set_connection_timeout = SqlDialect.set_connection_timeout
+    restore_connection_timeout = SqlDialect.restore_connection_timeout
+    url_current_catalog = SqlDialect.url_current_catalog
+    columns_from_inspector = SqlDialect.columns_from_inspector
+    column_comments_query = SqlDialect.column_comments_query
+    reflect_table_comment = SqlDialect.reflect_table_comment
+    reflect_schema_objects = SqlDialect.reflect_schema_objects
 
     def check_connection_fields(self, datasource: DatasourceConfig) -> list[str]:
         """Both keys always, never a profile or a role; a results location or a workgroup."""

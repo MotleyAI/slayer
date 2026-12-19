@@ -19,9 +19,9 @@ from slayer.storage.yaml_storage import YAMLStorage
 
 from tests._dev1746_fixtures import dev1746_datasets
 from tests._dev2000_emission_fixtures import parse as parse_zoned
-from tests._dev2000_emission_fixtures import conversions_above, reads, render, zoned_query
+from tests._dev2000_emission_fixtures import conversions_above, raw_sides, reads, render, zoned_query
 from tests._dev2000_fixtures import PinnedClock, instant
-from tests._dev2120_fixtures import emit_lib, patch_profile
+from tests._dev2120_fixtures import emit_contractors, emit_lib, patch_profile
 from tests._engine_helpers import _engine_generate, owned_query_engine
 from tests._time_of_day_fixtures import NY, d, emit, m, q, shifts_dataset
 
@@ -85,8 +85,9 @@ class TestRegexpCount:
 
     @pytest.mark.parametrize("dialect", PRESTO_SQL)
     async def test_empty_match_still_refused(self, dialect: str) -> None:
+        query = _lib("regexp_count(lib.code, 'x*')")
         with pytest.raises(ScalarArgumentError) as info:
-            await emit_lib(_lib("regexp_count(lib.code, 'x*')"), dialect=dialect)
+            await emit_lib(query, dialect=dialect)
         assert "empty string" in str(info.value), str(info.value)
 
 
@@ -216,15 +217,18 @@ class TestSubMillisecondRefused:
         ("CAST('2024-01-15 10:00:00.000500' AS TIMESTAMP)", "10:00:00.0005"),
     ])
     async def test_literal(self, run: str, expression: str, value: str) -> None:
+        query, execute = q(dimensions=[d(expression)]), RUNS[run]
         with pytest.raises(SlayerError) as info:
-            await RUNS[run](q(dimensions=[d(expression)]))
+            await execute(query)
         assert value in str(info.value), str(info.value)
         assert "Presto" in str(info.value), str(info.value)
 
     @pytest.mark.parametrize("run", sorted(RUNS))
     async def test_time_point_filter(self, run: str) -> None:
+        query = q(dimensions=["shifts.id"], filter=["shifts.created_at >= '2024-01-15 10:00:00.000500'"])
+        execute = RUNS[run]
         with pytest.raises(SlayerError) as info:
-            await RUNS[run](q(dimensions=["shifts.id"], filter=["shifts.created_at >= '2024-01-15 10:00:00.000500'"]))
+            await execute(query)
         assert "10:00:00.0005" in str(info.value), str(info.value)
         assert "Presto" in str(info.value), str(info.value)
 
@@ -287,6 +291,36 @@ class TestZoneConversion:
         tree = parse_zoned(sql, "presto")
         found = reads(tree, name)
         assert found, sql
-        assert all(conversions_above(c) >= 1 for c in found), sql
+        # The widened prefilter bound compares the stored column with a literal, on every dialect.
+        prefilter = {id(c) for side, other in raw_sides(tree, name) if other.find(exp.Column) is None
+                     for c in reads(side, name)}
+        assert all(conversions_above(c) >= 1 for c in found if id(c) not in prefilter), sql
         assert "WITH_TIMEZONE" not in sql.upper(), sql
         assert not _precise_temporal_types(tree), sql
+
+
+class TestPrestoParsing:
+    @pytest.mark.parametrize("dialect", PRESTO_SQL)
+    async def test_an_author_bigint_minimum_is_no_literal(self, dialect: str) -> None:
+        sql = await emit_lib(_lib("CAST(-9223372036854775808 AS DOUBLE)"), dialect=dialect)
+        assert _BIGINT_MIN not in sql, sql
+
+    @pytest.mark.parametrize("dialect", PRESTO_SQL)
+    async def test_a_lambda_grouping_key_groups_by_position(self, dialect: str) -> None:
+        body = {"population": "contractors", "dimensions": ["contractors.skills"],
+                "metrics": [{"metric": "count(contractors.*)", "alias": "n"}]}
+        sql = await emit_contractors(SlayerQuery.model_validate(body), dialect=dialect)
+        groups = list(_tree(sql).find_all(exp.Group))
+        assert groups, sql
+        assert all(g.find(exp.Lambda) is None for g in groups), sql
+
+    @pytest.mark.parametrize("dialect", PRESTO_SQL)
+    async def test_a_naive_wall_clock_converts_without_a_zoned_text_cast(self, dialect: str) -> None:
+        sql = await render(dialect, zoned_query(dimensions=["orders.id", "orders.ordered_at"]))
+        assert "FROM_UNIXTIME" in sql.upper(), sql
+        assert " America/New_York'" not in sql, sql
+
+    @pytest.mark.parametrize("dialect", PRESTO_SQL)
+    async def test_a_double_rounds_past_its_exponents(self, dialect: str) -> None:
+        sql = await emit_lib(_lib("round(lib.fh, -400)"), dialect=dialect)
+        assert not [n for n in _tree(sql).find_all(exp.Round) if _is_negative(n.args.get("decimals"))], sql
