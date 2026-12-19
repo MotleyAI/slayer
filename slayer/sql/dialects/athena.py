@@ -41,6 +41,8 @@ class AthenaDialect(PrestoDialect):
     set_connection_timeout = SqlDialect.set_connection_timeout
     restore_connection_timeout = SqlDialect.restore_connection_timeout
     url_current_catalog = SqlDialect.url_current_catalog
+    url_default_schema = SqlDialect.url_default_schema
+    reflect_default_schema = SqlDialect.reflect_default_schema
     columns_from_inspector = SqlDialect.columns_from_inspector
     column_comments_query = SqlDialect.column_comments_query
     reflect_table_comment = SqlDialect.reflect_table_comment

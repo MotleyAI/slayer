@@ -22,7 +22,9 @@ from pathlib import Path
 from typing import Any, ClassVar, Optional
 
 import pytest
+import sqlalchemy as sa
 from pydantic import BaseModel, ConfigDict
+from sqlalchemy import event
 from sqlglot import exp
 
 from slayer.async_utils import run_sync
@@ -263,8 +265,8 @@ BASE_ORDERS = [
     (6, "pending", 300.0, 3, "2024-03-10 16:00:00"),
 ]
 _PCT_AMOUNTS = [100.0, 200.0, 50.0, 150.0, 300.0, 25.0, 10.01]
-#: ``pages``: status → rows; ordered by count descending, then status: a, b, c, d.
-_PAGES = {"a": 3, "b": 2, "c": 2, "d": 1}
+#: ``pages``: status → rows; by count descending, then status: c, a, d, b (by status alone: a, b, c, d).
+_PAGES = {"a": 2, "b": 1, "c": 3, "d": 2}
 #: ``instants``: id → created_at, at millisecond precision.
 _INSTANTS = {1: "2024-01-15 10:00:00.000", 2: "2024-01-15 10:00:00.500"}
 _RECENT = 3  # the ``instants`` row created a day before the seed ran
@@ -638,7 +640,7 @@ class PagingChecks:
             "order": [{"field": "n", "direction": "desc"}, {"field": "pages.status", "direction": "asc"}],
             "limit": 1, "offset": 2,
         }))
-        assert [(r["pages.status"], int(r["n"])) for r in resp.data] == [("c", 2)], resp.sql
+        assert [(r["pages.status"], int(r["n"])) for r in resp.data] == [("d", 2)], resp.sql
 
     async def test_an_offset_without_a_limit(self, base_env: SlayerQueryEngine) -> None:
         resp = await base_env.execute(SlayerQuery.model_validate({
@@ -1309,6 +1311,17 @@ def _spy_run_time(monkeypatch: pytest.MonkeyPatch, *, server: Server) -> list[Op
     return seen
 
 
+def _spy_sent_run_time(engine: sa.Engine, *, server: Server) -> list[Optional[str]]:
+    """Record ``query_max_run_time`` on the driver connection as each statement on ``engine`` is sent."""
+    sent: list[Optional[str]] = []
+
+    def record(conn: sa.Connection, *_: Any) -> None:
+        sent.append(server.family.session_property(conn.connection.dbapi_connection, "query_max_run_time"))
+
+    event.listen(engine, "before_cursor_execute", record)
+    return sent
+
+
 def _set_session_count(server: Server) -> int:
     ((count,),) = server.run([
         "SELECT count(*) FROM system.runtime.queries WHERE upper(trim(query)) LIKE 'SET SESSION%'",
@@ -1366,21 +1379,25 @@ class StatementTimeoutChecks:
         seen = _spy_run_time(monkeypatch, server=server)
         client = SlayerSQLClient(datasource=server.datasource("default"))
         prior = pooled_run_time(client)
+        sent = _spy_sent_run_time(client._get_sync_engine_for_client(), server=server)
         types = await client.get_result_column_types(_one_probe(server))
         assert {name: t.type for name, t in types.items()} == {"x": DataType.INTEGER}
         assert seen == ["60s"]
+        assert set(sent) == {"60s"}
         assert pooled_run_time(client) == prior
 
     def test_sync_type_probe_is_timed(self, server: Server, monkeypatch: pytest.MonkeyPatch) -> None:
         seen = _spy_run_time(monkeypatch, server=server)
         client = SlayerSQLClient(datasource=server.datasource("default"))
         prior = pooled_run_time(client)
+        engine = client._get_sync_engine_for_client()
+        sent = _spy_sent_run_time(engine, server=server)
         types = get_result_column_types_sync(
-            _one_probe(server), engine=client._get_sync_engine_for_client(), db_type=server.family.name,
-            datasource_name=DS,
+            _one_probe(server), engine=engine, db_type=server.family.name, datasource_name=DS,
         )
         assert {name: t.type for name, t in types.items()} == {"x": DataType.INTEGER}
         assert seen == ["60s"]
+        assert set(sent) == {"60s"}
         assert pooled_run_time(client) == prior
 
 

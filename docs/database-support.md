@@ -143,7 +143,7 @@ A [time of day](concepts/references.md#time-of-day) is the database's own micros
 
 On ClickHouse it needs server 25.6 or later: from 25.12 the query runs as written, on 25.6 to 25.11 SLayer sends `enable_time_time64_type = 1` with the statement (a `readonly = 1` user without that setting is refused), and an older or unknown server is refused before the query runs; computed values are `Time64(6)`.
 
-MariaDB behaves as MySQL; Redshift and Oracle keep the `TIME` cast for the literal and the cast, and every Tier-2 database refuses `current_time()` and the parts of a time of day.
+MariaDB behaves as MySQL; Redshift and Oracle keep the `TIME` cast for the literal and the cast, Athena behaves as Presto, and every other Tier-2 database refuses `current_time()` and the parts of a time of day.
 
 ## Exact decimals
 

@@ -162,18 +162,19 @@ class PrestoFamilyDialect(SqlDialect):
     def reflect_table_exists(
         self, *, connection: CatalogConnection | None, inspector: Any, location: TableLocation,
     ) -> bool:
-        """Whether ``location`` is listed, its schema and name compared by the engine's name equality (``has_table`` and
-        the table listing take a schema as spelled)."""
+        """Whether ``location`` is a listed table or view, its schema and name compared by the engine's name equality
+        (``has_table`` and the listings take a schema as spelled)."""
         schema_location = location.schema_location
         if schema_location is not None:
             schema_location = self.reflect_listed_location(connection=connection, inspector=inspector,
                                                            location=schema_location, equality=self.name_equality)
             if schema_location is None:
                 return False
+        listing = self.reflect_schema_objects(connection=connection, inspector=inspector, location=schema_location)
         schema = self.inspector_schema(schema_location)
         key = self.name_equality.table_key(location.name, schema=schema)
         return any(self.name_equality.table_key(name, schema=schema) == key
-                   for name in inspector.get_table_names(schema=schema) or [])
+                   for name in (*listing.tables, *listing.views, *listing.materialized_views))
 
     def list_length(self, values: Expression) -> Expression:
         return anon("CARDINALITY", values)

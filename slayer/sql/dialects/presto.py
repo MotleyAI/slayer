@@ -37,6 +37,7 @@ if TYPE_CHECKING:
 
 _HTTPS = "https"
 _DEFAULT_CATALOG = "hive"  # PyHive's, when the URL names none
+_DEFAULT_SCHEMA = "default"  # PyHive's, when the URL names none
 #: Seconds between PyHive's requests for a running statement's next result (its default: 1).
 _POLL_SECONDS = 0.05
 _TIMEOUT_PROPERTY = "query_max_run_time"
@@ -133,10 +134,10 @@ def _paged(select: exp.Select, *, limit: Optional[int], offset: int) -> exp.Sele
     return out
 
 
-def _url_namespace(url: URL) -> tuple[str, Optional[str]]:
+def _url_namespace(url: URL) -> tuple[str, str]:
     """The catalog and schema PyHive connects to for ``url``."""
     catalog, _, schema = (url.database or "").partition("/")
-    return catalog or _DEFAULT_CATALOG, schema or None
+    return catalog or _DEFAULT_CATALOG, schema or _DEFAULT_SCHEMA
 
 
 def _absent_properties(exc: BaseException, *, table: str) -> bool:
@@ -203,6 +204,18 @@ class PrestoDialect(PrestoFamilyDialect):
         """No ``current_catalog`` here: the URL's catalog, else PyHive's default."""
         return _url_namespace(url)[0]
 
+    def url_default_schema(self, *, url: URL) -> str | None:
+        """No ``current_schema`` here: the URL's schema, else PyHive's default."""
+        return _url_namespace(url)[1]
+
+    def reflect_default_schema(self, *, connection: sa.Connection | None, inspector: Any) -> str | None:  # NOSONAR(S1172) — hook signature
+        """The connection URL's schema (PyHive reports none); no SQL runs."""
+        return self._url_schema(connection)
+
+    def _url_schema(self, connection: CatalogConnection | None) -> str | None:
+        url = getattr(getattr(connection, "engine", None), "url", None)
+        return None if url is None else self.url_default_schema(url=url)
+
     def set_connection_timeout(self, dbapi_connection: Any, timeout_seconds: int) -> object:
         """``query_max_run_time`` in a copy of the connection's own session properties, which each cursor sends."""
         kwargs = dbapi_connection._kwargs
@@ -231,16 +244,19 @@ class PrestoDialect(PrestoFamilyDialect):
     ) -> list[ReflectedColumn]:
         """PyHive's columns carry no comment: each comes from ``information_schema.columns``."""
         columns = super().columns_from_inspector(raw, connection=connection, inspector=inspector, location=location)
+        if location.schema_name is None:
+            location = location.model_copy(update={"schema_name": self._url_schema(connection)})
         comments = self._column_comments(connection=connection, location=location)
         return [c.model_copy(update={"comment": comments[c.name]}) if c.name in comments else c for c in columns]
 
     def column_comments_query(self, location: TableLocation) -> exp.Select | None:
-        conditions = [eq_literal(col("table_name"), location.name)]
-        if location.schema_name:
-            conditions.append(eq_literal(col("table_schema"), location.schema_name))
+        """``None`` for an unknown schema: a table name alone would match other schemas' tables."""
+        if not location.schema_name:
+            return None
         return (exp.select(col("column_name"), col("comment"))
                 .from_(relation("columns", db="information_schema", catalog=self.information_schema_catalog(location)))
-                .where(all_of(conditions)))
+                .where(all_of([eq_literal(col("table_name"), location.name),
+                               eq_literal(col("table_schema"), location.schema_name)])))
 
     def reflect_table_comment(
         self, *, connection: CatalogConnection | None, inspector: Any, location: TableLocation,
@@ -264,7 +280,10 @@ class PrestoDialect(PrestoFamilyDialect):
     ) -> ObjectListing:
         """By ``information_schema.tables``' type: PyHive lists every view as a table."""
         if location is None:
-            return super().reflect_schema_objects(connection=connection, inspector=inspector, location=location)
+            default = self._url_schema(connection)
+            if default is None:
+                return super().reflect_schema_objects(connection=connection, inspector=inspector, location=location)
+            location = SchemaLocation(name=default)
         catalog = exp.to_identifier(location.catalog, quoted=True) if location.catalog else None
         query = (exp.select(col("table_name"), col("table_type"))
                  .from_(relation("tables", db="information_schema", catalog=catalog))

@@ -1238,7 +1238,7 @@ class SlayerSQLClient:
 
     def _connection_url(self) -> URL | None:
         try:
-            return make_url(self._connection_datasource().get_connection_string())
+            return self.connection_url()
         except ArgumentError:
             return None
 

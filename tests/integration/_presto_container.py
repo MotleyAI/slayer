@@ -71,15 +71,26 @@ def run_once_workers_join(cursor: Any, statement: str, *, deadline: float) -> li
         time.sleep(1)
 
 
+class NotReady(Exception):
+    """The coordinator never started, or no worker ever joined."""
+
+
 def wait_ready(started: DockerContainer) -> tuple[str, int]:
     """The started container's host and port, once a memory-catalog statement runs."""
-    wait_for_logs(started, "SERVER STARTED", timeout=240)
+    try:
+        wait_for_logs(started, "SERVER STARTED", timeout=240)
+    except TimeoutError as exc:
+        raise NotReady(f"Presto never logged SERVER STARTED: {exc}") from exc
     host, port = started.get_container_host_ip(), int(started.get_exposed_port(PORT))
     conn = connect(host, port)
     try:
         cursor, deadline = conn.cursor(), time.monotonic() + 120
         run_once_workers_join(cursor, "CREATE TABLE memory.default.slayer_ready AS SELECT 1 AS x", deadline=deadline)
         run_once_workers_join(cursor, "DROP TABLE memory.default.slayer_ready", deadline=deadline)
+    except presto.DatabaseError as exc:
+        if "NO_NODES_AVAILABLE" not in str(exc):
+            raise
+        raise NotReady(f"no Presto worker joined: {exc}") from exc
     finally:
         conn.close()
     return host, port

@@ -20,6 +20,7 @@ from slayer.database.client import SlayerSQLClient
 from slayer.live_schema.schema_scope import SchemaContext
 from slayer.sql.dialects.athena import AthenaDialect
 from slayer.sql.dialects.presto import PrestoDialect
+from tests._engine_helpers import disposable_engine
 
 _TIMEOUT = "query_max_run_time"
 #: Nobody listens here: a test reaching the network fails at once.
@@ -112,6 +113,12 @@ class TestCellReaders:
             read("not a value")
         assert "created_at" in str(info.value), str(info.value)
 
+    def test_a_map_cell_holding_no_object_fails_naming_the_column(self) -> None:
+        read = _reader("map(varchar,bigint)", column="tags")
+        with pytest.raises(SlayerError) as info:
+            read("[ 1 ]")
+        assert "tags" in str(info.value), str(info.value)
+
     def test_athena_gets_no_readers(self) -> None:
         description = _description(("d", "date"), ("ts", "timestamp"), ("a", "array(varchar)"), ("m", "map(varchar,bigint)"))
         assert AthenaDialect().result_readers(description) == {}
@@ -177,6 +184,25 @@ class TestCurrentCatalog:
             assert await client.current_catalog() == expected
         finally:
             client.close()
+
+    @pytest.mark.parametrize(("ds", "expected"), [
+        (DatasourceConfig(name="presto_sales", type="presto", connection_string=f"presto://u@{_HOST}:{_PORT}/memory/sales"),
+         "sales"), (URL_NO_CATALOG, "default"),
+    ], ids=["named", "default"])
+    async def test_the_default_schema_is_the_datasource_schema(self, ds: DatasourceConfig, expected: str) -> None:
+        client = SlayerSQLClient(ds)
+        try:
+            assert await client.default_schema() == expected
+        finally:
+            client.close()
+
+    async def test_is_a_caller_engine_catalog(self) -> None:
+        with disposable_engine(f"presto://u@{_HOST}:{_PORT}/hive/default") as engine:
+            client = SlayerSQLClient(TYPED, sa_engine=engine)
+            try:
+                assert await client.current_catalog() == "hive"
+            finally:
+                client.close()
 
     @pytest.mark.parametrize("ds", [TYPED, URL_ONLY], ids=["typed", "connection_string"])
     async def test_catalog_qualified_spelling_is_an_own_schema(self, ds: DatasourceConfig) -> None:

@@ -123,7 +123,10 @@ class PrestoFamily(Family):
         if network is not None:
             built = built.with_network(network)
         with built as started:
-            host, port = _presto_container.wait_ready(started)
+            try:
+                host, port = _presto_container.wait_ready(started)
+            except _presto_container.NotReady as exc:
+                skip_unavailable(str(exc))
             yield Server(family=self, host=host, port=port, user=_presto_container.USER)
 
 

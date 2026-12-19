@@ -150,6 +150,7 @@ def _checked(decode: Decode, *, column: str, type_text: str) -> Decode:
     def read(value: Any) -> Any:
         try:
             return decode(value)
-        except (ValueError, TypeError, KeyError, ArithmeticError) as exc:  # a missing zone is a KeyError
+        # A missing zone is a KeyError; a map cell holding no JSON object, an AttributeError.
+        except (ValueError, TypeError, KeyError, AttributeError, ArithmeticError) as exc:
             raise ResultCellError(column=column, value=str(value), type_name=type_text, database="Presto") from exc
     return read

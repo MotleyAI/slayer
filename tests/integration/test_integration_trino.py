@@ -88,7 +88,7 @@ from tests.integration._presto_family_suite import (  # ALLOW(import-not-top): i
     test_array_agg_same_value,
     test_cross_model_derived_columnsql,
     test_decimal_sum_preserves_exact_value,
-    test_decimals_are_exact,
+    test_decimals_are_exact as test_decimals_are_exact_trino,
     test_filter_on_windowed_column,
     test_json_column_cells_are_the_servers_json_text,
     test_log10_log2_round_trip,
