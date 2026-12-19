@@ -74,8 +74,10 @@ def test_a_list_of_structs_reads_from_its_postgres_array() -> None:
     "INTERVAL[][]", "BLOB[][]", "JSON[][]", "TIMESTAMP WITH TIME ZONE[][]", "STRUCT(a INTERVAL)", "MAP(VARCHAR, BLOB)",
 ])
 def test_an_unreadable_element_type_fails_closed(type_text: str) -> None:
+    read = nested_reader(NESTED_LIST_OID, type_text)
+    text = "[[x]]" if type_text.endswith("[][]") else "{'a': x}"
     with pytest.raises(UnreadableResultValueError):
-        nested_reader(NESTED_LIST_OID, type_text)("[[x]]" if type_text.endswith("[][]") else "{'a': x}")
+        read(text)
 
 
 @pytest.mark.parametrize(("text", "type_text"), [
@@ -84,8 +86,9 @@ def test_an_unreadable_element_type_fails_closed(type_text: str) -> None:
     ("{k}", "MAP(VARCHAR, INTEGER)"), ("[[maybe]]", "BOOLEAN[][]"),
 ])
 def test_malformed_text_fails_closed(text: str, type_text: str) -> None:
+    kind = parse_type(type_text)
     with pytest.raises(UnreadableResultValueError):
-        read_value(text, parse_type(type_text))
+        read_value(text, kind)
 
 
 @pytest.mark.parametrize("type_text", ["STRUCT(a INTEGER", "MAP(VARCHAR)", "INTEGER[", "STRUCT(a)", '"unterminated'])
@@ -96,8 +99,9 @@ def test_an_unreadable_type_fails_closed(type_text: str) -> None:
 
 @pytest.mark.parametrize("oid", [NESTED_LIST_OID, STRUCT_OID, MAP_OID])
 def test_without_its_type_a_nested_cell_fails_closed(oid: int) -> None:
+    read = nested_reader(oid, None)
     with pytest.raises(UnreadableResultValueError):
-        nested_reader(oid, None)("[[1]]")
+        read("[[1]]")
 
 
 # --------------------------------------------------------------------------- #
