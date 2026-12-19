@@ -187,8 +187,8 @@ def _number_typed_double_max(sql: str) -> bool:
     """A ``1.7976931348623157E308`` literal Oracle reads as a NUMBER (it overflows, ORA-01426)."""
     for found in re.finditer(re.escape(_DOUBLE_MAX), sql, flags=re.IGNORECASE):
         after, before = sql[found.end():found.end() + 20].upper(), sql[:found.start()].upper()
-        if not (after.startswith("D") or after.lstrip().startswith("AS BINARY_DOUBLE")
-                or before.rstrip().endswith("TO_BINARY_DOUBLE(")):
+        # Only a BINARY_DOUBLE spelling holds it: a NUMBER literal overflows (ORA-01426), even under a conversion.
+        if not (after.startswith("D") or before.endswith("TO_BINARY_DOUBLE('")):
             return True
     return False
 
