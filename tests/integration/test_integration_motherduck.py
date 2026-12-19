@@ -303,7 +303,8 @@ def assert_one_read_only_request_each(requests: Sequence[str]) -> None:
         assert index is not None
         assert list(requests[index - 1:index + 2]) == ["BEGIN READ ONLY", requests[index], "ROLLBACK"], requests
     for before, after in zip(found, found[1:]):
-        assert before is not None and after is not None
+        assert before is not None
+        assert after is not None
         assert after - before == 3, requests
 
 

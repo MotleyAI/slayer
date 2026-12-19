@@ -13,7 +13,7 @@ import weakref
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Literal, Protocol, TypedDict, TypeVar, Unpack, runtime_checkable
-from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Mapping
+from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Mapping, Sequence
 
 import sqlalchemy as sa
 import sqlalchemy.exc
@@ -1730,7 +1730,7 @@ async def _execute_sql_async(
                 dialect.forward_execution_options(conn.dialect)
             with _reading_results(dialect, json_text=json_text):
                 result = await _exec_verbatim_async(conn, sql, options)
-                rows = _fetch_rows(result, dialect=dialect, json_text=json_text)
+                rows = await _typed_rows_async(conn, result, sql=sql, dialect=dialect, json_text=json_text)
             if writes or not result.returns_rows:
                 await conn.commit()
             timing.record("query", _t)
@@ -1827,7 +1827,7 @@ def _execute_sql_sync(
             dialect.forward_execution_options(conn.dialect)
         with _reading_results(dialect, json_text=json_text):
             result = _exec_verbatim(conn=conn, sql=sql, options=options)
-            rows = _fetch_rows(result, dialect=dialect, json_text=json_text)
+            rows = _typed_rows_sync(conn, result, sql=sql, dialect=dialect, json_text=json_text)
         if writes or not result.returns_rows:
             conn.commit()
     return ExecutionResult(rows=rows, warnings=skipped)
@@ -1976,21 +1976,57 @@ def _reading_results(dialect: SqlDialect, *, json_text: bool) -> contextlib.Abst
     return dialect.reading_results() if json_text else contextlib.nullcontext()
 
 
-def _fetch_rows(result, *, dialect: SqlDialect, json_text: bool) -> list[dict[str, Any]]:
-    """A row-returning result's rows, each column classified once from the cursor description (JSON-typed only when
-    ``json_text``: the driver returns JSON text) and each cell read by ``_cell_reader``; a statement returning none
-    (DDL) yields ``[]``."""
+class _Fetched(BaseModel):
+    """A row-returning result's column names, cursor description and raw rows."""
+
+    columns: list[str]
+    description: list[Any]
+    rows: list[Any]
+
+
+def _fetched(result) -> _Fetched | None:
+    """``result``'s rows as the driver returned them; ``None`` for a statement returning none (DDL)."""
     if not result.returns_rows:
-        return []
-    columns = list(result.keys())
+        return None
     description = getattr(getattr(result, "cursor", None), "description", None) or []
-    readers = dialect.result_readers(description) if description else {}
+    return _Fetched(columns=list(result.keys()), description=list(description), rows=list(result.fetchall()))
+
+
+def _read_rows(fetched: _Fetched | None, *, dialect: SqlDialect, json_text: bool,
+               column_types: Sequence[str] = ()) -> list[dict[str, Any]]:
+    """The rows, each column classified once from the cursor description (JSON-typed only when ``json_text``: the
+    driver returns JSON text) and each cell read by ``_cell_reader``."""
+    if fetched is None:
+        return []
+    description = fetched.description
+    readers = dialect.result_readers(description, column_types=column_types) if description else {}
     kinds = [dialect.result_cell_kind(d) for d in description] if json_text else []
     cells = [
         _cell_reader(reader=readers.get(i), kind=kinds[i] if i < len(kinds) else ResultCellKind.OTHER)
-        for i in range(len(columns))
+        for i in range(len(fetched.columns))
     ]
-    return [{c: read(v) for c, read, v in zip(columns, cells, row)} for row in result.fetchall()]
+    return [{c: read(v) for c, read, v in zip(fetched.columns, cells, row)} for row in fetched.rows]
+
+
+def _fetch_rows(result, *, dialect: SqlDialect, json_text: bool) -> list[dict[str, Any]]:
+    """A result's rows, read without its column types."""
+    return _read_rows(_fetched(result), dialect=dialect, json_text=json_text)
+
+
+def _typed_rows_sync(conn, result, *, sql: str, dialect: SqlDialect, json_text: bool) -> list[dict[str, Any]]:
+    """A result's rows, first reading its column types on ``conn`` when the dialect's wire leaves them out."""
+    fetched = _fetched(result)
+    types_sql = dialect.result_types_statement(sql, fetched.description) if fetched else None
+    types = dialect.result_types(_exec_verbatim(conn, types_sql).fetchall()) if types_sql else ()
+    return _read_rows(fetched, dialect=dialect, json_text=json_text, column_types=types)
+
+
+async def _typed_rows_async(conn, result, *, sql: str, dialect: SqlDialect, json_text: bool) -> list[dict[str, Any]]:
+    """Async sibling of ``_typed_rows_sync``."""
+    fetched = _fetched(result)
+    types_sql = dialect.result_types_statement(sql, fetched.description) if fetched else None
+    types = dialect.result_types((await _exec_verbatim_async(conn, types_sql)).fetchall()) if types_sql else ()
+    return _read_rows(fetched, dialect=dialect, json_text=json_text, column_types=types)
 
 
 def _typed_failure(exc: BaseException) -> SqlClientError | None:

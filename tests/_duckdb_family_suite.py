@@ -534,13 +534,13 @@ class MedianPercentileChecks(_ShopEnv):
         assert float(result.data[0]["orders.total_median"]) == pytest.approx(125.0)
 
     async def test_percentile_quartiles(self, duckdb_env: SlayerQueryEngine) -> None:
-        query = SlayerQuery(
-            population="orders",
-            metrics=[
+        query = SlayerQuery.model_validate({
+            "population": "orders",
+            "metrics": [
                 {"metric": "percentile(orders.total, p=0.25)"},
                 {"metric": "percentile(orders.total, p=0.75)"},
             ],
-        )
+        })
         result = await duckdb_env.execute(query=query)
         row = result.data[0]
         assert float(row["orders.total_percentile_p_0_25"]) == pytest.approx(81.25)
@@ -721,11 +721,11 @@ class WindowedFilterChecks:
     async def test_filter_on_windowed_column_duckdb(self, planets_duckdb_env: SlayerQueryEngine) -> None:
         """A filter on a windowed field applies outside the materialised window."""
         engine = planets_duckdb_env
-        query = SlayerQuery(
-            population="planets",
-            dimensions=["planets.name"],
-            filters=["planets.rn <= 3"],
-        )
+        query = SlayerQuery.model_validate({
+            "population": "planets",
+            "dimensions": ["planets.name"],
+            "filters": ["planets.rn <= 3"],
+        })
         result = await engine.execute(query)
         assert {r["planets.name"] for r in result.data} == {"Jupiter", "Saturn", "Neptune"}
 

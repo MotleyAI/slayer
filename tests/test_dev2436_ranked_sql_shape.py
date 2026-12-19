@@ -9,7 +9,7 @@ import sqlglot
 from sqlglot import exp
 
 from tests._dev2006_fixtures import dev2006_datasets, m, month_td, snap_q
-from tests._dev2215_fixtures import TIER1
+from tests._dev2215_fixtures import TIER1_DIALECTS
 from tests._engine_helpers import _engine_generate
 
 
@@ -28,7 +28,7 @@ def _has_null_flag(item: exp.Expr) -> bool:
     return any(isinstance(node.expression, exp.Null) for node in item.find_all(exp.Is))
 
 
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 @pytest.mark.parametrize("op", ["first", "last"])
 async def test_second_order_pick_is_the_ranked_kernel(dialect: str, op: str) -> None:
     tree = await _sql(f"{op}(sum(account_snapshots.balance))", dialect=dialect)
@@ -51,7 +51,7 @@ def _picked_values(tree: exp.Expr) -> list[exp.Expr]:
     ]
 
 
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 @pytest.mark.parametrize("op", ["first", "last"])
 async def test_a_picked_null_value_is_returned_as_is(dialect: str, op: str) -> None:
     tree = await _sql(f"{op}(sum(account_snapshots.balance))", dialect=dialect)
@@ -65,7 +65,7 @@ async def test_a_picked_null_value_is_returned_as_is(dialect: str, op: str) -> N
     assert not list(tree.find_all(exp.IgnoreNulls)), tree.sql(dialect=dialect)
 
 
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 @pytest.mark.parametrize("op", ["first", "last"])
 async def test_the_pick_attaches_without_its_consumed_key(dialect: str, op: str) -> None:
     tree = await _sql(f"{op}(sum(account_snapshots.balance))", dialect=dialect)

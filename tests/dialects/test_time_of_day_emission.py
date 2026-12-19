@@ -13,7 +13,7 @@ from slayer.core.models import DatasetField
 from slayer.sql.dialects import dialect_for_ds_type
 from tests._dev2000_fixtures import PinnedClock, instant
 from tests._dev2120_fixtures import patch_profile
-from tests._ossie_gate import TIER1
+from tests._ossie_gate import TIER1_DIALECTS
 from tests._engine_helpers import _engine_generate
 from tests._time_of_day_fixtures import NY, d, emit, m, q, shifts_dataset
 
@@ -50,7 +50,7 @@ def _time_casts(sql: str, *, ds_type: str) -> list[exp.Cast]:
     return [c for c in tree.find_all(exp.Cast) if c.to.this is exp.DataType.Type.TIME]
 
 
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 class TestTier1:
     @pytest.mark.parametrize("name", sorted(CONSTRUCTS))
     async def test_a_construct_emits(self, dialect: str, name: str) -> None:

@@ -25,12 +25,23 @@ def corpus_root() -> Path:
 
 
 IN_PROCESS = ("sqlite", "duckdb")
-SERVER = ("postgres", "mysql", "clickhouse", "tsql", "trino", "snowflake", "bigquery")
+SERVER = ("postgres", "mysql", "clickhouse", "tsql", "trino", "snowflake", "bigquery", "motherduck")
 TIER1 = (*IN_PROCESS, *SERVER)
+#: Engines whose SQL dialect is another engine's; every other engine is its own dialect.
+_DIALECT = {"motherduck": "duckdb"}
+
+
+def dialect_of(engine: str) -> str:
+    """The sqlglot dialect ``engine`` runs."""
+    return _DIALECT.get(engine, engine)
+
+
+#: The distinct dialects of the Tier-1 engines, in ``TIER1`` order.
+TIER1_DIALECTS = tuple(dict.fromkeys(dialect_of(e) for e in TIER1))
 #: The compliance page's name for each engine.
 DISPLAY = {"sqlite": "SQLite", "duckdb": "DuckDB", "postgres": "PostgreSQL", "mysql": "MySQL",
            "clickhouse": "ClickHouse", "tsql": "SQL Server", "trino": "Trino", "snowflake": "Snowflake",
-           "bigquery": "BigQuery"}
+           "bigquery": "BigQuery", "motherduck": "MotherDuck"}
 #: Engines whose boolean results arrive as 1 / 0.
 INT_BOOLEANS = frozenset({"sqlite", "mysql", "tsql"})
 

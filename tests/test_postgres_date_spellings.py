@@ -27,7 +27,7 @@ from tests._engine_helpers import seeded_exec_engine
 from tests._ossie_functions_fixtures import (
     BACKENDS, FN, assert_twins, emit_fn, fn_body, fn_dataset, fn_engine, fn_query, ids, refusal,
 )
-from tests._ossie_gate import TIER1
+from tests._ossie_gate import TIER1_DIALECTS
 from tests._pg_helpers import pg_database, pg_query_engine
 from tests._slayer_sql_fixtures import result_rows, run, scott_fixtures
 
@@ -121,7 +121,7 @@ class TestDow:
         assert _ints(await _values(engine, "wk", f"date_part('day_of_week', wk.{column})")) == {
             1: 7, 2: 7, 3: 1, 4: 6, 5: None}
 
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     @pytest.mark.parametrize("column", ["created_at", "order_date"])
     async def test_emits_on_every_dialect(self, dialect: str, column: str) -> None:
         await emit_fn(fn_query(f"date_part('dow', fn.{column})"), dialect=dialect)
@@ -153,7 +153,7 @@ class TestEpoch:
         value = (await _values(engine, "ep", "date_part('epoch', ep.ts)"))[1]
         assert isinstance(value, (float, Decimal)), type(value)
 
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     @pytest.mark.parametrize("column", ["created_at", "order_date"])
     async def test_emits_on_every_dialect(self, dialect: str, column: str) -> None:
         await emit_fn(fn_query(f"date_part('epoch', fn.{column})"), dialect=dialect)
@@ -279,7 +279,7 @@ class TestIsoFormat:
     async def test_means_the_one_argument_call(self, engine: SlayerQueryEngine, written: str) -> None:
         await assert_twins(engine, written, ISO_FORMATTED[written])
 
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     @pytest.mark.parametrize("written", sorted(ISO_FORMATTED))
     async def test_emits_its_twin_sql(self, written: str, dialect: str) -> None:
         twin = await emit_fn(fn_query(ISO_FORMATTED[written]), dialect=dialect)

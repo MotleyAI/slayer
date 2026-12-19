@@ -24,7 +24,7 @@ from tests._dev2101_fixtures import (
     EXEC_BACKENDS,
     PRED_IDS,
     PREDICATES,
-    TIER1,
+    TIER1_DIALECTS,
     VALUE_IDS,
     VALUES,
     by_key,
@@ -286,24 +286,24 @@ async def _values_emit(*, dialect: str, indices: list[int]) -> None:
 class TestEmission:
     """Every form renders SQL that parses on every Tier-1 dialect, in a filter and a dimension."""
 
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     async def test_predicate_emits(self, dialect: str) -> None:
         await run_chunked(check=functools.partial(_predicates_emit, dialect=dialect), case_ids=PRED_IDS,
                           size=_EMIT_CHUNK)
 
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     async def test_value_emits(self, dialect: str) -> None:
         await run_chunked(check=functools.partial(_values_emit, dialect=dialect), case_ids=_EMITTED_VALUES,
                           size=_EMIT_CHUNK)
 
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     async def test_ilike_is_case_insensitive_everywhere(self, dialect: str) -> None:
         sql = await emit(q(dimensions=["orders.id"], filters=["orders.status ILIKE 'PA%'"]), dialect=dialect)
         tree = sqlglot.parse_one(sql, dialect=dialect)
         native = tree.find(exp.ILike) is not None or (dialect == "sqlite" and " LIKE " in sql.upper())
         assert native or "LOWER(" in sql.upper(), sql
 
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     async def test_null_safe_comparison_everywhere(self, dialect: str) -> None:
         sql = await emit(q(dimensions=["orders.id"], filters=["orders.region IS NOT DISTINCT FROM NULL"]), dialect=dialect)
         upper = sql.upper()

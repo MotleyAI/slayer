@@ -18,6 +18,7 @@ _TYPES: dict[str, tuple[str, str, str]] = {
     "clickhouse": ("Int32", "Array(Int32)", "Array(Float64)"),
     "bigquery": ("INT64", "ARRAY<INT64>", "ARRAY<FLOAT64>"),
     "snowflake": ("NUMBER(38,0)", "ARRAY", "ARRAY"),
+    "duckdb": ("INTEGER", "INTEGER[]", "DOUBLE[]"),
 }
 _SUFFIX = {"clickhouse": " ENGINE = MergeTree ORDER BY tuple()"}
 #: Each filter keeps id 1 only.

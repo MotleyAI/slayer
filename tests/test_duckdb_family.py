@@ -240,22 +240,28 @@ def test_the_run_database_is_swept_created_and_dropped(monkeypatch: pytest.Monke
             assert provider.admin_database == "admin_db"
             setup = list(log)
             assert provider.alone("dotted").database == f"{created}_dotted"
-            assert "CREATE DATABASE" in log[-2][1] and repr(f"{created}_dotted") in log[-2][1]
+            assert "CREATE DATABASE" in log[-2][1]
+            assert repr(f"{created}_dotted") in log[-2][1]
             owned[:] = [stale, "my_db", created, f"{created}_dotted"]
             before_teardown = len(log)
             if fails:
                 raise RuntimeError("a failing check")
-    assert created.startswith(RUN_PREFIX) and created != stale
+    assert created.startswith(RUN_PREFIX)
+    assert created != stale
     assert all(database == "admin_db" for database, _ in setup)
     statements = [s for _, s in setup if s != "close"]
     assert "md_databases()" in statements[0]
-    assert "DROP DATABASE" in statements[1] and repr(stale) in statements[1]
-    assert "CREATE DATABASE" in statements[2] and repr(created) in statements[2]
+    assert "DROP DATABASE" in statements[1]
+    assert repr(stale) in statements[1]
+    assert "CREATE DATABASE" in statements[2]
+    assert repr(created) in statements[2]
     assert setup[-1] == ("admin_db", "close")
     teardown = log[before_teardown:]
     assert teardown[0] == ("", "reset_cache")
     drops = [s for _, s in teardown if "DROP DATABASE" in s]
     assert len(drops) == 2
-    assert repr(created) in drops[0] and repr(f"{created}_dotted") in drops[1]
-    assert all(repr(stale) not in d and "my_db" not in d for d in drops)
+    assert repr(created) in drops[0]
+    assert repr(f"{created}_dotted") in drops[1]
+    assert all(repr(stale) not in d for d in drops)
+    assert all("my_db" not in d for d in drops)
     assert teardown[-1] == ("admin_db", "close")

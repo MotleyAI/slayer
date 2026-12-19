@@ -36,7 +36,7 @@ from slayer.sql.render.library import LIBRARY_FUNCTIONS
 from slayer.sql.render.row_expr import DATE_FUNCTIONS, render_cast, render_scalar_call
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._dev2101_fixtures import emit
-from tests._dev2120_fixtures import TIER1, emit_lib, lib_dataset, lib_query, patch_profile
+from tests._dev2120_fixtures import TIER1_DIALECTS, emit_lib, lib_dataset, lib_query, patch_profile
 from tests._dev2137_fixtures import all_datasets
 from tests._failure_accumulator import FailureAccumulator
 from tests._tier2_connect import minimal_fields
@@ -48,21 +48,21 @@ TIER2 = ("redshift", "databricks", "spark", "oracle")
 PRESTO = ("presto", "athena")
 #: The golden support sets; Presto's is checked structurally (``TestDeclaredSets``).
 EXPECTED: dict[str, frozenset[str]] = {
-    **{d: LIBRARY for d in TIER1},
+    **{d: LIBRARY for d in TIER1_DIALECTS},
     "mysql": LIBRARY - {"regexp_count"},
     "mariadb": LIBRARY - REGEX - {"regexp_count", "json_value"},
     **{d: TIER2_SET for d in TIER2},
 }
 #: Types that generate another type's SQL: they stay only in the coverage checks.
 SHARED_SQL = ("athena", "motherduck")
-DS_TYPES = (*TIER1, "mariadb", *TIER2, *PRESTO, "motherduck")
+DS_TYPES = (*TIER1_DIALECTS, "mariadb", *TIER2, *PRESTO, "motherduck")
 NO_LIST = ("sqlite", "mysql", "mariadb", "tsql", *TIER2)
 NATIVE_LIST = ("postgres", "duckdb", "clickhouse", "trino", "snowflake", "bigquery", *PRESTO)
 ENGINE_TYPES = tuple(t for t in DS_TYPES if t not in SHARED_SQL)
 #: Every coercion position runs here; the other Tier-2 dialects run one.
-ALL_POSITIONS = (*TIER1, "mariadb", "spark")
+ALL_POSITIONS = (*TIER1_DIALECTS, "mariadb", "spark")
 #: Every list refusal runs here; the Tier-2 dialects run one construct.
-ALL_LIST_REFUSALS = (*TIER1, "mariadb")
+ALL_LIST_REFUSALS = (*TIER1_DIALECTS, "mariadb")
 
 #: Postgres-only spellings no other dialect's SQL may carry; per dialect, the ones that are its own SQL.
 FORBIDDEN = {

@@ -106,7 +106,7 @@ class MotherDuckFamily(FamilyProvider):
             connection.execute(pg_sql.SQL("CREATE SCHEMA IF NOT EXISTS {}").format(schema))
             connection.execute(pg_sql.SQL("USE {}.{}").format(pg_sql.Identifier(self.database), schema))
             for statement in statements:
-                connection.execute(statement)  # pyright: ignore[reportArgumentType] — test-authored SQL
+                connection.execute(statement.encode())  # bytes: test-authored SQL is not a LiteralString
 
     def datasource(self, namespace: str, *, name: str, **overrides: Any) -> DatasourceConfig:
         return DatasourceConfig.model_validate({
@@ -114,7 +114,7 @@ class MotherDuckFamily(FamilyProvider):
             "database": self.database, "schema_name": namespace, **overrides,
         })
 
-    def alone(self, namespace: str) -> FamilyProvider:
+    def alone(self, namespace: str) -> MotherDuckFamily:
         """The run's database ``<run>_<namespace>``, created here and dropped with the run's."""
         database = f"{self.database}_{namespace}"
         with connect(token=self.token, region=self.region, database=self.admin_database) as connection:
@@ -162,34 +162,49 @@ def _drop(connection: psycopg.Connection, name: str) -> None:
     connection.execute(pg_sql.SQL("DROP DATABASE IF EXISTS {}").format(pg_sql.Identifier(name)))
 
 
-@contextlib.contextmanager
-def motherduck_family() -> Generator[MotherDuckFamily]:
-    """A fresh database for the run, dropped afterwards; older crashed runs' databases are swept first.
+def missing_motherduck_env() -> list[str]:
+    return [f"SLAYER_MOTHERDUCK_{k.upper()}" for k, v in motherduck_env().items() if not v]
 
-    Skips without ``SLAYER_MOTHERDUCK_*``; ``SLAYER_MOTHERDUCK_REQUIRED=1`` turns the skip into a failure.
-    """
-    env = motherduck_env()
-    if not all(env.values()):
-        missing = [f"SLAYER_MOTHERDUCK_{k.upper()}" for k, v in env.items() if not v]
-        if os.environ.get(REQUIRED_ENV) == "1":
-            pytest.fail(f"MotherDuck is required ({REQUIRED_ENV}=1) but {missing} unset")
-        pytest.skip(f"{missing} unset; skipping MotherDuck")
-    token, region, admin = (str(env[k]) for k in ENV_KEYS)
+
+def _owned(connection: psycopg.Connection) -> list[str]:
+    return [row[0] for row in connection.execute("SELECT name FROM md_databases()").fetchall()]
+
+
+@contextlib.contextmanager
+def run_database(*, token: str, region: str, admin: str) -> Generator[str]:
+    """A fresh database for the run, created from ``admin`` after sweeping crashed runs' databases; at exit the
+    engines are reset and exactly the run's databases (its own and ``<run>_*``) dropped."""
     now = datetime.datetime.now(datetime.UTC)
     name = run_database_name(now)
     with connect(token=token, region=region, database=admin) as connection:
-        owned = [row[0] for row in connection.execute("SELECT name FROM md_databases()").fetchall()]
-        for stale in stale_run_databases(owned, now=now):
+        for stale in stale_run_databases(_owned(connection), now=now):
             _drop(connection, stale)
         connection.execute(pg_sql.SQL("CREATE DATABASE {}").format(pg_sql.Identifier(name)))
     try:
-        yield MotherDuckFamily(token=token, region=region, admin_database=admin, database=name)
+        yield name
     finally:
         engine_factory.reset_cache()
         with connect(token=token, region=region, database=admin) as connection:
-            owned = [row[0] for row in connection.execute("SELECT name FROM md_databases()").fetchall()]
+            owned = _owned(connection)
             for database in [name, *sorted(d for d in owned if d.startswith(f"{name}_"))]:
                 _drop(connection, database)
+
+
+@contextlib.contextmanager
+def motherduck_family() -> Generator[MotherDuckFamily]:
+    """The family over the run's database.
+
+    Skips without ``SLAYER_MOTHERDUCK_*``; ``SLAYER_MOTHERDUCK_REQUIRED=1`` turns the skip into a failure.
+    """
+    missing = missing_motherduck_env()
+    if missing:
+        if os.environ.get(REQUIRED_ENV) == "1":
+            pytest.fail(f"MotherDuck is required ({REQUIRED_ENV}=1) but {missing} unset")
+        pytest.skip(f"{missing} unset; skipping MotherDuck")
+    env = motherduck_env()
+    token, region, admin = (str(env[k]) for k in ENV_KEYS)
+    with run_database(token=token, region=region, admin=admin) as name:
+        yield MotherDuckFamily(token=token, region=region, admin_database=admin, database=name)
 
 
 # --------------------------------------------------------------------------- #

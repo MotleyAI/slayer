@@ -376,7 +376,9 @@ class ClickhouseDialect(SqlDialect):
     def list_contains_all(self, values: Expression, other: Expression) -> Expression:
         return anon("hasAll", values, _compact(other))
 
-    def result_readers(self, description: Sequence[Any]) -> dict[int, Callable[[Any], Any]]:
+    def result_readers(
+        self, description: Sequence[Any], *, column_types: Sequence[str] = (),  # NOSONAR(S1172) — unread here
+    ) -> dict[int, Callable[[Any], Any]]:
         """The HTTP driver returns ``Bool`` and ``Array(T)`` cells as their text."""
         readers: dict[int, Callable[[Any], Any]] = {}
         for i, d in enumerate(description):

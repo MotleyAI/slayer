@@ -13,7 +13,7 @@ from slayer.core.models import DatasetField, SlayerDataset
 from slayer.core.query import SlayerQuery
 from tests._dev2120_fixtures import patch_profile
 from tests._engine_helpers import _engine_generate
-from tests._ossie_gate import TIER1
+from tests._ossie_gate import TIER1_DIALECTS
 
 #: Dialects emulating ``INTERSECT ALL`` / ``EXCEPT ALL`` over row numbers. ClickHouse has both, but with set-membership
 #: semantics (25.12: ``INTERSECT ALL`` keeps every matching left row, ``EXCEPT ALL`` drops every one), not SQL's counts.
@@ -54,7 +54,7 @@ def _row_numbered_by_every_column(tree: exp.Expr) -> bool:
 
 
 def test_every_tier1_dialect_is_classified() -> None:
-    assert sorted((*EMULATED, *NATIVE, *VERSION_GATED)) == sorted(TIER1)
+    assert sorted((*EMULATED, *NATIVE, *VERSION_GATED)) == sorted(TIER1_DIALECTS)
 
 
 @pytest.mark.parametrize("operation", sorted(OPERATIONS))

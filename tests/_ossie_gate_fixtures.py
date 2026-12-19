@@ -33,6 +33,7 @@ from tests._dev1737_fixtures import TableSpec
 from tests._dev2215_fixtures import DS_FIELDS, NOW, TABLES, dev2215_datasets
 from tests._dev2243_fixtures import dataset, document_text, field, metric, store_document
 from tests._engine_helpers import owned_query_engine
+from tests._ossie_gate import dialect_of
 from tests._ossie_case_scripts import cases, fixture_inventory, fixture_sql, model_entry
 from tests._time_points_fixtures import PinnedClock
 
@@ -59,7 +60,7 @@ class Table(BaseModel):
 
     def stored(self, kind: Kind, engine: str) -> Kind:
         """The kind ``engine`` stores a ``kind`` column of this table as."""
-        return "TEXT" if kind == "DECIMAL" and engine == "sqlite" and self.sqlite_decimal_text else kind
+        return "TEXT" if kind == "DECIMAL" and dialect_of(engine) == "sqlite" and self.sqlite_decimal_text else kind
 
 
 # --------------------------------------------------------------------------- #
@@ -288,26 +289,31 @@ class Placement(BaseModel):
     engine: str
     token: str = ""
 
+    @property
+    def dialect(self) -> str:
+        return dialect_of(self.engine)
+
     def schema(self, name: str) -> str:
         return f"{name}_{self.token}" if self.token else name
 
     def ident(self, name: str) -> str:
         """A plain lower-case name bare (each engine folds it alike), any other quoted."""
-        return name if _PLAIN.match(name) else exp.to_identifier(name, quoted=True).sql(dialect=self.engine)
+        return name if _PLAIN.match(name) else exp.to_identifier(name, quoted=True).sql(dialect=self.dialect)
 
     def ref(self, table: Table) -> str:
         if table.schema_name is None:
             return self.ident(table.name)
-        if self.engine == "sqlite":
+        if self.dialect == "sqlite":
             return self.ident(f"{table.schema_name}__{table.name}")
         return f"{self.ident(self.schema(table.schema_name))}.{self.ident(table.name)}"
 
     def source(self, schema: str, name: str) -> str:
         """A model's ``source`` for upstream's ``schema.name``."""
-        return f"{schema}__{name}" if self.engine == "sqlite" else f"{self.schema(schema)}.{name}"
+        return f"{schema}__{name}" if self.dialect == "sqlite" else f"{self.schema(schema)}.{name}"
 
 
 def literal(value: Any, kind: Kind, engine: str) -> str:
+    engine = dialect_of(engine)
     if value is None:
         return "NULL"
     if isinstance(value, bool):
@@ -345,17 +351,17 @@ def read_back(table: Table, row: Sequence[Any], *, engine: str) -> tuple[Any, ..
 
 def schema_statements(placement: Placement, name: str) -> list[str]:
     ident = placement.ident(placement.schema(name))
-    if placement.engine == "sqlite":
+    if placement.dialect == "sqlite":
         return []
-    if placement.engine in ("mysql", "clickhouse"):
+    if placement.dialect in ("mysql", "clickhouse"):
         return [f"CREATE DATABASE {ident}"]
-    if placement.engine == "trino":
+    if placement.dialect == "trino":
         return [f"CREATE SCHEMA memory.{ident}"]
     return [f"CREATE SCHEMA {ident}"]
 
 
 def table_statements(placement: Placement, table: Table) -> list[str]:
-    engine = placement.engine
+    engine = placement.dialect
     columns = ", ".join(f"{placement.ident(c)} {TYPES[engine][table.stored(k, engine)]}" for c, k in table.columns)
     suffix = " ENGINE = MergeTree ORDER BY tuple()" if engine == "clickhouse" else ""
     out = [f"CREATE TABLE {placement.ref(table)} ({columns}){suffix}"]

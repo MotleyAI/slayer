@@ -13,7 +13,7 @@ from sqlglot import exp
 from slayer.storage.sqlite_conn import open_connection
 from slayer.sql.render.cte_assembly import CteEntry, SharedRelations, assemble_with_chain, share_relations
 from tests import _one_relation_law as law
-from tests._ossie_gate import TIER1
+from tests._ossie_gate import TIER1_DIALECTS
 
 
 def _q(sql: str) -> exp.Select:
@@ -147,7 +147,7 @@ class TestScoping:
             final=_q("SELECT c.x FROM c CROSS JOIN b"),
         )
         statement = _statement(shared)
-        for dialect in TIER1:
+        for dialect in TIER1_DIALECTS:
             assert sqlglot.parse_one(statement.sql(dialect=dialect), read=dialect) is not None, dialect
         with open_connection(":memory:") as con:
             assert con.execute(statement.sql(dialect="sqlite")).fetchall() == [(expected,)]

@@ -11,7 +11,7 @@ from slayer.core.errors import CastTypeError
 from slayer.database.client import SlayerSQLClient
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._dev2120_fixtures import patch_profile
-from tests._ossie_gate import TIER1
+from tests._ossie_gate import TIER1_DIALECTS
 from tests._time_of_day_fixtures import BACKENDS, NY, d, emit, is_time, planned_type, q, shifts_engine, value_of
 
 TEXT_SPELLINGS = ["CAST('10:30:00' AS TIME)", "'10:30:00'::TIME", "TRY_CAST('10:30:00' AS TIME)",
@@ -119,7 +119,7 @@ class TestRefusedSources:
         assert (source or "time").lower() in str(info.value).lower(), str(info.value)
         assert _data(data_calls) == []
 
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     @pytest.mark.parametrize("text", ["CAST(shifts.order_date AS TIME)", "CAST(shifts.amount AS TIME)",
                                       "CAST(shifts.is_paid AS TIME)"])
     async def test_refused_on_every_database(self, monkeypatch: pytest.MonkeyPatch, dialect: str, text: str) -> None:

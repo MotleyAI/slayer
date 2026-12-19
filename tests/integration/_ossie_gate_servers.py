@@ -1,8 +1,8 @@
 """A seeded database per server Tier-1 engine for the Ossie compliance gate.
 
 Postgres runs on the ``pytest-postgresql`` server; MySQL, ClickHouse, SQL Server and Trino in testcontainers;
-Snowflake through ``~/.snowflake/connections.toml`` and BigQuery through Application Default Credentials and
-``$GCP_PROJECT_ID``. An engine ``$SLAYER_GATE_ENGINES`` names fails the run when it cannot start; others skip.
+Snowflake through ``~/.snowflake/connections.toml``, BigQuery through Application Default Credentials and
+``$GCP_PROJECT_ID``, MotherDuck in a database of the run's own through ``$SLAYER_MOTHERDUCK_*``. An engine ``$SLAYER_GATE_ENGINES`` names fails the run when it cannot start; others skip.
 """
 
 from __future__ import annotations
@@ -29,6 +29,8 @@ from testcontainers.trino import TrinoContainer
 
 from slayer.core.models import DatasourceConfig
 from slayer.database import engine_factory
+from tests._duckdb_family import ENV_KEYS, missing_motherduck_env, motherduck_env, run_database
+from tests._duckdb_family import connect as motherduck_connect
 from tests._engine_helpers import disposable_engine
 from tests.integration._container_memory import TRINO_MEMORY
 from tests._ossie_gate import unavailable
@@ -293,6 +295,27 @@ def bigquery_provider() -> Generator[ServerProvider]:
 
 
 @contextlib.contextmanager
+def motherduck_provider() -> Generator[ServerProvider]:
+    """The run's own MotherDuck database, every gate fixture seeded into it."""
+    missing = missing_motherduck_env()
+    if missing:
+        unavailable("motherduck", f"{missing} unset")
+    env = motherduck_env()
+    token, region, admin = (str(env[k]) for k in ENV_KEYS)
+    with run_database(token=token, region=region, admin=admin) as database:
+
+        def execute(statements: Sequence[str]) -> None:
+            with motherduck_connect(token=token, region=region, database=database) as connection:
+                for statement in statements:
+                    connection.execute(statement.encode())  # bytes: test-authored SQL is not a LiteralString
+
+        fields = {"type": "motherduck", "region": region, "password": token, "database": database,
+                  "schema_name": "main"}
+        yield _seeded(ServerProvider(placement=Placement(engine="motherduck", token=run_token()), fields=fields,
+                                     executor=execute))
+
+
+@contextlib.contextmanager
 def server_provider(engine: str, request: pytest.FixtureRequest) -> Generator[ServerProvider]:
     """A seeded database on server ``engine``."""
     if engine == "postgres":
@@ -300,6 +323,7 @@ def server_provider(engine: str, request: pytest.FixtureRequest) -> Generator[Se
             yield provider
         return
     providers = {"mysql": mysql_provider, "clickhouse": clickhouse_provider, "tsql": sqlserver_provider,
-                 "trino": trino_provider, "snowflake": snowflake_provider, "bigquery": bigquery_provider}
+                 "trino": trino_provider, "snowflake": snowflake_provider, "bigquery": bigquery_provider,
+                 "motherduck": motherduck_provider}
     with providers[engine]() as provider:
         yield provider

@@ -19,6 +19,7 @@ from tests._ossie_gate import (
     Bracket,
     Now,
     declaration_problems,
+    dialect_of,
     gap,
     logical_problem,
     multiset_problem,
@@ -181,7 +182,7 @@ def test_a_typed_fixture_value_reads() -> None:
 @pytest.mark.parametrize("engine", TIER1)
 def test_every_engine_emits_parseable_statements(engine: str) -> None:
     for statement in seed_statements(Placement(engine=engine, token="abc")):
-        assert sqlglot.parse_one(statement, read=engine) is not None, statement
+        assert sqlglot.parse_one(statement, read=dialect_of(engine)) is not None, statement
 
 
 @pytest.mark.parametrize(("engine", "quoted"), [

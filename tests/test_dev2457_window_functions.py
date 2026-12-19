@@ -46,7 +46,7 @@ from tests._dev2457_fixtures import (
     window_datasets,
     window_engine,
 )
-from tests._ossie_gate import TIER1
+from tests._ossie_gate import TIER1_DIALECTS
 
 MASK = "row_number() over (partition by region order by ordered_at) = 1"
 EVENT_DAY_RN = "ROW_NUMBER() OVER (PARTITION BY CAST(events.at AS DATE) ORDER BY events.id)"
@@ -151,7 +151,7 @@ async def _emitted_windows(dialect: str, expression: str, picks: Any) -> list[ex
     return windows
 
 
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 @pytest.mark.parametrize(("expression", "picks"), [
     (f"RANK() OVER (ORDER BY orders.amount {LAST_TWO})", lambda n: isinstance(n, exp.Rank)),
     (f"LAG(orders.amount) OVER (ORDER BY orders.amount {LAST_TWO})", _is_lag),
@@ -166,7 +166,7 @@ async def test_a_frame_on_a_ranking_or_offset_function_is_dropped(dialect, expre
         assert spec is None or not spec.args.get("kind"), window.sql(dialect=dialect)
 
 
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 async def test_a_frame_on_an_aggregate_window_is_kept(dialect):
     windows = await _emitted_windows(dialect, f"SUM(orders.amount) OVER (ORDER BY orders.id {LAST_TWO})",
                                      lambda n: isinstance(n, exp.Sum))

@@ -166,5 +166,6 @@ class DriftScenarioChecks:
         assert (await SlayerQueryEngine(storage=storage).execute(query=query)).data == [
             {"products.description": "x"}]
         family.run(namespace, ["ALTER TABLE products DROP COLUMN description"])
+        engine = SlayerQueryEngine(storage=storage)
         with pytest.raises(SchemaDriftError, match="products"):
-            await SlayerQueryEngine(storage=storage).execute(query=query)
+            await engine.execute(query=query)

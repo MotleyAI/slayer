@@ -40,7 +40,7 @@ from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from tests._dev1737_fixtures import TableSpec, seed_backend
 from tests._engine_helpers import _engine_generate, seeded_exec_engine
 from tests._time_points_fixtures import PinnedClock
-from tests._ossie_gate import TIER1 as TIER1  # re-exported: the one Tier-1 list
+from tests._ossie_gate import TIER1_DIALECTS as TIER1_DIALECTS  # re-exported: the one Tier-1 dialect list
 
 BACKENDS = ["sqlite", "duckdb"]
 NOW = datetime(2026, 9, 29, 12, 0, 0)

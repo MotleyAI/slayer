@@ -19,7 +19,7 @@ from slayer.engine.key_metadata import SlotTyping
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from tests._cast_fixtures import check_array_cast, duckdb_tags_engine
-from tests._dev2101_fixtures import TIER1, customers_dataset, emit, orders_dataset, q
+from tests._dev2101_fixtures import TIER1_DIALECTS, customers_dataset, emit, orders_dataset, q
 
 ORDERS = orders_dataset()
 
@@ -130,7 +130,7 @@ class TestLosslessRendering:
         await _refused("CAST(orders.amount AS DECIMAL(10,2) UNSIGNED)", dialect=dialect, needle="UNSIGNED")
 
     @pytest.mark.parametrize(("dialect", "type_text"), [
-        (d, t) for d in TIER1 if d not in ("sqlite", "duckdb", "clickhouse") for t in ("HUGEINT", "INT128", "INT256")
+        (d, t) for d in TIER1_DIALECTS if d not in ("sqlite", "duckdb", "clickhouse") for t in ("HUGEINT", "INT128", "INT256")
     ] + [("duckdb", "INT256")])
     async def test_wide_integer_refused_where_the_database_lacks_it(self, dialect: str, type_text: str) -> None:
         await _refused(f"CAST(orders.amount AS {type_text})", dialect=dialect, needle=type_text)
@@ -166,7 +166,7 @@ class TestLosslessRendering:
     @pytest.mark.parametrize("type_text", [
         "INT", "INTEGER", "BIGINT", "TEXT", "DOUBLE", "DOUBLE PRECISION", "DECIMAL(10,2)", "DATE", "TIMESTAMP",
     ])
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     async def test_common_types_stay_accepted_everywhere(self, dialect: str, type_text: str) -> None:
         await emit(_dim(f"CAST(orders.code AS {type_text})"), dialect=dialect)
 
@@ -190,7 +190,7 @@ class TestArrayCasts:
         with pytest.raises(CastTypeError):
             await emit(query, dialect=dialect)
 
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     async def test_try_cast_to_an_array_refused_everywhere(self, dialect: str) -> None:
         query = _dim("TRY_CAST(orders.code AS INT[])")
         with pytest.raises(CastTypeError):

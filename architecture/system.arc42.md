@@ -131,8 +131,9 @@ All code, old and new, MUST obey these.
    architecture is changing: do it deliberately, with explicit user OK.
    [enforced: arch_check:baseline-ratchet]
 4. **Database SQL is built as sqlglot AST**, never by string concatenation of fragments,
-   save a dialect's EXPLAIN keywords before one rendered statement, which
-   sqlglot cannot represent.
+   save a keyword prefix before one rendered statement (a dialect's EXPLAIN, or the
+   DESCRIBE reading a result's column types), which sqlglot cannot represent without
+   re-parsing that statement.
    [review] [enforced: test:tests/test_law_sql_built_as_ast.py]
 5. **Async-first**: engine and storage methods are async; sync entry points
    bridge via `execute_sync` / `run_sync`. [review]
