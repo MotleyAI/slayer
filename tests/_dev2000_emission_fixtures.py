@@ -12,12 +12,12 @@ from slayer.core.query import SlayerQuery
 
 from tests._dev2000_fixtures import FISCAL_WEEK, NY, PinnedClock, instant, marks_dataset, orders_dataset
 from tests._engine_helpers import _engine_generate
-
-TIER1 = ("sqlite", "duckdb", "postgres", "mysql", "clickhouse", "tsql", "trino", "snowflake", "bigquery")
+from tests._ossie_gate import TIER1 as TIER1  # re-exported: the one Tier-1 list
+from tests._ossie_gate import sqlglot_name
 TIER2 = ("redshift", "databricks")
 #: Conversion primitives above one read of a naive (source zone UTC) and an instant field (D15).
-NAIVE_DEPTH = {"sqlite": 1, "duckdb": 2, "postgres": 2, "mysql": 1, "clickhouse": 1, "tsql": 2, "trino": 2,
-               "snowflake": 1, "bigquery": 2}
+NAIVE_DEPTH = {"sqlite": 1, "duckdb": 2, "postgres": 2, "mysql": 1, "mariadb": 1, "clickhouse": 1, "tsql": 2,
+               "trino": 2, "snowflake": 1, "bigquery": 2}
 INSTANT_DEPTH = {d: 1 for d in TIER1}
 _NAMED = frozenset({"totimezone", "slayer_convert_tz", "with_timezone", "convert_tz", "convert_timezone"})
 _COMPARISONS = (exp.EQ, exp.NEQ, exp.GT, exp.GTE, exp.LT, exp.LTE)
@@ -40,7 +40,7 @@ async def render(dialect: str, query: SlayerQuery, *, now: str = "2025-06-01 12:
 
 
 def parse(sql: str, dialect: str) -> Expr:
-    return sqlglot.parse_one(sql, read=dialect)
+    return sqlglot.parse_one(sql, read=sqlglot_name(dialect))
 
 
 def is_conversion(node: Expr) -> bool:
