@@ -1577,6 +1577,130 @@ def test_the_dependency_command(
     assert out == {"run": run}
 
 
+# --- the lint and type-check records -------------------------------------------------------------------------------
+
+LINT, TYPE_CHECK = "ci-lint", "ci-type-check"
+
+
+def with_one_x(repo: GitRepo, *, orphan: bool = False) -> None:
+    """``origin/1.x``: a fix on top of the root commit (``orphan``: on unrelated history)."""
+    if orphan:
+        repo.git("checkout", "-q", "--orphan", "1.x")
+        repo.git("rm", "-rq", "--cached", ".")
+    else:
+        repo.git("checkout", "-q", "-b", "1.x")
+    repo.commit("1.x fix", write=["slayer/fix.py"])
+    repo.git("checkout", "-q", "-f", "main")
+    repo.git("update-ref", "refs/remotes/origin/1.x", "1.x")
+
+
+def lint_event(*, base: str, head: str) -> dict[str, Any]:
+    event = pr_event(before="0" * 40, after=head)
+    return {**event, "pull_request": {**event["pull_request"], "base": {"ref": "main", "sha": base}}}
+
+
+def tiers_outputs(
+    repo: GitRepo, monkeypatch: pytest.MonkeyPatch, *, event_name: str = "pull_request",
+    event: dict[str, Any] | None = None, records: Iterable[str] = (),
+) -> dict[str, str]:
+    return run_command(repo, monkeypatch, tiers_argv(), event_name=event_name,
+                       event=event or {"repository": {"id": REPO_ID}}, get=api(records=records))
+
+
+def feature_merge(repo: GitRepo, *, write: Iterable[str] = ("slayer/x.py",)) -> tuple[str, str]:
+    """A PR from ``feature`` (created if absent) checked out as its merge commit: (base SHA, head SHA)."""
+    if "feature" not in repo.git("branch", "--list", "feature"):
+        repo.git("checkout", "-q", "-b", "feature", "main")
+    else:
+        repo.git("checkout", "-q", "feature")
+    head = repo.commit("change", write=write)
+    base = repo.git("rev-parse", "main")
+    repo.pr_merge()
+    return base, head
+
+
+def test_the_tiers_command_writes_the_lint_and_type_check_keys(repo: GitRepo, monkeypatch: pytest.MonkeyPatch) -> None:
+    with_one_x(repo)
+    base, head = feature_merge(repo)
+    out = tiers_outputs(repo, monkeypatch, event=lint_event(base=base, head=head))
+    merge = repo.git("rev-parse", "HEAD")
+    assert out["key-type-check"] == key_of(merge, tier=TYPE_CHECK)
+    assert re.fullmatch(r"[0-9a-f]{64}", out["key-lint"])
+    assert len({out["key"], out["key-lint"], out["key-type-check"]}) == 3
+    assert (out["lint-recorded"], out["type-check-recorded"]) == ("false", "false")
+
+
+def test_only_the_lint_key_reads_openspec(repo: GitRepo, monkeypatch: pytest.MonkeyPatch) -> None:
+    first = tiers_outputs(repo, monkeypatch, event_name="push")
+    repo.commit("spec edit", write=["openspec/specs/x/spec.md"])
+    second = tiers_outputs(repo, monkeypatch, event_name="push")
+    assert second["key-type-check"] == first["key-type-check"]
+    assert second["key"] == first["key"]
+    assert second["key-lint"] != first["key-lint"]
+
+
+@pytest.mark.parametrize("side", ["head", "base"])
+def test_the_lint_key_follows_the_merge_bases_with_1x(repo: GitRepo, monkeypatch: pytest.MonkeyPatch, side: str) -> None:
+    """A forward merge of 1.x that keeps the tree byte-identical still changes the lint key."""
+    with_one_x(repo)
+    base, head = feature_merge(repo)
+    before = tiers_outputs(repo, monkeypatch, event=lint_event(base=base, head=head))
+    repo.git("checkout", "-q", "feature" if side == "head" else "main")
+    repo.git("merge", "-q", "-s", "ours", "--no-edit", "1.x")
+    head, base = repo.git("rev-parse", "feature"), repo.git("rev-parse", "main")
+    repo.pr_merge()
+    after = tiers_outputs(repo, monkeypatch, event=lint_event(base=base, head=head))
+    assert after["key-type-check"] == before["key-type-check"]
+    assert after["key-lint"] != before["key-lint"]
+
+
+@pytest.mark.parametrize("one_x", ["missing", "unrelated"])
+def test_a_lint_key_without_merge_bases_is_empty(repo: GitRepo, monkeypatch: pytest.MonkeyPatch, one_x: str) -> None:
+    if one_x == "unrelated":
+        with_one_x(repo, orphan=True)
+    base, head = feature_merge(repo)
+    out = tiers_outputs(repo, monkeypatch, event=lint_event(base=base, head=head))
+    assert (out["key-lint"], out["lint-recorded"]) == ("", "false")
+    assert out["key-type-check"] != ""
+
+
+def test_a_push_lint_key_carries_no_history(repo: GitRepo, monkeypatch: pytest.MonkeyPatch) -> None:
+    without = tiers_outputs(repo, monkeypatch, event_name="push")
+    with_one_x(repo)
+    with_history = tiers_outputs(repo, monkeypatch, event_name="push")
+    assert with_history["key-lint"] == without["key-lint"] != ""
+
+
+def test_lint_and_type_check_are_recorded_by_their_own_keys(repo: GitRepo, monkeypatch: pytest.MonkeyPatch) -> None:
+    first = tiers_outputs(repo, monkeypatch, event_name="push")
+    full_only = tiers_outputs(repo, monkeypatch, event_name="push", records=[first["key"]])
+    assert (full_only["recorded"], full_only["lint-recorded"], full_only["type-check-recorded"]) == (
+        "true", "false", "false")
+    both = tiers_outputs(repo, monkeypatch, event_name="push", records=[first["key-lint"], first["key-type-check"]])
+    assert (both["recorded"], both["lint-recorded"], both["type-check-recorded"]) == ("false", "true", "true")
+
+
+def test_a_failed_lint_or_type_check_lookup_is_unrecorded(repo: GitRepo, monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(url: str) -> dict[str, Any]:
+        raise OSError("HTTP 502")
+
+    out = run_command(repo, monkeypatch, tiers_argv(), event_name="push", event={"repository": {"id": REPO_ID}},
+                      get=broken)
+    assert (out["lint-recorded"], out["type-check-recorded"]) == ("false", "false")
+    assert out["key-type-check"] != ""
+
+
+@pytest.mark.parametrize(("failing", "kept"), [("lint", "type-check"), ("type-check", "lint")])
+def test_one_failed_lookup_leaves_the_other_record(
+    repo: GitRepo, monkeypatch: pytest.MonkeyPatch, failing: str, kept: str,
+) -> None:
+    keys = tiers_outputs(repo, monkeypatch, event_name="push")
+    get = failing_for(keys[f"key-{failing}"], api(records=[keys["key-lint"], keys["key-type-check"]]))
+    out = run_command(repo, monkeypatch, tiers_argv(), event_name="push", event={"repository": {"id": REPO_ID}},
+                      get=get)
+    assert (out[f"{failing}-recorded"], out[f"{kept}-recorded"]) == ("false", "true")
+
+
 # === the light tier =================================================================================================
 
 REPO_ROOT = Path(__file__).resolve().parents[1]

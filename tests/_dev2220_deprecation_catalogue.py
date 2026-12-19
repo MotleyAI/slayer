@@ -57,6 +57,7 @@ from slayer.storage.base import StorageBackend
 from slayer.storage.migrations import CURRENT_VERSIONS
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._cli_inprocess import run_cli_in_process
+from tests import _pre_2_0_stores as pre_2_0
 from tests._dataset_access_fixtures import mcp_text
 from tests._mcp_http_helpers import served_here
 from tests._ossie_vocabulary_fixtures import SAVED_QUERY, normal, shop_customers, shop_orders, shop_store
@@ -72,6 +73,17 @@ MIDNIGHT = ("slayer/engine/elaborate_env.py", "midnight")
 BEFORE_2_0 = ("slayer/engine/binding.py", "before 2.0")
 READ_PATH = ("slayer/engine/population/home_reading.py", "it used to read it along")
 RETIRED_ERROR = ("slayer/core/errors.py", "never raised")
+STORED_DOCUMENT = ("slayer/storage/base.py", "")
+#: Each pre-2.0 store-opening move's pinned site, by its ``tests/_pre_2_0_stores.py`` id.
+OPENING_MOVES = {
+    "yaml flat layout": ("slayer/storage/yaml_storage.py", "pre-v4 flat layout"),
+    "yaml memories.yaml": ("slayer/storage/yaml_storage.py", "memories.yaml"),
+    "yaml embeddings.yaml": ("slayer/storage/yaml_storage.py", ".legacy"),
+    "yaml counters.yaml": ("slayer/storage/yaml_storage.py", ".legacy"),
+    "sqlite pre-v4 schema": ("slayer/storage/sqlite_storage.py", "pre-v4 schema"),
+    "sqlite integer memory ids": ("slayer/storage/sqlite_storage.py", "integer ids"),
+}
+V1_EMBEDDINGS = ("slayer/storage/sidecar_embedding_store.py", "")
 SPELLINGS = "slayer/core/legacy_spellings.py"
 
 Surface = Literal[
@@ -81,7 +93,9 @@ Surface = Literal[
     "notice", "stored", "expression key", "SLayer SQL", "schema spelling", "MCP transport", "search argument",
     "help seeding",
 ]
-Kind = Literal["deprecated_input", "deprecated_spelling", "notice", "silent"]
+#: ``stored_upgrade``: a pre-2.0 document's stored-upgrade warning as a ``FutureWarning``; ``store_opening``: one
+#: ``FutureWarning`` for a pre-2.0 store-opening move or embedding conversion.
+Kind = Literal["deprecated_input", "deprecated_spelling", "notice", "silent", "stored_upgrade", "store_opening"]
 #: ``python``: a ``FutureWarning`` per conversion; ``stderr``: the CLI prints it as one ``Deprecated: …`` line.
 Channel = Literal["python", "stderr"]
 
@@ -1204,6 +1218,49 @@ STORED: tuple[Case, ...] = (
 )
 
 
+async def _pre_2_0_document_loads(ctx: Ctx, *, kind: str) -> Observed:
+    """One pre-2.0 document of ``kind`` loads from a store whose other documents are 2.x forms."""
+    pre_2_0.warehouse_documents(ctx.tmp_path, backend="yaml", datasets=("customers",) if kind == "dataset" else (),
+                                datasource_version=2 if kind == "datasource" else 3,
+                                memories=(pre_2_0.QUERYLESS_MEMORY,) if kind == "memory" else ())
+    storage = pre_2_0.open_store(ctx.tmp_path, backend="yaml")
+    if kind == "dataset":
+        assert await storage.get_dataset("customers", data_source=pre_2_0.DATA_SOURCE) is not None
+    elif kind == "memory":
+        assert await storage.get_memory(pre_2_0.QUERYLESS_MEMORY["id"]) is not None
+    else:
+        assert await storage.get_datasource(pre_2_0.DATA_SOURCE) is not None
+    return Observed()
+
+
+async def _pre_2_0_store_opens(ctx: Ctx, *, move: str) -> Observed:
+    found = pre_2_0.OPENING_MOVE_IDS[move]
+    found.build(ctx.tmp_path)
+    pre_2_0.open_store(ctx.tmp_path, backend=found.backend)
+    assert found.done(ctx.tmp_path)
+    return Observed()
+
+
+async def _v1_embeddings_read(ctx: Ctx) -> Observed:
+    pre_2_0.warehouse_documents(ctx.tmp_path, backend="yaml", datasets=(), memories=(), datasource_version=3)
+    pre_2_0.add_v1_embeddings(pre_2_0.embeddings_file(ctx.tmp_path, backend="yaml"))
+    storage = pre_2_0.open_store(ctx.tmp_path, backend="yaml", read_only=True)
+    listed = await storage.list_embeddings(embedding_model_name=pre_2_0.EMBEDDER)
+    assert {e.canonical_id: e.entity_kind for e in listed} == {
+        cid: pre_2_0.CURRENT_KIND[kind] for cid, kind in pre_2_0.V1_EMBEDDINGS}
+    return Observed()
+
+
+STORED_PRE_2_0: tuple[Case, ...] = (
+    *(Case(id=f"stored:pre-2.0 {kind}", pinned=STORED_DOCUMENT, surface="stored", kind="stored_upgrade",
+           check=partial(_pre_2_0_document_loads, kind=kind)) for kind in ("dataset", "memory", "datasource")),
+    *(Case(id=f"stored:{move}", pinned=pinned, surface="stored", kind="store_opening",
+           check=partial(_pre_2_0_store_opens, move=move)) for move, pinned in OPENING_MOVES.items()),
+    Case(id="stored:v1 embeddings", pinned=V1_EMBEDDINGS, surface="stored", kind="store_opening",
+         check=_v1_embeddings_read),
+)
+
+
 async def _statements_agree(ctx: Ctx, *, old: str, new: str) -> Observed:
     expected = await ctx.env.vocab.execute_slayer_sql(new)
     converted = await ctx.env.vocab.execute_slayer_sql(old)
@@ -1267,6 +1324,6 @@ MCP_TRANSPORTS: tuple[Case, ...] = (
 CASES: tuple[Case, ...] = (
     *DATASET_KEYS, *DATATYPE_VALUES, *QUERY_KEYS, *REST_ROUTES, *CLI, *MCP, *SEARCH, *ENVIRONMENT, *PYTHON_NAMES,
     *ERRORS, *METHODS, *ATTRIBUTES, *STORAGE_HOOKS, *MODE_B, *STRICT_CASES, *ROOT_EXTENSIONS, *FIELD_SQL, *EXPRESSION_KEYS,
-    *ROOT_RELATIVE, *BROADCAST_CASES, *NOTICES, *STORED, *SLAYER_SQL, *SCHEMA_FORMS, *MCP_TRANSPORTS,
+    *ROOT_RELATIVE, *BROADCAST_CASES, *NOTICES, *STORED, *STORED_PRE_2_0, *SLAYER_SQL, *SCHEMA_FORMS, *MCP_TRANSPORTS,
     *SEARCH_ARGUMENTS, *HELP_SEEDING,
 )
