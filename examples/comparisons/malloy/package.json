@@ -8,8 +8,8 @@
     "probe": "node run_malloy.mjs"
   },
   "dependencies": {
-    "@malloydata/db-duckdb": "0.0.434",
-    "@malloydata/malloy": "0.0.434",
+    "@malloydata/db-duckdb": "0.0.443",
+    "@malloydata/malloy": "0.0.443",
     "yaml": "2.9.1"
   }
 }

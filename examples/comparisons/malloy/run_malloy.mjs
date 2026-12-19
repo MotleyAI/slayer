@@ -12,6 +12,7 @@ const ROOT = path.resolve(HERE, '..');
 const PASS = 'PASS', KNOWN = 'KNOWN-BUG', FIXED = 'FIXED', FAIL = 'FAIL';
 const STATUSES = [PASS, KNOWN, FIXED, FAIL];
 const DATE_RE = /^\d{4}-\d{2}-\d{2}([ T]00:00:00(\.0+)?Z?)?$/;
+const TS_RE = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(\.\d+)?Z?$/;
 const NUM_RE = /^-?\d+(\.\d+)?([eE][-+]?\d+)?$/;
 
 function parseArgs(argv) {
@@ -36,10 +37,14 @@ function sqlStatements(text) {
 function canon(v) {
   if (v === null || v === undefined) return null;
   if (typeof v === 'bigint') return Number(v);
-  if (v instanceof Date) return v.toISOString().slice(0, 10);
+  if (v instanceof Date) {
+    const s = v.toISOString();
+    return s.slice(11, 19) === '00:00:00' ? s.slice(0, 10) : s.slice(0, 19);
+  }
   if (Array.isArray(v)) return JSON.stringify(v.map(canon));
   if (typeof v === 'string') {
     if (DATE_RE.test(v)) return v.slice(0, 10);
+    if (TS_RE.test(v)) return `${v.slice(0, 10)}T${v.slice(11, 19)}`;
     if (NUM_RE.test(v)) return Number(v);
   }
   return v;
