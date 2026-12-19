@@ -1443,3 +1443,18 @@ async def test_recency_fallback_warns_when_filters_excluded_all(
     assert not [h for h in response.results if h.kind == "memory"], (
         "no memory hits should surface when cypher_filter excluded all"
     )
+
+
+@pytest.mark.skipif(not is_available(), reason="ladybug not installed")
+async def test_twenty_graphs_fit_in_one_process(tmp_path: Path) -> None:
+    """Each graph's address space is capped: uncapped, a graph reserves terabytes and about 15 exhaust a process."""
+    storage = YAMLStorage(base_dir=str(tmp_path))
+    built = []
+    try:
+        for _ in range(20):
+            built.append(await build_graph(storage))
+    finally:
+        for db, conn in built:
+            conn.close()
+            db.close()
+    assert len(built) == 20
