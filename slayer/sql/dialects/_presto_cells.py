@@ -42,6 +42,17 @@ def _parameters(type_text: str, name: str) -> list[str] | None:
     return _split_top(type_text[len(name) + 1:-1])
 
 
+def _field(text: str) -> tuple[str, str]:
+    """A row field's name (quotes removed, ``""`` read as ``"``) and type."""
+    if not text.startswith('"'):
+        name, _, type_text = text.partition(" ")
+        return name, type_text.strip()
+    end = 1
+    while (end := text.index('"', end)) + 1 < len(text) and text[end + 1] == '"':
+        end += 2
+    return text[1:end].replace('""', '"'), text[end + 1:].strip()
+
+
 def _zone(text: str) -> Any:
     found = _OFFSET.fullmatch(text)
     if found is None:
@@ -92,8 +103,7 @@ def _decoder(type_text: str) -> Decode | None:
     if (inner := _parameters(type_text, "map")) is not None:
         return _map(_decoder(inner[0]) or _identity, _decoder(inner[1]) or _identity)
     if (inner := _parameters(type_text, "row")) is not None:
-        fields = [field.partition(" ") for field in inner]
-        return _row([(name.strip('"'), _decoder(t.strip()) or _identity) for name, _, t in fields])
+        return _row([(name, _decoder(t) or _identity) for name, t in map(_field, inner)])
     return _scalar_decoder(type_text)
 
 

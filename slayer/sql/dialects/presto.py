@@ -88,6 +88,14 @@ def _text_literal(value: Expression) -> Optional[str]:
     return str(value.this) if isinstance(value, exp.Literal) and value.is_string else None
 
 
+def _unused(name: str, *, taken: list[str]) -> str:
+    """``name``, suffixed until no output column has it."""
+    out = name
+    while out in taken:
+        out = f"_{out}"
+    return out
+
+
 def _paged(select: exp.Select, *, limit: Optional[int], offset: int) -> exp.Select:
     """``select``'s rows ``offset + 1 …`` (at most ``limit``) by ``ROW_NUMBER()`` over its order, in that order."""
     order = select.args.get("order")
@@ -104,15 +112,16 @@ def _paged(select: exp.Select, *, limit: Optional[int], offset: int) -> exp.Sele
         elif isinstance(key, exp.Column) and not key.table and key.name in names:
             name = key.name
         else:
-            name = f"{_PAGE_KEY}{i}"
+            name = _unused(f"{_PAGE_KEY}{i}", taken=names)
             inner = inner.select(exp.alias_(key.copy(), name, quoted=True))
         ordered = term.copy()
         ordered.set("this", exp.column(name, quoted=True))
         keys.append(ordered)
     row_number = exp.Window(this=exp.RowNumber(), order=exp.Order(expressions=keys) if keys else None)
-    numbered = exp.select(*(exp.column(n, quoted=True) for n in names), exp.alias_(row_number, _PAGE_ROW, quoted=True)) \
+    row_name = _unused(_PAGE_ROW, taken=names)
+    numbered = exp.select(*(exp.column(n, quoted=True) for n in names), exp.alias_(row_number, row_name, quoted=True)) \
         .from_(exp.Subquery(this=inner, alias=exp.TableAlias(this=exp.to_identifier("_slayer_page"))))
-    row = exp.column(_PAGE_ROW, quoted=True)
+    row = exp.column(row_name, quoted=True)
     bounds: list[Expression] = [exp.GT(this=row.copy(), expression=lit(offset))]
     if limit is not None:
         bounds.append(exp.LTE(this=row.copy(), expression=lit(offset + limit)))

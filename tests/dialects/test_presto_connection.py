@@ -192,3 +192,8 @@ class TestCurrentCatalog:
             bare = ctx.spelled_ref('"sales.v1"', explicit=True)
         assert qualified.location == bare.location
         assert ctx.catalog_key("memory") is None
+
+
+def test_a_quoted_row_field_keeps_its_name() -> None:
+    assert _reader('row("event time" timestamp,"a""b" bigint)')('[ "2024-01-01 10:00:00.000", 2 ]') == {
+        "event time": datetime(2024, 1, 1, 10), 'a"b': 2}

@@ -324,3 +324,14 @@ class TestPrestoParsing:
     async def test_a_double_rounds_past_its_exponents(self, dialect: str) -> None:
         sql = await emit_lib(_lib("round(lib.fh, -400)"), dialect=dialect)
         assert not [n for n in _tree(sql).find_all(exp.Round) if _is_negative(n.args.get("decimals"))], sql
+
+
+async def test_the_page_number_never_takes_an_output_name() -> None:
+    body = {"population": "orders", "dimensions": ["orders.status"],
+            "metrics": [{"metric": "count(orders.*)", "alias": "_slayer_row"}], "limit": 2, "offset": 1}
+    first, *rest = dev1746_datasets()
+    sql = await _engine_generate(query=SlayerQuery.model_validate(body), dataset=first, extra_datasets=rest,
+                                 dialect="presto")
+    outer = _tree(sql)
+    names = [s.alias_or_name for s in outer.find(exp.Subquery).this.expressions]
+    assert len(names) == len(set(names)), sql
