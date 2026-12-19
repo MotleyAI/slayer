@@ -17,26 +17,38 @@ from sqlalchemy.engine.url import URL, make_url
 from sqlglot import exp
 from sqlglot.expressions.core import Expression
 
+from slayer.core.errors import IdentifierCollisionError
 from slayer.core.enums import SUB_DAY_GRANULARITIES, DataType, DatePart, TimeGranularity, TypeKind
 from slayer.core.granularity import bucket_type
+from slayer.core.json_path import JsonPath, json_path_text
+from slayer.core.regex_pattern import RegexPattern, RegexReplacement
 from slayer.sql.dialects._conditions import in_condition_position, is_predicate, number_condition, predicate_number
+from slayer.sql._identifier_fit import fit_identifier
+from slayer.sql.introduced_names import rename_introduced
+from slayer.sql.naming_bijection import encode_quotes
 from slayer.sql.dialects.schema_names import listing_has, persisted_schema_location
 from slayer.sql import connection_policy
 from slayer.sql.dialects.base import (
     _INTERVAL_UNITS,
     SET_TRANSACTION_READ_ONLY,
-    TIER2_LIBRARY,
-    TIER2_NATIVE_FUNCTIONS,
+    PORTABLE_LIBRARY,
+    AngleFn,
     IdentifierFolding,
     NativeFn,
     ServerProfile,
+    MathFn,
     SqlDialect,
+    TextFn,
     anon,
+    any_null,
+    case,
+    is_not_null,
     iso_text,
     lit,
 )
 from slayer.sql.dialects.connection import refusal, require, require_one, unverified_tls, url_option
 from slayer.sql.dialects.drivers import import_driver
+from slayer.sql.dialects.patterns import ORACLE, RegexFlavour
 from slayer.sql.dialects.reflection import (
     CatalogConnection,
     NameEquality,
@@ -118,6 +130,79 @@ def _interval_seconds(interval: Expression) -> Expression:
         total = exp.Add(this=exp.Mul(this=exp.Extract(this=exp.var(field), expression=interval.copy()),
                                      expression=lit(per)), expression=total)
     return exp.Paren(this=total)
+
+
+#: A text ``TRY_CAST`` to a date or timestamp reads ISO text (date alone, seconds, a fraction) by this format.
+_ISO_TIMESTAMP_MASK = "YYYY-MM-DD HH24:MI:SS.FF6"
+_PI = exp.Anonymous(this="ACOS", expressions=[exp.Literal.number(-1)])
+#: Characters a delimiter escapes to stand for itself in a regex.
+_REGEX_SPECIALS = "\\.^$|?*+()[]{}"
+_TEXT_TYPE = exp.DataType.build("VARCHAR2(4000)", dialect="oracle")
+
+
+_UNSIZED_TEXT = frozenset({
+    exp.DataType.Type.TEXT, exp.DataType.Type.VARCHAR, exp.DataType.Type.NVARCHAR, exp.DataType.Type.MEDIUMTEXT,
+    exp.DataType.Type.LONGTEXT,
+})
+
+
+def _unsized_text(to: exp.DataType) -> bool:
+    """A text type without a length: bare ``VARCHAR2`` is invalid (ORA-00906), and a ``CLOB`` cannot be grouped
+    (ORA-22849)."""
+    return to.this in _UNSIZED_TEXT and not to.expressions
+
+
+def _text(value: Expression) -> Expression:
+    return exp.Cast(this=value.copy(), to=_TEXT_TYPE.copy())
+
+
+def _regex_flags(case_insensitive: bool) -> Expression:
+    """Case as asked (never the session's NLS_SORT), ``.`` across newlines."""
+    return lit("in" if case_insensitive else "cn")
+
+
+def _regex_literal(text: Expression) -> Expression:
+    """``text`` as a regex matching itself: a literal escaped here, any other value at run time."""
+    if isinstance(text, exp.Literal) and text.is_string:
+        return lit("".join("\\" + c if c in _REGEX_SPECIALS else c for c in text.name))
+    return anon("REGEXP_REPLACE", text, lit(r"([][\.^$|?*+(){}])"), lit(r"\\\1"))
+
+
+def _nchar(code: Expression) -> Expression:
+    return exp.Chr(expressions=[code], charset=exp.var("NCHAR_CS"))
+
+
+def _reversed(text: Expression) -> Expression:
+    """Characters reversed: UTF-16LE bytes reversed are the units reversed in UTF-16BE, each surrogate pair then
+    swapped back (one aligned match per unit or pair)."""
+    raw = anon("UTL_RAW.REVERSE", anon("UTL_RAW.CAST_TO_RAW", anon("CONVERT", text, lit("AL16UTF16LE"))))
+    fixed = anon("REGEXP_REPLACE", anon("RAWTOHEX", raw),
+                 lit("(D[C-F][0-9A-F]{2})(D[89AB][0-9A-F]{2})|([0-9A-F]{4})"), lit("\\2\\1\\3"))
+    return anon("UTL_I18N.RAW_TO_CHAR", anon("HEXTORAW", fixed), lit("AL16UTF16"))
+
+
+def _joined(separator: Expression, values: Sequence[Expression]) -> Expression:
+    """``concat_ws``: the non-NULL values each after the separator, the leading separator cut off."""
+    parts: Expression = case((is_not_null(values[0]), exp.DPipe(this=separator.copy(), expression=values[0].copy())))
+    for value in values[1:]:
+        parts = exp.DPipe(this=parts, expression=case(
+            (is_not_null(value), exp.DPipe(this=separator.copy(), expression=value.copy()))))
+    joined = exp.Substring(this=parts, start=exp.Add(this=exp.Length(this=separator.copy()), expression=lit(1)))
+    return case((is_not_null(separator), joined))
+
+
+def _doubles(node: Expression, *, keep: Sequence[Expression]) -> Expression:
+    """``node`` with each number constant it adds around ``keep`` as a ``BINARY_DOUBLE``."""
+    def visit(current: Expression) -> None:
+        for child in list(current.iter_expressions()):
+            if any(child == k for k in keep):
+                continue
+            if isinstance(child, exp.Literal) and not child.is_string:
+                child.replace(anon("TO_BINARY_DOUBLE", lit(child.name)))
+            else:
+                visit(child)
+    visit(node)
+    return node
 
 
 def _boolean_operand(value: Expression) -> Expression:
@@ -284,8 +369,9 @@ class OracleDialect(SqlDialect):
     enforces_unique_keys: ClassVar[bool] = True
     sqlglot_name: str = "oracle"
     database_name: ClassVar[str] = "Oracle"
-    library_functions: ClassVar[frozenset[str]] = TIER2_LIBRARY
-    native_functions: ClassVar[frozenset[NativeFn]] = TIER2_NATIVE_FUNCTIONS
+    library_functions: ClassVar[frozenset[str]] = PORTABLE_LIBRARY
+    native_functions: ClassVar[frozenset[NativeFn]] = frozenset({"LPAD", "RPAD", "GREATEST", "LEAST"})
+    regex_flavour: ClassVar[Optional[RegexFlavour]] = ORACLE
     extremum_propagates_null: ClassVar[bool] = True
     ds_type_aliases: frozenset[str] = frozenset({"oracle"})
     identifier_folding: ClassVar[IdentifierFolding] = "upper"
@@ -343,6 +429,44 @@ class OracleDialect(SqlDialect):
     def set_operation_native(self, operation: str, *, all_rows: bool) -> bool:
         return operation == "union" or self._from(_ORACLE_21)
 
+    # Names: an Oracle identifier holds ``.`` but never ``"`` (ORA-01741), so only ``"`` is encoded.
+
+    def fit_alias(self, name: str) -> str:
+        return fit_identifier(name=name, limit=self.max_identifier_bytes, expand=encode_quotes)
+
+    def emit_alias(self, alias: str) -> str:
+        return encode_quotes(self.fit_alias(alias))
+
+    def encode_names(
+        self, statement: Expression, *, exempt: frozenset[str] = frozenset(),
+    ) -> tuple[Expression, frozenset[str]]:
+        """Each introduced name holding ``"``, and each reference to one, length-fitted then encoded."""
+        owner: dict[str, str] = {}
+
+        def rename(name: str) -> Optional[str]:
+            if '"' not in name:
+                return None
+            emitted = encode_quotes(name) if name in exempt else self.emit_alias(name)
+            prior = owner.setdefault(emitted, name)
+            if prior != name:
+                raise IdentifierCollisionError(first=prior, second=name, emitted=emitted, dialect=self.sqlglot_name,
+                                               limit=self.max_identifier_bytes)
+            return emitted
+
+        return rename_introduced(statement, rename=rename), frozenset(owner)
+
+    def rewrite_target_ast(self, tree: Expression) -> Expression:
+        """``concat`` / ``||``: NULL when any operand is NULL (Oracle's own ``||`` and ``CONCAT`` skip NULLs)."""
+        def _fix(node: Expression) -> Expression:
+            if not isinstance(node, exp.Concat):
+                return node
+            parts = [e.copy() for e in node.expressions]
+            joined = parts[0]
+            for part in parts[1:]:
+                joined = exp.DPipe(this=joined, expression=part)
+            return case((exp.Not(this=exp.Paren(this=any_null(*parts))), joined))
+        return tree.transform(_fix)
+
     def rewrite_statement(self, statement: Expression) -> Expression:
         """Each release's forms: before 23ai a boolean value is 1 / 0, every SELECT reads a relation, no ``VALUES``
         and no ``FILTER``; before 21c no ``ANY_VALUE``. ``CAST(<predicate> AS BOOLEAN)`` is invalid on every release."""
@@ -351,6 +475,8 @@ class OracleDialect(SqlDialect):
         for node in reversed(list(statement.find_all(exp.Cast))):  # NOSONAR(S7504) — each step edits the tree being walked
             if node.to.this is exp.DataType.Type.BOOLEAN:
                 node.replace(_boolean_operand(node.this.copy()))
+            elif _unsized_text(node.to):
+                node.set("to", _TEXT_TYPE.copy())
         for node in reversed(list(statement.dfs())):  # NOSONAR(S7504) — each step edits the tree being walked
             if not native:
                 _number_boolean(node)
@@ -409,6 +535,113 @@ class OracleDialect(SqlDialect):
         if not columns:
             return rows
         return [{**row, **{c: Decimal(row[c]) for c in columns if type(row.get(c)) is int}} for row in rows]
+
+    # The portable library (queries/scalar-functions); Oracle holds no ``''``, so a ``''`` result is NULL.
+
+    def decimal_type(self, precision: int, scale: int) -> exp.DataType:
+        return exp.DataType.build(f"NUMBER({precision}, {scale})", dialect="oracle")
+
+    def build_try_cast(self, value: Expression, to: exp.DataType) -> Expression:
+        """``CAST(… DEFAULT NULL ON CONVERSION ERROR)`` of the text; a date or timestamp reads ISO text by its format,
+        checked by ``VALIDATE_CONVERSION`` (a format-less cast reads the session's)."""
+        text = _text(value)
+        if to.this not in (exp.DataType.Type.DATE, exp.DataType.Type.TIMESTAMP, exp.DataType.Type.DATETIME):
+            return exp.Cast(this=text, to=to.copy(), default=exp.Null())
+        iso = anon("REPLACE", text, lit("T"), lit(" "))
+        valid = anon("VALIDATE_CONVERSION", exp.Alias(this=iso, alias=exp.to_identifier("TIMESTAMP")),
+                     lit(_ISO_TIMESTAMP_MASK))
+        moment = case((exp.EQ(this=valid, expression=lit(1)),
+                       exp.StrToTime(this=iso.copy(), format=lit(_TIMESTAMP_FORMAT))))
+        return _trunc(moment, "DD") if to.this is exp.DataType.Type.DATE else moment
+
+    def build_round(self, value: Expression, digits: Expression, *, floating: bool) -> Optional[Expression]:
+        """A ``BINARY_DOUBLE`` tie rounds to even here: the exact-tie form, its constants ``BINARY_DOUBLE`` (as
+        ``NUMBER`` the maximum double overflows)."""
+        if not floating:
+            return None
+        return _doubles(self.exact_tie_round(value, digits), keep=(value, digits))
+
+    def text_repeat(self, value: Expression, count: Expression) -> Expression:
+        return exp.Pad(this=value.copy(), expression=exp.Mul(this=exp.Length(this=value.copy()), expression=count.copy()),
+                       fill_pattern=value.copy(), is_left=False)
+
+    def build_text_call(self, fn: TextFn, args: tuple[Expression, ...]) -> Expression:
+        if fn == "reverse":
+            return case((is_not_null(args[0]), _reversed(args[0])))
+        if fn == "concat_ws":
+            return _joined(args[0], args[1:])
+        return super().build_text_call(fn, args)
+
+    def code_point_char(self, n: Expression) -> Expression:
+        """UTF-16 through the national character set: a code point past the BMP as its surrogate pair."""
+        above = exp.Paren(this=exp.Sub(this=n.copy(), expression=lit(0x10000)))
+        high = exp.Add(this=lit(0xD800), expression=exp.Floor(this=exp.Div(this=above, expression=lit(0x400))))
+        low = exp.Add(this=lit(0xDC00), expression=exp.Mod(this=above.copy(), expression=lit(0x400)))
+        pair = exp.DPipe(this=_nchar(high), expression=_nchar(low))
+        return case((exp.LT(this=n.copy(), expression=lit(0x10000)), exp.ToChar(this=_nchar(n.copy()))),
+                    default=exp.ToChar(this=pair))
+
+    def first_code_point(self, s: Expression) -> Expression:
+        """``ASCII`` of the first character in UTF-16: a surrogate pair's two units combined to its code point."""
+        units = anon("ASCII", anon("TO_NCHAR", exp.Substring(this=s.copy(), start=lit(1), length=lit(1))))
+        high = exp.Sub(this=exp.Floor(this=exp.Div(this=units, expression=lit(0x10000))), expression=lit(0xD800))
+        low = exp.Sub(this=exp.Mod(this=units.copy(), expression=lit(0x10000)), expression=lit(0xDC00))
+        pair = exp.Add(this=exp.Add(this=exp.Mul(this=exp.Paren(this=high), expression=lit(0x400)),
+                                    expression=exp.Paren(this=low)), expression=lit(0x10000))
+        return case((exp.LT(this=units.copy(), expression=lit(0x10000)), units.copy()), default=pair)
+
+    def field_count(self, value: Expression, delimiter: Expression) -> Expression:
+        return exp.Add(this=anon("REGEXP_COUNT", value, _regex_literal(delimiter), lit(1), lit("c")), expression=lit(1))
+
+    def build_split_part(self, value: Expression, delimiter: Expression, index: int) -> Expression:
+        """The ``index``-th field (from the end when negative) through ``REGEXP_SUBSTR``'s group; NULL past the
+        last."""
+        fields = exp.DPipe(this=value.copy(), expression=delimiter.copy())
+        pattern = exp.DPipe(this=lit("(.*?)"), expression=_regex_literal(delimiter))
+        if index > 0:
+            return anon("REGEXP_SUBSTR", fields, pattern, lit(1), lit(index), lit("cn"), lit(1))
+        occurrence = exp.Add(this=self.field_count(value, delimiter), expression=lit(index + 1))
+        found = anon("REGEXP_SUBSTR", fields, pattern, lit(1), occurrence, lit("cn"), lit(1))
+        return case((exp.GTE(this=occurrence.copy(), expression=lit(1)), found))
+
+    def build_math_call(self, fn: MathFn, args: tuple[Expression, ...]) -> Expression:
+        if fn == "pi":
+            return _PI.copy()
+        return super().build_math_call(fn, args)
+
+    def angle(self, fn: AngleFn, value: Expression) -> Expression:
+        factor = (exp.Div(this=_PI.copy(), expression=lit(180)) if fn == "radians"
+                  else exp.Div(this=lit(180), expression=_PI.copy()))
+        return exp.Mul(this=exp.Cast(this=value.copy(), to=exp.DataType.build("DOUBLE")), expression=factor)
+
+    def cube_root(self, value: Expression) -> Expression:
+        """``POWER`` of a negative base fails (ORA-01428): the root of the magnitude, signed."""
+        root = exp.Pow(this=exp.Abs(this=value.copy()), expression=exp.Div(this=lit(1), expression=lit(3)))
+        return exp.Mul(this=exp.Sign(this=value.copy()), expression=root)
+
+    def build_regexp_like(self, value: Expression, pattern: RegexPattern, case_insensitive: bool) -> Expression:
+        return exp.RegexpLike(this=value.copy(), expression=self.regex_text(pattern), flag=_regex_flags(case_insensitive))
+
+    def build_regexp_extract(
+        self, value: Expression, pattern: RegexPattern, group: int, case_insensitive: bool,
+    ) -> Expression:
+        """``REGEXP_SUBSTR``'s subexpression picks the group (Oracle has no non-capturing group)."""
+        extracted = anon("REGEXP_SUBSTR", value, self.regex_text(pattern), lit(1), lit(1), _regex_flags(case_insensitive),
+                         lit(group))
+        return self.skipped_group_empty(value, pattern, group, extracted)
+
+    def build_regexp_replace(
+        self, value: Expression, pattern: RegexPattern, replacement: RegexReplacement, case_insensitive: bool,
+    ) -> Expression:
+        return anon("REGEXP_REPLACE", value, self.regex_text(pattern), self.replacement_text(replacement), lit(1),
+                    lit(0), _regex_flags(case_insensitive))
+
+    def build_regexp_count(self, value: Expression, pattern: RegexPattern, case_insensitive: bool) -> Expression:
+        return anon("REGEXP_COUNT", value, self.regex_text(pattern), lit(1), _regex_flags(case_insensitive))
+
+    def build_json_value(self, value: Expression, path: JsonPath, native: bool) -> Expression:
+        """Native ``JSON_VALUE``: NULL for a missing key, a JSON null, an object, an array or invalid JSON."""
+        return anon("JSON_VALUE", value, lit(json_path_text(path.steps)))
 
     # Dates (queries/date-functions): ``TRUNC`` masks, ``ADD_MONTHS``, day-time intervals; a ``DATE`` holds a time.
 
