@@ -639,7 +639,7 @@ FAST_JOBS = ["fast-tier"]
 PY314_JOBS = [*(f"full-tier-py314 / unit-tests ({n})" for n in range(1, 5)), "full-tier-py314 / integration-tests"]
 DB_SPECIFIC = [
     f"tests/integration/test_integration_{db}.py"
-    for db in ("mysql", "clickhouse", "sqlserver", "trino", "oracle", "presto", "spark", "ossie_gate")
+    for db in ("mysql", "mariadb", "clickhouse", "sqlserver", "trino", "oracle", "presto", "spark", "ossie_gate")
 ]
 FAILING = ["failure", "timed_out", "startup_failure", "neutral", "stale", "action_required"]
 #: Median 85, total 400: a fast set above 100 s escalates.
@@ -1290,7 +1290,7 @@ def test_a_module_path_git_would_quote_is_selected_verbatim(repo: GitRepo) -> No
     assert gate.fast_set(commit=repo.pr_merge()) == ['tests/test_"quoted".py', CONTRACT_TEST]
 
 
-def test_the_db_specific_list_is_the_eight_ignored_suites() -> None:
+def test_the_db_specific_list_is_the_nine_ignored_suites() -> None:
     assert gate.DB_SPECIFIC == set(DB_SPECIFIC)
 
 
