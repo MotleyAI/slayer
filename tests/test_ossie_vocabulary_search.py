@@ -45,6 +45,11 @@ def ids(response: SearchResponse) -> list[str]:
     return sorted(h.id for h in response.results)
 
 
+def label_deprecations(caught: list) -> list:
+    """The recorded deprecations other than ``cypher_filter`` itself (deprecated in favour of ``kinds``)."""
+    return [w for w in deprecations(caught) if payload_of(w).old != "cypher_filter"]
+
+
 def mentions(response: SearchResponse, *tokens: str) -> bool:
     return any(all(t in w for t in tokens) for w in response.warnings)
 
@@ -74,7 +79,7 @@ async def test_an_old_kind_converts_in_the_naive_filter(
     assert {h.kind for h in fresh.results} <= NEW_KINDS
     assert mentions(legacy, old, new)
     assert not mentions(fresh, old)
-    assert [(payload_of(w).old, payload_of(w).new) for w in deprecations(caught)] == [(old, new)]
+    assert [(payload_of(w).old, payload_of(w).new) for w in label_deprecations(caught)] == [(old, new)]
 
 
 @pytest.mark.skipif(not search_graph.is_available(), reason="the advanced_search graph is not installed")
@@ -87,7 +92,7 @@ async def test_an_old_label_converts_in_graph_cypher(storage: StorageBackend, ol
     assert fresh.results
     assert ids(legacy) == ids(fresh)
     assert mentions(legacy, old, new)
-    assert len(deprecations(caught)) == 1
+    assert len(label_deprecations(caught)) == 1
 
 
 @pytest.mark.skipif(not search_graph.is_available(), reason="the advanced_search graph is not installed")

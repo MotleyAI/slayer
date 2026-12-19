@@ -15,7 +15,6 @@ from slayer.api.server import create_app
 from slayer.core.deprecation import DeprecatedInputFutureWarning
 from slayer.core.models import DatasetMetric
 from slayer.core.query import SlayerQuery
-from slayer.memories.help_seed import seed_help_memories
 from slayer.storage.base import resolve_storage
 from tests._deprecated_input_helpers import orders_engine, recorded
 from tests._dev2137_fixtures import list_engine
@@ -35,7 +34,6 @@ async def env(tmp_path_factory: pytest.TempPathFactory) -> AsyncGenerator[Env]:
     async with AsyncExitStack() as stack:
         shop_base = tmp_path_factory.mktemp("shop")
         shop = await seeded_shop(shop_base)
-        await seed_help_memories(shop)
         search = resolve_storage(str(tmp_path_factory.mktemp("search")))
         await seed_warehouse_datasets(search)
         warehouse_orders = await search.get_dataset("orders", data_source="warehouse")
@@ -72,6 +70,9 @@ async def test_a_deprecated_form_converts_with_its_warning(
     with recorded() as caught:
         observed = await case.check(Ctx(env=env, tmp_path=tmp_path, monkeypatch=monkeypatch))
     futures = [w for w in caught if issubclass(w.category, FutureWarning)]
+    if case.surface == "search vocabulary":  # every Cypher filter also reports cypher_filter's own deprecation
+        futures = [w for w in futures if not (isinstance(w.message, DeprecatedInputFutureWarning)
+                                              and w.message.payload.old == "cypher_filter")]
     if case.channel == "stderr":
         assert futures == []
         [line] = observed.stderr_deprecations

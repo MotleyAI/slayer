@@ -336,7 +336,8 @@ class TestTransforms:
         bound = _bound(text)
         assert isinstance(bound, TransformKey)
         assert bound.partition_keys == Grain.of([FieldKey(path=("customers",), leaf="region")])
-        assert bound.kwargs == (("direction", "desc"),)
+        assert bound.kwargs == ()
+        assert bound.descending == (True,)
 
     def test_triple_nested_transforms(self):
         # last(change(cumsum(revenue:sum))) — three levels deep.
@@ -601,11 +602,8 @@ class TestRejection:
     def test_double_underscore_inside_dotted_part_now_parses(self):
         assert parse_expr("customers.foo__bar") is not None
 
-    def test_reserved_slayer_prefix_still_rejected(self):
-        # P3: the `__slayer_` prefix stays reserved so user input cannot spoof
-        # the colon-agg placeholder the preprocessor mints internally.
-        with pytest.raises(ValueError, match="__slayer_"):
-            parse_expr("__slayer_agg_0__")
+    def test_slayer_prefix_parses_as_an_identifier(self):
+        assert parse_expr("__slayer_agg_0__") is not None
 
     def test_chained_comparison_rejected(self):
         # `1 < x < 10` in Python is a chained comparison — DSL rejects
@@ -780,7 +778,8 @@ class TestFilterOperatorNormalization:
         rank = bound.operands[0]
         assert isinstance(rank, TransformKey)
         assert rank.partition_keys == Grain.of([FieldKey(path=(), leaf="region")])
-        assert rank.kwargs == (("direction", "desc"),)
+        assert rank.kwargs == ()
+        assert rank.descending == (True,)
 
     def test_rank_partition_by_list_kwarg_preserved_in_filter(self):
         # List-form partition_by survives and binds to both fields.
@@ -799,7 +798,8 @@ class TestFilterOperatorNormalization:
         assert rank.partition_keys == Grain.of(
             [FieldKey(path=(), leaf="region"), FieldKey(path=(), leaf="channel")],
         )
-        assert rank.kwargs == (("direction", "desc"),)
+        assert rank.kwargs == ()
+        assert rank.descending == (True,)
 
     # -- Aggregation args/kwargs INSIDE a filter transform ------------------
     # Backfilled from the legacy ``TestExtractFilterTransforms`` (which tested
@@ -1007,7 +1007,8 @@ class TestFilterOperatorNormalization:
         rank = bound.operands[0]
         assert isinstance(rank, TransformKey)
         assert rank.partition_keys == Grain.of([FieldKey(path=(), leaf="region")])
-        assert rank.kwargs == (("direction", "desc"),)
+        assert rank.kwargs == ()
+        assert rank.descending == (True,)
         assert rank.input == ScalarCallKey(name="coalesce", args=(
             ArithmeticKey(op="==", operands=(FieldKey(path=(), leaf="status"), LiteralKey(value="paid"))),
             LiteralKey(value=Decimal(0)),

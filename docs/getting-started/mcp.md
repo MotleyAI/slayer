@@ -123,7 +123,7 @@ Try it conversationally:
 
 The agent calls `save_memory` then `search` and gets back a `SearchResponse` with `results: [...]` — each hit carries a `kind` discriminator (`"memory"` for prior notes, `"field"` / `"dataset"` / etc. for entity discovery hits) and a `score`.
 
-The same `search` call also accepts `cypher_filter` for graph-shaped narrowing (full openCypher with `advanced_search` installed, naive `MATCH (n:Label) RETURN n.id AS id` kind-filter without). The embedding channel needs `motley-slayer[advanced_search]` plus a provider API key — without those, search degrades to BM25 + Tantivy with a single warning in `SearchResponse.warnings`.
+The same `search` call also accepts `kinds` to keep only some kinds of hit (`kinds=["field"]`); by default every kind except `help` is returned, and `kinds=["help"]` searches SLayer's help topics. The embedding channel needs `motley-slayer[advanced_search]` plus a provider API key — without those, search degrades to BM25 + Tantivy with a single warning in `SearchResponse.warnings`.
 
 See [Search](../concepts/search.md), [Memories](../concepts/memories.md), and the [MCP Reference](../reference/mcp.md#memories-semantic-search) for full signatures.
 

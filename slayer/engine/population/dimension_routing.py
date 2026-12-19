@@ -14,6 +14,7 @@ from __future__ import annotations
 from typing import Optional, Tuple
 
 from slayer.core.errors import UnresolvableDimensionRelationshipError
+from slayer.core.keys import PathToken, display_token
 from slayer.core.relationship_search import HopFilter, blocking_pairs, count_routes, routes, shortest_route
 from slayer.core.relationship_walker import reverse_token
 from slayer.core.models import SlayerDataset
@@ -31,7 +32,7 @@ __all__ = [
 
 def resolve_route(
     *, root: SlayerDataset, target_dataset: str, datasets_by_name: dict[str, SlayerDataset]
-) -> Tuple[Optional[list[str]], str]:
+) -> Tuple[Optional[list[PathToken]], str]:
     """``(route, status)`` where status is ``"ok"`` / ``"ambiguous"`` /
     ``"unreachable"``. A unique full-graph route resolves (even if it fans out);
     among two or more routes, the sole path of Ossie steps resolves, else the sole fan-out-free one."""
@@ -68,7 +69,7 @@ def safe_route_reachable(
 
 def short_form_route_or_none(
     *, root: SlayerDataset, target_dataset: str, datasets_by_name: dict[str, SlayerDataset]
-) -> Optional[list[str]]:
+) -> Optional[list[PathToken]]:
     """The executable hop-token route (excl. ``root``, incl. ``target_dataset``)
     for a uniquely-routable target, else ``None``. Never raises."""
     route, status = resolve_route(
@@ -83,7 +84,7 @@ def route_dotted_target(
     target_dataset: str,
     leaf: str,
     datasets_by_name: dict[str, SlayerDataset],
-) -> list[str]:
+) -> list[PathToken]:
     """Like :func:`short_form_route_or_none`, but raise
     :class:`UnresolvableDimensionRelationshipError` (route-aware ``suggested_path``
     including ``leaf``) on an ambiguous or unreachable target."""
@@ -104,7 +105,7 @@ def route_dotted_target(
                                hop_filter=HopFilter.TO_ONE)
                 or shortest_route(root=root, target=target_dataset, datasets_by_name=datasets_by_name))
         if base is not None:
-            suggested = qualified_reference(*base.tokens, leaf)
+            suggested = qualified_reference(*map(display_token, base.tokens), leaf)
     reason = "ambiguous route" if status == "ambiguous" else "no route to target"
     if suggested is None:
         pairs = blocking_pairs(root=root, target=target_dataset, datasets_by_name=datasets_by_name)

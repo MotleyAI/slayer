@@ -16,10 +16,11 @@ _OPEN = frozenset({"(", "[", "{"})
 _CLOSE = frozenset({")", "]", "}"})
 _SKIP = frozenset({tokenize.NL, tokenize.NEWLINE, tokenize.COMMENT, tokenize.INDENT, tokenize.DEDENT})
 _DESC = "direction='desc'"
+_ORDERING_KWARGS = frozenset({"direction", "order_by"})
 
 
 def add_desc_direction(text: str) -> str:
-    """Give every ``rank(`` / ``dense_rank(`` call lacking a top-level ``direction=`` a ``direction='desc'``; untokenisable text is returned unchanged."""
+    """Give every ``rank(`` / ``dense_rank(`` call lacking a top-level ``direction=`` and ``order_by=`` a ``direction='desc'``; untokenisable text is returned unchanged."""
     try:
         tokens = [t for t in tokenize.generate_tokens(io.StringIO(text).readline) if t.type not in _SKIP]
     except (tokenize.TokenError, SyntaxError):
@@ -33,8 +34,8 @@ def add_desc_direction(text: str) -> str:
     for i in range(len(tokens)):
         if not _is_directed_call(tokens=tokens, i=i):
             continue
-        close, has_direction = _scan_call(tokens=tokens, open_index=i + 1)
-        if close is None or has_direction or close == i + 2:
+        close, has_ordering = _scan_call(tokens=tokens, open_index=i + 1)
+        if close is None or has_ordering or close == i + 2:
             continue
         before = tokens[close - 1]
         piece = f" {_DESC}" if before.string == "," else f", {_DESC}"
@@ -55,9 +56,9 @@ def _is_directed_call(*, tokens: list[tokenize.TokenInfo], i: int) -> bool:
 
 
 def _scan_call(*, tokens: list[tokenize.TokenInfo], open_index: int) -> tuple[int | None, bool]:
-    """Index of the ``)`` matching ``tokens[open_index]``, and whether a top-level ``direction=`` sits inside."""
+    """Index of the ``)`` matching ``tokens[open_index]``, and whether a top-level ``direction=`` or ``order_by=`` sits inside."""
     depth = 0
-    has_direction = False
+    has_ordering = False
     for j in range(open_index, len(tokens)):
         s = tokens[j].string
         if tokens[j].type == tokenize.OP and s in _OPEN:
@@ -65,10 +66,11 @@ def _scan_call(*, tokens: list[tokenize.TokenInfo], open_index: int) -> tuple[in
         elif tokens[j].type == tokenize.OP and s in _CLOSE:
             depth -= 1
             if depth == 0:
-                return j, has_direction
-        elif depth == 1 and s == "direction" and j + 1 < len(tokens) and tokens[j + 1].string == "=":
-            has_direction = True
-    return None, has_direction
+                return j, has_ordering
+        elif (depth == 1 and s in _ORDERING_KWARGS and tokens[j - 1].string in ("(", ",")
+              and j + 1 < len(tokens) and tokens[j + 1].string == "="):
+            has_ordering = True
+    return None, has_ordering
 
 
 TextRewrite = Callable[[str], str]
