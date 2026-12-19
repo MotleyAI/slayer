@@ -23,6 +23,7 @@ from tests._dev2101_fixtures import (
     ordered_ids,
     q,
 )
+from tests._ossie_gate import sqlglot_name
 
 
 @pytest.fixture(params=EXEC_BACKENDS)
@@ -100,7 +101,7 @@ class TestExecutedPlacement:
 
 
 def _null_policy_terms(sql: str, *, dialect: str) -> list[exp.Ordered]:
-    return list(sqlglot.parse_one(sql, dialect=dialect).find_all(exp.Ordered))
+    return list(sqlglot.parse_one(sql, dialect=sqlglot_name(dialect)).find_all(exp.Ordered))
 
 
 class TestEmission:

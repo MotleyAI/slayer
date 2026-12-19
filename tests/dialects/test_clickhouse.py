@@ -150,7 +150,7 @@ def test_clickhouse_windowed_projection_keeps_its_alias() -> None:
 def test_clickhouse_refuses_a_time_of_day_cast() -> None:
     """No zoned time-of-day type: the cast would read NULL."""
     dialect = ClickhouseDialect()
-    with pytest.raises(ValueError, match="cannot be expressed on clickhouse"):
+    with pytest.raises(ValueError, match="cannot be expressed on ClickHouse"):
         cast_target("TIME WITH TIME ZONE", dialect=dialect)
 
 

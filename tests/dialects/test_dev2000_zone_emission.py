@@ -14,7 +14,7 @@ from slayer.sql.dialects import get_dialect
 from tests._dev2000_emission_fixtures import (
     INSTANT_DEPTH,
     NAIVE_DEPTH,
-    TIER1,
+    TIER1_DIALECTS,
     TIER2,
     conversions_above,
     converted_sides,
@@ -48,7 +48,7 @@ def _queries(name: str) -> dict[str, dict]:
 
 @pytest.mark.parametrize("shape", ["bucket", "extract", "window", "projection", "aggregate"])
 @pytest.mark.parametrize("name", ["ordered_at", "paid_at"])
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 async def test_every_read_converts_once(dialect: str, name: str, shape: str) -> None:
     sql = await render(dialect, zoned_query(**_queries(name)[shape]))
     tree = parse(sql, dialect)
@@ -64,7 +64,7 @@ def _flat(sql: str) -> str:
     return " ".join(re.sub(r"[()\"`]", " ", sql).split()).lower()
 
 
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 async def test_without_a_zone_nothing_converts(dialect: str) -> None:
     for name in FIELDS:
         sql = await render(dialect, zoned_query(zone=None, **_queries(name)["bucket"]))
@@ -78,6 +78,7 @@ async def test_without_a_zone_nothing_converts(dialect: str) -> None:
     ("snowflake", "CONVERT_TIMEZONE('UTC', 'America/New_York', orders.ordered_at)"),
     ("bigquery", "DATETIME(TIMESTAMP(orders.ordered_at, 'UTC'), 'America/New_York')"),
     ("mysql", "CONVERT_TZ(orders.ordered_at, 'UTC', 'America/New_York')"),
+    ("mariadb", "CONVERT_TZ(orders.ordered_at, 'UTC', 'America/New_York')"),
     ("clickhouse", "toTimeZone("),
     ("sqlite", "slayer_convert_tz(orders.ordered_at, 'UTC', 'America/New_York')"),
     ("trino", "with_timezone(orders.ordered_at, 'UTC')"),
@@ -94,6 +95,7 @@ async def test_naive_primitive(dialect: str, fragment: str) -> None:
     ("snowflake", "CONVERT_TIMEZONE('America/New_York', orders.paid_at)"),
     ("bigquery", "DATETIME(orders.paid_at, 'America/New_York')"),
     ("mysql", "UNIX_TIMESTAMP(orders.paid_at)"),
+    ("mariadb", "UNIX_TIMESTAMP(orders.paid_at)"),
     ("clickhouse", "toTimeZone(orders.paid_at, 'America/New_York')"),
     ("trino", "orders.paid_at AT TIME ZONE 'America/New_York'"),
     ("tsql", "orders.paid_at AT TIME ZONE 'Eastern Standard Time'"),
@@ -223,7 +225,7 @@ async def test_bigquery_converted_values_meet_datetime_literals(name: str, shape
         assert all(not c.to.is_type(exp.DataType.Type.TIMESTAMP, exp.DataType.Type.TIMESTAMPTZ) for c in casts), sql
 
 
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 @pytest.mark.parametrize("shape", ["filter", "date_range", "origin", "window", "spine"])
 async def test_zoned_shapes_render_on_every_dialect(dialect: str, shape: str) -> None:
     for name in FIELDS:

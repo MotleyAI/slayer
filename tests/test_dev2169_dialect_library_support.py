@@ -50,19 +50,19 @@ PRESTO = ("presto", "athena")
 EXPECTED: dict[str, frozenset[str]] = {
     **{d: LIBRARY for d in TIER1_DIALECTS},
     "mysql": LIBRARY - {"regexp_count"},
-    "mariadb": LIBRARY - REGEX - {"regexp_count", "json_value"},
+    "mariadb": LIBRARY - {"regexp_count"},
     **{d: TIER2_SET for d in TIER2},
 }
 #: Types that generate another type's SQL: they stay only in the coverage checks.
 SHARED_SQL = ("athena", "motherduck")
-DS_TYPES = (*TIER1_DIALECTS, "mariadb", *TIER2, *PRESTO, "motherduck")
+DS_TYPES = (*TIER1_DIALECTS, *TIER2, *PRESTO, "motherduck")
 NO_LIST = ("sqlite", "mysql", "mariadb", "tsql", *TIER2)
 NATIVE_LIST = ("postgres", "duckdb", "clickhouse", "trino", "snowflake", "bigquery", *PRESTO)
 ENGINE_TYPES = tuple(t for t in DS_TYPES if t not in SHARED_SQL)
 #: Every coercion position runs here; the other Tier-2 dialects run one.
-ALL_POSITIONS = (*TIER1_DIALECTS, "mariadb", "spark")
+ALL_POSITIONS = (*TIER1_DIALECTS, "spark")
 #: Every list refusal runs here; the Tier-2 dialects run one construct.
-ALL_LIST_REFUSALS = (*TIER1_DIALECTS, "mariadb")
+ALL_LIST_REFUSALS = TIER1_DIALECTS
 
 #: Postgres-only spellings no other dialect's SQL may carry; per dialect, the ones that are its own SQL.
 FORBIDDEN = {
@@ -83,9 +83,6 @@ def declared(ds_type: str) -> frozenset[str]:
 
 
 def supported(ds_type: str, name: str) -> bool:
-    """Every case's ``TRY_CAST`` is numeric, which MariaDB refuses although it translates the others."""
-    if (ds_type, name) == ("mariadb", "try_cast"):
-        return False
     return name in (EXPECTED[ds_type] if ds_type in EXPECTED else declared(ds_type))
 
 

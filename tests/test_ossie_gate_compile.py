@@ -17,12 +17,11 @@ from sqlglot import exp
 from slayer.core.errors import OssieQueryError
 from slayer.core.models import DatasourceConfig
 from slayer.engine.query_engine import SlayerQueryEngine
-from slayer.sql.dialects import get_dialect
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._checked_setup import checked_setup
 from tests._dev2217_fixtures import STRICT
 from tests._dev2243_fixtures import store_document
-from tests._ossie_gate import TIER1_DIALECTS, cell_marks
+from tests._ossie_gate import TIER1_DIALECTS, cell_marks, sqlglot_name
 from tests._ossie_gate_fixtures import (
     MIXED_CASE_DS, ODD_NAMES_DS, ODD_NAMES_MODEL, WIDE_TABLE_DS, Placement, mixed_case_datasets, placed_model,
 )
@@ -96,7 +95,7 @@ async def test_every_wide_table_case_compiles_alike_on_every_dialect(
 
 
 def _column_references(sql: str, *, engine: str, name: str) -> list[exp.Column]:
-    return [c for c in sqlglot.parse_one(sql, dialect=get_dialect(engine).sqlglot_name).find_all(exp.Column)
+    return [c for c in sqlglot.parse_one(sql, dialect=sqlglot_name(engine)).find_all(exp.Column)
             if c.name == name]
 
 

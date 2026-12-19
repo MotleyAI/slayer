@@ -319,6 +319,7 @@ _TEXT_MATCHES = ["starts_with(lib.word, 'ad')", "ends_with(lib.word, 'ad')", "co
 
 class TestTextMatchingIgnoresCollation:
     @pytest.mark.parametrize(("dialect", "marker"), [("mysql", "COLLATE UTF8MB4_BIN"),
+                                                     ("mariadb", "COLLATE UTF8MB4_BIN"),
                                                      ("tsql", "COLLATE LATIN1_GENERAL_100_BIN2")])
     @pytest.mark.parametrize("expr", _TEXT_MATCHES)
     async def test_insensitive_default_engines_compare_binary(self, dialect: str, marker: str, expr: str) -> None:
@@ -334,7 +335,7 @@ class TestTextMatchingIgnoresCollation:
         sql = await emit_lib(lib_query("contains(lib.word || 'x', 'ad')"), dialect="tsql")
         assert "( lib.word + 'x' ) COLLATE" in " ".join(sql.split()), sql
 
-    @pytest.mark.parametrize("dialect", [d for d in TIER1_DIALECTS if d not in ("mysql", "tsql")])
+    @pytest.mark.parametrize("dialect", [d for d in TIER1_DIALECTS if d not in ("mysql", "mariadb", "tsql")])
     async def test_other_engines_compare_as_written(self, dialect: str) -> None:
         sql = (await emit_lib(lib_query("starts_with(lib.word, 'ad')"), dialect=dialect)).upper()
         assert "COLLATE" not in sql, sql
@@ -476,14 +477,18 @@ class TestClickHouseLowering:
         assert "lib.s IS NULL OR '/' IS NULL" in sql, sql
 
 
-class TestMariaDBRefusesWhatItCannotMean:
+class TestMariaDBTranslatesTheLibrary:
     @pytest.mark.parametrize("expr", [
         "regexp_like(lib.word, '^a')", "lib.word ~ '^a'", "regexp_extract(lib.word, 'a(d)', 1)", "regexp_replace(lib.word, 'a', 'b')",
         "TRY_CAST(lib.num_txt AS INT)", "lib.num_txt > 100", "json_value(lib.payload, '$.ok')", "lib.payload ->> 'ok'",
     ])
-    async def test_refused_at_plan_time(self, expr: str) -> None:
-        query = lib_query(expr)
-        with pytest.raises(UnsupportedServerFunctionError, match="MariaDB"):
+    async def test_translated(self, expr: str) -> None:
+        sql = await emit_lib(lib_query(expr), dialect="mariadb")
+        assert "REGEXP_LIKE" not in sql.upper(), sql
+
+    async def test_regexp_count_is_refused(self) -> None:
+        query = lib_query("regexp_count(lib.word, 'a')")
+        with pytest.raises(UnsupportedServerFunctionError, match="(?s)regexp_count.*MariaDB"):
             await emit_lib(query, dialect="mariadb")
 
     @pytest.mark.parametrize("expr", ["starts_with(lib.word, 'a')", "TRY_CAST(lib.word AS BOOLEAN)", "upper(lib.word)"])

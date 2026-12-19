@@ -34,19 +34,15 @@ from slayer.core.models import (
 )
 from slayer.core.query import QueryDimension, QueryMetric, SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine
-from slayer.sql.dialects import get_dialect
+from slayer.sql.dialects import dialect_for_ds_type
 from slayer.sql.render.value_expr import render_arithmetic, render_scalar_call
 from slayer.storage.sqlite_conn import transaction
 from slayer.storage.yaml_storage import YAMLStorage
-
-TIER1 = [
-    "sqlite", "postgres", "duckdb", "mysql",
-    "clickhouse", "tsql", "snowflake", "bigquery",
-]
+from tests._ossie_gate import TIER1_DIALECTS
 
 
 def _emit(name: str, args, dialect_name: str) -> str:
-    d = get_dialect(dialect_name)
+    d = dialect_for_ds_type(dialect_name)
     node = render_scalar_call(
         name=name, args=[a.copy() for a in args], dialect=d,
     )
@@ -119,8 +115,10 @@ _GREATEST_EXPECTED = {
     "postgres": _CASE.format("GREATEST"),
     "duckdb": _CASE.format("GREATEST"),
     "mysql": "GREATEST(a, b)",
+    "mariadb": "GREATEST(a, b)",
     "clickhouse": _CASE.format("GREATEST"),
     "tsql": _CASE.format("GREATEST"),
+    "trino": "GREATEST(a, b)",
     "snowflake": "GREATEST(a, b)",
     "bigquery": "GREATEST(a, b)",
 }
@@ -129,8 +127,10 @@ _LEAST_EXPECTED = {
     "postgres": _CASE.format("LEAST"),
     "duckdb": _CASE.format("LEAST"),
     "mysql": "LEAST(a, b)",
+    "mariadb": "LEAST(a, b)",
     "clickhouse": _CASE.format("LEAST"),
     "tsql": _CASE.format("LEAST"),
+    "trino": "LEAST(a, b)",
     "snowflake": "LEAST(a, b)",
     "bigquery": "LEAST(a, b)",
 }
@@ -140,25 +140,27 @@ _TRUNC_EXPECTED = {
     "duckdb": "TRUNC(x)",
     # MySQL has no single-arg TRUNCATE; SLayer adds the ``, 0``.
     "mysql": "TRUNCATE(x, 0)",
+    "mariadb": "TRUNCATE(x, 0)",
     "clickhouse": "trunc(x)",
     "tsql": "ROUND(x, 0, 1)",
+    "trino": "TRUNCATE(x)",
     "snowflake": "TRUNC(x)",
     "bigquery": "TRUNC(x)",
 }
 
 
 class TestPerDialectEmission:
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     def test_greatest(self, dialect) -> None:
         args = [exp.column("a"), exp.column("b")]
         assert _emit("greatest", args, dialect).upper() == _GREATEST_EXPECTED[dialect].upper()
 
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     def test_least(self, dialect) -> None:
         args = [exp.column("a"), exp.column("b")]
         assert _emit("least", args, dialect).upper() == _LEAST_EXPECTED[dialect].upper()
 
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     def test_trunc(self, dialect) -> None:
         assert _emit("trunc", [exp.column("x")], dialect) == _TRUNC_EXPECTED[dialect]
 
@@ -170,7 +172,7 @@ class TestPerDialectEmission:
         assert out == "trunc(x)"
         assert "TRUNC(" not in out
 
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     def test_mod_emits_percent_or_bigquery_func(self, dialect) -> None:
         out = _emit("mod", [exp.column("a"), exp.column("b")], dialect)
         expected = "MOD(a, b)" if dialect == "bigquery" else "a % b"
@@ -186,7 +188,7 @@ def _mod(*operands: exp.Expression) -> exp.Expression:
     """Build a ``mod`` node the way ``render_value_key`` does: args are already
     rendered, then handed to ``render_scalar_call``."""
     return render_scalar_call(
-        name="mod", args=list(operands), dialect=get_dialect("postgres"),
+        name="mod", args=list(operands), dialect=dialect_for_ds_type("postgres"),
     )
 
 

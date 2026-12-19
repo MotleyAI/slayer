@@ -48,7 +48,7 @@ from tests._engine_helpers import owned_query_engine
 from tests._osi_export_fixtures import orders as export_orders
 from tests._osi_export_fixtures import slayer_metric
 from tests._osi_export_helpers import export_datasets, export_text, make_env
-from tests._ossie_gate import TIER1_DIALECTS
+from tests._ossie_gate import TIER1_DIALECTS, sqlglot_name
 
 BY_SCORE = "ROW_NUMBER() OVER (ORDER BY score)"
 BY_SCORE_DESC = "ROW_NUMBER() OVER (ORDER BY score DESC)"
@@ -75,7 +75,7 @@ datasets:
               expression: ROW_NUMBER() OVER (ORDER BY score DESC)
 """
 #: Dialects with no NULLS clause, sorting NULL lowest.
-KEYED = ("mysql", "tsql")
+KEYED = ("mysql", "mariadb", "tsql")
 #: (order item suffix, descending, NULLs first).
 PLACEMENTS = [
     pytest.param("", False, False, id="default-asc"),
@@ -254,14 +254,14 @@ async def _emit(dialect: str, expression: str) -> str:
 
 def _orderings(sql: str, *, dialect: str, function: type[Expression]) -> list[list[exp.Ordered]]:
     """The order keys of each ``function`` window in ``sql``."""
-    windows = [w for w in sqlglot.parse_one(sql, dialect=dialect).find_all(exp.Window) if isinstance(w.this, function)]
+    windows = [w for w in sqlglot.parse_one(sql, dialect=sqlglot_name(dialect)).find_all(exp.Window) if isinstance(w.this, function)]
     assert windows, sql
     return [list(w.args["order"].expressions) if w.args.get("order") else [] for w in windows]
 
 
 def _written_orderings(sql: str, *, dialect: str) -> list[list[str]]:
     """The order items of each ``ROW_NUMBER`` window as ``sql`` writes them, upper-cased token text."""
-    tokens = Dialect.get_or_raise(dialect).tokenize(sql)
+    tokens = Dialect.get_or_raise(sqlglot_name(dialect)).tokenize(sql)
     out: list[list[str]] = []
     for at, token in enumerate(tokens):
         if token.token_type is not TokenType.OVER or tokens[at - 3].text.upper() != "ROW_NUMBER":

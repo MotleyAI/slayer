@@ -10,17 +10,21 @@ from slayer.core.query import SlayerQuery
 
 from tests._dev2015_fixtures import DS_GRANULARITIES, TWO_FACTS, cg_orders_dataset, m, spine_datasets, spine_td
 from tests._engine_helpers import _engine_generate
+from tests._ossie_gate import TIER1_DIALECTS
 from tests._time_points_fixtures import PinnedClock
 
-TIER1 = ["sqlite", "postgres", "duckdb", "mysql", "clickhouse", "tsql", "snowflake", "bigquery"]
 # Each dialect's integer-sequence primitive.
 SEQUENCE = {
     "sqlite": r"WITH\s+RECURSIVE",
     "postgres": r"GENERATE_SERIES\s*\(",
     "duckdb": r"\b(RANGE|GENERATE_SERIES)\s*\(",
     "mysql": r"cte_max_recursion_depth",
+    # Cross-joined digits: neither a recursive CTE (capped at 1000) nor the ignored SET_VAR hint.
+    "mariadb": r"^(?![\s\S]*\bRECURSIVE\b)(?![\s\S]*cte_max_recursion_depth)[\s\S]*\bSELECT\s+0\s+AS\s+d\s+UNION\s+ALL\s+"
+               r"SELECT\s+1\s+AS\s+d\b",
     "clickhouse": r"\bnumbers\s*\(",
     "tsql": r"GENERATE_SERIES\s*\(",
+    "trino": r"UNNEST\s*\(\s*SEQUENCE\s*\(",
     "snowflake": r"GENERATOR\s*\(",
     "bigquery": r"GENERATE_ARRAY\s*\(",
 }
@@ -34,7 +38,7 @@ async def _sql(dialect: str, query: dict) -> str:
     )
 
 
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 @pytest.mark.parametrize("granularity", ["month", "quarter_hour"])
 async def test_spine_is_a_generated_series(dialect, granularity) -> None:
     sql = await _sql(dialect, {"metrics": TWO_FACTS, "time_dimensions": [spine_td(granularity=granularity)]})
@@ -42,7 +46,7 @@ async def test_spine_is_a_generated_series(dialect, granularity) -> None:
     assert not re.search(r"\b(FROM|JOIN)\s+[`\"\[]?time_spine\b", sql, flags=re.IGNORECASE), sql
 
 
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 async def test_custom_bucketing_renders(dialect) -> None:
     sql = await _sql(dialect, {
         "population": "orders", "metrics": [m("sum(orders.amount)", "s")],

@@ -13,6 +13,7 @@ from slayer.engine.query_engine import SlayerQueryEngine
 from tests import _dev1915_fixtures as W
 from tests._dev2215_fixtures import BACKENDS, TIER1_DIALECTS, check_events, dev2215_engine, events_dataset, events_query, m, q
 from tests._engine_helpers import _engine_generate
+from tests._ossie_gate import sqlglot_name
 
 
 @pytest.fixture(params=BACKENDS)
@@ -29,7 +30,7 @@ async def windowed(request) -> AsyncIterator[SlayerQueryEngine]:
 
 def ranking_orders(sql: str, *, dialect: str) -> list[exp.Expr]:
     """The first ORDER BY item of every ranking window in ``sql``."""
-    parsed = sqlglot.parse_one(sql, dialect=dialect)
+    parsed = sqlglot.parse_one(sql, dialect=sqlglot_name(dialect))
     out = []
     for window in parsed.find_all(exp.Window):
         if isinstance(window.this, (exp.RowNumber, exp.Rank)) and window.args.get("order"):

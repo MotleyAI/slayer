@@ -26,7 +26,7 @@ from tests._dev1965_fixtures import (
     CUMSUM_BY_MONTH,
     MODE_A_OR,
     ORDERS_ROWS,
-    TIER1,
+    TIER1_DIALECTS,
     assert_single_top_level_with,
     cte_names,
     cumsum_chain,
@@ -42,6 +42,7 @@ from tests._dev1965_fixtures import (
     where_of,
 )
 from tests._engine_helpers import _engine_generate, seeded_exec_engine
+from tests._ossie_gate import sqlglot_name
 from tests.test_dev1756_identifier_length import _assert_within_limit
 
 _DESC_CREATED = [{"field": "orders.created_at", "direction": "desc"}]
@@ -82,7 +83,7 @@ def _carried(top: exp.Select, cte: str) -> set[str]:
 
 
 class TestOneTopLevelWith:
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     async def test_paginated_chain_hoists_its_with(self, dialect: str) -> None:
         sql = await gen(cumsum_chain(order=_DESC_CREATED, limit=2, offset=1), dialect=dialect)
         top = assert_single_top_level_with(sql, dialect)
@@ -133,7 +134,7 @@ class TestOneTopLevelWith:
 
 
 class TestOuterOrderBy:
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     async def test_non_projected_order_field_resolves_against_the_chain(self, dialect: str) -> None:
         sql = await gen(cumsum_chain(
             order=[{"field": "max(orders.amount)", "direction": "desc"}], limit=3,
@@ -158,7 +159,7 @@ class TestOuterOrderBy:
         ]
         assert set(resp.data[0]) == {"orders.created_at", "running"}
 
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     async def test_order_by_carries_no_chain_qualifier(self, dialect: str) -> None:
         sql = await gen(cumsum_chain(order=_DESC_CREATED, limit=2), dialect=dialect)
         top = parse(sql, dialect)
@@ -174,7 +175,7 @@ class TestOuterOrderBy:
 
 
 class TestPostFilter:
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     async def test_post_filter_is_the_where_of_the_final_select(self, dialect: str) -> None:
         sql = await gen(cumsum_chain(filters=["cumsum(sum(orders.amount)) > 50"]), dialect=dialect)
         assert "_filtered" not in sql, sql
@@ -184,7 +185,7 @@ class TestPostFilter:
         assert from_name(final) == last, sql
         where = where_of(final)
         assert where is not None, sql
-        assert "50" in where.sql(dialect=dialect), sql
+        assert "50" in where.sql(dialect=sqlglot_name(dialect)), sql
         assert _column_names(where) <= _carried(top, last), sql
         base = next(c.this for c in top.args["with_"].expressions if c.alias_or_name == "base")
         assert base.args.get("where") is None, sql

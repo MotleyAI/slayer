@@ -26,6 +26,7 @@ from tests._exact_decimal_fixtures import (
     BACKENDS, BY_ROW, DEC, FLOAT, INT, SUM_AMOUNT, TIER1_DIALECTS, assert_decimal, big_dataset, big_engine, d, filtered_ids, m,
     planned_type, q, row_value,
 )
+from tests._ossie_gate import sqlglot_name
 
 postgresql_proc = factories.postgresql_proc(port=None, postgres_options="-c unix_socket_directories=")
 
@@ -50,7 +51,7 @@ async def engine(backend: str, pg_info: Any):
 
 def float_casts(sql: Optional[str], *, dialect: str) -> list[exp.Cast]:
     assert sql is not None
-    return [c for c in sqlglot.parse_one(sql, dialect=dialect).find_all(exp.Cast) if c.to.this in _FLOATING]
+    return [c for c in sqlglot.parse_one(sql, dialect=sqlglot_name(dialect)).find_all(exp.Cast) if c.to.this in _FLOATING]
 
 
 def one_row(resp: SlayerResponse) -> dict[str, Any]:

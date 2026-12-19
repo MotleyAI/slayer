@@ -191,11 +191,11 @@ def test_the_page_has_a_motherduck_column() -> None:
 
 @pytest.mark.parametrize(("layer", "claimed"), [("2.", lambda: layer2_claimed(layer2_declarations())),
                                                 ("3.", lambda: layer3_claimed(layer3_declarations()))])
-def test_the_claims_name_all_ten_databases(layer: str, claimed: Callable[[], set[str]]) -> None:
+def test_the_claims_name_all_eleven_databases(layer: str, claimed: Callable[[], set[str]]) -> None:
     """Spec scenarios: The Layer 2 / Layer 3 claim names every database."""
     _, _, certified = summary_row(page_text(), layer)
     assert claimed() == set(DISPLAY.values())
-    assert len(claimed()) == 10
+    assert len(claimed()) == 11
     assert {name.strip() for name in certified.split(",")} == claimed()
 
 

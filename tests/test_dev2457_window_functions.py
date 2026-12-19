@@ -46,7 +46,7 @@ from tests._dev2457_fixtures import (
     window_datasets,
     window_engine,
 )
-from tests._ossie_gate import TIER1_DIALECTS
+from tests._ossie_gate import TIER1_DIALECTS, sqlglot_name
 
 MASK = "row_number() over (partition by region order by ordered_at) = 1"
 EVENT_DAY_RN = "ROW_NUMBER() OVER (PARTITION BY CAST(events.at AS DATE) ORDER BY events.id)"
@@ -146,7 +146,7 @@ def _is_whole_partition(spec: exp.WindowSpec) -> bool:
 async def _emitted_windows(dialect: str, expression: str, picks: Any) -> list[exp.Window]:
     sql = await emit(SlayerQuery.model_validate(raw("orders", expression)), dialect=dialect,
                      datasets=window_datasets())
-    windows = [w for w in sqlglot.parse_one(sql, dialect=dialect).find_all(exp.Window) if picks(w.this)]
+    windows = [w for w in sqlglot.parse_one(sql, dialect=sqlglot_name(dialect)).find_all(exp.Window) if picks(w.this)]
     assert windows, sql
     return windows
 
@@ -161,9 +161,9 @@ async def test_a_frame_on_a_ranking_or_offset_function_is_dropped(dialect, expre
         spec = window.args.get("spec")
         # ClickHouse's in-frame LAG needs the whole partition as its frame: that one is the rewrite's, not the query's.
         if spec is not None and dialect == "clickhouse" and _is_lag(window.this):
-            assert _is_whole_partition(spec), window.sql(dialect=dialect)
+            assert _is_whole_partition(spec), window.sql(dialect=sqlglot_name(dialect))
             continue
-        assert spec is None or not spec.args.get("kind"), window.sql(dialect=dialect)
+        assert spec is None or not spec.args.get("kind"), window.sql(dialect=sqlglot_name(dialect))
 
 
 @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
@@ -172,9 +172,9 @@ async def test_a_frame_on_an_aggregate_window_is_kept(dialect):
                                      lambda n: isinstance(n, exp.Sum))
     for window in windows:
         spec = window.args.get("spec")
-        assert spec is not None, window.sql(dialect=dialect)
+        assert spec is not None, window.sql(dialect=sqlglot_name(dialect))
         assert (spec.args.get("kind"), str(spec.args.get("start")), spec.args.get("start_side"),
-                spec.args.get("end")) == ("ROWS", "1", "PRECEDING", "CURRENT ROW"), window.sql(dialect=dialect)
+                spec.args.get("end")) == ("ROWS", "1", "PRECEDING", "CURRENT ROW"), window.sql(dialect=sqlglot_name(dialect))
 
 
 @pytest.mark.parametrize(("expression", "named"), [

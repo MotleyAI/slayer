@@ -11,6 +11,7 @@ from sqlglot import exp
 from sqlglot.expressions.core import Expression
 
 from tests._exact_decimal_fixtures import TIER1_DIALECTS, d, emit, m, q
+from tests._ossie_gate import sqlglot_name
 
 _T = exp.DataType.Type
 _FLOATING = (_T.DOUBLE, _T.FLOAT)
@@ -18,7 +19,7 @@ _DECIMAL = (_T.DECIMAL, _T.BIGDECIMAL)
 
 
 def tree(sql: str, *, dialect: str) -> Expression:
-    parsed = sqlglot.parse_one(sql, dialect=dialect)
+    parsed = sqlglot.parse_one(sql, dialect=sqlglot_name(dialect))
     assert isinstance(parsed, Expression)
     return parsed
 
