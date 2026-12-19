@@ -2603,7 +2603,9 @@ class SlayerQueryEngine:
         # Pass canonical aliases so length-fitted keys are restored.
         rows = dialect.decode_result_keys(result.rows, aliases=prepared.expected_columns)
         decimals = [c for c, t in prepared.column_types.items() if t is DataType.DECIMAL]
+        dates = [c for c, t in prepared.column_types.items() if t is DataType.DATE]
         rows = dialect.decimal_cells(time_of_day_cells(rows, columns=prepared.time_columns), columns=decimals)
+        rows = dialect.date_cells(rows, columns=dates)
         return result.model_copy(update={"rows": rows})
 
     async def _scan_one_table_values(

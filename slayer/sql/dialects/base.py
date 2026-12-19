@@ -1434,6 +1434,10 @@ class SqlDialect(BaseModel):
         """``rows`` with each cell of the ``Decimal`` ``columns`` as a decimal value; default: the driver's own."""
         return rows
 
+    def date_cells(self, rows: list[dict[str, Any]], *, columns: Sequence[str]) -> list[dict[str, Any]]:  # NOSONAR(S1172) — hook signature
+        """``rows`` with each cell of the ``Date`` ``columns`` as a date; default: the driver's own."""
+        return rows
+
     def build_fixed_decimal_cast(self, value: Expression) -> Expression:
         """A declared ``Decimal`` over a non-decimal number: ``DECIMAL(38, 9)``, rounded half away from zero."""
         precision, scale = FIXED_DECIMAL_PRECISION, FIXED_DECIMAL_SCALE

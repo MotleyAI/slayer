@@ -7,6 +7,7 @@ import re
 import socket
 import ssl
 from collections.abc import Iterable, Sequence
+from datetime import date, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, ClassVar, Optional
 
@@ -16,10 +17,13 @@ from sqlalchemy.engine.url import URL, make_url
 from sqlglot import exp
 from sqlglot.expressions.core import Expression
 
-from slayer.core.enums import DataType
+from slayer.core.enums import SUB_DAY_GRANULARITIES, DataType, DatePart, TimeGranularity, TypeKind
+from slayer.core.granularity import bucket_type
+from slayer.sql.dialects._conditions import in_condition_position, is_predicate, number_condition, predicate_number
 from slayer.sql.dialects.schema_names import listing_has, persisted_schema_location
 from slayer.sql import connection_policy
 from slayer.sql.dialects.base import (
+    _INTERVAL_UNITS,
     SET_TRANSACTION_READ_ONLY,
     TIER2_LIBRARY,
     TIER2_NATIVE_FUNCTIONS,
@@ -27,6 +31,9 @@ from slayer.sql.dialects.base import (
     NativeFn,
     ServerProfile,
     SqlDialect,
+    anon,
+    iso_text,
+    lit,
 )
 from slayer.sql.dialects.connection import refusal, require, require_one, unverified_tls, url_option
 from slayer.sql.dialects.drivers import import_driver
@@ -83,6 +90,89 @@ _DESCRIBED_NAMES = {
     "VARCHAR": "VARCHAR2", "NVARCHAR": "NVARCHAR2", "TIMESTAMP_TZ": "TIMESTAMP WITH TIME ZONE",
     "TIMESTAMP_LTZ": "TIMESTAMP WITH LOCAL TIME ZONE", "LONG_VARCHAR": "LONG", "BINARY_INTEGER": "INTEGER",
 }
+
+
+#: A timestamp literal's format: every fraction length, none included, reads through ``FF6``.
+_TIMESTAMP_FORMAT = "%Y-%m-%d %H:%M:%S.%f"
+_TRUNC_MASKS = {
+    TimeGranularity.MINUTE: "MI", TimeGranularity.HOUR: "HH", TimeGranularity.DAY: "DD", TimeGranularity.WEEK: "IW",
+    TimeGranularity.MONTH: "MM", TimeGranularity.QUARTER: "Q", TimeGranularity.YEAR: "YYYY",
+}
+#: Date parts ``EXTRACT`` lacks, read through their numeric ``TO_CHAR`` masks (independent of NLS settings).
+_TO_CHAR_PARTS = {DatePart.QUARTER: "Q", DatePart.WEEK: "IW", DatePart.DAY_OF_YEAR: "DDD", DatePart.ISO_YEAR: "IYYY"}
+
+
+def _trunc(value: Expression, mask: str) -> Expression:
+    return exp.DateTrunc(this=value, unit=exp.Literal.string(mask))
+
+
+def _seconds(amount: Expression) -> Expression:
+    return anon("NUMTODSINTERVAL", amount, exp.Literal.string("SECOND"))
+
+
+def _interval_seconds(interval: Expression) -> Expression:
+    """A day-time interval's length in seconds, its fraction kept."""
+    parts = [(field, per) for field, per in (("DAY", 86400), ("HOUR", 3600), ("MINUTE", 60))]
+    total: Expression = exp.Extract(this=exp.var("SECOND"), expression=interval.copy())
+    for field, per in parts:
+        total = exp.Add(this=exp.Mul(this=exp.Extract(this=exp.var(field), expression=interval.copy()),
+                                     expression=lit(per)), expression=total)
+    return exp.Paren(this=total)
+
+
+def _boolean_operand(value: Expression) -> Expression:
+    """A value cast to ``BOOLEAN`` as the predicate it stands for: a number is true when not zero."""
+    inner = value.unnest() if isinstance(value, exp.Paren) else value
+    if is_predicate(inner) or isinstance(inner, exp.Boolean):
+        return value
+    return exp.Paren(this=exp.NEQ(this=value, expression=lit(0)))
+
+
+def _number_boolean(node: Expression) -> None:
+    """Before 23ai, in place: a predicate read as a value is 1 / 0, and a 1 / 0 value read as a condition ``= 1``."""
+    if isinstance(node, exp.Paren):
+        return
+    if in_condition_position(node):
+        if isinstance(node, exp.Boolean):
+            node.replace(exp.EQ(this=lit(1), expression=lit(1 if node.this else 0)))
+        elif not is_predicate(node):
+            node.replace(number_condition(node.copy()))
+    elif isinstance(node, exp.Boolean):
+        node.replace(lit(1 if node.this else 0))
+    elif is_predicate(node) and not isinstance(node.parent, (exp.Escape, exp.Case)):
+        node.replace(predicate_number(node.copy()))
+
+
+def _unfiltered(node: exp.Filter) -> Expression:
+    """``AGG(x) FILTER (WHERE c)`` as ``AGG(CASE WHEN c THEN x END)``; ``COUNT(*)`` counts ``1``."""
+    aggregate = node.this.copy()
+    condition = node.expression.this
+
+    def kept(value: Expression) -> Expression:
+        return exp.Case(ifs=[exp.If(this=condition.copy(), true=lit(1) if isinstance(value, exp.Star) else value)])
+
+    argument = aggregate.this
+    if isinstance(argument, exp.Distinct):
+        argument.set("expressions", [kept(e.copy()) for e in argument.expressions])
+    elif isinstance(argument, Expression):
+        aggregate.set("this", kept(argument.copy()))
+    return aggregate
+
+
+def _values_select(node: exp.Values) -> Expression:
+    """``(VALUES (…), (…)) AS v(a, b)`` as a ``UNION ALL`` of one-row SELECTs from ``dual``."""
+    alias = node.args.get("alias")
+    names = [c.name for c in alias.columns] if alias is not None else []
+    rows = []
+    for row in node.expressions:
+        values = row.expressions if isinstance(row, exp.Tuple) else [row]
+        columns = [v.copy().as_(names[i]) if i < len(names) else v.copy() for i, v in enumerate(values)]
+        rows.append(exp.select(*columns).from_("dual"))
+    union = rows[0]
+    for row in rows[1:]:
+        union = exp.union(union, row, distinct=False)
+    table_alias = exp.TableAlias(this=alias.this.copy()) if alias is not None and alias.this else None
+    return exp.Subquery(this=union, alias=table_alias)
 
 
 def _type_name(text: str) -> str:
@@ -253,6 +343,29 @@ class OracleDialect(SqlDialect):
     def set_operation_native(self, operation: str, *, all_rows: bool) -> bool:
         return operation == "union" or self._from(_ORACLE_21)
 
+    def rewrite_statement(self, statement: Expression) -> Expression:
+        """Each release's forms: before 23ai a boolean value is 1 / 0, every SELECT reads a relation, no ``VALUES``
+        and no ``FILTER``; before 21c no ``ANY_VALUE``. ``CAST(<predicate> AS BOOLEAN)`` is invalid on every release."""
+        statement = statement.copy()
+        native = self.native_booleans
+        for node in reversed(list(statement.find_all(exp.Cast))):  # NOSONAR(S7504) — each step edits the tree being walked
+            if node.to.this is exp.DataType.Type.BOOLEAN:
+                node.replace(_boolean_operand(node.this.copy()))
+        for node in reversed(list(statement.dfs())):  # NOSONAR(S7504) — each step edits the tree being walked
+            if not native:
+                _number_boolean(node)
+            if isinstance(node, exp.AnyValue) and not self._from(_ORACLE_21):
+                node.replace(exp.Min(this=node.this.copy()))
+        if not native:
+            for node in list(statement.find_all(exp.Filter)):  # NOSONAR(S7504) — each step edits the tree being walked
+                node.replace(_unfiltered(node))
+            for node in list(statement.find_all(exp.Values)):  # NOSONAR(S7504) — each step edits the tree being walked
+                node.replace(_values_select(node))
+            for select in statement.find_all(exp.Select):
+                if select.args.get("from_") is None:
+                    select.set("from_", exp.From(this=exp.to_table("dual")))
+        return statement
+
     def cancel_statement(self, dbapi_connection: Any, *, limit: float) -> None:
         dbapi_connection.cancel()
 
@@ -296,6 +409,107 @@ class OracleDialect(SqlDialect):
         if not columns:
             return rows
         return [{**row, **{c: Decimal(row[c]) for c in columns if type(row.get(c)) is int}} for row in rows]
+
+    # Dates (queries/date-functions): ``TRUNC`` masks, ``ADD_MONTHS``, day-time intervals; a ``DATE`` holds a time.
+
+    def build_temporal_literal(self, *, value: date, dt: DataType) -> Expression:
+        """``TO_DATE`` / ``TO_TIMESTAMP`` with an explicit format: a ``CAST`` of text reads the session's format."""
+        text = exp.Literal.string(iso_text(value))
+        if dt.kind is TypeKind.TIMESTAMP:
+            return exp.StrToTime(this=text, format=exp.Literal.string(_TIMESTAMP_FORMAT))
+        return exp.DateStrToDate(this=text)
+
+    def build_current_date(self) -> Expression:
+        return exp.DateTrunc(this=exp.CurrentDate(), unit=exp.Literal.string("DD"))
+
+    def build_current_timestamp(self) -> Expression:
+        return exp.Localtimestamp()
+
+    def demote_to_date(self, expr: Expression) -> Expression:
+        """The day of a midnight value: ``TRUNC`` keeps a ``DATE`` (a ``CAST`` would keep its time)."""
+        return exp.DateTrunc(this=expr, unit=exp.Literal.string("DD"))
+
+    def build_date_trunc(
+        self, *, col_expr: Expression, granularity: TimeGranularity, operand: DataType,
+    ) -> Expression:
+        """``TRUNC(v, mask)``, a timestamp bucket cast back from the ``DATE`` it returns; seconds add the whole
+        seconds to the minute (``TRUNC(v, 'SS')`` is invalid and a ``TIMESTAMP(0)`` cast rounds)."""
+        if granularity == TimeGranularity.WEEK_SUNDAY:
+            return self._sunday_week(col_expr=col_expr, operand=operand)
+        if granularity is TimeGranularity.SECOND:
+            ts = self._timestamp_operand(col_expr)
+            whole = exp.Floor(this=exp.Extract(this=exp.var("SECOND"), expression=ts.copy()))
+            start = exp.Add(this=_trunc(ts, "MI"), expression=_seconds(whole))
+            return exp.Cast(this=start, to=self.naive_timestamp_type())
+        trunc = _trunc(col_expr.copy(), _TRUNC_MASKS[granularity])
+        if bucket_type(operand, granularity) is DataType.DATE:
+            return trunc
+        return exp.Cast(this=trunc, to=self.naive_timestamp_type())
+
+    def build_date_add(
+        self, *, expr: Expression, count: Expression, unit: TimeGranularity, operand: DataType,
+    ) -> Expression:
+        """Days and finer as ``NUMTODSINTERVAL``; months through ``ADD_MONTHS``, which keeps a month end a month end
+        and drops the fraction, both put back so the value is Postgres's."""
+        interval_unit, per_count = _INTERVAL_UNITS[unit]
+        amount = count.copy() if per_count == 1 else exp.Mul(this=exp.Paren(this=count.copy()), expression=lit(per_count))
+        if interval_unit not in ("MONTH", "YEAR"):
+            base = self.promote_to_timestamp(expr) if unit in SUB_DAY_GRANULARITIES and operand is DataType.DATE else expr
+            days, step = (("DAY", 7) if interval_unit == "WEEK" else (interval_unit, 1))
+            moved = amount if step == 1 else exp.Mul(this=exp.Paren(this=amount), expression=lit(step))
+            return exp.Add(this=base.copy(), expression=anon("NUMTODSINTERVAL", moved, exp.Literal.string(days)))
+        months = amount if interval_unit == "MONTH" else exp.Mul(this=exp.Paren(this=amount), expression=lit(12))
+        added = exp.AddMonths(this=expr.copy(), expression=months)
+        overshoot = exp.Sub(this=exp.Extract(this=exp.var("DAY"), expression=added.copy()),
+                            expression=exp.Extract(this=exp.var("DAY"), expression=expr.copy()))
+        back = anon("NUMTODSINTERVAL", exp.Greatest(this=overshoot, expressions=[lit(0)]), exp.Literal.string("DAY"))
+        if operand is DataType.DATE:
+            return exp.Sub(this=added, expression=back)
+        fraction = exp.Mod(this=exp.Extract(this=exp.var("SECOND"), expression=self._timestamp_operand(expr)),
+                           expression=lit(1))
+        moved_ts = exp.Sub(this=exp.Cast(this=added, to=self.naive_timestamp_type()), expression=back)
+        return exp.Add(this=moved_ts, expression=_seconds(fraction))
+
+    def _day_gap(self, *, start: Expression, end: Expression) -> Expression:
+        return exp.Sub(this=_trunc(end, "DD"), expression=_trunc(start, "DD"))
+
+    def _second_gap(self, *, start: Expression, end: Expression) -> Expression:
+        return exp.Cast(this=_interval_seconds(exp.Paren(this=exp.Sub(this=end, expression=start))),
+                        to=exp.DataType.build("BIGINT"))
+
+    def epoch_part(self, expr: Expression) -> Expression:
+        epoch = self.build_temporal_literal(value=datetime(1970, 1, 1), dt=DataType.DATETIME)
+        gap = exp.Paren(this=exp.Sub(this=self._timestamp_operand(expr), expression=epoch))
+        return exp.Cast(this=_interval_seconds(gap), to=exp.DataType.build("DOUBLE"))
+
+    def millisecond_part(self, expr: Expression) -> Expression:
+        seconds = exp.Extract(this=exp.var("SECOND"), expression=self._timestamp_operand(expr))
+        millis = exp.Floor(this=exp.Mul(this=seconds, expression=lit(1000)))
+        return exp.Cast(this=exp.Mod(this=millis, expression=lit(1000)), to=exp.DataType.build("INT"))
+
+    def _date_part(self, part: DatePart, expr: Expression) -> Expression:
+        """``EXTRACT`` for the calendar fields it has (a time field reads a ``TIMESTAMP``), ``TO_CHAR`` masks for the
+        rest; the ISO weekday counts from ``TRUNC(d, 'IW')``, whatever ``NLS_TERRITORY`` says."""
+        node: Expression
+        if part is DatePart.MILLISECOND:
+            return self.millisecond_part(expr)
+        if part is DatePart.DAY_OF_WEEK:
+            node = exp.Add(this=exp.Sub(this=_trunc(expr, "DD"), expression=_trunc(expr.copy(), "IW")), expression=lit(1))
+        elif part in _TO_CHAR_PARTS:
+            node = exp.ToNumber(this=exp.ToChar(this=expr, format=exp.Literal.string(_TO_CHAR_PARTS[part])))
+        elif part in (DatePart.HOUR, DatePart.MINUTE, DatePart.SECOND):
+            node = exp.Extract(this=exp.var(part.value.upper()), expression=self._timestamp_operand(expr))
+            if part is DatePart.SECOND:
+                node = exp.Floor(this=node)
+        else:
+            node = exp.Extract(this=exp.var(self._EXTRACT_FIELDS[part]), expression=expr)
+        return exp.Cast(this=node, to=exp.DataType.build("INT"))
+
+    def date_cells(self, rows: list[dict[str, Any]], *, columns: Sequence[str]) -> list[dict[str, Any]]:
+        """A ``DATE`` arrives as a ``datetime``: a ``Date`` cell is its day."""
+        if not columns:
+            return rows
+        return [{**row, **{c: row[c].date() for c in columns if isinstance(row.get(c), datetime)}} for row in rows]
 
     def build_null_safe_eq(self, left: Expression, right: Expression) -> Expression:
         """Oracle has no ``IS NOT DISTINCT FROM`` — emit the expanded two-valued form."""
