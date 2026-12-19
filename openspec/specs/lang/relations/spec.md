@@ -88,7 +88,7 @@ the select item at that 1-based position; one outside the select list SHALL fail
 - **THEN** each returns the fourteen `deptno` values
 
 #### Scenario: An alias hides the relation name
-- **WHEN** `SELECT emp.deptno FROM scott_model.emp e` runs under `ossie-l2`
+- **WHEN** `SELECT emp.deptno FROM scott_model.emp e` runs under `ossie`
 - **THEN** it fails with a typed error naming `emp`
 
 #### Scenario: A column two relations have

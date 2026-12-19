@@ -70,7 +70,7 @@ Status codes:
 | Status | When |
 | -- | -- |
 | 200 | The query ran, or a `dry_run` / `explain` succeeded. |
-| 400 | The query is refused, for example an unknown reference or an ambiguous dataset name. `detail` is the message. |
+| 400 | The query is refused, for example an unknown reference or an ambiguous dataset name: `{"detail": <message>, "error": <class name>, "attributes": {...}}` (see [Errors](#errors)). |
 | 422 | The body names a key that the query does not read (`UnknownKeyError`), or a stored dataset no longer matches the database: `{"detail": {"error": "schema_drift", ...}}` (see [Schema Drift](../concepts/schema-drift.md)). |
 | 502 | The database failed: `{"detail": {"error": "database_error", "kind": ...}}`, where `kind` is `unavailable`, `authentication`, `refused`, `not_found`, `timeout` (the statement was cancelled at its timeout) or `query_failed`. The body carries no database message; the server log has it. |
 
@@ -104,9 +104,45 @@ curl -X POST http://localhost:5143/query \
   -d '{"name": "monthly_revenue", "variables": {"region": "US"}}'
 ```
 
-`POST /query?conformance=ossie-l3` runs the body under the strict [Ossie Layer 3 binding](../interfaces/ossie-layer-3.md): the body is the query, beside the wrappers `variables`, `dry_run`, `explain`, `name` and `refine`, and a refusal answers 400 with `detail.code`. `&result_binding=sql` selects the SQL result binding, whose rows arrive in `rows` by position; every strict response lists its `result_columns`.
+`POST /query?conformance=ossie` runs the body under the strict [Ossie Layer 3 binding](../interfaces/ossie-layer-3.md): the body is the query, beside the wrappers `variables`, `dry_run`, `explain`, `name` and `refine`, and a refusal answers 400 with `detail.code`. `&result_binding=sql` selects the SQL result binding, whose rows arrive in `rows` by position; every strict response lists its `result_columns`. `ossie-l3` is a deprecated spelling of `ossie`, read with a `deprecated_input` warning.
 
 Multi-stage DAG bodies use `{"queries": [...]}` — each stage in the list honours its own `distinct_dimension_values`.
+
+### SLayer SQL
+
+```
+POST /sql
+```
+
+`POST /sql` runs a [SLayer SQL](../interfaces/slayer-sql.md) statement. The body takes exactly `sql` (required),
+`parameters` (the values of its `$1`, `$2`, … or `?` placeholders), `variables` (its `{name}` placeholders),
+`data_source` (the datasource names resolve in), `dry_run` and `explain`; any other key is answered 422.
+`?conformance=` is `slayer` (the default) or `ossie` (Ossie Layer 2 only); `ossie-l2` is a deprecated spelling of
+`ossie`, read with a `deprecated_input` warning. `POST /query` keeps taking native queries only.
+
+```bash
+curl -X POST http://localhost:5143/sql \
+  -H "Content-Type: application/json" \
+  -d '{"sql": "SELECT status, count(*) AS n FROM orders WHERE ordered_at >= $1 GROUP BY status ORDER BY status",
+       "parameters": [{"type": "date", "value": "2024-01-01"}]}'
+```
+
+The response, its status codes and its error bodies are `POST /query`'s. Each parameter is a JSON string, number,
+boolean or `null`, or a typed value `{"type": <t>, "value": <text>}` with `<t>` one of `date`, `time`, `timestamp`,
+`timestamptz` and `decimal`; a JSON string always binds as text. A malformed value is answered 422 naming its
+position (`parameter 1`), before any database is read.
+
+### Errors
+
+A SLayer error on `POST /query` or `POST /sql` is answered 400 with its message, its class name and its public
+attributes:
+
+```json
+{"detail": "MeasureTypeError: sal: ...", "error": "MeasureTypeError", "attributes": {"construct": "sal", "clause": "SELECT", "hint": "..."}}
+```
+
+The [Python client](python-client.md) raises it again as that class. A strict Ossie refusal keeps its `detail` object
+with `code`; schema drift (422), an unknown key (422) and a database failure (502) keep the bodies above.
 
 ### GraphQL
 

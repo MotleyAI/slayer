@@ -24,7 +24,8 @@ from tests._cli_inprocess import run_cli_in_process
 from tests._mcp_results import text_blocks
 from tests.search_helpers import seed_warehouse_datasets
 
-BUILTIN_IDS = ("intro", "datasets", "workflow", "aggregations", "transforms", "time", "relationships", "queries")
+BUILTIN_IDS = ("intro", "datasets", "workflow", "aggregations", "transforms", "time", "relationships", "queries",
+               "sql")
 KINDS = ("datasource", "dataset", "field", "metric", "aggregation", "semantic_model", "memory", "help")
 SURFACES = ("service", "mcp", "rest", "cli", "client")
 HELP_REF = re.compile(r"help:([A-Za-z_]\w*(?:\.\w+)*)")

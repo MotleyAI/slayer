@@ -381,7 +381,7 @@ When a fresh query that names its population has an aggregation whose home reads
 
 ### Requirement: Paths that select the same rows are one path
 
-Two join paths from one dataset to another SHALL be one path when their key equalities, substituted hop by hop from the starting dataset, select the same rows of the target: each hop's target is identified by its key fields, each bound to the value that pins it, a value being a field of the starting row or of an earlier hop's row that no key equality bound. A hop with no key equality — into a list child, across a product, to the time spine — SHALL be identified by itself and the rows it leaves from, so two paths through it are one path only when they reach the same rows before it and take the same hop. Every rule that counts paths — reaching an anchor, determination, an aggregation's source anchor, population inference and linkage, and the spellings an ambiguity names — SHALL count them up to path identity and take each path by its shortest member; when two members are equally short and no member is shorter, the path SHALL be ambiguous. Path identity SHALL NOT change a route a reference spells: a written route is taken as written, so a row its intermediate rows do not reach is not reached. The strict `ossie-l3` binding (`queries/ossie-l3-binding`) SHALL keep raising `E_AMBIGUOUS_PATH` for two paths of Ossie steps, whether or not they are one path.
+Two join paths from one dataset to another SHALL be one path when their key equalities, substituted hop by hop from the starting dataset, select the same rows of the target: each hop's target is identified by its key fields, each bound to the value that pins it, a value being a field of the starting row or of an earlier hop's row that no key equality bound. A hop with no key equality — into a list child, across a product, to the time spine — SHALL be identified by itself and the rows it leaves from, so two paths through it are one path only when they reach the same rows before it and take the same hop. Every rule that counts paths — reaching an anchor, determination, an aggregation's source anchor, population inference and linkage, and the spellings an ambiguity names — SHALL count them up to path identity and take each path by its shortest member; when two members are equally short and no member is shorter, the path SHALL be ambiguous. Path identity SHALL NOT change a route a reference spells: a written route is taken as written, so a row its intermediate rows do not reach is not reached. The strict `ossie` binding (`queries/ossie-l3-binding`) SHALL keep raising `E_AMBIGUOUS_PATH` for two paths of Ossie steps, whether or not they are one path.
 
 #### Scenario: Two paths to the same row are one path
 - **WHEN** in the TPC-H-shaped schema `lineitem → part` joins on `part_key`, `lineitem → partsupp` on `(part_key, supp_key)` and `partsupp → part` on `part_key`, and a query with `population: "lineitem"` has the dimension `part.brand` and the metric `count(lineitem.*)`
@@ -408,11 +408,11 @@ Two join paths from one dataset to another SHALL be one path when their key equa
 - **THEN** the source is read from `lineitem`, the closest dataset determining both its anchors, and the query returns the hand-computed total
 
 #### Scenario: The strict Ossie binding still refuses two paths
-- **WHEN** a query with the dimension `part.brand` and a `lineitem` dataset metric counting its rows runs with `conformance: "ossie-l3"`
+- **WHEN** a query with the dimension `part.brand` and a `lineitem` dataset metric counting its rows runs with `conformance: "ossie"`
 - **THEN** it fails with `E_AMBIGUOUS_PATH`
 
 ### Requirement: A result key spells each name as a reference does
-In a result key, the anchor, each route segment and the leaf SHALL each be spelled as a reference segment: the declared name as written when it is a regular identifier, else double-quoted with a double quote inside it written twice. The dots of a key SHALL separate segments only. The key of an unaliased reference SHALL therefore be that reference in the model's spelling, whatever case or quoting the query used. The key of an entry with an alias SHALL be the alias name without quotes. Two entries SHALL collide (`NameCollisionError`) only when their keys are equal as strings or equal after Ossie's identifier normalization; names that differ only in characters a regular identifier cannot hold SHALL NOT collide. Keys whose names are all regular identifiers SHALL equal their keys before this change. This requirement SHALL NOT change the column names of a SLayer SQL statement (`lang/result-names`) or the `name` and `sql_name` of the strict `ossie-l3` binding (`queries/ossie-l3-binding`).
+In a result key, the anchor, each route segment and the leaf SHALL each be spelled as a reference segment: the declared name as written when it is a regular identifier, else double-quoted with a double quote inside it written twice. The dots of a key SHALL separate segments only. The key of an unaliased reference SHALL therefore be that reference in the model's spelling, whatever case or quoting the query used. The key of an entry with an alias SHALL be the alias name without quotes. Two entries SHALL collide (`NameCollisionError`) only when their keys are equal as strings or equal after Ossie's identifier normalization; names that differ only in characters a regular identifier cannot hold SHALL NOT collide. Keys whose names are all regular identifiers SHALL equal their keys before this change. This requirement SHALL NOT change the column names of a SLayer SQL statement (`lang/result-names`) or the `name` and `sql_name` of the strict `ossie` binding (`queries/ossie-l3-binding`).
 
 #### Scenario: A non-regular field keys quoted
 - **WHEN** a query selects the dimension `customers."Full Name"` and, in another query, `CUSTOMERS."Full Name"`
@@ -439,11 +439,11 @@ In a result key, the anchor, each route segment and the leaf SHALL each be spell
 - **THEN** it fails with `NameCollisionError` naming both
 
 #### Scenario: SLayer SQL and strict names are unchanged
-- **WHEN** `SELECT "Full Name" FROM shop.customers` runs, and the strict `ossie-l3` query `{"dimensions": ["customers.\"Full Name\""]}` runs
+- **WHEN** `SELECT "Full Name" FROM shop.customers` runs, and the strict `ossie` query `{"dimensions": ["customers.\"Full Name\""]}` runs
 - **THEN** the SQL column is named `Full Name`, and the strict column has `name` `customers."Full Name"` and `sql_name` `Full Name`
 
 ### Requirement: A query alias is any name
-The `alias` of a metric, a dimension or a time dimension in a JSON query SHALL be read as identifier text when it is a regular identifier or one double-quoted identifier (a double quote inside it written twice), and otherwise as the exact name, whatever characters it holds. An alias read from quoted text or as an exact name SHALL match as a quoted identifier matches; a regular one SHALL match regardless of case. A filter, an order item or another metric SHALL reference a non-regular alias double-quoted. An empty alias SHALL be refused with a typed error. Under the strict `ossie-l3` binding an alias that is not identifier text SHALL keep being refused.
+The `alias` of a metric, a dimension or a time dimension in a JSON query SHALL be read as identifier text when it is a regular identifier or one double-quoted identifier (a double quote inside it written twice), and otherwise as the exact name, whatever characters it holds. An alias read from quoted text or as an exact name SHALL match as a quoted identifier matches; a regular one SHALL match regardless of case. A filter, an order item or another metric SHALL reference a non-regular alias double-quoted. An empty alias SHALL be refused with a typed error. Under the strict `ossie` binding an alias that is not identifier text SHALL keep being refused.
 
 #### Scenario: A bare non-regular alias is the name
 - **WHEN** a query measures `{"metric": "sum(orders.amount)", "alias": "Grand Total"}`, filters `"Grand Total" > 100` and orders by `"Grand Total"`
@@ -462,7 +462,7 @@ The `alias` of a metric, a dimension or a time dimension in a JSON query SHALL b
 - **THEN** the keys are `Sales Area` and `1st of month`
 
 #### Scenario: Strict binding refuses a non-identifier alias
-- **WHEN** the strict `ossie-l3` query `{"metrics": [{"metric": "orders.total_revenue", "alias": "Grand Total"}]}` runs
+- **WHEN** the strict `ossie` query `{"metrics": [{"metric": "orders.total_revenue", "alias": "Grand Total"}]}` runs
 - **THEN** it fails with `E_INVALID_QUERY`
 
 ### Requirement: Stage columns keep names as written
