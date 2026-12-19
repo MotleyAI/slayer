@@ -1,5 +1,5 @@
 """Retriever ABC + shared result type for SLayer's pluggable search
-facade (DEV-1514).
+facade.
 
 A ``Retriever`` is one ranking channel. The orchestrator (see
 :class:`slayer.search.service.SearchService`) holds a list of them,
@@ -20,7 +20,7 @@ Returning ``memory_ranking`` + ``entity_ranking`` from a SINGLE
 retrievers that share expensive setup across the two partitions —
 litellm embed, dim-check, tantivy index handle — do that setup once
 per search call. The orchestrator gathers across retrievers but never
-within one (DEV-1514, Codex Findings 1 & 2).
+within one.
 """
 
 from __future__ import annotations
@@ -59,6 +59,8 @@ class RetrievalResult(BaseModel):
     text_by_id: dict[str, str] = Field(default_factory=dict)
     entity_ranking: list[str] = Field(default_factory=list)
     ranking: list[str] = Field(default_factory=list)
+    #: The best-scoring section of each ranked memory (``memory:<id>``) or help topic, by its reference.
+    section_by_id: dict[str, str] = Field(default_factory=dict)
     warnings: list[str] = Field(default_factory=list)
 
 

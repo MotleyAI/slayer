@@ -74,6 +74,7 @@ from slayer.core.models import (
     DatasetField,
     DatasetRelationship,
     SlayerDataset,
+    checked_document_index,
     case_collisions,
     name_collision_warnings,
     is_base_field_sql,
@@ -1203,6 +1204,7 @@ WRITE_OPERATIONS = (
     "edit_semantic_model", "delete_semantic_model", "save_ontology_text", "edit_ontology", "delete_ontology",
     "save_ontology_mapping_text", "edit_ontology_mapping", "delete_ontology_mapping", "save_memory", "delete_memory",
     "strip_dangling_entities_from_memories", "save_embedding", "save_embeddings", "delete_embeddings_for_canonical",
+    "replace_embeddings",
     "_save_dataset_impl", "_delete_dataset_row", "_save_datasource_impl", "_delete_datasource_row",
     "_set_datasource_priority_raw", "_save_memory_row", "_delete_memory_row", "_next_memory_seq",
     "_save_semantic_model_text_impl", "_delete_semantic_model_row", "_patch_semantic_model_text",
@@ -1431,6 +1433,7 @@ class StorageBackend(ABC):
                                   failures: DocumentLoadFailures | None) -> SlayerDataset:
         """``dataset`` in its stored spellings, checked by ``validate_for_save``."""
         check_whole(dataset)
+        dataset = checked_document_index(await self._with_stored_document_index(dataset))
         dataset = with_portable_sql(with_canonical_spellings(dataset)[0])
         datasource = await self.get_datasource(dataset.data_source) if dataset.data_source else None
         if datasource is not None and not dataset.source_queries:
@@ -1439,6 +1442,17 @@ class StorageBackend(ABC):
         await self.validate_for_save(dataset, failures=failures)
         warn_library_shadows(dataset)
         return dataset
+
+    async def _with_stored_document_index(self, dataset: SlayerDataset) -> SlayerDataset:
+        """``dataset`` keeping its stored copy's document index when it was given none."""
+        if "document_index" in dataset.model_fields_set:
+            return dataset
+        stored = None
+        with contextlib.suppress(Exception):
+            stored = await self.get_dataset(dataset.name, data_source=dataset.data_source)
+        if stored is None or stored.document_index is None:
+            return dataset
+        return dataset.model_copy(update={"document_index": stored.document_index})
 
     async def _without_repointed_enforced_keys(self, dataset: SlayerDataset) -> SlayerDataset:
         """``dataset`` without the enforced keys a changed source, or a re-pointed key field, leaves describing the old."""
@@ -2113,6 +2127,14 @@ class StorageBackend(ABC):
         await self._save_semantic_model_text_impl(data_source=data_source, name=name, text=text)
         return [d.name for d in doc.datasets]
 
+    async def _check_document_indexes(self, *, data_source: str, name: str, text: str) -> None:
+        """Refuse ``text`` when a dataset's document index names a field the dataset lacks or has no id."""
+        try:
+            decomposed = await self._decomposed_document(data_source=data_source, name=name, text=text)
+        except Exception:  # noqa: BLE001 — a text that does not decompose is refused by the checks that read it
+            return
+        _check_decomposed_indexes(decomposed)
+
     async def _check_document_sources(self, doc: SemanticModelDocument, *, data_source: str) -> None:
         """Refuse a dataset source of ``doc`` that ``data_source``'s dialect reads as neither a name nor a query."""
         datasource = await self.get_datasource(data_source)
@@ -2125,6 +2147,8 @@ class StorageBackend(ABC):
             decomposed = await self._decomposed_document(data_source=data_source, name=name, text=text)
         except Exception:  # noqa: BLE001 — as build_index reads it
             decomposed = None
+        if decomposed is not None:
+            _check_decomposed_indexes(decomposed)
         await self._guard_dependents(change=change, data_source=data_source, changed=lambda scope: scope.with_document(
             name, None) if decomposed is None else scope.with_document(name, decomposed.datasets, decomposed.metrics))
 
@@ -2207,6 +2231,8 @@ class StorageBackend(ABC):
             return
         self._check_model_name(name)
         await self._check_document_sources(SemanticModelDocument.model_validate(document), data_source=data_source)
+        await self._check_document_indexes(data_source=data_source, name=name,
+                                           text=yaml.safe_dump(document, sort_keys=False, allow_unicode=True))
         await self._check_document_namespace(name=name, data_source=data_source,
                                              datasets=[str(d["name"]) for d in document["datasets"]],
                                              metrics=[str(m["name"]) for m in document.get("metrics") or []])
@@ -4027,6 +4053,10 @@ class StorageBackend(ABC):
         await self._save_memory_row(memory)
         return memory
 
+    async def withheld_link_destinations(self, memory_id: str) -> frozenset[str]:  # NOSONAR(S7503) — async hook a view overrides
+        """The link destinations of stored memory ``memory_id`` this store withholds from its reader; none by default."""
+        return frozenset()
+
     async def get_memory(self, memory_id: str) -> Memory:
         row = await self._get_memory_row(memory_id)
         if row is None:
@@ -4171,6 +4201,18 @@ class StorageBackend(ABC):
         for row in rows:
             await self.save_embedding(row)
 
+    async def get_embeddings_under(self, *, canonical_id: str, embedding_model_name: str) -> dict[str, Embedding]:
+        """The ``embedding_model_name`` rows of ``canonical_id`` and of its sections (``<canonical_id>#…``)."""
+        return {r.canonical_id: r for r in await self.list_embeddings(embedding_model_name=embedding_model_name)
+                if r.canonical_id == canonical_id or r.canonical_id.startswith(f"{canonical_id}#")}
+
+    async def replace_embeddings(self, *, rows: list[Embedding], delete: list[str]) -> None:
+        """Delete the rows of the ``delete`` canonical ids under every model, then persist ``rows``; callers pass every
+        row to keep under a deleted ``memory:<id>`` (default: deleting it cascades to its sections)."""
+        for canonical_id in delete:
+            await self.delete_embeddings_for_canonical(canonical_id_prefix=canonical_id)
+        await self.save_embeddings(rows)
+
     async def get_embeddings_for_canonical_ids(
         self,
         *,
@@ -4234,6 +4276,12 @@ def resolve_storage(path: str, *, read_only: bool = False) -> StorageBackend:
     from slayer.storage.yaml_storage import YAMLStorage  # ALLOW(import-not-top): circular — backend modules import from this module
 
     return YAMLStorage(base_dir=path, read_only=read_only)
+
+
+def _check_decomposed_indexes(decomposed: Decomposition) -> None:
+    """Refuse a document one of whose datasets has a document index naming a field it lacks or no id."""
+    for dataset in decomposed.datasets:
+        checked_document_index(dataset)
 
 
 def _check_joined_populations(dataset: SlayerDataset, *, peers: Mapping[str, SlayerDataset]) -> None:

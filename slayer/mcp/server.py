@@ -2360,14 +2360,16 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
 
     @tool(title="Save memory", hints=hints(read_only=False, destructive=True, idempotent=False, open_world=False))
     async def save_memory(
-        learning: Annotated[str, Field(description="The note text; required, non-empty.")],
+        learning: Annotated[str, Field(description=(
+            "The note text; required, non-empty. Markdown links such as [amount](orders.amount), "
+            "[setup](memory:notes#setup) or [time](help:time) link entities and are stored canonical."))],
         linked_entities: Annotated[Any, Field(
             description=(
                 "A list of entity references (resolved to <datasource>.<dataset>[.<leaf>]; memory:<id> "
                 "links another memory), or a query object whose entities are extracted and which is "
-                "stored as an example query."
+                "stored as an example query. May be omitted when the learning links an entity."
             ),
-        )],
+        )] = None,
         id: Annotated[str | None, Field(  # noqa: A002 — MCP arg name
             description=(
                 'Stable memory id such as "kb.policy.42" (no : / ? # or whitespace); an existing id '

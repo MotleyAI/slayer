@@ -229,8 +229,9 @@ async def test_a_direct_save_dropping_an_indexed_field_is_refused(tmp_path: Path
     await storage.save_dataset(indexed(INDEX))
     stored = await loaded(storage)
     dropped = stored.model_copy(update={"fields": [f for f in stored.fields if f.name != "page_url"]})
+    rebuilt = SlayerDataset.model_validate(dropped.model_dump())
     with pytest.raises(ValueError) as caught:
-        await storage.save_dataset(SlayerDataset.model_validate(dropped.model_dump()))
+        await storage.save_dataset(rebuilt)
     assert is_document_index_error(caught.value), repr(caught.value)
     assert NAME in str(caught.value)
     assert "page_url" in str(caught.value)
@@ -252,8 +253,9 @@ async def test_a_document_save_checks_it(tmp_path: Path) -> None:
     _declared()
     doc = await _document_without_url(tmp_path)
     storage = await store_with_datasource("yaml", tmp_path)
+    text = yaml.safe_dump(doc, sort_keys=False)
     with pytest.raises(ValueError) as caught:
-        await storage.save_semantic_model_text(data_source=DS, name="kb", text=yaml.safe_dump(doc, sort_keys=False))
+        await storage.save_semantic_model_text(data_source=DS, name="kb", text=text)
     assert is_document_index_error(caught.value), repr(caught.value)
     assert NAME in str(caught.value)
     assert "page_url" in str(caught.value)
@@ -343,12 +345,13 @@ def _record_sql(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 def _agent_views(storage: YAMLStorage) -> list[str]:
     """Every agent-facing reading of the dataset: full inspect, summary and search, on MCP and REST."""
-    inspect = {"reference": NAME, "entity_type": "dataset", "compact": False}
-    mcp = [asyncio.run(mcp_call(storage, tool, **args)) for tool, args in (
+    inspect: dict[str, Any] = {"reference": NAME, "entity_type": "dataset", "compact": False}
+    calls: list[tuple[str, dict[str, Any]]] = [
         ("inspect", inspect), ("inspect", {**inspect, "format": "json"}),
         ("datasets_summary", {"datasource_name": DS, "compact": False}),
         ("datasets_summary", {"datasource_name": DS, "format": "json"}),
-        ("search", {"question": QUESTION, "compact": False}))]
+        ("search", {"question": QUESTION, "compact": False})]
+    mcp = [asyncio.run(mcp_call(storage, tool, **args)) for tool, args in calls]
     with TestClient(create_app(storage=storage)) as client:
         rest = [client.get(f"/datasets/{NAME}").text, client.post("/inspect", json=inspect).text,
                 client.post("/inspect", json={**inspect, "format": "json"}).text,
@@ -401,8 +404,9 @@ def test_rest_takes_no_document_index(tmp_path: Path) -> None:
 
 async def test_the_client_takes_no_document_index(tmp_path: Path) -> None:
     storage = await store_with_datasource("yaml", tmp_path)
+    client, body = SlayerClient(storage=storage), {**plain(), "document_index": INDEX}
     with pytest.raises(ValueError, match="document_index"):
-        await SlayerClient(storage=storage).create_dataset({**plain(), "document_index": INDEX})
+        await client.create_dataset(body)
     assert await storage.get_dataset(NAME, data_source=DS) is None
 
 

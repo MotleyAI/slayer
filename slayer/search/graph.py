@@ -416,7 +416,7 @@ def _insert_mentions_edges(
 
     for mem in memories:
         src = f"{_MEMORY_PREFIX}{mem.id}"
-        for entity in mem.entities:
+        for entity in mem.effective_entities:
             _connect_entity_mention(
                 conn, src, entity,
                 ds_set, valid_datasets, valid_fields, valid_metrics, valid_aggs,

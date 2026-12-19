@@ -391,7 +391,7 @@ def dataset_payload(dataset: SlayerDataset, *, source: Any, reader: str, fields:
         default_time_dimension=dataset.default_time_dimension, meta=dataset.meta,
         aggregations=list(dataset.aggregations), fields=fields, metrics=metrics, relationships=relationships,
         enforced_keys=[list(k) for k in dataset.enforced_keys], primary_key=list(keys[0]),
-        unique_keys=[list(k) for k in keys[1]],
+        unique_keys=[list(k) for k in keys[1]], document_index=dataset.document_index,
     )
     if payload.holds_nothing():
         return None

@@ -16,7 +16,7 @@ A memory's text and a help topic's body SHALL be split into sections at their AT
 - **THEN** the memory is one section
 
 ### Requirement: Each section is indexed on its own
-The full-text channel and the embedding channel SHALL score each section as its own document: its heading trail, then its text up to the next heading of any level, and for a memory its description. Each channel SHALL rank a memory or help topic by its best-scoring section, ties going to the section that comes first in the text, and SHALL give fusion one entry per memory or help topic. The ranking rules of `search/ranking` and the `kinds` filter SHALL hold unchanged, under both fusion methods.
+The full-text channel and the embedding channel SHALL score each section as its own document: its heading trail, then its text up to the next heading of any level, and its memory's or help topic's description. Each channel SHALL rank a memory or help topic by its best-scoring section, ties going to the section that comes first in the text, and SHALL give fusion one entry per memory or help topic. The ranking rules of `search/ranking` and the `kinds` filter SHALL hold unchanged, under both fusion methods.
 
 #### Scenario: The matching section wins
 - **WHEN** memory `glossary` has sections `Margin` (about costs) and `Escalation` (about the billing queue), and `billing queue` is searched

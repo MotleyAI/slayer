@@ -14,9 +14,10 @@ the one sqlite door, which always closes. Matches the pattern in
 
 Cascade semantics for :meth:`delete_for_canonical`:
 matches the supplied prefix exactly **or** as a strict dotted-path
-descendant (``prefix + "." + …``). Never a character prefix —
+descendant (``prefix + "." + …``); a ``memory:<id>`` prefix matches its
+sections (``prefix + "#" + …``) instead. Never a character prefix —
 ``"orders"`` does not match ``"orders_archive"``, ``"memory:4"`` does
-not match ``"memory:42"``.
+not match ``"memory:42"``, ``"memory:notes"`` not ``"memory:notes.q1"``.
 """
 
 from __future__ import annotations
@@ -32,6 +33,19 @@ from slayer.storage.ossie_vocabulary_migration import ENTITY_KINDS
 from slayer.storage.sqlite_conn import transaction
 
 _FIELDS = ("canonical_id", "embedding_model_name", "entity_kind", "content_hash", "embedding", "created_at")
+_MEMORY_PREFIX = "memory:"
+_UPSERT = ("INSERT OR REPLACE INTO embeddings (canonical_id, embedding_model_name, entity_kind, content_hash, embedding, "
+           "created_at) VALUES (?, ?, ?, ?, ?, ?)")
+
+
+def _like_escaped(text: str) -> str:
+    """``text`` with SQLite ``LIKE`` wildcards escaped by ``\\``."""
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def descendants_pattern(prefix: str) -> str:
+    """The ``LIKE`` pattern of ``prefix``'s descendants: a memory's sections (``#``), else dotted children."""
+    return _like_escaped(prefix) + ("#%" if prefix.startswith(_MEMORY_PREFIX) else ".%")
 
 
 class SidecarEmbeddingStore:
@@ -108,20 +122,14 @@ class SidecarEmbeddingStore:
     def _save_sync(self, row: Embedding) -> None:
         with transaction(self.db_path) as conn:
             conn.execute(
-                "INSERT OR REPLACE INTO embeddings "
-                "(canonical_id, embedding_model_name, entity_kind, "
-                "content_hash, embedding, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
+                _UPSERT,
                 self._row_tuple(row),
             )
 
     def _save_many_sync(self, rows: list[Embedding]) -> None:
         with transaction(self.db_path) as conn:
             conn.executemany(
-                "INSERT OR REPLACE INTO embeddings "
-                "(canonical_id, embedding_model_name, entity_kind, "
-                "content_hash, embedding, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
+                _UPSERT,
                 [self._row_tuple(r) for r in rows],
             )
 
@@ -183,22 +191,39 @@ class SidecarEmbeddingStore:
         return rows
 
     def _delete_by_prefix_sync(self, prefix: str) -> int:
-        # SQLite LIKE uses ``%`` and ``_`` as wildcards. Escape them in
-        # the supplied prefix so a prefix containing wildcard characters
-        # cannot match arbitrary other ids.
-        like_descendants = (
-            prefix.replace("\\", "\\\\")
-            .replace("%", "\\%")
-            .replace("_", "\\_")
-            + ".%"
-        )
         with transaction(self.db_path) as conn:
             cursor = conn.execute(
                 "DELETE FROM embeddings "
                 "WHERE canonical_id = ? OR canonical_id LIKE ? ESCAPE '\\'",
-                (prefix, like_descendants),
+                (prefix, descendants_pattern(prefix)),
             )
             return int(cursor.rowcount or 0)
+
+    def _under_sync(self, canonical_id: str, embedding_model_name: str) -> list[tuple[str, str, str, str, str, str]]:
+        if not self._holds_table():
+            return []
+        select = (
+            exp.select(*_FIELDS).from_("embeddings")
+            .where(exp.column("embedding_model_name").eq(exp.Placeholder()))
+            .where(exp.or_(exp.column("canonical_id").eq(exp.Placeholder()),
+                           exp.Escape(this=exp.column("canonical_id").like(exp.Placeholder()),
+                                      expression=exp.Literal.string("\\"))))
+        )
+        with transaction(self.db_path, read_only=self._read_only) as conn:
+            return conn.execute(select.sql(dialect="sqlite"),
+                                (embedding_model_name, canonical_id, _like_escaped(canonical_id) + "#%")).fetchall()
+
+    def _replace_sync(self, rows: list[Embedding], delete: list[str]) -> None:
+        with transaction(self.db_path) as conn:
+            for start in range(0, len(delete), self._GET_MANY_CHUNK_SIZE):
+                chunk = delete[start : start + self._GET_MANY_CHUNK_SIZE]
+                statement = exp.delete("embeddings").where(
+                    exp.column("canonical_id").isin(*(exp.Placeholder() for _ in chunk)))
+                conn.execute(statement.sql(dialect="sqlite"), tuple(chunk))
+            conn.executemany(
+                _UPSERT,
+                [self._row_tuple(r) for r in rows],
+            )
 
     # ------------------------------------------------------------------
     # Async surface
@@ -249,6 +274,14 @@ class SidecarEmbeddingStore:
         return await asyncio.to_thread(
             self._delete_by_prefix_sync, canonical_id_prefix,
         )
+
+    async def under(self, *, canonical_id: str, embedding_model_name: str) -> dict[str, Embedding]:
+        raws = await asyncio.to_thread(self._under_sync, canonical_id, embedding_model_name)
+        return {raw[0]: self._row_from_db(raw) for raw in raws}
+
+    async def replace(self, *, rows: list[Embedding], delete: list[str]) -> None:
+        if rows or delete:
+            await asyncio.to_thread(self._replace_sync, list(rows), list(delete))
 
 
 class SidecarEmbeddingsMixin:
@@ -304,6 +337,12 @@ class SidecarEmbeddingsMixin:
         return await self._embeddings_store.delete_for_canonical(
             canonical_id_prefix=canonical_id_prefix,
         )
+
+    async def get_embeddings_under(self, *, canonical_id: str, embedding_model_name: str) -> dict[str, Embedding]:
+        return await self._embeddings_store.under(canonical_id=canonical_id, embedding_model_name=embedding_model_name)
+
+    async def replace_embeddings(self, *, rows: list[Embedding], delete: list[str]) -> None:
+        await self._embeddings_store.replace(rows=rows, delete=delete)
 
 
 __all__ = ["SidecarEmbeddingStore", "SidecarEmbeddingsMixin"]

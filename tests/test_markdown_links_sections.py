@@ -153,9 +153,12 @@ class TestSections:
 
     def test_a_section_text_stops_at_the_next_heading(self) -> None:
         preamble, margin, sub, notes = markdown_sections(GLOSSARY)
-        assert "Intro text." in preamble.text and "margin body" not in preamble.text
-        assert "margin body" in margin.text and "notes one" not in margin.text
-        assert "notes one" in sub.text and "notes two" not in sub.text
+        assert "Intro text." in preamble.text
+        assert "margin body" not in preamble.text
+        assert "margin body" in margin.text
+        assert "notes one" not in margin.text
+        assert "notes one" in sub.text
+        assert "notes two" not in sub.text
         assert "notes two" in notes.text
 
     def test_a_section_text_holds_no_heading_line(self) -> None:

@@ -21,6 +21,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from pydantic.json_schema import SkipJsonSchema
 from sqlglot.errors import SqlglotError
 from sqlglot.tokenizer_core import TokenType
 from sqlglot.tokens import Tokenizer
@@ -51,7 +52,7 @@ from slayer.core.enums import (
     type_display,
 )
 from slayer.core.ossie_content import AIContext, AIContextObject, Dimension, ai_context_data
-from slayer.core.errors import AIContextError, AmbiguousAggregationError, SlayerError, AmbiguousReferenceError, DatasetKeyError, DatasourceFieldError, FieldExpressionError, FieldSqlStatementError, GranularityDefinitionError, RelationshipKeyError, SpellingConflictError, TimeZoneError, UnknownKeyError, VariableError
+from slayer.core.errors import AIContextError, AmbiguousAggregationError, SlayerError, AmbiguousReferenceError, DatasetKeyError, DatasourceFieldError, DocumentIndexError, FieldExpressionError, FieldSqlStatementError, GranularityDefinitionError, RelationshipKeyError, SpellingConflictError, TimeZoneError, UnknownKeyError, VariableError
 from slayer.core.time_zones import check_zone
 from slayer.core.names import (
     NAME_PATTERN, check_name, folded_collisions, match_name, qualified_reference,
@@ -1592,6 +1593,17 @@ def _check_field_metric_namespace(
         )
 
 
+class DatasetDocumentIndex(BaseModel):
+    """The fields of a dataset whose rows are documents holding each document's content, title, link and id."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    content: str
+    title: str
+    url: str
+    id: str | None = None
+
+
 class SlayerDataset(DatasetPart):
     _PARTS: ClassVar[dict[str, type[DatasetPart]]] = {
         "fields": DatasetField, "metrics": DatasetMetric, "relationships": DatasetRelationship,
@@ -1740,6 +1752,8 @@ class SlayerDataset(DatasetPart):
     # Callers sharing a tag may read the dataset; empty = public.
     access_tags: list[str] = Field(default_factory=list)
     meta: dict[str, Any] | None = None
+    #: Stored in the dataset's ``SLAYER`` entry only; no surface reads or shows it.
+    document_index: SkipJsonSchema[DatasetDocumentIndex | None] = Field(default=None, exclude=True)
     # In-memory breadcrumb for virtual stage datasets; ``exclude=True`` keeps it unpersisted.
     source_dataset_origin: SourceDatasetOrigin | None = Field(default=None, exclude=True)
     #: Runtime only: the semantic-model document declaring this dataset (``None`` for a standalone dataset).
@@ -2645,3 +2659,30 @@ __getattr__ = name_twins(
     },
     arguments={"join_key_error": {"model": "dataset", "columns": "fields"}},
 )
+
+
+def checked_document_index(dataset: SlayerDataset) -> SlayerDataset:
+    """``dataset`` with its document index's ``id`` defaulted to a single-field primary key; refused with a
+    ``DocumentIndexError`` when the index names a field the dataset lacks or has no id to use."""
+    index = dataset.document_index
+    if index is None:
+        return dataset
+    if index.id is None:
+        if len(dataset.primary_key) != 1:
+            raise DocumentIndexError(dataset.name, "names no id and the primary key is not a single field; set the "
+                                                   "index's id")
+        index = index.model_copy(update={"id": dataset.primary_key[0]})
+    names = {f.name for f in dataset.fields}
+    for role in ("content", "title", "url", "id"):
+        field = getattr(index, role)
+        if field not in names:
+            raise DocumentIndexError(dataset.name, f"its {role} field '{field}' is not a field of the dataset")
+    return dataset if index == dataset.document_index else dataset.model_copy(update={"document_index": index})
+
+
+def refuse_document_index_input(dataset: SlayerDataset) -> SlayerDataset:
+    """``dataset`` as a surface takes it: refused when it carries a document index, which no surface takes yet."""
+    if "document_index" in dataset.model_fields_set:
+        raise UnknownKeyError(key="document_index", path="document_index", dataset=dataset.name,
+                              keys="no surface takes a dataset's document index")
+    return dataset

@@ -1121,6 +1121,7 @@ class OssieRenderer:
             # The keys core cannot hold (a member is not a plain, unfiltered core field).
             primary_key=list(dataset.primary_key) if list(dataset.primary_key) != ds.primary_key else [],
             unique_keys=[list(k) for k in dataset.unique_keys if list(k) not in ds.unique_keys],
+            document_index=dataset.document_index,
         )
         self._extensions(entity, dataset.nonportable_extensions, payload=payload, dataset=dataset.name,
                          ossie=source_digest(ds.source, reader=self.target))

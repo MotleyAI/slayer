@@ -90,6 +90,7 @@ class TestVisibleMemory:
 
     async def test_a_new_hidden_link_is_refused(self, storage: YAMLStorage, view: AccessFilteredStorage) -> None:
         added = MIXED + " And [bonus](shop.payroll.bonus)."
+        service = MemoryService(storage=view)
         with pytest.raises(core_errors.MemoryLinkError, match="shop.payroll.bonus"):
-            await MemoryService(storage=view).save_memory(learning=added, linked_entities=["shop.orders"], id="mix")
+            await service.save_memory(learning=added, linked_entities=["shop.orders"], id="mix")
         assert (await storage.get_memory("mix")).learning == MIXED

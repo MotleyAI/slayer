@@ -158,7 +158,8 @@ class TestStoredCanonical:
         stored = asyncio.run(storage.get_memory(f"m-{surface}"))
         assert stored.learning == "Use [amount](shop.orders.amount) for revenue."
         if surface == "cli":
-            assert "orders.amount" in outcome["stdout"] and "shop.orders.amount" in outcome["stdout"]
+            assert "orders.amount" in outcome["stdout"]
+            assert "shop.orders.amount" in outcome["stdout"]
         else:
             assert {"given": "orders.amount", "canonical": "shop.orders.amount"} in \
                 outcome["response"]["rewritten_links"]
@@ -207,7 +208,8 @@ class TestStoredCanonical:
         await storage.save_dataset(_orders("crm"))
         with pytest.raises(core_errors.MemoryLinkError) as caught:
             await _save(storage, learning="See [o](orders).", linked_entities=TAG, id="amb")
-        assert "shop.orders" in str(caught.value) and "crm.orders" in str(caught.value)
+        assert "shop.orders" in str(caught.value)
+        assert "crm.orders" in str(caught.value)
 
     async def test_an_unknown_memory_anchor_is_refused(self, storage: YAMLStorage) -> None:
         await _save(storage, learning="Intro.\n\n## Setup\n\nSteps.", linked_entities=["shop.orders"], id="notes")
@@ -372,5 +374,6 @@ class TestLearnings:
     async def test_a_tagged_memory_stays_whole(self, storage: YAMLStorage) -> None:
         await _save(storage, learning=GLOSSARY, linked_entities=["shop.orders"], id="glossary")
         learnings = await _inspect(storage, "shop.orders", entity_type="dataset")
-        assert "AMOUNTMARK" in learnings and "MARGINMARK" in learnings
+        assert "AMOUNTMARK" in learnings
+        assert "MARGINMARK" in learnings
         assert "memory:glossary#amount" not in learnings

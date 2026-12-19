@@ -123,6 +123,9 @@ class TestBestSection:
     @pytest.mark.parametrize("method", METHODS)
     async def test_a_smaller_cap_is_a_prefix_with_sections(self, storage: YAMLStorage, method: str) -> None:
         question = "revenue billing queue finance"
+        for i in range(1, 6):
+            await storage.save_memory(id=f"extra{i}", learning="## Part A\n\nRevenue note.\n\n## Part B\n\nFinance desk note.",
+                                      entities=[])
 
         async def run(cap: int) -> list[tuple[str, str, str | None]]:
             hits = await _search(storage, fusion=method, question=question, max_results=cap)
