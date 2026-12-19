@@ -21,7 +21,7 @@ Every Mode-B scalar function SHALL return the same value for the same inputs on 
 
 ### Requirement: Every dialect translates a library function or refuses it
 
-Each dialect SHALL run a portable library function — the string, math, `greatest` / `least`, `split_part`, `LIKE` / `ILIKE`, `json_value` and regex functions, their operator and alias spellings, and `TRY_CAST` with the text-to-number coercion that reads through it — only where SLayer holds a translation written for that dialect. On any other dialect the query SHALL fail at plan time, before SQL reaches the database, with a typed error naming the function and the database, on execution and dry run alike; SQL written for another database SHALL never be emitted. Tier-1 dialects translate the whole library (subject to version gates, the MariaDB refusals, and MySQL's refusal of `regexp_count`, which it has no translation for). Athena translates what Presto does. Redshift, Databricks, Spark and Oracle translate `like`, `ilike`, `trim`, `ltrim`, `rtrim`, `replace`, `instr` / `strpos`, `greatest` and `least`, and refuse every other library function and `TRY_CAST`. `docs/database-support.md` SHALL list, per dialect, the functions it translates, and SHALL agree with the code.
+Each dialect SHALL run a portable library function — the string, math, `greatest` / `least`, `split_part`, `LIKE` / `ILIKE`, `json_value` and regex functions, their operator and alias spellings, and `TRY_CAST` with the text-to-number coercion that reads through it — only where SLayer holds a translation written for that dialect. On any other dialect the query SHALL fail at plan time, before SQL reaches the database, with a typed error naming the function and the database, on execution and dry run alike; SQL written for another database SHALL never be emitted. Tier-1 dialects translate the whole library (subject to version gates, and MySQL's and MariaDB's refusal of `regexp_count`, which neither has a translation for). Athena translates what Presto does. Redshift, Databricks, Spark and Oracle translate `like`, `ilike`, `trim`, `ltrim`, `rtrim`, `replace`, `instr` / `strpos`, `greatest` and `least`, and refuse every other library function and `TRY_CAST`. `docs/database-support.md` SHALL list, per dialect, the functions it translates, and SHALL agree with the code.
 
 #### Scenario: Refused on a Tier-2 database
 
@@ -62,3 +62,13 @@ Each dialect SHALL run a portable library function — the string, math, `greate
 
 - **WHEN** a query on a MySQL datasource has the dimension `regexp_count(code, 'a')`
 - **THEN** it fails at plan time with a typed error naming `regexp_count` and MySQL, on execution and dry run alike
+
+#### Scenario: regexp_count on MariaDB
+
+- **WHEN** a query on a MariaDB datasource has the dimension `regexp_count(code, 'a')`
+- **THEN** it fails at plan time with a typed error naming `regexp_count` and MariaDB, on execution and dry run alike
+
+#### Scenario: MariaDB translates the rest of the library
+
+- **WHEN** a query on a MariaDB datasource has the dimensions `regexp_extract(code, '(x)?b', 1)`, `TRY_CAST(code AS INT)` and `json_value(payload, '$.flag')`, and the filter `code ~ 'b'`, over rows holding (`code`, `payload`) `('ab', '{"flag": true}')` and `('12b', '{"flag": false}')`
+- **THEN** it runs, keeps both rows and yields `''`, NULL and `'true'` for the first and `''`, NULL and `'false'` for the second

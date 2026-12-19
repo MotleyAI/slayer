@@ -220,9 +220,9 @@ def test_the_layer3_section_lists_exactly_its_default_refusals() -> None:
     assert listed(section(page_text(), "3"), "refused") == refused
 
 
-def test_the_page_names_ten_tier1_databases() -> None:
-    assert len(TIER1) == len(DISPLAY) == 10
-    assert len({name.strip() for name in summary_row(page_text(), "3.")[2].split(",")}) == 10
+def test_the_page_names_eleven_tier1_databases() -> None:
+    assert len(TIER1) == len(DISPLAY) == 11
+    assert len({name.strip() for name in summary_row(page_text(), "3.")[2].split(",")}) == 11
     assert set(page_counts(section(page_text(), "1"))) == set(page_counts(section(page_text(), "2"))) == set(
         DISPLAY.values())
 

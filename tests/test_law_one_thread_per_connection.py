@@ -201,6 +201,9 @@ def _config(ds_type: str, directory: Path) -> DatasourceConfig:
         return DatasourceConfig(
             name="d", type=ds_type, connection_string="bigquery://proj/dset", oauth_credentials_json=json.dumps(grant),
         )
+    if ds_type == "presto":
+        return DatasourceConfig(name="d", type=ds_type, host="pool.invalid", port=1234, username="u", catalog="memory",
+                                schema_name="d")
     return DatasourceConfig(
         name="d", type=ds_type, host="pool.invalid", port=1234, database="d", username="u", password="p",
         warehouse="wh",
