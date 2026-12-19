@@ -78,7 +78,7 @@ See proposal.md for motivation. Current state:
 8. **MotherDuck-specific fixes live in `MotherDuckDialect`**, wire decoding in its result-column hooks; a fix that is
    not MotherDuck-specific lives in `DuckdbDialect`. `(default)`
 9. **The gate's engines map to their SQL dialect.** `tests/_ossie_gate.py` gains an engine→dialect map: `TIER1` is the
-   ten engines, a new `TIER1_DIALECTS` the nine distinct dialects. Importers that compile or emit per dialect switch to
+   eleven engines, a new `TIER1_DIALECTS` the ten distinct dialects. Importers that compile or emit per dialect switch to
    `TIER1_DIALECTS`; datasource-type lists (e.g. `TIER1_TYPES` in `test_law_one_thread_per_connection.py`) gain
    `motherduck`; hand-written dialect lists in emission tests stay, MotherDuck's SQL being DuckDB's. The gate's
    per-engine seed tables (`TYPES`, `literal()`, `schema_statements()`) are read through the engine's dialect.
@@ -112,7 +112,7 @@ See proposal.md for motivation. Current state:
 18. **The gate's MODIFIED requirements are main's current text plus MotherDuck.** After main reworded "The gate runs
     every claimed suite…" and "The compliance page states what the gate proves", and renamed the schedule requirement
     to "…on pull requests and on a nightly schedule", the delta keeps all of main's wording and scenarios and only adds
-    MotherDuck ("all ten"), the shared-dialect rule and the MotherDuck scenarios. `(default)`
+    MotherDuck ("all eleven"), the shared-dialect rule and the MotherDuck scenarios. `(default)`
 19. **Main's new Tier-1 checks join the module:** exact decimals (`_exact_decimal_fixtures`) and `ARRAY_AGG`
     (`_array_agg_fixtures`) on both providers, and the gate's odd-names and exact-aggregates suites on MotherDuck; the
     "behaves as DuckDB" requirement gains a scenario for each of the first two. `(default)`

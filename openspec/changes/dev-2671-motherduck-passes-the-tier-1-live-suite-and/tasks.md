@@ -12,7 +12,7 @@ line), region `eu-central-1`, admin database `slayer_probe`. Export them as `SLA
 ## 1. Gate engines and dialects
 
 - [x] 1.1 `tests/_ossie_gate.py`: engine→dialect map; `motherduck` in `SERVER` and `TIER1`, `DISPLAY` "MotherDuck";
-      new `TIER1_DIALECTS` (nine distinct dialects); verify `required_servers()` accepts `motherduck`
+      new `TIER1_DIALECTS` (ten distinct dialects); verify `required_servers()` accepts `motherduck`
 - [x] 1.2 Switch every importer of `TIER1` that compiles or emits per dialect to `TIER1_DIALECTS`
       (`grep -rn "from tests._ossie_gate import" tests`); keep engine-keyed users (declarations, compliance page,
       appendix, required manifest) on `TIER1`; verify those test files pass unchanged in count of dialect cases
@@ -27,7 +27,7 @@ line), region `eu-central-1`, admin database `slayer_probe`. Export them as `SLA
       refused (verify `tests/test_ossie_gate.py`, `tests/test_dev2446_required_constructs.py`,
       `tests/test_ossie_l2_appendix.py`)
 - [x] 1.6 `docs/interfaces/ossie-compliance.md`: MotherDuck in the Layer 1, 2 and 3 claim rows and in both count
-      tables, "all ten nightly"; verify `tests/test_dev2220_compliance_page.py`
+      tables, "all eleven nightly"; verify `tests/test_dev2220_compliance_page.py`
 
 ## 2. Shared seeds gain DuckDB
 
