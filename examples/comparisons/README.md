@@ -183,11 +183,7 @@ compares them directly.
 
 **SLayer**
 
-1. Search ranks the built-in `time_spine` dataset and the help memories above the field a plain-language question asks
-   for, with the embedding channel off, so `customers.city` falls out of the top three. Probe:
-   `C26-search-finds-column` (fails until the fix lands).
-
-By design, orphan orders (NULL `customer_id`) land in the NULL-region cell, since a cross-dataset aggregate is a field
+None open. By design, orphan orders (NULL `customer_id`) land in the NULL-region cell, since a cross-dataset aggregate is a field
 of a dataset keyed on the query grain (`Q8c`, `B1`, `B1-assoc`, `C20-spine-per-group`).
 
 **Malloy**

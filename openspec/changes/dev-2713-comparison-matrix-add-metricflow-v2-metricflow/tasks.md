@@ -94,7 +94,7 @@ the user before placing any import below the top of the file).
 - [x] 5.1 Move the pins of Malloy, Cube Core, MetricFlow v1 (with dbt-metricflow, dbt-core, dbt-duckdb) and
       DuckDB to the newest releases; fix any runner the new release breaks. Verify: each runner starts and prints
       the new versions.
-- [ ] 5.2 Re-run every engine block on its engine. Resolve every unexpected `FAIL`; for every `FIXED`, update
+- [x] 5.2 Re-run every engine block on its engine. Resolve every unexpected `FAIL`; for every `FIXED`, update
       the expectation, the cell and the known-issues entry together; a reproducible upstream bug stays
       `KNOWN-BUG` with its signature and link. Verify: `run_all.sh` exits 0 with no `FIXED` line.
 - [x] 5.3 If the newest Cube Core has removed the legacy planner: remove the runner's legacy mode, the
@@ -120,7 +120,7 @@ the user before placing any import below the top of the file).
 
 ## 7. Gates
 
-- [ ] 7.1 `examples/comparisons/run_all.sh` exits 0 on all five engines; paste the five summary tables into the
+- [x] 7.1 `examples/comparisons/run_all.sh` exits 0 on all five engines; paste the five summary tables into the
       PR description.
 - [x] 7.2 Local test scope (`la-affected-tests --base main`, at least `tests/test_comparison_matrix.py`),
       `poetry run ruff check slayer/ tests/`, `poetry run basedpyright`, `poetry run la-arch-check`. Verify: all
