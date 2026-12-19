@@ -51,7 +51,7 @@ from slayer.core.granularity import bucket_type as granularity_bucket_type
 from slayer.core.time_spine import TIME_SPINE_FIELD, is_spine, spine_field
 from slayer.core.time_bounds import is_frame_bound
 from slayer.core.time_zones import CIVIL
-from slayer.core.keys import split_top_level_and, filters_rows, restricts_own_rows, BOOL_CONNECTIVE_OPS, KIND_POLICY, REGROUP_LEAF_PREFIX, is_slot_composite, is_query_window, TEMPORAL_TYPES, VALUE_KEY_TYPES, AggregateKey, SourceMeasureKey, AttachedKey, ArithmeticKey, CastKey, FieldKey, FieldSqlKey, FieldTypeFn, InKey, ListSetKey, LiteralKey, Phase, ScalarCallKey, StarKey, TimePointCmpKey, TimeTruncKey, TransformKey, TRANSFORM_KINDS, ValueKey, WindowKey, aggregation_source_type, display_token, is_ranked, field_path, date_add_type, is_boolean_shaped, parameter_row_leaves, shift_offset_of, source_anchor_path, substitute_value_keys, list_valued, literal_type, value_type, walk_value_keys, TEXT_RESULT_SCALARS
+from slayer.core.keys import PathToken, CORRELATION_PATH, KeyPath, path_order, split_top_level_and, filters_rows, restricts_own_rows, BOOL_CONNECTIVE_OPS, KIND_POLICY, REGROUP_LEAF_PREFIX, is_slot_composite, is_query_window, TEMPORAL_TYPES, VALUE_KEY_TYPES, AggregateKey, SourceMeasureKey, AttachedKey, ArithmeticKey, CastKey, FieldKey, FieldSqlKey, FieldTypeFn, InKey, ListSetKey, LiteralKey, Phase, ScalarCallKey, StarKey, TimePointCmpKey, TimeTruncKey, TransformKey, TRANSFORM_KINDS, ValueKey, WindowKey, aggregation_source_type, display_token, is_ranked, field_path, date_add_type, is_boolean_shaped, parameter_row_leaves, shift_offset_of, source_anchor_path, substitute_value_keys, list_valued, literal_type, value_type, walk_value_keys, TEXT_RESULT_SCALARS
 from slayer.core.relationship_walker import (
     OrientedRelationship,
     aggregation_owner,
@@ -65,6 +65,7 @@ from slayer.core.relationship_walker import (
     trusted_to_one,
 )
 from slayer.core.models import (
+    declared_columns,
     DatasetField, EmptyList, EmptyValue, aggregation_definition, empty_value, rendered_expression,
 )
 from slayer.core.refs import EXPRESSION_SOURCE_KINDS as _EXPRESSION_SOURCE_KINDS, key_display
@@ -77,8 +78,8 @@ from slayer.sql.field_expansion import (
 )
 from slayer.sql.zoned_read_check import maybe_check_zoned_reads
 from slayer.sql.zoned_reads import (
-    STORED, VALUE, Context, ReadSite, apply_reads, field_for_column, mark_read, read_column, source_zone,
-    zone_setting,
+    STORED, VALUE, Context, ReadSite, apply_reads, field_for_column, is_list_position, mark_read, read_column,
+    source_zone, zone_setting,
 )
 from slayer.ir.planned import (
     plan_value_keys,
@@ -119,12 +120,11 @@ from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.sql._identifier_fit import fit_identifier, overlimit_tokens
 from slayer.sql import staged_plan
 from slayer.sql.dialects import SqlDialect, get_dialect
-from slayer.sql.dialects.base import COMPARISON_NODES, LIST_POSITION, ArrayAggOrder, bare_comparands, stating_nulls
+from slayer.sql.dialects.base import COMPARISON_NODES, ArrayAggOrder, bare_comparands, stating_nulls
 from slayer.sql.untrusted_projection import mark_carried, mark_untrusted, project_untrusted_hops
 from slayer.sql.naming import (
     OUTER_WRAP_ALIAS,
     base_identifier,
-    ROW_IDENTITY_FIELD,
     windowed_column,
     AliasAllocator,
     identified_datasets,
@@ -135,7 +135,7 @@ from slayer.sql.naming import (
     flat_name,
     key_identifier,
     maybe_quote_ident,
-    nested_window_column,
+    nested_window_columns,
     internal_result_key,
     next_slot_result_key,
     result_key_from_alias,
@@ -203,6 +203,7 @@ from slayer.sql.render.value_expr import (
 )
 from slayer.sql.scope import ScopeFrame, with_attached_types
 from slayer.sql.scope_check import maybe_validate_scopes
+from slayer.sql.minted_columns import collecting_minted, record_minted
 from slayer.ir.bound import BoundExpr
 from slayer.sql.type_probe import TypeProbe, mint_type_probe
 from slayer.sql.stage_wrapper import (
@@ -322,7 +323,6 @@ class _WindowedEmission(BaseModel):
     other_time_dimension_slot_ids: List[str]
     grain_slot_ids: List[str]
     where_filter_ids: List[str]
-    src_filter_rewrites: List[Any]
     #: Set for a windowed first/last: the interval-row ranking key (_w_rank).
     ranking_time_key: Any = None
     #: Reference-bearing parameters read per interval row as _src._w_p<i>.
@@ -505,7 +505,6 @@ def _windowed_emission_from_kernel(*, planned_query, kernel) -> _WindowedEmissio
         other_time_dimension_slot_ids=other_tds,
         grain_slot_ids=grain,
         where_filter_ids=list(kernel.src_where_filter_ids),
-        src_filter_rewrites=list(kernel.src_filter_rewrites),
         ranking_time_key=kernel.ranking_time_key,
         picked_params=list(kernel.picked_params),
         cell_time=kernel.cell_time,
@@ -916,28 +915,6 @@ def _walk_cp_predicate(*, op: str, key, connective_operand: bool) -> None:
         _walk_cp_predicate(op=op, key=key.source, connective_operand=False)
 
 
-def _effective_src_filters(*, lowered_filters, plan) -> list:
-    """The lowered filter entries as the windowed ``_src`` scope sees them"""
-    rewrites = getattr(plan, "src_filter_rewrites", None)
-    if not rewrites:
-        return list(lowered_filters)
-    by_id = {r.filter_id: r.expression for r in rewrites}
-    return [
-        fp if fp.id not in by_id
-        else fp.model_copy(update={"expression": by_id[fp.id]})
-        for fp in lowered_filters
-    ]
-
-
-
-
-
-
-
-
-
-
-
 # A bare-identifier DatasetField.sql renames a physical column; dots are rejected (a dotted ref is a crossing, not a column
 # here).
 
@@ -987,10 +964,10 @@ class _SemiJoinOps:
     """Alias / column / table callbacks of one semi-join EXISTS; a list hop is its parent row's elements."""
 
     def __init__(
-        self, *, alias: Callable[[Tuple[str, ...]], str],
+        self, *, alias: Callable[[KeyPath], str],
         col: Callable[[str, str, bool], Expression],  # (table, name, quoted)
         table: Callable[[Any, bool], Tuple[Expression, str]],  # pyright: ignore[reportPrivateImportUsage] — sqlglot exports it
-        attached: Set[Tuple[str, ...]],
+        attached: Set[KeyPath],
         computed: Callable[[str, DerivedKey], Expression],  # (table, a derived key)
     ) -> None:
         self.alias = alias
@@ -1060,7 +1037,7 @@ def _semi_join_spine(
 ) -> exp.Select:
     """Spine shape: FROM a one-row derived table projecting the outer correlation
     keys and ``outer_reads``; attached hops LEFT/INNER join ON it, deeper hops ON their parent."""
-    spine_alias = ops.alias(("__slayer_spine",))
+    spine_alias = ops.alias(CORRELATION_PATH)
     spine_cols, projection = _spine_projection(ops=ops, hops=hops)
     inner = inner.from_(exp.Subquery(
         this=exp.select(*projection, *outer_reads), alias=exp.to_identifier(spine_alias),
@@ -1118,7 +1095,7 @@ def _leaf_list_predicates(
               if h.lateral is not None and not h.null_extended and tuple(h.node_path) not in parents
               and alias(h.node_path) not in held]
     names = {alias(h.node_path): h for h in leaves}
-    by_hop: Dict[Tuple[str, ...], List[Expression]] = {tuple(h.node_path): [] for h in leaves}
+    by_hop: Dict[KeyPath, List[Expression]] = {tuple(h.node_path): [] for h in leaves}
     plain: List[Expression] = []
     for conjunct in conjuncts:
         read = {tuple(names[c.table].node_path) for c in conjunct.find_all(exp.Column) if c.table in names}
@@ -1275,7 +1252,7 @@ class SQLGenerator:
         allocator.reserve("_base", "base")
         return allocator
 
-    def _join_alias(self, *, root: str, path: Tuple[str, ...]) -> str:
+    def _join_alias(self, *, root: str, path: KeyPath) -> str:
         """Mint the internal JOIN alias for cumulative ``path`` under ``root``"""
         alloc = self._gen_allocator
         if alloc is None:
@@ -1284,13 +1261,13 @@ class SQLGenerator:
             root=root, path=path, limit=self._dialect.max_identifier_bytes,
         )
 
-    def _join_alias_resolver(self, root: str) -> "Callable[[Tuple[str, ...]], str]":
+    def _join_alias_resolver(self, root: str) -> "Callable[[KeyPath], str]":
         """A root-bound alias resolver for ``expand_derived_refs_sync`` so a"""
         return lambda path: self._join_alias(root=root, path=path)
 
     def _read(
         self, column: Expression, *, field: Optional[DatasetField], dataset: SlayerDataset, bundle,
-        path: Tuple[str, ...] = (), context: Context = VALUE, reads_naive: bool = True,
+        path: KeyPath = (), context: Context = VALUE, reads_naive: bool = True,
     ) -> Expression:
         """``column``, a read of ``dataset``'s source column, through the one read path (a non-column is a definition
         whose reads went through it already)."""
@@ -1597,10 +1574,11 @@ class SQLGenerator:
     def generate_from_planned(self, planned_query, *, bundle) -> str:
         """Render a typed ``PlannedQuery`` to finished SQL (public entry)."""
         self._gen_attached_types = planned_query.attached_types
+        with collecting_minted() as minted:
+            statement = self._build_from_planned(planned_query, bundle=bundle)
         return _finish_statement(
-            self._build_from_planned(planned_query, bundle=bundle),
-            dialect=self._dialect,
-            exempt=_user_authored_exemptions(bundle=bundle, dialect=self._dialect),
+            statement, dialect=self._dialect, exempt=_user_authored_exemptions(bundle=bundle, dialect=self._dialect),
+            minted=minted,
         )
 
     def _build_from_planned(
@@ -3074,18 +3052,14 @@ class SQLGenerator:
     ) -> exp.Select:
         """A windowed producer's interval rows over its source dataset: its row attaches joined, its row filters minus
         their frame bounds applied."""
-        # One effective filter list feeds both relationship-path discovery and rendering so they can't disagree.
-        lowered_src = _lower_positions(planned_query).filters
-        skip_for_src = {fp.id for fp in lowered_src} - set(plan.where_filter_ids)
-        src_filters = _effective_src_filters(lowered_filters=lowered_src, plan=plan)
+        skip_for_src = {fp.id for fp in _lower_positions(planned_query).filters} - set(plan.where_filter_ids)
         self._resolve_where_filter_relationships_via_scope(
-            planned_query=planned_query, scope=scope,
-            skip_filter_ids=skip_for_src, filters_override=src_filters,
+            planned_query=planned_query, scope=scope, skip_filter_ids=skip_for_src,
         )
         src_where, _src_having = self._build_where_having_from_planned(
             planned_query=planned_query, source_relation=source_relation,
             source_dataset=source_dataset, bundle=bundle,
-            skip_filter_ids=skip_for_src, filters_override=src_filters, regroup_env=regroup_env,
+            skip_filter_ids=skip_for_src, regroup_env=regroup_env,
         )
         regroup_attach_conditions = self._resolve_regroup_attach_conditions(
             regroup_join_specs=regroup_join_specs, scope=scope,
@@ -3193,7 +3167,7 @@ class SQLGenerator:
         return expr if cast_derived else _strip_declared_cast(expr)
 
     def _register_ranked_paths(
-        self, expr: Expression, path: Tuple[str, ...], *, root_dataset, root_relation: str, bundle, scope: ScopeFrame,
+        self, expr: Expression, path: KeyPath, *, root_dataset, root_relation: str, bundle, scope: ScopeFrame,
     ) -> None:
         """Record the relationship paths ``expr`` reads (``path`` included) in the ranked CTE's scope."""
         if path:
@@ -5401,7 +5375,7 @@ class SQLGenerator:
         chain = follow(root=source_dataset, path=tuple(path), datasets_by_name=datasets_by_name)
         if chain is None:
             raise UnknownReferenceError(
-                name=".".join(path),
+                name=".".join(map(display_token, path)),
                 scope_kind="SQLGenerator",
                 scope_summary=f"relationship paths from dataset {source_dataset.name!r}",
                 suggestion="A joined path must follow declared relationships from the dataset it starts at.",
@@ -5413,7 +5387,7 @@ class SQLGenerator:
         *,
         source_dataset: SlayerDataset,
         source_relation: str,
-        joined_paths: List[Tuple[str, ...]],
+        joined_paths: List[KeyPath],
         bundle: ResolvedSourceBundle,
     ):
         """Build ``(from_expr, joins)`` for a base SELECT; a list child root reads its parent's own rows."""
@@ -5426,7 +5400,7 @@ class SQLGenerator:
             base_from = self._emit_relation(dataset=parent, alias=parent_alias, bundle=bundle)
             joins.append(self._list_join(
                 parent=parent, field=field, parent_alias=parent_alias, alias=source_relation, bundle=bundle,
-                positioned=source_dataset.get_field(LIST_POSITION) is not None,
+                positioned=any(map(is_list_position, source_dataset.fields)),
             ))
             emitted_aliases.add(parent_alias)
         else:
@@ -5624,7 +5598,7 @@ class SQLGenerator:
 
     def _join_key(
         self, *, field: DatasetField, dataset: SlayerDataset, alias: str, bundle, context: Context = VALUE,
-        path: Tuple[str, ...] = (),
+        path: KeyPath = (),
     ) -> Expression:
         # Table qualifiers are internal aliases.
         derived = derived_key(field)
@@ -5637,12 +5611,13 @@ class SQLGenerator:
 
     def _computed_key(
         self, *, key: DerivedKey, dataset: Optional[SlayerDataset], alias: str, bundle, context: Context = VALUE,
-        path: Tuple[str, ...] = (),
+        path: KeyPath = (),
     ) -> Expression:
         """A derived relationship key read from ``alias``: a windowed field's materialised column, or a computed key's
         expression over ``alias``'s source columns, each a dataset's read through the read path."""
         if isinstance(key, WindowedKey):
-            return exp.column(windowed_column(key.field), table=exp.to_identifier(alias))
+            assert dataset is not None  # a windowed key is a field of the dataset read
+            return exp.column(windowed_column(key.field, dataset=dataset), table=exp.to_identifier(alias))
         parsed = self._parse(key.text)
         for column in list(parsed.find_all(exp.Column)):  # NOSONAR(S7504) — materialised before in-place column.replace
             if not column.table:
@@ -5659,7 +5634,7 @@ class SQLGenerator:
     def _hop_join(
         self, *, edge: OrientedRelationship, prev_dataset: SlayerDataset, next_dataset: SlayerDataset, current_alias: str,
         next_alias: str, bundle, windows: Optional[AbstractSet[str]] = None, context: Context = VALUE,
-        path: Tuple[str, ...] = (),
+        path: KeyPath = (),
     ) -> Tuple[Expression, Optional[exp.Condition], str]:
         """``(join_expr, on_expr, join_type)`` for one oriented hop, ``next_dataset`` materialising ``windows`` (every
         windowed field when ``None``); an unrelated product hop is crossed only under a product anchor (semantics
@@ -5703,9 +5678,10 @@ class SQLGenerator:
 
     def _rank_family_window(
         self, *, fn: Expression, metric: Expression, partition_by: Iterable[Expression], descending: bool,
-        ties: Sequence[Expression] = (),
+        later: Sequence[Expression] = (), ties: Sequence[Expression] = (),
     ) -> Expression:
-        """``CASE WHEN v IS NULL THEN NULL ELSE fn OVER (PARTITION BY …, <v-is-null flag> ORDER BY v) END``: NULL rows rank NULL, outside the others' window."""
+        """``CASE WHEN v IS NULL THEN NULL ELSE fn OVER (PARTITION BY …, <v-is-null flag> ORDER BY v, <later>) END``: NULL
+        first-key rows rank NULL, outside the others' window; ``later`` are the later sort keys' order items."""
         null_flag = exp.Case(
             ifs=[exp.If(this=exp.Is(this=metric.copy(), expression=exp.Null()), true=exp.Literal.number(1))],
             default=exp.Literal.number(0),
@@ -5714,6 +5690,7 @@ class SQLGenerator:
             this=fn,
             partition_by=[*(c.copy() for c in partition_by), null_flag],
             order=exp.Order(expressions=[self._window_ordered(metric.copy(), descending=descending),
+                                         *(o.copy() for o in later),
                                          *(self._window_ordered(t.copy()) for t in ties)]),
         )
         return exp.Case(
@@ -5780,13 +5757,18 @@ class SQLGenerator:
                 f"got {type(key).__name__}",
             )
 
-        metric = render_value_key(
-            key=key.input,
-            ctx=self._alias_render_ctx(
-                slot_id_by_key=slot_id_by_key,
-                available_alias_by_slot_id=available_alias_by_slot_id,
-            ),
+        render_ctx = self._alias_render_ctx(
+            slot_id_by_key=slot_id_by_key, available_alias_by_slot_id=available_alias_by_slot_id,
         )
+        metric = render_value_key(key=key.input, ctx=render_ctx)
+        # A later sort key's NULL sorts as the largest value (Ossie's default placement).
+        later = [
+            item for o, desc in zip(key.order, key.descending[1:], strict=True)
+            for item in self._dialect.window_order_item(
+                render_value_key(key=o, ctx=render_ctx), descending=desc, nulls_first=desc, range_frame=False,
+                range_offset=False, label=key_display(o),
+            )
+        ]
 
         time_col: Optional[Expression] = None
         if key.time_key is not None:
@@ -5904,14 +5886,14 @@ class SQLGenerator:
             # ntile splits ties: ordered by the cell too, so a cell's tile never depends on the plan.
             return self._rank_family_window(
                 fn=exp.Ntile(this=exp.Literal.number(n)), metric=metric,
-                partition_by=partition_by, descending=False,
+                partition_by=partition_by, descending=key.descending[0], later=later,
                 ties=[exp.column(available_alias_by_slot_id[sid], quoted=True) for sid in planned_query.grain or ()
                       if sid in available_alias_by_slot_id and slots_by_id[sid].phase == Phase.ROW],
             )
         if op in _RANK_WINDOW_FNS:
             return self._rank_family_window(
                 fn=_RANK_WINDOW_FNS[op](), metric=metric, partition_by=partition_by,
-                descending=kwarg_map.get("direction") == "desc",
+                descending=key.descending[0], later=later,
             )
         # Total-dispatch backstop: the 7 window ops above exhaust the vocabulary
         # minus the desugared change/change_pct and the two dedicated emitters.
@@ -6330,7 +6312,7 @@ class SQLGenerator:
     ) -> Dict[str, Expression]:
         """Pre-expand derived (``FieldSqlKey``) ROW dimensions and derived TIME"""
 
-        def _add(path: Tuple[str, ...]) -> None:
+        def _add(path: KeyPath) -> None:
             if path:
                 scope.relationship_paths.add(path)
 
@@ -6366,7 +6348,7 @@ class SQLGenerator:
                 continue
             # A cross-dataset derived dim expands rooted at the owning join's __ alias with is_root=False, so a
             # further-joined ref carries the full prefix (B reaching C -> B__C).
-            crossed: Set[Tuple[str, ...]] = set()
+            crossed: Set[KeyPath] = set()
             expr = self._derived_field_expr(
                 key=key, source_dataset=source_dataset,
                 source_relation=source_relation, bundle=bundle,
@@ -6376,13 +6358,13 @@ class SQLGenerator:
                 continue
             derived_expr_by_sid[sid] = expr
             _add(key.path)  # the relationship path to the owning dataset itself (cross-dataset)
-            for p in sorted(crossed, key=lambda t: (len(t), t)):
+            for p in sorted(crossed, key=lambda t: (len(t), path_order(t))):
                 _add(p)
         return derived_expr_by_sid
 
     def _derived_field_expr(
         self, *, key: FieldSqlKey, source_dataset: SlayerDataset, source_relation: str, bundle: ResolvedSourceBundle,
-        crossed_paths: "Optional[Set[Tuple[str, ...]]]" = None,
+        crossed_paths: "Optional[Set[KeyPath]]" = None,
     ) -> "Optional[Expression]":
         """The rendered expression for a derived (``FieldSqlKey``) field."""
         if key.path:
@@ -6410,9 +6392,10 @@ class SQLGenerator:
         dependency depth of its windows, each window a column (queries/window-functions)."""
         allocator = self._gen_allocator or self._new_allocator()
         columns = {w.key: w.column for w in layer.windows}
-        nested = [k for w in layer.windows for k in walk_value_keys(w.key) if is_query_window(k) and k not in columns]
-        for i, k in enumerate(dict.fromkeys(reversed(nested))):
-            columns[k] = nested_window_column(i)
+        nested = list(dict.fromkeys(reversed(
+            [k for w in layer.windows for k in walk_value_keys(w.key) if is_query_window(k) and k not in columns])))
+        columns.update(zip(nested, nested_window_columns(
+            len(nested), taken=declared_columns(dataset) | set(columns.values()))))
         depth: Dict[ValueKey, int] = {}
         for k in sorted(columns, key=lambda w: len(list(walk_value_keys(w)))):
             depth[k] = 1 + max((depth[c] for c in walk_value_keys(k) if c is not k and c in columns), default=0)
@@ -6484,9 +6467,10 @@ class SQLGenerator:
                 dataset=dataset, relation=relation, rows=alias, alias=outer_alias, fields=windowed, bundle=bundle,
                 demand=windows,
             )
-        if any(c.name == ROW_IDENTITY_FIELD for c in dataset.fields):
+        row_id = next((c.name for c in dataset.fields if c.role is not None and c.role.kind == "row_identity"), None)
+        if row_id is not None:
             unsafe = relation.meta.get(_UNSAFE_WINDOWS)
-            relation = self._numbered_relation(relation, alias=outer_alias)
+            relation = self._numbered_relation(relation, alias=outer_alias, row_id=row_id)
             if unsafe:
                 relation.meta[_UNSAFE_WINDOWS] = unsafe
         return relation
@@ -6499,7 +6483,7 @@ class SQLGenerator:
         when given) a column: one ``(SELECT rows.*, <window> AS <column> FROM … AS rows [to-one joins]) AS rows`` per
         dependency depth."""
         allocator = self._gen_allocator or self._new_allocator()
-        rendered: Dict[str, Tuple[Expression, List[Tuple[str, ...]]]] = {}
+        rendered: Dict[str, Tuple[Expression, List[KeyPath]]] = {}
         for f in fields:
             frame = self._scope_frame(dataset=dataset, relation=rows, bundle=bundle, allocator=allocator)
             window = frame.enter_expression(
@@ -6527,20 +6511,22 @@ class SQLGenerator:
                 keep = _refused_out(refused, demand=demand, keep=keep, reads=reads, unsafe=unsafe)
         layered.set("alias", exp.TableAlias(this=exp.to_identifier(alias)))
         if unsafe:
-            layered.meta[_UNSAFE_WINDOWS] = {windowed_column(name): _raiser(exc) for name, exc in unsafe.items()}
+            layered.meta[_UNSAFE_WINDOWS] = {windowed_column(name, dataset=dataset): _raiser(exc)
+                                             for name, exc in unsafe.items()}
         return layered
 
     def _window_stack(
         self, relation: Expression, *, keep: Set[str], reads: Dict[str, Set[str]],
-        rendered: Dict[str, Tuple[Expression, List[Tuple[str, ...]]]],
-        chains: Dict[Tuple[str, ...], List[Tuple[OrientedRelationship, SlayerDataset]]], dataset: SlayerDataset,
+        rendered: Dict[str, Tuple[Expression, List[KeyPath]]],
+        chains: Dict[KeyPath, List[Tuple[OrientedRelationship, SlayerDataset]]], dataset: SlayerDataset,
         rows: str, allocator: AliasAllocator, bundle,
     ) -> Expression:
         """``relation`` under one window layer per dependency depth of the ``keep`` windows."""
         for layer in _dependency_layers({n: d for n, d in reads.items() if n in keep}, dataset=dataset.name):
             select = exp.select(
                 exp.Column(this=exp.Star(), table=exp.to_identifier(rows)),
-                *(exp.Alias(this=rendered[name][0], alias=exp.to_identifier(windowed_column(name))) for name in layer),
+                *(exp.Alias(this=rendered[name][0], alias=exp.to_identifier(windowed_column(name, dataset=dataset)))
+                  for name in layer),
             ).from_(relation)
             joins = self._window_layer_joins(layer=layer, rendered=rendered, chains=chains, dataset=dataset, rows=rows,
                                              allocator=allocator, bundle=bundle)
@@ -6550,8 +6536,8 @@ class SQLGenerator:
         return relation
 
     def _unemittable(
-        self, *, name: str, paths: List[Tuple[str, ...]],
-        chains: Dict[Tuple[str, ...], List[Tuple[OrientedRelationship, SlayerDataset]]], dataset: SlayerDataset,
+        self, *, name: str, paths: List[KeyPath],
+        chains: Dict[KeyPath, List[Tuple[OrientedRelationship, SlayerDataset]]], dataset: SlayerDataset,
     ) -> Optional[Exception]:
         """Why window ``name`` cannot be materialised here: a hop not proven to-one, or one reaching a dataset whose
         filters are being rendered (a filter cycle); ``None`` when it can."""
@@ -6567,12 +6553,12 @@ class SQLGenerator:
         return None
 
     def _window_reads(
-        self, *, rendered: Dict[str, Tuple[Expression, List[Tuple[str, ...]]]],
-        chains: Dict[Tuple[str, ...], List[Tuple[OrientedRelationship, SlayerDataset]]], rows: str,
+        self, *, rendered: Dict[str, Tuple[Expression, List[KeyPath]]],
+        chains: Dict[KeyPath, List[Tuple[OrientedRelationship, SlayerDataset]]], rows: str,
         dataset: SlayerDataset,
     ) -> Dict[str, Set[str]]:
         """Each window's sibling windows: those its definition reads and those keying its first hops."""
-        columns = {windowed_column(name): name for name in rendered}
+        columns = {windowed_column(name, dataset=dataset): name for name in rendered}
         return {
             name: {columns[c.name] for c in window.find_all(exp.Column) if c.table == rows and c.name in columns}
                   | {src.name for path in paths if len(path) == 1
@@ -6581,8 +6567,8 @@ class SQLGenerator:
         }
 
     def _window_layer_joins(
-        self, *, layer: List[str], rendered: Dict[str, Tuple[Expression, List[Tuple[str, ...]]]],
-        chains: Dict[Tuple[str, ...], List[Tuple[OrientedRelationship, SlayerDataset]]], dataset: SlayerDataset,
+        self, *, layer: List[str], rendered: Dict[str, Tuple[Expression, List[KeyPath]]],
+        chains: Dict[KeyPath, List[Tuple[OrientedRelationship, SlayerDataset]]], dataset: SlayerDataset,
         rows: str, allocator: AliasAllocator, bundle,
     ) -> List[Tuple[Expression, Optional[exp.Condition], str]]:
         """The LEFT to-one joins ``layer``'s windows read, each target materialising only the windows they read."""
@@ -6593,7 +6579,7 @@ class SQLGenerator:
             chain = chains[path]
             edge, target = chain[-1]
             next_alias = allocator.alias_for(root=rows, path=path, limit=limit)
-            windowed = {windowed_column(f.name): f.name for f in target.fields if f.windowed}
+            windowed = {windowed_column(f.name, dataset=target): f.name for f in target.fields if f.windowed}
             # What each window of the layer needs of the target; the hop's own target keys every user needs.
             needs = {name: {windowed[c.name] for c in rendered[name][0].find_all(exp.Column)
                             if c.table == next_alias and c.name in windowed}
@@ -6624,11 +6610,11 @@ class SQLGenerator:
             return []
         return relationship_key_fields(edge=edge, source=chain[-2][1] if len(chain) > 1 else source, target=target)
 
-    def _numbered_relation(self, relation: Expression, *, alias: str) -> Expression:
+    def _numbered_relation(self, relation: Expression, *, alias: str, row_id: str) -> Expression:
         """``(SELECT alias.*, <row number> AS row_id FROM relation) AS alias``: the filtered rows, each numbered once."""
         rows = exp.select(
             exp.Column(this=exp.Star(), table=exp.to_identifier(alias)),
-            self._dialect.row_number().as_(exp.to_identifier(ROW_IDENTITY_FIELD)),
+            self._dialect.row_number().as_(exp.to_identifier(record_minted(row_id))),
         ).from_(relation)
         return exp.Subquery(this=rows, alias=exp.TableAlias(this=exp.to_identifier(alias)))
 
@@ -6665,11 +6651,11 @@ class SQLGenerator:
         proven to-one hops inlines its joins; the others restrict together by one correlated ``EXISTS``."""
         limit = self._dialect.max_identifier_bytes
 
-        def path_alias(path: Tuple[str, ...]) -> str:
+        def path_alias(path: KeyPath) -> str:
             return allocator.alias_for(root=rows, path=path, limit=limit)
 
-        inlined: Dict[Tuple[str, ...], list] = {}
-        associated: Dict[Tuple[str, ...], list] = {}
+        inlined: Dict[KeyPath, list] = {}
+        associated: Dict[KeyPath, list] = {}
         conditions: List[Expression] = []
         association: List[Expression] = []
         for text in filters:
@@ -6705,8 +6691,8 @@ class SQLGenerator:
         return exp.Subquery(this=select, alias=exp.to_identifier(alias))
 
     def _association_exists(
-        self, *, dataset: SlayerDataset, chains: Dict[Tuple[str, ...], List[Tuple[OrientedRelationship, SlayerDataset]]],
-        predicate: Expression, path_alias: Callable[[Tuple[str, ...]], str], bundle,
+        self, *, dataset: SlayerDataset, chains: Dict[KeyPath, List[Tuple[OrientedRelationship, SlayerDataset]]],
+        predicate: Expression, path_alias: Callable[[KeyPath], str], bundle,
     ) -> Expression:
         """``EXISTS`` over the null-extending joins the associated filter entries read, keyed on the row's own columns."""
         hops = []
@@ -6811,6 +6797,8 @@ class SQLGenerator:
         resolved = self._resolve_sql(sql=col.definition_sql, name=col.name, dataset_name=source_relation,
                                      type=col.datatype, field=col)
         if bundle is None:  # no stage, so no zone: as stored
+            if is_list_position(col):
+                return self._dialect.read_list_position(resolved)
             return self._dialect.read_column(resolved, zoned=self._dialect.is_zoned_db_type(col.db_type))
         return self._read(resolved, field=col, dataset=source_dataset, bundle=bundle)
 
@@ -6845,7 +6833,7 @@ class SQLGenerator:
                     raise ValueError(
                         f"Time dimension references derived field "
                         f"{time_field.field_name!r} over relationship path "
-                        f"{'.'.join(time_field.path)!r} which does not "
+                        f"{'.'.join(map(display_token, time_field.path))!r} which does not "
                         f"resolve from the source bundle.",
                     )
                 # A joined derived TIME dim whose sql crosses a further relationship must anchor inner refs at the
@@ -6876,9 +6864,9 @@ class SQLGenerator:
 
     def _expand_derived_field_ast(
         self, *, source_dataset: SlayerDataset, source_relation: str, field_name: str, bundle: ResolvedSourceBundle,
-        owner_path: Tuple[str, ...] = (),
+        owner_path: KeyPath = (),
         root_relation: "Optional[str]" = None,
-        crossed_paths: "Optional[Set[Tuple[str, ...]]]" = None,
+        crossed_paths: "Optional[Set[KeyPath]]" = None,
         cast: bool = True,
     ) -> Expression:
         """Expand a ``FieldSqlKey`` target to SQL, casting the value to its
@@ -6913,7 +6901,7 @@ class SQLGenerator:
     def _joined_paths_in_sql(
         self, *, sql_expr: Expression, source_relation: str, source_dataset,
         bundle,
-    ) -> List[Tuple[str, ...]]:
+    ) -> List[KeyPath]:
         """Collect the relationship paths referenced by table qualifiers inside an"""
         return collect_root_scope_joined_paths(
             parsed=sql_expr,
@@ -6925,16 +6913,11 @@ class SQLGenerator:
     def _resolve_where_filter_relationships_via_scope(
         self, *, planned_query, scope: ScopeFrame,
         skip_filter_ids: Optional[Set[str]] = None,
-        filters_override: "Optional[List[Any]]" = None,
     ) -> None:
         """Register into ``scope.relationship_paths`` the relationship paths every WHERE-phase filter"""
 
         skip = skip_filter_ids or set()
-        filters = (
-            _lower_positions(planned_query).filters
-            if filters_override is None else filters_override
-        )
-        for fp in filters:
+        for fp in _lower_positions(planned_query).filters:
             if fp.phase != Phase.ROW or fp.id in skip:
                 continue
             for p in self._value_key_relationship_paths(
@@ -6945,25 +6928,25 @@ class SQLGenerator:
 
     def _value_key_relationship_paths(  # NOSONAR(S3776) — one cohesive recursive ValueKey-tree walk; complexity is the per-key-type dispatch.
         self, *, key, source_dataset, source_relation: str, bundle,
-    ) -> List[Tuple[str, ...]]:
+    ) -> List[KeyPath]:
         """Relationship paths a typed filter ``ValueKey`` tree references"""
 
-        out: List[Tuple[str, ...]] = []
+        out: List[KeyPath] = []
 
-        def _add(path: Tuple[str, ...]) -> None:
+        def _add(path: KeyPath) -> None:
             for i in range(1, len(path) + 1):
                 prefix = tuple(path[:i])
                 if prefix and prefix not in out:
                     out.append(prefix)
 
         def _derived_paths(*, dataset, relation, field_name, owner_path) -> None:
-            crossed: Set[Tuple[str, ...]] = set()
+            crossed: Set[KeyPath] = set()
             self._expand_derived_field_ast(
                 source_dataset=dataset, source_relation=relation,
                 field_name=field_name, bundle=bundle, owner_path=owner_path,
                 crossed_paths=crossed,
             )
-            for p in sorted(crossed, key=lambda t: (len(t), t)):
+            for p in sorted(crossed, key=lambda t: (len(t), path_order(t))):
                 if p not in out:
                     out.append(p)
 
@@ -6981,7 +6964,7 @@ class SQLGenerator:
                 if dataset is not None:
                     _derived_paths(
                         dataset=dataset,
-                        relation="__".join(k.path) if k.path else source_relation,
+                        relation="__".join(map(display_token, k.path)) if k.path else source_relation,
                         field_name=k.field_name,
                         owner_path=tuple(k.path),
                     )
@@ -7097,7 +7080,7 @@ class SQLGenerator:
         return self._expression_template(agg_name=agg, expression=expression).placeholder_names
 
     def _walk_relationship_path_dataset(
-        self, *, source_dataset: SlayerDataset, path: Sequence[str], bundle: ResolvedSourceBundle,
+        self, *, source_dataset: SlayerDataset, path: Sequence[PathToken], bundle: ResolvedSourceBundle,
     ) -> Optional[SlayerDataset]:
         """The terminal dataset of a relationship ``path`` walked from ``source_dataset``
         via the shared walker (tokens may be edge names or reverse hops)."""
@@ -7478,7 +7461,7 @@ class SQLGenerator:
         # Outer reads share the spine with its correlation columns, which are named after source keys.
         allocator.reserve(*_spine_projection(ops=ops, hops=rest)[0].values())
         attach_joins, outer_reads = _spine_outer_reads(
-            attach_joins=attach_joins, spine=_alias(("__slayer_spine",)), allocator=allocator,
+            attach_joins=attach_joins, spine=_alias(CORRELATION_PATH), allocator=allocator,
             inner_aliases={*(_alias(h.node_path) for h in rest), *(alias for _, alias, _ in attached)},
         )
         return self._semi_join_exists(ops=ops, hops=rest, inner=inner, outer_reads=outer_reads,
@@ -7540,12 +7523,10 @@ class SQLGenerator:
         bundle,
         skip_filter_ids: Optional[Set[str]] = None,
         aliases_by_slot_id: Optional[Dict[str, List[str]]] = None,
-        filters_override: "Optional[List[Any]]" = None,
         regroup_env: Optional[Dict[Any, Expression]] = None,
         dimension_values: Optional[Dict[Any, Expression]] = None,
     ):
-        """``filters_override`` replaces the plan's lowered entries; HAVING renders
-        over the grouped SELECT's ``dimension_values`` (``None``: no HAVING)."""
+        """HAVING renders over the grouped SELECT's ``dimension_values`` (``None``: no HAVING)."""
 
         skip = skip_filter_ids or set()
         slot_by_key: Dict[Any, Any] = {
@@ -7558,11 +7539,7 @@ class SQLGenerator:
         }
         where_parts: List[Expression] = []
         having_parts: List[Expression] = []
-        filters = (
-            _lower_positions(planned_query).filters
-            if filters_override is None else filters_override
-        )
-        for fp in filters:
+        for fp in _lower_positions(planned_query).filters:
             if fp.id in skip:
                 continue
             if fp.phase == Phase.POST:
@@ -7980,15 +7957,18 @@ def _finish_statement(
     exempt: frozenset[str] = frozenset(),
     policy_scoped: bool = False,
     pretty: bool = True,
+    minted: AbstractSet[str] = frozenset(),
 ) -> str:
-    """The one render of a composed statement: text, then identifier fitting, scope validation and the limit check."""
+    """The one render of a composed statement: text, then identifier fitting, scope validation and the limit check;
+    ``minted``: the column names composing it minted."""
     d = _as_dialect(dialect)
     _refuse_unsafe_window_reads(statement)
     _prune_window_layers(statement)
-    rewritten, encoded = d.encode_names(d.rewrite_statement(project_untrusted_hops(statement)), exempt=exempt)
+    rewritten, encoded = d.encode_names(d.rewrite_statement(project_untrusted_hops(statement, minted=minted)), exempt=exempt)
     text = d.fit_emitted(d.masked(rewritten.sql(dialect=d.sqlglot_name, pretty=pretty)), aliases=aliases,
                          exempt=exempt | encoded)
-    maybe_validate_scopes(text.sql, dialect=d.sqlglot_name, allow_rls_correlation=policy_scoped)
+    maybe_validate_scopes(text.sql, dialect=d.sqlglot_name, allow_rls_correlation=policy_scoped,
+                          minted_columns=minted)
     d.assert_fits(text, exempt=exempt)
     return text.sql
 
@@ -8081,7 +8061,7 @@ def _dependency_layers(reads: Dict[str, Set[str]], *, dataset: str) -> List[List
     """Windowed fields by dependency depth (each reads only shallower ones); a cycle raises."""
     depth: Dict[str, int] = {}
 
-    def visit(name: str, path: Tuple[str, ...]) -> int:
+    def visit(name: str, path: KeyPath) -> int:
         if name in path:
             cycle = [*path[path.index(name):], name]
             raise DatasetFieldCycleError(cycle=[(dataset, n) for n in cycle])
@@ -8259,7 +8239,7 @@ def _orderable(field: Optional[DatasetField]) -> bool:
     return field is not None and field.datatype not in (DataType.ARRAY, DataType.OPAQUE)
 
 
-def _prefix_closed(paths: Iterable[Tuple[str, ...]]) -> List[Tuple[str, ...]]:
+def _prefix_closed(paths: Iterable[KeyPath]) -> List[KeyPath]:
     """``paths`` with every prefix, each parent before its children."""
     return list(dict.fromkeys(path[:i] for path in paths for i in range(1, len(path) + 1)))
 
@@ -8280,12 +8260,14 @@ class PlannedStatement(BaseModel):
     kept_stages: Set[str] = Field(default_factory=set)
     #: Datasets whose filters the statement restricts by a correlated subquery.
     associated: Set[str] = Field(default_factory=set)
+    #: The column names composing the statement minted.
+    minted: FrozenSet[str] = frozenset()
 
     def render(self, *, policy_scoped: bool = False) -> str:
         """The statement's one render (``policy_scoped``: a session policy rewrote it)."""
         return _finish_statement(
             self.statement, dialect=self.dialect, aliases=self.aliases, exempt=self.exempt,
-            policy_scoped=policy_scoped,
+            policy_scoped=policy_scoped, minted=self.minted,
         )
 
     def mint_probe(self, *, policy_scoped: bool = False) -> TypeProbe:
@@ -8295,7 +8277,7 @@ class PlannedStatement(BaseModel):
             assert isinstance(tree, exp.Select)
             return _finish_statement(
                 tree, dialect=self.dialect, aliases=self.aliases, exempt=self.exempt, policy_scoped=policy_scoped,
-                pretty=False,
+                pretty=False, minted=self.minted,
             )
 
         return mint_type_probe(self.statement, dialect=_as_dialect(self.dialect), render=render)
@@ -8312,9 +8294,10 @@ def build_planned_statement(
     """Compose a multi-stage DAG (``plan_stages`` output) as one statement, its settings attached;
     spliced stages nothing reaches are pruned. ``type_probe`` bounds it by the dialect's type probe."""
     kept: Set[str] = set()
-    statement = project_untrusted_hops(_build_planned_stages_ast(
-        planned_queries, bundle=bundle, dialect=dialect, kept_stages=kept,
-    ))
+    with collecting_minted() as minted:
+        statement = project_untrusted_hops(_build_planned_stages_ast(
+            planned_queries, bundle=bundle, dialect=dialect, kept_stages=kept,
+        ))
     maybe_check_zoned_reads(statement, datasets=_statement_datasets(planned_queries, bundle=bundle),
                             stamp=_DATASET_STAMP)
     filter_associations = association_datasets(statement)
@@ -8334,7 +8317,7 @@ def build_planned_statement(
     return PlannedStatement(
         statement=statement, dialect=dialect, aliases=list(projection_aliases),
         exempt=_user_authored_exemptions(bundle=bundle, dialect=dialect), kept_stages=kept,
-        associated=filter_associations,
+        associated=filter_associations, minted=frozenset(minted),
     )
 
 
@@ -8521,7 +8504,8 @@ def _build_planned_stages_ast(
     assert root_final is not None
     seeds.update(e.name for e in root_entries)
     shared = share_relations(
-        entries=[*stage_entries, *root_entries], final=root_final, stage_relations=generator._gen_stage_relations,
+        entries=_hops_projected([*stage_entries, *root_entries]), final=project_untrusted_hops(root_final),
+        stage_relations=generator._gen_stage_relations,
     )
     root_final = shared.final
     entries = reachable_cte_entries(
@@ -8569,8 +8553,15 @@ def _build_single_stage_ast(planned: PlannedQuery, *, bundle, dialect: "str | Sq
         top, final = single._split_top_ctes(statement)
     if not top:
         return final
-    shared = share_relations(entries=top, final=final)
+    shared = share_relations(entries=_hops_projected(top), final=project_untrusted_hops(final))
     return assemble_with_chain(entries=shared.entries, final=shared.final)
+
+
+def _hops_projected(entries: List[CteEntry]) -> List[CteEntry]:
+    """``entries`` with every untrusted hop read through its distinct projection, so sharing compares final bodies."""
+    for entry in entries:
+        project_untrusted_hops(entry.query)
+    return entries
 
 
 def _kept_stage_relations(

@@ -5,7 +5,7 @@ import logging
 import os
 import re
 import warnings
-from typing import TYPE_CHECKING, AbstractSet, Annotated, Any, Callable, ClassVar, Mapping, Optional, Sequence, get_args
+from typing import TYPE_CHECKING, AbstractSet, Annotated, Any, Callable, ClassVar, Literal, Mapping, Optional, Sequence, get_args
 
 from pydantic import (
     BaseModel,
@@ -54,8 +54,7 @@ from slayer.core.ossie_content import AIContext, AIContextObject, Dimension, ai_
 from slayer.core.errors import AIContextError, AmbiguousAggregationError, SlayerError, AmbiguousReferenceError, DatasetKeyError, DatasourceFieldError, FieldExpressionError, FieldSqlStatementError, GranularityDefinitionError, RelationshipKeyError, SpellingConflictError, TimeZoneError, UnknownKeyError, VariableError
 from slayer.core.time_zones import check_zone
 from slayer.core.names import (
-    NAME_PATTERN, check_name, folded_collisions, match_name, name_rule_problem,
-    qualified_reference,
+    NAME_PATTERN, check_name, folded_collisions, match_name, qualified_reference,
 )
 from slayer.core.source_names import looks_like_query, ossie_spelling, slayer_spelling
 from slayer.core import vocabulary
@@ -162,11 +161,6 @@ _DUNDER_RUN_RE = re.compile(r"_{2,}")
 def sanitize_dataset_name(name: str) -> str:
     """Collapse runs of 2+ underscores to one (regex handles overlaps; the fallback match key for re-ingest)."""
     return _DUNDER_RUN_RE.sub("_", name)
-
-
-def name_problem(kind: str, name: str) -> str | None:
-    """Why SLayer cannot reference a ``kind`` (dataset, field, metric, relationship) named ``name``; ``None`` if it can."""
-    return name_rule_problem(name, label=f"{kind.capitalize()} name")
 
 
 def is_base_field_sql(sql: str | None) -> bool:
@@ -466,6 +460,8 @@ class DatasetField(DatasetPart):
     _key_flags: tuple[bool, bool] = PrivateAttr(default=(False, False))
     # Runtime-only: the dataset holding this field (its deprecated key flags read that dataset's keys).
     _owner: "_Owner" = PrivateAttr(default_factory=lambda: _Owner(None))
+    # Runtime-only: the role of a field SLayer adds for its own use; ``None`` for a declared field.
+    _role: "FieldRole | None" = PrivateAttr(default=None)
 
     @model_validator(mode="wrap")
     @classmethod
@@ -511,7 +507,7 @@ class DatasetField(DatasetPart):
     @property
     @deprecated("a field's primary_key is deprecated; use the dataset's primary_key", category=None)
     def primary_key(self) -> bool:
-        attribute_used(self, old="primary_key", new="primary_key of its SlayerDataset")
+        attribute_used(self, old="primary_key", new="primary_key", new_owner="SlayerDataset")
         return self._in_primary_key()
 
     def _in_primary_key(self) -> bool:
@@ -521,7 +517,7 @@ class DatasetField(DatasetPart):
     @primary_key.setter
     @deprecated("a field's primary_key is deprecated; use the dataset's primary_key", category=None)
     def primary_key(self, value: bool) -> None:
-        attribute_used(self, old="primary_key", new="primary_key of its SlayerDataset")
+        attribute_used(self, old="primary_key", new="primary_key", new_owner="SlayerDataset")
         owner = self._keyed_by()
         if owner is None:
             self._key_flags = (bool(value), self._key_flags[1])
@@ -533,7 +529,7 @@ class DatasetField(DatasetPart):
     @property
     @deprecated("a field's unique is deprecated; use the dataset's unique_keys", category=None)
     def unique(self) -> bool:
-        attribute_used(self, old="unique", new="unique_keys of its SlayerDataset")
+        attribute_used(self, old="unique", new="unique_keys", new_owner="SlayerDataset")
         owner = self._keyed_by()
         if owner is None:
             return self._key_flags[1]
@@ -542,7 +538,7 @@ class DatasetField(DatasetPart):
     @unique.setter
     @deprecated("a field's unique is deprecated; use the dataset's unique_keys", category=None)
     def unique(self, value: bool) -> None:
-        attribute_used(self, old="unique", new="unique_keys of its SlayerDataset")
+        attribute_used(self, old="unique", new="unique_keys", new_owner="SlayerDataset")
         owner = self._keyed_by()
         if owner is None:
             self._key_flags = (self._key_flags[0], bool(value))
@@ -622,6 +618,17 @@ class DatasetField(DatasetPart):
         out = self.model_copy()
         out._native, out._resolved, out._windowed, out._states_nulls = native, True, windowed, states_nulls
         return out
+
+    def with_role(self, role: "FieldRole") -> "DatasetField":
+        """A copy that is SLayer's own field of ``role``."""
+        out = self.model_copy()
+        out._role = role
+        return out
+
+    @property
+    def role(self) -> "FieldRole | None":
+        """The role of a field SLayer added for its own use; ``None`` for a declared field."""
+        return self._role
 
     def unresolved(self) -> "DatasetField":
         """A copy whose running SQL is resolved again from its forms."""
@@ -794,8 +801,22 @@ class DatasetField(DatasetPart):
         self.datatype = value
 
 
-#: Runtime-only fields reading a source column a metric's ``source.x`` names.
-SOURCE_READER_PREFIX = "__slayer_source_"
+FieldRoleKind = Literal["source", "measure", "row_identity", "list_position", "window"]
+
+
+class FieldRole(BaseModel, frozen=True):
+    """A field SLayer adds for its own use: a reader of a metric's ``source.column`` (``source``), its measure
+    (``measure``), a per-query row number, a list element's position, or a filter's window column."""
+
+    kind: FieldRoleKind
+    #: The source column a reader reads, as written.
+    column: str | None = None
+    quoted: bool = False
+
+
+def declared_columns(dataset: "SlayerDataset") -> set[str]:
+    """Every name ``dataset``'s fields take: their names, and each base field's physical column."""
+    return {n for f in dataset.fields for n in (f.name, *([f.physical_name] if f.is_base else []))}
 
 
 def is_source_qualifier(name: str, *, dataset: "SlayerDataset") -> bool:
@@ -803,36 +824,29 @@ def is_source_qualifier(name: str, *, dataset: "SlayerDataset") -> bool:
     return name.casefold() == "source" and not any(c.name.casefold() == "source" for c in dataset.fields)
 
 
-def source_reader_name(column: str, *, quoted: bool) -> str:
-    """The runtime reader name of ``source.column``; a quoted leaf keeps its quotes."""
-    return f'{SOURCE_READER_PREFIX}"{column}"' if quoted else f"{SOURCE_READER_PREFIX}{column}"
+def reader_base(*, kind: Literal["source", "measure"], column: str, quoted: bool) -> str:
+    """The base a reader's name is minted from; a quoted leaf keeps its quotes."""
+    return f'{kind}_"{column}"' if quoted else f"{kind}_{column}"
 
 
-#: Runtime-only fields reading a source measure an ``AGG(source.x)`` names (never read outside that ``AGG``).
-SOURCE_MEASURE_READER_PREFIX = "__slayer_measure_"
-
-
-def measure_reader_name(reader: str) -> str:
-    """The measure reader paired with source reader ``reader``."""
-    return SOURCE_MEASURE_READER_PREFIX + reader.removeprefix(SOURCE_READER_PREFIX)
-
-
-def read_by_reader(reader: str) -> tuple[str, bool] | None:
-    """``(column, quoted)`` a source or measure reader named ``reader`` reads as written; ``None`` for another
-    field."""
-    prefix = next((p for p in (SOURCE_READER_PREFIX, SOURCE_MEASURE_READER_PREFIX) if reader.startswith(p)), None)
-    if prefix is None:
-        return None
-    written = reader[len(prefix):]
-    quoted = len(written) > 1 and written[0] == written[-1] == '"'
-    return (written[1:-1], True) if quoted else (written, False)
+def role_reader(dataset: "SlayerDataset", role: FieldRole) -> DatasetField | None:
+    """The field of ``dataset`` SLayer added in ``role``."""
+    return next((f for f in dataset.fields if f.role == role), None)
 
 
 def source_reader(dataset: "SlayerDataset", *, qualifier: str, column: str, quoted: bool) -> DatasetField | None:
     """The runtime reader ``qualifier.column`` names on ``dataset`` when ``qualifier`` is the source qualifier."""
     if not is_source_qualifier(qualifier, dataset=dataset):
         return None
-    return dataset.get_field(source_reader_name(column, quoted=quoted), exact=True)
+    return role_reader(dataset, FieldRole(kind="source", column=column, quoted=quoted))
+
+
+def measure_reader(dataset: "SlayerDataset", reader: DatasetField) -> DatasetField | None:
+    """The measure reader paired with source reader ``reader``."""
+    role = reader.role
+    if role is None or role.kind != "source":
+        return None
+    return role_reader(dataset, role.model_copy(update={"kind": "measure"}))
 
 
 def list_operations_hint(field: DatasetField) -> str:
@@ -1745,7 +1759,7 @@ class SlayerDataset(DatasetPart):
     # Runtime-only: a list child's ``(parent dataset, list field)``.
     _list_of: tuple[str, str] | None = PrivateAttr(default=None)
     # Runtime-only: the list children built from this dataset (``relationship_walker.list_child``).
-    _list_children: dict[tuple[str, str | None, str, DataType | None], "SlayerDataset"] = PrivateAttr(
+    _list_children: dict[tuple[str, str | None, str, DataType | None, str], "SlayerDataset"] = PrivateAttr(
         default_factory=dict)
     # Runtime-only: the field and metric names a query extension added.
     _query_local: frozenset[str] = PrivateAttr(default=frozenset())

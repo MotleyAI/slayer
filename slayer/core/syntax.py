@@ -27,7 +27,15 @@ from typing import AbstractSet, Any, Callable, Dict, Iterable, Iterator, List, M
 import pyparsing as pp
 from pydantic import BaseModel, ConfigDict
 
-from slayer.core.direction import normalize_direction
+from slayer.core.direction import (
+    SORT_ITEMS,
+    bare_sort_item,
+    empty_order_by,
+    normalize_direction,
+    order_by_conflict,
+    rank_direction,
+    sort_item_outside_order_by,
+)
 from slayer.core.enums import (
     ALL_TRANSFORMS,
     AMBIGUOUS_WEEKDAY_NAMES,
@@ -36,6 +44,7 @@ from slayer.core.enums import (
     GRANULARITY_NAMES,
     PART_ONLY_WORDS,
     AGG_FUNCTION,
+    RANK_FAMILY_TRANSFORMS,
     SHADOWABLE_PART_CALLS,
     RESERVED_NAMES,
     WEEKDAY_CALLS,
@@ -53,6 +62,7 @@ from slayer.core.errors import (
     SlayerError,
     SlayerSqlParameterError,
     SlayerSqlSyntaxError,
+    TransformArgumentError,
     UnknownFunctionError,
     VariableError,
 )
@@ -348,8 +358,6 @@ def unwindowable_reason(function: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-# The ``__slayer_`` prefix is reserved from user input (P3).
-_RESERVED_EXPR_PREFIX = "__slayer_"
 # Masked ``{name}`` placeholders: the braces become private-use sentinels, so offsets hold.
 _PH_OPEN, _PH_CLOSE = "", ""
 _VAR_NAME = r"(?a:[A-Za-z_]\w*)"
@@ -638,20 +646,11 @@ class _Word:
         self.quoted = quoted
 
 
-def _check_reserved(name: str) -> None:
-    if name.startswith(_RESERVED_EXPR_PREFIX):
-        raise _Problem(
-            f"the identifier {name!r} uses the reserved {_RESERVED_EXPR_PREFIX!r} prefix, which is "
-            f"reserved for SLayer-internal names."
-        )
-
-
 def _bare_word(s: str, loc: int, toks: pp.ParseResults) -> _Word:
     raw = _first(toks)
     name = unicodedata.normalize("NFKC", raw)
     if not name.isidentifier():
         raise pp.ParseException(s, loc, f"{raw!r} is not an identifier")
-    _check_reserved(name)
     return _Word(raw=raw, name=name, quoted=False)
 
 
@@ -660,7 +659,6 @@ def _quoted_word(toks: List[Any]) -> _Word:
     name = raw[1:-1].replace('""', '"')
     if not name:
         raise _Problem('an empty quoted identifier "" names nothing.')
-    _check_reserved(name)
     return _Word(raw=raw, name=name, quoted=True)
 
 
@@ -2495,6 +2493,9 @@ def _metric_refs(node: Any, *, scope: _MetricScope) -> Tuple[set, Optional[str]]
     if isinstance(node, Filtered):
         refs, problem = _metric_refs(node.operand, scope=scope)
         return refs, problem or _inputs_problem([node.condition], reader="FILTER", scope=scope)
+    keys = [i.source if is_sort_item(i) else i for i in order_by_items(node)] if isinstance(node, TransformCall) else []
+    if keys:
+        return _sort_key_refs(keys, scope=scope, declared=declared)
     refs: set = set()
     for child in _metric_children(node):
         found, problem = _metric_refs(child, scope=scope)
@@ -2523,6 +2524,32 @@ def _not_a_metric(name: str, *, scope: _MetricScope) -> str:
         f"'{name}' is not a saved metric.{hint} Reference a saved metric by its bare name, or "
         f"aggregate a field (e.g., 'sum({name})'). For COUNT(*), use 'count(*)'."
     )
+
+
+def _sort_key_refs(keys: List[Any], *, scope: _MetricScope, declared: set[str]) -> Tuple[set, Optional[str]]:
+    """A rank's sort keys' peer metrics and first problem: the first key judged like a positional input."""
+    refs, problem = _metric_refs(keys[0], scope=scope)
+    for key in keys[1:]:
+        if problem is not None:
+            break
+        found, problem = _tie_break_refs(key, scope=scope, declared=declared)
+        refs |= found
+    return refs, problem
+
+
+def _tie_break_refs(node: Any, *, scope: _MetricScope, declared: set[str]) -> Tuple[set, Optional[str]]:
+    """A later rank sort key's peer metrics and first problem: any other name it reads is a field read."""
+    refs: set = set()
+    for leaf in walk_parsed_refs(node):
+        if isinstance(leaf, Ref) and leaf.name in scope.names:
+            refs.add(leaf.name)
+            continue
+        found, problem = (_leaf_metric_refs(leaf, scope=scope, declared=declared) if isinstance(leaf, AggCall)
+                          else (set(), _inputs_problem([leaf], reader="sort key", scope=scope)))
+        if problem is not None:
+            return refs, problem
+        refs |= found
+    return refs, None
 
 
 def _metric_children(node: Any) -> List[Any]:
@@ -2569,7 +2596,7 @@ def walk_parsed_refs(
     of a tree — scope-free name extraction for schema-drift / memory tagging.
 
     ``AggCall`` is yielded whole (args/kwargs/filter opaque); ``TransformCall``
-    descends ``input`` only; a ``Filtered`` term's condition only under ``conditions``;
+    descends its value (a rank's ``order_by=`` sort keys) only; a ``Filtered`` term's condition only under ``conditions``;
     every other composite descends its operands. A shared node is visited once.
     """
     yield from _walk_parsed_refs(parsed, conditions=conditions, seen=set())
@@ -2583,7 +2610,7 @@ def _walk_parsed_refs(parsed: Any, *, conditions: bool, seen: set) -> Iterator[R
         yield parsed
         return
     if isinstance(parsed, TransformCall):
-        children: List[Any] = [parsed.input]
+        children: List[Any] = [i.source if is_sort_item(i) else i for i in order_by_items(parsed)] or [parsed.input]
     elif isinstance(parsed, Filtered):
         children = [parsed.operand, parsed.condition] if conditions else [parsed.operand]
     elif isinstance(parsed, WindowCall):
@@ -2724,7 +2751,7 @@ class _OntoPath:
 
 
 #: A transform argument that binds references; its others are scalars.
-_TRANSFORM_REFERENCE_ARGUMENTS = frozenset({"partition_by"})
+_TRANSFORM_REFERENCE_ARGUMENTS = frozenset({"partition_by", "order_by"})
 #: A keyword whose value is a word, never a reference.
 _WORD_ARGUMENTS = frozenset({"direction"})
 
@@ -3016,6 +3043,10 @@ def _dispatch_call(  # NOSONAR(S3776) — the one call-dispatch ladder (builtin 
         return ScalarCall(name="date_part", args=(Literal(value=part.value), args[0]), written=func_name,
                           written_args=args)
 
+    # A sort item wraps any one value, a transform included; the binder judges where it stands.
+    if func_name.lower() in SORT_ITEMS and len(args) == 1 and not kwargs and not isinstance(
+            args[0], (NamedArg, StarSource)):
+        return AggCall(source=args[0], agg=func_name)
     # Unknown name with an aggregatable first arg → AggCall candidate, validated at binding.
     if args and isinstance(args[0], _AGG_SOURCE_KINDS) and not _contains_agg_or_transform(args[0]):
         return AggCall(source=args[0], agg=func_name, args=args[1:], kwargs=kwargs)
@@ -3242,6 +3273,62 @@ def _named_comparison(item: NamedArg, *, call: str) -> Cmp:
     return Cmp(op="==", left=Ref(name=item.name), right=item.value, single_eq=True)
 
 
+class RankSortKeys(BaseModel):
+    """A rank-family call's sort keys as written: each value and its direction, the first the ranked value."""
+
+    model_config = ConfigDict(frozen=True)
+
+    values: Tuple[Any, ...]
+    descending: Tuple[bool, ...]
+
+
+def is_sort_item(node: Any) -> bool:
+    """``node`` is an ``asc(…)`` / ``desc(…)`` sort item."""
+    return isinstance(node, AggCall) and node.agg.lower() in SORT_ITEMS and not (
+        node.args or node.kwargs or node.filter is not None or node.distinct or node.order)
+
+
+def rank_sort_keys(*, op: str, value: Any, keywords: Sequence[Tuple[str, Any]]) -> RankSortKeys:
+    """A rank-family call's sort keys from its positional ``value`` (``None`` when absent) and keywords."""
+    direction = [v for k, v in keywords if k == "direction"]
+    order_by = [v for k, v in keywords if k == "order_by"]
+    if not order_by:
+        if value is None:
+            raise TransformArgumentError(summary=f"Transform {op!r} requires the value to transform first.")
+        literal = direction[0].value if direction and isinstance(direction[0], Literal) else None
+        resolved = rank_direction(op=op, given=bool(direction), value=literal)
+        return RankSortKeys(values=(value,), descending=(resolved == "desc",))
+    if direction or value is not None:
+        raise order_by_conflict(op=op, positional=value is not None, direction=bool(direction))
+    items = order_by[0] if isinstance(order_by[0], tuple) else (order_by[0],)
+    if not items:
+        raise empty_order_by(op=op)
+    for item in items:
+        if not is_sort_item(item):
+            raise bare_sort_item(op=op, written=canonical_metric_text(item))
+    return RankSortKeys(values=tuple(i.source for i in items), descending=tuple(i.agg.lower() == "desc" for i in items))
+
+
+def order_by_items(call: TransformCall) -> Tuple[Any, ...]:
+    """The ``order_by=`` items of a rank-family call, as written (empty when it has none)."""
+    if call.op not in RANK_FAMILY_TRANSFORMS:
+        return ()
+    named = [*((a.name, a.value) for a in (call.input, *call.args) if isinstance(a, NamedArg)), *call.kwargs]
+    found = [v for k, v in named if k.lower() == "order_by"]
+    if not found:
+        return ()
+    return found[0] if isinstance(found[0], tuple) else (found[0],)
+
+
+def refuse_stray_sort_items(tree: Any) -> None:
+    """Refuse an ``asc(…)`` / ``desc(…)`` anywhere but a rank-family ``order_by=`` item."""
+    nodes = list(walk_parsed(tree))
+    items = {id(i) for n in nodes if isinstance(n, TransformCall) for i in order_by_items(n) if is_sort_item(i)}
+    for node in nodes:
+        if isinstance(node, AggCall) and node.agg.lower() in SORT_ITEMS and id(node) not in items:
+            raise sort_item_outside_order_by(written=canonical_metric_text(node))
+
+
 # Position of the count argument of the date-offset calls.
 _COUNT_ARG = {"date_add": 1, "interval": 0}
 
@@ -3376,8 +3463,8 @@ def _walk_parsed(node: Any, *, seen: set) -> Iterator[Any]:
 
 def unknown_calls(expr: str | ParsedExpr, *, declared: AbstractSet[str],
                   judged: Callable[[AggCall], bool] = lambda _call: True) -> List[str]:
-    """The names, as written, of ``expr``'s calls SLayer does not know: not built in, a library function, a granularity
-    or in ``declared`` (case-folded), and ``judged``; a text the reader refuses for one names it, else none."""
+    """The names, as written, of ``expr``'s calls SLayer does not know: not built in, a library function, a granularity,
+    a sort item or in ``declared`` (case-folded), and ``judged``; a text the reader refuses for one names it, else none."""
     if isinstance(expr, str):
         try:
             expr = parse_expr(expr)
@@ -3388,7 +3475,7 @@ def unknown_calls(expr: str | ParsedExpr, *, declared: AbstractSet[str],
     return list(dict.fromkeys(
         n.agg for n in walk_parsed(expr) if isinstance(n, AggCall) and n.library_error is None
         and normalize_aggregation_name(n.agg) not in BUILTIN_AGGREGATIONS and n.agg.lower() not in GRANULARITY_NAMES
-        and n.agg.casefold() not in declared and judged(n)))
+        and n.agg.lower() not in SORT_ITEMS and n.agg.casefold() not in declared and judged(n)))
 
 
 def unknown_calls_reason(names: Sequence[str]) -> str | None:

@@ -13,7 +13,7 @@ from sqlglot.expressions.core import Expr
 
 from slayer.core.enums import DataType
 from slayer.core.errors import UnknownReferenceError
-from slayer.core.keys import FieldKey
+from slayer.core.keys import KeyPath, FieldKey
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.engine.plan import plan_query
@@ -484,7 +484,7 @@ class TestUnresolvableFieldFailsClosed:
         assert out.this.quoted, out.sql()
 
 
-def _frame(*, node_datasets: dict[tuple[str, ...], str]) -> ScopeFrame:
+def _frame(*, node_datasets: dict[KeyPath, str]) -> ScopeFrame:
     datasets = _datasets(trusted=True)
     alloc = AliasAllocator()
     return ScopeFrame(

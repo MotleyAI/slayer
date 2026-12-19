@@ -75,7 +75,8 @@ def test_view_prefixed_joined_dimension_references_joined_column():
     view = models["orders_overview"]
     # prefix: true → "<cube>_<member>" (Cube prepends the cube name verbatim).
     col = field_of(view, "customers_name")
-    assert col.sql == "customers.name"
+    assert col.expression == "customers.name"
+    assert col.sql is None
 
 
 def test_view_root_measure_carries_underlying_column():

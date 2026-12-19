@@ -30,7 +30,17 @@ def _cases() -> dict[str, SlayerQuery]:
         "dense_rank/desc": _q("dense_rank(sum(sales.amount), direction='desc')", region),
         "ntile/n4": _q("ntile(sum(sales.amount), n=4)", region),
         "percent_rank/plain": _q("percent_rank(sum(sales.amount))", region),
+        "ntile/n4_desc": _q("ntile(sum(sales.amount), n=4, direction='desc')", region),
+        "percent_rank/desc": _q("percent_rank(sum(sales.amount), direction='desc')", region),
         "rank/non_numeric": _q("rank(min(sales.city), direction='asc')", region),
+        "rank/two_keys_partitioned": _q(
+            "rank(order_by=[desc(sum(sales.amount)), asc(sales.city)], partition_by=sales.region)", region_city),
+        **{
+            f"{fn}/two_keys_{first}_{second}": _q(
+                f"{fn}(order_by=[{first}(sum(sales.amount)), {second}(sales.city)]{n})", region_city)
+            for fn, n in [("rank", ""), ("dense_rank", ""), ("ntile", ", n=2"), ("percent_rank", "")]
+            for first, second in [("desc", "asc"), ("asc", "desc")]
+        },
     }
 
 

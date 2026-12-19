@@ -17,6 +17,8 @@ from slayer.core.errors import MaterialisationStageError
 from slayer.core.format import NumberFormat
 from slayer.core.granularity import Granularity
 from slayer.core.keys import (
+    display_token,
+    KeyPath,
     CLOCK_FUNCTIONS,
     is_slot_composite,
     AggregateKey,
@@ -200,15 +202,6 @@ class ProjectionColumn(BaseModel):
     description: Optional[str] = None
 
 
-class SrcFilterRewrite(BaseModel):
-    """A ROW filter whose CTE-local form keeps only its population half (frame bounds dropped)."""
-
-    model_config = ConfigDict(arbitrary_types_allowed=True)
-
-    filter_id: BoundFilterId
-    expression: BoundExpr
-
-
 class RankedGrainMember(BaseModel):
     """A grain member in both coordinate systems; one list so PARTITION BY and the join-back can't drift."""
 
@@ -244,7 +237,7 @@ class SpineFactor(BaseModel):
     upper: datetime
     size: int = Field(ge=1)
     #: The host's path to the spine field.
-    path: Tuple[str, ...] = ()
+    path: KeyPath = ()
 
 
 class MaskEntry(BaseModel):
@@ -341,7 +334,7 @@ class SemiJoinHop(BaseModel):
     quoted: Tuple[Tuple[bool, bool], ...] = ()
     #: Per pair, each side's derived key (``None``: a physical key).
     computed: Tuple[Tuple[Optional[DerivedKey], Optional[DerivedKey]], ...] = ()
-    node_path: Tuple[str, ...]
+    node_path: KeyPath
     #: The declared edge is LEFT (default) rather than INNER — the null-rejection
     #: analysis's input (a declared-INNER hop is never null-extended).
     declared_left: bool = True
@@ -355,7 +348,7 @@ class SemiJoinHop(BaseModel):
 
     @property
     def node_id(self) -> str:
-        return "/".join(self.node_path)
+        return "/".join(map(display_token, self.node_path))
 
     @staticmethod
     def key_args(keys: Sequence[Tuple[DatasetField, DatasetField]]) -> KeyArgs:
@@ -465,7 +458,6 @@ class TrailingWindowProducerKernel(BaseModel):
     bucket_slot_id: SlotId
     #: ROW filters inherited into ``_src`` — frame bounds excluded.
     src_where_filter_ids: List[BoundFilterId] = Field(default_factory=list)
-    src_filter_rewrites: List["SrcFilterRewrite"] = Field(default_factory=list)
     #: Set for a windowed ``first``/``last``: the field ``_src`` ranks by within
     #: the interval (``_w_rank``); the outer picks rank 1 per bucket.
     ranking_time_key: Optional[ValueKey] = None
@@ -743,10 +735,8 @@ class PlannedQuery(BaseModel):
     regroup_attach_plans: List["RegroupAttachPlan"] = Field(default_factory=list)
     combined_expression_slots: List[ValueSlot] = Field(default_factory=list)
     transform_layers: List[TransformLayer] = Field(default_factory=list)
-    # Typed filter conjuncts over hidden slots; the first ``n_date_range_masks``
-    # are synthesized date-range bounds.
+    # Typed filter conjuncts over hidden slots.
     masks: List[MaskEntry] = Field(default_factory=list)
-    n_date_range_masks: int = Field(default=0, ge=0)
     projection: List[SlotId] = Field(default_factory=list)
     #: ``projection``'s columns with their per-column metadata; derived bare when a plan is built without them.
     columns: List[ProjectionColumn] = Field(default_factory=list)

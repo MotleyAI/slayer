@@ -1,0 +1,43 @@
+version: 0.3.0.dev0
+dataset:
+  name: users
+  source: bigquery-public-data.thelook_ecommerce.users
+  fields:
+  - name: id
+    expression:
+      sql: id
+    datatype: Integer
+  - name: age
+    expression:
+      sql: age
+    datatype: Integer
+  - name: gender
+    expression:
+      sql: gender
+    datatype: String
+  - name: country
+    expression:
+      sql: country
+    datatype: String
+  - name: city
+    expression:
+      sql: city
+    datatype: String
+  - name: traffic_source
+    expression:
+      sql: traffic_source
+    datatype: String
+  - name: created_at
+    expression:
+      sql: created_at
+    datatype: DateTime
+  primary_key:
+  - id
+  nonportable_extensions:
+  - vendor_name: SLAYER
+    data:
+      version: 4
+      entity: users
+      fingerprint: 57fa2c98bd975ee9ed965d7bd07dcc19e2698a7135062b30f7acc0a9976f6b8d
+      kind: dataset
+      default_time_dimension: created_at
