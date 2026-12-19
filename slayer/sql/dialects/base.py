@@ -505,7 +505,8 @@ def cast_target(type_text: str, *, dialect: "SqlDialect") -> exp.DataType:
     sqlglot_name = dialect.sqlglot_name
     parts = cast_type_parts(type_text)
     if parts.array_rank > 1:
-        raise ValueError(f"CAST to {type_text} cannot be expressed on {sqlglot_name}: there is no array of arrays.")
+        raise ValueError(f"CAST to {type_text} cannot be expressed on {dialect.database_name}: there is no array of "
+                         "arrays.")
     readings = [r for r in (_read_type(type_text, readers=(reader,)) for reader in (sqlglot_name, "postgres")) if r]
     built = next((r for r in readings if _keeps_author_parts(parts, r) and dialect.cast_type_supported(r)),
                  readings[0] if readings else None)
@@ -513,7 +514,7 @@ def cast_target(type_text: str, *, dialect: "SqlDialect") -> exp.DataType:
         built = dialect.author_cast_type(built, parts=parts)
     if (built is None or built.this == exp.DataType.Type.USERDEFINED or not dialect.cast_type_supported(built)
             or not _keeps_author_parts(parts, built) or not dialect.cast_type_renders(built)):
-        raise ValueError(f"CAST to {type_text} cannot be expressed on {sqlglot_name}.")
+        raise ValueError(f"CAST to {type_text} cannot be expressed on {dialect.database_name}.")
     if not parts.sizes and built.this in DECIMAL_CAST_TYPES:
         built.set("expressions", [])  # a reader's default precision is not the author's
     return built
@@ -712,8 +713,10 @@ def _build_covar_decomposition(
     var_fn_samp: str,
     var_fn_pop: str,
     stddev_fn: str,
+    input_type: Optional[exp.DataType] = None,
 ) -> Expression:
-    """corr / covar via ``cov(x, y) = (Var(x+y) - Var(x) - Var(y)) / 2`` for dialects without them.
+    """corr / covar via ``cov(x, y) = (Var(x+y) - Var(x) - Var(y)) / 2`` for dialects without them; each statistic's
+    input cast to ``input_type`` when given.
 
     Each leg is NULL-guarded by the other; ``exp.Anonymous`` calls dodge sqlglot's
     MySQL VAR_SAMP → VARIANCE (= VAR_POP) rewrite.
@@ -729,8 +732,9 @@ def _build_covar_decomposition(
     x_guarded = _guarded(col_expr, other_expr)
     y_guarded = _guarded(other_expr, col_expr)
 
-    def _call(fn: str, *args: Expression) -> exp.Anonymous:
-        return exp.Anonymous(this=fn, expressions=[a.copy() for a in args])
+    def _call(fn: str, arg: Expression) -> exp.Anonymous:
+        value = arg.copy() if input_type is None else exp.Cast(this=arg.copy(), to=input_type.copy())
+        return exp.Anonymous(this=fn, expressions=[value])
 
     xy_sum = exp.Add(this=x_guarded.copy(), expression=y_guarded.copy())
     covar = exp.Div(
@@ -1094,6 +1098,9 @@ class SqlDialect(BaseModel):
     correlated_subqueries_gated: bool = False
     # A semi-join into a joined relation, correlated by key equalities alone, runs as the outer keys ``IN`` its keys.
     joined_membership: bool = False
+    #: Whether a semi-join's spine projects the outer row's keys; else it projects a constant and each first-level hop
+    #: correlates in its ``ON`` (an engine rejecting an outer reference inside a derived table).
+    spine_carries_outer_keys: ClassVar[bool] = True
 
     # Whether setting the statement timeout depends on the server profile (probed only then).
     timeout_reads_profile: bool = False
@@ -1863,10 +1870,10 @@ class SqlDialect(BaseModel):
 
     def regex_text(
         self, pattern: RegexPattern, *, case_insensitive: bool = False, capture: Optional[int] = None,
-        wrap: bool = False, anchored: bool = False,
+        wrap: bool = False, spanning: bool = False,
     ) -> Expression:
         return lit(emit_regex(pattern, self._flavour(), case_insensitive=case_insensitive, capture=capture,
-                              wrap=wrap, anchored=anchored))
+                              wrap=wrap, spanning=spanning))
 
     def replacement_text(self, replacement: RegexReplacement) -> Expression:
         return lit(emit_replacement(replacement, self._flavour()))

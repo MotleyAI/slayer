@@ -67,7 +67,7 @@ from slayer.core.models import (
 from slayer.core.query import QueryDimension, QueryMetric, SlayerQuery, TimeDimension
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.ir.source_bundle import ResolvedSourceBundle
-from slayer.sql.dialects import get_dialect
+from slayer.sql.dialects import dialect_for_ds_type, get_dialect
 from slayer.sql.generator import SQLGenerator
 from slayer.sql.naming import AliasAllocator
 from slayer.sql.render.aggregates import (
@@ -89,6 +89,7 @@ from slayer.sql.render.value_expr import (
 from slayer.sql.scope import ScopeFrame
 from slayer.storage.yaml_storage import YAMLStorage
 from slayer.storage.sqlite_conn import transaction
+from tests._ossie_gate import TIER1, sqlglot_name
 
 
 # ===========================================================================
@@ -1841,11 +1842,7 @@ class TestNewlyAdmittedScalars:
             render_scalar_call(name=name, args=args, dialect=dialect)
 
     @pytest.mark.parametrize("name", NEW)
-    @pytest.mark.parametrize(
-        "dialect",
-        ["sqlite", "postgres", "duckdb", "mysql", "clickhouse",
-         "tsql", "bigquery", "snowflake"],
-    )
+    @pytest.mark.parametrize("dialect", TIER1)
     def test_every_tier1_dialect_emits_and_keeps_every_argument(
         self, name, dialect,
     ) -> None:
@@ -1854,8 +1851,8 @@ class TestNewlyAdmittedScalars:
         argc = 2 if name == "substring" else 1
         args = [exp.column(f"c{i}") for i in range(argc)]
         out = render_scalar_call(
-            name=name, args=args, dialect=get_dialect(dialect),
-        ).sql(dialect=dialect)
+            name=name, args=args, dialect=dialect_for_ds_type(dialect),
+        ).sql(dialect=sqlglot_name(dialect))
         for i in range(argc):
             assert f"c{i}" in out, f"{name} dropped c{i} on {dialect}: {out}"
 

@@ -50,6 +50,7 @@ from slayer.sql.reserved_keywords import (
 )
 
 from tests._engine_helpers import _engine_generate
+from tests._ossie_gate import TIER1, sqlglot_name
 from tests._reserved_alias_probe import keyword_universe, unquoted_alias_failures
 
 
@@ -79,21 +80,17 @@ async def _gen(
 
 
 def _assert_parses(sql: str, dialect: str = "postgres") -> None:
-    stmts = sqlglot.parse(sql, dialect=dialect)
+    stmts = sqlglot.parse(sql, dialect=sqlglot_name(dialect))
     assert stmts, f"expected 1 parseable statement:\n{sql}"
     assert len(stmts) == 1, f"expected 1 parseable statement:\n{sql}"
 
 
-# Dialects whose byte-level emission we assert (Tier-1). Each has a quote char.
-_QUOTE_CHAR = {
-    "postgres": '"', "sqlite": '"', "duckdb": '"', "snowflake": '"',
-    "clickhouse": '"', "mysql": "`", "bigquery": "`", "tsql": "[",
-}
-_EMIT_DIALECTS = list(_QUOTE_CHAR)
+# Dialects whose byte-level emission we assert.
+_EMIT_DIALECTS = TIER1
 
 
 def _q(name: str, dialect: str) -> str:
-    return sqlglot.exp.Identifier(this=name, quoted=True).sql(dialect=dialect)
+    return sqlglot.exp.Identifier(this=name, quoted=True).sql(dialect=sqlglot_name(dialect))
 
 
 def _grant_dataset(*, with_relationship: bool = False, extra_cols=()) -> SlayerDataset:

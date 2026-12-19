@@ -80,6 +80,11 @@ DIALECT_RESERVED_KEYWORDS: dict[str, frozenset[str]] = {
         "_geostd8", "_greek", "_hebrew", "_hp8", "_keybcs2", "_koi8r", "_koi8u", "_latin1", "_latin2",
         "_latin5", "_latin7", "_macce", "_macroman", "_sjis", "_swe7", "_tis620", "_ucs2", "_ujis",
         "_utf16", "_utf16le", "_utf32", "_utf8", "_utf8mb3", "_utf8mb4",
+        # MariaDB renders as ``mysql``; these it alone reserves.
+        "delete_domain_id", "do_domain_ids", "ignore_domain_ids", "master_demote_to_replica",
+        "master_demote_to_slave", "page_checksum", "parse_vcol_expr", "portion", "ref_system_id",
+        "sql_after_gtids", "sql_before_gtids", "stats_auto_recalc", "stats_persistent", "stats_sample_pages",
+        "vector",
     }),
     "tsql": frozenset({
         "add", "backup", "begin", "by", "cascade", "commit", "contains", "continue", "convert", "current",
