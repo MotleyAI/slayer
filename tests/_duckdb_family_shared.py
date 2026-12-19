@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Callable, Iterable, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
@@ -89,7 +90,7 @@ from tests._dev2217_fixtures import DS as WIDE_TABLE_DS
 from tests._dev2457_fixtures import server_statements as window_statements, window_datasets
 from tests._dev2457_matrix import CASE_IDS as WINDOW_CASE_IDS, CASES as WINDOW_CASES, WindowCase, check_case
 from tests._dev2677_fixtures import SCENARIOS as ORDER_SCENARIOS, Shape, ordered_rows, retail_engine, run_shape
-from tests._dotted_schema import DottedSchemaChecks, seed_statements as dotted_statements
+from tests._dotted_schema import DOTTED, DottedSchemaChecks, Seed, seed_statements as dotted_statements
 from tests._duckdb_family import FamilyProvider, family_storage, insert
 from tests._exact_decimal_fixtures import big_dataset, check_decimal_scenarios, decimal_statements
 from tests._list_mixed_numbers import check_mixed_numbers, mixed_numbers_dataset, mixed_numbers_statements
@@ -483,11 +484,17 @@ class RepeatedOrderChecks:
 # --------------------------------------------------------------------------- #
 # A schema whose name holds a dot (spec: database/client-contract, models/table-names)
 # --------------------------------------------------------------------------- #
+#: Unique per run: MotherDuck lists the schemas of every database its account attaches, other runs' included.
+_DOTTED_SEED = Seed(schema_name=f"{DOTTED}_{uuid.uuid4().hex[:8]}")
+
+
 class DottedSchemaFamilyChecks(DottedSchemaChecks):
+    seed = _DOTTED_SEED
+
     @pytest.fixture(scope="class")
     def dotted_ds(self, family: FamilyProvider) -> DatasourceConfig:
         alone = family.alone("dotted")  # ``--all-schemas`` reads the whole database
-        alone.run("dotted", dotted_statements())
+        alone.run("dotted", dotted_statements(schema=_DOTTED_SEED.quoted))
         return alone.datasource("dotted", name="dotted")
 
 
