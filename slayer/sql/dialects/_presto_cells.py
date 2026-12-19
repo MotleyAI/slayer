@@ -21,10 +21,14 @@ _FLOATS = frozenset({"real", "double"})
 
 
 def _split_top(text: str) -> list[str]:
-    """``text`` split on commas outside parentheses."""
-    parts, depth, start = [], 0, 0
+    """``text`` split on commas outside parentheses and double-quoted names."""
+    parts, depth, start, quoted = [], 0, 0, False
     for i, char in enumerate(text):
-        if char == "(":
+        if char == '"':
+            quoted = not quoted
+        elif quoted:
+            continue
+        elif char == "(":
             depth += 1
         elif char == ")":
             depth -= 1

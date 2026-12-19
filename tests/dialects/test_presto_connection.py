@@ -197,3 +197,7 @@ class TestCurrentCatalog:
 def test_a_quoted_row_field_keeps_its_name() -> None:
     assert _reader('row("event time" timestamp,"a""b" bigint)')('[ "2024-01-01 10:00:00.000", 2 ]') == {
         "event time": datetime(2024, 1, 1, 10), 'a"b': 2}
+
+
+def test_a_quoted_row_field_may_hold_commas_and_parentheses() -> None:
+    assert _reader('row("a,b" bigint,"c(d" date)')('[ 1, "2024-01-02" ]') == {"a,b": 1, "c(d": date(2024, 1, 2)}
