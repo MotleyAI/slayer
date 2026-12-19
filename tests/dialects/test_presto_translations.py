@@ -333,5 +333,7 @@ async def test_the_page_number_never_takes_an_output_name() -> None:
     sql = await _engine_generate(query=SlayerQuery.model_validate(body), dataset=first, extra_datasets=rest,
                                  dialect="presto")
     outer = _tree(sql)
-    names = [s.alias_or_name for s in outer.find(exp.Subquery).this.expressions]
+    numbered = outer.find(exp.Subquery)
+    assert numbered is not None, sql
+    names = [s.alias_or_name for s in numbered.this.expressions]
     assert len(names) == len(set(names)), sql

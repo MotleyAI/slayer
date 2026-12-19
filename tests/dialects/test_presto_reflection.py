@@ -82,8 +82,9 @@ class TestTableComment:
 
     def test_any_other_failure_raises(self) -> None:
         connection = _Connection(error=DatabaseError("SELECT", {}, Exception("Access Denied")))
+        dialect = PrestoDialect()
         with pytest.raises(DatabaseError):
-            PrestoDialect().reflect_table_comment(connection=connection, inspector=None, location=_ORDERS)
+            dialect.reflect_table_comment(connection=connection, inspector=None, location=_ORDERS)
 
 
 def test_views_are_listed_as_views() -> None:
@@ -92,7 +93,8 @@ def test_views_are_listed_as_views() -> None:
         connection=connection, inspector=None, location=SchemaLocation(name="sales.v1", catalog="memory"))
     assert (listing.tables, listing.views) == (["orders"], ["orders_v"])
     (sent,) = connection.sent
-    assert '"memory".information_schema.tables' in sent and "'sales.v1'" in sent
+    assert '"memory".information_schema.tables' in sent
+    assert "'sales.v1'" in sent
 
 
 class _CommentlessInspector:
@@ -108,7 +110,8 @@ def test_column_comments_come_from_the_catalog() -> None:
         connection=connection, inspector=_CommentlessInspector(), table="orders", schema="shop", catalog="hive")}
     assert (columns["amount"].comment, columns["id"].comment) == ("Order amount", None)
     (sent,) = connection.sent
-    assert "comment" in sent.lower() and "hive.information_schema.columns" in sent.replace('"', "").lower()
+    assert "comment" in sent.lower()
+    assert "hive.information_schema.columns" in sent.replace('"', "").lower()
 
 
 @pytest.mark.parametrize("hook", [
