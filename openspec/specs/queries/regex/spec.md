@@ -23,7 +23,7 @@ The only flag SHALL be the literal `'i'` (case-insensitive); without it matching
 
 #### Scenario: Case-sensitive by default
 
-- **WHEN** a filter is `regexp_like(status, '^paid$')` over rows holding `'paid'` and `'PAID'` on MySQL with a case-insensitive collation
+- **WHEN** a filter is `regexp_like(status, '^paid$')` over rows holding `'paid'` and `'PAID'` on MySQL and on MariaDB, each with a case-insensitive collation
 - **THEN** it keeps `'paid'` only; with the `'i'` flag it keeps both
 
 #### Scenario: Extract a group, NULL on no match
