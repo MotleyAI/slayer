@@ -12,15 +12,15 @@ In a memory's text, a markdown link SHALL be an inline link `[label](destination
 - **THEN** only `orders.amount` is read as an entity link, `#margin` as an in-text anchor, and the rest as no entity link
 
 ### Requirement: Entity links are stored as canonical ids
-When a memory is saved, on every surface, each entity link's destination SHALL be resolved as a `linked_entities` entry is, `help:` destinations and their anchors against the surface's help catalog, and SHALL be stored as its canonical id: `<ds>`, `<ds>.<dataset>`, `<ds>.<dataset>.<leaf>`, `memory:<id>` or `help:<topic>`, followed by the given `#<anchor>` when it has one. Only the destination SHALL change: the label, a link title, angle brackets around the destination and every other character of the text SHALL be stored as given. An anchor SHALL name a section of the memory or help topic it follows, and an in-text anchor a section of the memory being saved. A destination that does not resolve, resolves ambiguously or names an unknown anchor SHALL refuse the save, on every surface, with a typed error naming the link, and the candidates when it is ambiguous. `memory:help.<topic>` SHALL be stored as `help:<topic>` with the deprecation warning a `linked_entities` entry gets. The response SHALL list each destination it rewrote with its canonical id.
+When a memory is saved, on every surface, each entity link's destination SHALL be resolved as a `linked_entities` entry is, `help:` destinations and their anchors against the surface's help catalog, and SHALL be stored as its canonical id: `<ds>`, `<ds>.<dataset>`, `<ds>.<dataset>.<leaf>`, `memory:<id>` or `help:<topic>`, followed by the given `#<anchor>` when it has one. Only the destination SHALL change: the label, a link title, angle brackets around the destination and every other character of the text SHALL be stored as given. An anchor SHALL follow only a memory or help-topic destination and name one of its sections, and an in-text anchor a section of the memory being saved. A destination that does not resolve, resolves ambiguously or names an unknown anchor SHALL refuse the save, on every surface, with a typed error naming the link, and the candidates when it is ambiguous. `memory:help.<topic>` SHALL be stored as `help:<topic>` with the deprecation warning a `linked_entities` entry gets. The response SHALL list each destination it rewrote with its canonical id.
 
 #### Scenario: A short form is stored canonical
 - **WHEN** a memory with the text `Use [amount](orders.amount) for revenue.` is saved through MCP, REST, the CLI and the Python client, on datasource `shop`
 - **THEN** each stores the text `Use [amount](shop.orders.amount) for revenue.`, and each response lists `orders.amount` as rewritten to `shop.orders.amount`
 
 #### Scenario: Every destination form is rewritten in place
-- **WHEN** a memory is saved whose text holds `[a](<orders.amount> "the total")`, a reference definition `[t]: orders.amount`, `[a](orders.amount#notes)` and `[a](memory:help.time)`
-- **THEN** the stored text differs from the given text only in the destinations, which read `<shop.orders.amount>`, `shop.orders.amount`, `shop.orders.amount#notes` and `help:time`, and a deprecation warning names `help:time`
+- **WHEN** a memory is saved whose text holds `[a](<orders.amount> "the total")`, a reference definition `[t]: orders.amount` and `[a](memory:help.time)`
+- **THEN** the stored text differs from the given text only in the destinations, which read `<shop.orders.amount>`, `shop.orders.amount` and `help:time`, and a deprecation warning names `help:time`
 
 #### Scenario: A bad link refuses the save everywhere
 - **WHEN** a memory whose text links `orders.amout` is saved through MCP, REST, the CLI and the Python client
@@ -31,7 +31,7 @@ When a memory is saved, on every surface, each entity link's destination SHALL b
 - **THEN** the save fails with an error naming `shop.orders` and `crm.orders`
 
 #### Scenario: An unknown anchor is refused
-- **WHEN** a memory links `memory:notes#nowhere` and memory `notes` has no section `nowhere`, and another links `[below](#nowhere)` to a heading it does not have
+- **WHEN** a memory links `memory:notes#nowhere` and memory `notes` has no section `nowhere`, and another links `[below](#nowhere)` to a heading it does not have, and a third links `orders.amount#notes`, a field
 - **THEN** each save fails with a typed error naming the link
 
 ### Requirement: A memory's entities are its tags and its links

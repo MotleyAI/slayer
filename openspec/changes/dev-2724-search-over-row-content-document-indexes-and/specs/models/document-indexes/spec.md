@@ -39,4 +39,4 @@ No tool, endpoint, command or client method SHALL accept a document index, and n
 
 #### Scenario: An indexed dataset looks unchanged to agents
 - **WHEN** dataset `playbooks` carries a document index and is inspected in full, summarised and searched, through MCP and REST
-- **THEN** no response mentions the document index, and no query reads `playbooks`' rows
+- **THEN** no response mentions the document index, and every response and every query run is the same as for `playbooks` without a document index
