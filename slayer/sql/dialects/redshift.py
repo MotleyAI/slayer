@@ -17,8 +17,13 @@ from slayer.core.errors import UnsupportedDriverError
 from slayer.sql import connection_policy
 from slayer.sql.dialects.base import (
     SET_TRANSACTION_READ_ONLY,
-    TIER2_LIBRARY,
-    TIER2_NATIVE_FUNCTIONS,
+    PORTABLE_LIBRARY,
+    TextFn,
+    anon,
+    as_text,
+    case,
+    lit,
+    text_try_cast,
     IdentifierFolding,
     NativeFn,
     ReadOnlyEngineArgs,
@@ -29,8 +34,17 @@ from slayer.sql.dialects.base import (
 )
 from slayer.sql.dialects.connection import refusal, require, unverified_tls, url_flag, url_option
 from slayer.sql.dialects.drivers import refuse_unsupported_driver
+from slayer.core.json_path import JsonPath
+from slayer.core.regex_pattern import RegexPattern, RegexReplacement
+from slayer.sql.dialects.patterns import PYTHON, REDSHIFT_PCRE, RegexFlavour, emit_regex, emit_replacement
 from slayer.sql.dialects.postgres import PG_SYSTEM_SCHEMA_PREFIXES, PG_SYSTEM_SCHEMAS, describe_pg_cursor_column
 from slayer.sql.dialects.schema_names import persisted_schema_location
+from slayer.sql.dialects.sqlite import (
+    python_regexp_count,
+    python_regexp_extract,
+    python_regexp_like,
+    python_regexp_replace,
+)
 from slayer.sql.dialects.reflection import (
     CatalogConnection,
     ObjectListing,
@@ -81,21 +95,40 @@ def _run(dbapi_connection: Any, sql: str) -> None:
         cursor.close()
 
 
+def _compute_node_log(node: Expression) -> Expression:
+    """``LOG(b, x)`` as compute nodes run it: ``LOG(x)`` for base 10, else ``LN(x) / LN(b)``."""
+    if not isinstance(node, exp.Log) or node.args.get("expression") is None:
+        return node
+    base, value = node.this, node.expression
+    if isinstance(base, exp.Literal) and not base.is_string and float(base.this) == 10:
+        return anon("LOG", value)
+    return exp.Div(this=anon("LN", value), expression=anon("LN", base))
+
+
 class RedshiftDialect(SqlDialect):
     enforces_unique_keys: ClassVar[bool] = False
     sqlglot_name: str = "redshift"
     database_name: ClassVar[str] = "Redshift"
     system_schemas: ClassVar[frozenset[str]] = PG_SYSTEM_SCHEMAS
     system_schema_prefixes: ClassVar[tuple[str, ...]] = PG_SYSTEM_SCHEMA_PREFIXES
-    library_functions: ClassVar[frozenset[str]] = TIER2_LIBRARY
-    native_functions: ClassVar[frozenset[NativeFn]] = TIER2_NATIVE_FUNCTIONS
+    library_functions: ClassVar[frozenset[str]] = PORTABLE_LIBRARY
+    native_functions: ClassVar[frozenset[NativeFn]] = frozenset({
+        "REPEAT", "LPAD", "RPAD", "REVERSE", "CHR", "ASCII", "SPLIT_PART", "PI", "CBRT", "GREATEST", "LEAST",
+    })
+    time_of_day_parts: ClassVar[bool] = True
+    json_db_types: ClassVar[frozenset[str]] = frozenset({"SUPER"})
+    # The ``p`` match parameter reads patterns as PCRE.
+    regex_flavour: ClassVar[RegexFlavour | None] = REDSHIFT_PCRE
+    # A backslash already escapes in LIKE; an ESCAPE clause needs the leader-node ``like_escape`` for a column pattern.
+    like_escape_clause: ClassVar[bool] = False
     ilike_native: ClassVar[bool] = True
     vendor_cast_types: ClassVar[frozenset[DType]] = frozenset({exp.DataType.Type.MONEY})
     ds_type_aliases: frozenset[str] = frozenset({"redshift"})
     identifier_folding: ClassVar[IdentifierFolding] = "lower"
     sa_backend_names: frozenset[str] = frozenset({"redshift"})
     explain_prefix: str | None = "EXPLAIN"
-    log10_native: bool = True
+    # LOG(x) is base 10; neither LOG10 nor the two-argument LOG runs on compute nodes.
+    log10_native: bool = False
     log2_native: bool = False
     max_identifier_bytes: int | None = 127
     approx_count_distinct_native: bool = True
@@ -137,6 +170,101 @@ class RedshiftDialect(SqlDialect):
             materialized_views=materialized,
         )
 
+    # --- library ------------------------------------------------------------------------------------------------
+
+    def build_text_call(self, fn: TextFn, args: tuple[Expression, ...]) -> Expression:
+        """``concat_ws`` by prefixing each non-NULL argument with the separator and dropping the first one."""
+        if fn != "concat_ws":
+            return super().build_text_call(fn, args)
+        separator, values = args[0], args[1:]
+        joined: Expression = lit("")
+        for value in values:
+            piece = exp.Coalesce(this=exp.DPipe(this=separator.copy(), expression=as_text(value)), expressions=[lit("")])
+            joined = exp.DPipe(this=joined, expression=piece)
+        start = exp.Add(this=anon("LEN", separator), expression=lit(1))
+        return case((exp.Is(this=separator.copy(), expression=exp.Null()), exp.Null()),
+                    default=exp.Substring(this=joined, start=start))
+
+    def build_try_cast(self, value: Expression, to: exp.DataType) -> Expression:
+        return text_try_cast(value, to)
+
+    def rewrite_target_ast(self, tree: Expression) -> Expression:
+        return tree.transform(_compute_node_log)
+
+    def build_split_part(self, value: Expression, delimiter: Expression, index: int) -> Expression:
+        """A negative ``index`` counts fields of the reversed value, which ``SPLIT_PART`` does not."""
+        if index >= 0:
+            return super().build_split_part(value, delimiter, index)
+        field = self.native("SPLIT_PART", anon("REVERSE", value), anon("REVERSE", delimiter), lit(-index))
+        return anon("REVERSE", field)
+
+    def build_round(
+        self, value: Expression, digits: Expression, *, floating: bool, integer: bool = False,
+    ) -> Expression | None:
+        """A DOUBLE takes the exact-tie form: Redshift's own overflows past 1E306 and at large digits."""
+        return self.exact_tie_round(value, digits) if floating else None
+
+    def _pcre(self, pattern: RegexPattern, case_insensitive: bool) -> Expression:
+        return self.regex_text(pattern, case_insensitive=case_insensitive)
+
+    @staticmethod
+    def _regex_parameters(*, extract: bool = False) -> Expression:
+        """``p``: PCRE (flags travel inline); ``e``: the first group."""
+        return lit(("e" if extract else "") + "p")
+
+    @staticmethod
+    def _on_empty(value: Expression, *, empty: Any, other: Expression) -> Expression:
+        """``other``, except over ``''``, where no Redshift regex function matches: ``empty``, the plan-time result."""
+        when_empty = exp.Null() if empty is None else exp.convert(empty)
+        return case((exp.EQ(this=anon("OCTET_LENGTH", value), expression=lit(0)), when_empty), default=other)
+
+    @staticmethod
+    def _python(pattern: RegexPattern) -> str:
+        return emit_regex(pattern, PYTHON)
+
+    def build_regexp_like(self, value: Expression, pattern: RegexPattern, case_insensitive: bool) -> Expression:
+        found = anon("REGEXP_INSTR", value, self._pcre(pattern, case_insensitive), lit(1), lit(1), lit(0),
+                     self._regex_parameters())
+        empty = bool(python_regexp_like("", self._python(pattern), ""))
+        return self._on_empty(value, empty=empty, other=exp.GT(this=found, expression=lit(0)))
+
+    def build_regexp_extract(
+        self, value: Expression, pattern: RegexPattern, group: int, case_insensitive: bool,
+    ) -> Expression:
+        found = anon("REGEXP_SUBSTR", value, self._pcre(pattern, case_insensitive), lit(1), lit(1),
+                     self._regex_parameters(extract=group > 0))
+        matched = self.build_regexp_like(value, pattern, case_insensitive)
+        return self._on_empty(value, empty=python_regexp_extract("", self._python(pattern), group),
+                              other=case((matched, exp.Coalesce(this=found, expressions=[lit("")]))))
+
+    def build_regexp_replace(
+        self, value: Expression, pattern: RegexPattern, replacement: RegexReplacement, case_insensitive: bool,
+    ) -> Expression:
+        replaced = anon("REGEXP_REPLACE", value, self._pcre(pattern, case_insensitive),
+                        self.replacement_text(replacement), lit(1), self._regex_parameters())
+        empty = python_regexp_replace("", self._python(pattern), emit_replacement(replacement, PYTHON), "")
+        return self._on_empty(value, empty=empty, other=replaced)
+
+    def build_regexp_count(self, value: Expression, pattern: RegexPattern, case_insensitive: bool) -> Expression:
+        count = anon("REGEXP_COUNT", value, self._pcre(pattern, case_insensitive), lit(1), self._regex_parameters())
+        return self._on_empty(value, empty=python_regexp_count("", self._python(pattern), ""), other=count)
+
+    def build_json_value(self, value: Expression, path: JsonPath, native: bool) -> Expression:
+        """A ``SUPER`` column by PartiQL navigation; JSON text has no navigable form here."""
+        if not native:
+            self.refuse("json_value")
+        found: Expression = value.copy()
+        while isinstance(found, exp.Cast):  # navigation reads the column itself, never a cast of it
+            found = found.this
+        for step in path.steps:
+            found = (exp.Bracket(this=found, expressions=[lit(step)]) if isinstance(step, int)
+                     else exp.Dot(this=found, expression=exp.to_identifier(str(step), quoted=True)))
+        kind = anon("JSON_TYPEOF", found)
+        return case(
+            (exp.EQ(this=kind, expression=lit("string")), exp.Cast(this=found.copy(), to=exp.DataType.build("VARCHAR"))),
+            (exp.In(this=kind.copy(), expressions=[lit("number"), lit("boolean")]), anon("JSON_SERIALIZE", found)),
+        )
+
     # --- connection ---------------------------------------------------------------------------------------------
 
     def check_connection_fields(self, datasource: DatasourceConfig) -> list[str]:
@@ -144,12 +272,6 @@ class RedshiftDialect(SqlDialect):
         warnings = super().check_connection_fields(datasource)
         if datasource.connection_string:
             url = make_url(self.driver_facts(datasource.type).pin_default_driver(datasource.connection_string))
-            if url.get_backend_name() != _BACKEND:
-                raise UnsupportedDriverError(
-                    datasource_name=datasource.name, ds_type=datasource.type, driver=url.drivername,
-                    reason="only the redshift backend of sqlalchemy-redshift connects to Redshift",
-                    hint=f"use a {_SCHEME}:// URL",
-                )
             refuse_unsupported_driver(datasource, url, dialect=self)
             weakened = _weakened_tls(url)
             if weakened is not None:
@@ -169,6 +291,12 @@ class RedshiftDialect(SqlDialect):
         """The connect limit in the driver's own argument; TLS stays at the driver's ``verify-full`` default.
         ``redshift_connector`` prepares unnamed statements: its named ones collide after a failed statement."""
         url = make_url(connection_string)
+        if url.get_backend_name() != _BACKEND:
+            raise UnsupportedDriverError(
+                datasource_name=datasource.name, ds_type=datasource.type, driver=url.drivername,
+                reason="only the redshift backend of sqlalchemy-redshift connects to Redshift",
+                hint=f"use a {_SCHEME}:// URL",
+            )
         limit = self.connect_limit(datasource)
         assert limit is not None
         driver = url.get_driver_name()

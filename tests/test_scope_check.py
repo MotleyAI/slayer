@@ -539,6 +539,16 @@ class TestClickHouseArrayJoin:
         assert [(leak.kind, leak.reference) for leak in result.leaks] == [("unbound_table", "s.value")]
 
 
+class TestRedshiftSuperNavigation:
+    def test_navigation_into_a_bound_sources_column_is_closed(self) -> None:
+        sql = 'SELECT JSON_TYPEOF(docs.payload."s") AS t FROM docs AS docs'
+        assert check_scope_closed(sql, dialect="redshift").closed is True
+
+    def test_a_three_part_name_off_an_unbound_source_is_a_leak(self) -> None:
+        result = check_scope_closed('SELECT other.payload."s" AS t FROM docs AS docs', dialect="redshift")
+        assert [leak.kind for leak in result.leaks] == ["unbound_table"]
+
+
 SQL_QUOTED_QUALIFIER = 'WITH _keys AS (SELECT 1 AS "k") SELECT "_keys"."k" FROM _keys'
 
 

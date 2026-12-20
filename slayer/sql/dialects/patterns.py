@@ -50,6 +50,8 @@ class RegexFlavour(BaseModel):
     replacement_ampersand: bool = False
     #: Whether a case-sensitive pattern clears ``i`` inline (``(?s-i)``), so a case-insensitive collation never decides.
     clears_case: bool = False
+    #: Whether the pattern clears ``m`` inline, where ``^`` otherwise also matches after each newline.
+    clears_multiline: bool = False
 
 
 POSTGRES = RegexFlavour(inline_flags=False)
@@ -57,6 +59,8 @@ RE2 = RegexFlavour()
 JAVA = RegexFlavour(end_anchor="\\z", group_ref="dollar")
 ICU = RegexFlavour(end_anchor="\\z", group_ref="dollar")
 PCRE = RegexFlavour(end_anchor="\\z", clears_case=True)
+#: Redshift's PCRE (``p``) matches ``^`` at every line start.
+REDSHIFT_PCRE = RegexFlavour(end_anchor="\\z", clears_case=True, clears_multiline=True)
 POSIX = RegexFlavour(inline_flags=False)
 PYTHON = RegexFlavour(inline_flags=False, end_anchor="\\Z")
 
@@ -142,8 +146,8 @@ def emit_regex(
     if spanning:
         body = f"^.*?(?:{body}).*{flavour.end_anchor}"
     if flavour.inline_flags:
-        sensitive = "(?s-i)" if flavour.clears_case else "(?s)"
-        body = ("(?si)" if case_insensitive else sensitive) + body
+        cleared = ("" if case_insensitive or not flavour.clears_case else "i") + ("m" if flavour.clears_multiline else "")
+        body = f"(?s{'i' if case_insensitive else ''}{'-' + cleared if cleared else ''})" + body
     return body
 
 

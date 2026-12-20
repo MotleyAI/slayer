@@ -36,6 +36,8 @@ FIELDS: dict[str, dict[str, Any]] = {
     "presto": dict(type="presto", host="presto.example", port=8080, username="u", catalog="hive", schema_name="default"),
     "spark": dict(type="spark", host="spark.example", port=10000, username="u", schema_name="default"),
     "motherduck": dict(type="motherduck", region="eu-central-1", password="md-tok/en@1", database="sales"),
+    "redshift": dict(type="redshift", host="wg.example.eu-central-1.redshift-serverless.amazonaws.com",
+                     database="dev", username="u", password="p"),
 }
 
 #: The fewest fields each Tier-2 type saves with: no namespace, so generated SQL is what a bare type gives.
@@ -46,6 +48,7 @@ _MINIMUM: dict[str, tuple[str, ...]] = {
     "presto": ("host", "username"),
     "spark": ("host", "username"),
     "motherduck": ("region", "password", "database"),
+    "redshift": ("host", "database", "username", "password"),
 }
 
 

@@ -192,11 +192,21 @@ def _leak_kind(scope: Scope, col: exp.Column, *, columns: "_Columns", allow_rls_
     source = _resolve_source(scope=scope, qualifier=qualifier)
     if source is None:
         source = _resolve_correlated(scope=scope, qualifier=qualifier)
+    if source is None and _navigates_a_column(scope, col):
+        return None
     if source is None:
         return None if allow_rls_correlation and qualifier == _RLS_SRC else "unbound_table"
     if isinstance(source, Scope) and not columns.projects(source, col.name):
         return "unprojected_column"
     return None
+
+
+def _navigates_a_column(scope: Scope, col: exp.Column) -> bool:
+    """Whether ``col`` reads into a column of a bound source (``alias.column.key``, Redshift ``SUPER``): its leading
+    part is that source, not a schema."""
+    owner = col.db
+    return bool(owner) and (_resolve_source(scope=scope, qualifier=owner) is not None
+                            or _resolve_correlated(scope=scope, qualifier=owner) is not None)
 
 
 def _array_joined(col: exp.Column, qualifier: str) -> bool:
