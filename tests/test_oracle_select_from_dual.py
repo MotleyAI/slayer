@@ -73,4 +73,5 @@ async def test_a_semi_join_querys_placeholder_reads_dual() -> None:
     assert placeholders, sql
     for select in placeholders:
         source = select.args.get("from_")
-        assert source is not None and source.this.name == "dual", sql
+        assert source is not None, sql
+        assert source.this.name == "dual", sql
