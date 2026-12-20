@@ -1,11 +1,11 @@
 ## 1. Tests (pr-tests)
 
-- [ ] 1.1 Unit tests of the `core.syntax` portable-spelling writer for every form in design.md › Decisions 5 and 9 (literal, signed, subtracted, chained, scaled — both factor orders, literal and non-literal factor —, parenthesised intervals; `::` casts to one-word, parameterised, multi-word and array types, cast chains); verify they fail before the implementation
-- [ ] 1.2 Nesting tests: `(a + b)::date + INTERVAL '1 day'`, `x::date::text + INTERVAL '1 day' + INTERVAL '2 hours'`, a cast inside a scaled factor, an interval inside a `CAST` operand, inside `FILTER (WHERE …)`, `CASE` and a call argument (design.md › Decision 4)
-- [ ] 1.3 Boundary-byte tests per design.md › Decision 11, plus `{var}` placeholders and unparseable text returned unchanged
-- [ ] 1.4 Align `tests/test_dev2394_portable_sql_unit.py` exactly as design.md › Decision 9 states (user-approved)
-- [ ] 1.5 Remove `MODE_B_TOKENIZE_VIOLATIONS` and its uses from `tests/test_dev2172_one_mode_b_reader.py`; verify `test_sql_tokenizers_read_only_dialect_sql` fails while `core/portable_sql.py` still tokenises
-- [ ] 1.6 End-to-end tests for the two new scenarios (semantic-model-documents "A scaled or parenthesised INTERVAL is stored as DATEADD"; expression-grammar "A :: cast to a multi-word or array type is written as CAST") through the dataset-tool save path on DuckDB / SQLite, beside the existing ones in `tests/test_dev2394_portable_writer.py`
+- [x] 1.1 Unit tests of the `core.syntax` portable-spelling writer for every form in design.md › Decisions 5 and 9 (literal, signed, subtracted, chained, scaled — both factor orders, literal and non-literal factor —, parenthesised intervals; `::` casts to one-word, parameterised, multi-word and array types, cast chains); verify they fail before the implementation
+- [x] 1.2 Nesting tests: `(a + b)::date + INTERVAL '1 day'`, `x::date::text + INTERVAL '1 day' + INTERVAL '2 hours'`, a cast inside a scaled factor, an interval inside a `CAST` operand, inside `FILTER (WHERE …)`, `CASE` and a call argument (design.md › Decision 4)
+- [x] 1.3 Boundary-byte tests per design.md › Decision 11, plus `{var}` placeholders and unparseable text returned unchanged
+- [x] 1.4 Align `tests/test_dev2394_portable_sql_unit.py` exactly as design.md › Decision 9 states (user-approved)
+- [x] 1.5 Remove `MODE_B_TOKENIZE_VIOLATIONS` and its uses from `tests/test_dev2172_one_mode_b_reader.py`; verify `test_sql_tokenizers_read_only_dialect_sql` fails while `core/portable_sql.py` still tokenises
+- [x] 1.6 End-to-end tests for the two new scenarios (semantic-model-documents "A scaled or parenthesised INTERVAL is stored as DATEADD"; expression-grammar "A :: cast to a multi-word or array type is written as CAST") through the dataset-tool save path on DuckDB / SQLite, beside the existing ones in `tests/test_dev2394_portable_writer.py`
 
 ## 2. Implementation (pr-implement)
 
