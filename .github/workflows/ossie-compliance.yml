@@ -41,8 +41,16 @@ jobs:
       fail-fast: false
       matrix:
         engine: [postgres, mysql, mariadb, clickhouse, tsql, trino, snowflake, bigquery]
+        # Oracle runs every suite once per release, against one declared state per cell.
+        include:
+          - engine: oracle
+            oracle-release: "18"
+          - engine: oracle
+            oracle-release: "21"
+          - engine: oracle
+            oracle-release: "23"
     concurrency:
-      group: ${{ format('ossie-gate-{0}-{1}', matrix.engine, github.run_id) }}
+      group: ${{ format('ossie-gate-{0}{1}-{2}', matrix.engine, matrix.oracle-release, github.run_id) }}
       cancel-in-progress: false
       queue: max
     steps:
@@ -59,11 +67,12 @@ jobs:
           gcp-project-id: ${{ secrets.GCP_PROJECT_ID }}
           gcp-sa-key-b64: ${{ secrets.GCP_SA_KEY_B64 }}
 
-      - name: Run the compliance gate on ${{ matrix.engine }}
-        timeout-minutes: 30
+      - name: Run the compliance gate on ${{ matrix.engine }} ${{ matrix.oracle-release }}
+        timeout-minutes: 60
         env:
           # A named engine that cannot start fails rather than skips.
           SLAYER_GATE_ENGINES: ${{ matrix.engine }}
+          SLAYER_GATE_ORACLE_RELEASE: ${{ matrix.oracle-release }}
           SLAYER_SNOWFLAKE_CONNECTION: slayer_test
         run: poetry run pytest tests/integration/test_integration_ossie_gate.py -v -rs -m integration --timeout=600
 

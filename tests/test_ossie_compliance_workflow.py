@@ -89,14 +89,16 @@ def _server_combos() -> list[dict[str, Any]]:
     """The server job's matrix combinations, ``include`` applied as GitHub applies it."""
     matrix = _workflow()["jobs"]["server"]["strategy"]["matrix"]
     axes = {k: v for k, v in matrix.items() if k not in ("include", "exclude")}
-    out = [dict(zip(axes, values)) for values in product(*axes.values())]
+    original = [dict(zip(axes, values)) for values in product(*axes.values())]
+    added: list[dict[str, Any]] = []
     for extra in matrix.get("include", []):
-        hits = [c for c in out if all(c[k] == v for k, v in extra.items() if k in axes)]
+        # Only the original combinations take an entry; one matching none is a combination of its own.
+        hits = [c for c in original if all(c[k] == v for k, v in extra.items() if k in axes)]
         for combo in hits:
             combo.update(extra)
         if not hits:
-            out.append(dict(extra))
-    return out
+            added.append(dict(extra))
+    return original + added
 
 
 def _gate_env(combo: dict[str, Any]) -> dict[str, str]:

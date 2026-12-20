@@ -6,7 +6,7 @@ description: >-
 
 inputs:
   engine:
-    description: postgres, mysql, mariadb, clickhouse, tsql, trino, snowflake or bigquery.
+    description: postgres, mysql, mariadb, clickhouse, tsql, trino, snowflake, bigquery or oracle.
     required: true
   python-version:
     description: Python version to set up.
@@ -49,7 +49,7 @@ runs:
         install-args: ${{ inputs.install-args }}
 
     - name: Verify the testcontainers extra is importable
-      if: contains(fromJSON('["mysql", "mariadb", "clickhouse", "tsql", "trino"]'), inputs.engine)
+      if: contains(fromJSON('["mysql", "mariadb", "clickhouse", "tsql", "trino", "oracle"]'), inputs.engine)
       shell: bash
       # A missing extra fails here rather than skipping the suite.
       env:
