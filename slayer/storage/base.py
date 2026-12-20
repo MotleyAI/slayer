@@ -74,6 +74,7 @@ from slayer.core.models import (
     DatasetField,
     DatasetRelationship,
     SlayerDataset,
+    checked_document_index,
     case_collisions,
     name_collision_warnings,
     is_base_field_sql,
@@ -82,7 +83,7 @@ from slayer.core.models import (
 )
 from slayer.core.query import JoinedRelation, SlayerQuery, check_joined_population, mode_a_texts
 from slayer.core.semantic_model import OSSIE_VERSION, ModelScopedMetric, SemanticModelDocument, ossie_validity_errors
-from slayer.core.syntax import parse_expr, text_references
+from slayer.core.syntax import entity_segments, parse_expr, text_references
 from slayer.core.vocabulary import Spellings, bridge_renamed_hooks, method_twin
 from slayer.core.warnings import (
     SlayerUnreadConnectionFieldWarning,
@@ -896,6 +897,31 @@ def _repointed_key_field(*, old: DatasetField | None, new: DatasetField | None) 
     return not new.is_base or new.physical_name != old.physical_name
 
 
+def _catalog_entity(canonical: str) -> bool:
+    """Whether ``canonical`` is a prefixed id the store does not hold (``help:<topic>``): not ``memory:``, not dotted."""
+    head = canonical.partition(".")[0]
+    return ":" in head and not canonical.startswith(_MEMORY_PREFIX)
+
+
+def _with_document_index(dataset: SlayerDataset, *, stored: SlayerDataset | None) -> SlayerDataset:
+    """``dataset`` keeping ``stored``'s document index when it was given none, checked by ``checked_document_index``."""
+    if "document_index" not in dataset.model_fields_set and stored is not None and stored.document_index is not None:
+        dataset = dataset.model_copy(update={"document_index": stored.document_index})
+    return checked_document_index(dataset)
+
+
+def _without_repointed_enforced_keys(dataset: SlayerDataset, *, stored: SlayerDataset | None) -> SlayerDataset:
+    """``dataset`` without the enforced keys a changed source, or a re-pointed key field, leaves describing
+    ``stored``."""
+    if not dataset.enforced_keys or stored is None:
+        return dataset
+    if (stored.ossie_source(), stored.source_queries) != (dataset.ossie_source(), dataset.source_queries):
+        return dataset.model_copy(update={"enforced_keys": []})
+    kept = [key for key in dataset.enforced_keys if not any(
+        _repointed_key_field(old=stored.get_field(name), new=dataset.get_field(name)) for name in key)]
+    return dataset if kept == dataset.enforced_keys else dataset.model_copy(update={"enforced_keys": kept})
+
+
 #: The 1.x methods and hooks a custom backend may still override, by their 2.0 names.
 HOOK_RENAMES = {
     "get_model": "get_dataset", "save_model": "save_dataset", "delete_model": "delete_dataset",
@@ -1203,6 +1229,7 @@ WRITE_OPERATIONS = (
     "edit_semantic_model", "delete_semantic_model", "save_ontology_text", "edit_ontology", "delete_ontology",
     "save_ontology_mapping_text", "edit_ontology_mapping", "delete_ontology_mapping", "save_memory", "delete_memory",
     "strip_dangling_entities_from_memories", "save_embedding", "save_embeddings", "delete_embeddings_for_canonical",
+    "replace_embeddings",
     "_save_dataset_impl", "_delete_dataset_row", "_save_datasource_impl", "_delete_datasource_row",
     "_set_datasource_priority_raw", "_save_memory_row", "_delete_memory_row", "_next_memory_seq",
     "_save_semantic_model_text_impl", "_delete_semantic_model_row", "_patch_semantic_model_text",
@@ -1431,29 +1458,26 @@ class StorageBackend(ABC):
                                   failures: DocumentLoadFailures | None) -> SlayerDataset:
         """``dataset`` in its stored spellings, checked by ``validate_for_save``."""
         check_whole(dataset)
+        stored = await self._stored_copy(dataset)
+        dataset = _with_document_index(dataset, stored=stored)
         dataset = with_portable_sql(with_canonical_spellings(dataset)[0])
         datasource = await self.get_datasource(dataset.data_source) if dataset.data_source else None
         if datasource is not None and not dataset.source_queries:
             dataset = with_converted_sql(dataset, ds_type=datasource.type)
-        dataset = await self._without_repointed_enforced_keys(dataset)
+        dataset = _without_repointed_enforced_keys(dataset, stored=stored)
         await self.validate_for_save(dataset, failures=failures)
         warn_library_shadows(dataset)
         return dataset
 
-    async def _without_repointed_enforced_keys(self, dataset: SlayerDataset) -> SlayerDataset:
-        """``dataset`` without the enforced keys a changed source, or a re-pointed key field, leaves describing the old."""
-        if not dataset.enforced_keys:
-            return dataset
-        stored = None
-        with contextlib.suppress(Exception):
-            stored = await self.get_dataset(dataset.name, data_source=dataset.data_source)
-        if stored is None:
-            return dataset
-        if (stored.ossie_source(), stored.source_queries) != (dataset.ossie_source(), dataset.source_queries):
-            return dataset.model_copy(update={"enforced_keys": []})
-        kept = [key for key in dataset.enforced_keys if not any(
-            _repointed_key_field(old=stored.get_field(name), new=dataset.get_field(name)) for name in key)]
-        return dataset if kept == dataset.enforced_keys else dataset.model_copy(update={"enforced_keys": kept})
+    async def _stored_copy(self, dataset: SlayerDataset) -> SlayerDataset | None:
+        """The stored copy a save of ``dataset`` replaces, when the save reads it (no document index given, or
+        enforced keys): the form it was read as, else read; a failed read raises."""
+        if "document_index" in dataset.model_fields_set and not dataset.enforced_keys:
+            return None
+        base = dataset._read_as
+        if base is not None and (base.name, base.data_source) == (dataset.name, dataset.data_source):
+            return base
+        return await self.get_dataset(dataset.name, data_source=dataset.data_source)
 
     async def _owner_of(self, name: str, *, data_source: str) -> str | None:
         """The one owner lookup: the model holding dataset ``name`` (a 2.0 standalone one: its datasource model, on a
@@ -1468,7 +1492,8 @@ class StorageBackend(ABC):
         """Write a document dataset's SLayer content as ``SLAYER`` entries, leaving its document's Ossie core as it is
         but for a field's label and extended metadata, which only core holds."""
         check_whole(dataset)
-        dataset = await self._without_repointed_enforced_keys(dataset)
+        stored = await self._stored_copy(dataset)
+        dataset = _without_repointed_enforced_keys(_with_document_index(dataset, stored=stored), stored=stored)
         check_enforced_keys(dataset)
         owner = await self._owner_of(dataset.name, data_source=dataset.data_source)
         if owner is None:
@@ -2113,6 +2138,14 @@ class StorageBackend(ABC):
         await self._save_semantic_model_text_impl(data_source=data_source, name=name, text=text)
         return [d.name for d in doc.datasets]
 
+    async def _check_document_indexes(self, *, data_source: str, name: str, text: str) -> None:
+        """Refuse ``text`` when a dataset's document index names a field the dataset lacks or has no id."""
+        try:
+            decomposed = await self._decomposed_document(data_source=data_source, name=name, text=text)
+        except Exception:  # noqa: BLE001 — a text that does not decompose is refused by the checks that read it
+            return
+        _check_decomposed_indexes(decomposed)
+
     async def _check_document_sources(self, doc: SemanticModelDocument, *, data_source: str) -> None:
         """Refuse a dataset source of ``doc`` that ``data_source``'s dialect reads as neither a name nor a query."""
         datasource = await self.get_datasource(data_source)
@@ -2125,6 +2158,8 @@ class StorageBackend(ABC):
             decomposed = await self._decomposed_document(data_source=data_source, name=name, text=text)
         except Exception:  # noqa: BLE001 — as build_index reads it
             decomposed = None
+        if decomposed is not None:
+            _check_decomposed_indexes(decomposed)
         await self._guard_dependents(change=change, data_source=data_source, changed=lambda scope: scope.with_document(
             name, None) if decomposed is None else scope.with_document(name, decomposed.datasets, decomposed.metrics))
 
@@ -2207,6 +2242,8 @@ class StorageBackend(ABC):
             return
         self._check_model_name(name)
         await self._check_document_sources(SemanticModelDocument.model_validate(document), data_source=data_source)
+        await self._check_document_indexes(data_source=data_source, name=name,
+                                           text=yaml.safe_dump(document, sort_keys=False, allow_unicode=True))
         await self._check_document_namespace(name=name, data_source=data_source,
                                              datasets=[str(d["name"]) for d in document["datasets"]],
                                              metrics=[str(m["name"]) for m in document.get("metrics") or []])
@@ -4027,6 +4064,10 @@ class StorageBackend(ABC):
         await self._save_memory_row(memory)
         return memory
 
+    async def withheld_link_destinations(self, memory_id: str) -> frozenset[str]:  # NOSONAR(S7503) — async hook a view overrides
+        """The link destinations of stored memory ``memory_id`` this store withholds from its reader; none by default."""
+        return frozenset()
+
     async def get_memory(self, memory_id: str) -> Memory:
         row = await self._get_memory_row(memory_id)
         if row is None:
@@ -4039,9 +4080,40 @@ class StorageBackend(ABC):
         return [m.id for m in memories] + [e.name for e in errors]
 
     async def load_memories(self, *, entities: list[str] | None = None) -> Loaded[Memory]:
-        """The memories ``list_memories`` returns, and the ones that failed to load."""
+        """The memories ``list_memories`` returns, and the ones that failed to load; a memory matched by ``entities``
+        only through its links is kept when one of them names a live entity, so a link to a deleted entity matches
+        nothing (a ``help:`` topic is a surface's, not the store's, and always counts as live)."""
         with one_upgrade_pass():
-            return await self._list_memories_rows(entities=entities)
+            rows, failed = await self._list_memories_rows(entities=entities)
+        if entities is None:
+            return rows, failed
+        wanted = set(entities)
+        live = {e for e in wanted if _catalog_entity(e) or await self.live_entity(e) is not None}
+        return [m for m in rows if wanted & set(m.entities) or live & set(m.link_entities)], failed
+
+    async def live_entity(self, canonical: str) -> tuple[str, str | None] | None:
+        """The kind and description of the ``<ds>[.<dataset>[.<leaf>]]`` or ``memory:<id>`` entity ``canonical``
+        names in this store; ``None`` when it names none. Looked up, never resolved."""
+        if canonical.startswith(_MEMORY_PREFIX):
+            row = await self._get_memory_row(canonical[len(_MEMORY_PREFIX):])
+            return None if row is None else ("memory", row.description)
+        segments = list(entity_segments(canonical) or ())
+        if not segments or len(segments) > 3 or segments[0] not in await self.list_datasources():
+            return None
+        ds, rest = segments[0], segments[1:]
+        if not rest:
+            config = await self.get_datasource(ds)
+            return "datasource", config.description if config is not None else None
+        dataset = await self.get_dataset_or_builtin(rest[0], data_source=ds)
+        if dataset is None:
+            return None
+        if len(rest) == 1:
+            return "dataset", dataset.description
+        for kind, member in (("field", dataset.get_field(rest[1])), ("metric", dataset.get_metric(rest[1])),
+                             ("aggregation", dataset.get_aggregation(rest[1]))):
+            if member is not None:
+                return kind, member.description
+        return None
 
     async def list_memories(
         self, *, entities: list[str] | None = None, failures: DocumentLoadFailures | None = None,
@@ -4171,6 +4243,18 @@ class StorageBackend(ABC):
         for row in rows:
             await self.save_embedding(row)
 
+    async def get_embeddings_under(self, *, canonical_id: str, embedding_model_name: str) -> dict[str, Embedding]:
+        """The ``embedding_model_name`` rows of ``canonical_id`` and of its sections (``<canonical_id>#…``)."""
+        return {r.canonical_id: r for r in await self.list_embeddings(embedding_model_name=embedding_model_name)
+                if r.canonical_id == canonical_id or r.canonical_id.startswith(f"{canonical_id}#")}
+
+    async def replace_embeddings(self, *, rows: list[Embedding], delete: list[str]) -> None:
+        """Delete the rows of the ``delete`` canonical ids under every model, then persist ``rows``; callers pass every
+        row to keep under a deleted ``memory:<id>`` (default: deleting it cascades to its sections)."""
+        for canonical_id in delete:
+            await self.delete_embeddings_for_canonical(canonical_id_prefix=canonical_id)
+        await self.save_embeddings(rows)
+
     async def get_embeddings_for_canonical_ids(
         self,
         *,
@@ -4234,6 +4318,12 @@ def resolve_storage(path: str, *, read_only: bool = False) -> StorageBackend:
     from slayer.storage.yaml_storage import YAMLStorage  # ALLOW(import-not-top): circular — backend modules import from this module
 
     return YAMLStorage(base_dir=path, read_only=read_only)
+
+
+def _check_decomposed_indexes(decomposed: Decomposition) -> None:
+    """Refuse a document one of whose datasets has a document index naming a field it lacks or no id."""
+    for dataset in decomposed.datasets:
+        checked_document_index(dataset)
 
 
 def _check_joined_populations(dataset: SlayerDataset, *, peers: Mapping[str, SlayerDataset]) -> None:

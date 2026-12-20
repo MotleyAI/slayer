@@ -50,6 +50,8 @@ from slayer.core.models import (
     dropped_keys,
     keys_without,
     checked_ai_context,
+    refuse_document_index_data,
+    refuse_document_index_input,
 )
 from slayer.core.format import encode_json, encode_text, read_parameters
 from slayer.core.ossie_conformance import NATIVE_OSSIE, STATEMENT_OSSIE, read_conformance
@@ -1210,6 +1212,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
                     "Use 'query' alone to create from a query, or provide table details without 'query'."
                 )
             try:
+                refuse_document_index_data({"nonportable_extensions": nonportable_extensions}, dataset=name)
                 # Accept a single SlayerQuery dict or a list of stage dicts.
                 if isinstance(query, list):
                     parsed_query = [query_list_entry(q) for q in query]
@@ -1255,7 +1258,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             semantic_model=semantic_model,
         ), **given_source}
         try:
-            dataset = SlayerDataset.model_validate(data)
+            dataset = refuse_document_index_input(SlayerDataset.model_validate(data))
         except (ValidationError, SlayerError) as exc:
             return f"Invalid dataset '{name}': {exc}"
         existed = (
@@ -2417,14 +2420,16 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
 
     @tool(title="Save memory", hints=hints(read_only=False, destructive=True, idempotent=False, open_world=False))
     async def save_memory(
-        learning: Annotated[str, Field(description="The note text; required, non-empty.")],
+        learning: Annotated[str, Field(description=(
+            "The note text; required, non-empty. Markdown links such as [amount](orders.amount), "
+            "[setup](memory:notes#setup) or [time](help:time) link entities and are stored canonical."))],
         linked_entities: Annotated[Any, Field(
             description=(
                 "A list of entity references (resolved to <datasource>.<dataset>[.<leaf>]; memory:<id> "
                 "links another memory), or a query object whose entities are extracted and which is "
-                "stored as an example query."
+                "stored as an example query. May be omitted when the learning links an entity."
             ),
-        )],
+        )] = None,
         id: Annotated[str | None, Field(  # noqa: A002 — MCP arg name
             description=(
                 'Stable memory id such as "kb.policy.42" (no : / ? # or whitespace); an existing id '

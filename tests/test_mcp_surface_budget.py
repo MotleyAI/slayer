@@ -412,7 +412,7 @@ def test_no_example_groups_by_an_id() -> None:
 
 def test_intro_time_deep_dive_line_drops_gaps() -> None:
     intro = next(t.learning for t in load_help_topics() if t.id == "help.intro")
-    line = re.search(r"^- `help:time`.*?(?=^- |\Z)", intro, re.M | re.S)
+    line = re.search(r"^- \[help:time\]\(help:time\).*?(?=^- |\Z)", intro, re.M | re.S)
     assert line is not None
     assert "gaps" not in line.group(0)
 
