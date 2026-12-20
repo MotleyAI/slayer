@@ -296,7 +296,8 @@ class TestLogLowering:
     @pytest.mark.parametrize("dialect", TIER1)
     async def test_one_argument_log_is_base_ten(self, dialect: str) -> None:
         sql = " ".join((await emit_lib(lib_query("log(lib.x)"), dialect=dialect)).upper().split())
-        assert "LOG10(" in sql or "LOG(10, " in sql, sql
+        base_ten = ("LOG(CASE",) if dialect == "redshift" else ("LOG10(", "LOG(10, ")  # Redshift: LOG(x) is base 10
+        assert any(form in sql for form in base_ten), sql
         assert "LN(" not in sql, sql
 
     async def test_bigquery_log2_takes_the_base_argument(self) -> None:

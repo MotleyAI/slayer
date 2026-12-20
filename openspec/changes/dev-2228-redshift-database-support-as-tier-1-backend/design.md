@@ -116,6 +116,10 @@ Codex finding folded in):
     resolves names. With it off, Redshift also lower-cases quoted result aliases (`"orders.Revenue"` comes back as
     `orders.revenue`), so result columns map to their keys without reading the database's labels' case; a live test
     with mixed-case dataset and field names proves the keys. (default)
+39. `json_value` over JSON text refused on Redshift; `SUPER` columns only (user) — `SUPER` navigation applies to a
+    column or alias only (not `JSON_PARSE(…)`), the correlated-subquery workaround is refused, and
+    `JSON_EXTRACT_PATH_TEXT` keeps string escapes, renormalizes numbers and cannot tell strings from objects. A
+    derived table parsing the column is a possible follow-up.
 
 ### Emission shape for lists
 

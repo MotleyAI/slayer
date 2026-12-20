@@ -57,31 +57,32 @@
 
 ## 2. Dependencies
 
-- [ ] 2.1 `pyproject.toml`: extra `redshift = ["sqlalchemy-redshift", "redshift-connector"]` (`>=1.0.0`, `>=2.2`),
+- [x] 2.1 `pyproject.toml`: extra `redshift = ["sqlalchemy-redshift", "redshift-connector"]` (`>=1.0.0`, `>=2.2`),
   in `all`; `sqlalchemy = ">=2.0.45,<2.1"`; `poetry lock`. Verify: `poetry install -E redshift` and importing both
   drivers succeed.
 
 ## 3. Connection
 
-- [ ] 3.1 `RedshiftDialect` driver facts: `url_scheme = "redshift+redshift_connector"`, `install_extra = "redshift"`,
+- [x] 3.1 `RedshiftDialect` driver facts: `url_scheme = "redshift+redshift_connector"`, `install_extra = "redshift"`,
   `extra_drivers`, `supported_drivers = {redshift_connector, psycopg2}`, refusal of a non-`redshift` URL backend.
   Verify: 1.3's driver tests pass.
-- [ ] 3.2 Typed fields: `connection_fields`, `check_connection_fields`, `build_connection_url`, `build_engine`
+- [x] 3.2 Typed fields: `connection_fields`, `check_connection_fields`, `build_connection_url`, `build_engine`
   passing `connect_limit()`. Verify: 1.3's field tests pass.
-- [ ] 3.3 TLS: `verify-full` always, weakening URLs refused with `unverified_tls`. Verify: 1.3's TLS tests pass.
+- [x] 3.3 TLS: `verify-full` always, weakening URLs refused with `unverified_tls`. Verify: 1.3's TLS tests pass.
 
 ## 4. Session
 
-- [ ] 4.1 `transaction_mode = "dialect_autocommit"`; session `statement_timeout`, not best effort. Verify: 1.4's
+- [x] 4.1 `transaction_mode = "dialect_autocommit"`; session `statement_timeout`, not best effort. Verify: 1.4's
   timeout tests pass.
-- [ ] 4.2 Read-only at session level on both drivers. Verify: 1.4's read-only tests and the live read-only checks
+- [x] 4.2 Read-only at session level on both drivers. Verify: 1.4's read-only tests and the live read-only checks
   pass.
 
 ## 5. Dialect parity
 
 - [ ] 5.1 Widen `library_functions` / `native_functions` to what Redshift computes exactly, each verified by the live
   `check_library`; `TRY_CAST` native; `CORR` / `COVAR_*` through the base's variance emission; `CONCAT_WS` translated
-  exactly or refused. Verify: 1.6 and the live library check pass.
+  exactly or refused; `json_value` (and the JSON arrows / `json_extract*`) over text refused (decision 39). Verify: 1.6
+  and the live library check pass.
 - [ ] 5.2 Time zones (`convert_zone`, `instant_literal`) and every other Tier-1 enumeration (time of day, time
   points, date functions, regex, windows, distinct / percentiles): an override wherever the live suite shows one is
   needed. Verify: the Tier-1 matrices and the live suite pass on Redshift.

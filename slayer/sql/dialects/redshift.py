@@ -19,6 +19,7 @@ from slayer.sql.dialects.base import (
     SET_TRANSACTION_READ_ONLY,
     PORTABLE_LIBRARY,
     TextFn,
+    TrimFn,
     anon,
     as_text,
     case,
@@ -34,6 +35,7 @@ from slayer.sql.dialects.base import (
 )
 from slayer.sql.dialects.connection import refusal, require, unverified_tls, url_flag, url_option
 from slayer.sql.dialects.drivers import refuse_unsupported_driver
+from slayer.core.enums import DatePart
 from slayer.core.json_path import JsonPath
 from slayer.core.regex_pattern import RegexPattern, RegexReplacement
 from slayer.sql.dialects.patterns import PYTHON, REDSHIFT_PCRE, RegexFlavour, emit_regex, emit_replacement
@@ -187,6 +189,30 @@ class RedshiftDialect(SqlDialect):
 
     def build_try_cast(self, value: Expression, to: exp.DataType) -> Expression:
         return text_try_cast(value, to)
+
+    def trim_spaces(self, fn: TrimFn, s: Expression) -> Expression:
+        """The bare form strips every whitespace character."""
+        return anon("BTRIM" if fn == "trim" else fn.upper(), s, lit(" "))
+
+    #: ``MILLISECOND`` is the millisecond within the second, truncated; ``MICROSECOND`` only the digits past it.
+    _SUBSECOND_FIELD: ClassVar[tuple[str, int]] = ("MILLISECOND", 1)
+
+    def _date_part(self, part: DatePart, expr: Expression) -> Expression:
+        """The ISO weekday from ``DOW`` (Sunday 0): Redshift has no ``ISODOW``."""
+        if part is not DatePart.DAY_OF_WEEK:
+            return super()._date_part(part, expr)
+        dow = exp.Extract(this=exp.var("DOW"), expression=expr)
+        iso = exp.Add(this=exp.Mod(this=exp.Paren(this=exp.Add(this=dow, expression=lit(6))), expression=lit(7)),
+                      expression=lit(1))
+        return exp.Cast(this=iso, to=exp.DataType.build("INT"))
+
+    def epoch_part(self, expr: Expression) -> Expression:
+        """Microseconds since the epoch: ``EXTRACT(EPOCH)`` truncates the fraction toward zero."""
+        since = anon("DATEDIFF", exp.var("microsecond"), exp.Cast(this=lit("1970-01-01 00:00:00"),
+                                                                 to=exp.DataType.build("TIMESTAMP")), expr)
+        seconds = exp.Div(this=exp.Cast(this=since, to=exp.DataType.build("DOUBLE")),
+                          expression=exp.Literal.number(1000000))
+        return seconds
 
     def rewrite_target_ast(self, tree: Expression) -> Expression:
         return tree.transform(_compute_node_log)

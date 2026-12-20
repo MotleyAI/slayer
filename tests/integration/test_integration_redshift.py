@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import re
 import math
 import statistics
 import time
@@ -63,6 +64,7 @@ from tests._dev2120_fixtures import (
     LIB,
     check_library,
     check_native_json,
+    library_cases,
     contractors_dataset,
     contractors_statements,
     lib_dataset,
@@ -576,8 +578,17 @@ def _super_literal(text: str | None) -> str:
     return "NULL" if text is None else f"JSON_PARSE({server_literal(text, kind='TEXT', dialect='redshift')})"
 
 
+_TEXT_JSON = re.compile(r"\blib\.(payload|doc)\b")
+
+
 def test_library(rs_lib: YAMLStorage) -> None:
-    run_sync(check_library(SlayerQueryEngine(storage=rs_lib)))
+    """Every library case; one over JSON text is refused (spec: queries/json › Redshift JSON text is refused)."""
+    engine = SlayerQueryEngine(storage=rs_lib)
+    text_json = [c for c in library_cases() if _TEXT_JSON.search(c.expr)]
+    assert text_json
+    run_sync(check_library(engine, cases=[c for c in library_cases() if c not in text_json]))
+    run_sync(check_library(engine, cases=text_json, gated=frozenset(n for c in text_json for n in c.covers),
+                           refusal="json_value"))
 
 
 def test_super_json_column(rs_lib: YAMLStorage) -> None:

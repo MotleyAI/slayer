@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from slayer.core.enums import DataType
-from slayer.core.errors import ListTypeError
+from slayer.core.errors import ListTypeError, UnsupportedServerFunctionError
 from slayer.core.models import DatasetField, SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.sql.dialects import _ALL_DIALECTS, _DS_TYPE_ONLY_DIALECTS
@@ -86,9 +86,17 @@ def _json_dataset(db_type: str | None) -> SlayerDataset:
                                   "json_value(lib.payload, '$.a' RETURNING INT)"])
 async def test_a_super_column_is_read_natively(expr: str) -> None:
     native = await emit_lib(lib_query(expr), dialect="redshift", datasets=[_json_dataset("SUPER")])
-    text = await emit_lib(lib_query(expr), dialect="redshift", datasets=[_json_dataset(None)])
-    assert native != text
+    assert 'lib.payload."a"' in native, native
     assert "JSONB" not in native.upper(), native
+
+
+@pytest.mark.parametrize("expr", ["json_value(lib.payload, '$.a')", "lib.payload ->> 'a'",
+                                  "json_value(lib.payload, '$.a' RETURNING INT)"])
+async def test_json_text_is_refused(expr: str) -> None:
+    """Spec: queries/json › Redshift JSON text is refused."""
+    with pytest.raises(UnsupportedServerFunctionError) as raised:
+        await emit_lib(lib_query(expr), dialect="redshift", datasets=[_json_dataset(None)])
+    assert "json_value" in str(raised.value) and "Redshift" in str(raised.value)
 
 
 # ---------------------------------------------------------------------------
