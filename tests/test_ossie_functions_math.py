@@ -61,12 +61,17 @@ class TestTrunc:
     async def test_integer_column_digits_emit(self, dialect: str) -> None:
         await emit_fn(fn_query("trunc(fn.x, fn.n)"), dialect=dialect)
 
-    @pytest.mark.parametrize("dialect", ["trino", "presto"])
+    @pytest.mark.parametrize("dialect", ["trino"])
     async def test_presto_family_truncates_digits_by_rounding(self, dialect: str) -> None:
-        # The Presto family's TRUNCATE(x, d) takes only a DECIMAL.
+        # Trino's TRUNCATE(x, d) takes only a DECIMAL.
         sql = (await emit_fn(fn_query("trunc(fn.x, 1)"), dialect=dialect)).upper()
         assert "ROUND(" in sql
         assert "TRUNCATE(" not in sql
+
+    async def test_presto_truncates_natively(self) -> None:
+        # Presto's TRUNCATE(x, d) takes a DOUBLE and a DECIMAL.
+        sql = (await emit_fn(fn_query("trunc(fn.x, 1)"), dialect="presto")).upper()
+        assert "TRUNCATE(" in sql
 
     @pytest.mark.parametrize(("expr", "expected"), [
         ("trunc(2147483647, -1)", 2147483640), ("trunc(-27, -1)", -20), ("trunc(fn.n, -1)", 0),

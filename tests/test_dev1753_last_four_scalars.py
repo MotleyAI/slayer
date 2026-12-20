@@ -119,6 +119,7 @@ _GREATEST_EXPECTED = {
     "clickhouse": _CASE.format("GREATEST"),
     "tsql": _CASE.format("GREATEST"),
     "trino": "GREATEST(a, b)",
+    "presto": "GREATEST(a, b)",
     "snowflake": "GREATEST(a, b)",
     "bigquery": "GREATEST(a, b)",
 }
@@ -131,6 +132,7 @@ _LEAST_EXPECTED = {
     "clickhouse": _CASE.format("LEAST"),
     "tsql": _CASE.format("LEAST"),
     "trino": "LEAST(a, b)",
+    "presto": "LEAST(a, b)",
     "snowflake": "LEAST(a, b)",
     "bigquery": "LEAST(a, b)",
 }
@@ -144,6 +146,7 @@ _TRUNC_EXPECTED = {
     "clickhouse": "trunc(x)",
     "tsql": "ROUND(x, 0, 1)",
     "trino": "TRUNCATE(x)",
+    "presto": "TRUNCATE(x)",
     "snowflake": "TRUNC(x)",
     "bigquery": "TRUNC(x)",
 }

@@ -6,7 +6,7 @@ description: >-
 
 inputs:
   engine:
-    description: postgres, mysql, mariadb, clickhouse, tsql, trino, snowflake, bigquery or motherduck.
+    description: postgres, mysql, mariadb, clickhouse, tsql, trino, presto, snowflake, bigquery or motherduck.
     required: true
   python-version:
     description: Python version to set up.
@@ -58,6 +58,11 @@ runs:
       env:
         MODULE: ${{ (inputs.engine == 'tsql' && 'mssql') || (inputs.engine == 'mariadb' && 'mysql') || inputs.engine }}
       run: poetry run python -c "import importlib, os; importlib.import_module('testcontainers.' + os.environ['MODULE'])"
+
+    - name: Verify testcontainers and PyHive are importable
+      if: inputs.engine == 'presto'
+      shell: bash
+      run: poetry run python -c "import testcontainers.core.container, pyhive.presto"
 
     - name: Verify ODBC Driver 18 is visible to pyodbc
       if: inputs.engine == 'tsql'

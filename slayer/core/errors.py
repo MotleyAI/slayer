@@ -738,6 +738,18 @@ class TimeOfDayValueError(SlayerError):
         )
 
 
+class ResultCellError(SlayerError):
+    """A result cell the driver returned as text that does not read as its column's type."""
+
+    def __init__(self, *, column: str, value: str, type_name: str, database: str) -> None:
+        self.column = column
+        self.value = value
+        super().__init__(
+            f"{type(self).__name__}: column {column!r} is {type_name} on {database}, but the driver returned "
+            f"{value!r}, which does not read as one."
+        )
+
+
 class WireDecimalRangeError(SlayerError):
     """A ``Decimal`` result cell too wide for a wire's fixed decimal type, or not finite (``integer_digits`` None)."""
 

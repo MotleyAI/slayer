@@ -66,10 +66,6 @@ class TestTier1:
             order=[{"field": "shifts.starts_at", "direction": "desc"}],
         ), dialect=dialect)
 
-    async def test_the_literal_keeps_its_microseconds(self, dialect: str) -> None:
-        sql = await emit(q(dimensions=[d("TIME '10:30:00.123456'")]), dialect=dialect)
-        assert "10:30:00.123456" in sql, sql
-
     async def test_under_a_zone_the_clock_is_a_literal(self, dialect: str) -> None:
         sql = await emit(q(time_zone=NY, dimensions=[d("current_time()", "ct"), d("now()", "nw")]), dialect=dialect,
                          clock=PinnedClock(instant(NEW_YEAR)))
@@ -81,6 +77,12 @@ class TestTier1:
         zoned = await emit(q(dimensions=["shifts.starts_at"], time_zone=NY), dialect=dialect,
                            datasource_fields={"time_zone": "UTC"})
         assert zoned == plain
+
+
+@pytest.mark.parametrize("dialect", [x for x in TIER1_DIALECTS if x != "presto"])  # Presto holds milliseconds
+async def test_the_literal_keeps_its_microseconds(dialect: str) -> None:
+    sql = await emit(q(dimensions=[d("TIME '10:30:00.123456'")]), dialect=dialect)
+    assert "10:30:00.123456" in sql, sql
 
 
 class TestSqliteText:

@@ -15,6 +15,7 @@ _ROWS: tuple[tuple[int, tuple[int, ...], tuple[float, ...]], ...] = ((1, (2, 3),
 _TYPES: dict[str, tuple[str, str, str]] = {
     "postgres": ("INTEGER", "INTEGER[]", "DOUBLE PRECISION[]"),
     "trino": ("INTEGER", "ARRAY(INTEGER)", "ARRAY(DOUBLE)"),
+    "presto": ("INTEGER", "ARRAY(INTEGER)", "ARRAY(DOUBLE)"),
     "clickhouse": ("Int32", "Array(Int32)", "Array(Float64)"),
     "bigquery": ("INT64", "ARRAY<INT64>", "ARRAY<FLOAT64>"),
     "snowflake": ("NUMBER(38,0)", "ARRAY", "ARRAY"),
@@ -29,7 +30,7 @@ def _list(values: tuple[float, ...], *, dialect: str, sql_type: str, double: boo
     items = ", ".join(repr(v) for v in values)
     if dialect == "postgres":
         return f"ARRAY[{items}]::{sql_type}"
-    if dialect == "trino":
+    if dialect in ("trino", "presto"):
         return f"CAST(ARRAY[{items}] AS {sql_type})"
     if dialect == "bigquery":
         return f"{sql_type}[{items}]"

@@ -15,7 +15,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict
 
 from slayer.core.errors import (
-    ServerVersionError, UnsupportedServerFunctionError,
+    ServerVersionError, TimeLiteralError, UnsupportedServerFunctionError,
 )
 from tests._ossie_gate import PASS, TIER1, Approx, Declared, Now, expand
 from tests._ossie_gate import gap as gap_state
@@ -147,8 +147,10 @@ FRAME_FORMS = dict(zip(FRAMES, ("ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT RO
 
 #: The gate's SQL Server (2022) has no regular expressions; 2025 runs these rows too.
 NO_REGEX = "tsql"
+#: Presto's time of day holds milliseconds: a finer literal is refused.
+MILLISECOND_TIME = "presto"
 #: REQUIRED cells refused where the database has no translation.
-REQUIRED_REFUSALS = frozenset({("REGEXP_LIKE", NO_REGEX)})
+REQUIRED_REFUSALS = frozenset({("REGEXP_LIKE", NO_REGEX), ("TIME '10:30:00'", MILLISECOND_TIME)})
 #: MySQL and MariaDB have no translation of ``REGEXP_COUNT``.
 NO_REGEXP_COUNT = ("mysql", "mariadb")
 
@@ -238,7 +240,9 @@ ROWS: tuple[Row, ...] = (
     ok(BUILD, "DATE '2024-01-15'", "DATE '2024-01-15'", JAN_15),
     ok(BUILD, "TIMESTAMP_NTZ '2024-01-15 10:30:00'", "TIMESTAMP_NTZ '2024-01-15 10:30:00'", JAN_15_1030),
     ok(BUILD, "TIME '10:30:00'", "TIME '10:30:00'", TEN_THIRTY),
-    ok(BUILD, "TIME '10:30:00'", "TIME '10:30:00.123456'", datetime.time(10, 30, 0, 123456)),
+    Row(section=BUILD, form="TIME '10:30:00'", expression="TIME '10:30:00.123456'",
+        value=datetime.time(10, 30, 0, 123456),
+        states=(passes(*(e for e in TIER1 if e != MILLISECOND_TIME)), refused_state(TimeLiteralError, MILLISECOND_TIME))),
     ok(BUILD, "CAST('2024-01-15' AS DATE)", "CAST('2024-01-15' AS DATE)", JAN_15),
     ok(BUILD, "CAST('2024-01-15 10:30:00' AS TIMESTAMP_NTZ)", "CAST('2024-01-15 10:30:00' AS TIMESTAMP_NTZ)",
        JAN_15_1030),

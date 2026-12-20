@@ -502,7 +502,9 @@ class ClickhouseDialect(SqlDialect):
         """A comparison yields UInt8; its own boolean results (``TRUE``, a predicate) are Bool."""
         return exp.Cast(this=super().number_to_boolean(value), to=exp.DataType(this=exp.DataType.Type.BOOLEAN))
 
-    def build_round(self, value: Expression, digits: Expression, *, floating: bool) -> Optional[Expression]:
+    def build_round(
+        self, value: Expression, digits: Expression, *, floating: bool, integer: bool = False,
+    ) -> Optional[Expression]:
         """``round`` breaks a Float64 tie to even: a DOUBLE takes the exact-tie form; a number literal is exact,
         though ClickHouse reads it as a Float64."""
         known = literal_int(digits)

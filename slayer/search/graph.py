@@ -479,6 +479,8 @@ async def build_graph(storage: StorageBackend, *, failures: DocumentLoadFailures
 
 #: Wall-clock limit on one ``cypher_filter``, set on each cached connection when it is created.
 CYPHER_FILTER_TIMEOUT_MS = 10_000
+#: Stores whose graphs stay open, least recently searched evicted first.
+MAX_CACHED_GRAPHS = 8
 
 
 class _GraphCache(BaseModel):
@@ -540,16 +542,16 @@ async def _get_or_rebuild(
     # Fast path: no lock needed when cache is warm and fingerprint matches.
     cached = _cache.get(key)
     if cached is not None and current_fp is not None and cached.fingerprint == current_fp:
-        return cached
+        return _touched(key, cached)
 
     lock = _get_lock(key)
     async with lock:
         # Double-check under the lock so only one rebuild fires.
         cached = _cache.get(key)
         if cached is not None and current_fp is not None and cached.fingerprint == current_fp:
-            return cached
+            return _touched(key, cached)
 
-        old = _cache.get(key)
+        old = _cache.pop(key, None)
         db, conn = await build_graph(storage, failures=failures)
         conn.set_query_timeout(CYPHER_FILTER_TIMEOUT_MS)
         if old is not None:
@@ -559,7 +561,25 @@ async def _get_or_rebuild(
             db=db, conn=conn, lock=threading.Lock(),
         )
         _cache[key] = entry
+        await _evict_beyond_bound()
         return entry
+
+
+def _touched(key: Hashable, entry: _GraphCache) -> _GraphCache:
+    """``entry``, moved to the most recently searched end of the cache."""
+    if _cache.get(key) is entry:
+        _cache[key] = _cache.pop(key)
+    return entry
+
+
+async def _evict_beyond_bound() -> None:
+    """Close the least recently searched graphs past ``MAX_CACHED_GRAPHS``; a filter on one retries on a rebuild."""
+    while len(_cache) > MAX_CACHED_GRAPHS:
+        key = next(iter(_cache))
+        evicted = _cache.pop(key)
+        if (lock := _locks.get(key)) is not None and not lock.locked():
+            del _locks[key]
+        await asyncio.to_thread(_close_entry, evicted)
 
 
 def _run_filter(entry: _GraphCache, cypher: str, limit_ms: int) -> frozenset[str] | None:
