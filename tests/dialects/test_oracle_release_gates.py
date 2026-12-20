@@ -265,3 +265,31 @@ async def test_before_23ai_no_group_by_names_a_select_alias(monkeypatch: pytest.
 async def test_on_23ai_a_grouped_expression_query_emits(monkeypatch: pytest.MonkeyPatch) -> None:
     at_release(monkeypatch, "23ai")
     assert (await _grouped_by_expressions()).find(exp.Group) is not None
+
+
+# --------------------------------------------------------------------------- #
+# Conversion-error casts in a row filter (before 21c)
+# --------------------------------------------------------------------------- #
+def _filter_conversions(tree: Expression) -> list[exp.Cast]:
+    """Conversion-error casts standing in a WHERE clause."""
+    return [c for c in tree.find_all(exp.Cast) if c.args.get("default") is not None and c.find_ancestor(exp.Where)]
+
+
+@pytest.mark.parametrize("release", [*BEFORE_21, None], ids=release_id)
+async def test_before_21c_a_filter_conversion_reads_through_a_subquery(monkeypatch: pytest.MonkeyPatch,
+                                                                       release: Optional[str]) -> None:
+    """18c's session dies evaluating a ``DEFAULT … ON CONVERSION ERROR`` cast to a number in a WHERE (DPY-4011)."""
+    at_release(monkeypatch, release)
+    tree = oracle_tree(await emit_lib(lib_query(filters=["lib.num_txt > 100"]), dialect="oracle"))
+    casts = _filter_conversions(tree)
+    assert casts, tree.sql(dialect="oracle")
+    assert all(isinstance(c.parent, exp.Select) and c.parent.parent is not None
+               and isinstance(c.parent.parent, exp.Subquery) for c in casts), tree.sql(dialect="oracle")
+
+
+@pytest.mark.parametrize("release", FROM_21)
+async def test_from_21c_a_filter_conversion_stays_bare(monkeypatch: pytest.MonkeyPatch, release: str) -> None:
+    at_release(monkeypatch, release)
+    tree = oracle_tree(await emit_lib(lib_query(filters=["lib.num_txt > 100"]), dialect="oracle"))
+    casts = _filter_conversions(tree)
+    assert casts and not [c for c in casts if c.find_ancestor(exp.Subquery)], tree.sql(dialect="oracle")

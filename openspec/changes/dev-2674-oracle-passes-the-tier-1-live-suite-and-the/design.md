@@ -35,7 +35,9 @@ change; no new package; every touched spec is an existing capability.
    ship to 19c servers untested).
 2. **Version read once per connection** through the server-profile probe, as SQL Server does. (default)
    - Before 21c: `ANY_VALUE` gets the fallback form, `INTERSECT ALL` / `EXCEPT ALL` the emulation,
-     `LISTAGG(DISTINCT)` an equivalent if emitted.
+     `LISTAGG(DISTINCT)` an equivalent if emitted. A `CAST(… DEFAULT NULL ON CONVERSION ERROR)` to a number in a
+     `WHERE` or `JOIN … ON` condition is read through a scalar subquery on `dual`: 18c's server process dies
+     evaluating one there (DPY-4011).
    - Before 23ai: no `BOOLEAN`, `FROM dual` always, no `VALUES`, no `FILTER`, no `GROUP BY` alias, no
      `REGEXP_LIKE` as a value (`CASE` instead).
    - Unknown version (dry run): emit the form every release accepts; where the alternative is a refusal, emit

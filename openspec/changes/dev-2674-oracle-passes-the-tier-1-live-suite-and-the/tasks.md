@@ -11,7 +11,7 @@
 ## 2. Version reading
 
 - [ ] 2.1 Oracle `server_profile_sql` / `parse_server_profile` reading the major release once per connection (database §3.5); unit tests pin 18 / 21 / 23 / unknown, and a one-request-per-statement test covers Oracle.
-- [ ] 2.2 Release gates as design decision 2 lists; emission tests per release (18, 21, 23, unknown) for each gated construct.
+- [ ] 2.2 Release gates as design decision 2 lists; emission tests per release (18, 21, 23, unknown) for each gated construct. 18c's conversion-error casts in a `WHERE` / `JOIN … ON` condition need a scalar subquery (the session dies otherwise).
 
 ## 3. Oracle dialect
 

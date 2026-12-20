@@ -156,6 +156,10 @@ _REGEX_SPECIALS = "\\.^$|?*+()[]{}"
 _TEXT_TYPE = exp.DataType.build("VARCHAR2(4000)", dialect="oracle")
 
 
+#: The date and timestamp types a cast reads ISO text into.
+_MOMENT_TYPES = frozenset({
+    exp.DataType.Type.DATE, exp.DataType.Type.TIMESTAMP, exp.DataType.Type.DATETIME, exp.DataType.Type.TIMESTAMPNTZ,
+})
 _UNSIZED_TEXT = frozenset({
     exp.DataType.Type.TEXT, exp.DataType.Type.VARCHAR, exp.DataType.Type.NVARCHAR, exp.DataType.Type.MEDIUMTEXT,
     exp.DataType.Type.LONGTEXT,
@@ -369,6 +373,22 @@ def _past_number(node: exp.Literal) -> bool:
     except ArithmeticError:
         return False
     return magnitude >= _NUMBER_MAX or Decimal(0) < magnitude < _NUMBER_MIN
+
+
+def _numeric_target(to: exp.DataType) -> bool:
+    return to.this in exp.DataType.NUMERIC_TYPES or (
+        to.this is exp.DataType.Type.USERDEFINED and str(to.args.get("kind", "")).upper() == "BINARY_DOUBLE")
+
+
+def _in_row_filter(node: Expression) -> bool:
+    """Whether ``node`` stands in its SELECT's ``WHERE`` or a ``JOIN … ON``: 18c's session dies evaluating a
+    conversion-error cast to a number there (DPY-4011)."""
+    child, parent = node, node.parent
+    while parent is not None and not isinstance(parent, (exp.Select, exp.Subquery)):
+        if isinstance(parent, exp.Where) or (isinstance(parent, exp.Join) and child.arg_key == "on"):
+            return True
+        child, parent = parent, parent.parent
+    return False
 
 
 def _drop_boolean_comparison(node: exp.EQ | exp.NEQ) -> None:
@@ -658,13 +678,17 @@ class OracleDialect(SqlDialect):
                 node.set("to", _TEXT_TYPE.copy())
             elif node.to.this is exp.DataType.Type.DOUBLE:
                 node.set("to", _BINARY_DOUBLE.copy())
-            elif node.to.this in (exp.DataType.Type.DATE, exp.DataType.Type.TIMESTAMP) and node.args.get("default") is None:
+            elif node.to.this in _MOMENT_TYPES and node.args.get("default") is None:
                 node.replace(self._temporal_cast(node))
         for node in list(statement.find_all(exp.EQ, exp.NEQ)):  # NOSONAR(S7504) — each step edits the tree being walked
             _drop_boolean_comparison(node)
         for node in list(statement.find_all(exp.Literal)):  # NOSONAR(S7504) — each step edits the tree being walked
             if _past_number(node):
                 node.replace(anon("TO_BINARY_DOUBLE", lit(node.name)))
+        if not self._from(_ORACLE_21):
+            for node in list(statement.find_all(exp.Cast)):  # NOSONAR(S7504) — each step edits the tree being walked
+                if node.args.get("default") is not None and _numeric_target(node.to) and _in_row_filter(node):
+                    node.replace(exp.Subquery(this=exp.select(node.copy()).from_("dual")))
         for node in list(statement.find_all(exp.IntDiv)):  # NOSONAR(S7504) — each step edits the tree being walked
             node.replace(anon("TRUNC", exp.Div(this=node.this.copy(), expression=node.expression.copy())))
         for node in list(statement.find_all(exp.Cast)) if native else ():
@@ -767,7 +791,7 @@ class OracleDialect(SqlDialect):
         parts = decimal_parts(to)
         if parts is not None:
             return _decimal_try_cast(text, precision=parts[0] or DEFAULT_DECIMAL_PRECISION, scale=parts[1] or 0)
-        if to.this not in (exp.DataType.Type.DATE, exp.DataType.Type.TIMESTAMP, exp.DataType.Type.DATETIME):
+        if to.this not in _MOMENT_TYPES:
             return exp.Cast(this=text, to=to.copy(), default=exp.Null())
         iso = exp.Trim(this=anon("REPLACE", text, lit("T"), lit(" ")))
         moment = case((_iso_moment(iso), exp.StrToTime(this=iso.copy(), format=lit(_TIMESTAMP_FORMAT))))
@@ -780,7 +804,7 @@ class OracleDialect(SqlDialect):
         """A date or timestamp target: a date or timestamp as it is (a ``DATE`` truncated to its day), text by its
         ISO format (a ``CAST`` reads the session's)."""
         date_target = to.this is exp.DataType.Type.DATE
-        if source is not None or to.this not in (exp.DataType.Type.DATE, exp.DataType.Type.TIMESTAMP):
+        if source is not None or to.this not in _MOMENT_TYPES:
             return super().build_author_cast(value, to, source=source, try_=try_, temporal=temporal)
         if temporal is not None:
             return _trunc(value, "DD") if date_target else exp.Cast(this=value, to=self.naive_timestamp_type())
