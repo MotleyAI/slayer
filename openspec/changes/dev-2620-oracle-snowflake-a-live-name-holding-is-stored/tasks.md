@@ -1,13 +1,13 @@
 ## 1. Tests (pr-tests)
 
-- [ ] 1.1 Unit: SQLAlchemy's `normalize_name` contract the reader relies on (design Decision 8) — Oracle and Snowflake `ORDERS$HIST` → `orders$hist`, Oracle `_X` → `_X`, Snowflake `_X` → `_x`, Oracle `A#B` → `A#B`; passes today (pins the external fact)
-- [ ] 1.2 Unit: `denoted_live_name`, `render_table_name` and `schema_spelling` on Oracle and Snowflake for `orders$hist`, `quoted_name('orders$hist')`, `_X`, `A#B`, and on Postgres for `orders$hist` (stays `"orders$hist"`); fail before the fix
-- [ ] 1.3 Unit: round-trip invariant for every dialect — each typed spelling (`spelled_live_name` via `read_schema_location`) and each stored `sql_table` part (`sql_table_parts`, `read_sql_table`) reads back by `denoted_live` as SLayer's identifier-rule reading; a quoted part stays a `quoted_name`
-- [ ] 1.4 Unit: Snowflake catalog-qualified spellings `DB$1."app$data"` and `DB$1.APP$DATA.ORDERS$HIST` through `read_schema_location`, `persisted_schema_location`, `SchemaRef.qualify` and the emitted SQL
-- [ ] 1.5 Unit: emitted `ALTER SESSION SET CURRENT_SCHEMA` (Oracle) and `USE SCHEMA` (Snowflake) for a persisted `schema_name` `app$data` read `APP$DATA` (unquoted `app$data`)
-- [ ] 1.6 Unit: importer column typing and star expansion with a reflected `$` column (`a$b`) on Oracle and Snowflake match the parsed SQL identifier and its inferred type, through `PhysicalIndex` and the importer's table columns
-- [ ] 1.7 Integration, Oracle (testcontainers, `tests/integration/test_integration_oracle.py`): scenarios "A table name holding a dollar sign", "A quoted lower-case name holding a dollar sign stays exact", "A schema name holding a dollar sign", "A name Oracle reads only quoted", "A persisted default schema holding a dollar sign"
-- [ ] 1.8 Integration, Snowflake (live, `tests/integration/test_integration_snowflake.py`): the same scenarios bar the Oracle-only one, a schema in place of the Oracle user
+- [x] 1.1 Unit: SQLAlchemy's `normalize_name` contract the reader relies on (design Decision 8) — Oracle and Snowflake `ORDERS$HIST` → `orders$hist`, Oracle `_X` → `_X`, Snowflake `_X` → `_x`, Oracle `A#B` → `A#B`; passes today (pins the external fact)
+- [x] 1.2 Unit: `denoted_live_name`, `render_table_name` and `schema_spelling` on Oracle and Snowflake for `orders$hist`, `quoted_name('orders$hist')`, `_X`, `A#B`, and on Postgres for `orders$hist` (stays `"orders$hist"`); fail before the fix
+- [x] 1.3 Unit: round-trip invariant for every dialect — each typed spelling (`spelled_live_name` via `read_schema_location`) and each stored `sql_table` part (`sql_table_parts`, `read_sql_table`) reads back by `denoted_live` as SLayer's identifier-rule reading; a quoted part stays a `quoted_name`
+- [x] 1.4 Unit: Snowflake catalog-qualified spellings `DB$1."app$data"` and `DB$1.APP$DATA.ORDERS$HIST` through `read_schema_location`, `persisted_schema_location`, `SchemaRef.qualify` and the emitted SQL
+- [x] 1.5 Unit: emitted `ALTER SESSION SET CURRENT_SCHEMA` (Oracle) and `USE SCHEMA` (Snowflake) for a persisted `schema_name` `app$data` read `APP$DATA` (unquoted `app$data`)
+- [x] 1.6 Unit: importer column typing and star expansion with a reflected `$` column (`a$b`) on Oracle and Snowflake match the parsed SQL identifier and its inferred type, through `PhysicalIndex` and the importer's table columns
+- [x] 1.7 Integration, Oracle (testcontainers, `tests/integration/test_integration_oracle.py`): scenarios "A table name holding a dollar sign", "A quoted lower-case name holding a dollar sign stays exact", "A schema name holding a dollar sign", "A name Oracle reads only quoted", "A persisted default schema holding a dollar sign"
+- [x] 1.8 Integration, Snowflake (live, `tests/integration/test_integration_snowflake.py`): the same scenarios bar the Oracle-only one, a schema in place of the Oracle user
 
 ## 2. Implementation (pr-implement)
 

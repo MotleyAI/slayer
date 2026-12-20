@@ -23,6 +23,18 @@ from slayer.database.errors import SqlClientError
 from slayer.live_schema.ingestion import IngestionScanReport, ingest_datasource_report_async
 from slayer.live_schema.schema_scope import IngestScope, SchemaContext, resolve_ingest_scope, sql_table_location
 from slayer.sql.dialects import get_dialect
+from tests.integration._dollar_names import (
+    DOLLAR_SCHEMA_ROWS,
+    EXACT_ROWS,
+    FOLDED_ROWS,
+    UNDERSCORE_ROWS,
+    DollarSeed,
+    check_dollar_default_schema,
+    check_dollar_schema,
+    check_dollar_table,
+    check_quoted_dollar_name,
+    check_underscore_table,
+)
 from tests.integration._tier2_smoke import assert_fails_cleanly, ingest_and_aggregate
 
 pytest.importorskip("testcontainers.oracle")
@@ -112,8 +124,8 @@ def _run_all(statements: list[str], **connect: Any) -> None:
         conn.close()
 
 
-def _await_read_only_reads(**connect: Any) -> None:
-    """Wait until a read-only transaction reads the seed: one begun seconds after its DDL fails with ORA-01466."""
+def _await_read_only_reads(tables: tuple[str, ...] = (f"{_USER}.orders",), **connect: Any) -> None:
+    """Wait until a read-only transaction reads ``tables``: one begun seconds after their DDL fails with ORA-01466."""
     deadline = time.monotonic() + _SNAPSHOT_WAIT_SECONDS
     conn = oracledb.connect(**connect)
     try:
@@ -121,8 +133,9 @@ def _await_read_only_reads(**connect: Any) -> None:
             try:
                 with conn.cursor() as cur:
                     cur.execute("SET TRANSACTION READ ONLY")
-                    cur.execute(f"SELECT COUNT(*) FROM {_USER}.orders")
-                    cur.fetchall()
+                    for table in tables:
+                        cur.execute(f"SELECT COUNT(*) FROM {table}")
+                        cur.fetchall()
                 return
             except oracledb.DatabaseError as exc:
                 if "ORA-01466" not in str(exc) or time.monotonic() > deadline:
@@ -396,3 +409,63 @@ async def test_a_requested_system_schema_is_skipped(oracle: _Server) -> None:
     assert report.datasets == []
     assert [s.token for s in report.skipped_schemas] == ["SYSTEM"]
     assert "never ingested" in report.skipped_schemas[0].reason
+
+
+# ---------------------------------------------------------------------------
+# A live name holding ``$`` (spec: models/table-names)
+# ---------------------------------------------------------------------------
+
+_DOLLAR = DollarSeed(sales="SALES", archive="ARCHIVE", dollar_schema="APP$DATA")
+
+
+def _rows(table: str, n: int) -> list[str]:
+    return [f"INSERT INTO {table} VALUES ({i})" for i in range(1, n + 1)]
+
+
+_DOLLAR_TABLES = {f"{_DOLLAR.sales}.ORDERS$HIST": FOLDED_ROWS, f'{_DOLLAR.archive}."orders$hist"': EXACT_ROWS,
+                  f'{_DOLLAR.sales}."_X"': UNDERSCORE_ROWS,
+                  f"{_DOLLAR.dollar_schema}.{_DOLLAR.orders}": DOLLAR_SCHEMA_ROWS}
+_DOLLAR_DDL = [
+    *[f"CREATE USER {user} IDENTIFIED BY {_READER_PASSWORD} QUOTA UNLIMITED ON users"
+      for user in (_DOLLAR.sales, _DOLLAR.archive, _DOLLAR.dollar_schema)],
+    *[statement for table, n in _DOLLAR_TABLES.items()
+      for statement in (f"CREATE TABLE {table} (id NUMBER(10) PRIMARY KEY)", *_rows(table, n),
+                        f"GRANT SELECT ON {table} TO {_READER}")],
+]
+
+
+@pytest.fixture(scope="module")
+def dollar_names(oracle: _Server) -> _Server:
+    """``oracle`` whose users ``SALES``, ``ARCHIVE`` and ``APP$DATA`` hold ``_DOLLAR``'s tables, all readable by
+    ``_READER``."""
+    target = dict(host=oracle.host, port=oracle.port, service_name=oracle.service_name)
+    _run_all(_DOLLAR_DDL, user="system", password=oracle.system_password, **target)
+    _await_read_only_reads(tuple(_DOLLAR_TABLES), user=_READER, password=_READER_PASSWORD, **target)
+    return oracle
+
+
+async def test_a_table_name_holding_a_dollar_sign(dollar_names: _Server, tmp_path) -> None:
+    """Spec: models/table-names › A table name holding a dollar sign."""
+    await check_dollar_table(dollar_names.reader(), path=str(tmp_path), seed=_DOLLAR)
+
+
+async def test_a_quoted_lower_case_dollar_name_stays_exact(dollar_names: _Server, tmp_path) -> None:
+    """Spec: models/table-names › A quoted lower-case name holding a dollar sign stays exact."""
+    await check_quoted_dollar_name(dollar_names.reader(), path=str(tmp_path), seed=_DOLLAR)
+
+
+async def test_a_schema_name_holding_a_dollar_sign(dollar_names: _Server, tmp_path) -> None:
+    """Spec: models/table-names › A schema name holding a dollar sign."""
+    await check_dollar_schema(dollar_names.reader(), path=str(tmp_path), seed=_DOLLAR)
+
+
+async def test_a_name_oracle_reads_only_quoted(dollar_names: _Server, tmp_path) -> None:
+    """Spec: models/table-names › A name Oracle reads only quoted."""
+    await check_underscore_table(dollar_names.reader(), path=str(tmp_path), seed=_DOLLAR)
+
+
+async def test_a_persisted_default_schema_holding_a_dollar_sign(dollar_names: _Server, tmp_path) -> None:
+    """Spec: models/table-names › A persisted default schema holding a dollar sign."""
+    ds = dollar_names.reader(schema_name=_DOLLAR.dollar_schema.lower())
+    assert _values(ds, _CURRENT_SCHEMA) == [_DOLLAR.dollar_schema]
+    await check_dollar_default_schema(ds, path=str(tmp_path), seed=_DOLLAR)

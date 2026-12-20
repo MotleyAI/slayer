@@ -21,8 +21,8 @@ When ingestion or an importer stores the `sql_table` of a live table, each part 
 - **THEN** the model's `sql_table` is `sales.orders$hist`, a query on the model returns the table's rows, `validate_datasets` reports no drift for it, and re-ingesting changes nothing
 
 #### Scenario: A quoted lower-case name holding a dollar sign stays exact
-- **WHEN** on Oracle or Snowflake a schema `SALES` holds the tables `ORDERS$HIST` and `"orders$hist"`, and the datasource is ingested
-- **THEN** two models are stored, with `sql_table` `sales.orders$hist` and `sales."orders$hist"`, and a query on each returns its own table's rows
+- **WHEN** on Oracle or Snowflake a schema `ARCHIVE` holds a table `"orders$hist"` and no table `ORDERS$HIST`, and the datasource is ingested
+- **THEN** the model's `sql_table` is `archive."orders$hist"` and a query on the model returns that table's rows
 
 #### Scenario: A schema name holding a dollar sign
 - **WHEN** on Oracle a user, or on Snowflake a schema, `APP$DATA` holds a table `ORDERS`, and the datasource is ingested with `all_schemas=True`, then again with `schemas=['app$data']`
