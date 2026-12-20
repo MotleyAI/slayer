@@ -18,6 +18,8 @@ one.
   every occurrence and on every render path (the query statement, probes, validation and introspection statements).
 - Oracle declares the names it reads unquoted (a letter of any script, then letters, digits, `_`, `$`, `#`); every
   other name is quoted on Oracle: leading `_`, `$`, `#`, a digit, or any other non-letter.
+- On Oracle, a `SELECT` without a `FROM` (the `_base` placeholder of a query whose only metrics live on related
+  datasets) reads `FROM dual`: Oracle before 23ai refuses it (`ORA-00923`).
 - No other dialect's emitted SQL changes; no minted name changes.
 
 ## Capabilities
@@ -34,6 +36,8 @@ one.
   `apply_session_overrides`).
 - `slayer/sql/dialects/__init__.py`: the idempotent installer, beside `install_reserved_keywords`, that makes sqlglot
   quote such names for the dialects that declare them.
+- `slayer/sql/dialects/base.py`, `oracle.py`, `__init__.py`: a per-dialect declaration that a `SELECT` needs a `FROM`,
+  Oracle's, and an idempotent installer adding `FROM dual` through sqlglot's `Select` transform.
 - Tests: a new unit test file for the emission rule; `tests/integration/test_integration_oracle.py` gains the four
   shapes live; any existing test pinning unquoted Oracle text is aligned (with approval).
 - No API, storage or result-shape change.

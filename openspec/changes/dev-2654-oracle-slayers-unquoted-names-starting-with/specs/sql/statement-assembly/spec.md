@@ -10,7 +10,7 @@ every statement SLayer runs besides it (type probes, validation wraps, column-ty
 
 Oracle declares its rule: a name is read unquoted only when it starts with a letter of any script and continues with
 letters, digits, `_`, `$` or `#`; every other name SHALL be quoted on Oracle. A database that declares no rule keeps
-sqlglot's quoting. A name a database reads unquoted SHALL be emitted as it is today, and no dialect's emitted SQL SHALL change other than by quoting a name that database cannot read unquoted.
+sqlglot's quoting. A name a database reads unquoted SHALL be emitted as it is today, and no dialect's emitted SQL SHALL change other than by quoting a name that database cannot read unquoted, or as the requirement "A SELECT without a FROM reads the database's one-row table" states.
 
 #### Scenario: A grouped query ordered by a window runs on Oracle
 
@@ -59,4 +59,29 @@ sqlglot's quoting. A name a database reads unquoted SHALL be emitted as it is to
 #### Scenario: Other dialects are unchanged
 
 - **WHEN** the same statements, with names starting with `_`, are rendered for every other dialect SLayer targets
+- **THEN** the emitted SQL is byte-identical to what it is without this requirement
+
+### Requirement: A SELECT without a FROM reads the database's one-row table
+
+A `SELECT` SLayer emits with no `FROM` clause, for a database that requires one, SHALL read that database's one-row
+table, on every render path. Oracle requires one before 23ai, so on Oracle every such `SELECT` SHALL read `FROM dual`,
+at any depth (the statement, a CTE body, a set operation's branch, a subquery). A `SELECT` with a `FROM`, and every
+other database's SQL, SHALL be unchanged.
+
+#### Scenario: A semi-join query's placeholder runs on Oracle 21
+
+- **WHEN** a query with population `orders` whose only metric is on a related dataset, filtered through a semi-join, is
+  emitted for Oracle
+- **THEN** its `_base` placeholder reads `FROM dual`
+- **AND** the statement runs on Oracle 21 XE and returns the expected rows
+
+#### Scenario: Every SELECT without a FROM reads dual on Oracle
+
+- **WHEN** a statement for Oracle holds a `SELECT` with no `FROM` as the statement, a CTE body, a set operation's branch
+  and a scalar subquery
+- **THEN** each reads `FROM dual`, and a `SELECT` with a `FROM` is unchanged
+
+#### Scenario: Other dialects keep a SELECT without a FROM
+
+- **WHEN** the same statements are rendered for every other dialect SLayer targets
 - **THEN** the emitted SQL is byte-identical to what it is without this requirement

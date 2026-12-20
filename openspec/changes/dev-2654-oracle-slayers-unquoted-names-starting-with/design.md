@@ -103,6 +103,13 @@ edits.
 16. **Scope binding after folding is already covered** (codex, user). The autouse `_enable_scope_validation` fixture runs
     the scope validator (with `normalize_identifiers`) on every emitted statement, so the 1.5 shape tests check it on
     the final Oracle SQL; tasks 1.5 notes the reliance.
+17. **A `SELECT` without a `FROM` reads `dual` on Oracle** (user, found at pr-implement). Oracle before 23ai refuses a
+    `SELECT` with no `FROM` (`ORA-00923`, probed live on 21 XE: the semi-join shape's `_base` placeholder CTE
+    `SELECT 1 AS "_placeholder"`); 23ai accepts both. As Decision 1, fixed at the render point, not at the source:
+    `SqlDialect` declares whether a `SELECT` needs a `FROM` (`False` default, Oracle `True`), and one installer beside
+    Decision 2's wraps the sqlglot generator's `exp.Select` transform for each declaring dialect, adding an unquoted
+    `FROM dual` to a `SELECT` without one, at any depth (statement, CTE body, set-operation branch, subquery).
+    Idempotent and loud as Decision 5.
 
 ## Risks / Trade-offs
 

@@ -41,18 +41,25 @@
 
 ## 2. Implementation (pr-implement)
 
-- [ ] 2.1 `slayer/sql/dialects/base.py`: add the class-level declaration of the names a database reads unquoted
+- [x] 2.1 `slayer/sql/dialects/base.py`: add the class-level declaration of the names a database reads unquoted
   (`None` default); `slayer/sql/dialects/oracle.py`: `OracleDialect` declares `_PLAIN_IDENTIFIER`, and
   `apply_session_overrides` keeps using that one pattern. Verify `tests/test_oracle_schema_name.py` stays green.
-- [ ] 2.2 `slayer/sql/dialects/__init__.py`: the idempotent installer beside `install_reserved_keywords`, wrapping the
+- [x] 2.2 `slayer/sql/dialects/__init__.py`: the idempotent installer beside `install_reserved_keywords`, wrapping the
   sqlglot dialect class's `can_quote` for each declaring dialect, raising when `can_quote` is missing (design
   Decisions 2, 5). Verify 1.1–1.6 pass.
-- [ ] 2.3 Run every unit test that renders Oracle SQL (`grep -l '"oracle"' tests/*.py` plus `la-affected-tests
+- [x] 2.3 Run every unit test that renders Oracle SQL (`grep -l '"oracle"' tests/*.py` plus `la-affected-tests
   --base main`); for any that pins unquoted Oracle text the fix changes, STOP and ask approval to align it, naming the
   file and the change. Then verify they pass.
-- [ ] 2.4 Verify 1.7 passes live on both Oracle images, and no golden SQL baseline changes
+- [x] 2.4 Verify 1.7 passes live on both Oracle images, and no golden SQL baseline changes
   (`tests/golden/*_sql_baseline.json` loaders stay green).
-- [ ] 2.5 `docs/database-support.md`: under Oracle, one sentence that names Oracle cannot read unquoted are emitted
+- [x] 2.5 `docs/database-support.md`: under Oracle, one sentence that names Oracle cannot read unquoted are emitted
   quoted as written. Verify `zensical.toml` nav needs no change (existing page).
-- [ ] 2.6 Lint and type-check: `poetry run ruff check slayer/ tests/`, `la-typecheck` (no new errors vs the
+- [x] 2.6 Lint and type-check: `poetry run ruff check slayer/ tests/`, `la-typecheck` (no new errors vs the
   baseline), and the enforcement bundle (`la-arch-check`, `npx -y likec4@1.47.0 validate architecture`).
+- [x] 2.7 `SELECT` without `FROM` on Oracle (design Decision 17): new `tests/test_oracle_select_from_dual.py`, render
+  level: `SELECT 1 AS x` as the statement, a CTE body, a `UNION ALL` branch and a scalar subquery each emit `FROM dual`
+  for Oracle; `SELECT a FROM t` is unchanged; the same statements for every other name in `SQLGLOT_NAMES` are
+  byte-identical with the wrapper bypassed; installing twice wraps once; the semi-join shape's Oracle SQL has its
+  `_placeholder` select read `FROM dual`. Verify they fail before the change. Then `base.py` declares
+  `select_needs_from` (`False`), Oracle `True`, and `slayer/sql/dialects/__init__.py` gains the idempotent installer
+  wrapping the generator's `exp.Select` transform. Verify the live semi-join shape passes on 21 XE.

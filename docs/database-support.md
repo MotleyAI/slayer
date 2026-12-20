@@ -65,6 +65,8 @@ endpoint enforces no statement timeout, so SLayer cancels an over-time statement
 
 Athena translates the portable library as Presto does; Redshift, Databricks, Spark and Oracle translate only `LIKE` / `ILIKE`, `trim` / `ltrim` / `rtrim`, `replace`, `strpos` / `instr`, `greatest` and `least` (see [below](#portable-library-support)), and on Oracle an empty string is NULL, so these functions read `''` as NULL there.
 
+On Oracle, every name in the emitted SQL that Oracle cannot read unquoted, such as `_outer`, is quoted exactly as written, and a `SELECT` without a `FROM` reads `FROM dual`.
+
 ## Read-only connections
 
 SLayer only reads your data. Its default SQL client sends only statements it can classify as reads

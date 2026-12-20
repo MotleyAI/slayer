@@ -150,8 +150,9 @@ class _RuledPostgres(PostgresDialect):
 
 def test_a_dialect_without_the_quoting_hook_fails_installation(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delattr(Dialect, "can_quote")
+    ruled = [_RuledPostgres()]
     with pytest.raises(Exception, match="can_quote"):
-        dialects.install_unquoted_name_rules([_RuledPostgres()])
+        dialects.install_unquoted_name_rules(ruled)
 
 
 # --------------------------------------------------------------------------- #

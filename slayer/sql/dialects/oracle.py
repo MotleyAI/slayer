@@ -86,6 +86,9 @@ class OracleDialect(SqlDialect):
     extremum_propagates_null: ClassVar[bool] = True
     ds_type_aliases: frozenset[str] = frozenset({"oracle"})
     identifier_folding: ClassVar[IdentifierFolding] = "upper"
+    unquoted_name: ClassVar[re.Pattern[str] | None] = _PLAIN_IDENTIFIER
+    # Before 23ai.
+    select_needs_from: ClassVar[bool] = True
     system_schemas: ClassVar[frozenset[str]] = frozenset({"SYS", "SYSTEM"})
     sa_backend_names: frozenset[str] = frozenset({"oracle"})
     url_scheme: str | None = "oracle+oracledb"
