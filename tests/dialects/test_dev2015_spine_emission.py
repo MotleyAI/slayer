@@ -25,6 +25,7 @@ SEQUENCE = {
     "clickhouse": r"\bnumbers\s*\(",
     "tsql": r"GENERATE_SERIES\s*\(",
     "trino": r"UNNEST\s*\(\s*SEQUENCE\s*\(",
+    "presto": r"UNNEST\s*\(\s*SEQUENCE\s*\(",
     "snowflake": r"GENERATOR\s*\(",
     "bigquery": r"GENERATE_ARRAY\s*\(",
 }
