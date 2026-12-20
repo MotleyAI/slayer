@@ -381,7 +381,9 @@ class SparkFamilyDialect(SqlDialect):
     def build_try_cast(self, value: Expression, to: exp.DataType) -> Expression:
         return _try_cast(as_text(value), to)
 
-    def build_round(self, value: Expression, digits: Expression, *, floating: bool) -> Optional[Expression]:
+    def build_round(
+        self, value: Expression, digits: Expression, *, floating: bool, integer: bool = False,  # NOSONAR(S1172) — hook signature
+    ) -> Optional[Expression]:
         """``ROUND`` takes a constant digit count only, and rounds a DOUBLE by its shortest decimal text."""
         return self.exact_tie_round(value, digits) if floating or literal_int(digits) is None else None
 

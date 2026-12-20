@@ -21,6 +21,7 @@ against the live service in CI when they are.
 | **ClickHouse** | `tests/integration/test_integration_clickhouse.py` (`testcontainers[clickhouse]`) | `examples/clickhouse/` |
 | **SQL Server** | `tests/integration/test_integration_sqlserver.py` (`testcontainers`, `msodbcsql18` + `unixodbc-dev` on the runner) | `examples/sqlserver/` |
 | **Trino** | `tests/integration/test_integration_trino.py` (`testcontainers[trino]`, `memory` catalog) | `examples/trino/` |
+| **Presto** | `tests/integration/test_integration_presto.py` (`testcontainers`, `memory` and file-metastore `hive` catalogs; nightly on `main`) | — |
 | **Snowflake** | `tests/integration/test_integration_snowflake.py` (skips without `~/.snowflake/connections.toml`; profile name overridable via `$SLAYER_SNOWFLAKE_CONNECTION`) | `examples/snowflake/` (no Docker) |
 | **BigQuery** | `tests/integration/test_integration_bigquery.py` (live ingestion against a temp dataset in the billing project; skips without `GCP_PROJECT_ID` + ADC) plus `examples/bigquery/verify.py` driven by CI against `bigquery-public-data.thelook_ecommerce` (gated on `GCP_PROJECT_ID` / `GCP_SA_KEY_B64` repo secrets) | `examples/bigquery/` (no Docker — managed service) |
 
@@ -52,9 +53,9 @@ On ClickHouse, an element filter on a list reached through a relationship, like 
 
 ## Tier 2 — code-covered
 
-Code-covered; Oracle, Presto and MotherDuck also have a connection smoke test, and Spark runs the live suite every Tier-1 database runs (see [Spark caveats](#spark-caveats)).
+Code-covered; Oracle and MotherDuck also have a connection smoke test, and Spark runs the live suite every Tier-1 database runs (see [Spark caveats](#spark-caveats)).
 
-Redshift, Presto, Athena (its own type, generating Presto's SQL), Databricks, Spark, Oracle, MotherDuck. Every one
+Redshift, Athena (its own type, generating Presto's SQL), Databricks, Spark, Oracle, MotherDuck. Every one
 but Redshift connects from typed fields with an install extra; see [Datasources](configuration/datasources.md#tier-2-with-an-install-extra).
 
 MotherDuck (type `motherduck`) connects to MotherDuck's Postgres endpoint and generates DuckDB's SQL, so it supports
@@ -62,7 +63,7 @@ what DuckDB supports: what this page says every Tier-2 database refuses does not
 tables below is DuckDB's. It is Tier 2 because that SQL is tested on DuckDB 1.x while the endpoint runs DuckDB 2. The
 endpoint enforces no statement timeout, so SLayer cancels an over-time statement itself.
 
-Presto translates the portable library as Trino does; Spark translates the whole library, and Databricks generates Spark's SQL (tested by emission only) without `current_time()`; Redshift and Oracle translate only `LIKE` / `ILIKE`, `trim` / `ltrim` / `rtrim`, `replace`, `strpos` / `instr`, `greatest` and `least` (see [below](#portable-library-support)), and on Oracle an empty string is NULL, so these functions read `''` as NULL there.
+Athena translates the portable library as Presto does; Spark translates the whole library, and Databricks generates Spark's SQL (tested by emission only) without `current_time()`; Redshift and Oracle translate only `LIKE` / `ILIKE`, `trim` / `ltrim` / `rtrim`, `replace`, `strpos` / `instr`, `greatest` and `least` (see [below](#portable-library-support)), and on Oracle an empty string is NULL, so these functions read `''` as NULL there.
 
 ## Read-only connections
 
@@ -118,7 +119,7 @@ Each database runs a [portable library function](concepts/references.md) only wh
 | `ltrim` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | `pi` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
 | `radians` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
-| `regexp_count` | ✓ | ✓ | ✓ | — | — | ✓ | ✓ | ✓ | — | ✓ | ✓ | — | ✓ | ✓ | — |
+| `regexp_count` | ✓ | ✓ | ✓ | — | — | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
 | `regexp_extract` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
 | `regexp_like` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
 | `regexp_replace` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
@@ -140,15 +141,21 @@ Each database runs a [portable library function](concepts/references.md) only wh
 
 ## Time of day
 
-A [time of day](concepts/references.md#time-of-day) is the database's own microsecond time type on DuckDB, PostgreSQL, MySQL, SQL Server, Trino, Snowflake and BigQuery, and canonical text `HH:MM:SS.ffffff` on SQLite, where stored time text is read in any of the literal's forms, and on Spark, which has no `TIME` type before 4.1 and leaves it off by default from 4.1 (`spark.sql.timeType.enabled`).
+A [time of day](concepts/references.md#time-of-day) is the database's own microsecond time type on DuckDB, PostgreSQL, MySQL, SQL Server, Trino, Snowflake and BigQuery, its millisecond time type on Presto, and canonical text `HH:MM:SS.ffffff` on SQLite, where stored time text is read in any of the literal's forms, and on Spark, which has no `TIME` type before 4.1 and leaves it off by default from 4.1 (`spark.sql.timeType.enabled`).
 
 On ClickHouse it needs server 25.6 or later: from 25.12 the query runs as written, on 25.6 to 25.11 SLayer sends `enable_time_time64_type = 1` with the statement (a `readonly = 1` user without that setting is refused), and an older or unknown server is refused before the query runs; computed values are `Time64(6)`.
 
-MariaDB behaves as MySQL; Redshift and Oracle keep the `TIME` cast for the literal and the cast, and every Tier-2 database other than Spark refuses `current_time()` and the parts of a time of day (Databricks also refuses the literal and the cast).
+MariaDB behaves as MySQL; Redshift and Oracle keep the `TIME` cast for the literal and the cast, Athena behaves as Presto, and every other Tier-2 database but Spark refuses `current_time()` and the parts of a time of day (Databricks also refuses the literal and the cast).
 
 ## Exact decimals
 
-An [exact decimal](concepts/datasets.md#exact-decimals) is the database's own decimal type everywhere except SQLite, which holds it as decimal text computed by registered functions. On ClickHouse a decimal product is widened to `Decimal256` and a remainder's operands take one scale, and a fractional literal beside a decimal is written as a decimal (on BigQuery as `NUMERIC`). Trino, SQL Server, Spark and Databricks cut fractional digits from a result whose precision would pass 38 digits, as their own decimal rules do.
+An [exact decimal](concepts/datasets.md#exact-decimals) is the database's own decimal type everywhere except SQLite, which holds it as decimal text computed by registered functions. On ClickHouse a decimal product is widened to `Decimal256` and a remainder's operands take one scale, and a fractional literal beside a decimal is written as a decimal (on BigQuery as `NUMERIC`). Trino, SQL Server, Spark and Databricks cut fractional digits from a result whose precision would pass 38 digits, as their own decimal rules do; Presto fails such a result with its own `Decimal overflow` error.
+
+## Presto limits
+
+- Presto holds timestamps and times of day at millisecond precision: a literal, a cast string literal or a time point with a non-zero digit past the millisecond fails at plan time, and `date_part('epoch', …)` keeps milliseconds.
+- A table's comment is imported only from a connector that keeps a `"<table>$properties"` table (Hive-family); column comments come from every connector.
+- `offset` is emulated by numbering the rows, since a stock Presto server refuses `OFFSET`.
 
 ## How names compare
 
@@ -159,7 +166,7 @@ SLayer compares catalog, schema and table names the way the connected database d
 | Postgres, Oracle, ClickHouse | exactly |
 | SQLite, DuckDB | ignoring the case of ASCII letters (`Shop` = `shop`, `Äpfel` ≠ `äpfel`) |
 | MySQL | exactly with `lower_case_table_names=0`; database and table names lower-cased with `1` or `2` |
-| Trino | lower-cased |
+| Trino, Presto | lower-cased |
 | Spark | database and table names lower-cased |
 | SQL Server | database names by the server's collation, schema and table names by the current database's catalog collation (a contained database's own): ignoring case and accents where the collation does (kana type and width compare exactly) |
 | Snowflake | exactly; case-folded when the session has `QUOTED_IDENTIFIERS_IGNORE_CASE` on |
@@ -202,7 +209,7 @@ because no standard syntax works everywhere:
 | Snowflake | yes | `PARTITION BY` only | `PARTITION BY` only | yes | yes | Native `MEDIAN`, `PERCENTILE_CONT(p) WITHIN GROUP`, `STDDEV_*`/`VAR_*`/`CORR`/`COVAR_*`. No native `LOG10` or `LOG2`; both render as `LOG(base, x)`. |
 | MySQL | yes | yes | yes | **no** | **no** | `MEDIAN`/`PERCENTILE_CONT` interpolate over `ROW_NUMBER`/`COUNT` windows in a subquery. No native `CORR`/`COVAR_*` and no Python-UDF mechanism — SLayer raises `NotImplementedError` for those. `STDDEV_SAMP`/`STDDEV_POP`/`VAR_SAMP`/`VAR_POP` are native on MySQL. |
 | SQL Server (T-SQL) | yes | yes | yes | yes (decomposed) | **no** | T-SQL's `PERCENTILE_CONT` is window-only: SLayer computes it per row in a subquery and regroups. Native `STDEV`/`STDEVP`/`VAR`/`VARP` (slayer renames the canonical `STDDEV_*`/`VAR_*` names at emit time). `CORR`/`COVAR_*` use the same variance-decomposition formula as MySQL (`cov(x,y) = (var(x+y) − var(x) − var(y)) / 2`, `corr = cov / (stddev(x) · stddev(y))`). |
-| Trino | yes | yes | yes | yes | yes | `MEDIAN`/`PERCENTILE_CONT` interpolate over `ROW_NUMBER`/`COUNT` windows in a subquery, exactly. Native `STDDEV_*`/`VAR_*`/`CORR`/`COVAR_*`. |
+| Trino, Presto | yes | yes | yes | yes | yes | `MEDIAN`/`PERCENTILE_CONT` interpolate over `ROW_NUMBER`/`COUNT` windows in a subquery, exactly. Native `STDDEV_*`/`VAR_*`/`CORR`/`COVAR_*`. |
 | Spark / Databricks | yes | yes | yes | yes | yes | The exact `PERCENTILE(x, p)`. Native `STDDEV_*`/`VAR_*`/`CORR`/`COVAR_*`. |
 | BigQuery | yes | yes | yes | yes | yes | BigQuery's `PERCENTILE_CONT` is analytic-only: SLayer computes it per row in a subquery and regroups. Native `STDDEV_SAMP`/`STDDEV_POP`/`VAR_SAMP`/`VAR_POP`/`CORR`/`COVAR_SAMP`/`COVAR_POP` (sqlglot may emit `VARIANCE` for `var_samp`). |
 

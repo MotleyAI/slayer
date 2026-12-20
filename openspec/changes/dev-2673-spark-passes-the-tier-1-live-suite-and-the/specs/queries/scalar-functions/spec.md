@@ -2,7 +2,7 @@
 
 ### Requirement: Every dialect translates a library function or refuses it
 
-Each dialect SHALL run a portable library function — the string, math, `greatest` / `least`, `split_part`, `LIKE` / `ILIKE`, `json_value` and regex functions, their operator and alias spellings, and `TRY_CAST` with the text-to-number coercion that reads through it — only where SLayer holds a translation written for that dialect. On any other dialect the query SHALL fail at plan time, before SQL reaches the database, with a typed error naming the function and the database, on execution and dry run alike; SQL written for another database SHALL never be emitted. Tier-1 dialects translate the whole library (subject to version gates, and MySQL's and MariaDB's refusal of `regexp_count`, which neither has a translation for). Presto and Athena translate what Trino does except functions Presto lacks. Spark translates the whole library. Databricks translates what Spark does except `current_time`. Redshift and Oracle translate `like`, `ilike`, `trim`, `ltrim`, `rtrim`, `replace`, `instr` / `strpos`, `greatest` and `least`, and refuse every other library function and `TRY_CAST`. `docs/database-support.md` SHALL list, per dialect, the functions it translates, and SHALL agree with the code.
+Each dialect SHALL run a portable library function — the string, math, `greatest` / `least`, `split_part`, `LIKE` / `ILIKE`, `json_value` and regex functions, their operator and alias spellings, and `TRY_CAST` with the text-to-number coercion that reads through it — only where SLayer holds a translation written for that dialect. On any other dialect the query SHALL fail at plan time, before SQL reaches the database, with a typed error naming the function and the database, on execution and dry run alike; SQL written for another database SHALL never be emitted. Tier-1 dialects translate the whole library (subject to version gates, and MySQL's and MariaDB's refusal of `regexp_count`, which neither has a translation for). Athena translates what Presto does. Spark translates the whole library. Databricks translates what Spark does except `current_time`. Redshift and Oracle translate `like`, `ilike`, `trim`, `ltrim`, `rtrim`, `replace`, `instr` / `strpos`, `greatest` and `least`, and refuse every other library function and `TRY_CAST`. `docs/database-support.md` SHALL list, per dialect, the functions it translates, and SHALL agree with the code.
 
 #### Scenario: Refused on a Tier-2 database
 
@@ -48,6 +48,11 @@ Each dialect SHALL run a portable library function — the string, math, `greate
 
 - **WHEN** a query on a MariaDB datasource has the dimensions `regexp_extract(code, '(x)?b', 1)`, `TRY_CAST(code AS INT)` and `json_value(payload, '$.flag')`, and the filter `code ~ 'b'`, over rows holding (`code`, `payload`) `('ab', '{"flag": true}')` and `('12b', '{"flag": false}')`
 - **THEN** it runs, keeps both rows and yields `''`, NULL and `'true'` for the first and `''`, NULL and `'false'` for the second
+
+#### Scenario: Presto translates regexp_count
+
+- **WHEN** a query on a Presto or Athena datasource has the dimension `regexp_count(code, 'a')`
+- **THEN** the SQL counts the matches with Presto's own regex functions, and the query is not refused
 
 #### Scenario: Spark runs the whole library
 

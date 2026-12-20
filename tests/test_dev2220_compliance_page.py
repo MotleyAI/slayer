@@ -220,6 +220,13 @@ def test_the_layer3_section_lists_exactly_its_default_refusals() -> None:
     assert listed(section(page_text(), "3"), "refused") == refused
 
 
+def test_the_page_names_eleven_tier1_databases() -> None:
+    assert len(TIER1) == len(DISPLAY) == 11
+    assert len({name.strip() for name in summary_row(page_text(), "3.")[2].split(",")}) == 11
+    assert set(page_counts(section(page_text(), "1"))) == set(page_counts(section(page_text(), "2"))) == set(
+        DISPLAY.values())
+
+
 def test_the_full_layer1_claim_follows_the_gaps() -> None:
     """Full Layer 1 is claimed if and only if no REQUIRED cell is a gap or a refusal."""
     claim = summary_row(page_text(), "1.")[1].lower()

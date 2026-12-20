@@ -60,6 +60,7 @@ _TYPES: dict[str, tuple[str, str, str, str]] = {
     "mysql": ("INTEGER", "VARCHAR(16)", "DECIMAL(10,2)", "DATE"),
     "tsql": ("INT", "VARCHAR(16)", "DECIMAL(10,2)", "DATE"),
     "trino": ("INTEGER", "VARCHAR", "DECIMAL(10,2)", "DATE"),
+    "presto": ("INTEGER", "VARCHAR", "DECIMAL(10,2)", "DATE"),
     "bigquery": ("INT64", "STRING", "NUMERIC", "DATE"),
     "snowflake": ("NUMBER(38,0)", "VARCHAR", "NUMBER(10,2)", "DATE"),
     "clickhouse": ("Nullable(Int32)", "Nullable(String)", "Nullable(Decimal(10,2))", "Nullable(Date)"),
@@ -132,7 +133,7 @@ def _literal(value: Any, *, kind: str, dialect: str) -> str:
     if kind == "text":
         return "'" + str(value).replace("'", "''") + "'"
     if kind == "date":
-        return f"DATE '{value}'" if dialect in ("trino", "bigquery", "spark") else f"'{value}'"
+        return f"DATE '{value}'" if dialect in ("trino", "presto", "bigquery", "spark") else f"'{value}'"
     if kind == "decimal" and dialect == "bigquery":
         return f"NUMERIC '{value}'"
     return str(value)
