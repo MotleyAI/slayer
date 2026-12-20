@@ -1,6 +1,6 @@
 ## 1. Tests (pr-tests)
 
-- [ ] 1.1 Align every existing test that pins Redshift as Tier 2, list-less, driverless or without read-only —
+- [x] 1.1 Align every existing test that pins Redshift as Tier 2, list-less, driverless or without read-only —
   at least `tests/_dev2000_emission_fixtures.py`, `tests/test_dev2169_dialect_library_support.py`,
   `tests/dialects/test_default_tier2.py`, `tests/dialects/test_time_of_day_emission.py`,
   `tests/dialects/test_dev2018_bucket_emission.py`, `tests/test_integrator_1x_dry_run.py`,
@@ -8,45 +8,45 @@
   `tests/test_dialect_driver_facts.py`, `tests/test_read_only_engine_build.py`, `tests/test_sql_client.py` — each
   file only after the user approves its alignment; local Tier-1 / Tier-2 tuples read `tests._ossie_gate`. Verify:
   each aligned test fails on the current code for the planned reason.
-- [ ] 1.2 Add `redshift` to `tests/_ossie_gate.py` `SERVER` / `TIER1` / `DISPLAY` and a Redshift provider in
+- [x] 1.2 Add `redshift` to `tests/_ossie_gate.py` `SERVER` / `TIER1` / `DISPLAY` and a Redshift provider in
   `tests/integration/_ossie_gate_servers.py` (credentials as in 1.4). Verify: the Tier-1 emission matrices collect
   Redshift cases.
-- [ ] 1.3 Unit tests for the connection: default driver pin (`redshift://` → `redshift+redshift_connector`), driver
+- [x] 1.3 Unit tests for the connection: default driver pin (`redshift://` → `redshift+redshift_connector`), driver
   facts, the `[redshift]` install hint and the generic hint for a missing `psycopg2`, refusal of any other driver
   and of a non-`redshift` URL backend, typed fields (required fields, port 5439, `schema_name`, `connect_timeout`,
   unread `tls` / `ca_certificate` refused), the URL built from fields, the connect limit per driver (`timeout` /
   `connect_timeout`), TLS (`verify-full` by default per driver; `sslmode` other than `verify-full`, `ssl=false`,
   `ssl_insecure=true` refused; no TLS option accepted). Verify: they fail on the current code.
-- [ ] 1.4 Unit tests for the session: `driver_autocommit`; `SET statement_timeout = <ms>` sent once per connection,
+- [x] 1.4 Unit tests for the session: `driver_autocommit`; `SET statement_timeout = <ms>` sent once per connection,
   re-sent only on change, a rejected one failing the query; read-only engine arguments — psycopg2's startup option
   merged with the URL's own `options`, `redshift_connector`'s connect listener ordered before every other session
   statement. Verify: they fail on the current code.
-- [ ] 1.5 Unit tests for JSON and lists: `SUPER` as the JSON type; `json_value` over `SUPER`; `SUPER` cells decoded
+- [x] 1.5 Unit tests for JSON and lists: `SUPER` as the JSON type; `json_value` over `SUPER`; `SUPER` cells decoded
   per driver (OID 4000) on query results, raw rows, stage results and JSON output, NULL kept; native lists on;
   emitted SQL for element reads, positions, `contains` / `contains_any` / `contains_all` / `length`, literals, list
   children (every `queries/list-children` scenario), element-set grouping and comparison, `collect`, `ARRAY_AGG`
   (DISTINCT, ORDER BY, FILTER, no rows → NULL); DATE / TIMESTAMP elements as ISO JSON strings decoded by
-  `element_type`; `SUPER` inference classification of every shape (integral / other numbers, booleans, strings,
-  mixed, objects, nested, `[]`, `[null]`, empty column, any non-array value) and the re-ingest transitions
-  (JSON → `ARRAY`, never back; UNKNOWN re-inferred); the list-database refusal texts generated from the registry.
+  `element_type`; the list-database refusal texts generated from the registry.
   Verify: they fail on the current code.
-- [ ] 1.6 Unit tests for the library verdicts: Redshift's translated set equals `PORTABLE_LIBRARY` minus the
+- [x] 1.6 Unit tests for the library verdicts: Redshift's translated set equals `PORTABLE_LIBRARY` minus the
   functions the live check refuses, `TRY_CAST`, `CORR` / `COVAR_*`, `convert_zone`; the Tier-2 set no longer
   holds Redshift. Verify: they fail on the current code.
-- [ ] 1.7 `tests/integration/test_integration_redshift.py`: credentials from `SLAYER_REDSHIFT_HOST` / `_USER` /
+- [x] 1.7 `tests/integration/test_integration_redshift.py`: credentials from `SLAYER_REDSHIFT_HOST` / `_USER` /
   `_PASSWORD` (optional `_DATABASE` = `slayer_ci`, `_PORT` = 5439), else `~/.redshift/slayer_ci.env`; module skip
   without them, `SLAYER_REDSHIFT_REQUIRED=1` turning a skip into a failure; one `slayer_test_<uuid12>` schema per
   session seeded through a plain engine (regions / customers / products / orders with comments, PKs, FKs, a
   `SUPER` list column and a `SUPER` JSON column) and dropped on teardown; queries through SLayer-built engines.
   Coverage: both connection paths on both drivers; ingestion (comments, PK / FK joins, idempotent re-ingest,
-  `SUPER` inference); joins and the cardinality / sum-of-grouped-equals-total invariants; time grains and shifts;
-  the dev2120 library; `CORR` / `COVAR_*` edge cases (NULL pairs, one row, zero variance, large magnitudes);
-  time zones; lists, `collect`, `ARRAY_AGG` and every list-children scenario; the 16 MB list-building failure;
+  `SUPER` inference classification of every shape (integral / other numbers, booleans, strings, mixed, objects,
+  nested, `[]`, `[null]`, empty column, any non-array value) and the re-ingest transitions (JSON → `ARRAY`,
+  never back; UNKNOWN re-inferred)); joins and the cardinality / sum-of-grouped-equals-total invariants; time grains
+  and shifts; the dev2120 library; `CORR` / `COVAR_*` edge cases (NULL pairs, one row, zero variance, large
+  magnitudes); time zones; lists, `collect`, `ARRAY_AGG` and every list-children scenario; the 16 MB list-building failure;
   JSON cells (JSON null as NULL); windows; distinct / percentiles; statement timeout (aborts, connection usable,
   re-sent on change); read-only (write fails, reads and probes work, survives pool reuse, both drivers); one
   request per warm statement; EXPLAIN; identifier folding and reserved aliases; dotted schemas and name equality.
   Verify: it runs against the CI workgroup and fails for the planned reasons on the current code.
-- [ ] 1.8 `tests/test_ci_workflows.py` (and `tests/test_expensive_ci_gate.py` if the gate's sets change):
+- [x] 1.8 `tests/test_ci_workflows.py` (and `tests/test_expensive_ci_gate.py` if the gate's sets change):
   `integration-redshift.yml` triggers, paths matching push and PR, cron at the Ossie nightly slot, billed gate,
   fork / missing-secret skip, `SLAYER_REDSHIFT_REQUIRED=1`; Redshift a required server in
   `ossie-compliance.yml` (missing secret fails). Verify: they fail before the workflow exists.

@@ -38,10 +38,10 @@ UPGRADE_ORDERS = TableSpec(
 
 #: Databases that refuse ``ARRAY_AGG`` at plan time → the database name their refusal carries.
 REFUSING_DATABASES = {"clickhouse": "ClickHouse", "bigquery": "BigQuery", "sqlite": "SQLite", "mysql": "MySQL",
-                      "mariadb": "MariaDB", "tsql": "SQL Server", "oracle": "Oracle", "redshift": "Redshift",
+                      "mariadb": "MariaDB", "tsql": "SQL Server", "oracle": "Oracle",
                       "databricks": "Databricks", "spark": "Spark"}
 #: Databases that run ``ARRAY_AGG`` with SQL's meaning.
-SUPPORTING_DIALECTS = ("duckdb", "postgres", "trino", "presto", "snowflake")
+SUPPORTING_DIALECTS = ("duckdb", "postgres", "trino", "presto", "snowflake", "redshift")
 
 
 def orders_dataset(*, data_source: str = "test", sql_table: str = "orders", **kw: Any) -> SlayerDataset:

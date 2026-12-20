@@ -12,10 +12,11 @@ from typing import Any
 
 import yaml
 
-from tests._ossie_gate import CORPUS_ENV, corpus_root
+from tests._ossie_gate import CORPUS_ENV, SERVER, corpus_root
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = ROOT / ".github" / "workflows" / "ossie-compliance.yml"
+ENGINE_SETUP = ROOT / ".github" / "actions" / "engine-setup" / "action.yml"
 #: The gate's in-process suites, which the nightly in-process job names.
 GATE_SUITES = frozenset({
     "tests/test_ossie_gate.py", "tests/test_ossie_gate_compile.py", "tests/test_dev2394_validity.py",
@@ -91,3 +92,22 @@ def test_the_page_check_does_not_run_against_another_corpus() -> None:
     assert "skipped" in summary, summary
     assert "passed" not in summary, summary
     assert "failed" not in summary, summary
+
+
+def test_the_server_job_runs_every_server_engine() -> None:
+    assert _workflow()["jobs"]["server"]["strategy"]["matrix"]["engine"] == list(SERVER)
+
+
+def test_the_server_job_hands_engine_setup_the_redshift_secrets() -> None:
+    [setup] = [s for s in _workflow()["jobs"]["server"]["steps"] if s.get("uses") == "./.github/actions/engine-setup"]
+    assert {k: setup["with"].get(k) for k in ("redshift-host", "redshift-user", "redshift-password")} == {
+        f"redshift-{k}": f"${{{{ secrets.REDSHIFT_{k.upper()} }}}}" for k in ("host", "user", "password")}
+
+
+def test_engine_setup_fails_on_missing_redshift_secrets_and_exports_them() -> None:
+    action = yaml.safe_load(ENGINE_SETUP.read_text(encoding="utf-8"))
+    assert {"redshift-host", "redshift-user", "redshift-password"} <= set(action["inputs"])
+    [step] = [s for s in action["runs"]["steps"] if s.get("if") == "inputs.engine == 'redshift'"]
+    assert "exit 1" in step["run"]
+    assert all(f"SLAYER_REDSHIFT_{k}" in step["run"] for k in ("HOST", "USER", "PASSWORD"))
+    assert "GITHUB_ENV" in step["run"]

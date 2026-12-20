@@ -842,6 +842,7 @@ async def lib_engine(backend: str, *, datasets: Optional[list[SlayerDataset]] = 
 _SERVER_DECIMAL = {
     "postgres": "NUMERIC(10,3)", "mysql": "DECIMAL(10,3)", "clickhouse": "Nullable(Decimal(10,3))",
     "tsql": "DECIMAL(10,3)", "trino": "DECIMAL(10,3)", "snowflake": "NUMBER(10,3)", "bigquery": "NUMERIC",
+    "redshift": "NUMERIC(10,3)",
 }
 SERVER_LIB_TYPES: dict[str, dict[str, str]] = {
     dialect: {**types, "DECIMAL": _SERVER_DECIMAL[dialect]}
@@ -864,7 +865,7 @@ def server_literal(value: Any, *, kind: str, dialect: str) -> str:
     if isinstance(value, (int, float)):
         return repr(value)
     text = str(value)
-    if dialect in ("mysql", "clickhouse", "snowflake", "bigquery"):
+    if dialect in ("mysql", "clickhouse", "snowflake", "bigquery", "redshift"):
         text = text.replace("\\", "\\\\")
     if dialect == "bigquery":
         text = text.replace("'", "\\'").replace("\n", "\\n")
@@ -878,7 +879,9 @@ def server_literal(value: Any, *, kind: str, dialect: str) -> str:
 def server_table_statements(table: TableSpec, *, dialect: str, prefix: str = "") -> list[str]:
     """CREATE + one multi-row INSERT for ``table`` on a server ``dialect`` (``prefix`` qualifies the name)."""
     types = SERVER_LIB_TYPES[dialect]
-    cols = ", ".join(f"{c} {types[k]}" for c, k in table.columns)
+    # Redshift reserves ``tag``: quoted, a lower-case name is the same column.
+    quote = '"' if dialect == "redshift" else ""
+    cols = ", ".join(f"{quote}{c}{quote} {types[k]}" for c, k in table.columns)
     kinds = [k for _, k in table.columns]
     rows = ", ".join(
         "(" + ", ".join(server_literal(v, kind=k, dialect=dialect) for v, k in zip(row, kinds)) + ")"
@@ -953,7 +956,7 @@ async def _refusal_problem(engine: SlayerQueryEngine, case: Case, *, refusal: st
 # List columns: the ``contractors`` table and its list-function cases
 # --------------------------------------------------------------------------- #
 LIST_FUNCTIONS = frozenset({"contains", "contains_any", "contains_all", "length"})
-NATIVE_LIST_DIALECTS = ("postgres", "duckdb", "clickhouse", "trino", "snowflake", "bigquery")
+NATIVE_LIST_DIALECTS = ("postgres", "duckdb", "clickhouse", "trino", "snowflake", "bigquery", "redshift")
 #: Dialects without native lists → the database name their refusal carries.
 NO_LIST_DATABASES = {"sqlite": "SQLite", "mysql": "MySQL", "mariadb": "MariaDB", "tsql": "SQL Server"}
 
@@ -1162,6 +1165,8 @@ _SERVER_LIST_TYPES: dict[str, dict[str, str]] = {
     "bigquery": {"INT": "INT64", "TEXT": "STRING", "TEXT[]": "ARRAY<STRING>", "INT[]": "ARRAY<INT64>"},
     # Untyped ARRAY: the element type is inferred at ingest.
     "snowflake": {"INT": "NUMBER(38,0)", "TEXT": "TEXT", "TEXT[]": "ARRAY", "INT[]": "ARRAY"},
+    # SUPER: the element type is inferred at ingest.
+    "redshift": {"INT": "INTEGER", "TEXT": "VARCHAR(65535)", "TEXT[]": "SUPER", "INT[]": "SUPER"},
 }
 
 
@@ -1178,6 +1183,8 @@ def _server_list_literal(value: Optional[list[Any]], *, kind: str, dialect: str)
         return f"{_SERVER_LIST_TYPES['bigquery'][kind]}[{items}]"
     if dialect == "snowflake":
         return f"ARRAY_CONSTRUCT({items})"
+    if dialect == "redshift":
+        return server_literal(json.dumps(value), kind="TEXT", dialect=dialect).join(("JSON_PARSE(", ")"))
     return f"[{items}]"
 
 

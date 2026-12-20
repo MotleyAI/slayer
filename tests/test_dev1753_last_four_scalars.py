@@ -121,6 +121,7 @@ _GREATEST_EXPECTED = {
     "trino": "GREATEST(a, b)",
     "snowflake": "GREATEST(a, b)",
     "bigquery": "GREATEST(a, b)",
+    "redshift": _CASE.format("GREATEST"),
 }
 _LEAST_EXPECTED = {
     "sqlite": "MIN(a, b)",
@@ -133,6 +134,7 @@ _LEAST_EXPECTED = {
     "trino": "LEAST(a, b)",
     "snowflake": "LEAST(a, b)",
     "bigquery": "LEAST(a, b)",
+    "redshift": _CASE.format("LEAST"),
 }
 _TRUNC_EXPECTED = {
     "sqlite": "TRUNC(x)",
@@ -146,6 +148,7 @@ _TRUNC_EXPECTED = {
     "trino": "TRUNCATE(x)",
     "snowflake": "TRUNC(x)",
     "bigquery": "TRUNC(x)",
+    "redshift": "TRUNC(x)",
 }
 
 

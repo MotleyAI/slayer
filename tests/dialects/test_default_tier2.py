@@ -1,7 +1,7 @@
-"""Tier-2 dialects (Redshift, Presto, Databricks, Spark, Oracle): scalar config only.
+"""Tier-2 dialects (Presto, Databricks, Spark, Oracle): scalar config only.
 
 Promoted Tier-1 dialects have their own test files (``test_bigquery.py``,
-``test_snowflake.py``, ``test_trino.py``).
+``test_snowflake.py``, ``test_trino.py``, ``test_redshift.py``).
 """
 
 from __future__ import annotations
@@ -11,25 +11,7 @@ import pytest
 from slayer.sql.dialects.databricks import DatabricksDialect
 from slayer.sql.dialects.oracle import OracleDialect
 from slayer.sql.dialects.presto import PrestoDialect
-from slayer.sql.dialects.redshift import RedshiftDialect
 from slayer.sql.dialects.spark import SparkDialect
-
-
-# ---------------------------------------------------------------------------
-# Redshift
-# ---------------------------------------------------------------------------
-
-
-def test_redshift_explain_prefix() -> None:
-    assert RedshiftDialect().explain_prefix == "EXPLAIN"
-
-
-def test_redshift_log_native_flags() -> None:
-    """Redshift has LOG10 but no LOG2 — preserves today's
-    ``_LOG2_NATIVE_DIALECTS`` exclusion."""
-    d = RedshiftDialect()
-    assert d.should_use_native_log(10) is True
-    assert d.should_use_native_log(2) is False
 
 
 # ---------------------------------------------------------------------------
@@ -102,7 +84,6 @@ def test_oracle_log_native_flags() -> None:
 @pytest.mark.parametrize(
     "dialect_cls,expected",
     [
-        (RedshiftDialect, "EXPLAIN SELECT 1"),
         (PrestoDialect, "EXPLAIN ANALYZE SELECT 1"),
         (DatabricksDialect, "EXPLAIN EXTENDED SELECT 1"),
         (SparkDialect, "EXPLAIN EXTENDED SELECT 1"),

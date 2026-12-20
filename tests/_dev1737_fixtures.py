@@ -450,6 +450,10 @@ SERVER_TYPES: dict[str, dict[str, str]] = {
         "INT": "INT64", "DOUBLE": "FLOAT64", "TEXT": "STRING", "BOOLEAN": "BOOL",
         "DATE": "DATE", "TIMESTAMP": "DATETIME",
     },
+    "redshift": {
+        "INT": "INTEGER", "DOUBLE": "DOUBLE PRECISION", "TEXT": "VARCHAR(65535)", "BOOLEAN": "BOOLEAN",
+        "DATE": "DATE", "TIMESTAMP": "TIMESTAMP",
+    },
 }
 _SERVER_SUFFIX = {"clickhouse": " ENGINE = MergeTree ORDER BY tuple()"}
 

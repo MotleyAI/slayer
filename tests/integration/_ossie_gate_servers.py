@@ -1,8 +1,9 @@
 """A seeded database per server Tier-1 engine for the Ossie compliance gate.
 
 Postgres runs on the ``pytest-postgresql`` server; MySQL, MariaDB, ClickHouse, SQL Server and Trino in testcontainers;
-Snowflake through ``~/.snowflake/connections.toml`` and BigQuery through Application Default Credentials and
-``$GCP_PROJECT_ID``. An engine ``$SLAYER_GATE_ENGINES`` names fails the run when it cannot start; others skip.
+Snowflake through ``~/.snowflake/connections.toml``, BigQuery through Application Default Credentials and
+``$GCP_PROJECT_ID``, and Redshift through ``$SLAYER_REDSHIFT_*`` or ``~/.redshift/slayer_ci.env``. An engine
+``$SLAYER_GATE_ENGINES`` names fails the run when it cannot start; others skip.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ import docker
 import psycopg
 import pyodbc
 import pytest
+import redshift_connector
 import snowflake.connector
 from google.cloud import bigquery
 from psycopg import sql as pg_sql
@@ -31,6 +33,7 @@ from slayer.core.models import DatasourceConfig
 from slayer.database import engine_factory
 from tests._engine_helpers import disposable_engine
 from tests.integration._container_memory import TRINO_MEMORY
+from tests.integration._redshift_env import credentials as redshift_credentials
 from tests._ossie_gate import unavailable
 from tests._ossie_gate_fixtures import Placement, gate_schemas, run_token, seed_statements
 
@@ -306,6 +309,46 @@ def bigquery_provider() -> Generator[ServerProvider]:
 
 
 @contextlib.contextmanager
+def redshift_provider() -> Generator[ServerProvider]:
+    """Schemas on the CI workgroup's database: the gate's own, and one per wide-table schema."""
+    creds = redshift_credentials()
+    if creds is None:
+        unavailable("redshift", "no SLAYER_REDSHIFT_* credentials")
+    try:
+        connection = redshift_connector.connect(host=creds.host, port=creds.port, database=creds.database,
+                                                user=creds.user, password=creds.password)
+    except Exception as exc:  # noqa: BLE001 — any failure means no Redshift
+        unavailable("redshift", f"cannot connect: {exc}")
+    connection.autocommit = True
+    token = run_token()
+    schema = f"gate_{token}"
+    placement = Placement(engine="redshift", token=token)
+    schemas = [schema, *(placement.schema(s) for s in gate_schemas())]
+
+    def execute(statements: Sequence[str]) -> None:
+        cursor = connection.cursor()
+        try:
+            cursor.execute(f"SET search_path TO {schema}")
+            for statement in statements:
+                cursor.execute(statement)
+        finally:
+            cursor.close()
+
+    try:
+        execute([f"CREATE SCHEMA {schema}"])
+        yield _seeded(ServerProvider(placement=placement, fields=creds.fields(schema_name=schema), executor=execute))
+    finally:
+        engine_factory.reset_cache()
+        cursor = connection.cursor()
+        try:
+            for name in schemas:
+                cursor.execute(f"DROP SCHEMA IF EXISTS {name} CASCADE")
+        finally:
+            cursor.close()
+            connection.close()
+
+
+@contextlib.contextmanager
 def server_provider(engine: str, request: pytest.FixtureRequest) -> Generator[ServerProvider]:
     """A seeded database on server ``engine``."""
     if engine == "postgres":
@@ -314,6 +357,6 @@ def server_provider(engine: str, request: pytest.FixtureRequest) -> Generator[Se
         return
     providers = {"mysql": mysql_provider, "mariadb": mariadb_provider, "clickhouse": clickhouse_provider,
                  "tsql": sqlserver_provider, "trino": trino_provider, "snowflake": snowflake_provider,
-                 "bigquery": bigquery_provider}
+                 "bigquery": bigquery_provider, "redshift": redshift_provider}
     with providers[engine]() as provider:
         yield provider

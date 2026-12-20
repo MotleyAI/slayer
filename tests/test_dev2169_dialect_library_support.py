@@ -44,7 +44,7 @@ from tests._tier2_connect import minimal_fields
 LIBRARY = LIBRARY_FUNCTIONS | {"try_cast"}
 REGEX = frozenset({"regexp_like", "regexp_extract", "regexp_replace"})
 TIER2_SET = frozenset({"like", "ilike", "trim", "ltrim", "rtrim", "replace", "instr", "strpos", "greatest", "least"})
-TIER2 = ("redshift", "databricks", "spark", "oracle")
+TIER2 = ("databricks", "spark", "oracle")
 PRESTO = ("presto", "athena")
 #: The golden support sets; Presto's is checked structurally (``TestDeclaredSets``).
 EXPECTED: dict[str, frozenset[str]] = {
@@ -57,7 +57,7 @@ EXPECTED: dict[str, frozenset[str]] = {
 SHARED_SQL = ("athena", "motherduck")
 DS_TYPES = (*TIER1, *TIER2, *PRESTO, "motherduck")
 NO_LIST = ("sqlite", "mysql", "mariadb", "tsql", *TIER2)
-NATIVE_LIST = ("postgres", "duckdb", "clickhouse", "trino", "snowflake", "bigquery", *PRESTO)
+NATIVE_LIST = ("postgres", "duckdb", "clickhouse", "trino", "snowflake", "bigquery", "redshift", *PRESTO)
 ENGINE_TYPES = tuple(t for t in DS_TYPES if t not in SHARED_SQL)
 #: Every coercion position runs here; the other Tier-2 dialects run one.
 ALL_POSITIONS = (*TIER1, "spark")
@@ -254,7 +254,7 @@ REFUSED = [(c, t) for t in ENGINE_TYPES for c in cases_on(t) if not supported(t,
 
 
 def test_the_engine_matrix_runs_every_approved_pair() -> None:
-    assert set(ALL_POSITIONS) | {"redshift", "databricks", "oracle", "presto", *SHARED_SQL} == set(DS_TYPES)
+    assert set(ALL_POSITIONS) | {"databricks", "oracle", "presto", *SHARED_SQL} == set(DS_TYPES)
     pairs = [(c.case_id, t) for t, cases in TRANSLATED.items() for c in cases] + [(c.case_id, t) for c, t in REFUSED]
     assert sorted(pairs) == sorted((c.case_id, t) for t in ENGINE_TYPES for c in cases_on(t))
     assert len(COERCION_CASES) == 13

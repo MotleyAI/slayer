@@ -25,8 +25,7 @@ from tests._engine_helpers import _engine_generate
 from tests._ossie_gate import TIER1
 from tests._time_points_fixtures import PinnedClock
 
-TIER2 = ("redshift",)
-PROMOTING = [*(d for d in TIER1 if d != "sqlite"), *TIER2]
+PROMOTING = [d for d in TIER1 if d != "sqlite"]
 UNITS = ["second", "hour", "day", "week", "week_sunday", "month", "quarter", "year", "fiscal_year", "quarter_hour"]
 OPERANDS = [DataType.DATE, DataType.DATETIME]
 ZONED = {exp.DataType.Type.TIMESTAMPTZ, exp.DataType.Type.TIMESTAMPLTZ}
@@ -65,7 +64,7 @@ def _promote_pattern(dialect: str) -> re.Pattern[str]:
 # build_bucket(operand=…): every dialect, unit and source type.
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("dialect", TIER1 + TIER2)
+@pytest.mark.parametrize("dialect", TIER1)
 @pytest.mark.parametrize("unit", UNITS)
 @pytest.mark.parametrize("operand", OPERANDS, ids=lambda o: o.value)
 def test_bucket_is_valid_and_never_zoned(dialect, unit, operand) -> None:
@@ -78,7 +77,7 @@ def _is_cast_to(node: Expression, kind: DType) -> bool:
     return isinstance(node, exp.Cast) and node.to.this is kind
 
 
-@pytest.mark.parametrize("dialect", ["postgres", "duckdb", *TIER2])
+@pytest.mark.parametrize("dialect", ["postgres", "duckdb", "redshift"])
 @pytest.mark.parametrize("unit", [u for u in UNITS if u not in _CUSTOM])
 @pytest.mark.parametrize("operand", OPERANDS, ids=lambda o: o.value)
 def test_base_family_truncates_a_timestamp_and_casts_dates_back(dialect, unit, operand) -> None:
@@ -91,7 +90,7 @@ def test_base_family_truncates_a_timestamp_and_casts_dates_back(dialect, unit, o
         _render(dialect, node))
 
 
-@pytest.mark.parametrize("dialect", TIER1 + TIER2)
+@pytest.mark.parametrize("dialect", TIER1)
 @pytest.mark.parametrize("unit", list(_CUSTOM))
 @pytest.mark.parametrize("operand", OPERANDS, ids=lambda o: o.value)
 def test_custom_bucket_demotes_exactly_when_the_rule_says_date(dialect, unit, operand, monkeypatch) -> None:
@@ -279,7 +278,7 @@ def test_sqlite_joinback_compares_in_canonical_form(pair) -> None:
     assert _joinback("sqlite", pair).count(SQLITE_CANONICAL) == 2
 
 
-@pytest.mark.parametrize("dialect", TIER1 + TIER2)
+@pytest.mark.parametrize("dialect", TIER1)
 @pytest.mark.parametrize("pair", [(DataType.DATE, None), (None, DataType.DATETIME)])
 def test_joinback_temporal_pair_of_unknown_type_fails_closed(dialect, pair) -> None:
     with pytest.raises(SlayerError):

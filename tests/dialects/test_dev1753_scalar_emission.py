@@ -23,9 +23,11 @@ EXPECTED: dict[tuple[str, int], dict[str, str]] = {
     ("rtrim", 1): {**_same("RTRIM(a)"), "bigquery": "RTRIM(a, ' ')", "trino": "RTRIM(a, ' ')"},
     # T-SQL SUBSTRING requires a length; DATALENGTH(a) reaches the end, trailing spaces included.
     ("substring", 2): {**_same("SUBSTRING(a, b)"), "postgres": "SUBSTRING(a FROM b)",
+                       "redshift": "SUBSTRING(a FROM b)",
                        "tsql": "SUBSTRING(a COLLATE Latin1_General_100_CS_AS_SC, b, DATALENGTH(a))",
                        "clickhouse": "substringUTF8(a, b)", "trino": "SUBSTR(a, b)"},
     ("substring", 3): {**_same("SUBSTRING(a, b, c)"), "postgres": "SUBSTRING(a FROM b FOR c)",
+                       "redshift": "SUBSTRING(a FROM b FOR c)",
                        "tsql": "SUBSTRING(a COLLATE Latin1_General_100_CS_AS_SC, b, c)",
                        "clickhouse": "substringUTF8(a, b, c)", "trino": "SUBSTR(a, b, c)"},
 }

@@ -18,6 +18,7 @@ _TYPES: dict[str, tuple[str, str, str]] = {
     "clickhouse": ("Int32", "Array(Int32)", "Array(Float64)"),
     "bigquery": ("INT64", "ARRAY<INT64>", "ARRAY<FLOAT64>"),
     "snowflake": ("NUMBER(38,0)", "ARRAY", "ARRAY"),
+    "redshift": ("INTEGER", "SUPER", "SUPER"),
 }
 _SUFFIX = {"clickhouse": " ENGINE = MergeTree ORDER BY tuple()"}
 #: Each filter keeps id 1 only.
@@ -34,6 +35,8 @@ def _list(values: tuple[float, ...], *, dialect: str, sql_type: str, double: boo
         return f"{sql_type}[{items}]"
     if dialect == "snowflake":  # REAL elements, so VARIANT compares FIXED with REAL
         return "ARRAY_CONSTRUCT(" + ", ".join(f"{v}::FLOAT" if double else str(v) for v in values) + ")"
+    if dialect == "redshift":
+        return f"JSON_PARSE('[{items}]')"
     return f"[{items}]"
 
 

@@ -17,7 +17,7 @@ from tests._ossie_gate import TIER1, sqlglot_name
 
 #: Dialects emulating ``INTERSECT ALL`` / ``EXCEPT ALL`` over row numbers. ClickHouse has both, but with set-membership
 #: semantics (25.12: ``INTERSECT ALL`` keeps every matching left row, ``EXCEPT ALL`` drops every one), not SQL's counts.
-EMULATED = ("sqlite", "tsql", "snowflake", "bigquery", "clickhouse")
+EMULATED = ("sqlite", "tsql", "snowflake", "bigquery", "clickhouse", "redshift")
 #: Dialects that run both natively.
 NATIVE = ("duckdb", "postgres", "trino")
 #: Native from this server version, emulated below it and when the version is unknown.

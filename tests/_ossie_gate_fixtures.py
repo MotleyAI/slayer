@@ -275,9 +275,11 @@ TYPES: dict[str, dict[Kind, str]] = {
                   "TIMESTAMP": "TIMESTAMP_NTZ", "DECIMAL": "NUMBER(18,4)"},
     "bigquery": {"INT": "INT64", "DOUBLE": "FLOAT64", "TEXT": "STRING", "BOOLEAN": "BOOL", "DATE": "DATE",
                  "TIMESTAMP": "DATETIME", "DECIMAL": "NUMERIC(18,4)"},
+    "redshift": {"INT": "INTEGER", "DOUBLE": "DOUBLE PRECISION", "TEXT": "VARCHAR(65535)", "BOOLEAN": "BOOLEAN",
+                 "DATE": "DATE", "TIMESTAMP": "TIMESTAMP", "DECIMAL": "NUMERIC(18,4)"},
 }
 _PLAIN = re.compile(r"^[a-z_][a-z0-9_]*$")
-_BACKSLASH_ESCAPES = frozenset({"mysql", "mariadb", "clickhouse", "snowflake", "bigquery"})
+_BACKSLASH_ESCAPES = frozenset({"mysql", "mariadb", "clickhouse", "snowflake", "bigquery", "redshift"})
 #: Engines reading a temporal column's ISO text without a typed literal.
 _TEXT_TEMPORALS = frozenset({"sqlite", "mysql", "mariadb", "clickhouse", "snowflake"})
 _TEMPORAL_LITERAL = {"bigquery": {"DATE": "DATE", "TIMESTAMP": "DATETIME"}}
