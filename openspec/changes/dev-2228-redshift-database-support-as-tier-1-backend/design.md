@@ -58,7 +58,9 @@ Codex finding folded in):
    issue comment's premise; §3.5 starts transactions read-only only where no session mode exists. psycopg2:
    startup option keeping the URL's own `options`; `redshift_connector`: a connect listener, ordered before any
    other session statement. (default)
-6. `transaction_mode = "driver_autocommit"` — one round trip per warm statement; the Postgres precedent. (default)
+6. `transaction_mode = "dialect_autocommit"` — one round trip per warm statement; sqlalchemy-redshift's
+   `redshift_connector` dialect cannot report autocommit, so SLayer reads the driver connection's own `autocommit`
+   (the Snowflake precedent). (default)
 7. Session statement timeout; no transaction-local variant without a pooler mode. (default)
 8. Lists on `SUPER` (the issue's "decide") — Redshift can hold, unnest and build lists; refusing would keep a
    restriction the database does not impose. (default)

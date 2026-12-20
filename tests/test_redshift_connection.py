@@ -240,9 +240,9 @@ def test_a_url_setting_verify_full_builds(driver: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_the_dialect_runs_in_driver_autocommit_with_a_session_timeout() -> None:
+def test_the_dialect_runs_in_autocommit_with_a_session_timeout() -> None:
     d = dialect_for_ds_type("redshift")
-    assert d.transaction_mode == "driver_autocommit"
+    assert d.transaction_mode == "dialect_autocommit"
     statement = d.statement_timeout(120)
     assert statement is not None and statement.sql(dialect=d.sqlglot_name) == "SET statement_timeout = 120000"
     assert d.statement_timeout_best_effort is False

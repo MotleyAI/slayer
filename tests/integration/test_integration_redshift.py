@@ -964,7 +964,8 @@ def test_window_matrix(rs_window_matrix: SlayerQueryEngine, case: WindowCase) ->
 # Statement timeout (spec: database/execution › Redshift timeout is enforced)
 # ---------------------------------------------------------------------------
 
-_SLOW = "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 50000000) SELECT COUNT(*) FROM r"
+_SLOW = ("WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 50000000) "
+         "SELECT COUNT(DISTINCT MD5(n::VARCHAR || RANDOM()::VARCHAR)) FROM r")  # RANDOM(): never result-cached
 _PID = "SELECT pg_backend_pid() AS pid"
 
 
@@ -983,6 +984,25 @@ def test_the_timeout_aborts_and_the_connection_stays_usable(rs_schema: str, driv
         engine_factory.invalidate_engine(rs_datasource)
     assert "cancel" in str(raised.value).lower(), raised.value
     assert after == before
+
+
+@pytest.mark.parametrize("driver", DRIVERS)
+def test_a_failed_statement_leaves_the_session_usable(rs_schema: str, driver: str) -> None:
+    """A failure aborts no transaction and desyncs no prepared statement: later statements run on the session."""
+    ds = _datasource(rs_schema, form=driver, name=f"rs_failed_{driver}")
+    engine_factory.invalidate_engine(ds)
+    sql_client = SlayerSQLClient(datasource=ds)
+    try:
+        before = sql_client.execute_sync(_PID, timeout_seconds=5).rows
+        with pytest.raises(Exception, match="(?i)division by zero"):
+            sql_client.execute_sync("SELECT 1/0 AS x", timeout_seconds=5)
+        after = [sql_client.execute_sync(_PID, timeout_seconds=5).rows,
+                 sql_client.execute_sync("SELECT 2 AS y", timeout_seconds=5).rows,
+                 sql_client.execute_sync("SELECT 3 AS z", timeout_seconds=5).rows]
+    finally:
+        sql_client.close()
+        engine_factory.invalidate_engine(ds)
+    assert after == [before, [{"y": 2}], [{"z": 3}]]
 
 
 @pytest.mark.parametrize("driver", DRIVERS)

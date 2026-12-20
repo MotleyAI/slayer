@@ -17,7 +17,7 @@
   unread `tls` / `ca_certificate` refused), the URL built from fields, the connect limit per driver (`timeout` /
   `connect_timeout`), TLS (`verify-full` by default per driver; `sslmode` other than `verify-full`, `ssl=false`,
   `ssl_insecure=true` refused; no TLS option accepted). Verify: they fail on the current code.
-- [x] 1.4 Unit tests for the session: `driver_autocommit`; `SET statement_timeout = <ms>` sent once per connection,
+- [x] 1.4 Unit tests for the session: `dialect_autocommit`; `SET statement_timeout = <ms>` sent once per connection,
   re-sent only on change, a rejected one failing the query; read-only engine arguments — psycopg2's startup option
   merged with the URL's own `options`, `redshift_connector`'s connect listener ordered before every other session
   statement. Verify: they fail on the current code.
@@ -72,7 +72,7 @@
 
 ## 4. Session
 
-- [ ] 4.1 `transaction_mode = "driver_autocommit"`; session `statement_timeout`, not best effort. Verify: 1.4's
+- [ ] 4.1 `transaction_mode = "dialect_autocommit"`; session `statement_timeout`, not best effort. Verify: 1.4's
   timeout tests pass.
 - [ ] 4.2 Read-only at session level on both drivers. Verify: 1.4's read-only tests and the live read-only checks
   pass.
