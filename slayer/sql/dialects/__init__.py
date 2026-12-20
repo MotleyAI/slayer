@@ -174,8 +174,9 @@ def _reading_dual(select_sql: _SelectSql) -> _SelectSql:
     def wrapper(self: Generator, expression: exp.Select) -> str:
         if expression.args.get("from_") is None:
             # Not bare dual (DUMMY) nor an unaliased `1` ("1"): either would capture an outer reference of that name.
+            # SYS.DUAL: a CTE or local table named dual would capture a bare one.
             column = mint("one", taken={i.name for i in expression.root().find_all(exp.Identifier)})
-            one_row = exp.select(exp.alias_("1", column, quoted=True)).from_("dual").subquery()
+            one_row = exp.select(exp.alias_("1", column, quoted=True)).from_("SYS.DUAL").subquery()
             expression = expression.from_(one_row)
         return select_sql(self, expression)
 

@@ -471,22 +471,27 @@ sqlglot's quoting. A name a database reads unquoted SHALL be emitted as it is to
 A `SELECT` SLayer emits with no `FROM` clause, for a database that requires one, SHALL read a one-row table whose only
 column is a name SLayer mints, distinct from every name in the statement, on every render path, so a name it reads
 from an enclosing query keeps its binding. Oracle requires one before 23ai, so on Oracle every such `SELECT` SHALL read
-`FROM (SELECT 1 AS "__slayer_one" FROM dual)`, the column taking the minting door's numeric suffix when the statement
-already holds that name, at any depth (the statement, a CTE body, a set operation's branch, a subquery). A `SELECT`
+`FROM (SELECT 1 AS "__slayer_one" FROM SYS.DUAL)`, qualified so that no CTE or table named `dual` captures it, the
+column taking the minting door's numeric suffix when the statement already holds that name, at any depth (the statement, a CTE body, a set operation's branch, a subquery). A `SELECT`
 with a `FROM`, and every other database's SQL, SHALL be unchanged.
 
 #### Scenario: A semi-join query's placeholder runs on Oracle 21
 
 - **WHEN** a query with population `orders` whose only metric is on a related dataset, filtered through a semi-join, is
   emitted for Oracle
-- **THEN** its `_base` placeholder reads that one-row source on `dual`
+- **THEN** its `_base` placeholder reads that one-row source on `SYS.DUAL`
 - **AND** the statement runs on Oracle 21 XE and returns the expected rows
 
 #### Scenario: Every SELECT without a FROM reads dual on Oracle
 
 - **WHEN** a statement for Oracle holds a `SELECT` with no `FROM` as the statement, a CTE body, a set operation's branch
   and a scalar subquery
-- **THEN** each reads that one-row source on `dual`, and a `SELECT` with a `FROM` is unchanged
+- **THEN** each reads that one-row source on `SYS.DUAL`, and a `SELECT` with a `FROM` is unchanged
+
+#### Scenario: A CTE named dual does not capture the one-row source on Oracle
+
+- **WHEN** a statement for Oracle holds a CTE named `dual` and a `SELECT` with no `FROM`
+- **THEN** that `SELECT` reads its one-row source on `SYS.DUAL`
 
 #### Scenario: An outer column keeps its binding on Oracle
 

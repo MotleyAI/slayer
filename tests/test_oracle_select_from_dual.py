@@ -15,7 +15,7 @@ from slayer.sql.dialects import SQLGLOT_NAMES, OracleDialect, PostgresDialect
 from tests._dev2101_fixtures import emit
 
 #: Statement → its Oracle rendering.
-_ONE_ROW = '(SELECT 1 AS "__slayer_one" FROM dual)'
+_ONE_ROW = '(SELECT 1 AS "__slayer_one" FROM SYS.DUAL)'
 _FROMLESS = {
     "SELECT 1 AS x": f"SELECT 1 AS x FROM {_ONE_ROW}",
     "WITH a AS (SELECT 1 AS p) SELECT a.p FROM a": f"WITH a AS (SELECT 1 AS p FROM {_ONE_ROW}) SELECT a.p FROM a",
@@ -52,6 +52,13 @@ def test_other_dialects_keep_a_select_without_a_from(
     assert emitted == tree.sql(dialect=dialect)
 
 
+def test_an_oracle_render_leaves_the_tree_unchanged() -> None:
+    tree = sqlglot.parse_one("SELECT 1 AS x")
+    assert tree.sql(dialect="oracle") == _FROMLESS["SELECT 1 AS x"]
+    assert tree.args.get("from_") is None
+    assert tree.sql(dialect="postgres") == "SELECT 1 AS x"
+
+
 def test_oracle_declares_a_select_needs_a_from() -> None:
     assert OracleDialect.select_needs_from is True
     assert PostgresDialect.select_needs_from is False
@@ -78,7 +85,12 @@ def test_an_outer_column_stays_unbound_inside_the_subquery(outer: str) -> None:
 
 def test_the_one_row_column_avoids_the_statements_names() -> None:
     sql = sqlglot.parse_one('SELECT 1 AS "__slayer_one"', dialect="oracle").sql(dialect="oracle")
-    assert sql == 'SELECT 1 AS "__slayer_one" FROM (SELECT 1 AS "__slayer_one_1" FROM dual)'
+    assert sql == 'SELECT 1 AS "__slayer_one" FROM (SELECT 1 AS "__slayer_one_1" FROM SYS.DUAL)'
+
+
+def test_a_cte_named_dual_does_not_capture_the_one_row_source() -> None:
+    sql = sqlglot.parse_one("WITH dual AS (SELECT a FROM t) SELECT (SELECT 1) AS r FROM dual").sql(dialect="oracle")
+    assert sql == f"WITH dual AS (SELECT a FROM t) SELECT (SELECT 1 FROM {_ONE_ROW}) AS r FROM dual"
 
 
 def test_installing_after_an_oracle_render_still_reads_dual() -> None:
