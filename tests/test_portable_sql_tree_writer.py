@@ -185,6 +185,27 @@ def test_placeholders_in_a_respelled_construct_are_kept(written: str, stored: st
     _respelled(written, stored)
 
 
+@pytest.mark.parametrize("text", [
+    "x + INTERVAL '{n} day'",
+    "x + INTERVAL '{n}' DAY",
+    "x + INTERVAL '{n} days' * 2",
+    "x - INTERVAL '{n} days'",
+    "x + INTERVAL '{n} day' + {n}",
+], ids=["string-count", "string-count-unit-word", "scaled-string-count", "subtracted-string-count",
+        "string-count-beside-code-lookup"])
+def test_an_interval_whose_count_is_a_string_variable_is_kept(text: str) -> None:
+    assert portable_sql(text) == text
+
+
+@pytest.mark.parametrize(("written", "stored"), [
+    ("x + INTERVAL '1 day' * 1e40", "DATEADD(day, 1E+40, x)"),
+    ("x + INTERVAL '2 days' * 1e40", "DATEADD(day, 2E+40, x)"),
+    ("x + INTERVAL '1 day' * 2.0", "DATEADD(day, 2, x)"),
+], ids=["exponent-factor", "exponent-product", "decimal-point-factor"])
+def test_an_exponent_form_count_is_not_expanded(written: str, stored: str) -> None:
+    _respelled(written, stored)
+
+
 # --------------------------------------------------------------------------- #
 # Text kept as written
 # --------------------------------------------------------------------------- #

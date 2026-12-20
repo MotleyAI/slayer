@@ -3875,7 +3875,9 @@ class _Unwritable(Exception):
 def _count_number(value: Any) -> str:
     if not isinstance(value, Decimal):
         raise _Unwritable(value)
-    return str(int(value)) if value == value.to_integral_value() else str(value)
+    written = str(value)
+    # An exponent-form count stays in exponent form: its digits are never expanded.
+    return str(int(value)) if "E" not in written and value == value.to_integral_value() else written
 
 
 class _PortableWriter:
@@ -3926,15 +3928,22 @@ class _PortableWriter:
 def respell_portable(text: str) -> str:
     """``text`` with each ``INTERVAL`` arithmetic respelled ``DATEADD(unit, n, x)`` and each ``x::type`` cast
     ``CAST(x AS type)``, every other byte kept; unchanged when it holds none, does not parse, or the respelling does not
-    read as the same tree."""
+    read as the same tree with the same variable lookups."""
     if "interval" not in text.lower() and "::" not in text:
         return text
     try:
         rewritten = _portable_rewrite(text)
-        same = rewritten != text and parse_template(rewritten) == parse_template(text)
+        same = rewritten != text and parse_template(rewritten) == parse_template(text) \
+            and _binding_lookups(rewritten) == _binding_lookups(text)
     except (_Unwritable, ValueError):
         return text
     return rewritten if same else text
+
+
+def _binding_lookups(text: str) -> List[Tuple[bool, str]]:
+    """Each brace pair binding looks up in ``text``, with whether it sits in a string literal, sorted."""
+    return sorted((in_string, m.group(0)) for m, in_string in _lookups(
+        text, [r for r in _regions(text) if r.kind in _BINDING_KINDS]))
 
 
 def _portable_rewrite(text: str) -> str:
