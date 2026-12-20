@@ -540,7 +540,7 @@ ROWS: Tuple[LedgerRow, ...] = (
          category='checker', family='lists', user=True, owner='checker'),
     _row(module=_EE, function='_check_native_lists', exc='ListTypeError',
          message='… needs a database with native lists; … has none.'
-         + SUGGEST + 'Run the query on a database with list fields (Postgres, DuckDB, BigQuery, Snowflake, ClickHouse, Trino or Presto).',
+         + SUGGEST + 'Run the query on a database with list fields (Postgres, DuckDB, BigQuery, Snowflake, ClickHouse, Trino, Presto, Spark or Databricks).',
          category='checker', family='lists', user=True, owner='checker'),
     _row(module=_EE, function='_check_list_literal', exc='ListTypeError',
          message="The list literal … holds a NULL element; a list's elements are its non-NULL elements."
@@ -600,7 +600,7 @@ ROWS: Tuple[LedgerRow, ...] = (
          category='checker', family='lists', user=True, owner='checker'),
     _row(module=_EE, function='check_list_dimension', exc='ListTypeError',
          message='Grouping by the list dimension … needs a database with native lists; … has none.'
-         + SUGGEST + 'Run the query on a database with list fields (Postgres, DuckDB, BigQuery, Snowflake, ClickHouse, Trino or Presto).',
+         + SUGGEST + 'Run the query on a database with list fields (Postgres, DuckDB, BigQuery, Snowflake, ClickHouse, Trino, Presto, Spark or Databricks).',
          category='checker', family='lists', user=True, owner='checker'),
     _row(module=_EE, function='check_list_order_key', exc='ListTypeError',
          message='Order key … is a list, which has no sort order.'

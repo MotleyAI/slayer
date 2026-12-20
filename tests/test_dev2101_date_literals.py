@@ -9,7 +9,7 @@ import pytest_asyncio
 from slayer.core.errors import TimeLiteralError
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.database.client import SlayerSQLClient
-from tests._dev2101_fixtures import EXEC_BACKENDS, TIER1, by_key, emit, engine_for, ids, q
+from tests._dev2101_fixtures import EXEC_BACKENDS, TIER1_DIALECTS, by_key, emit, engine_for, ids, q
 from tests._module_engines import MODULE_LOOP, checked, entered
 
 
@@ -85,7 +85,7 @@ class TestIntervalLiterals:
         with pytest.raises(ValueError):
             await engine.execute(query)
 
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     async def test_emits_everywhere(self, dialect: str) -> None:
         await emit(q(dimensions=["orders.id", {"field": "orders.order_date + INTERVAL '1 month'", "alias": "x"}],
                      filters=["orders.created_at - INTERVAL 2 HOUR < CURRENT_TIMESTAMP"]), dialect=dialect)

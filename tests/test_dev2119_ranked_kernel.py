@@ -8,7 +8,7 @@ import pytest
 
 from slayer.core.query import SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine
-from tests._dev2119_fixtures import BACKENDS, EFF, TIER1, by_bucket, by_dims, emit, engine_for, m, q, td
+from tests._dev2119_fixtures import BACKENDS, EFF, TIER1_DIALECTS, by_bucket, by_dims, emit, engine_for, m, q, td
 
 MIXED = "orders.quantity * avg(orders.price, partition_by=orders.product)"
 
@@ -60,7 +60,7 @@ class TestExecutedValues:
 
 
 class TestTier1Emission:
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     @pytest.mark.parametrize("shape", [*REGION_SHAPES, *WINDOWED_SHAPES])
     async def test_emits_on_every_dialect(self, shape: str, dialect: str) -> None:
         query = (_region_query(REGION_SHAPES[shape][0]) if shape in REGION_SHAPES

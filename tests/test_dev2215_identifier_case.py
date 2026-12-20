@@ -26,7 +26,7 @@ from slayer.storage.yaml_storage import YAMLStorage
 from tests._slayer_sql_fixtures import run as run_sql
 from tests._dev2215_fixtures import (
     BACKENDS,
-    TIER1,
+    TIER1_DIALECTS,
     dev2215_engine,
     dev2215_datasets,
     ledger_dataset,
@@ -321,7 +321,7 @@ async def test_result_names_colliding_by_case_are_refused(engine: SlayerQueryEng
     assert "total" in str(err.value)
 
 
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 async def test_result_names_colliding_by_case_are_refused_on_every_dialect(dialect: str) -> None:
     first, *rest = dev2215_datasets()
     query = q(metrics=COLLIDING)

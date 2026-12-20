@@ -7,7 +7,7 @@ query-time backstop; a provably to-one hop is silent; an unloaded
 target is skipped (best-effort); an ambiguous one is rejected.
 
 The query-time backstop for an aggregated unproven-hop field is pinned by
-``tests/integration/test_integration_duckdb.py::TestDev1709SiblingProtection``
+``tests/_duckdb_family_suite.py::SiblingProtectionChecks``
 (unchanged by this change) — the remaining ADDED-requirement scenario.
 """
 import warnings

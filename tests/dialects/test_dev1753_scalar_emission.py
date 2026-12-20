@@ -9,11 +9,11 @@ from sqlglot.expressions.core import Expression
 
 from slayer.sql.dialects import dialect_for_ds_type
 from slayer.sql.render.value_expr import render_scalar_call
-from tests._ossie_gate import TIER1
+from tests._ossie_gate import TIER1_DIALECTS
 
 
 def _same(sql: str) -> dict[str, str]:
-    return dict.fromkeys(TIER1, sql)
+    return dict.fromkeys(TIER1_DIALECTS, sql)
 
 
 EXPECTED: dict[tuple[str, int], dict[str, str]] = {
@@ -30,7 +30,7 @@ EXPECTED: dict[tuple[str, int], dict[str, str]] = {
                        "clickhouse": "substringUTF8(a, b, c)", "trino": "SUBSTR(a, b, c)", "presto": "SUBSTR(a, b, c)"},
 }
 
-CASES = [(name, argc, d) for (name, argc) in EXPECTED for d in TIER1]
+CASES = [(name, argc, d) for (name, argc) in EXPECTED for d in TIER1_DIALECTS]
 
 
 def _emit(name: str, argc: int, dialect: str) -> str:

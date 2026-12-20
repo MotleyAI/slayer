@@ -48,7 +48,7 @@ from tests._engine_helpers import owned_query_engine
 from tests._osi_export_fixtures import orders as export_orders
 from tests._osi_export_fixtures import slayer_metric
 from tests._osi_export_helpers import export_datasets, export_text, make_env
-from tests._ossie_gate import TIER1, sqlglot_name
+from tests._ossie_gate import TIER1_DIALECTS, sqlglot_name
 
 BY_SCORE = "ROW_NUMBER() OVER (ORDER BY score)"
 BY_SCORE_DESC = "ROW_NUMBER() OVER (ORDER BY score DESC)"
@@ -300,7 +300,7 @@ def _is_null_key(key: exp.Ordered, *, item: exp.Ordered) -> bool:
             and case.args.get("default") == exp.Literal.number(0))
 
 
-@pytest.mark.parametrize("dialect", [d for d in TIER1 if d not in KEYED])
+@pytest.mark.parametrize("dialect", [d for d in TIER1_DIALECTS if d not in KEYED])
 @pytest.mark.parametrize(("suffix", "descending", "nulls_first"), PLACEMENTS)
 async def test_the_placement_is_written_as_a_clause(dialect, suffix, descending, nulls_first):
     sql = await _emit(dialect, f"ROW_NUMBER() OVER (ORDER BY scores.score{suffix})")

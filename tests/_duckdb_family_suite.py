@@ -1,43 +1,40 @@
-"""Integration tests using a real DuckDB database (in-process, no Docker needed)."""
+"""The DuckDB family's check mixins: each suite subclasses them and defines a module-scoped ``family`` provider."""
+
+from __future__ import annotations
 
 import math
 import statistics
-import tempfile
-from typing import Any
+from pathlib import Path
+from typing import Any, ClassVar
 
 import pytest
 
 from slayer.async_utils import run_sync
 from slayer.core.enums import DataType, TimeGranularity
 from slayer.core.field_expression import DialectEntry, ExpressionObject
-from slayer.core.models import DatasetField, DatasourceConfig, DatasetRelationship, SlayerDataset
+from slayer.core.models import DatasetField, DatasetRelationship, DatasourceConfig, SlayerDataset
 from slayer.core.query import OrderItem, QueryDimension, QueryMetric, SlayerQuery, TimeDimension
-from slayer.live_schema import ingestion
-from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.database.client import SlayerSQLClient
+from slayer.engine.query_engine import SlayerQueryEngine
+from slayer.live_schema import ingestion
+from slayer.live_schema.schema_drift import DriftReportEntry, EditDatasetDelete, WholeDatasetDelete
 from slayer.storage.yaml_storage import YAMLStorage
+from tests._duckdb_family import FamilyProvider, family_storage, fresh_namespace, insert
 
-duckdb = pytest.importorskip("duckdb")
 
-
-@pytest.fixture(scope="module")
-def _duckdb_env_storage(tmp_path_factory):
-    """Module-scoped: per-module DuckDB file with seeded customers/orders, plus
-    a YAMLStorage with the orders + customers datasets pre-saved. The per-test
-    ``duckdb_env`` fixture wraps a fresh engine around the returned storage
-    (engines bind to their event loop — see slayer/database/client.py:144)."""
-    tmp_path = tmp_path_factory.mktemp("duckdb_env")
-    db_path = tmp_path / "test.duckdb"
-    conn = duckdb.connect(str(db_path))
-
-    conn.execute("""
+# --------------------------------------------------------------------------- #
+# Seeded customers/orders (shared by the query, median and stat checks)
+# --------------------------------------------------------------------------- #
+def _shop_storage(family: FamilyProvider, namespace: str, base: Path) -> YAMLStorage:
+    family.run(namespace, [
+        """
         CREATE TABLE customers (
             id INTEGER PRIMARY KEY,
             name VARCHAR NOT NULL,
             region VARCHAR NOT NULL
         )
-    """)
-    conn.execute("""
+        """,
+        """
         CREATE TABLE orders (
             id INTEGER PRIMARY KEY,
             status VARCHAR NOT NULL,
@@ -45,33 +42,17 @@ def _duckdb_env_storage(tmp_path_factory):
             customer_id INTEGER REFERENCES customers(id),
             created_at TIMESTAMP NOT NULL
         )
-    """)
-    conn.executemany(
-        "INSERT INTO customers VALUES (?, ?, ?)",
-        [(1, "Acme Corp", "US"), (2, "Globex", "EU"), (3, "Initech", "US")],
-    )
-    conn.executemany(
-        "INSERT INTO orders VALUES (?, ?, ?, ?, ?)",
-        [
+        """,
+        insert("customers", [(1, "Acme Corp", "US"), (2, "Globex", "EU"), (3, "Initech", "US")]),
+        insert("orders", [
             (1, "completed", 100, 1, "2024-01-15 10:00:00"),
             (2, "completed", 200, 1, "2024-01-20 11:00:00"),
             (3, "pending", 50, 2, "2024-02-10 09:00:00"),
             (4, "completed", 150, 2, "2024-02-15 14:00:00"),
             (5, "cancelled", 75, 3, "2024-03-01 08:00:00"),
             (6, "pending", 300, 3, "2024-03-10 16:00:00"),
-        ],
-    )
-    conn.close()
-
-    # Set up SLayer storage
-    storage = YAMLStorage(base_dir=str(tmp_path / "storage"))
-
-    run_sync(storage.save_datasource(DatasourceConfig(
-        name="testduckdb",
-        type="duckdb",
-        database=str(db_path),
-    )))
-
+        ]),
+    ])
     orders_model = SlayerDataset(
         name="orders",
         source="orders",
@@ -98,29 +79,34 @@ def _duckdb_env_storage(tmp_path_factory):
 
         ], primary_key=['id'],
     )
-    run_sync(storage.save_dataset(orders_model))
-    run_sync(storage.save_dataset(customers_model))
-
-    return storage
+    return family_storage(family, namespace, base / "storage", name="testduckdb",
+                          datasets=[orders_model, customers_model])
 
 
-@pytest.fixture
-def duckdb_env(_duckdb_env_storage):
-    """Per-test SlayerQueryEngine wrapping the module-scoped storage. The
-    engine is recreated per-test because its async SQLAlchemy engine binds to
-    the current event loop."""
-    return SlayerQueryEngine(storage=_duckdb_env_storage)
+class _ShopEnv:
+    """The seeded shop in the mixin's own ``shop_namespace``; a fresh engine per test (engines bind to their loop)."""
+
+    shop_namespace: ClassVar[str]
+
+    @pytest.fixture(scope="class")
+    def _duckdb_env_storage(self, family: FamilyProvider, tmp_path_factory: pytest.TempPathFactory) -> YAMLStorage:
+        return _shop_storage(family, self.shop_namespace, tmp_path_factory.mktemp(self.shop_namespace))
+
+    @pytest.fixture
+    def duckdb_env(self, _duckdb_env_storage: YAMLStorage) -> SlayerQueryEngine:
+        return SlayerQueryEngine(storage=_duckdb_env_storage)
 
 
-@pytest.mark.integration
-class TestDuckDBQueries:
+class QueryChecks(_ShopEnv):
+    shop_namespace = "shop"
+
     async def test_count_all(self, duckdb_env: SlayerQueryEngine) -> None:
         query = SlayerQuery.model_validate({"population": "orders", "metrics": [{"metric": "count(orders.*)"}]})
         result = await duckdb_env.execute(query=query)
         assert result.row_count == 1
         assert result.data[0]["orders._count"] == 6
 
-    async def test_dev1933_regex_literal_extension_column(self, duckdb_env: SlayerQueryEngine) -> None:
+    async def test_regex_literal_extension_column(self, duckdb_env: SlayerQueryEngine) -> None:
         """A dataset field holding a ``(?:...)`` regex literal and a ``%``
         LIKE pattern executes verbatim; text() misread ``:too`` as a bind parameter."""
         orders = await duckdb_env.storage.get_dataset("orders")
@@ -354,6 +340,9 @@ class TestDuckDBQueries:
         assert running == pytest.approx([300.0, 500.0, 875.0])
 
 
+# --------------------------------------------------------------------------- #
+# Ingestion (FK rollup, comments)
+# --------------------------------------------------------------------------- #
 async def _ingest(ds: DatasourceConfig, **kwargs: Any) -> list[SlayerDataset]:
     client = SlayerSQLClient(datasource=ds)
     try:
@@ -363,63 +352,62 @@ async def _ingest(ds: DatasourceConfig, **kwargs: Any) -> list[SlayerDataset]:
         client.close()
 
 
-@pytest.fixture(scope="module")
-def duckdb_ingest_env(tmp_path_factory) -> tuple[list[SlayerDataset], DatasourceConfig]:
-    """Set up tables with FK relationships and ingest via rollup.
+async def _rollup_engine(env: tuple[list[SlayerDataset], DatasourceConfig], base: Path) -> SlayerQueryEngine:
+    """An engine over the ingested datasets, stored under ``base``."""
+    models, ds = env
+    storage = YAMLStorage(base_dir=str(base))
+    await storage.save_datasource(ds)
+    for m in models:
+        await storage.save_dataset(m)
+    return SlayerQueryEngine(storage=storage)
 
-    Module-scoped: tests destructure ``(models, ds)`` and build their own
-    ephemeral storage from the returned datasets — they never mutate the fixture
-    state. Saves the ~0.55s/call SQLAlchemy reflection across 6 tests.
+
+class _IngestEnv:
+    """Tables with FK relationships in the mixin's own ``ingest_namespace``, ingested via rollup.
+
+    Class-scoped: tests destructure ``(models, ds)`` and build their own ephemeral storage, never mutating it.
     """
-    tmp_path = tmp_path_factory.mktemp("duckdb_ingest")
-    db_path = tmp_path / "ingest.duckdb"
-    conn = duckdb.connect(str(db_path))
 
-    conn.execute("""
+    ingest_namespace: ClassVar[str]
+
+    @pytest.fixture(scope="class")
+    def duckdb_ingest_env(self, family: FamilyProvider) -> tuple[list[SlayerDataset], DatasourceConfig]:
+        namespace = self.ingest_namespace
+        family.run(namespace, [
+            """
         CREATE TABLE regions (
             id INTEGER PRIMARY KEY,
             name VARCHAR NOT NULL
         )
-    """)
-    conn.execute("""
+            """,
+            """
         CREATE TABLE customers (
             id INTEGER PRIMARY KEY,
             name VARCHAR NOT NULL,
             region_id INTEGER REFERENCES regions(id)
         )
-    """)
-    conn.execute("""
+            """,
+            """
         CREATE TABLE orders (
             id INTEGER PRIMARY KEY,
             amount DECIMAL(10,2) NOT NULL,
             customer_id INTEGER REFERENCES customers(id)
         )
-    """)
-    conn.execute("COMMENT ON TABLE orders IS 'All orders'")
-    conn.execute("COMMENT ON COLUMN orders.amount IS 'Order amount'")
-    conn.executemany("INSERT INTO regions VALUES (?, ?)", [(1, "US"), (2, "EU")])
-    conn.executemany(
-        "INSERT INTO customers VALUES (?, ?, ?)",
-        [(1, "Acme", 1), (2, "Globex", 2), (3, "Initech", 1)],
-    )
-    conn.executemany(
-        "INSERT INTO orders VALUES (?, ?, ?)",
-        [(1, 100, 1), (2, 200, 1), (3, 50, 2), (4, 150, 3)],
-    )
-    conn.close()
-
-    ds = DatasourceConfig(
-        name="testduckdb",
-        type="duckdb",
-        database=str(db_path),
-    )
-
-    models = run_sync(_ingest(ds))
-    return models, ds
+            """,
+            "COMMENT ON TABLE orders IS 'All orders'",
+            "COMMENT ON COLUMN orders.amount IS 'Order amount'",
+            insert("regions", [(1, "US"), (2, "EU")]),
+            insert("customers", [(1, "Acme", 1), (2, "Globex", 2), (3, "Initech", 1)]),
+            insert("orders", [(1, 100, 1), (2, 200, 1), (3, 50, 2), (4, 150, 3)]),
+        ])
+        ds = family.datasource(namespace, name="testduckdb")
+        models = run_sync(_ingest(ds))
+        return models, ds
 
 
-@pytest.mark.integration
-class TestDuckDBIngestion:
+class IngestionChecks(_IngestEnv):
+    ingest_namespace = "ingest"
+
     def test_orders_has_own_columns_only(self, duckdb_ingest_env: tuple[list[SlayerDataset], DatasourceConfig]) -> None:
         """After ingestion, datasets only have their own fields (no flattened joined dims)."""
         models, _ = duckdb_ingest_env
@@ -469,16 +457,10 @@ class TestDuckDBIngestion:
         col_names = [c.name for c in orders.fields]
         assert "amount" in col_names
 
-    async def test_rollup_query_group_by_customer(self, duckdb_ingest_env: tuple[list[SlayerDataset], DatasourceConfig]) -> None:
+    async def test_rollup_query_group_by_customer(self, duckdb_ingest_env: tuple[list[SlayerDataset], DatasourceConfig],
+                                                  tmp_path: Path) -> None:
         """Query orders grouped by rolled-up customer name."""
-        models, ds = duckdb_ingest_env
-
-        tmpdir = tempfile.mkdtemp()
-        storage = YAMLStorage(base_dir=tmpdir)
-        await storage.save_datasource(ds)
-        for m in models:
-            await storage.save_dataset(m)
-        engine = SlayerQueryEngine(storage=storage)
+        engine = await _rollup_engine(duckdb_ingest_env, tmp_path)
 
         query = SlayerQuery.model_validate({
             "population": "orders",
@@ -492,16 +474,10 @@ class TestDuckDBIngestion:
         assert by_name["Globex"] == 1
         assert by_name["Initech"] == 1
 
-    async def test_rollup_query_group_by_region(self, duckdb_ingest_env: tuple[list[SlayerDataset], DatasourceConfig]) -> None:
+    async def test_rollup_query_group_by_region(self, duckdb_ingest_env: tuple[list[SlayerDataset], DatasourceConfig],
+                                                tmp_path: Path) -> None:
         """Query orders grouped by transitively rolled-up region name."""
-        models, ds = duckdb_ingest_env
-
-        tmpdir = tempfile.mkdtemp()
-        storage = YAMLStorage(base_dir=tmpdir)
-        await storage.save_datasource(ds)
-        for m in models:
-            await storage.save_dataset(m)
-        engine = SlayerQueryEngine(storage=storage)
+        engine = await _rollup_engine(duckdb_ingest_env, tmp_path)
 
         query = SlayerQuery.model_validate({
             "population": "orders",
@@ -517,8 +493,27 @@ class TestDuckDBIngestion:
         assert float(by_region["EU"]["orders.amount_sum"]) == 50.0
 
 
-@pytest.mark.integration
-class TestDuckDBMedianPercentile:
+class IngestCommentChecks(_IngestEnv):
+    ingest_namespace = "ingestcomments"
+
+    def test_table_and_column_comments_imported(self, duckdb_ingest_env: tuple[list[SlayerDataset], DatasourceConfig]) -> None:
+        models, _ = duckdb_ingest_env
+        orders = next(m for m in models if m.name == "orders")
+        assert orders.description == "All orders"
+        by_name = {c.name: c for c in orders.fields}
+        assert by_name["amount"].description == "Order amount"
+        assert by_name["id"].description is None
+
+    def test_uncommented_table_has_no_description(self, duckdb_ingest_env: tuple[list[SlayerDataset], DatasourceConfig]) -> None:
+        models, _ = duckdb_ingest_env
+        regions = next(m for m in models if m.name == "regions")
+        assert regions.description is None
+
+
+# --------------------------------------------------------------------------- #
+# Median / percentile and statistical aggregations on the shop
+# --------------------------------------------------------------------------- #
+class MedianPercentileChecks(_ShopEnv):
     """Lock in DuckDB median/percentile so the static-expression refactor
     (moving percentile out of BUILTIN_AGGREGATION_FORMULAS into the
     dialect-aware _build_percentile method) doesn't silently regress.
@@ -527,6 +522,8 @@ class TestDuckDBMedianPercentile:
     the generator, which sqlglot transpiles to `QUANTILE_CONT(x, p ORDER BY x)`.
     """
 
+    shop_namespace = "median"
+
     async def test_median(self, duckdb_env: SlayerQueryEngine) -> None:
         # amounts = [100, 200, 50, 150, 75, 300] -> median 125
         query = SlayerQuery.model_validate({"population": "orders", "metrics": [{"metric": "median(orders.total)"}]})
@@ -534,13 +531,13 @@ class TestDuckDBMedianPercentile:
         assert float(result.data[0]["orders.total_median"]) == pytest.approx(125.0)
 
     async def test_percentile_quartiles(self, duckdb_env: SlayerQueryEngine) -> None:
-        query = SlayerQuery(
-            population="orders",
-            metrics=[
+        query = SlayerQuery.model_validate({
+            "population": "orders",
+            "metrics": [
                 {"metric": "percentile(orders.total, p=0.25)"},
                 {"metric": "percentile(orders.total, p=0.75)"},
             ],
-        )
+        })
         result = await duckdb_env.execute(query=query)
         row = result.data[0]
         assert float(row["orders.total_percentile_p_0_25"]) == pytest.approx(81.25)
@@ -564,13 +561,14 @@ class TestDuckDBMedianPercentile:
         assert by_status["cancelled"] == pytest.approx(75)
 
 
-@pytest.mark.integration
-class TestDuckDBStatAggregations:
+class StatAggregationChecks(_ShopEnv):
     """Cross-dialect smoke on DuckDB. DuckDB has native
     STDDEV_SAMP / STDDEV_POP / VAR_SAMP / VAR_POP / CORR (via sqlglot
     transpilation, may emit VARIANCE for var_samp). Same expected
     numeric results as Postgres / SQLite.
     """
+
+    shop_namespace = "stats"
 
     async def test_stddev_samp_native_duckdb(self, duckdb_env: SlayerQueryEngine) -> None:
         query = SlayerQuery.model_validate({"population": "orders", "metrics": [{"metric": "stddev_samp(orders.total)"}]})
@@ -671,263 +669,219 @@ class TestDuckDBStatAggregations:
         )
 
 
+# --------------------------------------------------------------------------- #
+# Window functions in filters
+# --------------------------------------------------------------------------- #
+class WindowedFilterChecks:
+    @pytest.fixture
+    def planets_duckdb_env(self, family: FamilyProvider, tmp_path: Path) -> SlayerQueryEngine:
+        """Planets: a DatasetField.sql with `row_number() over (...)`."""
+        namespace = fresh_namespace("planets")
+        family.run(namespace, [
+            """
+            CREATE TABLE planets (
+                id INTEGER PRIMARY KEY,
+                name VARCHAR NOT NULL,
+                mass DECIMAL(10, 4) NOT NULL
+            )
+            """,
+            insert("planets", [
+                (1, "Mercury", 0.33),
+                (2, "Venus", 4.87),
+                (3, "Earth", 5.97),
+                (4, "Mars", 0.642),
+                (5, "Jupiter", 1898.0),
+                (6, "Saturn", 568.0),
+                (7, "Uranus", 86.8),
+                (8, "Neptune", 102.0),
+            ]),
+        ])
+        storage = family_storage(family, namespace, tmp_path / "storage", name="planets_duckdb", datasets=[
+            SlayerDataset(
+                name="planets",
+                source="planets",
+                data_source="planets_duckdb",
+                fields=[
+                    DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
+                    DatasetField(name="name", expression="name", datatype=DataType.STRING),
+                    DatasetField(name="mass", expression="mass", datatype=DataType.FLOAT),
+                    DatasetField(
+                        name="rn",
+                        expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="DUCKDB", expression="row_number() over (order by mass desc)")]),
+                        datatype=DataType.FLOAT,
+                    ),
+                ], primary_key=['id'],
+            ),
+        ])
+        return SlayerQueryEngine(storage=storage)
 
-
-# ---------------------------------------------------------------------------
-# Window functions in filters, DuckDB parity
-# ---------------------------------------------------------------------------
-
-
-@pytest.fixture
-async def planets_duckdb_env(tmp_path):
-    """Planets fixture (DuckDB): a DatasetField.sql with `row_number() over (...)`."""
-    db_path = tmp_path / "planets.duckdb"
-    conn = duckdb.connect(str(db_path))
-    conn.execute(
-        """
-        CREATE TABLE planets (
-            id INTEGER PRIMARY KEY,
-            name VARCHAR NOT NULL,
-            mass DECIMAL(10, 4) NOT NULL
-        )
-        """
-    )
-    conn.executemany(
-        "INSERT INTO planets VALUES (?, ?, ?)",
-        [
-            (1, "Mercury", 0.33),
-            (2, "Venus", 4.87),
-            (3, "Earth", 5.97),
-            (4, "Mars", 0.642),
-            (5, "Jupiter", 1898.0),
-            (6, "Saturn", 568.0),
-            (7, "Uranus", 86.8),
-            (8, "Neptune", 102.0),
-        ],
-    )
-    conn.close()
-
-    tmpdir = tempfile.mkdtemp()
-    storage = YAMLStorage(base_dir=tmpdir)
-
-    await storage.save_datasource(
-        DatasourceConfig(name="planets_duckdb", type="duckdb", database=str(db_path))
-    )
-    await storage.save_dataset(
-        SlayerDataset(
-            name="planets",
-            source="planets",
-            data_source="planets_duckdb",
-            fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
-                DatasetField(name="name", expression="name", datatype=DataType.STRING),
-                DatasetField(name="mass", expression="mass", datatype=DataType.FLOAT),
-                DatasetField(
-                    name="rn",
-                    expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="DUCKDB", expression="row_number() over (order by mass desc)")]),
-                    datatype=DataType.FLOAT,
-                ),
-            ], primary_key=['id'],
-        )
-    )
-    return SlayerQueryEngine(storage=storage)
-
-
-@pytest.mark.integration
-async def test_filter_on_windowed_column_duckdb(planets_duckdb_env):
-    """DuckDB parity: a filter on a windowed field applies outside the materialised window."""
-    engine = planets_duckdb_env
-    query = SlayerQuery(
-        population="planets",
-        dimensions=["planets.name"],
-        filters=["planets.rn <= 3"],
-    )
-    result = await engine.execute(query)
-    assert {r["planets.name"] for r in result.data} == {"Jupiter", "Saturn", "Neptune"}
-
-
-# ---------------------------------------------------------------------------
-# Cross-dataset derived ``DatasetField.sql`` chaining (DuckDB)
-# ---------------------------------------------------------------------------
-
-
-@pytest.fixture
-async def duckdb_derived_chain_env(tmp_path):
-    db_path = tmp_path / "derived_chain.duckdb"
-    conn = duckdb.connect(str(db_path))
-    conn.execute("CREATE TABLE b_tbl (id INTEGER PRIMARY KEY, foo_raw DOUBLE)")
-    conn.execute(
-        "CREATE TABLE a_tbl (id INTEGER PRIMARY KEY, bar DOUBLE, b_id INTEGER, raw_a DOUBLE)"
-    )
-    conn.execute("INSERT INTO b_tbl VALUES (1, 200.0), (2, 50.0)")
-    conn.execute("INSERT INTO a_tbl VALUES (10, 4.0, 1, 100.0), (11, 1.0, 2, 5.0)")
-    conn.close()
-
-    storage_dir = tmp_path / "storage"
-    storage_dir.mkdir()
-    storage = YAMLStorage(base_dir=str(storage_dir))
-    await storage.save_datasource(
-        DatasourceConfig(name="ds", type="duckdb", database=str(db_path))
-    )
-    await storage.save_dataset(
-        SlayerDataset(
-            name="b_tbl",
-            data_source="ds",
-            source="b_tbl",
-            fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
-                DatasetField(name="foo_raw", expression="foo_raw", datatype=DataType.FLOAT),
-                DatasetField(name="foo_normalized", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="DUCKDB", expression="foo_raw / 100.0")]), datatype=DataType.FLOAT),
-            ], primary_key=['id'],
-        )
-    )
-    await storage.save_dataset(
-        SlayerDataset(
-            name="a_tbl",
-            data_source="ds",
-            source="a_tbl",
-            fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
-                DatasetField(name="bar", expression="bar", datatype=DataType.FLOAT),
-                DatasetField(name="b_id", expression="b_id", datatype=DataType.FLOAT),
-                DatasetField(
-                    name="ratio_using_derived",
-                    expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="DUCKDB", expression="a_tbl.bar / b_tbl.foo_normalized")]),
-                    datatype=DataType.FLOAT,
-                ),
-            ], primary_key=['id'],
-            relationships=[DatasetRelationship(to="b_tbl", from_columns=["b_id"], to_columns=["id"])],
-        )
-    )
-    return SlayerQueryEngine(storage=storage)
-
-
-@pytest.mark.integration
-async def test_integration_duckdb_cross_model_derived_columnsql(
-    duckdb_derived_chain_env: SlayerQueryEngine,
-) -> None:
-    response = await duckdb_derived_chain_env.execute(
-        SlayerQuery(
-            population="a_tbl",
-            dimensions=[
-                QueryDimension(field="a_tbl.id"),
-                QueryDimension(field="a_tbl.ratio_using_derived"),
-            ],
-            order=[OrderItem(field="a_tbl.id", direction="asc")],
-        )
-    )
-    assert response.row_count == 2
-    assert float(response.data[0]["a_tbl.ratio_using_derived"]) == pytest.approx(2.0)
-    assert float(response.data[1]["a_tbl.ratio_using_derived"]) == pytest.approx(2.0)
+    async def test_filter_on_windowed_column_duckdb(self, planets_duckdb_env: SlayerQueryEngine) -> None:
+        """A filter on a windowed field applies outside the materialised window."""
+        engine = planets_duckdb_env
+        query = SlayerQuery.model_validate({
+            "population": "planets",
+            "dimensions": ["planets.name"],
+            "filters": ["planets.rn <= 3"],
+        })
+        result = await engine.execute(query)
+        assert {r["planets.name"] for r in result.data} == {"Jupiter", "Saturn", "Neptune"}
 
 
 # --------------------------------------------------------------------------- #
-# Executed-value coverage for first/last
-# over a relationship-crossing derived source. The aggregate isolates into a host-rooted
-# CTE where the crossed value is materialised inside the ranked subquery.
+# Cross-dataset derived ``DatasetField.sql`` chaining
 # --------------------------------------------------------------------------- #
+class DerivedChainChecks:
+    @pytest.fixture
+    def duckdb_derived_chain_env(self, family: FamilyProvider, tmp_path: Path) -> SlayerQueryEngine:
+        namespace = fresh_namespace("derivedchain")
+        family.run(namespace, [
+            "CREATE TABLE b_tbl (id INTEGER PRIMARY KEY, foo_raw DOUBLE)",
+            "CREATE TABLE a_tbl (id INTEGER PRIMARY KEY, bar DOUBLE, b_id INTEGER, raw_a DOUBLE)",
+            "INSERT INTO b_tbl VALUES (1, 200.0), (2, 50.0)",
+            "INSERT INTO a_tbl VALUES (10, 4.0, 1, 100.0), (11, 1.0, 2, 5.0)",
+        ])
+        storage = family_storage(family, namespace, tmp_path / "storage", name="ds", datasets=[
+            SlayerDataset(
+                name="b_tbl",
+                data_source="ds",
+                source="b_tbl",
+                fields=[
+                    DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
+                    DatasetField(name="foo_raw", expression="foo_raw", datatype=DataType.FLOAT),
+                    DatasetField(name="foo_normalized", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="DUCKDB", expression="foo_raw / 100.0")]), datatype=DataType.FLOAT),
+                ], primary_key=['id'],
+            ),
+            SlayerDataset(
+                name="a_tbl",
+                data_source="ds",
+                source="a_tbl",
+                fields=[
+                    DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
+                    DatasetField(name="bar", expression="bar", datatype=DataType.FLOAT),
+                    DatasetField(name="b_id", expression="b_id", datatype=DataType.FLOAT),
+                    DatasetField(
+                        name="ratio_using_derived",
+                        expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="DUCKDB", expression="a_tbl.bar / b_tbl.foo_normalized")]),
+                        datatype=DataType.FLOAT,
+                    ),
+                ], primary_key=['id'],
+                relationships=[DatasetRelationship(to="b_tbl", from_columns=["b_id"], to_columns=["id"])],
+            ),
+        ])
+        return SlayerQueryEngine(storage=storage)
+
+    async def test_integration_duckdb_cross_model_derived_columnsql(
+        self, duckdb_derived_chain_env: SlayerQueryEngine,
+    ) -> None:
+        response = await duckdb_derived_chain_env.execute(
+            SlayerQuery(
+                population="a_tbl",
+                dimensions=[
+                    QueryDimension(field="a_tbl.id"),
+                    QueryDimension(field="a_tbl.ratio_using_derived"),
+                ],
+                order=[OrderItem(field="a_tbl.id", direction="asc")],
+            )
+        )
+        assert response.row_count == 2
+        assert float(response.data[0]["a_tbl.ratio_using_derived"]) == pytest.approx(2.0)
+        assert float(response.data[1]["a_tbl.ratio_using_derived"]) == pytest.approx(2.0)
 
 
-@pytest.fixture(scope="module")
-def _dev1531_duckdb_storage(tmp_path_factory):
-    """orders → customers → regions chain with a relationship-crossing derived field on
-    orders (``customers__regions.payment_amount``) plus a single-hop derived
-    field (``customers.balance``)."""
-    tmp_path = tmp_path_factory.mktemp("dev1531_duckdb")
-    db_path = tmp_path / "dev1531.duckdb"
-    conn = duckdb.connect(str(db_path))
-    conn.execute("CREATE TABLE regions (id INTEGER PRIMARY KEY, payment_amount DECIMAL(10,2) NOT NULL)")
-    conn.execute("CREATE TABLE customers (id INTEGER PRIMARY KEY, region_id INTEGER, balance DECIMAL(10,2) NOT NULL)")
-    conn.execute("""
+# --------------------------------------------------------------------------- #
+# Executed-value coverage for first/last over a relationship-crossing derived
+# source. The aggregate isolates into a host-rooted CTE where the crossed value
+# is materialised inside the ranked subquery.
+# --------------------------------------------------------------------------- #
+class CrossJoinFirstLastChecks:
+    @pytest.fixture(scope="class")
+    def _first_last_storage(self, family: FamilyProvider, tmp_path_factory: pytest.TempPathFactory) -> YAMLStorage:
+        """orders → customers → regions chain with a relationship-crossing derived field on
+        orders (``customers__regions.payment_amount``) plus a single-hop derived
+        field (``customers.balance``)."""
+        namespace = "firstlast"
+        family.run(namespace, [
+            "CREATE TABLE regions (id INTEGER PRIMARY KEY, payment_amount DECIMAL(10,2) NOT NULL)",
+            "CREATE TABLE customers (id INTEGER PRIMARY KEY, region_id INTEGER, balance DECIMAL(10,2) NOT NULL)",
+            """
         CREATE TABLE orders (
             id INTEGER PRIMARY KEY,
             customer_id INTEGER,
             amount DECIMAL(10,2) NOT NULL,
             created_at TIMESTAMP NOT NULL
         )
-    """)
-    conn.executemany("INSERT INTO regions VALUES (?, ?)", [(1, 10.0), (2, 20.0)])
-    conn.executemany("INSERT INTO customers VALUES (?, ?, ?)", [(1, 1, 100.0), (2, 2, 200.0)])
-    conn.executemany(
-        "INSERT INTO orders VALUES (?, ?, ?, ?)",
-        [
-            (1, 1, 100, "2024-01-01 10:00:00"),   # region 1 (pay 10), earliest
-            (2, 2, 200, "2024-03-01 10:00:00"),   # region 2 (pay 20), latest
-            (3, 1, 50, "2024-02-01 10:00:00"),    # region 1 (pay 10), middle
-        ],
-    )
-    conn.close()
+            """,
+            insert("regions", [(1, 10.0), (2, 20.0)]),
+            insert("customers", [(1, 1, 100.0), (2, 2, 200.0)]),
+            insert("orders", [
+                (1, 1, 100, "2024-01-01 10:00:00"),   # region 1 (pay 10), earliest
+                (2, 2, 200, "2024-03-01 10:00:00"),   # region 2 (pay 20), latest
+                (3, 1, 50, "2024-02-01 10:00:00"),    # region 1 (pay 10), middle
+            ]),
+        ])
+        return family_storage(family, namespace, tmp_path_factory.mktemp(namespace) / "storage", name="testduckdb", datasets=[
+            SlayerDataset(
+                name="regions", source="regions", data_source="testduckdb",
+                fields=[
+                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
+                    DatasetField(name="payment_amount", expression="payment_amount", datatype=DataType.FLOAT),
+                ], primary_key=['id'],
+            ),
+            SlayerDataset(
+                name="customers", source="customers", data_source="testduckdb",
+                fields=[
+                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
+                    DatasetField(name="region_id", expression="region_id", datatype=DataType.INTEGER),
+                    DatasetField(name="balance", expression="balance", datatype=DataType.FLOAT),
+                ], primary_key=['id'],
+                relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
+            ),
+            SlayerDataset(
+                name="orders", source="orders", data_source="testduckdb",
+                fields=[
+                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
+                    DatasetField(name="customer_id", expression="customer_id", datatype=DataType.INTEGER),
+                    DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
+                    DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
+                    DatasetField(name="region_payment", expression="customers.regions.payment_amount", datatype=DataType.FLOAT),
+                    DatasetField(name="cust_balance", expression="customers.balance", datatype=DataType.FLOAT),
+                ], primary_key=['id'],
+                relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
+            ),
+        ])
 
-    storage = YAMLStorage(base_dir=str(tmp_path / "storage"))
-    run_sync(storage.save_datasource(DatasourceConfig(
-        name="testduckdb", type="duckdb", database=str(db_path),
-    )))
-    run_sync(storage.save_dataset(SlayerDataset(
-        name="regions", source="regions", data_source="testduckdb",
-        fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
-            DatasetField(name="payment_amount", expression="payment_amount", datatype=DataType.FLOAT),
-        ], primary_key=['id'],
-    )))
-    run_sync(storage.save_dataset(SlayerDataset(
-        name="customers", source="customers", data_source="testduckdb",
-        fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
-            DatasetField(name="region_id", expression="region_id", datatype=DataType.INTEGER),
-            DatasetField(name="balance", expression="balance", datatype=DataType.FLOAT),
-        ], primary_key=['id'],
-        relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
-    )))
-    run_sync(storage.save_dataset(SlayerDataset(
-        name="orders", source="orders", data_source="testduckdb",
-        fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
-            DatasetField(name="customer_id", expression="customer_id", datatype=DataType.INTEGER),
-            DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-            DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
-            DatasetField(name="region_payment", expression="customers.regions.payment_amount", datatype=DataType.FLOAT),
-            DatasetField(name="cust_balance", expression="customers.balance", datatype=DataType.FLOAT),
-        ], primary_key=['id'],
-        relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
-    )))
-    return storage
+    @pytest.fixture
+    def first_last_env(self, _first_last_storage: YAMLStorage) -> SlayerQueryEngine:
+        return SlayerQueryEngine(storage=_first_last_storage)
 
-
-@pytest.fixture
-def dev1531_env(_dev1531_duckdb_storage):
-    return SlayerQueryEngine(storage=_dev1531_duckdb_storage)
-
-
-@pytest.mark.integration
-class TestDev1531CrossJoinFirstLast:
-    async def test_last_path_aliased_source_value(self, dev1531_env: SlayerQueryEngine) -> None:
+    async def test_last_path_aliased_source_value(self, first_last_env: SlayerQueryEngine) -> None:
         # Latest order (2024-03-01) → customer 2 → region 2 → payment 20.0.
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="last(orders.region_payment, orders.created_at)")],
         )
-        result = await dev1531_env.execute(query=query)
+        result = await first_last_env.execute(query=query)
         assert float(result.data[0]["orders.region_payment_last_created_at"]) == pytest.approx(20.0)
 
-    async def test_first_path_aliased_source_value(self, dev1531_env: SlayerQueryEngine) -> None:
+    async def test_first_path_aliased_source_value(self, first_last_env: SlayerQueryEngine) -> None:
         # Earliest order (2024-01-01) → customer 1 → region 1 → payment 10.0.
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="first(orders.region_payment, orders.created_at)")],
         )
-        result = await dev1531_env.execute(query=query)
+        result = await first_last_env.execute(query=query)
         assert float(result.data[0]["orders.region_payment_first_created_at"]) == pytest.approx(10.0)
 
-    async def test_single_dot_source_value(self, dev1531_env: SlayerQueryEngine) -> None:
+    async def test_single_dot_source_value(self, first_last_env: SlayerQueryEngine) -> None:
         # Latest order → customer 2 → balance 200.0.
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="last(orders.cust_balance, orders.created_at)")],
         )
-        result = await dev1531_env.execute(query=query)
+        result = await first_last_env.execute(query=query)
         assert float(result.data[0]["orders.cust_balance_last_created_at"]) == pytest.approx(200.0)
 
-    async def test_cross_join_last_coexists_with_regular_sum(self, dev1531_env: SlayerQueryEngine) -> None:
+    async def test_cross_join_last_coexists_with_regular_sum(self, first_last_env: SlayerQueryEngine) -> None:
         # region_payment:last → 20.0; amount:sum → 350.0 (100+200+50).
         query = SlayerQuery(
             population="orders",
@@ -936,30 +890,30 @@ class TestDev1531CrossJoinFirstLast:
                 QueryMetric(metric="sum(orders.amount)"),
             ],
         )
-        result = await dev1531_env.execute(query=query)
+        result = await first_last_env.execute(query=query)
         row = result.data[0]
         assert float(row["orders.region_payment_last_created_at"]) == pytest.approx(20.0)
         assert float(row["orders.amount_sum"]) == pytest.approx(350.0)
 
-    async def test_having_on_cross_join_last(self, dev1531_env: SlayerQueryEngine) -> None:
+    async def test_having_on_cross_join_last(self, first_last_env: SlayerQueryEngine) -> None:
         # HAVING region_payment:last > 15 → 20.0 passes → one row.
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="last(orders.region_payment, orders.created_at)")],
             filters=["last(orders.region_payment, orders.created_at) > 15"],
         )
-        result = await dev1531_env.execute(query=query)
+        result = await first_last_env.execute(query=query)
         assert result.row_count == 1
         assert float(result.data[0]["orders.region_payment_last_created_at"]) == pytest.approx(20.0)
 
-    async def test_having_on_cross_join_last_excludes(self, dev1531_env: SlayerQueryEngine) -> None:
+    async def test_having_on_cross_join_last_excludes(self, first_last_env: SlayerQueryEngine) -> None:
         # HAVING region_payment:last > 25 → 20.0 fails → zero rows.
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="last(orders.region_payment, orders.created_at)")],
             filters=["last(orders.region_payment, orders.created_at) > 25"],
         )
-        result = await dev1531_env.execute(query=query)
+        result = await first_last_env.execute(query=query)
         assert result.row_count == 0
 
 
@@ -968,74 +922,56 @@ class TestDev1531CrossJoinFirstLast:
 # refused when aggregated; the crossing sum is spelled on line_items and
 # isolates into its own producer, so it never multiplies sibling metrics.
 # --------------------------------------------------------------------------- #
-@pytest.fixture(scope="module")
-def _dev1709_duckdb_storage(tmp_path_factory):
-    """orders → line_items (1:N). ``li_qty`` on orders crosses that relationship
-    (sql=``line_items.qty``); order 1 has TWO line items so any base-pull
-    would double-count order 1's local values."""
-    tmp_path = tmp_path_factory.mktemp("dev1709_duckdb")
-    db_path = tmp_path / "dev1709.duckdb"
-    conn = duckdb.connect(str(db_path))
-    conn.execute(
-        "CREATE TABLE orders (id INTEGER PRIMARY KEY, status TEXT, "
-        "amount DECIMAL(10,2) NOT NULL, created_at TIMESTAMP NOT NULL)"
-    )
-    conn.execute(
-        "CREATE TABLE line_items (id INTEGER PRIMARY KEY, "
-        "order_id INTEGER, qty DECIMAL(10,2) NOT NULL)"
-    )
-    conn.executemany(
-        "INSERT INTO orders VALUES (?, ?, ?, ?)",
-        [
-            (1, "paid", 10.0, "2024-01-01 10:00:00"),
-            (2, "unpaid", 30.0, "2024-02-01 10:00:00"),
-        ],
-    )
-    conn.executemany(
-        "INSERT INTO line_items VALUES (?, ?, ?)",
-        [
-            (1, 1, 2.0),   # order 1, qty 2
-            (2, 1, 3.0),   # order 1, qty 3  (1:N — two items on order 1)
-            (3, 2, 5.0),   # order 2, qty 5
-        ],
-    )
-    conn.close()
+class SiblingProtectionChecks:
+    @pytest.fixture(scope="class")
+    def _sibling_storage(self, family: FamilyProvider, tmp_path_factory: pytest.TempPathFactory) -> YAMLStorage:
+        """orders → line_items (1:N). ``li_qty`` on orders crosses that relationship
+        (sql=``line_items.qty``); order 1 has TWO line items so any base-pull
+        would double-count order 1's local values."""
+        namespace = "sibling"
+        family.run(namespace, [
+            "CREATE TABLE orders (id INTEGER PRIMARY KEY, status TEXT, "
+            "amount DECIMAL(10,2) NOT NULL, created_at TIMESTAMP NOT NULL)",
+            "CREATE TABLE line_items (id INTEGER PRIMARY KEY, "
+            "order_id INTEGER, qty DECIMAL(10,2) NOT NULL)",
+            insert("orders", [
+                (1, "paid", 10.0, "2024-01-01 10:00:00"),
+                (2, "unpaid", 30.0, "2024-02-01 10:00:00"),
+            ]),
+            insert("line_items", [
+                (1, 1, 2.0),   # order 1, qty 2
+                (2, 1, 3.0),   # order 1, qty 3  (1:N — two items on order 1)
+                (3, 2, 5.0),   # order 2, qty 5
+            ]),
+        ])
+        return family_storage(family, namespace, tmp_path_factory.mktemp(namespace) / "storage", name="siblingduckdb", datasets=[
+            SlayerDataset(
+                name="line_items", source="line_items", data_source="siblingduckdb",
+                fields=[
+                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
+                    DatasetField(name="order_id", expression="order_id", datatype=DataType.INTEGER),
+                    DatasetField(name="qty", expression="qty", datatype=DataType.FLOAT),
+                ], primary_key=['id'],
+            ),
+            SlayerDataset(
+                name="orders", source="orders", data_source="siblingduckdb",
+                fields=[
+                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
+                    DatasetField(name="status", expression="status", datatype=DataType.STRING),
+                    DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
+                    DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
+                    DatasetField(name="li_qty", expression="line_items.qty", datatype=DataType.FLOAT),
+                ], primary_key=['id'],
+                relationships=[DatasetRelationship(to="line_items", from_columns=["id"], to_columns=["order_id"])],
+            ),
+        ])
 
-    storage = YAMLStorage(base_dir=str(tmp_path / "storage"))
-    run_sync(storage.save_datasource(DatasourceConfig(
-        name="dev1709duckdb", type="duckdb", database=str(db_path),
-    )))
-    run_sync(storage.save_dataset(SlayerDataset(
-        name="line_items", source="line_items", data_source="dev1709duckdb",
-        fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
-            DatasetField(name="order_id", expression="order_id", datatype=DataType.INTEGER),
-            DatasetField(name="qty", expression="qty", datatype=DataType.FLOAT),
-        ], primary_key=['id'],
-    )))
-    run_sync(storage.save_dataset(SlayerDataset(
-        name="orders", source="orders", data_source="dev1709duckdb",
-        fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
-            DatasetField(name="status", expression="status", datatype=DataType.STRING),
-            DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-            DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
-            DatasetField(name="li_qty", expression="line_items.qty", datatype=DataType.FLOAT),
-        ], primary_key=['id'],
-        relationships=[DatasetRelationship(to="line_items", from_columns=["id"], to_columns=["order_id"])],
-    )))
-    return storage
+    @pytest.fixture
+    def sibling_env(self, _sibling_storage: YAMLStorage) -> SlayerQueryEngine:
+        return SlayerQueryEngine(storage=_sibling_storage)
 
-
-@pytest.fixture
-def dev1709_env(_dev1709_duckdb_storage):
-    return SlayerQueryEngine(storage=_dev1709_duckdb_storage)
-
-
-@pytest.mark.integration
-class TestDev1709SiblingProtection:
     async def test_local_sibling_not_multiplied_by_crossing_measure(
-        self, dev1709_env: SlayerQueryEngine,
+        self, sibling_env: SlayerQueryEngine,
     ) -> None:
         # amount:sum must be 40.0 (10 + 30) — NOT 50.0, which a base-pulled
         # line_items join would produce (order 1 counted once per line item).
@@ -1047,13 +983,13 @@ class TestDev1709SiblingProtection:
                 QueryMetric(metric="sum(line_items.qty)", alias="li_qty_sum"),
             ],
         )
-        result = await dev1709_env.execute(query=query)
+        result = await sibling_env.execute(query=query)
         row = result.data[0]
         assert float(row["orders.amount_sum"]) == pytest.approx(40.0)
         assert float(row["li_qty_sum"]) == pytest.approx(10.0)
 
     async def test_derived_column_across_unproven_hop_refused(
-        self, dev1709_env: SlayerQueryEngine,
+        self, sibling_env: SlayerQueryEngine,
     ) -> None:
         # A host field defined across the unproven 1:N hop (li_qty =
         # line_items.qty) is not a function of an order row: aggregating it as
@@ -1066,13 +1002,13 @@ class TestDev1709SiblingProtection:
             ],
         )
         with pytest.raises(ValueError) as ei:
-            await dev1709_env.execute(query=query)
+            await sibling_env.execute(query=query)
         message = str(ei.value)
         assert "line_items" in message
         assert "Aggregate the target field directly" in message
 
     async def test_local_first_last_sibling_protected(
-        self, dev1709_env: SlayerQueryEngine,
+        self, sibling_env: SlayerQueryEngine,
     ) -> None:
         # The ranked host scope must not be fanned out by the crossing
         # sibling's producer: last-by-created_at is order 2 → amount 30.0.
@@ -1083,13 +1019,13 @@ class TestDev1709SiblingProtection:
                 QueryMetric(metric="sum(line_items.qty)", alias="li_qty_sum"),
             ],
         )
-        result = await dev1709_env.execute(query=query)
+        result = await sibling_env.execute(query=query)
         row = result.data[0]
         assert float(row["orders.amount_last_created_at"]) == pytest.approx(30.0)
         assert float(row["li_qty_sum"]) == pytest.approx(10.0)
 
     async def test_crossing_kwarg_multiply_per_match_value(
-        self, dev1709_env: SlayerQueryEngine,
+        self, sibling_env: SlayerQueryEngine,
     ) -> None:
         # A kwarg crossing the unproven 1:N would fan the host operand
         # silently — a hard error naming the hop and the remedy.
@@ -1098,13 +1034,13 @@ class TestDev1709SiblingProtection:
             metrics=[QueryMetric(metric="weighted_avg(orders.amount, weight=orders.li_qty)")],
         )
         with pytest.raises(ValueError) as ei:
-            await dev1709_env.execute(query=query)
+            await sibling_env.execute(query=query)
         message = str(ei.value)
         assert "line_items" in message
         assert any(w in message.lower() for w in ("cardinality", "unique", "declare"))
 
     async def test_host_row_filter_inherited_into_isolated_scope(
-        self, dev1709_env: SlayerQueryEngine,
+        self, sibling_env: SlayerQueryEngine,
     ) -> None:
         # F4: the host ROW filter reaches the line_items producer over the
         # proven back-hop — only order 1 ('paid') contributes: 2+3 = 5.0.
@@ -1116,72 +1052,61 @@ class TestDev1709SiblingProtection:
             ],
             filters=["orders.status = 'paid'"],
         )
-        result = await dev1709_env.execute(query=query)
+        result = await sibling_env.execute(query=query)
         row = result.data[0]
         assert float(row["orders.amount_sum"]) == pytest.approx(10.0)
         assert float(row["li_qty_sum"]) == pytest.approx(5.0)
 
 
 # --------------------------------------------------------------------------- #
-# F1 / F4 semantic pins — executed-value coverage (decision 3A).
-#   F4 (revised): a host-local filter restricts a scalar
-#       cross-dataset aggregate's population by semi-join — the aggregate counts
-#       exactly the target rows related to at least one passing host row.
+# F1 / F4 semantic pins — executed-value coverage.
+#   F4: a host-local filter restricts a scalar cross-dataset aggregate's
+#       population by semi-join — the aggregate counts exactly the target rows
+#       related to at least one passing host row.
 #   F1: a 1:N crossing aggregate keeps multiply-per-match semantics.
 # --------------------------------------------------------------------------- #
-@pytest.fixture(scope="module")
-def _f1f4_duckdb_storage(tmp_path_factory):
-    """orders → customers chain. customer 3 has NO orders; customer 2 is
-    reached only via an UNPAID order — so a host `status='paid'` filter that
-    (wrongly) leaked into the target scalar would change the customer sum."""
-    tmp_path = tmp_path_factory.mktemp("f1f4_duckdb")
-    db_path = tmp_path / "f1f4.duckdb"
-    conn = duckdb.connect(str(db_path))
-    conn.execute("CREATE TABLE customers (id INTEGER PRIMARY KEY, balance DECIMAL(10,2) NOT NULL)")
-    conn.execute("CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, status TEXT, amount DECIMAL(10,2))")
-    conn.executemany("INSERT INTO customers VALUES (?, ?)", [(1, 100.0), (2, 200.0), (3, 400.0)])
-    conn.executemany(
-        "INSERT INTO orders VALUES (?, ?, ?, ?)",
-        [
-            (1, 1, "paid", 10.0),     # customer 1, paid
-            (2, 1, "paid", 20.0),     # customer 1, paid (1:N — two paid orders)
-            (3, 2, "unpaid", 30.0),   # customer 2, reached only via unpaid
-            # customer 3 (balance 400) has NO orders at all.
-        ],
-    )
-    conn.close()
+class SemanticValueChecks:
+    @pytest.fixture(scope="class")
+    def _f1f4_storage(self, family: FamilyProvider, tmp_path_factory: pytest.TempPathFactory) -> YAMLStorage:
+        """orders → customers chain. customer 3 has NO orders; customer 2 is
+        reached only via an UNPAID order — so a host `status='paid'` filter that
+        (wrongly) leaked into the target scalar would change the customer sum."""
+        namespace = "f1f4"
+        family.run(namespace, [
+            "CREATE TABLE customers (id INTEGER PRIMARY KEY, balance DECIMAL(10,2) NOT NULL)",
+            "CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, status TEXT, amount DECIMAL(10,2))",
+            insert("customers", [(1, 100.0), (2, 200.0), (3, 400.0)]),
+            insert("orders", [
+                (1, 1, "paid", 10.0),     # customer 1, paid
+                (2, 1, "paid", 20.0),     # customer 1, paid (1:N — two paid orders)
+                (3, 2, "unpaid", 30.0),   # customer 2, reached only via unpaid
+                # customer 3 (balance 400) has NO orders at all.
+            ]),
+        ])
+        return family_storage(family, namespace, tmp_path_factory.mktemp(namespace) / "storage", name="f1f4duckdb", datasets=[
+            SlayerDataset(
+                name="customers", source="customers", data_source="f1f4duckdb",
+                fields=[
+                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
+                    DatasetField(name="balance", expression="balance", datatype=DataType.FLOAT),
+                ], primary_key=['id'],
+            ),
+            SlayerDataset(
+                name="orders", source="orders", data_source="f1f4duckdb",
+                fields=[
+                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
+                    DatasetField(name="customer_id", expression="customer_id", datatype=DataType.INTEGER),
+                    DatasetField(name="status", expression="status", datatype=DataType.STRING),
+                    DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
+                ], primary_key=['id'],
+                relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
+            ),
+        ])
 
-    storage = YAMLStorage(base_dir=str(tmp_path / "storage"))
-    run_sync(storage.save_datasource(DatasourceConfig(
-        name="f1f4duckdb", type="duckdb", database=str(db_path),
-    )))
-    run_sync(storage.save_dataset(SlayerDataset(
-        name="customers", source="customers", data_source="f1f4duckdb",
-        fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
-            DatasetField(name="balance", expression="balance", datatype=DataType.FLOAT),
-        ], primary_key=['id'],
-    )))
-    run_sync(storage.save_dataset(SlayerDataset(
-        name="orders", source="orders", data_source="f1f4duckdb",
-        fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
-            DatasetField(name="customer_id", expression="customer_id", datatype=DataType.INTEGER),
-            DatasetField(name="status", expression="status", datatype=DataType.STRING),
-            DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-        ], primary_key=['id'],
-        relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
-    )))
-    return storage
+    @pytest.fixture
+    def f1f4_env(self, _f1f4_storage: YAMLStorage) -> SlayerQueryEngine:
+        return SlayerQueryEngine(storage=_f1f4_storage)
 
-
-@pytest.fixture
-def f1f4_env(_f1f4_duckdb_storage):
-    return SlayerQueryEngine(storage=_f1f4_duckdb_storage)
-
-
-@pytest.mark.integration
-class TestF1F4SemanticValues:
     async def test_f4_scalar_cross_model_agg_semi_joins_host_paid_filter(self, f1f4_env) -> None:
         # Scalar customers.balance:sum counts customers with at least
         # one paid order — only customer 1 (100.0); customer 3 has no orders
@@ -1237,106 +1162,83 @@ class TestF1F4SemanticValues:
 
 # --------------------------------------------------------------------------- #
 # A cross-dataset aggregate grouped by a joined DERIVED dimension
-# (shared-grain rendering). Executed on DuckDB so the mainstream native
-# ``IS NOT DISTINCT FROM`` grain join-back path runs end-to-end (SQLite uses
-# the ``IS`` override). orders → customers → regions chain with a target-local
-# derived dim (``ltv_x2``) and a crossing one (``deep_pop`` = regions.population,
+# (shared-grain rendering), so the native ``IS NOT DISTINCT FROM`` grain
+# join-back path runs end-to-end (SQLite uses the ``IS`` override).
+# orders → customers → regions chain with a target-local derived dim
+# (``ltv_x2``) and a crossing one (``deep_pop`` = regions.population,
 # nullable for the NULL-grain group).
 # --------------------------------------------------------------------------- #
-@pytest.fixture(scope="module")
-def _dev1728_duckdb_storage(tmp_path_factory):
-    tmp_path = tmp_path_factory.mktemp("dev1728_duckdb")
-    db_path = tmp_path / "dev1728.duckdb"
-    conn = duckdb.connect(str(db_path))
-    conn.execute(
-        "CREATE TABLE regions (id INTEGER PRIMARY KEY, population DOUBLE)"
-    )
-    conn.execute(
-        "CREATE TABLE customers (id INTEGER PRIMARY KEY, region_id INTEGER, "
-        "lifetime_value DOUBLE, signup_at TIMESTAMP)"
-    )
-    conn.execute(
-        "CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, "
-        "amount DOUBLE, created_at TIMESTAMP)"
-    )
-    conn.executemany(
-        "INSERT INTO regions VALUES (?, ?)",
-        # region 3 has NULL population — the nullable derived grain.
-        [(1, 100.0), (2, 200.0), (3, None)],
-    )
-    conn.executemany(
-        "INSERT INTO customers VALUES (?, ?, ?, ?)",
-        [
-            (1, 1, 10.0, "2024-01-01 00:00:00"),
-            (2, 1, 30.0, "2024-03-01 00:00:00"),
-            (3, 2, 20.0, "2024-02-01 00:00:00"),
-            (4, 3, 40.0, "2024-04-01 00:00:00"),
-        ],
-    )
-    conn.executemany(
-        "INSERT INTO orders VALUES (?, ?, ?, ?)",
-        [
-            (1, 1, 5.0, "2024-01-05 00:00:00"),
-            (2, 2, 7.0, "2024-03-05 00:00:00"),
-            (3, 3, 9.0, "2024-02-05 00:00:00"),
-            (4, 4, 11.0, "2024-04-05 00:00:00"),
-        ],
-    )
-    conn.close()
+class DerivedSharedGrainChecks:
+    @pytest.fixture(scope="class")
+    def _shared_grain_storage(self, family: FamilyProvider, tmp_path_factory: pytest.TempPathFactory) -> YAMLStorage:
+        namespace = "sharedgrain"
+        family.run(namespace, [
+            "CREATE TABLE regions (id INTEGER PRIMARY KEY, population DOUBLE)",
+            "CREATE TABLE customers (id INTEGER PRIMARY KEY, region_id INTEGER, "
+            "lifetime_value DOUBLE, signup_at TIMESTAMP)",
+            "CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, "
+            "amount DOUBLE, created_at TIMESTAMP)",
+            # region 3 has NULL population — the nullable derived grain.
+            insert("regions", [(1, 100.0), (2, 200.0), (3, None)]),
+            insert("customers", [
+                (1, 1, 10.0, "2024-01-01 00:00:00"),
+                (2, 1, 30.0, "2024-03-01 00:00:00"),
+                (3, 2, 20.0, "2024-02-01 00:00:00"),
+                (4, 3, 40.0, "2024-04-01 00:00:00"),
+            ]),
+            insert("orders", [
+                (1, 1, 5.0, "2024-01-05 00:00:00"),
+                (2, 2, 7.0, "2024-03-05 00:00:00"),
+                (3, 3, 9.0, "2024-02-05 00:00:00"),
+                (4, 4, 11.0, "2024-04-05 00:00:00"),
+            ]),
+        ])
+        return family_storage(family, namespace, tmp_path_factory.mktemp(namespace) / "storage", name="testduckdb", datasets=[
+            SlayerDataset(
+                name="regions", source="regions", data_source="testduckdb",
+                fields=[
+                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
+                    DatasetField(name="population", expression="population", datatype=DataType.FLOAT),
+                ], primary_key=['id'],
+            ),
+            SlayerDataset(
+                name="customers", source="customers", data_source="testduckdb",
+                fields=[
+                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
+                    DatasetField(name="region_id", expression="region_id", datatype=DataType.INTEGER),
+                    DatasetField(name="lifetime_value", expression="lifetime_value", datatype=DataType.FLOAT),
+                    DatasetField(name="signup_at", expression="signup_at", datatype=DataType.DATETIME),
+                    DatasetField(name="ltv_x2", expression="lifetime_value * 2", datatype=DataType.FLOAT),
+                    DatasetField(name="deep_pop", expression="regions.population", datatype=DataType.FLOAT),
+                ], primary_key=['id'],
+                relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
+                default_time_dimension="signup_at",
+            ),
+            SlayerDataset(
+                name="orders", source="orders", data_source="testduckdb",
+                fields=[
+                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
+                    DatasetField(name="customer_id", expression="customer_id", datatype=DataType.INTEGER),
+                    DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
+                    DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
+                ], primary_key=['id'],
+                relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
+                default_time_dimension="created_at",
+            ),
+        ])
 
-    storage = YAMLStorage(base_dir=str(tmp_path / "storage"))
-    run_sync(storage.save_datasource(DatasourceConfig(
-        name="testduckdb", type="duckdb", database=str(db_path),
-    )))
-    run_sync(storage.save_dataset(SlayerDataset(
-        name="regions", source="regions", data_source="testduckdb",
-        fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
-            DatasetField(name="population", expression="population", datatype=DataType.FLOAT),
-        ], primary_key=['id'],
-    )))
-    run_sync(storage.save_dataset(SlayerDataset(
-        name="customers", source="customers", data_source="testduckdb",
-        fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
-            DatasetField(name="region_id", expression="region_id", datatype=DataType.INTEGER),
-            DatasetField(name="lifetime_value", expression="lifetime_value", datatype=DataType.FLOAT),
-            DatasetField(name="signup_at", expression="signup_at", datatype=DataType.DATETIME),
-            DatasetField(name="ltv_x2", expression="lifetime_value * 2", datatype=DataType.FLOAT),
-            DatasetField(name="deep_pop", expression="regions.population", datatype=DataType.FLOAT),
-        ], primary_key=['id'],
-        relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
-        default_time_dimension="signup_at",
-    )))
-    run_sync(storage.save_dataset(SlayerDataset(
-        name="orders", source="orders", data_source="testduckdb",
-        fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
-            DatasetField(name="customer_id", expression="customer_id", datatype=DataType.INTEGER),
-            DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-            DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
-        ], primary_key=['id'],
-        relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
-        default_time_dimension="created_at",
-    )))
-    return storage
+    @pytest.fixture
+    def shared_grain_env(self, _shared_grain_storage: YAMLStorage) -> SlayerQueryEngine:
+        return SlayerQueryEngine(storage=_shared_grain_storage)
 
-
-@pytest.fixture
-def dev1728_env(_dev1728_duckdb_storage):
-    return SlayerQueryEngine(storage=_dev1728_duckdb_storage)
-
-
-@pytest.mark.integration
-class TestDev1728DerivedSharedGrain:
-    async def test_target_local_derived_grain(self, dev1728_env: SlayerQueryEngine) -> None:
+    async def test_target_local_derived_grain(self, shared_grain_env: SlayerQueryEngine) -> None:
         # Group cross-dataset sum by target-local ltv_x2.
         query = SlayerQuery(
             population="orders",
             dimensions=[QueryDimension(field="customers.ltv_x2")],
             metrics=[QueryMetric(metric="sum(customers.lifetime_value)")],
         )
-        result = await dev1728_env.execute(query=query)
+        result = await shared_grain_env.execute(query=query)
         by_grain = {
             r["customers.ltv_x2"]: float(r["customers.lifetime_value_sum"])
             for r in result.data
@@ -1347,14 +1249,14 @@ class TestDev1728DerivedSharedGrain:
         assert by_grain[40.0] == pytest.approx(20.0), result.data
         assert by_grain[80.0] == pytest.approx(40.0), result.data
 
-    async def test_crossing_derived_grain(self, dev1728_env: SlayerQueryEngine) -> None:
+    async def test_crossing_derived_grain(self, shared_grain_env: SlayerQueryEngine) -> None:
         # Group cross-dataset sum by crossing deep_pop = regions.population.
         query = SlayerQuery(
             population="orders",
             dimensions=[QueryDimension(field="customers.deep_pop")],
             metrics=[QueryMetric(metric="sum(customers.lifetime_value)")],
         )
-        result = await dev1728_env.execute(query=query)
+        result = await shared_grain_env.execute(query=query)
         by_pop = {
             r["customers.deep_pop"]: r["customers.lifetime_value_sum"]
             for r in result.data
@@ -1364,7 +1266,7 @@ class TestDev1728DerivedSharedGrain:
         assert float(by_pop[200.0]) == pytest.approx(20.0), result.data
 
     async def test_crossing_derived_grain_null_group_retained(
-        self, dev1728_env: SlayerQueryEngine
+        self, shared_grain_env: SlayerQueryEngine
     ) -> None:
         # The NULL-population group (region 3) retains its aggregate via the
         # native IS NOT DISTINCT FROM join-back.
@@ -1373,7 +1275,7 @@ class TestDev1728DerivedSharedGrain:
             dimensions=[QueryDimension(field="customers.deep_pop")],
             metrics=[QueryMetric(metric="sum(customers.lifetime_value)")],
         )
-        result = await dev1728_env.execute(query=query)
+        result = await shared_grain_env.execute(query=query)
         by_pop = {
             r["customers.deep_pop"]: r["customers.lifetime_value_sum"]
             for r in result.data
@@ -1383,7 +1285,7 @@ class TestDev1728DerivedSharedGrain:
         assert float(by_pop[None]) == pytest.approx(40.0), result.data
 
     async def test_first_last_crossing_derived_grain(
-        self, dev1728_env: SlayerQueryEngine
+        self, shared_grain_env: SlayerQueryEngine
     ) -> None:
         # last(lifetime_value ORDER BY signup_at) per crossing population group.
         query = SlayerQuery(
@@ -1392,7 +1294,7 @@ class TestDev1728DerivedSharedGrain:
             metrics=[QueryMetric(
                 metric="last(customers.lifetime_value, customers.signup_at)")],
         )
-        result = await dev1728_env.execute(query=query)
+        result = await shared_grain_env.execute(query=query)
         by_pop = {
             r["customers.deep_pop"]:
                 r["customers.lifetime_value_last_signup_at"]
@@ -1403,47 +1305,33 @@ class TestDev1728DerivedSharedGrain:
         assert float(by_pop[200.0]) == pytest.approx(20.0), result.data
 
 
-# ---------------------------------------------------------------------------
+# --------------------------------------------------------------------------- #
 # Greatest/least NULL witness (an engine whose native GREATEST skips NULLs).
-# ---------------------------------------------------------------------------
+# --------------------------------------------------------------------------- #
+class GreatestLeastNullChecks:
+    @pytest.fixture(scope="class")
+    def _nullable_disc_storage(self, family: FamilyProvider, tmp_path_factory: pytest.TempPathFactory) -> YAMLStorage:
+        """A nullable ``disc`` column; DuckDB's native ``GREATEST`` / ``LEAST`` skip NULLs."""
+        namespace = "nulldisc"
+        family.run(namespace, [
+            "CREATE TABLE orders (id INTEGER PRIMARY KEY, amount DOUBLE, disc DOUBLE)",
+            insert("orders", [(1, 10.0, None), (2, 20.0, 5.0), (3, 30.0, None), (4, None, None)]),
+        ])
+        return family_storage(family, namespace, tmp_path_factory.mktemp(namespace) / "storage", name="testduckdb", datasets=[
+            SlayerDataset(
+                name="orders", source="orders", data_source="testduckdb",
+                fields=[
+                    DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
+                    DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
+                    DatasetField(name="disc", expression="disc", datatype=DataType.FLOAT),
+                ], primary_key=['id'],
+            ),
+        ])
 
+    @pytest.fixture
+    def nullable_disc_env(self, _nullable_disc_storage: YAMLStorage) -> SlayerQueryEngine:
+        return SlayerQueryEngine(storage=_nullable_disc_storage)
 
-@pytest.fixture(scope="module")
-def _nullable_disc_storage(tmp_path_factory):
-    """A DuckDB with a nullable ``disc`` column; DuckDB's native ``GREATEST`` / ``LEAST`` skip NULLs."""
-    tmp_path = tmp_path_factory.mktemp("nullable_disc")
-    db_path = tmp_path / "nulls.duckdb"
-    conn = duckdb.connect(str(db_path))
-    conn.execute(
-        "CREATE TABLE orders (id INTEGER PRIMARY KEY, amount DOUBLE, disc DOUBLE)"
-    )
-    conn.executemany(
-        "INSERT INTO orders VALUES (?, ?, ?)",
-        [(1, 10.0, None), (2, 20.0, 5.0), (3, 30.0, None), (4, None, None)],
-    )
-    conn.close()
-
-    storage = YAMLStorage(base_dir=str(tmp_path / "storage"))
-    run_sync(storage.save_datasource(DatasourceConfig(
-        name="testduckdb", type="duckdb", database=str(db_path),
-    )))
-    run_sync(storage.save_dataset(SlayerDataset(
-        name="orders", source="orders", data_source="testduckdb",
-        fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
-            DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-            DatasetField(name="disc", expression="disc", datatype=DataType.FLOAT),
-        ], primary_key=['id'],
-    )))
-    return storage
-
-
-@pytest.fixture
-def nullable_disc_env(_nullable_disc_storage) -> SlayerQueryEngine:
-    return SlayerQueryEngine(storage=_nullable_disc_storage)
-
-
-class TestGreatestLeastNullSemantics:
     async def _values(self, engine, expression):
         result = await engine.execute(query=SlayerQuery(
             population="orders",
@@ -1473,17 +1361,156 @@ class TestGreatestLeastNullSemantics:
         assert "TRUNC(" in (result.sql or ""), result.sql
 
 
-@pytest.mark.integration
-class TestDuckDBIngestComments:
-    def test_table_and_column_comments_imported(self, duckdb_ingest_env: tuple[list[SlayerDataset], DatasourceConfig]) -> None:
-        models, _ = duckdb_ingest_env
-        orders = next(m for m in models if m.name == "orders")
-        assert orders.description == "All orders"
-        by_name = {c.name: c for c in orders.fields}
-        assert by_name["amount"].description == "Order amount"
-        assert by_name["id"].description is None
+# --------------------------------------------------------------------------- #
+# Schema drift (``validate_datasets``) against live DDL mutations
+# --------------------------------------------------------------------------- #
+def _find(name: str, entries: list[DriftReportEntry]) -> DriftReportEntry | None:
+    for e in entries:
+        if e.dataset_name == name:
+            return e
+    return None
 
-    def test_uncommented_table_has_no_description(self, duckdb_ingest_env: tuple[list[SlayerDataset], DatasourceConfig]) -> None:
-        models, _ = duckdb_ingest_env
-        regions = next(m for m in models if m.name == "regions")
-        assert regions.description is None
+
+class SchemaDriftChecks:
+    @pytest.fixture
+    def duckdb_drift_env(self, family: FamilyProvider, tmp_path: Path) -> tuple[SlayerQueryEngine, str]:
+        """A per-test namespace + persisted SlayerDatasets for orders/customers/products; yields its namespace."""
+        namespace = fresh_namespace("drift")
+        family.run(namespace, [
+            """
+        CREATE TABLE customers (
+            id INTEGER PRIMARY KEY,
+            region VARCHAR NOT NULL
+        );
+            """,
+            """
+        CREATE TABLE orders (
+            id INTEGER PRIMARY KEY,
+            amount DECIMAL(10,2) NOT NULL,
+            status VARCHAR NOT NULL,
+            customer_id INTEGER REFERENCES customers(id)
+        );
+            """,
+            # A standalone table with no FK relationships — used by the drop-column
+            # test, since DuckDB's ALTER blocks columns whose later siblings carry
+            # an index (FK-generated or otherwise).
+            """
+        CREATE TABLE products (
+            id INTEGER PRIMARY KEY,
+            sku VARCHAR NOT NULL,
+            description VARCHAR
+        );
+            """,
+            "INSERT INTO products VALUES (1, 'A1', 'thing')",
+            insert("customers", [(1, "US"), (2, "EU")]),
+            insert("orders", [(1, 100, "completed", 1), (2, 200, "pending", 2)]),
+        ])
+        storage = family_storage(family, namespace, tmp_path / "storage", name="dduckdb", datasets=[
+            SlayerDataset(
+                name="customers",
+                source="customers",
+                data_source="dduckdb",
+                fields=[
+                    DatasetField(
+                        name="id", expression="id", datatype=DataType.FLOAT
+                    ),
+                    DatasetField(name="region", expression="region", datatype=DataType.STRING),
+                ], primary_key=['id'],
+            ),
+            SlayerDataset(
+                name="products",
+                source="products",
+                data_source="dduckdb",
+                fields=[
+                    DatasetField(
+                        name="id", expression="id", datatype=DataType.FLOAT
+                    ),
+                    DatasetField(name="sku", expression="sku", datatype=DataType.STRING),
+                    DatasetField(
+                        name="description",
+                        expression="description",
+                        datatype=DataType.STRING,
+                    ),
+                ], primary_key=['id'],
+            ),
+            SlayerDataset(
+                name="orders",
+                source="orders",
+                data_source="dduckdb",
+                fields=[
+                    DatasetField(
+                        name="id", expression="id", datatype=DataType.FLOAT
+                    ),
+                    DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
+                    DatasetField(name="status", expression="status", datatype=DataType.STRING),
+                    DatasetField(
+                        name="customer_id",
+                        expression="customer_id",
+                        datatype=DataType.FLOAT,
+                    ),
+                ], primary_key=['id'],
+                relationships=[
+                    DatasetRelationship(
+                        to="customers",
+                        from_columns=["customer_id"], to_columns=["id"],
+                    ),
+                ],
+            ),
+        ])
+        engine = SlayerQueryEngine(storage=storage)
+        return engine, namespace
+
+    async def test_no_drift_returns_empty(self, duckdb_drift_env: tuple[SlayerQueryEngine, Any]) -> None:
+        engine, _ = duckdb_drift_env
+        result = await engine.validate_datasets(data_source="dduckdb")
+        assert result == []
+
+    async def test_sql_model_typed_columns_do_not_report_false_drift(
+        self, duckdb_drift_env: tuple[SlayerQueryEngine, Any],
+    ) -> None:
+        engine, _ = duckdb_drift_env
+        await engine.storage.save_dataset(
+            SlayerDataset(
+                name="typed_sql",
+                data_source="dduckdb",
+                source=(
+                    "SELECT 7::INTEGER AS qty, TRUE AS active, "
+                    "TIMESTAMP '2026-01-02 03:04:05' AS occurred_at, "
+                    "'ok'::VARCHAR AS label"
+                ),
+                fields=[
+                    DatasetField(name="qty", datatype=DataType.INTEGER),
+                    DatasetField(name="active", datatype=DataType.BOOLEAN),
+                    DatasetField(name="occurred_at", datatype=DataType.DATETIME),
+                    DatasetField(name="label", datatype=DataType.STRING),
+                ],
+            )
+        )
+
+        result = await engine.validate_datasets(data_source="dduckdb")
+
+        assert result == []
+
+    async def test_drop_column_yields_edit_model_delete(
+        self, family: FamilyProvider, duckdb_drift_env: tuple[SlayerQueryEngine, Any],
+    ) -> None:
+        engine, namespace = duckdb_drift_env
+        # DuckDB rejects ALTER on tables with FK relationships, so use the
+        # standalone ``products`` table and drop the trailing ``description``
+        # column (no later-positioned indexes to block the operation).
+        family.run(namespace, ["ALTER TABLE products DROP COLUMN description"])
+
+        result = await engine.validate_datasets(data_source="dduckdb")
+        entry = _find("products", result)
+        assert isinstance(entry, EditDatasetDelete)
+        assert "description" in entry.remove.fields
+
+    async def test_drop_table_yields_whole_model_delete(
+        self, family: FamilyProvider, duckdb_drift_env: tuple[SlayerQueryEngine, Any],
+    ) -> None:
+        engine, namespace = duckdb_drift_env
+        family.run(namespace, ["DROP TABLE products"])
+
+        result = await engine.validate_datasets(data_source="dduckdb")
+        entry = _find("products", result)
+        assert isinstance(entry, WholeDatasetDelete)
