@@ -143,8 +143,9 @@ class _OneSession:
         self._settings: dict[str, str] = {}
         self._close_service = connection.close
         connection.cursor, connection.close = self.cursor, self.close
-        #: ``None`` after a failed renewal: the next cursor opens the session.
-        self._session: Any = self._opened()
+        #: Opened by the first cursor, inside a statement, so a server that does not answer fails as the statement's
+        #: typed error; ``None`` again after a failed renewal.
+        self._session: Any = None
 
     def _opened(self) -> Any:
         """A new session with every kept setting made again; closed if one fails."""

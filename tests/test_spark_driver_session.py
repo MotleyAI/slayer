@@ -229,6 +229,7 @@ def test_after_a_failed_renewal_the_next_cursor_opens_a_session() -> None:
 
 def test_closing_closes_the_session_then_the_transport() -> None:
     connection = _shared()
+    _run(connection, "SELECT 1")  # the first cursor opens the session
     connection.close()
     assert connection.service.sessions[0].closed
     assert connection.service.transport_closed
