@@ -1236,16 +1236,21 @@ class SlayerSQLClient:
             if (token := legacy_token_of_location(location, dialect=self._dialect)) is not None
         ]
 
-    async def default_schema(self) -> str | None:
+    def _connection_url(self) -> URL | None:
         try:
-            url = make_url(self._connection_datasource().get_connection_string())
+            return self.connection_url()
         except ArgumentError:
-            url = None
+            return None
+
+    async def default_schema(self) -> str | None:
+        url = self._connection_url()
         fixed = None if url is None else self._dialect.url_default_schema(url=url)
         return fixed if fixed is not None else await self._metadata(self._default_schema_sync)
 
     async def current_catalog(self) -> str | None:
-        return await self._metadata(self._current_catalog_sync)
+        url = self._connection_url()
+        fixed = None if url is None else self._dialect.url_current_catalog(url=url)
+        return fixed if fixed is not None else await self._metadata(self._current_catalog_sync)
 
     async def name_equality(self) -> NameEquality:
         return await self._metadata(self._name_equality_sync)

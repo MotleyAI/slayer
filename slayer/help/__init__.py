@@ -11,6 +11,7 @@ from slayer.help.catalog import (
     UnknownHelpTopicError,
     builtin_catalog,
     default_catalog,
+    help_links,
     render,
     set_default_catalog,
     topic_id,
@@ -18,5 +19,5 @@ from slayer.help.catalog import (
 
 __all__ = [
     "DEFAULT_CONTEXT", "HELP_KIND", "HELP_PREFIX", "RENAMED_TOPICS", "RETIRED_TOPICS", "HelpCatalog", "HelpTopic",
-    "UnknownHelpTopicError", "builtin_catalog", "default_catalog", "render", "set_default_catalog", "topic_id",
+    "UnknownHelpTopicError", "builtin_catalog", "default_catalog", "help_links", "render", "set_default_catalog", "topic_id",
 ]

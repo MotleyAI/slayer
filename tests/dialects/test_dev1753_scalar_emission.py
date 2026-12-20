@@ -19,15 +19,15 @@ def _same(sql: str) -> dict[str, str]:
 EXPECTED: dict[tuple[str, int], dict[str, str]] = {
     ("ceiling", 1): {**_same("CEIL(a)"), "tsql": "CEILING(a)"},
     ("sign", 1): _same("SIGN(a)"),
-    ("ltrim", 1): {**_same("LTRIM(a)"), "bigquery": "LTRIM(a, ' ')", "trino": "LTRIM(a, ' ')"},
-    ("rtrim", 1): {**_same("RTRIM(a)"), "bigquery": "RTRIM(a, ' ')", "trino": "RTRIM(a, ' ')"},
+    ("ltrim", 1): {**_same("LTRIM(a)"), "bigquery": "LTRIM(a, ' ')", "trino": "LTRIM(a, ' ')", "presto": "LTRIM(a, ' ')"},
+    ("rtrim", 1): {**_same("RTRIM(a)"), "bigquery": "RTRIM(a, ' ')", "trino": "RTRIM(a, ' ')", "presto": "RTRIM(a, ' ')"},
     # T-SQL SUBSTRING requires a length; DATALENGTH(a) reaches the end, trailing spaces included.
     ("substring", 2): {**_same("SUBSTRING(a, b)"), "postgres": "SUBSTRING(a FROM b)",
                        "tsql": "SUBSTRING(a COLLATE Latin1_General_100_CS_AS_SC, b, DATALENGTH(a))",
-                       "clickhouse": "substringUTF8(a, b)", "trino": "SUBSTR(a, b)"},
+                       "clickhouse": "substringUTF8(a, b)", "trino": "SUBSTR(a, b)", "presto": "SUBSTR(a, b)"},
     ("substring", 3): {**_same("SUBSTRING(a, b, c)"), "postgres": "SUBSTRING(a FROM b FOR c)",
                        "tsql": "SUBSTRING(a COLLATE Latin1_General_100_CS_AS_SC, b, c)",
-                       "clickhouse": "substringUTF8(a, b, c)", "trino": "SUBSTR(a, b, c)"},
+                       "clickhouse": "substringUTF8(a, b, c)", "trino": "SUBSTR(a, b, c)", "presto": "SUBSTR(a, b, c)"},
 }
 
 CASES = [(name, argc, d) for (name, argc) in EXPECTED for d in TIER1]

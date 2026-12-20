@@ -340,3 +340,10 @@ class EngineStorage(StorageBackend):
 
     async def delete_embeddings_for_canonical(self, *, canonical_id_prefix: str) -> int:
         return await self._sourced(self._inner.delete_embeddings_for_canonical(canonical_id_prefix=canonical_id_prefix))
+
+    async def get_embeddings_under(self, *, canonical_id: str, embedding_model_name: str) -> dict[str, Embedding]:
+        return await self._sourced(self._inner.get_embeddings_under(canonical_id=canonical_id,
+                                                                    embedding_model_name=embedding_model_name))
+
+    async def replace_embeddings(self, *, rows: list[Embedding], delete: list[str]) -> None:
+        await self._sourced(self._inner.replace_embeddings(rows=rows, delete=delete))

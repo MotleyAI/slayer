@@ -910,7 +910,7 @@ class SQLiteStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
                     "DELETE FROM memory_entities WHERE memory_id = ?",
                     (memory_id,),
                 )
-                for entity in entities:
+                for entity in memory.effective_entities:
                     conn.execute(
                         "INSERT OR IGNORE INTO memory_entities "
                         "(memory_id, entity) VALUES (?, ?)",
@@ -973,7 +973,7 @@ class SQLiteStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
                 "DELETE FROM memory_entities WHERE memory_id = ?",
                 (memory.id,),
             )
-            for entity in memory.entities:
+            for entity in memory.effective_entities:
                 conn.execute(
                     "INSERT OR IGNORE INTO memory_entities "
                     "(memory_id, entity) VALUES (?, ?)",

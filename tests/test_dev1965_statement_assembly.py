@@ -89,6 +89,9 @@ class TestOneTopLevelWith:
         top = assert_single_top_level_with(sql, dialect)
         names = cte_names(top)
         assert names[:2] == ["base", "step1"], sql
+        if dialect == "presto":  # no OFFSET clause: the page is the rows numbered 2 to 3
+            assert re.search(r'"_slayer_row" > 1 AND "_slayer_row" <= 3', sql), sql
+            return
         assert from_name(outer_derived(top)) == names[-1], sql
         assert len(top.expressions) == 2, sql
         assert not [n for n in top.named_selects if "amount_sum" in n], sql

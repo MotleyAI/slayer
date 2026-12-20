@@ -142,6 +142,7 @@ class _Withheld(BaseModel):
     """The parts of a visible memory its caller does not see."""
 
     entities: list[str]
+    links: list[str] = []
     query: SlayerQuery | None = None
 
 
@@ -160,14 +161,15 @@ class _View(BaseModel):
 
     def hides(self, canonical_id: str) -> bool:
         if canonical_id.startswith(MEMORY_CANONICAL_PREFIX):
-            return canonical_id[len(MEMORY_CANONICAL_PREFIX):] in self.hidden_memories
+            return canonical_id[len(MEMORY_CANONICAL_PREFIX):].partition("#")[0] in self.hidden_memories
         return entity_dataset(canonical_id) in self.hidden
 
     def hides_under(self, prefix: str) -> bool:
         """Whether a hidden dataset or memory id is ``prefix`` or descends from it."""
         hidden = [f"{ds}.{name}" for ds, name in self.hidden]
         hidden += [f"{MEMORY_CANONICAL_PREFIX}{m}" for m in self.hidden_memories]
-        return any(cid == prefix or cid.startswith(f"{prefix}.") for cid in hidden)
+        child = "#" if prefix.startswith(MEMORY_CANONICAL_PREFIX) else "."
+        return any(cid == prefix or cid.startswith(f"{prefix}{child}") for cid in hidden)
 
     def pruned(self, dataset: SlayerDataset) -> SlayerDataset:
         relationships = [j for j in dataset.relationships if (dataset.data_source, j.to) not in self.hidden]
@@ -243,7 +245,8 @@ class AccessFilteredStorage(StorageBackend):
         query_reads = {m.id: datasets_read_by(m.query, datasets=known) if m.query else frozenset() for m in rows}
         hidden_memories = {e.name for e in unloadable} | {
             m.id for m in rows
-            if (linked := {i for e in m.entities if (i := entity_dataset(e))} | query_reads[m.id]) and linked <= hidden
+            if (linked := {i for e in m.effective_entities if (i := entity_dataset(e))} | query_reads[m.id])
+            and linked <= hidden
         }
         view = _View(
             identities=[i for i in identities if i in visible], datasets={}, full={k: full[k] for k in visible},
@@ -254,13 +257,14 @@ class AccessFilteredStorage(StorageBackend):
             if memory.id in hidden_memories:
                 continue
             dropped = [e for e in memory.entities if view.hides(e)]
+            links = [e for e in memory.link_entities if view.hides(e)]
             withheld_query = memory.query if query_reads[memory.id] & hidden else None
             view.memories[memory.id] = memory.model_copy(update={
                 "entities": [e for e in memory.entities if e not in dropped],
                 "query": None if withheld_query is not None else memory.query,
-            })
-            if dropped or withheld_query is not None:
-                view.withheld[memory.id] = _Withheld(entities=dropped, query=withheld_query)
+            }).withholding(frozenset(links))
+            if dropped or links or withheld_query is not None:
+                view.withheld[memory.id] = _Withheld(entities=dropped, links=links, query=withheld_query)
         return view
 
     # ---- cache keys ---------------------------------------------------------
@@ -732,10 +736,17 @@ class AccessFilteredStorage(StorageBackend):
         if self._bypass:
             return await self._inner._list_memories_rows(entities=entities)
         wanted = set(entities) if entities is not None else None
+        view = await self._view()
         return [
-            m.model_copy(deep=True) for m in (await self._view()).memories.values()
-            if wanted is None or wanted & set(m.entities)
+            m.model_copy(deep=True) for m in view.memories.values()
+            if wanted is None or wanted & set(m.effective_entities)
         ], []
+
+    async def withheld_link_destinations(self, memory_id: str) -> frozenset[str]:
+        if self._bypass:
+            return await self._inner.withheld_link_destinations(memory_id)
+        withheld = (await self._view()).withheld.get(memory_id)
+        return frozenset(withheld.links) if withheld is not None else frozenset()
 
     async def _memory_ids(self) -> list[str]:
         if self._bypass:
@@ -858,4 +869,18 @@ class AccessFilteredStorage(StorageBackend):
             if view.hides_under(canonical_id_prefix):
                 raise HiddenContentConflictError(kind="embedding", name=canonical_id_prefix)
         return await self._inner.delete_embeddings_for_canonical(canonical_id_prefix=canonical_id_prefix)
+
+    async def get_embeddings_under(self, *, canonical_id: str, embedding_model_name: str) -> dict[str, Embedding]:
+        if await self._hides(canonical_id):
+            return {}
+        return await self._inner.get_embeddings_under(canonical_id=canonical_id,
+                                                      embedding_model_name=embedding_model_name)
+
+    async def replace_embeddings(self, *, rows: list[Embedding], delete: list[str]) -> None:
+        await self._refuse_hidden(list(rows))
+        if not self._bypass:
+            view = await self._view()
+            if (hidden := next((c for c in delete if view.hides(c)), None)) is not None:
+                raise HiddenContentConflictError(kind="embedding", name=hidden)
+        await self._inner.replace_embeddings(rows=rows, delete=delete)
 

@@ -1441,10 +1441,10 @@ class SqlDialect(BaseModel):
                                        source=DataType.FLOAT, try_=False)
 
     def build_round(
-        self, value: Expression, digits: Expression, *, floating: bool,  # NOSONAR(S1172) — hook signature
+        self, value: Expression, digits: Expression, *, floating: bool, integer: bool = False,  # NOSONAR(S1172) — hook signature
     ) -> Optional[Expression]:
-        """``round(value, digits)``; ``floating``: ``value`` is a DOUBLE. ``None``: the database's own ``ROUND`` has
-        the reference meaning."""
+        """``round(value, digits)``; ``floating``: ``value`` is a DOUBLE; ``integer``: certainly an integer. ``None``:
+        the database's own ``ROUND`` has the reference meaning."""
         return None
 
     def exact_tie_round(self, value: Expression, digits: Expression) -> Expression:
@@ -3435,6 +3435,11 @@ class SqlDialect(BaseModel):
 
     def current_catalog_sql(self) -> str | None:
         """Hook: the statement reading the connection's current catalog; ``None`` where schemas sit in no catalog."""
+        return None
+
+    def url_current_catalog(self, *, url: URL) -> str | None:  # NOSONAR(S1172) — no-op hook default
+        """Hook: the current catalog the connection URL fixes, known without a request; ``None``: read by
+        ``current_catalog_sql``."""
         return None
 
     # Schemas and their relations: the one reader of a schema's existence and contents.
