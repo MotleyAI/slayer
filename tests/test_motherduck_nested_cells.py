@@ -94,12 +94,13 @@ def test_a_union_fails_closed(oid: int, text: str) -> None:
 
 
 def test_a_float_widens_as_duckdb_returns_it() -> None:
-    expected = _duckdb("[1.2::FLOAT, 0.1::FLOAT]")[2]
+    duckdbs = _duckdb("[1.2::FLOAT, 0.1::FLOAT]")[2]
     read, read_list = cell_reader(FLOAT_OID, None), cell_reader(FLOAT_ARRAY_OID, None)
     assert read is not None
     assert read_list is not None
-    assert [read(1.2), read(0.1)] == expected
-    assert read_list([1.2, None, 0.1]) == [expected[0], None, expected[1]]
+    widened = [read(1.2), read(0.1)]
+    assert widened == duckdbs
+    assert read_list([1.2, None, 0.1]) == [duckdbs[0], None, duckdbs[1]]
 
 
 def test_only_a_nested_type_costs_a_describe() -> None:
