@@ -28,6 +28,13 @@ CURRENT_VERSIONS: dict[str, int] = {
     "Memory": 19,
     "Embedding": 2,
 }
+#: The version SLayer 2.0.0 wrote per entity: a stored form below it no 2.x release wrote.
+FIRST_2X_VERSIONS: dict[str, int] = {
+    "SlayerModel": 30,
+    "DatasourceConfig": 3,
+    "Memory": 14,
+    "Embedding": 2,
+}
 
 _document: ContextVar[str | None] = ContextVar("slayer_migrated_document", default=None)
 _stored: ContextVar[bool] = ContextVar("slayer_stored_document", default=False)
@@ -274,6 +281,17 @@ def _dataset_v22_to_v23(data: dict) -> dict:
         if isinstance(data.get(key), list):
             data[key] = [_owner_extensions(x) for x in data[key]]
     return data
+
+
+def is_pre_2_0(entity: str, data: Any) -> bool:
+    """Whether stored ``data`` of ``entity`` is in a form no SLayer 2.x release wrote."""
+    if not isinstance(data, dict):
+        return False
+    try:
+        version = int(data.get("version", 1))
+    except (TypeError, ValueError):
+        return False
+    return version < FIRST_2X_VERSIONS[entity]
 
 
 def migrate(entity: str, data: Any) -> Any:

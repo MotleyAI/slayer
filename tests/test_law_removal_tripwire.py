@@ -21,7 +21,7 @@ SLAYER = REPO / "slayer"
 HELPERS = frozenset({
     "slayer.core.deprecation.warn_deprecated", "slayer.core.deprecation.raise_moved",
     "slayer.core.deprecation.deprecated_input", "slayer.core.deprecation.scheduled_notice",
-    "slayer.core.deprecation.deprecated_spelling",
+    "slayer.core.deprecation.deprecated_spelling", "slayer.core.deprecation.deprecated_stored_upgrade",
 })
 HELPER_MODULE = "slayer/core/deprecation.py"
 
@@ -37,6 +37,17 @@ INTEGRATOR_KEPT_NAMES: dict[str, tuple[str, ...]] = {
         "diff_sql_table_model", "retype_findings",
     ),
     "sql.column_expansion": ("resolve_ref_target",),
+}
+
+#: The pre-2.0 stored upgrade paths: a pre-2.0 document's load, each pre-2.0 store-opening move, version-1 embeddings.
+STORED_UPGRADE_PATHS: dict[tuple[str, str], str] = {
+    ("slayer/storage/base.py", ""): "3.0",
+    ("slayer/storage/yaml_storage.py", "pre-v4 flat layout"): "3.0",
+    ("slayer/storage/yaml_storage.py", "memories.yaml"): "3.0",
+    ("slayer/storage/yaml_storage.py", ".legacy"): "3.0",
+    ("slayer/storage/sqlite_storage.py", "pre-v4 schema"): "3.0",
+    ("slayer/storage/sqlite_storage.py", "integer ids"): "3.0",
+    ("slayer/storage/sidecar_embedding_store.py", ""): "3.0",
 }
 
 #: Every covered workaround: (file, a token its message spells literally) -> removal version.
@@ -94,6 +105,7 @@ PINNED: dict[tuple[str, str], str] = {
     ("slayer/memories/help_seed.py", "with_bundled_help"): "3.0",
     # The seeded help-row ids, hidden and unwritable until help.* is an ordinary memory id.
     ("slayer/memories/help_rows.py", "is reserved until 3.0"): "3.0",
+    **STORED_UPGRADE_PATHS,
 }
 
 
@@ -219,6 +231,25 @@ def test_at_3_0_the_tripwire_names_the_sse_transport(monkeypatch: pytest.MonkeyP
     assert ("slayer/api/server.py", "SSE") in _named_at("3.0.0", monkeypatch)
 
 
+def test_at_3_0_the_tripwire_names_the_pre_2_0_stored_upgrade_paths(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Spec scenario: The pre-2.0 stored upgrade paths are marked sites (and no storage site of a 2.x form)."""
+    named = _named_at("3.0.0", monkeypatch)
+    assert set(STORED_UPGRADE_PATHS) <= named
+    assert {f for f in named if f is not None and f[0].startswith("slayer/storage/")
+            and not f[1].startswith("slayer.")} == set(STORED_UPGRADE_PATHS)
+
+
+def test_storage_code_emits_deprecations_only_through_the_helpers() -> None:
+    offenders = [
+        f"{path.relative_to(REPO).as_posix()}:{node.lineno}"
+        for path in sorted((SLAYER / "storage").rglob("*.py"))
+        for node in ast.walk(ast.parse(path.read_text()))
+        if (isinstance(node, ast.Name) and node.id.endswith("FutureWarning"))
+        or (isinstance(node, ast.Attribute) and node.attr.endswith("FutureWarning"))
+    ]
+    assert not offenders, "emit through slayer.core.deprecation's helpers:\n" + "\n".join(offenders)
+
+
 def test_only_the_helper_emits_future_warnings() -> None:
     offenders = [
         f"{path.relative_to(REPO).as_posix()}:{node.lineno}"
@@ -242,6 +273,7 @@ def test_aliased_and_relative_uses_are_found() -> None:
         from slayer.core.deprecation import deprecated_input as _di
         from .deprecation import deprecated_input
         from .deprecation import scheduled_notice
+        from .deprecation import deprecated_stored_upgrade
 
         def f():
             dep.warn_deprecated("a", removal="2.0")
@@ -257,10 +289,11 @@ def test_aliased_and_relative_uses_are_found() -> None:
             deprecated_input(old="k", new="k2", removal="3.0")
             dep.scheduled_notice("l", removal="3.0")
             scheduled_notice(message="m", removal="3.0")
+            deprecated_stored_upgrade(payload, removal="3.0")
     """)
     sites = _sites_in(source, rel="slayer/core/x.py")
     assert sorted((s.message, s.removal) for s in sites) == [
-        ("a", "2.0"), ("b", "2.0"), ("c", "2.0"), ("d", "2.0"), ("e", "3.0"), ("f", "3.0"), ("g", "3.0"),
+        ("", "3.0"), ("a", "2.0"), ("b", "2.0"), ("c", "2.0"), ("d", "2.0"), ("e", "3.0"), ("f", "3.0"), ("g", "3.0"),
         ("h", "3.0"), ("i", "3.0"), ("j", "3.0"), ("k", "3.0"), ("l", "3.0"), ("m", "3.0"),
     ]
 
