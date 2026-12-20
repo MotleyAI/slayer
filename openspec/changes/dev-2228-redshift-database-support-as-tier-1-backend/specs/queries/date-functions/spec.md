@@ -2,10 +2,11 @@
 
 ### Requirement: Date functions agree across dialects
 Every date function, part and unit SHALL produce the same result on every Tier-1 dialect
-(SQLite, Postgres, DuckDB, MySQL, ClickHouse, SQL Server, Snowflake, BigQuery, Trino, Redshift), independent of
-session settings such as the first day of the week. On SQLite, where a DATE / TIMESTAMP column can
-hold text that is not a valid date, a date function over such a value SHALL return NULL. Presto
-and Athena SHALL render every date function the way Trino does.
+(SQLite, Postgres, DuckDB, MySQL, MariaDB, ClickHouse, SQL Server, Snowflake, BigQuery, Trino, Presto, Redshift), independent of
+session settings such as the first day of the week, for every value the database's precision holds (Presto holds
+milliseconds). On SQLite, where a DATE / TIMESTAMP column can hold text that is not a valid date, a date function over
+such a value SHALL return NULL. Presto SHALL render every date function the way Trino does, except that the epoch keeps
+milliseconds, and Athena SHALL render every date function the way Presto does.
 
 #### Scenario: Weekday independent of session settings
 - **WHEN** `date_part('day_of_week', order_date)` runs on SQL Server with any `DATEFIRST` setting
@@ -29,3 +30,7 @@ and Athena SHALL render every date function the way Trino does.
   `athena` datasource
 - **THEN** its interval counts, date-part fields, day and second gaps, and DATE-to-TIMESTAMP
   promotion are those rendered for Trino
+
+#### Scenario: The date-function matrix runs on Presto
+- **WHEN** the live date-function matrix and scenarios run on Presto
+- **THEN** every case yields the value it yields on Trino, each temporal result arriving as a date or timestamp, not as text

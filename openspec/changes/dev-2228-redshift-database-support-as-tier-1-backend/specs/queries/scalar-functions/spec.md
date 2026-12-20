@@ -2,7 +2,7 @@
 
 ### Requirement: One meaning on every Tier-1 dialect
 
-Every Mode-B scalar function SHALL return the same value for the same inputs on SQLite, Postgres, DuckDB, MySQL, ClickHouse, SQL Server, Trino, Snowflake, BigQuery and Redshift. Where the databases disagree on an edge case — NULL arguments, out-of-range positions, empty strings, negative counts — the meaning SHALL be the value Postgres returns. Every function in the library SHALL be verified by execution on every Tier-1 dialect.
+Every Mode-B scalar function SHALL return the same value for the same inputs on SQLite, Postgres, DuckDB, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto, Snowflake, BigQuery and Redshift. Where the databases disagree on an edge case — NULL arguments, out-of-range positions, empty strings, negative counts — the meaning SHALL be the value Postgres returns. Every function in the library SHALL be verified by execution on every Tier-1 dialect.
 
 #### Scenario: Every library function is covered on every dialect
 
@@ -14,9 +14,14 @@ Every Mode-B scalar function SHALL return the same value for the same inputs on 
 - **WHEN** a dimension is `left(code, -2)` over a row holding `'ABCDE'`
 - **THEN** it yields `'ABC'` on every Tier-1 dialect
 
+#### Scenario: Presto keeps the meaning where its functions differ
+
+- **WHEN** the dimensions `regexp_count(code, 'a')`, `concat_ws('-', word, NULL, code)`, `log(2, 8)`, `round(1250, -2)`, `trunc(2.5, 38)` and `try_cast(2.5 AS INT)` run on Presto
+- **THEN** they yield the values Postgres returns, though Presto has no `regexp_count`, `concat_ws` or two-argument `log`, rounds no integer to negative digits, and cannot parse the BIGINT minimum as a literal
+
 ### Requirement: Every dialect translates a library function or refuses it
 
-Each dialect SHALL run a portable library function — the string, math, `greatest` / `least`, `split_part`, `LIKE` / `ILIKE`, `json_value` and regex functions, their operator and alias spellings, and `TRY_CAST` with the text-to-number coercion that reads through it — only where SLayer holds a translation written for that dialect. On any other dialect the query SHALL fail at plan time, before SQL reaches the database, with a typed error naming the function and the database, on execution and dry run alike; SQL written for another database SHALL never be emitted. Tier-1 dialects translate the whole library (subject to version gates, MySQL's and MariaDB's refusal of `regexp_count`, which neither has a translation for, and Redshift's refusal of the functions Redshift cannot compute with the library's meaning, which `docs/database-support.md` lists). Presto and Athena translate what Trino does except functions Presto lacks. Databricks, Spark and Oracle translate `like`, `ilike`, `trim`, `ltrim`, `rtrim`, `replace`, `instr` / `strpos`, `greatest` and `least`, and refuse every other library function and `TRY_CAST`. `docs/database-support.md` SHALL list, per dialect, the functions it translates, and SHALL agree with the code.
+Each dialect SHALL run a portable library function — the string, math, `greatest` / `least`, `split_part`, `LIKE` / `ILIKE`, `json_value` and regex functions, their operator and alias spellings, and `TRY_CAST` with the text-to-number coercion that reads through it — only where SLayer holds a translation written for that dialect. On any other dialect the query SHALL fail at plan time, before SQL reaches the database, with a typed error naming the function and the database, on execution and dry run alike; SQL written for another database SHALL never be emitted. Tier-1 dialects translate the whole library (subject to version gates, MySQL's and MariaDB's refusal of `regexp_count`, which neither has a translation for, and Redshift's refusal of the functions Redshift cannot compute with the library's meaning, which `docs/database-support.md` lists). Athena translates what Presto does. Databricks, Spark and Oracle translate `like`, `ilike`, `trim`, `ltrim`, `rtrim`, `replace`, `instr` / `strpos`, `greatest` and `least`, and refuse every other library function and `TRY_CAST`. `docs/database-support.md` SHALL list, per dialect, the functions it translates, and SHALL agree with the code.
 
 #### Scenario: Refused on a Tier-2 database
 
@@ -42,6 +47,11 @@ Each dialect SHALL run a portable library function — the string, math, `greate
 
 - **WHEN** a query on a Presto or Athena datasource has the dimension `regexp_extract(notes, 'paid(.*)late', 1)` and the dimension `json_value(payload, '$.a.b')`
 - **THEN** the SQL uses Presto's own regex and JSON functions, contains no Postgres-only function, and its pattern makes `.` match newlines
+
+#### Scenario: Presto translates regexp_count
+
+- **WHEN** a query on a Presto or Athena datasource has the dimension `regexp_count(code, 'a')`
+- **THEN** the SQL counts the matches with Presto's own regex functions, and the query is not refused
 
 #### Scenario: Every dialect and function is decided
 

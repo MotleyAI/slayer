@@ -2,7 +2,7 @@
 
 ### Requirement: A schema whose name holds a dot is ingested, listed and qualified on every database that allows one
 
-On DuckDB, SQLite, Postgres, MySQL, ClickHouse, SQL Server, Trino, Snowflake and Redshift, a schema whose name holds a dot SHALL be ingested, listed and qualified as one schema: `all_schemas` includes it, a request names it, its tables' `sql_table`s name it as one quoted part, and re-ingesting changes nothing. A user schema whose name holds a dot SHALL NOT be taken for a system schema because of a part of its name (`"temp.x"`, `"information_schema.x"`).
+On DuckDB, SQLite, Postgres, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto, Snowflake and Redshift, a schema whose name holds a dot SHALL be ingested, listed and qualified as one schema: `all_schemas` includes it, a request names it, its tables' `sql_table`s name it as one quoted part, and re-ingesting changes nothing. A user schema whose name holds a dot SHALL NOT be taken for a system schema because of a part of its name (`"temp.x"`, `"information_schema.x"`).
 
 #### Scenario: All schemas includes a dotted schema
 - **WHEN** a DuckDB database holds schemas `main` and `"sales.v1"`, each with a table, and the datasource is ingested with `all_schemas=True`
@@ -29,7 +29,7 @@ On DuckDB, SQLite, Postgres, MySQL, ClickHouse, SQL Server, Trino, Snowflake and
 - **THEN** that schema's tables are ingested
 
 #### Scenario: Every Tier-1 database that allows a dotted schema
-- **WHEN** schema `sales.v1` holding table `orders` exists on SQLite (an attached database), Postgres, MySQL, ClickHouse, SQL Server, Trino, Snowflake or Redshift, and the datasource is ingested with `all_schemas=True`, then again with the schema requested by its quoted spelling
+- **WHEN** schema `sales.v1` holding table `orders` exists on SQLite (an attached database), Postgres, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto, Snowflake or Redshift, and the datasource is ingested with `all_schemas=True`, then again with the schema requested by its quoted spelling
 - **THEN** both ingests produce a model reading `orders` from that schema whose query returns its rows, and a following `validate_datasets` reports no drift for it
 
 ### Requirement: Live names compare by the database's own name equality
@@ -41,7 +41,7 @@ Two live names — a catalog, schema or table name read from a stored `sql_table
 - Redshift: with `enable_case_sensitive_identifier` off for the connection (its default), every name compared ignoring the case of ASCII letters only; with it on, exact
 - SQLite and DuckDB: catalog, schema and table names compared ignoring the case of ASCII letters only
 - MySQL: with `lower_case_table_names` 0, exact; with 1 or 2, database and table names compared after Unicode lower-casing
-- Trino: catalog, schema and table names compared after Unicode lower-casing
+- Trino and Presto: catalog, schema and table names compared after Unicode lower-casing
 - Spark: database and table names compared after Unicode lower-casing
 - SQL Server: database names by the server's collation, schema and table names by the current database's catalog collation (a contained database's own catalog collation, else the database's collation) — by full case folding where the collation ignores case, and ignoring accents where it ignores accents; kana type and width compared exactly
 - BigQuery: exact, except that a dataset created with `is_case_insensitive=TRUE` has its own name and its tables' names compared by full case folding
@@ -91,6 +91,10 @@ Where the database's name equality cannot be read, names SHALL compare exactly. 
 
 #### Scenario: A case-differing stored table name on Spark
 - **WHEN** on Spark a model's `sql_table` is `SLAYER.ORDERS` with the columns of table `orders` in database `slayer`
+- **THEN** `validate_datasets` reports no drift for it, and the table's existence check finds it
+
+#### Scenario: A case-differing stored table name on Presto
+- **WHEN** a Presto catalog holds table `shop.orders` and a model's `sql_table` is `Shop.Orders` with that table's columns
 - **THEN** `validate_datasets` reports no drift for it, and the table's existence check finds it
 
 #### Scenario: A quoted request in another case on Redshift

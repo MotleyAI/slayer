@@ -2,7 +2,7 @@
 
 ### Requirement: Time bounds render on every Tier-1 dialect
 
-The SQL emitted for time-point comparisons, `date_range` bounds and `date_trunc` buckets in expressions SHALL render on every Tier-1 dialect (SQLite, DuckDB, Postgres, MySQL, ClickHouse, BigQuery, Snowflake, T-SQL, Redshift) as valid SQL that compares against the resolved bounds.
+The SQL emitted for time-point comparisons, `date_range` bounds and `date_trunc` buckets in expressions SHALL render on every Tier-1 dialect (SQLite, DuckDB, Postgres, MySQL, MariaDB, ClickHouse, BigQuery, Snowflake, T-SQL, Trino, Presto, Redshift) as valid SQL that compares against the resolved bounds.
 
 #### Scenario: Emission per dialect
 
