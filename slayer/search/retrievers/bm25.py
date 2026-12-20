@@ -1,14 +1,7 @@
-"""BM25 retriever — entity-overlap BM25 over memory tags (DEV-1514).
+"""BM25 retriever: entity overlap between a search's entities and each memory's tags and links.
 
-Ports the body of the former ``SearchService._run_channel_1`` into a
-standalone :class:`~slayer.search.retriever.Retriever`. Stateless: no
-persistence, no write hooks (defaults to ABC no-op).
-
-DEV-1513: every memory's effective tag list is augmented with
-``memory:<self_id>`` before BM25 ranking, so a user-supplied
-``memory:<id>`` ref surfaces the named memory at the top of the BM25
-ranking. Augmentation runs after the stale-tag filter so the self-ref
-cannot be stripped even if ``valid_canonicals`` ever drifted.
+Stateless: no persistence, no write hooks. Every memory's live entities are joined by its ``memory:<self_id>`` ref, so
+a named ``memory:<id>`` surfaces that memory at the top of the ranking.
 """
 
 from __future__ import annotations
@@ -21,35 +14,13 @@ from slayer.search.index import Corpus
 from slayer.search.retriever import RetrievalResult, Retriever
 
 
-def _filter_memories_entities(
-    memories: list[Memory], *, valid_canonicals: set,
-) -> list[Memory]:
-    """Return shallow copies of ``memories`` whose ``entities`` lists
-    are filtered down to ``valid_canonicals`` only (DEV-1428). Used to
-    feed BM25 a stale-free corpus without writing back to storage."""
-    out: list[Memory] = []
-    for m in memories:
-        live = [e for e in m.entities if e in valid_canonicals]
-        if live == m.entities:
-            out.append(m)
-        else:
-            out.append(m.model_copy(update={"entities": live}))
-    return out
-
-
-def _augment_with_self_refs(memories: list[Memory]) -> list[Memory]:
-    """DEV-1513: augment each memory's ``entities`` with
-    ``memory:<self_id>`` so a user-supplied ``memory:<id>`` ref surfaces
-    the named memory at the top of the BM25 ranking. Idempotent."""
-    out: list[Memory] = []
+def _live_entities(memories: list[Memory], *, valid_canonicals: set) -> list[list[str]]:
+    """Each memory's entities filtered to ``valid_canonicals``, with its ``memory:<self_id>`` ref so a named
+    ``memory:<id>`` surfaces that memory first."""
+    out: list[list[str]] = []
     for m in memories:
         self_ref = f"{_MEMORY_PREFIX}{m.id}"
-        if self_ref in m.entities:
-            out.append(m)
-        else:
-            out.append(m.model_copy(
-                update={"entities": [self_ref, *m.entities]},
-            ))
+        out.append([self_ref, *(e for e in m.effective_entities if e in valid_canonicals and e != self_ref)])
     return out
 
 
@@ -71,18 +42,10 @@ class BM25Retriever(Retriever):
     ) -> RetrievalResult:
         if not query_entities:
             return RetrievalResult()
-        # ``valid_canonicals`` is always supplied (non-Optional in the
-        # ABC); empty set means "no entities are live — drop every
-        # stale tag", which makes ``_filter_memories_entities`` strip
-        # everything and BM25 returns empty. Don't truthy-check it.
-        filtered = _filter_memories_entities(
-            all_memories, valid_canonicals=valid_canonicals,
-        )
-        # DEV-1513: self-ref augmentation runs AFTER the stale-tag
-        # filter so the synthetic ref always survives.
-        augmented = _augment_with_self_refs(filtered)
+        # ``valid_canonicals`` is always supplied; an empty set drops every stale entity. The self-ref always stays.
         ranked = bm25_rank(
-            memories=augmented, query_entities=query_entities,
+            memories=all_memories, query_entities=query_entities,
+            entities=_live_entities(all_memories, valid_canonicals=valid_canonicals),
         )
         memory_ranking = [mem.id for mem, _ in ranked]
         return RetrievalResult(

@@ -27,7 +27,7 @@ from slayer.core.ossie_conformance import parse_conformance, parse_result_bindin
 from slayer.core.query import QueryRefinement, SetQuery, SlayerQuery, deprecated_inputs_of, query_list_entry
 from slayer.core.recommend import PopulationRecommendation
 from slayer.core.vocabulary import method_twin
-from slayer.core.models import SlayerDataset
+from slayer.core.models import SlayerDataset, refuse_document_index_input
 from slayer.core.warnings import AnySlayerWarning, DeprecatedInputWarning, SlayerWarning
 from slayer.engine.query_engine import (
     REFINE_REQUIRES_NAME,
@@ -490,7 +490,7 @@ class SlayerClient:
 
     async def create_dataset(self, dataset: dict[str, Any]) -> dict[str, Any]:
         if self._engine is not None:
-            validated = SlayerDataset.model_validate(dataset)
+            validated = refuse_document_index_input(SlayerDataset.model_validate(dataset))
             notes: list[SlayerWarning] = []
             await self._engine.save_dataset(validated, warnings_out=notes)
             return {"status": "created", "name": validated.name, "warnings": [n.model_dump(mode="json") for n in notes]}
@@ -767,22 +767,21 @@ class SlayerClient:
         self,
         *,
         learning: str,
-        linked_entities: list[str] | SlayerQuery | dict[str, Any],
+        linked_entities: list[str] | SlayerQuery | dict[str, Any] | None = None,
         id: str | None = None,  # noqa: A002 — public kwarg matching MCP / REST
         description: str | None = None,
     ) -> SaveMemoryResponse:
         """Save a memory (learning + linked entities, or an inline SlayerQuery
-        to extract them from). ``id`` pins the canonical id; ``description`` is
-        a ≤500-char preview surfaced by search/inspect."""
+        to extract them from; omitted when the learning links an entity). ``id`` pins the canonical id;
+        ``description`` is a ≤500-char preview surfaced by search/inspect."""
         if self._storage is not None:
             # A prebuilt SlayerQuery goes through as is, so the service reports its input deprecations.
             return await self._memory_service().save_memory(
                 learning=learning, linked_entities=linked_entities, id=id, description=description,
             )
-        body: dict[str, Any] = {
-            "learning": learning,
-            "linked_entities": self._coerce_linked_entities(linked_entities),
-        }
+        body: dict[str, Any] = {"learning": learning}
+        if linked_entities is not None:
+            body["linked_entities"] = self._coerce_linked_entities(linked_entities)
         if id is not None:
             body["id"] = id
         if description is not None:

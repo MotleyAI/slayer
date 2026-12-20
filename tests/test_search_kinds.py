@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from slayer.core.markdown import markdown_sections
 from slayer.help import builtin_catalog
 from slayer.search import graph as search_graph
 from slayer.search.service import SearchResponse, SearchService
@@ -164,7 +165,9 @@ class TestHelpSearch:
         assert response.results
         for hit in response.results:
             found = topic(CATALOG, hit.id.removeprefix("help:"))
-            assert hit.text == found.body
+            anchor = hit.section.partition("#")[2] if hit.section else None
+            [best] = [s for s in markdown_sections(found.body) if s.anchor == anchor]
+            assert hit.text == best.text
             assert hit.description == found.description
 
     async def test_help_and_other_kinds_together(self, storage: YAMLStorage) -> None:
