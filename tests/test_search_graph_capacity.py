@@ -1,4 +1,4 @@
-"""One process holds a search graph for each of many stores."""
+"""One process holds many live search graphs at once."""
 
 from __future__ import annotations
 
@@ -8,13 +8,13 @@ import pytest
 
 from slayer.core.enums import DataType
 from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
-from slayer.search.graph import clear_cache, get_filtered_ids, is_available
+from slayer.search.graph import build_graph, is_available
 from slayer.storage.yaml_storage import YAMLStorage
 
 pytestmark = pytest.mark.skipif(not is_available(), reason="ladybug not installed")
 
 # An uncapped in-memory graph reserves 8 TB of address space: about 15 fit in one process.
-STORES = 20
+GRAPHS = 20
 
 
 async def _store(path: Path) -> YAMLStorage:
@@ -26,11 +26,14 @@ async def _store(path: Path) -> YAMLStorage:
     return storage
 
 
-async def test_a_process_holds_a_graph_per_store(tmp_path: Path) -> None:
-    clear_cache()
+async def test_a_process_holds_many_live_graphs(tmp_path: Path) -> None:
+    graphs = []
     try:
-        found = [await get_filtered_ids("MATCH (m:Dataset) RETURN m.id AS id", await _store(tmp_path / str(i)))
-                 for i in range(STORES)]
+        for i in range(GRAPHS):
+            graphs.append(await build_graph(await _store(tmp_path / str(i))))
+        found = [{row[0] for row in conn.execute("MATCH (m:Dataset) RETURN m.id").get_all()} for _, conn in graphs]
     finally:
-        clear_cache()
-    assert found == [frozenset({"shop.orders"})] * STORES
+        for db, conn in graphs:
+            conn.close()
+            db.close()
+    assert found == [{"shop.orders"}] * GRAPHS
