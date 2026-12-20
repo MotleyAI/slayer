@@ -21,7 +21,7 @@ from sqlglot.expressions.datatypes import DType
 
 from slayer.core.format import encode_json
 from slayer.core.errors import IdentifierCollisionError, WindowFunctionError
-from slayer.core.enums import SUB_DAY_GRANULARITIES, DataType, DatePart, TimeGranularity, TypeKind
+from slayer.core.enums import SUB_DAY_GRANULARITIES, DataType, DatePart, TimeGranularity, TypeKind, kind_of
 from slayer.core.granularity import bucket_type
 from slayer.core.json_path import JsonPath, json_path_text
 from slayer.core.keys import WindowFrameSpec, WindowKey
@@ -36,8 +36,10 @@ from slayer.sql.dialects.base import (
     _INTERVAL_UNITS,
     DEFAULT_DECIMAL_PRECISION,
     FALSE_WORDS,
+    INT64_BOUNDS,
     SET_TRANSACTION_READ_ONLY,
     TRUE_WORDS,
+    WIDE_INTEGER_BOUNDS,
     PORTABLE_LIBRARY,
     AngleFn,
     IdentifierFolding,
@@ -49,6 +51,7 @@ from slayer.sql.dialects.base import (
     TextFn,
     anon,
     any_null,
+    as_text,
     decimal_parts,
     case,
     is_not_null,
@@ -177,6 +180,54 @@ _BINARY_DOUBLE = exp.DataType(this=exp.DataType.Type.USERDEFINED, kind="BINARY_D
 _DAY_TO_SECOND = exp.DataType.build("INTERVAL DAY TO SECOND", dialect="oracle")
 _TIMESTAMP_6 = exp.DataType.build("TIMESTAMP(6)", dialect="oracle")
 _CLOCK_WITHOUT_SECONDS = re.compile(r"\s*\d{1,2}:\d{2}\s*")
+
+
+_ISO_SHAPE = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}( [0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]{1,6})?)?)?\z"
+
+
+def _iso_moment(text: Expression) -> Expression:
+    """Whether ISO text (date, then optionally ``HH:MM[:SS[.ffffff]]``) names a real moment: the shape, then the
+    calendar, each part read only once the shape holds (18c's ``VALIDATE_CONVERSION`` refuses ``JSON_VALUE`` input)."""
+    def part(start: int, length: int) -> Expression:
+        return exp.ToNumber(this=exp.Substring(this=text.copy(), start=lit(start), length=lit(length)))
+
+    def between(value: Expression, low: int, high: Expression | int) -> Expression:
+        return exp.Between(this=value, low=lit(low), high=high if isinstance(high, Expression) else lit(high))
+
+    def clock(start: int, high: int) -> Expression:
+        """The clock field at ``start`` is absent or below ``high``."""
+        absent = exp.LT(this=exp.Length(this=text.copy()), expression=lit(start))
+        return exp.Or(this=absent, expression=between(part(start, 2), 0, high - 1))
+
+    first_day = exp.StrToTime(this=exp.DPipe(this=exp.Substring(this=text.copy(), start=lit(1), length=lit(7)),
+                                             expression=lit("-01")), format=lit("%Y-%m-%d"))
+    last_day = exp.Extract(this=exp.var("DAY"), expression=anon("LAST_DAY", first_day))
+    calendar = exp.and_(between(part(1, 4), 1, 9999), between(part(6, 2), 1, 12))
+    day_and_clock = exp.and_(between(part(9, 2), 1, last_day), clock(12, 24), clock(15, 60), clock(18, 60))
+    shape = exp.RegexpLike(this=text.copy(), expression=lit(_ISO_SHAPE), flag=lit("c"))
+    return exp.EQ(this=case((shape, case((calendar, case((day_and_clock, lit(1)))))), default=lit(0)), expression=lit(1))
+
+
+def _half_away(value: Expression) -> Expression:
+    """``value`` rounded half away from zero in its own type, exactly for a double and a ``NUMBER`` alike."""
+    magnitude = exp.Abs(this=value.copy())
+    whole = exp.Floor(this=magnitude.copy())
+    step = case((exp.GTE(this=exp.Sub(this=magnitude.copy(), expression=whole.copy()), expression=exp.Literal.number("0.5")),
+                 lit(1)), default=lit(0))
+    return exp.Mul(this=exp.Sign(this=value.copy()), expression=exp.Paren(this=exp.Add(this=whole, expression=step)))
+
+
+#: 2^32: an integral double splits exactly into whole multiples of it and a remainder below it.
+_WORD = 4294967296
+
+
+def _exact_integer(value: Expression) -> Expression:
+    """An integral double as the exact ``NUMBER``: each half converts exactly (a direct cast keeps 17 digits)."""
+    high = exp.Floor(this=exp.Div(this=exp.Paren(this=value.copy()), expression=lit(_WORD)))
+    low = exp.Sub(this=exp.Paren(this=value.copy()), expression=exp.Mul(this=high.copy(), expression=lit(_WORD)))
+    number = exp.DataType.build("NUMBER", dialect="oracle")
+    return exp.Paren(this=exp.Add(this=exp.Mul(this=exp.Cast(this=high, to=number), expression=lit(_WORD)),
+                                  expression=exp.Cast(this=low, to=number.copy())))
 
 
 def _decimal_try_cast(text: Expression, *, precision: int, scale: int) -> Expression:
@@ -718,11 +769,8 @@ class OracleDialect(SqlDialect):
             return _decimal_try_cast(text, precision=parts[0] or DEFAULT_DECIMAL_PRECISION, scale=parts[1] or 0)
         if to.this not in (exp.DataType.Type.DATE, exp.DataType.Type.TIMESTAMP, exp.DataType.Type.DATETIME):
             return exp.Cast(this=text, to=to.copy(), default=exp.Null())
-        iso = anon("REPLACE", text, lit("T"), lit(" "))
-        valid = anon("VALIDATE_CONVERSION", exp.Alias(this=iso, alias=exp.to_identifier("TIMESTAMP")),
-                     lit(_ISO_TIMESTAMP_MASK))
-        moment = case((exp.EQ(this=valid, expression=lit(1)),
-                       exp.StrToTime(this=iso.copy(), format=lit(_TIMESTAMP_FORMAT))))
+        iso = exp.Trim(this=anon("REPLACE", text, lit("T"), lit(" ")))
+        moment = case((_iso_moment(iso), exp.StrToTime(this=iso.copy(), format=lit(_TIMESTAMP_FORMAT))))
         return _trunc(moment, "DD") if to.this is exp.DataType.Type.DATE else moment
 
     def build_author_cast(
@@ -740,6 +788,18 @@ class OracleDialect(SqlDialect):
             return self.build_try_cast(value, to)
         moment = exp.StrToTime(this=anon("REPLACE", _text(value), lit("T"), lit(" ")), format=lit(_TIMESTAMP_FORMAT))
         return _trunc(moment, "DD") if date_target else moment
+
+    def build_integer_try_cast(self, value: Expression, to: exp.DataType, *, source: Optional[DataType]) -> Expression:
+        """A number rounded half away from zero and range-checked in its own type, then made exact: ``ROUND(x, 0)`` of
+        a ``BINARY_DOUBLE``, and its cast to ``NUMBER``, keep 17 digits (2^63 reads 9223372036854775800)."""
+        if kind_of(source) is not TypeKind.DOUBLE or to.this in WIDE_INTEGER_BOUNDS:
+            return super().build_integer_try_cast(value, to, source=source)
+        rounded = _half_away(value)
+        low, high = INT64_BOUNDS[0], INT64_BOUNDS[1] + 1
+        in_range = exp.And(this=exp.GTE(this=rounded.copy(), expression=self.integer_bound(low)),
+                           expression=exp.LT(this=rounded.copy(), expression=self.integer_bound(high)))
+        whole = exp.Cast(this=case((in_range, _exact_integer(rounded))), to=exp.DataType.build("BIGINT"))
+        return self.build_integer_text_try_cast(as_text(whole), to)
 
     def build_varchar_cast(self, value: Expression, length: int) -> Expression:
         """The first ``length`` characters (a ``VARCHAR2(n)`` holds ``n`` bytes)."""

@@ -68,8 +68,10 @@ async def test_a_temporal_try_cast_validates_an_iso_format(target: str) -> None:
     # A format-less cast reads the session's NLS format; sqlglot drops DEFAULT … ON CONVERSION ERROR beside a format.
     tree = await _tree(f"TRY_CAST(lib.num_txt AS {target})")
     sql = tree.sql(dialect="oracle")
-    checks = calls(tree, "VALIDATE_CONVERSION")
-    assert checks and all(any(lit.name == "YYYY-MM-DD HH24:MI:SS.FF6" for lit in c.find_all(exp.Literal)) for c in checks), sql
+    reads = calls(tree, "TO_TIMESTAMP") + list(tree.find_all(exp.StrToTime))
+    assert reads and all(any(lit.name in ("YYYY-MM-DD HH24:MI:SS.FF6", "%Y-%m-%d %H:%M:%S.%f")
+                             for lit in r.find_all(exp.Literal)) for r in reads), sql
+    assert calls(tree, "REGEXP_LIKE") or list(tree.find_all(exp.RegexpLike)), sql
     assert not [c for c in tree.find_all(exp.Cast) if c.to.this in _TEMPORAL and c.args.get("format") is None
                 and not isinstance(c.this, exp.Literal)], sql
 

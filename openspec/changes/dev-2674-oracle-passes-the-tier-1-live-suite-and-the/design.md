@@ -74,9 +74,11 @@ change; no new package; every touched spec is an existing capability.
    - `TRY_CAST` is `CAST(… DEFAULT NULL ON CONVERSION ERROR)`, except integer-family targets, which follow
      `queries/casts` exactly: text valid only as an optionally signed run of digits (spaces ignored), a numeric
      input rounded half away from zero, the result range-checked per target, NULL otherwise. Date and timestamp
-     targets read ISO text by an explicit format, `CASE WHEN VALIDATE_CONVERSION(t AS TIMESTAMP,
-     'YYYY-MM-DD HH24:MI:SS.FF6') = 1 THEN TO_TIMESTAMP(t, …) END` (a `DATE` target truncated): a format-less `CAST`
-     reads the session's format, and sqlglot drops `DEFAULT NULL ON CONVERSION ERROR` beside a format. Oracle's own form
+     targets read ISO text by an explicit format: the text (`T` read as a space) is checked against the ISO shape and
+     the calendar (month, the month's last day, hour, minute, second), then read by `TO_TIMESTAMP(t,
+     'YYYY-MM-DD HH24:MI:SS.FF6')` (a `DATE` target truncated). A format-less `CAST` reads the session's format,
+     sqlglot drops `DEFAULT NULL ON CONVERSION ERROR` beside a format, and 18c's `VALIDATE_CONVERSION` refuses any input
+     holding `JSON_VALUE` (ORA-43909). Oracle's own form
      returned `1.7` for `CAST('1.7' AS NUMBER(38,0) DEFAULT NULL …)`. (codex)
    - `ascii` / `chr` on Unicode code points, supplementary planes included (`ASCII('é')` is 50089, its UTF-8
      bytes); surrogates and code points above `0x10FFFF` are the domain cases the scalar spec gives. (codex)
