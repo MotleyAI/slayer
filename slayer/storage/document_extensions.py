@@ -152,6 +152,8 @@ def dataset_values(core: dict[str, Any], entry: Entry | None, *, notes: list[Ext
         values["enforced_keys"] = [list(k) for k in payload.enforced_keys]
     values["fields"] = _with_extra_fields(core, payload=payload, notes=notes, target=target)
     values.update(_keys(core, payload))
+    if payload.document_index is not None:
+        values["document_index"] = payload.document_index
     time_dimension = payload.default_time_dimension
     if time_dimension is None or match_name(name=time_dimension, declared=[f.name for f in values["fields"]],
                                             quoted=False) is not None:

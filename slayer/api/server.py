@@ -46,7 +46,7 @@ from slayer.core.errors import (
 )
 from slayer.core.ossie_conformance import parse_conformance, parse_result_binding
 from slayer.core.format import NumberFormat, encode_json
-from slayer.core.models import DatasourceConfig, SlayerDataset
+from slayer.core.models import DatasourceConfig, SlayerDataset, refuse_document_index_input
 from slayer.core.vocabulary import deprecated_spelling
 from slayer.core.warnings import SlayerWarning
 from slayer.live_schema import ingestion as engine_ingestion
@@ -245,7 +245,7 @@ class SaveMemoryRequest(BaseModel):
     """
 
     learning: str
-    linked_entities: Any
+    linked_entities: Any = None
     id: str | None = None
     description: str | None = None
 
@@ -811,7 +811,7 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
         # populated (and user-supplied cache fields are rejected).
         notes: list[SlayerWarning] = []
         try:
-            await engine.save_dataset(dataset, warnings_out=notes)
+            await engine.save_dataset(refuse_document_index_input(dataset), warnings_out=notes)
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
         return {"status": "created", "name": dataset.name, "warnings": _dumped(notes)}
@@ -828,7 +828,7 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
             )
         notes: list[SlayerWarning] = []
         try:
-            await engine.save_dataset(dataset, warnings_out=notes)
+            await engine.save_dataset(refuse_document_index_input(dataset), warnings_out=notes)
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
         return {"status": "updated", "name": name, "warnings": _dumped(notes)}
