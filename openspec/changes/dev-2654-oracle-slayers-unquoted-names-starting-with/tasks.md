@@ -1,22 +1,22 @@
 ## 1. Tests (pr-tests)
 
-- [ ] 1.1 New `tests/test_oracle_identifier_legality.py` with a helper `unreadable_unquoted(sql)`: re-parse the emitted
+- [x] 1.1 New `tests/test_oracle_identifier_legality.py` with a helper `unreadable_unquoted(sql)`: re-parse the emitted
   SQL with sqlglot `oracle` and return every `exp.Identifier` that is unquoted and does not fully match Oracle's plain
   rule (`[^\W\d_][\w$#]*`) — AST walk, never a token scan (design Decision 6). Verify the helper itself on a literal
   `SELECT _x FROM t _outer` (finds both) and `SELECT "_x", a FROM t o` (finds none).
-- [ ] 1.2 Render-level test (spec "Every name Oracle cannot read unquoted is quoted as written", design Decisions 7–8):
+- [x] 1.2 Render-level test (spec "Every name Oracle cannot read unquoted is quoted as written", design Decisions 7–8):
   build as AST, render with `tree.sql(dialect="oracle")`, names `_x`, `__X`, `$x`, `#x`, `1x` each as a column, a
   qualifier, a table alias, a derived-table alias and a CTE name; assert each renders quoted, case and characters
   as written, at every occurrence. Verify it fails on the base (unquoted `_x`).
-- [ ] 1.3 Render-level guards (spec "A name Oracle reads unquoted is emitted as today", "Other dialects are
+- [x] 1.3 Render-level guards (spec "A name Oracle reads unquoted is emitted as today", "Other dialects are
   unchanged"): `a`, `Ab`, `x$y`, `x#y`, `ünï` stay unquoted and an already-quoted `"_x"` stays quoted on Oracle; a
   function name (e.g. `COUNT`, `NVL`) is not quoted; the same `_`-name statements rendered for every other sqlglot
   name in `slayer.sql.dialects.SQLGLOT_NAMES` are byte-identical to sqlglot's output with the installer's wrapper
   bypassed (call the unwrapped `can_quote`). These pass on the base and stay green.
-- [ ] 1.4 Installer tests (design Decision 5): installing twice wraps `can_quote` once (the wrapped method is the same
+- [x] 1.4 Installer tests (design Decision 5): installing twice wraps `can_quote` once (the wrapped method is the same
   object after a second install, output unchanged); a sqlglot dialect class without `can_quote` makes the installer
   raise. Verify both fail on the base (no installer yet).
-- [ ] 1.5 Query-shape unit tests (spec scenarios 1–4) over an Oracle-dialect in-memory model setup (emission only, no
+- [x] 1.5 Query-shape unit tests (spec scenarios 1–4) over an Oracle-dialect in-memory model setup (emission only, no
   DB): (a) population `orders`, dimension `status`, measure `sum(orders.amount)`, ordered by a window over that
   measure (the issue's `_cm_orders_windows` / `_stage_inner` / `_outer` shape); (b) population `orders`, a filter on
   a related `customers` field compiled as a semi-join; (c) a two-stage query whose second stage reads the first
@@ -28,10 +28,10 @@
   for a dialect with no database. These tests also check that quoted names stay bound after Oracle's name folding:
   the autouse `_enable_scope_validation` fixture (`tests/conftest.py`) runs the scope validator on every emitted
   statement; never disable it here (design Decision 16).
-- [ ] 1.6 Non-query statement (spec "A statement run besides the query quotes its minted names"): the type probe over a
+- [x] 1.6 Non-query statement (spec "A statement run besides the query quotes its minted names"): the type probe over a
   sample (`slayer/sql/type_probe.py`, alias `_types`) rendered for Oracle has `unreadable_unquoted(sql) == []`.
   Verify it fails on the base.
-- [ ] 1.7 Oracle integration (`tests/integration/test_integration_oracle.py`, both images via the existing `oracle`
+- [x] 1.7 Oracle integration (`tests/integration/test_integration_oracle.py`, both images via the existing `oracle`
   fixture): extend `_SEED` with an `ordered_at DATE` and a `customer_id` on `orders` plus a `customers (id, region)`
   table with rows covering both regions; run the four 1.5 shapes live through ingestion + the engine and assert
   their exact rows (values computed by hand from the seed and written as literals in the test), order included for
