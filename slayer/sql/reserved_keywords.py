@@ -58,7 +58,7 @@ SLAYER_RESERVED_KEYWORDS: frozenset[str] = frozenset({
 })
 
 # Per sqlglot dialect: further words that fail there as a bare table alias, quoted for that dialect
-# only (live-probed by the engines' integration suites; Snowflake's from its reserved-keyword list).
+# only (live-probed by the engines' integration suites; Snowflake's and Databricks' from their reserved-word lists).
 DIALECT_RESERVED_KEYWORDS: dict[str, frozenset[str]] = {
     "sqlite": frozenset({
         "add", "autoincrement", "commit", "delete", "escape", "exists", "index", "nothing", "raise",
@@ -72,6 +72,8 @@ DIALECT_RESERVED_KEYWORDS: dict[str, frozenset[str]] = {
     "clickhouse": frozenset({"top"}),
     "bigquery": frozenset({"current_datetime", "match_recognize"}),
     "trino": frozenset({"cube", "current_schema", "grouping", "json_table", "recursive", "rollup", "unnest"}),
+    "spark": frozenset({"anti", "current_path", "minus", "semi", "varbyte"}),
+    "databricks": frozenset({"anti", "mask", "minus", "semi"}),
     "presto": frozenset({"cube", "grouping", "recursive", "rollup", "unnest"}),
     "mysql": frozenset({
         "_armscii8", "_ascii", "_big5", "_binary", "_cp1250", "_cp1251", "_cp1256", "_cp1257", "_cp850",

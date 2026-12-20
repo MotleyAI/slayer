@@ -1,7 +1,7 @@
 name: Integration - Spark
 
-# Per-dialect CI for Spark — the Thrift-server smoke tests, TLS and LDAP included. Runs nightly on main, and
-# by hand.
+# Per-dialect CI for Spark — the live suite every Tier-1 database runs, TLS and LDAP included, against Spark 3.5
+# and the newest Spark 4. Runs nightly on main, and by hand.
 
 permissions:
   contents: read
@@ -19,6 +19,12 @@ concurrency:
 jobs:
   pytest:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["apache/spark:3.5.10", "apache/spark:4.3.0"]
+    env:
+      SLAYER_REQUIRE_LIVE_ENV: "1"
     steps:
       - uses: actions/checkout@v4
 
@@ -30,7 +36,9 @@ jobs:
         run: poetry run python -c "import testcontainers.core.container, impala.dbapi"
 
       - name: Run Spark integration tests
-        timeout-minutes: 30
+        timeout-minutes: 60
+        env:
+          SLAYER_SPARK_IMAGE: ${{ matrix.image }}
         run: |
           poetry run pytest tests/integration/test_integration_spark.py \
             -v -m integration --timeout=600

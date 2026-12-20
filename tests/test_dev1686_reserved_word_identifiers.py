@@ -190,6 +190,20 @@ class TestDialectReservedKeywords:
     def test_snowflake_live_probed_words_are_quoted(self, word: str) -> None:
         assert exp.to_identifier(word).sql(dialect="snowflake") == f'"{word}"'
 
+    @pytest.mark.parametrize("word", ["anti", "semi", "minus"])
+    def test_spark_live_probed_words_are_quoted(self, word: str) -> None:
+        """Each fails as a bare table alias on Spark 3.5 and on Spark 4."""
+        assert exp.to_identifier(word).sql(dialect="spark") == f"`{word}`"
+
+    @pytest.mark.parametrize("word", ["anti", "mask", "minus", "semi"])
+    def test_databricks_documented_alias_words_are_quoted(self, word: str) -> None:
+        """Databricks' reserved-word list requires backticks for each as a table alias."""
+        assert exp.to_identifier(word).sql(dialect="databricks") == f"`{word}`"
+
+    def test_spark_4_live_probed_word_is_quoted(self) -> None:
+        """``varbyte`` fails as a bare table alias on Spark 4.3."""
+        assert exp.to_identifier("varbyte").sql(dialect="spark") == "`varbyte`"
+
     def test_dialect_words_stay_bare_elsewhere(self) -> None:
         assert exp.to_identifier("index").sql(dialect="postgres") == "index"
 

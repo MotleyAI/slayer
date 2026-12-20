@@ -384,25 +384,30 @@ async def exec_engine(
         yield engine
 
 
-def sql_literal(value: Any, *, bits: bool = False) -> str:
+def sql_literal(value: Any, *, bits: bool = False, backslashes: bool = False) -> str:
+    """``backslashes`` escapes ``\\`` and ``'`` with a backslash (Spark; ``''`` differs between its versions)."""
     if value is None:
         return "NULL"
     if isinstance(value, bool):
         return str(int(value)) if bits else str(value).upper()
     if isinstance(value, (int, float)):
         return repr(value)
+    if backslashes:
+        return "'" + str(value).replace("\\", "\\\\").replace("'", "\\'") + "'"
     return "'" + str(value).replace("'", "''") + "'"
 
 
-def _typed_literal(value: Any, *, kind: str, column_type: str, bits: bool, typed_temporals: bool) -> str:
+def _typed_literal(
+    value: Any, *, kind: str, column_type: str, bits: bool, typed_temporals: bool, backslashes: bool,
+) -> str:
     if typed_temporals and value is not None and kind in ("DATE", "TIMESTAMP"):
         return f"{column_type.split('(')[0]} {sql_literal(value)}"
-    return sql_literal(value, bits=bits)
+    return sql_literal(value, bits=bits, backslashes=backslashes)
 
 
 def seed_statements(
     table: TableSpec, *, types: Mapping[str, str], suffix: str = "", bits: bool = False,
-    typed_temporals: bool = False,
+    typed_temporals: bool = False, backslashes: bool = False,
 ) -> list[str]:
     """CREATE + one multi-row INSERT for a server backend (``types``: kind → column type).
 
@@ -412,7 +417,8 @@ def seed_statements(
     kinds = [k for _, k in table.columns]
     values = ", ".join(
         "(" + ", ".join(
-            _typed_literal(v, kind=k, column_type=types[k], bits=bits, typed_temporals=typed_temporals)
+            _typed_literal(v, kind=k, column_type=types[k], bits=bits, typed_temporals=typed_temporals,
+                           backslashes=backslashes)
             for v, k in zip(row, kinds)
         ) + ")"
         for row in table.rows
@@ -454,15 +460,21 @@ SERVER_TYPES: dict[str, dict[str, str]] = {
         "INT": "INT64", "DOUBLE": "FLOAT64", "TEXT": "STRING", "BOOLEAN": "BOOL",
         "DATE": "DATE", "TIMESTAMP": "DATETIME",
     },
+    "spark": {
+        "INT": "INT", "DOUBLE": "DOUBLE", "TEXT": "STRING", "BOOLEAN": "BOOLEAN",
+        "DATE": "DATE", "TIMESTAMP": "TIMESTAMP_NTZ",
+    },
 }
-_SERVER_SUFFIX = {"clickhouse": " ENGINE = MergeTree ORDER BY tuple()"}
+SPARK_TABLE = " USING parquet"
+_SERVER_SUFFIX = {"clickhouse": " ENGINE = MergeTree ORDER BY tuple()", "spark": SPARK_TABLE}
 
 
 def server_table_statements(table: TableSpec, *, backend: str) -> list[str]:
     """``seed_statements`` for ``table`` with ``backend``'s types and literal conventions."""
     return seed_statements(
         table, types=SERVER_TYPES[backend], suffix=_SERVER_SUFFIX.get(backend, ""),
-        bits=backend == "tsql", typed_temporals=backend in ("trino", "presto", "bigquery"),
+        bits=backend == "tsql", typed_temporals=backend in ("trino", "presto", "bigquery", "spark"),
+        backslashes=backend == "spark",
     )
 
 

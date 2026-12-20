@@ -1,7 +1,10 @@
-"""A time of day on every dialect: the constructs emit on each Tier-1 database, MariaDB as MySQL, and Tier-2 keeps
-its cast and refuses the rest (spec: queries/time-of-day › Every Tier-1 database holds a time of day)."""
+"""A time of day on every dialect: the constructs emit on each Tier-1 database and on Spark (as text), MariaDB as
+MySQL, and Tier-2 keeps its cast and refuses the rest (spec: queries/time-of-day › Every Tier-1 database holds a
+time of day)."""
 
 from __future__ import annotations
+
+import re
 
 import pytest
 import sqlglot
@@ -35,8 +38,10 @@ CONSTRUCTS: dict[str, str] = {
 }
 #: Tier-2 databases that render a ``TIME`` cast today, and those that refuse it.
 TIER2_CASTS = ("redshift", "oracle")
-TIER2_NO_CAST = ("databricks", "spark")
+TIER2_NO_CAST = ("databricks",)
 TIER2 = (*TIER2_CASTS, *TIER2_NO_CAST)
+#: Every database that holds a time of day.
+HOLDERS = (*TIER1, "spark")
 NEW_YEAR = "2025-01-01 03:30:00"  # 22:30 the day before in New York
 
 
@@ -50,8 +55,8 @@ def _time_casts(sql: str, *, ds_type: str) -> list[exp.Cast]:
     return [c for c in tree.find_all(exp.Cast) if c.to.this is exp.DataType.Type.TIME]
 
 
-@pytest.mark.parametrize("dialect", TIER1)
-class TestTier1:
+@pytest.mark.parametrize("dialect", HOLDERS)
+class TestHolders:
     @pytest.mark.parametrize("name", sorted(CONSTRUCTS))
     async def test_a_construct_emits(self, dialect: str, name: str) -> None:
         await emit(q(dimensions=["shifts.id", d(CONSTRUCTS[name])]), dialect=dialect)
@@ -92,6 +97,63 @@ class TestSqliteText:
     async def test_a_literal_is_canonical_text(self, text: str, canonical: str) -> None:
         sql = await emit(q(dimensions=[d(text)]), dialect="sqlite")
         assert f"'{canonical}'" in sql, sql
+
+
+def _spark_tree(sql: str) -> exp.Expr:
+    return sqlglot.parse_one(sql, dialect="spark")
+
+
+def _names_time(sql: str) -> bool:
+    """Whether ``sql`` names a ``TIME`` type, which no Spark server can return or store."""
+    return any(t.this is exp.DataType.Type.TIME for t in _spark_tree(sql).find_all(exp.DataType))
+
+
+class TestSparkText:
+    @pytest.mark.parametrize("name", sorted(CONSTRUCTS))
+    async def test_no_construct_names_a_time_type(self, name: str) -> None:
+        """Spec: queries/time-of-day › One value on Spark."""
+        sql = await emit(q(dimensions=["shifts.id", d(CONSTRUCTS[name])]), dialect="spark")
+        assert not _names_time(sql), sql
+
+    @pytest.mark.parametrize(("text", "canonical"), [("TIME '10:30:00'", "10:30:00.000000"),
+                                                     ("TIME '10:30'", "10:30:00.000000"),
+                                                     ("TIME '10:30:00.123456'", "10:30:00.123456")])
+    async def test_a_literal_is_canonical_text(self, text: str, canonical: str) -> None:
+        """Spec: queries/time-of-day › One value on Spark."""
+        sql = await emit(q(dimensions=[d(text)]), dialect="spark")
+        assert f"'{canonical}'" in sql, sql
+
+    @pytest.mark.parametrize("text", ["shifts.created_at::TIME", "CAST(shifts.created_at AS TIME)",
+                                      "date_part('second', CAST(shifts.created_at AS TIME))"])
+    async def test_a_timestamp_cast_formats_its_clock_as_canonical_text(self, text: str) -> None:
+        """Spec: queries/time-of-day › A timestamp cast to a time of day on Spark; A timestamp cast in a daylight-saving
+        gap on Spark."""
+        sql = await emit(q(dimensions=[d(text)]), dialect="spark")
+        assert re.search(r"CAST\([^()]*created_at[^()]* AS STRING\)", sql), sql
+        assert "DATE_FORMAT" not in sql.upper(), sql
+        assert not _names_time(sql), sql
+
+    @pytest.mark.parametrize("text", ["date_part('hour', shifts.starts_at)", "EXTRACT(MINUTE FROM shifts.starts_at)",
+                                      "SECOND(shifts.starts_at)", "date_part('hour', TIME '10:30:00')"])
+    async def test_a_part_reads_the_text(self, text: str) -> None:
+        """Spec: queries/time-of-day › One value on Spark."""
+        sql = await emit(q(dimensions=[d(text)]), dialect="spark")
+        assert not _names_time(sql), sql
+
+    async def test_a_comparison_meets_canonical_text(self) -> None:
+        """Spec: queries/time-of-day › Spark text."""
+        sql = await emit(q(dimensions=["shifts.id"], filter=["shifts.starts_at >= '10:00'"]), dialect="spark")
+        assert "'10:00:00.000000'" in sql, sql
+        assert not _names_time(sql), sql
+
+    async def test_the_clock_is_read_once(self) -> None:
+        """Spec: queries/time-of-day › The clock on Spark."""
+        sql = await emit(q(dimensions=[d("current_time()", "a"), d("CURRENT_TIME", "b")]), dialect="spark")
+        select = _spark_tree(sql)
+        assert isinstance(select, exp.Select)
+        first, second = (e.unalias().sql(dialect="spark") for e in select.selects[:2])
+        assert first == second, sql
+        assert not _names_time(sql), sql
 
 
 class TestMariadb:

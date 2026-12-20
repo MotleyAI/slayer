@@ -44,7 +44,9 @@ from tests._tier2_connect import minimal_fields
 LIBRARY = LIBRARY_FUNCTIONS | {"try_cast"}
 REGEX = frozenset({"regexp_like", "regexp_extract", "regexp_replace"})
 TIER2_SET = frozenset({"like", "ilike", "trim", "ltrim", "rtrim", "replace", "instr", "strpos", "greatest", "least"})
-TIER2 = ("redshift", "databricks", "spark", "oracle")
+TIER2 = ("redshift", "oracle")
+#: One grammar: Spark translates the whole library, Databricks all of it but the clock.
+SPARK_FAMILY = ("spark", "databricks")
 PRESTO = ("presto", "athena")
 #: The golden support sets; Presto's is checked structurally (``TestDeclaredSets``).
 EXPECTED: dict[str, frozenset[str]] = {
@@ -52,12 +54,14 @@ EXPECTED: dict[str, frozenset[str]] = {
     "mysql": LIBRARY - {"regexp_count"},
     "mariadb": LIBRARY - {"regexp_count"},
     **{d: TIER2_SET for d in TIER2},
+    "spark": LIBRARY,
+    "databricks": LIBRARY - {"current_time"},
 }
 #: Types that generate another type's SQL: they stay only in the coverage checks.
 SHARED_SQL = ("athena", "motherduck")
-DS_TYPES = (*TIER1, *TIER2, *(t for t in PRESTO if t not in TIER1), "motherduck")
+DS_TYPES = (*TIER1, *TIER2, *SPARK_FAMILY, *(t for t in PRESTO if t not in TIER1), "motherduck")
 NO_LIST = ("sqlite", "mysql", "mariadb", "tsql", *TIER2)
-NATIVE_LIST = ("postgres", "duckdb", "clickhouse", "trino", "snowflake", "bigquery", *PRESTO)
+NATIVE_LIST = ("postgres", "duckdb", "clickhouse", "trino", "snowflake", "bigquery", *PRESTO, *SPARK_FAMILY)
 ENGINE_TYPES = tuple(t for t in DS_TYPES if t not in SHARED_SQL)
 #: Every coercion position runs here; the other Tier-2 dialects run one.
 ALL_POSITIONS = (*TIER1, "spark")
@@ -571,10 +575,12 @@ def test_list_refusals_cover_the_approved_pairs() -> None:
 
 
 @pytest.mark.parametrize("ds_type", TIER2)
-async def test_list_refusal_suggests_presto(ds_type: str) -> None:
+@pytest.mark.parametrize("named", ["Presto", "Spark"])
+async def test_list_refusal_suggests_the_native_list_databases(ds_type: str, named: str) -> None:
     query, models = LIST_CASES[0].build(), all_datasets()
-    with pytest.raises(ListTypeError, match="Presto"):
+    with pytest.raises(ListTypeError) as info:
         await emit(query, dialect=ds_type, datasets=models)
+    assert named in (info.value.suggestion or ""), str(info.value)
 
 
 # --------------------------------------------------------------------------- #
