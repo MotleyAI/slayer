@@ -1,8 +1,10 @@
 name: Nightly tier
 
 # The unit tests marked `nightly` (left out of full-tier.yml's unit run), one job per group. Runs nightly on main, by hand,
-# and on a PR for each group whose paths the PR changes. sqlglot-latest, on the same triggers, runs the AGG-shape tests
-# on the newest sqlglot. Also the Python 3.14 full tier, nightly and by hand, skipped when main's tree already passed it.
+# and on a PR for each group whose paths the PR changes; each group skips a tree it already passed (its own record).
+# sqlglot-latest, on the same triggers, runs the AGG-shape tests on the newest sqlglot; it reads input outside the tree,
+# so only a PR run skips on its record. Also the Python 3.14 full tier, nightly and by hand, skipped when main's tree
+# already passed it.
 
 permissions:
   contents: read
@@ -70,9 +72,22 @@ jobs:
             slayer/storage/semantic_models.py slayer/storage/model_metric_rules.py tests/test_dev2394_agg_shapes.py \
             tests/test_dev2394_validity.py tests/_dev2394_fixtures.py pyproject.toml poetry.lock
 
-  upgrade-corpus:
+  upgrade-corpus-gate:
     needs: changes
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.upgrade-corpus == 'true'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/tested-tree-gate.yml
+    with:
+      tier: nightly-upgrade-corpus
+      python-version: "3.11"
+
+  upgrade-corpus:
+    needs: [changes, upgrade-corpus-gate]
+    if: >-
+      needs.upgrade-corpus-gate.result == 'success' && needs.upgrade-corpus-gate.outputs.run == 'true'
+      && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.upgrade-corpus == 'true')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -96,9 +111,22 @@ jobs:
           path: ${{ runner.temp }}/test-durations.json
           retention-days: 14
 
-  hang-watchdog:
+  hang-watchdog-gate:
     needs: changes
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.hang-watchdog == 'true'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/tested-tree-gate.yml
+    with:
+      tier: nightly-hang-watchdog
+      python-version: "3.11"
+
+  hang-watchdog:
+    needs: [changes, hang-watchdog-gate]
+    if: >-
+      needs.hang-watchdog-gate.result == 'success' && needs.hang-watchdog-gate.outputs.run == 'true'
+      && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.hang-watchdog == 'true')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -122,9 +150,22 @@ jobs:
           path: ${{ runner.temp }}/test-durations.json
           retention-days: 14
 
-  release-gate:
+  release-gate-gate:
     needs: changes
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.release-gate == 'true'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/tested-tree-gate.yml
+    with:
+      tier: nightly-release-gate
+      python-version: "3.11"
+
+  release-gate:
+    needs: [changes, release-gate-gate]
+    if: >-
+      needs.release-gate-gate.result == 'success' && needs.release-gate-gate.outputs.run == 'true'
+      && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.release-gate == 'true')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -150,9 +191,22 @@ jobs:
           path: ${{ runner.temp }}/test-durations.json
           retention-days: 14
 
-  sqlite-twins:
+  sqlite-twins-gate:
     needs: changes
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.sqlite-twins == 'true'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/tested-tree-gate.yml
+    with:
+      tier: nightly-sqlite-twins
+      python-version: "3.11"
+
+  sqlite-twins:
+    needs: [changes, sqlite-twins-gate]
+    if: >-
+      needs.sqlite-twins-gate.result == 'success' && needs.sqlite-twins-gate.outputs.run == 'true'
+      && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.sqlite-twins == 'true')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -184,10 +238,24 @@ jobs:
           path: ${{ runner.temp }}/test-durations.json
           retention-days: 14
 
-  # The lock pins a sqlglot that parses AGG(...) as a generic call; the newest parses it as exp.Agg.
-  sqlglot-latest:
+  sqlglot-latest-gate:
     needs: changes
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.sqlglot-latest == 'true'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/tested-tree-gate.yml
+    with:
+      tier: nightly-sqlglot-latest
+      python-version: "3.11"
+
+  # The lock pins a sqlglot that parses AGG(...) as a generic call; the newest parses it as exp.Agg.
+  sqlglot-latest:
+    needs: [changes, sqlglot-latest-gate]
+    if: >-
+      !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+      || (needs.sqlglot-latest-gate.result == 'success' && needs.sqlglot-latest-gate.outputs.run == 'true'
+      && needs.changes.outputs.sqlglot-latest == 'true'))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -207,6 +275,86 @@ jobs:
         run: >-
           poetry run pytest tests/test_dev2394_agg_shapes.py tests/test_dev2394_validity.py
           -m "not integration" --timeout=120 -n logical
+
+  record-upgrade-corpus:
+    needs: [upgrade-corpus-gate, upgrade-corpus]
+    if: >-
+      !cancelled() && needs.upgrade-corpus-gate.result == 'success' && needs.upgrade-corpus.result == 'success'
+      && needs.upgrade-corpus-gate.outputs.key != ''
+      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/actions
+
+      - uses: ./.github/actions/record-tested-tree
+        with:
+          key: ${{ needs.upgrade-corpus-gate.outputs.key }}
+
+  record-hang-watchdog:
+    needs: [hang-watchdog-gate, hang-watchdog]
+    if: >-
+      !cancelled() && needs.hang-watchdog-gate.result == 'success' && needs.hang-watchdog.result == 'success'
+      && needs.hang-watchdog-gate.outputs.key != ''
+      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/actions
+
+      - uses: ./.github/actions/record-tested-tree
+        with:
+          key: ${{ needs.hang-watchdog-gate.outputs.key }}
+
+  record-release-gate:
+    needs: [release-gate-gate, release-gate]
+    if: >-
+      !cancelled() && needs.release-gate-gate.result == 'success' && needs.release-gate.result == 'success'
+      && needs.release-gate-gate.outputs.key != ''
+      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/actions
+
+      - uses: ./.github/actions/record-tested-tree
+        with:
+          key: ${{ needs.release-gate-gate.outputs.key }}
+
+  record-sqlite-twins:
+    needs: [sqlite-twins-gate, sqlite-twins]
+    if: >-
+      !cancelled() && needs.sqlite-twins-gate.result == 'success' && needs.sqlite-twins.result == 'success'
+      && needs.sqlite-twins-gate.outputs.key != ''
+      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/actions
+
+      - uses: ./.github/actions/record-tested-tree
+        with:
+          key: ${{ needs.sqlite-twins-gate.outputs.key }}
+
+  record-sqlglot-latest:
+    needs: [sqlglot-latest-gate, sqlglot-latest]
+    if: >-
+      !cancelled() && needs.sqlglot-latest-gate.result == 'success' && needs.sqlglot-latest.result == 'success'
+      && needs.sqlglot-latest-gate.outputs.key != ''
+      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/actions
+
+      - uses: ./.github/actions/record-tested-tree
+        with:
+          key: ${{ needs.sqlglot-latest-gate.outputs.key }}
 
   py314-gate:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
