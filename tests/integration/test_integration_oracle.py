@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 import sqlalchemy as sa
+import sqlglot
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.pool import QueuePool
 
@@ -287,6 +288,12 @@ def test_a_plain_name_is_read_as_oracle_reads_it(oracle: _Server) -> None:
 
 def test_any_other_name_is_taken_as_written(oracle: _Server) -> None:
     assert _values(oracle.reader(schema_name=_QUOTED_SCHEMA), _CURRENT_SCHEMA) == [_QUOTED_SCHEMA]
+
+
+def test_an_outer_column_keeps_its_binding(oracle: _Server) -> None:
+    """Spec: sql/statement-assembly › An outer column keeps its binding on Oracle."""
+    sql = sqlglot.parse_one("SELECT (SELECT dummy) AS r FROM (SELECT 'outer' AS dummy) t").sql(dialect="oracle")
+    assert _values(oracle.datasource(), sql) == ["outer"]
 
 
 def test_the_engine_default_schema_is_the_one_oracle_sets(oracle: _Server) -> None:

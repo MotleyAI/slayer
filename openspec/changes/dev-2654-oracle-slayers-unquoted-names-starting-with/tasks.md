@@ -63,3 +63,7 @@
   `_placeholder` select read `FROM dual`. Verify they fail before the change. Then `base.py` declares
   `select_needs_from` (`False`), Oracle `True`, and `slayer/sql/dialects/__init__.py` gains the idempotent installer
   wrapping the generator's `exp.Select` transform. Verify the live semi-join shape passes on 21 XE.
+- [x] 2.8 An outer column keeps its binding (design Decision 17, found at pr-review): the from-less `SELECT` reads
+  `FROM (SELECT 1 FROM dual)`, not a bare `FROM dual`. Align 2.7's expected strings and placeholder assertion; add a
+  render-level test that `SELECT (SELECT dummy) AS r FROM t` keeps `dummy` unbound inside the subquery, and an Oracle
+  integration test that it returns the enclosing query's `dummy` on 23 and 21 XE. Verify they fail before the change.

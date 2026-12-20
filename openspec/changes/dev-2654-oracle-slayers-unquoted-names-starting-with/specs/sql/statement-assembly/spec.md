@@ -63,23 +63,29 @@ sqlglot's quoting. A name a database reads unquoted SHALL be emitted as it is to
 
 ### Requirement: A SELECT without a FROM reads the database's one-row table
 
-A `SELECT` SLayer emits with no `FROM` clause, for a database that requires one, SHALL read that database's one-row
-table, on every render path. Oracle requires one before 23ai, so on Oracle every such `SELECT` SHALL read `FROM dual`,
-at any depth (the statement, a CTE body, a set operation's branch, a subquery). A `SELECT` with a `FROM`, and every
-other database's SQL, SHALL be unchanged.
+A `SELECT` SLayer emits with no `FROM` clause, for a database that requires one, SHALL read a one-row table that
+exposes no column a name in the `SELECT` could resolve to, on every render path, so a name it reads from an enclosing
+query keeps its binding. Oracle requires one before 23ai, so on Oracle every such `SELECT` SHALL read
+`FROM (SELECT 1 FROM dual)`, at any depth (the statement, a CTE body, a set operation's branch, a subquery). A `SELECT`
+with a `FROM`, and every other database's SQL, SHALL be unchanged.
 
 #### Scenario: A semi-join query's placeholder runs on Oracle 21
 
 - **WHEN** a query with population `orders` whose only metric is on a related dataset, filtered through a semi-join, is
   emitted for Oracle
-- **THEN** its `_base` placeholder reads `FROM dual`
+- **THEN** its `_base` placeholder reads `FROM (SELECT 1 FROM dual)`
 - **AND** the statement runs on Oracle 21 XE and returns the expected rows
 
 #### Scenario: Every SELECT without a FROM reads dual on Oracle
 
 - **WHEN** a statement for Oracle holds a `SELECT` with no `FROM` as the statement, a CTE body, a set operation's branch
   and a scalar subquery
-- **THEN** each reads `FROM dual`, and a `SELECT` with a `FROM` is unchanged
+- **THEN** each reads `FROM (SELECT 1 FROM dual)`, and a `SELECT` with a `FROM` is unchanged
+
+#### Scenario: An outer column keeps its binding on Oracle
+
+- **WHEN** a from-less scalar subquery reads an unqualified `dummy` from its enclosing query, emitted for Oracle
+- **THEN** it returns the enclosing query's `dummy`, on Oracle 23 and 21 XE
 
 #### Scenario: Other dialects keep a SELECT without a FROM
 

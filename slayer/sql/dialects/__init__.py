@@ -8,7 +8,7 @@ from collections.abc import Callable, Iterable
 
 from sqlglot import exp
 from sqlglot.dialects.dialect import Dialect
-from sqlglot.generator import Generator
+from sqlglot.generator import _DISPATCH_CACHE, Generator
 
 from slayer.sql.dialects.athena import AthenaDialect
 from slayer.sql.dialects.base import SqlDialect
@@ -172,7 +172,8 @@ def _reading_dual(select_sql: _SelectSql) -> _SelectSql:
     @functools.wraps(select_sql)
     def wrapper(self: Generator, expression: exp.Select) -> str:
         if expression.args.get("from_") is None:
-            expression = expression.from_("dual")
+            # Not bare dual: its DUMMY column would capture an unqualified outer `dummy`.
+            expression = expression.from_(exp.select("1").from_("dual").subquery())
         return select_sql(self, expression)
 
     setattr(wrapper, _FROM_DUAL_ATTR, True)
@@ -189,6 +190,8 @@ def install_select_needs_from(dialects: Iterable[SqlDialect]) -> None:
         select_sql = gen.TRANSFORMS.get(exp.Select) or gen.select_sql
         if not getattr(select_sql, _FROM_DUAL_ATTR, False):
             gen.TRANSFORMS = {**gen.TRANSFORMS, exp.Select: _reading_dual(select_sql)}
+            # sqlglot caches a generator's dispatch table at its first render; drop it so the new transform applies.
+            _DISPATCH_CACHE.pop(gen, None)
 
 
 # Quote reserved-word identifiers in every dialect's emission; runs at import, idempotent.

@@ -7,6 +7,7 @@ import pytest
 import sqlglot
 from sqlglot import exp
 from sqlglot.dialects.dialect import Dialect
+from sqlglot.generator import _DISPATCH_CACHE
 
 import slayer.sql.dialects as dialects
 from slayer.core.query import SlayerQuery
@@ -14,11 +15,12 @@ from slayer.sql.dialects import SQLGLOT_NAMES, OracleDialect, PostgresDialect
 from tests._dev2101_fixtures import emit
 
 #: Statement → its Oracle rendering.
+_ONE_ROW = "(SELECT 1 FROM dual)"
 _FROMLESS = {
-    "SELECT 1 AS x": "SELECT 1 AS x FROM dual",
-    "WITH a AS (SELECT 1 AS p) SELECT a.p FROM a": "WITH a AS (SELECT 1 AS p FROM dual) SELECT a.p FROM a",
-    "SELECT 1 AS x UNION ALL SELECT 2 AS x": "SELECT 1 AS x FROM dual UNION ALL SELECT 2 AS x FROM dual",
-    "SELECT (SELECT 1) AS x FROM t": "SELECT (SELECT 1 FROM dual) AS x FROM t",
+    "SELECT 1 AS x": f"SELECT 1 AS x FROM {_ONE_ROW}",
+    "WITH a AS (SELECT 1 AS p) SELECT a.p FROM a": f"WITH a AS (SELECT 1 AS p FROM {_ONE_ROW}) SELECT a.p FROM a",
+    "SELECT 1 AS x UNION ALL SELECT 2 AS x": f"SELECT 1 AS x FROM {_ONE_ROW} UNION ALL SELECT 2 AS x FROM {_ONE_ROW}",
+    "SELECT (SELECT 1) AS x FROM t": f"SELECT (SELECT 1 FROM {_ONE_ROW}) AS x FROM t",
 }
 
 
@@ -60,7 +62,30 @@ def test_installing_twice_wraps_once() -> None:
     assert hasattr(before, "__wrapped__")
     dialects.install_select_needs_from([OracleDialect()])
     assert _select_transform("oracle") is before
-    assert sqlglot.parse_one("SELECT 1").sql(dialect="oracle") == "SELECT 1 FROM dual"
+    assert sqlglot.parse_one("SELECT 1").sql(dialect="oracle") == f"SELECT 1 FROM {_ONE_ROW}"
+
+
+def test_an_outer_column_stays_unbound_inside_the_subquery() -> None:
+    sql = sqlglot.parse_one("SELECT (SELECT dummy) AS r FROM t").sql(dialect="oracle")
+    assert sql == f"SELECT (SELECT dummy FROM {_ONE_ROW}) AS r FROM t"
+    (inner,) = [s for s in sqlglot.parse_one(sql, dialect="oracle").find_all(exp.Select) if "dummy" in s.named_selects]
+    source = inner.args["from_"].this
+    assert isinstance(source, exp.Subquery), sql
+    assert "dummy" not in {n.lower() for n in source.this.named_selects}, sql
+
+
+def test_installing_after_an_oracle_render_still_reads_dual() -> None:
+    gen = Dialect.get_or_raise("oracle").generator_class
+    installed = gen.TRANSFORMS
+    gen.TRANSFORMS = {**installed, exp.Select: installed[exp.Select].__wrapped__}
+    _DISPATCH_CACHE.pop(gen, None)
+    try:
+        assert sqlglot.parse_one("SELECT 1").sql(dialect="oracle") == "SELECT 1"
+        dialects.install_select_needs_from([OracleDialect()])
+        assert sqlglot.parse_one("SELECT 1").sql(dialect="oracle") == f"SELECT 1 FROM {_ONE_ROW}"
+    finally:
+        gen.TRANSFORMS = installed
+        _DISPATCH_CACHE.pop(gen, None)
 
 
 async def test_a_semi_join_querys_placeholder_reads_dual() -> None:
@@ -74,4 +99,4 @@ async def test_a_semi_join_querys_placeholder_reads_dual() -> None:
     for select in placeholders:
         source = select.args.get("from_")
         assert source is not None, sql
-        assert source.this.name == "dual", sql
+        assert source.this.sql(dialect="oracle") == _ONE_ROW, sql
