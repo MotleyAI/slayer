@@ -25,7 +25,7 @@ from tests._cast_fixtures import (
     check_casts_columns,
 )
 from tests._chunked_batches import run_chunked
-from tests._dev2101_fixtures import EXEC_BACKENDS, TIER1, by_key, emit, engine_for, m, make_exec_engine, q, single
+from tests._dev2101_fixtures import EXEC_BACKENDS, TIER1_DIALECTS, by_key, emit, engine_for, m, make_exec_engine, q, single
 from tests._failure_accumulator import FailureAccumulator
 
 
@@ -150,12 +150,12 @@ async def _column_forms_emit(*, dialect: str, indices: list[int]) -> None:
 
 
 class TestEmission:
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     async def test_emits_everywhere(self, dialect: str) -> None:
         await run_chunked(check=functools.partial(_matrix_emits, dialect=dialect), case_ids=CAST_MATRIX_IDS,
                           size=_EMIT_CHUNK)
 
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     async def test_column_forms_emit_everywhere(self, dialect: str) -> None:
         await run_chunked(check=functools.partial(_column_forms_emit, dialect=dialect), case_ids=COLUMN_FORMS,
                           size=_EMIT_CHUNK)

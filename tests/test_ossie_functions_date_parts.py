@@ -14,7 +14,7 @@ from tests._dev2120_fixtures import assert_cell
 from tests._ossie_functions_fixtures import (
     BACKENDS, assert_twins, by_id, emit_fn, fn_dataset, fn_body, fn_engine, fn_query, ids, named, refusal,
 )
-from tests._ossie_gate import TIER1
+from tests._ossie_gate import TIER1_DIALECTS
 
 
 @pytest.fixture(scope="module", params=BACKENDS)
@@ -48,7 +48,7 @@ class TestMillisecond:
     async def test_spelling_is_its_twin(self, engine: SlayerQueryEngine, written: str) -> None:
         await assert_twins(engine, written, "date_part('millisecond', fn.created_at)")
 
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     @pytest.mark.parametrize("column", ["created_at", "order_date"])
     async def test_emits_on_every_dialect(self, dialect: str, column: str) -> None:
         await emit_fn(fn_query(f"EXTRACT(MILLISECOND FROM fn.{column})"), dialect=dialect)
@@ -81,7 +81,7 @@ class TestDayOfWeek:
     async def test_spelling_is_its_twin(self, engine: SlayerQueryEngine, written: str) -> None:
         await assert_twins(engine, written, "date_part('day_of_week', fn.created_at)")
 
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     @pytest.mark.parametrize("written", DAYOFWEEK_SPELLINGS)
     async def test_emits_its_twin_sql(self, written: str, dialect: str) -> None:
         twin = await emit_fn(fn_query("date_part('day_of_week', fn.created_at)"), dialect=dialect)
@@ -130,7 +130,7 @@ class TestTimestampNtzLiteral:
         for row in resp.data:
             assert_cell(row[column], value, where=written)
 
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     @pytest.mark.parametrize("written", sorted(NTZ))
     async def test_emits_its_twin_sql(self, written: str, dialect: str) -> None:
         twin = await emit_fn(fn_query(NTZ[written][0]), dialect=dialect)
@@ -166,7 +166,7 @@ class TestToDateAndTimestamp:
         for row in resp.data:
             assert_cell(row[column], value, where=written)
 
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     @pytest.mark.parametrize("written", sorted(PARSERS))
     async def test_emits_its_twin_sql(self, written: str, dialect: str) -> None:
         twin = await emit_fn(fn_query(PARSERS[written][0]), dialect=dialect)

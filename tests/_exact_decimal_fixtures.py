@@ -28,7 +28,7 @@ from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.sql.dialects import dialect_for_ds_type
 from tests._engine_helpers import _engine_generate, seed_tables, seeded_exec_engine
-from tests._ossie_gate import TIER1 as TIER1  # re-exported: the one Tier-1 list
+from tests._ossie_gate import TIER1_DIALECTS as TIER1_DIALECTS  # re-exported: the one Tier-1 dialect list
 from tests._pg_helpers import pg_database, pg_query_engine
 
 BACKENDS = ("sqlite", "duckdb", "postgres")
@@ -170,8 +170,10 @@ _SERVER_COLUMNS = {
     "clickhouse": "id String, amount Decimal(38,10), small Decimal(7,2), ratio Float64, qty Int32",
     "tsql": "id VARCHAR(8) PRIMARY KEY, amount DECIMAL(38,10), small DECIMAL(7,2), ratio FLOAT, qty INT",
     "trino": "id VARCHAR, amount DECIMAL(38,10), small DECIMAL(7,2), ratio DOUBLE, qty INTEGER",
+    "duckdb": "id VARCHAR PRIMARY KEY, amount DECIMAL(38,10), small DECIMAL(7,2), ratio DOUBLE, qty INTEGER",
+    "spark": "id STRING, amount DECIMAL(38,10), small DECIMAL(7,2), ratio DOUBLE, qty INT",
 }
-_SUFFIX = {"clickhouse": " ENGINE = MergeTree ORDER BY id"}
+_SUFFIX = {"clickhouse": " ENGINE = MergeTree ORDER BY id", "spark": " USING parquet"}
 
 
 def decimal_statements(dialect: str) -> list[str]:

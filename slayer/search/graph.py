@@ -424,6 +424,12 @@ def _insert_mentions_edges(
             )
 
 
+#: Per-graph caps, far above a catalog's graph: LadybugDB's defaults reserve 8 TB of address space per graph (about 15
+#: fit in one process).
+GRAPH_MAX_DB_BYTES = 256 << 20
+GRAPH_BUFFER_POOL_BYTES = 64 << 20
+
+
 async def build_graph(storage: StorageBackend, *, failures: DocumentLoadFailures | None = None) -> tuple[Any, Any]:
     """Build an ephemeral in-memory LadybugDB graph from ``storage``.
 
@@ -431,9 +437,8 @@ async def build_graph(storage: StorageBackend, *, failures: DocumentLoadFailures
     Memory canonical IDs are stored in ``memory:<id>`` form.
     """
     mod = _import_graph_module()
-    # No-argument Database() creates an ephemeral in-memory instance;
-    # no files are written to the working directory.
-    db = mod.Database()
+    # No path: an ephemeral in-memory instance, no files written.
+    db = mod.Database(max_db_size=GRAPH_MAX_DB_BYTES, buffer_pool_size=GRAPH_BUFFER_POOL_BYTES)
     conn = mod.Connection(db)
     _create_schema(conn)
 
@@ -476,8 +481,7 @@ async def build_graph(storage: StorageBackend, *, failures: DocumentLoadFailures
 
 #: Wall-clock limit on one ``cypher_filter``, set on each cached connection when it is created.
 CYPHER_FILTER_TIMEOUT_MS = 10_000
-#: Stores whose graphs stay open, least recently searched evicted first: each open graph reserves 8 TiB of address
-#: space, and a process holds about 15.
+#: Stores whose graphs stay open, least recently searched evicted first.
 MAX_CACHED_GRAPHS = 8
 
 

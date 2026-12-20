@@ -11,7 +11,7 @@ from slayer.core.query import SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._dev2101_fixtures import (
     EXEC_BACKENDS,
-    TIER1,
+    TIER1_DIALECTS,
     by_key,
     emit,
     engine_for,
@@ -185,7 +185,7 @@ class TestFilterConditionIsRowLevel:
 
 
 class TestFilterEmission:
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     @pytest.mark.parametrize("formula", [
         "count(orders.*)", "sum(orders.amount)", "count(distinct orders.region)", "weighted_avg(orders.price, weight=orders.quantity)",
         "last(orders.amount, orders.created_at)", "corr(orders.price, other=orders.quantity)",

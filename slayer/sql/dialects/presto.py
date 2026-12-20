@@ -230,7 +230,9 @@ class PrestoDialect(PrestoFamilyDialect):
         else:
             kwargs[_SESSION_PROPS] = prior
 
-    def result_readers(self, description: Sequence[Any]) -> dict[int, Callable[[Any], Any]]:
+    def result_readers(
+        self, description: Sequence[Any], *, column_types: Sequence[str] = (),  # NOSONAR(S1172) — unread here
+    ) -> dict[int, Callable[[Any], Any]]:
         """PyHive returns temporal cells as text and arrays, maps and rows as JSON text."""
         return cell_readers(description)
 
