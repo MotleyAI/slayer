@@ -9,7 +9,8 @@ services:
       - "8123:8123"
       - "9001:9000"
     healthcheck:
-      test: ["CMD-SHELL", "clickhouse-client --user slayer --password slayer --query 'SELECT 1' || exit 1"]
+      # Exec form: the image ships no shell.
+      test: ["CMD", "clickhouse-client", "--user", "slayer", "--password", "slayer", "--query", "SELECT 1"]
       interval: 3s
       timeout: 5s
       retries: 20
