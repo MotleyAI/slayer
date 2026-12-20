@@ -52,6 +52,8 @@ from tests._cast_fixtures import check_author_casts, check_try_cast_targets
 from tests._dev1737_fixtures import DateCase, assert_case, check_server_scenarios, matrix_cases, matrix_query
 from tests._dev1737_fixtures import all_datasets as date_datasets
 from tests._dev1737_fixtures import server_seed_statements as date_statements
+from tests._dev2000_fixtures import DST_NAIVE, naive, to_zone
+from tests._dev2000_fixtures import NY as NY_ZONE
 from tests._dev2018_fixtures import check_bucket_matrix, check_mixed
 from tests._dev2018_fixtures import server_datasets as logical_type_datasets
 from tests._dev2018_fixtures import server_statements as logical_type_statements
@@ -474,6 +476,23 @@ def test_time_zone_conversion(_tz_table: None, rs_datasource: DatasourceConfig, 
         minute=0, tzinfo=None) for i, at in enumerate(_EVENTS, start=1)}
     got = {int(r["ev.id"]): next(v for k, v in r.items() if k != "ev.id") for r in response.data}
     assert {i: v.replace(tzinfo=None) if isinstance(v, datetime) else v for i, v in got.items()} == local, response.sql
+
+
+def test_skipped_and_repeated_local_times(rs_seed: Callable[[list[str]], None], rs_datasource: DatasourceConfig,
+                                          tmp_path) -> None:
+    """Spec: queries/time-zones › DST resolves by the Postgres rule."""
+    values = ", ".join(f"({i}, '{text}')" for i, text in DST_NAIVE.items())
+    rs_seed(["CREATE TABLE dst_local (id INTEGER, local_at TIMESTAMP)", f"INSERT INTO dst_local VALUES {values}"])
+    storage = YAMLStorage(base_dir=str(tmp_path))
+    run_sync(storage.save_datasource(rs_datasource))
+    run_sync(storage.save_dataset(SlayerDataset(
+        name="dst", source="dst_local", data_source=DS, primary_key=["id"],
+        fields=[_field("id", DataType.INTEGER), _field("local_at", DataType.DATETIME, time_zone=NY_ZONE)])))
+    response = run_sync(SlayerQueryEngine(storage=storage).execute(SlayerQuery.model_validate({
+        "population": "dst", "time_zone": "UTC", "dimensions": ["dst.id", "dst.local_at"]})))
+    got = {int(r["dst.id"]): naive(r["dst.local_at"]) for r in response.data}
+    assert got == {i: to_zone(naive(text), "UTC", source=NY_ZONE) for i, text in DST_NAIVE.items()}, response.sql
+    assert {str(v) for v in got.values()} == {"2025-03-09 07:30:00", "2024-11-03 06:30:00"}
 
 
 # ---------------------------------------------------------------------------

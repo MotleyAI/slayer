@@ -27,3 +27,19 @@ Zone conversion SHALL render on SQLite, DuckDB, Postgres, MySQL, MariaDB, ClickH
 #### Scenario: Tier-2 fails only when converting
 - **WHEN** queries with `time_zone: UTC` run on a Tier-2 dialect other than Athena, one reading `ordered_at` and one reading only `local_slot` and `order_day`
 - **THEN** the first fails with the typed error and the second runs
+
+### Requirement: DST resolves by the Postgres rule
+
+Converting a naive value from a zone SHALL read a wall-clock time skipped by a forward transition with the offset before the transition, and a wall-clock time repeated by a backward transition as its later occurrence. This SHALL hold on SQLite, DuckDB, Postgres and Redshift; on BigQuery, Snowflake, SQL Server, Trino and Presto the engine's own rule applies.
+
+#### Scenario: A skipped time
+- **WHEN** a `DateTime` field with `time_zone: America/New_York` holds 2025-03-09 02:30 and a query with `time_zone: UTC` lists it
+- **THEN** it is 2025-03-09 07:30
+
+#### Scenario: A repeated time
+- **WHEN** it holds 2024-11-03 01:30 under the same query
+- **THEN** it is 2024-11-03 06:30
+
+#### Scenario: A 25-hour day
+- **WHEN** hourly instants from 2024-11-02 00:00Z to 2024-11-05 00:00Z are bucketed by day under `time_zone: America/New_York`
+- **THEN** the 2024-11-03 bucket holds 25 hours of rows

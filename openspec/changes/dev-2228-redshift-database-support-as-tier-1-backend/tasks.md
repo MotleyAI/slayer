@@ -50,6 +50,10 @@
   `integration-redshift.yml` triggers, paths matching push and PR, cron at the Ossie nightly slot, billed gate,
   fork / missing-secret skip, `SLAYER_REDSHIFT_REQUIRED=1`; Redshift a required server in
   `ossie-compliance.yml` (missing secret fails). Verify: they fail before the workflow exists.
+- [x] 1.9 `tests/integration/test_integration_redshift.py`: a naive `DateTime` field with `time_zone:
+  America/New_York` holding the skipped `2025-03-09 02:30` and the repeated `2024-11-03 01:30` reads `07:30` and
+  `06:30` under `time_zone: UTC` (`queries/time-zones` › DST resolves by the Postgres rule). Verify: it fails on the
+  current code.
 
 ## 2. Dependencies
 

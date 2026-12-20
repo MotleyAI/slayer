@@ -100,3 +100,39 @@ Where the database's name equality cannot be read, names SHALL compare exactly. 
 #### Scenario: A quoted request in another case on Redshift
 - **WHEN** a Redshift database with `enable_case_sensitive_identifier` off holds schema `shop` (created as `"Shop"`) with a table `orders`, and the datasource is ingested with `schemas=['"SHOP"']`
 - **THEN** the table's dataset has `sql_table` `shop.orders` and `validate_datasets` reports no drift for it; with the setting on for the connection, the same request finds no schema
+
+### Requirement: A typed or persisted schema spelling reads with SLayer's identifier rule
+
+Every schema spelling SLayer reads — the CLI `--schema`, the REST and MCP `schemas`, the persisted `datasource.schema_name` (connection setup included), and a dbt or import scope — SHALL read by SLayer's identifier rule: a single part names a schema of the connection's current catalog; two parts name a catalog and a schema, the catalog having to be one the connection reaches (on DuckDB, any attached catalog; elsewhere, the connection's current catalog, which on Presto is the catalog its datasource connects to). Unquoted spellings this rule cannot read as a reachable schema keep their old reading, deprecated (see `compatibility/legacy-call-forms`). The CLI `--schema` and the MCP `schemas` SHALL split their list only on commas outside quotes, a doubled quote inside quotes standing for one quote and an empty entry being ignored. Every schema spelling SLayer prints — the other-schemas hint, a skipped schema's reason entry, the available-schemas message of an empty ingest — SHALL be the spelling that reads back by this rule as the same schema.
+
+#### Scenario: A quoted dotted schema is one schema on every database
+- **WHEN** `--schema '"sales.v1"'` is passed on DuckDB, SQLite, Postgres, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto, Snowflake or Redshift, and schema `sales.v1` holds a table `orders`
+- **THEN** that schema's table `orders` is ingested
+
+#### Scenario: A catalog-qualified spelling on DuckDB
+- **WHEN** a DuckDB datasource is ingested with `schemas=['memory."sales.v1"']`
+- **THEN** schema `sales.v1` of catalog `memory` is ingested, and its models' `sql_table` names that catalog
+
+#### Scenario: A catalog-qualified spelling on Postgres
+- **WHEN** a Postgres datasource whose current database is `shop` is ingested with `schemas=['shop."sales.v1"']`
+- **THEN** schema `sales.v1` is ingested without a warning
+
+#### Scenario: A quoted name holding a comma
+- **WHEN** `--schema '"q1,q2",analytics'` is passed, or MCP `schemas='"q1,q2",analytics'`
+- **THEN** exactly the two schemas `q1,q2` and `analytics` are ingested
+
+#### Scenario: A printed hint pastes back
+- **WHEN** a single-schema ingest of a DuckDB database also holding schema `sales.v1` reports it among the other schemas, and the printed spelling is passed back as `--schema`
+- **THEN** schema `sales.v1` is ingested
+
+#### Scenario: A quoted persisted default schema
+- **WHEN** a datasource's persisted `schema_name` is `"sales.v1"` and the datasource is ingested without a scope
+- **THEN** schema `sales.v1` is ingested, and its tables' `sql_table`s are qualified exactly as a plain persisted schema's are (`"sales.v1".orders`, as `analytics` gives `analytics.orders`)
+
+#### Scenario: A dotted default schema on Snowflake
+- **WHEN** a Snowflake datasource's `schema_name` is `"sales.v1"`
+- **THEN** the connection's default schema is `sales.v1`, and a query on a model whose `sql_table` is bare reads that schema's table
+
+#### Scenario: A catalog-qualified spelling on Presto
+- **WHEN** a Presto datasource connecting to catalog `memory`, by typed fields or by a `connection_string` alone, is ingested with `schemas=['memory."sales.v1"']`
+- **THEN** schema `sales.v1` is ingested without a warning, as the same request spelled `'"sales.v1"'` is
