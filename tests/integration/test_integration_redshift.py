@@ -42,7 +42,7 @@ from slayer.live_schema import ingestion
 from slayer.live_schema.ingestion import ingest_datasource_idempotent
 from slayer.live_schema.schema_drift import IdempotentIngestResult, validate_datasource
 from slayer.sql.dialects import RedshiftDialect
-from slayer.sql.dialects.reflection import TableLocation
+from slayer.sql.dialects.reflection import SchemaLocation, TableLocation
 from slayer.storage.yaml_storage import YAMLStorage
 from tests import _dev2530_fixtures as dev2530
 from tests._array_agg_fixtures import check_array_agg
@@ -984,6 +984,25 @@ def test_the_timeout_aborts_and_the_connection_stays_usable(rs_schema: str, driv
         engine_factory.invalidate_engine(rs_datasource)
     assert "cancel" in str(raised.value).lower(), raised.value
     assert after == before
+
+
+@pytest.mark.parametrize("driver", DRIVERS)
+def test_a_schema_lists_each_object_by_its_kind(rs_seed: Callable[[list[str]], None], rs_schema: str,
+                                                driver: str) -> None:
+    """Spec: database/client-contract › Schemas cross the client contract as locations."""
+    rs_seed(["CREATE TABLE IF NOT EXISTS kinds_t (id INTEGER)",
+             "CREATE OR REPLACE VIEW kinds_v AS SELECT id FROM kinds_t",
+             "DROP MATERIALIZED VIEW IF EXISTS kinds_m", "CREATE MATERIALIZED VIEW kinds_m AS SELECT id FROM kinds_t"])
+    ds = _datasource(rs_schema, form=driver, name=f"rs_kinds_{driver}")
+    sql_client = SlayerSQLClient(datasource=ds)
+    try:
+        objects = run_sync(sql_client.list_schema_objects(SchemaLocation(name=rs_schema)))
+    finally:
+        sql_client.close()
+        engine_factory.invalidate_engine(ds)
+    kinds = {kind: {str(n) for n in getattr(objects, kind)} & {"kinds_t", "kinds_v", "kinds_m"}
+             for kind in ("tables", "views", "materialized_views")}
+    assert kinds == {"tables": {"kinds_t"}, "views": {"kinds_v"}, "materialized_views": {"kinds_m"}}
 
 
 @pytest.mark.parametrize("driver", DRIVERS)

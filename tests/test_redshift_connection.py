@@ -266,6 +266,20 @@ def test_the_session_is_read_only_before_any_other_statement(monkeypatch: pytest
     assert _READ_ONLY.match(server.after_connect()[0]), server.log
 
 
+@pytest.mark.parametrize(("schema_name", "statement"), [
+    ("shop", 'SET search_path = "shop"'), ('"sales.v1"', 'SET search_path = "sales.v1"'),
+])
+def test_schema_name_is_the_sessions_search_path(monkeypatch: pytest.MonkeyPatch, schema_name: str,
+                                                 statement: str) -> None:
+    """Spec: models/table-names › A typed or persisted schema spelling reads with SLayer's identifier rule."""
+    server = fake.install(monkeypatch)
+    _run(SlayerSQLClient(datasource=raw(schema_name=schema_name)), 120)
+    session = server.after_connect()
+    assert _READ_ONLY.match(session[0]), server.log
+    assert session.count(statement) == 1, server.log
+    assert not {ROLLBACK, COMMIT} & set(server.log)
+
+
 def test_the_timeout_is_set_once_and_each_warm_statement_costs_one_request(monkeypatch: pytest.MonkeyPatch) -> None:
     server = fake.install(monkeypatch)
     _run(SlayerSQLClient(datasource=raw()), 120, 120, 120)

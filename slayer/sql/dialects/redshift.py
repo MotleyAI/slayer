@@ -27,10 +27,23 @@ from slayer.sql.dialects.base import (
     TransactionMode,
     set_statement,
 )
-from slayer.sql.dialects.connection import require, unverified_tls, url_flag, url_option
+from slayer.sql.dialects.connection import refusal, require, unverified_tls, url_flag, url_option
 from slayer.sql.dialects.drivers import refuse_unsupported_driver
 from slayer.sql.dialects.postgres import PG_SYSTEM_SCHEMA_PREFIXES, PG_SYSTEM_SCHEMAS, describe_pg_cursor_column
-from slayer.sql.dialects.reflection import ResultColumnType
+from slayer.sql.dialects.schema_names import persisted_schema_location
+from slayer.sql.dialects.reflection import (
+    CatalogConnection,
+    ObjectListing,
+    ResultColumnType,
+    SchemaLocation,
+    all_of,
+    call,
+    col,
+    eq_literal,
+    fetch,
+    inspector_object_names,
+    relation,
+)
 
 if TYPE_CHECKING:
     from slayer.core.models import DatasourceConfig
@@ -103,6 +116,27 @@ class RedshiftDialect(SqlDialect):
         """Redshift (Postgres 8.0.2 fork) has no ``IS NOT DISTINCT FROM`` — emit the expanded two-valued form."""
         return self._expanded_null_safe_eq(left, right)
 
+    def reflect_schema_objects(
+        self, *, connection: CatalogConnection | None, inspector: Any, location: SchemaLocation | None,
+    ) -> ObjectListing:
+        """Materialized views from ``svv_mv_info``: Redshift lists them as views, and has no ``relpersistence``.
+        The current names are read first: leader-node functions cannot share a query with that view, whose names are
+        blank-padded ``CHAR``."""
+        schema = self.inspector_schema(location)
+        [(current_schema, database)] = fetch(
+            connection, exp.select(call("CURRENT_SCHEMA"), call("CURRENT_DATABASE")), dialect=self.sqlglot_name)
+        query = (exp.select(call("RTRIM", col("name"))).from_(relation("svv_mv_info"))
+                 .where(all_of([eq_literal(col("schema_name"), location.name if location else current_schema),
+                                eq_literal(col("database_name"), database)]))
+                 .order_by(col("name")))
+        materialized = [name for (name,) in fetch(connection, query, dialect=self.sqlglot_name)]
+        views = inspector_object_names(inspector, accessor="get_view_names", schema=schema)
+        return ObjectListing(
+            tables=list(inspector.get_table_names(schema=schema) or []),
+            views=[v for v in views if v not in materialized],
+            materialized_views=materialized,
+        )
+
     # --- connection ---------------------------------------------------------------------------------------------
 
     def check_connection_fields(self, datasource: DatasourceConfig) -> list[str]:
@@ -166,6 +200,24 @@ class RedshiftDialect(SqlDialect):
         if type(dbapi_connection).__module__.partition(".")[0] != _PSYCOPG2:
             dbapi_connection.autocommit = True
             _run(dbapi_connection, _READ_ONLY_STATEMENT)
+
+    def apply_session_overrides(self, dbapi_connection: Any, datasource: DatasourceConfig) -> None:
+        """``schema_name`` as the session's ``search_path``, set in autocommit so no transaction stays open."""
+        location = persisted_schema_location(datasource.schema_name, dialect=self, catalog=None)
+        if location is None:
+            return
+        statement = exp.Set(expressions=[exp.SetItem(this=exp.EQ(
+            this=exp.var("search_path"), expression=exp.to_identifier(str(location.name), quoted=True)))])
+        prior = dbapi_connection.autocommit
+        dbapi_connection.autocommit = True
+        try:
+            _run(dbapi_connection, statement.sql(dialect=self.sqlglot_name))
+        except Exception as exc:
+            raise refusal(
+                datasource, "schema_name", reason=f"schema_name could not be made the search_path: {exc}",
+            ) from exc
+        finally:
+            dbapi_connection.autocommit = prior
 
     def autocommit_in_force(self, dbapi_connection: Any) -> bool:
         return bool(getattr(dbapi_connection, "autocommit", False))
