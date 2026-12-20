@@ -10,6 +10,7 @@ from sqlglot import exp
 from sqlglot.dialects.dialect import Dialect
 from sqlglot.generator import _DISPATCH_CACHE, Generator
 
+from slayer.core.minting import mint
 from slayer.sql.dialects.athena import AthenaDialect
 from slayer.sql.dialects.base import SqlDialect
 from slayer.sql.dialects.bigquery import BigqueryDialect
@@ -172,8 +173,10 @@ def _reading_dual(select_sql: _SelectSql) -> _SelectSql:
     @functools.wraps(select_sql)
     def wrapper(self: Generator, expression: exp.Select) -> str:
         if expression.args.get("from_") is None:
-            # Not bare dual: its DUMMY column would capture an unqualified outer `dummy`.
-            expression = expression.from_(exp.select("1").from_("dual").subquery())
+            # Not bare dual (DUMMY) nor an unaliased `1` ("1"): either would capture an outer reference of that name.
+            column = mint("one", taken={i.name for i in expression.root().find_all(exp.Identifier)})
+            one_row = exp.select(exp.alias_("1", column, quoted=True)).from_("dual").subquery()
+            expression = expression.from_(one_row)
         return select_sql(self, expression)
 
     setattr(wrapper, _FROM_DUAL_ATTR, True)

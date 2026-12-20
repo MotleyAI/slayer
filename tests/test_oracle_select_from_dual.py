@@ -15,7 +15,7 @@ from slayer.sql.dialects import SQLGLOT_NAMES, OracleDialect, PostgresDialect
 from tests._dev2101_fixtures import emit
 
 #: Statement → its Oracle rendering.
-_ONE_ROW = "(SELECT 1 FROM dual)"
+_ONE_ROW = '(SELECT 1 AS "__slayer_one" FROM dual)'
 _FROMLESS = {
     "SELECT 1 AS x": f"SELECT 1 AS x FROM {_ONE_ROW}",
     "WITH a AS (SELECT 1 AS p) SELECT a.p FROM a": f"WITH a AS (SELECT 1 AS p FROM {_ONE_ROW}) SELECT a.p FROM a",
@@ -65,13 +65,20 @@ def test_installing_twice_wraps_once() -> None:
     assert sqlglot.parse_one("SELECT 1").sql(dialect="oracle") == f"SELECT 1 FROM {_ONE_ROW}"
 
 
-def test_an_outer_column_stays_unbound_inside_the_subquery() -> None:
-    sql = sqlglot.parse_one("SELECT (SELECT dummy) AS r FROM t").sql(dialect="oracle")
-    assert sql == f"SELECT (SELECT dummy FROM {_ONE_ROW}) AS r FROM t"
-    (inner,) = [s for s in sqlglot.parse_one(sql, dialect="oracle").find_all(exp.Select) if "dummy" in s.named_selects]
+@pytest.mark.parametrize("outer", ["dummy", '"1"'])
+def test_an_outer_column_stays_unbound_inside_the_subquery(outer: str) -> None:
+    sql = sqlglot.parse_one(f"SELECT (SELECT {outer}) AS r FROM t", dialect="oracle").sql(dialect="oracle")
+    assert sql == f"SELECT (SELECT {outer} FROM {_ONE_ROW}) AS r FROM t"
+    name = exp.to_identifier(outer.strip('"')).name
+    (inner,) = [s for s in sqlglot.parse_one(sql, dialect="oracle").find_all(exp.Select) if name in s.named_selects]
     source = inner.args["from_"].this
     assert isinstance(source, exp.Subquery), sql
-    assert "dummy" not in {n.lower() for n in source.this.named_selects}, sql
+    assert name.casefold() not in {n.casefold() for n in source.this.named_selects}, sql
+
+
+def test_the_one_row_column_avoids_the_statements_names() -> None:
+    sql = sqlglot.parse_one('SELECT 1 AS "__slayer_one"', dialect="oracle").sql(dialect="oracle")
+    assert sql == 'SELECT 1 AS "__slayer_one" FROM (SELECT 1 AS "__slayer_one_1" FROM dual)'
 
 
 def test_installing_after_an_oracle_render_still_reads_dual() -> None:

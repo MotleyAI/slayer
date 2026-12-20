@@ -67,3 +67,8 @@
   `FROM (SELECT 1 FROM dual)`, not a bare `FROM dual`. Align 2.7's expected strings and placeholder assertion; add a
   render-level test that `SELECT (SELECT dummy) AS r FROM t` keeps `dummy` unbound inside the subquery, and an Oracle
   integration test that it returns the enclosing query's `dummy` on 23 and 21 XE. Verify they fail before the change.
+- [x] 2.9 The one-row column is minted (design Decision 17, system P16, found at pr-review): the source reads
+  `FROM (SELECT 1 AS "__slayer_one" FROM dual)`, its column minted against every name in the statement. Align the
+  expected strings; add render-level tests that a quoted outer `"1"` stays unbound inside the subquery and that a
+  statement holding `__slayer_one` gets `__slayer_one_1`, and a quoted-`"1"` case in the Oracle integration test on 23
+  and 21 XE. Verify they fail before the change.
