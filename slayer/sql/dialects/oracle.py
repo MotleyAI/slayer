@@ -199,8 +199,8 @@ def _iso_moment(text: Expression) -> Expression:
         absent = exp.LT(this=exp.Length(this=text.copy()), expression=lit(start))
         return exp.Or(this=absent, expression=between(part(start, 2), 0, high - 1))
 
-    first_day = exp.StrToTime(this=exp.DPipe(this=exp.Substring(this=text.copy(), start=lit(1), length=lit(7)),
-                                             expression=lit("-01")), format=lit("%Y-%m-%d"))
+    first_day = exp.DateStrToDate(this=exp.DPipe(this=exp.Substring(this=text.copy(), start=lit(1), length=lit(7)),
+                                                 expression=lit("-01")))
     last_day = exp.Extract(this=exp.var("DAY"), expression=anon("LAST_DAY", first_day))
     calendar = exp.and_(between(part(1, 4), 1, 9999), between(part(6, 2), 1, 12))
     day_and_clock = exp.and_(between(part(9, 2), 1, last_day), clock(12, 24), clock(15, 60), clock(18, 60))
