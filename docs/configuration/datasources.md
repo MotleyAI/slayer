@@ -64,6 +64,7 @@ These databases are verified by integration tests and runnable Docker examples. 
 | `mssql` / `sqlserver` / `tsql` | `motley-slayer[sqlserver]` (plus the system ODBC Driver 18) | `mssql+pyodbc://user:pass@host:1433/db?driver=ODBC+Driver+18+for+SQL+Server` |
 | `bigquery` | `motley-slayer[bigquery]` | `bigquery://project/dataset` |
 | `trino` | `motley-slayer[trino]` | `trino://user@host:8080/catalog/schema` |
+| `oracle` | `motley-slayer[oracle]` (oracledb, thin mode: no Oracle client) | `oracle+oracledb://user:pass@host:1521/?service_name=svc` (typed fields: see [Oracle](#tier-2-connections)) |
 
 A `connection_string` naming no driver (`postgresql://`, `mysql://`) uses the type's default driver (psycopg for Postgres, pymysql for MySQL/MariaDB); name one explicitly to use another.
 SLayer runs every statement and metadata read on the driver your `connection_string` names, and the extras install only the default driver, so install any other (psycopg2, asyncpg, aiomysql) yourself.
@@ -78,13 +79,12 @@ with `database: ":memory:"` is; it creates no file.
 
 #### Tier 2 with an install extra
 
-SQL generation is covered by unit tests; Oracle, Presto, Spark and MotherDuck also have a connection smoke test
+SQL generation is covered by unit tests; Presto, Spark and MotherDuck also have a connection smoke test
 against a live server. Each connects from typed fields (see [Tier-2 connections](#tier-2-connections)) or a `connection_string`.
 
 | Type | Install Extra | Connection String |
 |------|---------------|-------------------|
 | `databricks` | `motley-slayer[databricks]` (databricks-sqlalchemy, databricks-sdk) | `databricks://token:dapi…@adb-123.azuredatabricks.net?http_path=/sql/1.0/warehouses/abc&catalog=main&schema=sales` |
-| `oracle` | `motley-slayer[oracle]` (oracledb, thin mode: no Oracle client) | `oracle+oracledb://user:pass@host:1521/?service_name=svc` |
 | `athena` | `motley-slayer[athena]` (PyAthena) | `awsathena+rest://KEY_ID:SECRET@athena.eu-west-1.amazonaws.com:443/schema?s3_staging_dir=s3%3A%2F%2Fbucket%2F` |
 | `presto` | `motley-slayer[presto]` (PyHive) | `presto://user@host:8080/catalog/schema` |
 | `spark` | `motley-slayer[spark]` (impyla) | `impala://host:10000/database` |
@@ -212,7 +212,7 @@ client_secret: ${DATABRICKS_CLIENT_SECRET}
 ```
 
 **Oracle** reads `host`, `username`, `password` and exactly one of `service_name` and `sid` (required), `port`,
-`schema_name`, `tls` and `ca_certificate`. It needs no Oracle client library and Oracle Database 12.1 or later. Every
+`schema_name`, `tls` and `ca_certificate`. It needs no Oracle client library; the live suite runs on 18c, 21c and 23ai, and earlier releases from 12.1 connect, untested. Every
 connection is read-only (see [Read-only connections](../database-support.md#read-only-connections)).
 
 `schema_name` becomes the current schema of every connection, so unqualified names resolve there and an ingestion

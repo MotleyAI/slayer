@@ -212,13 +212,21 @@ def _iso_moment(text: Expression) -> Expression:
     return exp.EQ(this=case((shape, case((calendar, case((day_and_clock, lit(1)))))), default=lit(0)), expression=lit(1))
 
 
+def _sign(value: Expression) -> Expression:
+    """-1, 0 or 1 by comparison: a ``BINARY_DOUBLE``'s ``SIGN`` is 1 for 0, and garbage on 18c beside a
+    ``JSON_VALUE`` in the same statement."""
+    return case((exp.GT(this=value.copy(), expression=lit(0)), lit(1)),
+                (exp.LT(this=value.copy(), expression=lit(0)), lit(-1)),
+                (exp.EQ(this=value.copy(), expression=lit(0)), lit(0)))
+
+
 def _half_away(value: Expression) -> Expression:
     """``value`` rounded half away from zero in its own type, exactly for a double and a ``NUMBER`` alike."""
     magnitude = exp.Abs(this=value.copy())
     whole = exp.Floor(this=magnitude.copy())
     step = case((exp.GTE(this=exp.Sub(this=magnitude.copy(), expression=whole.copy()), expression=exp.Literal.number("0.5")),
                  lit(1)), default=lit(0))
-    return exp.Mul(this=exp.Sign(this=value.copy()), expression=exp.Paren(this=exp.Add(this=whole, expression=step)))
+    return exp.Mul(this=_sign(value), expression=exp.Paren(this=exp.Add(this=whole, expression=step)))
 
 
 #: 2^32: an integral double splits exactly into whole multiples of it and a remainder below it.
@@ -652,11 +660,7 @@ class OracleDialect(SqlDialect):
         ``sign`` of a double zero is 0 (author SQL keeps Oracle's own)."""
         def _fix(node: Expression) -> Expression:
             if isinstance(node, exp.Sign):
-                # A BINARY_DOUBLE's SIGN is its sign bit: 1 for 0.
-                x = node.this
-                return case((exp.GT(this=x.copy(), expression=lit(0)), lit(1)),
-                            (exp.LT(this=x.copy(), expression=lit(0)), lit(-1)),
-                            (exp.EQ(this=x.copy(), expression=lit(0)), lit(0)))
+                return _sign(node.this)
             if not isinstance(node, exp.Concat):
                 return node
             parts = [e.copy() for e in node.expressions]
@@ -840,7 +844,8 @@ class OracleDialect(SqlDialect):
         ``NUMBER`` the maximum double overflows)."""
         if not floating:
             return None
-        return _doubles(self.exact_tie_round(value, digits), keep=(value, digits))
+        rounded = _doubles(self.exact_tie_round(value, digits), keep=(value, digits))
+        return rounded.transform(lambda n: _sign(n.this) if isinstance(n, exp.Sign) else n)
 
     def text_repeat(self, value: Expression, count: Expression) -> Expression:
         """Each ``x`` of ``count`` ASCII ``x``s as ``value``: ``RPAD`` counts display width (an emoji is two)."""
@@ -901,7 +906,7 @@ class OracleDialect(SqlDialect):
     def cube_root(self, value: Expression) -> Expression:
         """``POWER`` of a negative base fails (ORA-01428): the root of the magnitude, signed."""
         root = exp.Pow(this=exp.Abs(this=value.copy()), expression=exp.Div(this=lit(1), expression=lit(3)))
-        return exp.Mul(this=exp.Sign(this=value.copy()), expression=root)
+        return exp.Mul(this=_sign(value), expression=root)
 
     def build_regexp_like(self, value: Expression, pattern: RegexPattern, case_insensitive: bool) -> Expression:
         return exp.RegexpLike(this=value.copy(), expression=self.regex_text(pattern), flag=_regex_flags(case_insensitive))
@@ -932,9 +937,22 @@ class OracleDialect(SqlDialect):
         found = anon("JSON_VALUE", value, lit(json_path_text(steps)))
         return case((exp.and_(*checks), found)) if checks else found
 
+    def json_fraction(self, value: Expression, path: JsonPath, native: bool) -> Optional[Expression]:
+        """A JSON number (``type()`` tells it from a string) as a ``BINARY_DOUBLE``."""
+        kind = anon("JSON_VALUE", value, lit(f"{json_path_text(path.steps)}.type()"))
+        number = exp.Cast(this=self.build_json_value(value, path, native), to=_BINARY_DOUBLE.copy())
+        return case((exp.EQ(this=kind, expression=lit("number")), number))
+
     # Aggregates and windows (queries/window-functions)
 
     windowed_holistic: ClassVar[frozenset[str]] = frozenset({"count_distinct", "median", "percentile_cont"})
+
+    def build_percentile_approx(
+        self, *, p: Expression, col_expr: Expression, input_type: Optional[DataType] = None,
+    ) -> Expression:
+        """``APPROX_PERCENTILE(p) WITHIN GROUP (ORDER BY x)`` (12.2 and later)."""
+        return exp.WithinGroup(this=anon("APPROX_PERCENTILE", p),
+                               expression=exp.Order(expressions=[exp.Ordered(this=col_expr.copy())]))
 
     def build_stat_agg_1arg(self, agg_name: StatAgg1Name, col_expr: Expression) -> Expression:
         """Oracle's own names: its ``VARIANCE`` / ``STDDEV`` are 0 over one row, not NULL."""

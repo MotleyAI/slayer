@@ -282,3 +282,30 @@ async def test_a_list_construct_is_refused_at_plan_time(name: str) -> None:
     message = str(info.value)
     assert "Oracle" in message and mentions in message, message
 
+
+
+# --------------------------------------------------------------------------- #
+# No SIGN of a double in SLayer's own SQL (18c returns garbage beside a JSON_VALUE)
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("expression", ["round(lib.x)", "round(lib.x, 2)", "TRY_CAST(lib.x AS INT)", "cbrt(lib.x)",
+                                        "sign(lib.x)"])
+async def test_no_sign_of_a_double_is_emitted(expression: str) -> None:
+    tree = await _tree(expression)
+    assert not list(tree.find_all(exp.Sign)) and not calls(tree, "SIGN"), tree.sql(dialect="oracle")
+
+
+async def test_an_authors_sign_is_oracles_own() -> None:
+    query = SlayerQuery.model_validate({"population": "lib", "dimensions": [
+        {"field": "lib.id"}, {"field": "lib.x", "alias": "v"}]})
+    assert "SIGN" not in (await emit_lib(query, dialect="oracle")).upper()
+
+
+def test_percentile_approx_is_oracles_own() -> None:
+    node = get_dialect("oracle").build_percentile_approx(p=exp.Literal.number("0.5"), col_expr=exp.column("x"))
+    assert node.sql(dialect="oracle") == "APPROX_PERCENTILE(0.5) WITHIN GROUP (ORDER BY x)"
+
+
+async def test_a_fractional_json_number_reads_into_an_integer() -> None:
+    tree = await _tree("TRY_CAST(json_value(lib.payload, '$.a') AS INT)")
+    types = [lit.name for f in calls(tree, "JSON_VALUE") for lit in f.find_all(exp.Literal) if lit.is_string]
+    assert "$.a.type()" in types, tree.sql(dialect="oracle")
