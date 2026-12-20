@@ -271,6 +271,8 @@ TYPES: dict[str, dict[Kind, str]] = {
              "TIMESTAMP": "DATETIME2(0)", "DECIMAL": "DECIMAL(18,4)"},
     "trino": {"INT": "INTEGER", "DOUBLE": "DOUBLE", "TEXT": "VARCHAR", "BOOLEAN": "BOOLEAN", "DATE": "DATE",
               "TIMESTAMP": "TIMESTAMP(0)", "DECIMAL": "DECIMAL(18,4)"},
+    "presto": {"INT": "INTEGER", "DOUBLE": "DOUBLE", "TEXT": "VARCHAR", "BOOLEAN": "BOOLEAN", "DATE": "DATE",
+               "TIMESTAMP": "TIMESTAMP", "DECIMAL": "DECIMAL(18,4)"},
     "snowflake": {"INT": "INTEGER", "DOUBLE": "DOUBLE", "TEXT": "VARCHAR", "BOOLEAN": "BOOLEAN", "DATE": "DATE",
                   "TIMESTAMP": "TIMESTAMP_NTZ", "DECIMAL": "NUMBER(18,4)"},
     "bigquery": {"INT": "INT64", "DOUBLE": "FLOAT64", "TEXT": "STRING", "BOOLEAN": "BOOL", "DATE": "DATE",
@@ -354,7 +356,7 @@ def schema_statements(placement: Placement, name: str) -> list[str]:
         return []
     if placement.engine in ("mysql", "mariadb", "clickhouse"):
         return [f"CREATE DATABASE {ident}"]
-    if placement.engine == "trino":
+    if placement.engine in ("trino", "presto"):
         return [f"CREATE SCHEMA memory.{ident}"]
     return [f"CREATE SCHEMA {ident}"]
 

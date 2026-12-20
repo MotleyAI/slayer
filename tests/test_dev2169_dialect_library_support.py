@@ -55,7 +55,7 @@ EXPECTED: dict[str, frozenset[str]] = {
 }
 #: Types that generate another type's SQL: they stay only in the coverage checks.
 SHARED_SQL = ("athena", "motherduck")
-DS_TYPES = (*TIER1, *TIER2, *PRESTO, "motherduck")
+DS_TYPES = (*TIER1, *TIER2, *(t for t in PRESTO if t not in TIER1), "motherduck")
 NO_LIST = ("sqlite", "mysql", "mariadb", "tsql", *TIER2)
 NATIVE_LIST = ("postgres", "duckdb", "clickhouse", "trino", "snowflake", "bigquery", "redshift", *PRESTO)
 ENGINE_TYPES = tuple(t for t in DS_TYPES if t not in SHARED_SQL)

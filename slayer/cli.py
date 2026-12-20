@@ -27,10 +27,17 @@ from slayer import otel
 from slayer.async_utils import run_sync
 from slayer.api.query_runner import run_statement
 from slayer.core.enums import Conformance, ResultBinding
-from slayer.core.deprecation import DeprecatedInputFutureWarning, deprecated_input, deprecations_on_one_line, unshown
+from slayer.core.deprecation import (
+    DeprecatedInputFutureWarning,
+    deprecated_input,
+    deprecations_ignored,
+    deprecations_on_one_line,
+    unshown,
+)
 from slayer.core.document_text import parse_document_text
 from slayer.core.errors import OssieQueryError, SlayerError
-from slayer.core.models import DatasourceConfig, SlayerDataset
+from slayer.core.markdown import link_targets
+from slayer.core.models import DatasourceConfig, SlayerDataset, refuse_document_index_input
 from slayer.core.format import encode_json, read_parameters
 from slayer.core.ossie_conformance import NATIVE_OSSIE, STATEMENT_OSSIE
 from slayer.core.recommend import render_recommendation_markdown
@@ -1359,7 +1366,8 @@ examples:
     memory_save_parser.add_argument(
         "--entities",
         default=None,
-        help="Comma-separated list of entity references (e.g. mydb.orders.amount).",
+        help="Comma-separated list of entity references (e.g. mydb.orders.amount); optional when the learning "
+             "links an entity with a markdown link.",
     )
     memory_save_parser.add_argument(
         "--query",
@@ -1912,17 +1920,18 @@ def _datasource_types(values: list[str]) -> dict[str, str]:
 def _run_storage_upgrade(args) -> None:
     """Store every in-scope document in the current format; exit 1 when one is left behind."""
     datasource_types = _datasource_types(args.datasource_types)
-    inner = _resolve_storage(args)
-    engine = SlayerQueryEngine(storage=inner)
-    try:
-        retired = engine.run_sync(stored_help_rows(inner))
-        report = engine.run_sync(upgrade_store(
-            inner, data_source=args.data_source, dry_run=bool(args.dry_run), datasource_types=datasource_types,
-            client_source=engine.client_for, retired_memories=retired, memory_links=help_links(),
-            retired_reason="a help topic seeded by an earlier version; help is served from the help catalog",
-        ))
-    finally:
-        engine.close()
+    with deprecations_ignored():  # opening the store performs its pre-2.0 moves
+        inner = _resolve_storage(args)
+        engine = SlayerQueryEngine(storage=inner)
+        try:
+            retired = engine.run_sync(stored_help_rows(inner))
+            report = engine.run_sync(upgrade_store(
+                inner, data_source=args.data_source, dry_run=bool(args.dry_run), datasource_types=datasource_types,
+                client_source=engine.client_for, retired_memories=retired, memory_links=help_links(),
+                retired_reason="a help topic seeded by an earlier version; help is served from the help catalog",
+            ))
+        finally:
+            engine.close()
     for outcome in report.outcomes:
         print(outcome.line())
     if not report.complete:
@@ -2974,7 +2983,7 @@ def _datasets_show(storage: StorageBackend, args) -> None:
 def _datasets_create(storage, args) -> None:
     with open(args.file) as f:
         data = yaml.safe_load(f)
-    dataset = SlayerDataset.model_validate(data)
+    dataset = refuse_document_index_input(SlayerDataset.model_validate(data))
     # Route through engine.save_model so query-backed datasets get cache
     # populated (and user-supplied cache fields are rejected).
     engine = SlayerQueryEngine(storage=storage)
@@ -3475,15 +3484,15 @@ def _load_query_arg(value):
 
 
 def _run_memory_save(args, service):
-    if not args.entities and not args.query:
-        _fail("--entities or --query must be supplied (one or the other).")
+    if not args.entities and not args.query and not link_targets(args.learning):
+        _fail("--entities or --query must be supplied (one or the other), unless the learning links an entity.")
     if args.entities and args.query:
         _fail("--entities and --query are mutually exclusive.")
-    linked = (
-        [e.strip() for e in args.entities.split(",") if e.strip()]
-        if args.entities
-        else _load_query_arg(args.query)
-    )
+    linked = None
+    if args.entities:
+        linked = [e.strip() for e in args.entities.split(",") if e.strip()]
+    elif args.query:
+        linked = _load_query_arg(args.query)
     response = run_sync(
         service.save_memory(
             learning=args.learning,
@@ -3495,6 +3504,8 @@ def _run_memory_save(args, service):
     print(f"Saved memory {response.memory_id}.")
     if response.resolved_entities:
         print("Resolved entities: " + ", ".join(response.resolved_entities))
+    for rewrite in response.rewritten_links:
+        print(f"Link {rewrite.given} stored as {rewrite.canonical}.")
     for warning in unshown(response.warnings):
         print(f"Warning: {warning}")
 

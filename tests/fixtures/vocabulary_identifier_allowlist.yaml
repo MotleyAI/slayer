@@ -582,7 +582,10 @@ carve_outs:
   - {name: column_name, file: slayer/sql/dialects/_ordered_set_split.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: column, file: slayer/sql/dialects/_ordered_set_split.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: columns, file: slayer/sql/dialects/_ordered_set_split.py, reason: "SQL column in a SQL AST, statement or wire surface"}
+  - {name: column, file: slayer/sql/dialects/_presto_cells.py, reason: "physical database or result-set column"}
   - {name: describe_cursor_column, file: slayer/sql/dialects/redshift.py, reason: "physical database or result-set column"}
+  - {name: column_comments_query, file: slayer/sql/dialects/athena.py, reason: "physical database or result-set column"}
+  - {name: columns_from_inspector, file: slayer/sql/dialects/athena.py, reason: "physical database or result-set column"}
   - {name: _column_comments, file: slayer/sql/dialects/base.py, reason: "physical database or result-set column"}
   - {name: column, file: slayer/sql/dialects/base.py, reason: "physical database or result-set column"}
   - {name: column_comments_query, file: slayer/sql/dialects/base.py, reason: "physical database or result-set column"}
@@ -625,6 +628,9 @@ carve_outs:
   - {name: column_comments_query, file: slayer/sql/dialects/postgres.py, reason: "physical database or result-set column"}
   - {name: describe_cursor_column, file: slayer/sql/dialects/postgres.py, reason: "physical database or result-set column"}
   - {name: describe_pg_cursor_column, file: slayer/sql/dialects/postgres.py, reason: "physical database or result-set column"}
+  - {name: column_comments_query, file: slayer/sql/dialects/presto.py, reason: "physical database or result-set column"}
+  - {name: columns, file: slayer/sql/dialects/presto.py, reason: "physical database or result-set column"}
+  - {name: columns_from_inspector, file: slayer/sql/dialects/presto.py, reason: "physical database or result-set column"}
   - {name: ReflectedColumn, file: slayer/sql/dialects/reflection.py, reason: "physical database or result-set column"}
   - {name: ResultColumnType, file: slayer/sql/dialects/reflection.py, reason: "physical database or result-set column"}
   - {name: column_from_sa_type, file: slayer/sql/dialects/reflection.py, reason: "physical database or result-set column"}

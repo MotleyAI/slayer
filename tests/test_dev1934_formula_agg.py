@@ -135,7 +135,7 @@ def _seed(db_path: str) -> None:
 
 _CAST = {
     "postgres": "DOUBLEPRECISION", "sqlite": "REAL", "duckdb": "DOUBLE", "mysql": "DOUBLE", "mariadb": "DOUBLE",
-    "clickhouse": "Nullable(Float64)", "tsql": "FLOAT", "trino": "DOUBLE", "snowflake": "DOUBLE", "bigquery": "FLOAT64",
+    "clickhouse": "Nullable(Float64)", "tsql": "FLOAT", "trino": "DOUBLE", "presto": "DOUBLE", "snowflake": "DOUBLE", "bigquery": "FLOAT64",
     "redshift": "DOUBLEPRECISION",
 }
 

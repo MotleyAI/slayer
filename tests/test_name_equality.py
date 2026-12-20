@@ -99,7 +99,7 @@ class TestBigQueryDatasets:
 _DIALECTS = {type(d).__name__: d for d in (
     *(get_dialect(name) for name in SQLGLOT_NAMES), dialect_for_ds_type("mariadb"), dialect_for_ds_type("athena"),
 )}
-_STATIC = {"SqliteDialect": ALL_ASCII, "DuckdbDialect": ALL_ASCII, "TrinoDialect": ALL_LOWER, "SparkDialect": SPARK}
+_STATIC = {"SqliteDialect": ALL_ASCII, "DuckdbDialect": ALL_ASCII, "TrinoDialect": ALL_LOWER, "PrestoDialect": ALL_LOWER, "SparkDialect": SPARK}
 
 
 @pytest.mark.parametrize("dialect_name", sorted(_DIALECTS))

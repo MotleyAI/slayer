@@ -16,6 +16,7 @@ import pytest
 from slayer.core.errors import StoredDocumentLoadError
 from slayer.core.models import DatasourceConfig, SlayerDataset
 from slayer.core.query import SlayerQuery
+from slayer.core.warnings import SlayerStoredUpgradeNeededWarning
 from slayer.database import engine_factory
 from slayer.engine.query_engine import SlayerResponse
 from slayer.storage.base import StorageBackend
@@ -104,7 +105,8 @@ async def load(storage: StorageBackend, name: str) -> tuple[SlayerDataset, list[
 
 
 def future_warnings(caught: list[warnings.WarningMessage]) -> list[str]:
-    return [str(w.message) for w in caught if issubclass(w.category, FutureWarning)]
+    return [str(w.message) for w in caught if issubclass(w.category, FutureWarning)
+        and not isinstance(w.message, SlayerStoredUpgradeNeededWarning)]
 
 
 def stages_of(dataset: SlayerDataset) -> list[SlayerQuery]:

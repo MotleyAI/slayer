@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from slayer.core.markdown import markdown_sections
 from slayer.help import HelpCatalog, HelpTopic, builtin_catalog
 from slayer.search import help_embeddings
 from slayer.search.service import SearchService
@@ -28,6 +29,8 @@ OVERRIDE_MARK = "OVERRIDEMARK"
 NONSENSE = "qqzzx vvbnm"
 ALIGNED, OTHER, ORTHOGONAL = [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]
 TOPIC_NEEDLES = [t.description for t in CATALOG.topics]
+#: Help topics are embedded one section at a time.
+HELP_SECTIONS = sum(len(markdown_sections(t.body)) for t in CATALOG.topics)
 
 
 def _vector(text: str) -> list[float]:
@@ -75,7 +78,7 @@ class TestCache:
         storage = YAMLStorage(base_dir=str(tmp_path / "store"))
         assert (await _help_ids(storage))[:1] == ["help:time"]
         [batch] = calls.batches_matching(TOPIC_NEEDLES)
-        assert len(batch) == len(CATALOG.topics)
+        assert len(batch) == HELP_SECTIONS
         assert (cache_home / "slayer").is_dir()
         _new_process()
         calls.batches.clear()
@@ -103,7 +106,7 @@ class TestCache:
         calls = stub_embeddings(monkeypatch, vector_for=lambda t: [1.0, 0.0] if TIME.description in t else [0.0, 1.0],
                                 query_vector=[1.0, 0.0])
         assert (await _help_ids(storage))[:1] == ["help:time"]
-        assert len(calls.texts_matching(TOPIC_NEEDLES)) == len(CATALOG.topics)
+        assert len(calls.texts_matching(TOPIC_NEEDLES)) == HELP_SECTIONS
 
     async def test_another_model_is_embedded_again(self, tmp_path: Path, cache_home: Path,
                                                    monkeypatch: pytest.MonkeyPatch) -> None:
@@ -113,7 +116,7 @@ class TestCache:
         _new_process()
         other = stub_embeddings(monkeypatch, vector_for=_time_aligned, query_vector=ALIGNED, model="other-model")
         await _help_ids(storage)
-        assert len(other.texts_matching(TOPIC_NEEDLES)) == len(CATALOG.topics)
+        assert len(other.texts_matching(TOPIC_NEEDLES)) == HELP_SECTIONS
 
     @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root writes any directory")
     async def test_an_unwritable_cache_directory(self, tmp_path: Path, cache_home: Path,
@@ -126,7 +129,7 @@ class TestCache:
             assert (await _help_ids(storage))[:1] == ["help:time"]
         finally:
             cache_home.chmod(0o700)
-        assert len(calls.texts_matching(TOPIC_NEEDLES)) == len(CATALOG.topics)
+        assert len(calls.texts_matching(TOPIC_NEEDLES)) == HELP_SECTIONS
         assert _files(cache_home) == []
 
     async def test_a_read_only_server_leaves_the_cache_alone(self, tmp_path: Path, cache_home: Path,

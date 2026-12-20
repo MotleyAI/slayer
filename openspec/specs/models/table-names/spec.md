@@ -57,10 +57,10 @@ Every writer of a dataset's `source` (a save, the stored-format upgrade, ingesti
 
 ### Requirement: A typed or persisted schema spelling reads with SLayer's identifier rule
 
-Every schema spelling SLayer reads — the CLI `--schema`, the REST and MCP `schemas`, the persisted `datasource.schema_name` (connection setup included), and a dbt or import scope — SHALL read by SLayer's identifier rule: a single part names a schema of the connection's current catalog; two parts name a catalog and a schema, the catalog having to be one the connection reaches (on DuckDB, any attached catalog; elsewhere, the connection's current catalog). Unquoted spellings this rule cannot read as a reachable schema keep their old reading, deprecated (see `compatibility/legacy-call-forms`). The CLI `--schema` and the MCP `schemas` SHALL split their list only on commas outside quotes, a doubled quote inside quotes standing for one quote and an empty entry being ignored. Every schema spelling SLayer prints — the other-schemas hint, a skipped schema's reason entry, the available-schemas message of an empty ingest — SHALL be the spelling that reads back by this rule as the same schema.
+Every schema spelling SLayer reads — the CLI `--schema`, the REST and MCP `schemas`, the persisted `datasource.schema_name` (connection setup included), and a dbt or import scope — SHALL read by SLayer's identifier rule: a single part names a schema of the connection's current catalog; two parts name a catalog and a schema, the catalog having to be one the connection reaches (on DuckDB, any attached catalog; elsewhere, the connection's current catalog, which on Presto is the catalog its datasource connects to). Unquoted spellings this rule cannot read as a reachable schema keep their old reading, deprecated (see `compatibility/legacy-call-forms`). The CLI `--schema` and the MCP `schemas` SHALL split their list only on commas outside quotes, a doubled quote inside quotes standing for one quote and an empty entry being ignored. Every schema spelling SLayer prints — the other-schemas hint, a skipped schema's reason entry, the available-schemas message of an empty ingest — SHALL be the spelling that reads back by this rule as the same schema.
 
 #### Scenario: A quoted dotted schema is one schema on every database
-- **WHEN** `--schema '"sales.v1"'` is passed on DuckDB, SQLite, Postgres, MySQL, ClickHouse, SQL Server, Trino or Snowflake, and schema `sales.v1` holds a table `orders`
+- **WHEN** `--schema '"sales.v1"'` is passed on DuckDB, SQLite, Postgres, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto or Snowflake, and schema `sales.v1` holds a table `orders`
 - **THEN** that schema's table `orders` is ingested
 
 #### Scenario: A catalog-qualified spelling on DuckDB
@@ -87,9 +87,13 @@ Every schema spelling SLayer reads — the CLI `--schema`, the REST and MCP `sch
 - **WHEN** a Snowflake datasource's `schema_name` is `"sales.v1"`
 - **THEN** the connection's default schema is `sales.v1`, and a query on a model whose `sql_table` is bare reads that schema's table
 
+#### Scenario: A catalog-qualified spelling on Presto
+- **WHEN** a Presto datasource connecting to catalog `memory`, by typed fields or by a `connection_string` alone, is ingested with `schemas=['memory."sales.v1"']`
+- **THEN** schema `sales.v1` is ingested without a warning, as the same request spelled `'"sales.v1"'` is
+
 ### Requirement: A schema whose name holds a dot is ingested, listed and qualified on every database that allows one
 
-On DuckDB, SQLite, Postgres, MySQL, ClickHouse, SQL Server, Trino and Snowflake, a schema whose name holds a dot SHALL be ingested, listed and qualified as one schema: `all_schemas` includes it, a request names it, its tables' `sql_table`s name it as one quoted part, and re-ingesting changes nothing. A user schema whose name holds a dot SHALL NOT be taken for a system schema because of a part of its name (`"temp.x"`, `"information_schema.x"`).
+On DuckDB, SQLite, Postgres, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto and Snowflake, a schema whose name holds a dot SHALL be ingested, listed and qualified as one schema: `all_schemas` includes it, a request names it, its tables' `sql_table`s name it as one quoted part, and re-ingesting changes nothing. A user schema whose name holds a dot SHALL NOT be taken for a system schema because of a part of its name (`"temp.x"`, `"information_schema.x"`).
 
 #### Scenario: All schemas includes a dotted schema
 - **WHEN** a DuckDB database holds schemas `main` and `"sales.v1"`, each with a table, and the datasource is ingested with `all_schemas=True`
@@ -116,7 +120,7 @@ On DuckDB, SQLite, Postgres, MySQL, ClickHouse, SQL Server, Trino and Snowflake,
 - **THEN** that schema's tables are ingested
 
 #### Scenario: Every Tier-1 database that allows a dotted schema
-- **WHEN** schema `sales.v1` holding table `orders` exists on SQLite (an attached database), Postgres, MySQL, ClickHouse, SQL Server, Trino or Snowflake, and the datasource is ingested with `all_schemas=True`, then again with the schema requested by its quoted spelling
+- **WHEN** schema `sales.v1` holding table `orders` exists on SQLite (an attached database), Postgres, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto or Snowflake, and the datasource is ingested with `all_schemas=True`, then again with the schema requested by its quoted spelling
 - **THEN** both ingests produce a model reading `orders` from that schema whose query returns its rows, and a following `validate_datasets` reports no drift for it
 
 ### Requirement: Live names compare by the database's own name equality
@@ -127,7 +131,7 @@ Two live names — a catalog, schema or table name read from a stored `sql_table
 - Snowflake: exact; with `QUOTED_IDENTIFIERS_IGNORE_CASE` on for the connection, every name compared by full case folding
 - SQLite and DuckDB: catalog, schema and table names compared ignoring the case of ASCII letters only
 - MySQL: with `lower_case_table_names` 0, exact; with 1 or 2, database and table names compared after Unicode lower-casing
-- Trino: catalog, schema and table names compared after Unicode lower-casing
+- Trino and Presto: catalog, schema and table names compared after Unicode lower-casing
 - Spark: database and table names compared after Unicode lower-casing
 - SQL Server: database names by the server's collation, schema and table names by the current database's catalog collation (a contained database's own catalog collation, else the database's collation) — by full case folding where the collation ignores case, and ignoring accents where it ignores accents; kana type and width compared exactly
 - BigQuery: exact, except that a dataset created with `is_case_insensitive=TRUE` has its own name and its tables' names compared by full case folding
@@ -177,6 +181,10 @@ Where the database's name equality cannot be read, names SHALL compare exactly. 
 
 #### Scenario: A case-differing stored table name on Spark
 - **WHEN** on Spark a model's `sql_table` is `SLAYER.ORDERS` with the columns of table `orders` in database `slayer`
+- **THEN** `validate_datasets` reports no drift for it, and the table's existence check finds it
+
+#### Scenario: A case-differing stored table name on Presto
+- **WHEN** a Presto catalog holds table `shop.orders` and a model's `sql_table` is `Shop.Orders` with that table's columns
 - **THEN** `validate_datasets` reports no drift for it, and the table's existence check finds it
 
 ### Requirement: A structured source names its table by its parts

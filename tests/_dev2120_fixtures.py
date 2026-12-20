@@ -841,8 +841,8 @@ async def lib_engine(backend: str, *, datasets: Optional[list[SlayerDataset]] = 
 
 _SERVER_DECIMAL = {
     "postgres": "NUMERIC(10,3)", "mysql": "DECIMAL(10,3)", "clickhouse": "Nullable(Decimal(10,3))",
-    "tsql": "DECIMAL(10,3)", "trino": "DECIMAL(10,3)", "snowflake": "NUMBER(10,3)", "bigquery": "NUMERIC",
-    "redshift": "NUMERIC(10,3)",
+    "tsql": "DECIMAL(10,3)", "trino": "DECIMAL(10,3)", "presto": "DECIMAL(10,3)", "snowflake": "NUMBER(10,3)",
+    "bigquery": "NUMERIC", "redshift": "NUMERIC(10,3)",
 }
 SERVER_LIB_TYPES: dict[str, dict[str, str]] = {
     dialect: {**types, "DECIMAL": _SERVER_DECIMAL[dialect]}
@@ -854,7 +854,7 @@ SERVER_LIB_TYPES: dict[str, dict[str, str]] = {
         "bigquery": {"INT": "INT64", "DOUBLE": "FLOAT64", "TEXT": "STRING", "TIMESTAMP": "DATETIME"},
     }.items()
 }
-_TEMPORAL_PREFIX = {"trino": "TIMESTAMP", "bigquery": "DATETIME"}
+_TEMPORAL_PREFIX = {"trino": "TIMESTAMP", "presto": "TIMESTAMP", "bigquery": "DATETIME"}
 _SUFFIX = {"clickhouse": " ENGINE = MergeTree ORDER BY tuple()"}
 
 
@@ -956,7 +956,7 @@ async def _refusal_problem(engine: SlayerQueryEngine, case: Case, *, refusal: st
 # List columns: the ``contractors`` table and its list-function cases
 # --------------------------------------------------------------------------- #
 LIST_FUNCTIONS = frozenset({"contains", "contains_any", "contains_all", "length"})
-NATIVE_LIST_DIALECTS = ("postgres", "duckdb", "clickhouse", "trino", "snowflake", "bigquery", "redshift")
+NATIVE_LIST_DIALECTS = ("postgres", "duckdb", "clickhouse", "trino", "presto", "snowflake", "bigquery", "redshift")
 #: Dialects without native lists → the database name their refusal carries.
 NO_LIST_DATABASES = {"sqlite": "SQLite", "mysql": "MySQL", "mariadb": "MariaDB", "tsql": "SQL Server"}
 
@@ -1160,6 +1160,7 @@ async def emit_contractors(query: SlayerQuery, *, dialect: str, datasets: Option
 _SERVER_LIST_TYPES: dict[str, dict[str, str]] = {
     "postgres": {"INT": "INTEGER", "TEXT": "TEXT", "TEXT[]": "TEXT[]", "INT[]": "INTEGER[]"},
     "trino": {"INT": "INTEGER", "TEXT": "VARCHAR", "TEXT[]": "ARRAY(VARCHAR)", "INT[]": "ARRAY(INTEGER)"},
+    "presto": {"INT": "INTEGER", "TEXT": "VARCHAR", "TEXT[]": "ARRAY(VARCHAR)", "INT[]": "ARRAY(INTEGER)"},
     "clickhouse": {"INT": "Int32", "TEXT": "Nullable(String)", "TEXT[]": "Array(Nullable(String))",
                    "INT[]": "Array(Nullable(Int32))"},
     "bigquery": {"INT": "INT64", "TEXT": "STRING", "TEXT[]": "ARRAY<STRING>", "INT[]": "ARRAY<INT64>"},
@@ -1177,8 +1178,8 @@ def _server_list_literal(value: Optional[list[Any]], *, kind: str, dialect: str)
     items = ", ".join(server_literal(e, kind=element, dialect=dialect) for e in value)
     if dialect == "postgres":
         return f"ARRAY[{items}]::{_SERVER_LIST_TYPES['postgres'][kind]}"
-    if dialect == "trino":
-        return f"CAST(ARRAY[{items}] AS {_SERVER_LIST_TYPES['trino'][kind]})"
+    if dialect in ("trino", "presto"):
+        return f"CAST(ARRAY[{items}] AS {_SERVER_LIST_TYPES[dialect][kind]})"
     if dialect == "bigquery":
         return f"{_SERVER_LIST_TYPES['bigquery'][kind]}[{items}]"
     if dialect == "snowflake":

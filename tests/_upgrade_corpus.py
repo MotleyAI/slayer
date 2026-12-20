@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict
 
 from slayer.core.models import SlayerDataset
 from slayer.core.query import SlayerQuery
+from slayer.core.warnings import SlayerStoredUpgradeNeededWarning
 from slayer.database import engine_factory
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from slayer.live_schema.ingestion import ingest_datasource_idempotent
@@ -201,7 +202,8 @@ class OnlineChecks:
             result = await run(self.corpus, online_store, key)
         assert result == self.corpus.expected[key]["rows"]
         if key.startswith(MEMORY_PREFIX):  # a stored memory query loads and runs without a deprecation
-            assert [w for w in caught if issubclass(w.category, FutureWarning)] == []
+            assert [w for w in caught if issubclass(w.category, FutureWarning)
+                and not isinstance(w.message, SlayerStoredUpgradeNeededWarning)] == []
 
     async def test_recorded_query_returns_the_release_keys(self, online_store, key):
         resp = await execute(self.corpus, online_store, key)
