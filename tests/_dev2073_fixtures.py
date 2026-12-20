@@ -189,24 +189,24 @@ def relationship_to(pairs: list[list[str]], name: str | None = None, target: str
 
 def orders_with(*relationships: DatasetRelationship) -> SlayerDataset:
     return SlayerDataset(
-        name="orders", data_source=DS, sql_table="orders",
+        name="orders", data_source=DS, source="orders",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="billing_address_id", datatype=DataType.INTEGER),
             DatasetField(name="shipping_address_id", datatype=DataType.INTEGER),
             DatasetField(name="legacy_addr", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="status", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
         relationships=list(relationships),
     )
 
 
 def addresses_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="addresses", data_source=DS, sql_table="addresses",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                 DatasetField(name="city", datatype=DataType.STRING)],
+        name="addresses", data_source=DS, source="addresses",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                 DatasetField(name="city", datatype=DataType.STRING)], primary_key=['id'],
     )
 
 

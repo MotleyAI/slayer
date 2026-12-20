@@ -6,8 +6,8 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
-from pydantic import ValidationError
 
+from slayer.core.errors import UnknownReferenceError
 from slayer.core.query import QueryRefinement, SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.mcp.server import create_mcp_server
@@ -17,6 +17,9 @@ from tests._saved_query_refinement_fixtures import refine_engine
 
 SUM_DESC_OBJECT = {"column": {"name": "sum(amount)"}, "direction": "desc"}
 SUM_DESC_STRING = {"field": "sum(amount)", "direction": "desc"}
+#: Column objects with keys beside ``name``: an exact field name, never healed into an expression.
+OTHER_KEYS = [({"name": "sum(amount)", "dataset": "orders"}, 'orders."sum(amount)"'),
+              ({"name": "sum(amount)", "label": "Total"}, '"sum(amount)"')]
 
 
 @pytest.fixture(params=BACKENDS)
@@ -41,13 +44,10 @@ class TestOrderItemCoercion:
         canonical = QueryRefinement.model_validate({"order": [SUM_DESC_STRING]})
         assert healed.model_dump() == canonical.model_dump()
 
-    @pytest.mark.parametrize("column", [
-        {"name": "sum(amount)", "dataset": "orders"}, {"name": "sum(amount)", "label": "Total"}, {"name": "bad name"},
-    ])
-    def test_object_with_other_keys_or_no_expression_keeps_error(self, column: dict[str, Any]) -> None:
-        query = by_region([{"column": column}])
-        with pytest.raises(ValidationError, match="Invalid name"):
-            SlayerQuery.model_validate(query)
+    @pytest.mark.parametrize(("column", "reference"), OTHER_KEYS)
+    def test_object_with_other_keys_names_a_field_exactly(self, column: dict[str, Any], reference: str) -> None:
+        query = SlayerQuery.model_validate(by_region([{"column": column}]))
+        assert [o.field for o in query.order or []] == [reference]
 
 
 class TestExecuted:
@@ -56,6 +56,13 @@ class TestExecuted:
         resp = await assert_equivalent(engine, by_region([SUM_DESC_OBJECT]), canonical, ordered=True,
                                        deprecated=True)
         assert [r["orders.region"] for r in resp.data] == ["EU", "US", None]
+
+    @pytest.mark.parametrize("column", [c for c, _ in OTHER_KEYS])
+    async def test_object_with_other_keys_is_an_unknown_reference(self, engine: SlayerQueryEngine,
+                                                                  column: dict[str, Any]) -> None:
+        query = by_region([{"column": column}])
+        with pytest.raises(UnknownReferenceError):
+            await engine.execute(query)
 
     async def test_stored_raw_formula_round_trips(self, engine: SlayerQueryEngine) -> None:
         stored = SlayerQuery.model_validate(by_region([SUM_DESC_STRING])).model_dump(mode="json")

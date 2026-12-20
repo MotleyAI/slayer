@@ -33,11 +33,11 @@ from .seed import Dataset, generate_dataset, seed_database
 def _build_orders_dataset(ds_name: str) -> SlayerDataset:
     return SlayerDataset(
         name="orders",
-        sql_table="orders",
+        source="orders",
         data_source=ds_name,
         default_time_dimension="created_at",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
             DatasetField(name="shop_id", expression="shop_id", datatype=DataType.FLOAT),
             DatasetField(name="category", expression="category", datatype=DataType.STRING),
@@ -49,34 +49,34 @@ def _build_orders_dataset(ds_name: str) -> SlayerDataset:
             DatasetField(name="min_cost", expression="cost", datatype=DataType.FLOAT),
             DatasetField(name="max_cost", expression="cost", datatype=DataType.FLOAT),
             DatasetField(name="latest_cost", expression="cost", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
 def _build_shops_dataset(ds_name: str) -> SlayerDataset:
     return SlayerDataset(
         name="shops",
-        sql_table="shops",
+        source="shops",
         data_source=ds_name,
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="name", expression="name", datatype=DataType.STRING),
             DatasetField(name="region_id", expression="region_id", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
 def _build_customers_dataset(ds_name: str) -> SlayerDataset:
     return SlayerDataset(
         name="customers",
-        sql_table="customers",
+        source="customers",
         data_source=ds_name,
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="name", expression="name", datatype=DataType.STRING),
             DatasetField(name="segment", expression="segment", datatype=DataType.STRING),
             DatasetField(name="primary_shop_id", expression="primary_shop_id", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 

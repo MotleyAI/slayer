@@ -15,7 +15,7 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime, time
 from zoneinfo import ZoneInfo
-from typing import TYPE_CHECKING, Any, ClassVar, Optional
+from typing import TYPE_CHECKING, Any, ClassVar, Optional, get_args
 
 from pydantic import Field
 from sqlalchemy.engine.url import URL
@@ -25,9 +25,9 @@ from sqlglot.expressions.core import Expr, Expression
 
 from slayer.core.enums import DataType, DatePart, NUMERIC_DATATYPES, TimeGranularity
 from slayer.core.granularity import bucket_type
-from slayer.core.errors import ReadOnlyConnectionError, TimeZoneError, UnsupportedServerFunctionError
+from slayer.core.errors import ReadOnlyConnectionError, TimeZoneError
 from slayer.core.json_path import JsonPath, json_path_text
-from slayer.core.keys import CastKey, ScalarCallKey
+from slayer.core.keys import CastKey, ScalarCallKey, WindowFrameSpec, WindowKey
 from slayer.core.regex_pattern import RegexPattern, RegexReplacement
 from slayer.sql.dialects.base import (
     trimmed_fraction,
@@ -59,7 +59,7 @@ from slayer.sql.dialects.base import (
     zone_name,
 )
 from slayer.sql.dialects._ordered_set_split import ranked_percentiles, split_percentile_selects
-from slayer.sql.dialects.patterns import ICU, RegexFlavour
+from slayer.sql.dialects.patterns import ICU, PCRE, RegexFlavour
 from slayer.sql.dialects.reflection import (
     CatalogConnection,
     LevelEquality,
@@ -119,14 +119,15 @@ _MYSQL_PART_FUNCTIONS = {
 }
 
 
-def _native_null_keys(term: exp.Ordered) -> list[exp.Ordered]:
-    """``term`` as sort keys in MySQL's native NULL order (NULLs low), led by an ``IS NULL`` key when it asks otherwise."""
+def _native_null_keys(term: exp.Ordered, *, null_operand: Expression) -> list[exp.Ordered]:
+    """``term`` as sort keys in MySQL's native NULL order (NULLs low), led by an ``IS NULL`` key on ``null_operand``
+    when it asks otherwise."""
     descending = bool(term.args.get("desc"))
     nulls_first = bool(term.args.get("nulls_first"))
     if nulls_first != descending or term.this.is_int or isinstance(term.this, exp.Rand):
         return [term]
     is_null = exp.Case(
-        ifs=[exp.If(this=exp.Is(this=term.this.copy(), expression=exp.Null()), true=exp.Literal.number(1))],
+        ifs=[exp.If(this=exp.Is(this=null_operand, expression=exp.Null()), true=exp.Literal.number(1))],
         default=exp.Literal.number(0),
     )
     return [
@@ -314,13 +315,14 @@ class MysqlDialect(SqlDialect):
     def build_regexp_extract(
         self, value: Expression, pattern: RegexPattern, group: int, case_insensitive: bool,
     ) -> Expression:
-        """The first match, then (for a group) that match re-read whole by the pattern."""
+        """The first match, or (for a group) the whole value replaced by that group of its first match."""
         self._require_mysql(_MYSQL_8_0, "regexp_extract()")
         match = anon("REGEXP_SUBSTR", value, self.regex_text(pattern), lit(1), lit(1), _match_type(False))
         if group == 0:
             return match
-        return anon("REGEXP_REPLACE", match, self.regex_text(pattern, anchored=True), lit(f"${group}"), lit(1),
+        read = anon("REGEXP_REPLACE", value, self.regex_text(pattern, spanning=True), lit(f"${group}"), lit(1),
                     lit(0), _match_type(False))
+        return case((exp.Not(this=exp.Is(this=match, expression=exp.Null())), read))
 
     def build_regexp_replace(
         self, value: Expression, pattern: RegexPattern, replacement: RegexReplacement, case_insensitive: bool,
@@ -342,12 +344,19 @@ class MysqlDialect(SqlDialect):
                                                    expressions=[lit("OBJECT"), lit("ARRAY"), lit("NULL")]))
         for array in reversed(arrays):
             readable = exp.And(this=array, expression=readable)
-        read = case((readable, anon("JSON_VALUE", value.copy(), lit(path.text))))
+        read = case((readable, self.json_scalar(value, path)))
         return case((anon("JSON_VALID", value), read))  # a nested CASE: JSON_EXTRACT raises on invalid text
+
+    def json_scalar(self, value: Expression, path: JsonPath) -> Expression:
+        """The JSON scalar at ``path`` as text."""
+        return anon("JSON_VALUE", value.copy(), lit(path.text))
+
+    #: ``JSON_TYPE`` names of a number with a fraction.
+    json_fraction_types: ClassVar[tuple[str, ...]] = ("DOUBLE", "DECIMAL")
 
     def json_fraction(self, value: Expression, path: JsonPath, native: bool) -> Optional[Expression]:
         found = anon("JSON_TYPE", anon("JSON_EXTRACT", value.copy(), lit(path.text)))
-        fraction = exp.In(this=found, expressions=[lit("DOUBLE"), lit("DECIMAL")])
+        fraction = exp.In(this=found, expressions=[lit(name) for name in self.json_fraction_types])
         exact = exp.DataType.build(f"DECIMAL(65, {_MYSQL_MAX_SCALE})")  # a DOUBLE's ROUND breaks a tie to even
         number = exp.Cast(this=self.build_json_value(value, path, native), to=exact)
         return case((anon("JSON_VALID", value), case((fraction, number))))
@@ -368,8 +377,7 @@ class MysqlDialect(SqlDialect):
         text = as_text(value)
         if to.is_type(*exp.DataType.NUMERIC_TYPES):
             self._require_mysql(_MYSQL_8_0, "TRY_CAST to a number")
-            guard = exp.RegexpLike(this=text, expression=exp.Literal.string(NUMBER_TEXT_PATTERN))
-            return exp.Case(ifs=[exp.If(this=guard, true=exp.Cast(this=value.copy(), to=to))])
+            return exp.Case(ifs=[exp.If(this=self.number_text(text), true=exp.Cast(this=value.copy(), to=to))])
         if to.is_type(exp.DataType.Type.BOOLEAN):
             word = exp.Lower(this=exp.Trim(this=text))
             return exp.Case(ifs=[
@@ -378,6 +386,10 @@ class MysqlDialect(SqlDialect):
                        true=exp.false()),
             ])
         return exp.Cast(this=value, to=to)
+
+    def number_text(self, text: Expression) -> Expression:
+        """Whether ``text`` is number text (the validity grammar)."""
+        return exp.RegexpLike(this=text, expression=exp.Literal.string(NUMBER_TEXT_PATTERN))
 
     def build_integer_text_try_cast(self, text: Expression, to: exp.DataType) -> Expression:
         """An integer ``CAST`` saturates here: the text's exact value is range-checked first."""
@@ -451,6 +463,12 @@ class MysqlDialect(SqlDialect):
             return node
         return tree.transform(_fix)
 
+    def build_round(
+        self, value: Expression, digits: Expression, *, floating: bool, integer: bool = False,
+    ) -> Optional[Expression]:
+        """``ROUND`` breaks a DOUBLE tie to even: a DOUBLE takes the exact-tie form."""
+        return self.exact_tie_round(value, digits) if floating else None
+
     def true_division(self, quotient: Expression) -> Expression:
         """The dividend as a ``DOUBLE``: MySQL's ``/`` keeps only ``div_precision_increment`` extra decimal digits."""
         dividend = quotient
@@ -469,8 +487,14 @@ class MysqlDialect(SqlDialect):
         for select in statement.find_all(exp.Select):
             order = select.args.get("order")
             if order is not None:
-                order.set("expressions", [key for term in order.expressions for key in _native_null_keys(term)])
+                order.set("expressions", [key for term in order.expressions for key in _native_null_keys(
+                    term, null_operand=self.null_key_operand(term.this, select=select))])
         return statement
+
+    def null_key_operand(self, value: Expression, *, select: exp.Select) -> Expression:
+        """What an ORDER BY key's ``IS NULL`` key reads."""
+        del select
+        return value.copy()
 
     def natural_div(self, value: Expression, *, divisor: Expression) -> Expression:
         """``FLOOR``: an integer ``CAST`` rounds here."""
@@ -542,12 +566,18 @@ class MysqlDialect(SqlDialect):
         (which on MySQL is ``VAR_POP``) — silently wrong. Emit the
         canonical MySQL names via ``exp.Anonymous`` to bypass sqlglot.
         """
+        value = self._statistic_input(col_expr)
         if agg_name in {"var_samp", "var_pop"}:
-            return exp.Anonymous(
-                this=agg_name.upper(),
-                expressions=[col_expr.copy()],
-            )
-        return super().build_stat_agg_1arg(agg_name=agg_name, col_expr=col_expr)
+            return exp.Anonymous(this=agg_name.upper(), expressions=[value])
+        return super().build_stat_agg_1arg(agg_name=agg_name, col_expr=value)
+
+    #: The type the variance family reads its input as (``None``: as it is).
+    statistic_input_type: ClassVar[Optional[str]] = None
+
+    def _statistic_input(self, value: Expression) -> Expression:
+        if self.statistic_input_type is None:
+            return value.copy()
+        return exp.Cast(this=value.copy(), to=exp.DataType.build(self.statistic_input_type))
 
     def build_covar_2arg(
         self,
@@ -565,29 +595,135 @@ class MysqlDialect(SqlDialect):
             var_fn_samp="VAR_SAMP",
             var_fn_pop="VAR_POP",
             stddev_fn="STDDEV_SAMP",
+            input_type=None if self.statistic_input_type is None else exp.DataType.build(self.statistic_input_type),
         )
 
 
+#: The statistics emitted as ``exp.Anonymous`` (``build_stat_agg_1arg``, the covariance decomposition).
+_ANONYMOUS_STATISTICS = frozenset(name.upper() for name in get_args(StatAgg1Name))
+
+
+def _aggregates(value: Expression) -> Iterable[Expr]:
+    yield from value.find_all(exp.AggFunc)
+    yield from (node for node in value.find_all(exp.Anonymous) if str(node.this).upper() in _ANONYMOUS_STATISTICS)
+
+
+def _is_aggregate(value: Expression) -> bool:
+    """Whether ``value`` aggregates (outside any window)."""
+    return any(node.find_ancestor(exp.Window) is None for node in _aggregates(value))
+
+
+def _instr_match(value: Expression, pattern: Expression) -> Expression:
+    """``REGEXP_INSTR(value, pattern) > 0``: MariaDB's match test (it has no ``REGEXP_LIKE``)."""
+    return exp.GT(this=exp.RegexpInstr(this=value.copy(), expression=pattern), expression=lit(0))
+
+
 class MariadbDialect(MysqlDialect):
-    """MariaDB renders as MySQL; it names its statement timeout differently. Library regex, numeric
-    ``TRY_CAST`` (so text-to-number coercion) and ``json_value`` are refused: MariaDB has no
-    ``REGEXP_LIKE``, shorter ``REGEXP_SUBSTR`` / ``REGEXP_REPLACE``, and reads JSON booleans as 1 / 0
-    (lowerings: DEV-1975)."""
+    """MariaDB: MySQL's SQL, with PCRE regex, its own JSON type names, version gates and the constructs its engine
+    rejects or computes inexactly rewritten."""
     enforces_unique_keys: ClassVar[bool] = True
 
     ds_type_aliases: frozenset[str] = frozenset({"mariadb"})
     database_name: ClassVar[str] = "MariaDB"
     sa_backend_names: frozenset[str] = frozenset({"mariadb"})
-    library_functions: ClassVar[frozenset[str]] = PORTABLE_LIBRARY - REGEX_LIBRARY - {"json_value"}
+    regex_flavour: ClassVar[Optional[RegexFlavour]] = PCRE
+    # An outer reference inside a derived table is error 1109 here.
+    spine_carries_outer_keys: ClassVar[bool] = False
 
     def statement_timeout(self, timeout_seconds: int) -> Expression | None:
         return set_statement(name="max_statement_time", value=timeout_seconds)
 
-    def build_try_cast(self, value: Expression, to: exp.DataType) -> Expression:
-        if to.is_type(*exp.DataType.NUMERIC_TYPES):
-            raise UnsupportedServerFunctionError(
-                summary="TRY_CAST to a number (and comparing or computing text with numbers) is not supported on "
-                "MariaDB yet.",
-                suggestion="Run it on MySQL, or express it in the field's own SQL (DatasetField.sql).",
-            )
-        return super().build_try_cast(value, to)
+    def _require_mysql(self, minimum: tuple[int, int, int], what: str) -> None:
+        """MySQL's release gates never apply to MariaDB's version numbers."""
+
+    def profile_needed(self, keys: Iterable[object]) -> bool:
+        """Only set operations read the version."""
+        del keys
+        return False
+
+    def set_operation_native(self, operation: str, *, all_rows: bool) -> bool:
+        """``INTERSECT`` / ``EXCEPT``, ``ALL`` included, are native from 10.5."""
+        version = self.server_profile.version
+        return operation == "union" or (version is not None and version >= (10, 5, 0))
+
+    def build_regexp_like(self, value: Expression, pattern: RegexPattern, case_insensitive: bool) -> Expression:
+        return _instr_match(value, self.regex_text(pattern, case_insensitive=case_insensitive))
+
+    def build_regexp_extract(
+        self, value: Expression, pattern: RegexPattern, group: int, case_insensitive: bool,
+    ) -> Expression:
+        """The first match, or (for a group) the whole value replaced by that group of its first match; NULL on no
+        match."""
+        text = self.regex_text(pattern, case_insensitive=case_insensitive)
+        extracted: Expression = exp.RegexpSubstr(this=value.copy(), expression=text.copy())
+        if group:
+            spanning = self.regex_text(pattern, case_insensitive=case_insensitive, spanning=True)
+            extracted = exp.RegexpReplace(this=value.copy(), expression=spanning, replacement=lit(f"\\{group}"))
+        return case((_instr_match(value, text), extracted))
+
+    def build_regexp_replace(
+        self, value: Expression, pattern: RegexPattern, replacement: RegexReplacement, case_insensitive: bool,
+    ) -> Expression:
+        return exp.RegexpReplace(this=value.copy(), expression=self.regex_text(pattern, case_insensitive=case_insensitive),
+                                 replacement=self.replacement_text(replacement))
+
+    def number_text(self, text: Expression) -> Expression:
+        return _instr_match(text, lit(NUMBER_TEXT_PATTERN))
+
+    json_fraction_types: ClassVar[tuple[str, ...]] = ("DOUBLE",)
+    # Over a DECIMAL the variance family rounds to six decimals here.
+    statistic_input_type: ClassVar[Optional[str]] = "DOUBLE"
+
+    def build_integer_sequence(self, *, size: int) -> exp.Select:
+        """Cross-joined digit rows, one factor per decimal place: a recursive CTE stops silently at
+        ``max_recursive_iterations`` here."""
+        digits = exp.union(*(exp.select(lit(n).as_("d")) for n in range(10)), distinct=False)
+        places = 1
+        while 10 ** places < size:
+            places += 1
+        names = [f"_d{place}" for place in range(places)]
+        terms = [exp.column("d", table=name) if place == 0
+                 else exp.Mul(this=exp.column("d", table=name), expression=lit(10 ** place))
+                 for place, name in enumerate(names)]
+        value: Expression = terms[0]
+        for term in terms[1:]:
+            value = exp.Add(this=value, expression=term)
+        select = exp.select(value.as_("i")).from_(digits.subquery(names[0]))
+        for name in names[1:]:
+            select = select.join(digits.subquery(name), join_type="cross")
+        return select.where(exp.LT(this=value.copy(), expression=lit(size)))
+
+    def attach_sequence_setting(self, statement: Expression, *, size: int) -> None:
+        """The sequence does not recurse; ``SET_VAR`` would be ignored anyway."""
+
+    def null_key_operand(self, value: Expression, *, select: exp.Select) -> Expression:
+        """An alias naming an aggregate projection as that projection's expression (an aggregate alias under
+        ``IS NULL`` is error 1247 here)."""
+        if isinstance(value, exp.Column) and not value.table:
+            for projection in select.expressions:
+                if isinstance(projection, exp.Alias) and projection.alias == value.name and _is_aggregate(projection.this):
+                    return projection.this.copy()
+        return value.copy()
+
+    def finish_window(self, key: WindowKey, window: exp.Window, *, frame: Optional[WindowFrameSpec]) -> Expression:
+        """``LAG`` / ``LEAD`` with a default (a syntax error here) as a ``CASE`` on whether the offset row exists."""
+        finished = super().finish_window(key, window, frame=frame)
+        offset = finished.this if isinstance(finished, exp.Window) else None
+        if not isinstance(offset, (exp.Lag, exp.Lead)) or offset.args.get("default") is None:
+            return finished
+        default = offset.args["default"]
+        bare = offset.copy()
+        bare.set("default", None)
+        one = bare.copy()
+        one.set("this", lit(1))
+        read, probe = finished.copy(), finished.copy()
+        read.set("this", bare)
+        probe.set("this", one)
+        return case((exp.Is(this=probe, expression=exp.Null()), default.copy()), default=read)
+
+    def json_scalar(self, value: Expression, path: JsonPath) -> Expression:
+        """A JSON boolean as ``true`` / ``false`` (``JSON_VALUE`` reads it as ``1`` / ``0``)."""
+        read = super().json_scalar(value, path)
+        found = anon("JSON_TYPE", anon("JSON_EXTRACT", value.copy(), lit(path.text)))
+        boolean = case((exp.EQ(this=read.copy(), expression=lit("1")), lit("true")), default=lit("false"))
+        return case((exp.EQ(this=found, expression=lit("BOOLEAN")), boolean), default=read)

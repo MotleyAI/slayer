@@ -169,18 +169,18 @@ A `$1` inside a string, a quoted name, a comment or a dollar-quoted body is text
 ## Conformance
 
 A connection reads its data statements under a [conformance](slayer-sql.md#conformances): `slayer` (the default) or
-`ossie-l2`.
+`ossie`. The earlier spelling `ossie-l2` is still read as `ossie`, its choice answered with a deprecation NOTICE.
 
 ```sql
-SET slayer.conformance = 'ossie-l2';
+SET slayer.conformance = 'ossie';
 SHOW slayer.conformance;
 RESET slayer.conformance;   -- back to the value the connection started with
 ```
 
-To start a connection under a conformance, pass the startup option `options=-c slayer.conformance=ossie-l2`.
+To start a connection under a conformance, pass the startup option `options=-c slayer.conformance=ossie`.
 `current_setting('slayer.conformance')` returns the current value. Any other value is refused with SQLSTATE `22023`;
-`ossie-l3` is refused too, because Ossie Layer 3 has no SQL binding — the REST API, MCP, the Python client and the CLI
-take it. The conformance never changes what the catalog lists.
+`ossie-l3` is refused too, because Ossie Layer 3 has no SQL query representation — the REST API, MCP, the Python client and the CLI
+take it with a native query under `ossie`. The conformance never changes what the catalog lists.
 
 ## Session settings
 
@@ -215,7 +215,7 @@ settings. A value a setting does not take, and any other `slayer.` name, is refu
   its source table with `constraint_type = 'RELATIONSHIP'`, plus the columns `target_table_schema`,
   `target_table_name`, `target_columns` and `relationship_cardinality`; `key_column_usage` holds one row per joined
   column. A relationship stored without a name is listed under its target dataset's name.
-* **Keys.** A dataset whose fields mark `primary_key` (all of them listed) has a primary key `<dataset>_pkey`. A
+* **Keys.** A dataset with a `primary_key` (all its members listed) has a primary key `<dataset>_pkey`. A
   relationship that pairs exactly the key of the dataset its one side references is also a foreign key
   `<relationship>_fkey`, held by its many side: the source of a `MANY_TO_ONE` (or unstated) or `ONE_TO_ONE`
   relationship, the target of a `ONE_TO_MANY` one; a `MANY_TO_MANY` relationship is none. Both are listed in
@@ -256,7 +256,8 @@ A column's type is known without running the statement: `Describe` reads no data
 | SLayer datatype | Postgres type (OID) |
 |---|---|
 | `Integer` | `int8` (20) |
-| `Decimal`, `Float` | `float8` (701) |
+| `Decimal` | `numeric` (1700), every digit |
+| `Float` | `float8` (701) |
 | `String` | `text` (25) |
 | `Boolean` | `bool` (16) |
 | `Date` | `date` (1082) |
@@ -282,7 +283,7 @@ A failed data statement is reported by the type of its error:
 | Scalar subquery returning more than one row | `21000` |
 | Invalid setting or conformance value | `22023` |
 | A form SLayer SQL does not support yet | `0A000` |
-| Any other refusal (a measure used with no meaning, a statement refused under `ossie-l2`, …) | `42000` |
+| Any other refusal (a measure used with no meaning, a statement refused under `ossie`, …) | `42000` |
 | A database's own error | the database's SQLSTATE, else `XX000` |
 
 The same mapping applies to a simple query, `Parse`, `Bind`, `Describe` and `Execute`.

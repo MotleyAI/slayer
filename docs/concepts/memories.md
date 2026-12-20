@@ -24,7 +24,7 @@ buckets. The split is implicit at save time: pass an entity list to
 `save_memory` to record a learning; pass a `SlayerQuery` and the
 memory carries that query.
 
-SLayer also seeds its conceptual help as memories (`help.intro`, `help.datasets`, `help.workflow`, `help.aggregations`, `help.transforms`, `help.time`, `help.relationships`, `help.queries`), which `compact` never shortens in `inspect` (`descriptions_max_chars` still does).
+SLayer's conceptual help is not a memory: it is the read-only kind `help` (`help:intro` … `help:sql`, see [Help topics](../reference/mcp.md#help-topics)), shipped with the package and never written to the store. A memory can link a help topic (`linked_entities=["help:time"]`), and `search(entities=["help:time"])` returns the memories linked to it. Help memory rows written by earlier versions read as deleted; [`slayer storage upgrade`](../reference/cli.md#slayer-storage) deletes them.
 
 ## The canonical entity form
 
@@ -62,16 +62,19 @@ Memory retrieval is part of [`search`](search.md) (one tool covers
 both memories and canonical entity discovery). This page covers only
 the write side.
 
-### `save_memory(learning, linked_entities, id?, description?)`
+### `save_memory(learning, linked_entities?, id?, description?)`
 
-Persist a memory. `linked_entities` accepts either form:
+Persist a memory. `linked_entities` accepts either form, and may be
+omitted when the learning links an entity (see
+[Links in the learning](#links-in-the-learning)):
 
 - **List of entity strings** — each is resolved strictly; ambiguous
   bare-field matches and unknown segments raise. `memory:<id>`
-  references to other memories are also valid (cross-memory linking).
+  references to other memories are also valid (cross-memory linking),
+  and so are `help:<topic>` references to help topics.
 - **An inline `SlayerQuery` (dict)** — the entity extractor walks
   `population`, `dimensions`, `time_dimensions`, `metrics`, and
-  `filter`; resolution warnings are non-fatal. The query is also
+  `filters`; resolution warnings are non-fatal. The query is also
   stored on the memory.
 
 `id` is optional. Omit it to let the allocator pick the next monotonic
@@ -119,8 +122,40 @@ Query-bearing form:
   "linked_entities": {
     "population": "orders",
     "metrics": ["sum(orders.amount)"],
-    "filter": ["orders.status = 'paid'"]
+    "filters": ["orders.status = 'paid'"]
   }
+}
+```
+
+### Links in the learning
+
+A markdown link whose destination is a SLayer reference links that
+entity: `[amount](orders.amount)`, `[setup](memory:notes#setup)`,
+`[time](help:time)`. Reference definitions (`[t]: orders.amount`) count
+too; external links (`https://…`, `mailto:`), images and text in code
+spans or code blocks do not. `save_memory` resolves each destination as
+it resolves a `linked_entities` item and stores it as its canonical id
+(`shop.orders.amount`), changing only the destination; the response's
+`rewritten_links` lists each rewrite. A link that does not resolve,
+resolves ambiguously, or names an unknown section refuses the save on
+every surface.
+
+`#<anchor>` names a section: in-text (`[below](#margin)`) or after a
+`memory:<id>` / `help:<topic>` destination. A section's anchor is its
+heading lower-cased, with every character but letters, digits, `-`, `_`
+and spaces removed and spaces as `-`; a repeated heading takes `-1`,
+`-2`, ….
+
+A memory's entities are its `linked_entities` tags together with its
+link destinations (without anchors): listing by entity, the `search`
+datasource filter, `matched_entities`, `Learnings` and access policies
+all read both. Removing a link from the text removes that entity unless
+a tag names it. Text is never rewritten after its save: a link to a
+deleted entity stays in the text and reads as dangling.
+
+```json
+{
+  "learning": "Net revenue is [amount](orders.amount) minus refunds."
 }
 ```
 
@@ -154,12 +189,19 @@ list (exact-match only — `memory:42` never strips `memory:421`).
 ## `inspect` integration
 
 A dataset `inspect` (`compact=False`) automatically renders a `Learnings` section listing
-every memory **whose `query` is `None`** and whose stored entity set
-overlaps the dataset's own entity set (the dataset itself, every field,
-every named metric, every custom aggregation). Query-bearing memories
+every memory **whose `query` is `None`** and whose entities (tags and
+links) overlap the dataset's own entity set (the dataset itself, every field,
+every named metric, every custom aggregation). A memory with headings
+that matches only through its links shows only the sections linking the
+dataset, each labelled `memory:<id>#<anchor>`. Query-bearing memories
 appear only via `search` (as `kind="memory"` hits with
 `hit.query is not None`). The section is auto-pruned when there are
 no matches — no header is emitted in that case.
+
+`inspect(reference="memory:<id>")` lists the memory's linked entities
+(tags and links) with their kind and description, flagging each
+dangling or not-canonical destination; `memory:<id>#<anchor>` reads one
+section with the sections nested under it.
 
 ## Surfaces
 
@@ -215,7 +257,11 @@ embedding channels.
 The embedded text for a memory is `learning` only (entity tags are
 excluded), so cascade-strip rewrites do **not** change the embedding
 content hash and the per-memory refresh hash-skips. Zero embedding
-calls per deleted entity.
+calls per deleted entity. A memory with headings is embedded one
+section at a time (`memory:<id>#<anchor>`): a save embeds only the
+sections whose text changed and deletes the rows of sections it no
+longer has. Forgetting a memory deletes its own rows only, never those
+of `memory:<id>.<more>`.
 
 ### Defense-in-depth cleanup at ingest
 

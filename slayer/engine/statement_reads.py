@@ -12,12 +12,15 @@ from datetime import time
 
 from slayer.core.enums import DataType
 from slayer.core.keys import (
+    KeyPath,
     AggregateKey, CastKey, FieldKey, FieldSqlKey, LiteralKey, ScalarCallKey, StarKey, ValueKey, walk_value_keys,
 )
 from slayer.core.models import SlayerDataset, aggregation_definition
 from slayer.engine.field_dependency import definition_reads
+from slayer.engine.key_metadata import bundle_dialect
 from slayer.ir.planned import PlannedQuery, plan_value_keys_by_root
 from slayer.ir.source_bundle import ResolvedSourceBundle
+from slayer.sql.dialects import SqlDialect
 
 #: ``(declaring dataset, target dataset, edge name, key pairs)``.
 RelationshipRead = tuple[str, str, str | None, frozenset[tuple[str, str]]]
@@ -49,7 +52,7 @@ def statement_reads(
             key_root = datasets.get(root_name, root) if root_name else root
             for key in walk_value_keys(root_key):
                 _add_key(local, key=key, root=key_root, datasets=datasets)
-        _close_fields(local, datasets=datasets)
+        _close_fields(local, datasets=datasets, dialect=bundle_dialect(own))
         reads.fields |= local.fields
         reads.relationships |= local.relationships
         reads.aggregations |= local.aggregations
@@ -103,7 +106,7 @@ def _add_key(reads: StatementReads, *, key: ValueKey, root: SlayerDataset, datas
             reads.aggregations.add((owner.name, definition.name))
 
 
-def _add_path(reads: StatementReads, *, path: tuple[str, ...], root: SlayerDataset, datasets: dict[str, SlayerDataset]) -> None:
+def _add_path(reads: StatementReads, *, path: KeyPath, root: SlayerDataset, datasets: dict[str, SlayerDataset]) -> None:
     """Every relationship ``path`` crosses, and its key fields on both sides."""
     try:
         chain = follow(root=root, path=path, datasets_by_name=datasets) or []
@@ -118,7 +121,7 @@ def _add_path(reads: StatementReads, *, path: tuple[str, ...], root: SlayerDatas
         reads.fields.update((target, t) for _, t in pairs)
 
 
-def _close_fields(reads: StatementReads, *, datasets: dict[str, SlayerDataset]) -> None:
+def _close_fields(reads: StatementReads, *, datasets: dict[str, SlayerDataset], dialect: SqlDialect) -> None:
     """Add every field a read derived field's definition reads, transitively."""
     pending = list(reads.fields)
     while pending:
@@ -127,7 +130,7 @@ def _close_fields(reads: StatementReads, *, datasets: dict[str, SlayerDataset]) 
         field = host.get_field(field_name, exact=True) if host is not None else None
         if host is None or field is None:
             continue
-        for read in definition_reads(field=field, host=host, reachable=datasets):
+        for read in definition_reads(field=field, host=host, reachable=datasets, dialect=dialect):
             if read not in reads.fields:
                 reads.fields.add(read)
                 pending.append(read)

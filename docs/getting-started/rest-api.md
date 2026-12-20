@@ -15,7 +15,7 @@ For databases other than SQLite, add the driver extra (see [full list](../config
 uv tool install 'motley-slayer[postgres]'
 ```
 
-The API runs at `http://localhost:5143`. An MCP SSE endpoint is also available at `/mcp/sse`.
+The API runs at `http://localhost:5143`. MCP is also served at `/mcp` (Streamable HTTP); the SSE endpoint at `/mcp/sse` is deprecated.
 
 ## Connect a database
 
@@ -43,6 +43,8 @@ Or ingest manually (re-runnable without restarting the server):
 ```bash
 slayer ingest --datasource my_pg
 ```
+
+For clients that should only query, restart the server once ingested with `slayer serve --read-only-storage`, which serves no write route (see [Read-only storage](../reference/cli.md#read-only-storage)).
 
 Or do everything via the API:
 
@@ -138,12 +140,12 @@ curl -X POST http://localhost:5143/search \
   -H "Content-Type: application/json" \
   -d '{"question": "What should I know about refunds?", "max_results": 10}'
 
-# Entity-driven; cypher_filter narrows to memories only (naive form, always available)
+# Entity-driven; kinds narrows to memories only
 curl -X POST http://localhost:5143/search \
   -H "Content-Type: application/json" \
   -d '{
     "entities": ["jaffle_shop.orders.status"],
-    "cypher_filter": "MATCH (n:Memory) RETURN n.id AS id"
+    "kinds": ["memory"]
   }'
 
 # Persist a learning so the next session inherits it
@@ -159,7 +161,7 @@ curl -X POST http://localhost:5143/memories \
 curl -X DELETE http://localhost:5143/memories/kb.orders.refunds
 ```
 
-Each hit in the response carries a `kind` discriminator (`"memory"` for prior notes, `"datasource"` / `"dataset"` / `"field"` / `"metric"` / `"aggregation"` for entity discovery hits) and a `score`. `cypher_filter` accepts full openCypher when `advanced_search` is installed (LadybugDB property graph with `Memory` / `Datasource` / `Dataset` / `DatasetField` / `Metric` / `Aggregation` nodes and `MENTIONS` / `CONTAINS` / `RELATIONSHIPS` edges); without the extra, only the naive `MATCH (n:Label) RETURN n.id AS id` kind-filter form is accepted — anything richer returns HTTP 400. See [Search](../concepts/search.md), [Memories](../concepts/memories.md), and the [REST API Reference](../reference/rest-api.md#memories-semantic-search).
+Each hit in the response carries a `kind` discriminator (`"memory"` for prior notes, `"datasource"` / `"dataset"` / `"field"` / `"metric"` / `"aggregation"` / `"semantic_model"` for entity discovery hits, `"help"` for help topics) and a `score`. `kinds` keeps only the listed kinds; by default every kind except `help` is returned, and `"kinds": ["help"]` searches SLayer's help topics. See [Search](../concepts/search.md), [Memories](../concepts/memories.md), and the [REST API Reference](../reference/rest-api.md#memories-semantic-search).
 
 ## Using from other languages
 

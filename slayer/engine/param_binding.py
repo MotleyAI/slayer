@@ -27,6 +27,7 @@ from slayer.core.relationship_walker import (
     walk_terminal,
 )
 from slayer.core.keys import (
+    KeyPath,
     FieldKey,
     FieldSqlKey,
     SqlFragmentKey,
@@ -40,6 +41,7 @@ from slayer.core.models import (
     Aggregation,
     SlayerDataset,
     aggregation_definition,
+    builtin_semantics,
     rendered_expression,
     reserved_window_param_message,
 )
@@ -52,10 +54,10 @@ from slayer.ir.prebound import walk_key_path
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.sql.field_expansion import (
     raise_if_legacy_split_alias,
-    reference_sites,
     root_scope_field_ids,
 )
-from slayer.sql.dialects import get_dialect
+from slayer.sql.root_scope import reference_sites
+from slayer.sql.dialects import dialect_for_ds_type, get_dialect
 from slayer.sql.reserved_keywords import prequote_reserved_identifiers
 from slayer.sql.sql_template import SqlTemplateError, sql_template
 
@@ -190,13 +192,29 @@ def _reads(
     *, agg: str, definition: Optional[Aggregation], bundle: ResolvedSourceBundle,
 ) -> frozenset[str]:
     """The parameters ``agg`` reads, its expression parsed (an invalid one fails here)."""
+    return frozenset(_ordered_reads(agg=agg, definition=definition, dialect=bundle.dialect))
+
+
+def _ordered_reads(*, agg: str, definition: Optional[Aggregation], dialect: str) -> Tuple[str, ...]:
+    """The names ``agg`` reads in the order each first appears: a built-in builder's own parameters, else its
+    expression's placeholders on ``dialect``."""
     expression = rendered_expression(agg=agg, definition=definition)
     if expression is None:
-        return frozenset(BUILTIN_AGGREGATION_PARAM_ORDER.get(agg, ()))
+        return tuple(BUILTIN_AGGREGATION_PARAM_ORDER.get(agg, ()))
     try:
-        return sql_template(text=expression, dialect=bundle.dialect).placeholder_names
+        return sql_template(text=expression, dialect=dialect).ordered_placeholder_names
     except SqlTemplateError as e:
         raise SqlTemplateError(f"Aggregation '{agg}': {e}") from e
+
+
+def aggregation_parameter_names(dataset: SlayerDataset, *, agg: str, data_source_type: Optional[str]) -> List[str]:
+    """The parameters a call of ``agg`` on ``dataset`` takes on the dialect of ``data_source_type``, as the binder
+    reads them: a built-in's own order, else the declared ones then the placeholders as they first appear; never
+    ``value`` or ``window``. An expression the dialect cannot read raises ``SqlTemplateError``."""
+    definition = aggregation_definition(owner=dataset, agg=agg)
+    reads = _ordered_reads(agg=agg, definition=definition, dialect=dialect_for_ds_type(data_source_type).sqlglot_name)
+    declared = [] if definition is None or builtin_semantics(definition) else [p.name for p in definition.params]
+    return [n for n in dict.fromkeys([*declared, *reads]) if n not in (VALUE_PLACEHOLDER, WINDOW_PARAM)]
 
 
 class _Ctx:
@@ -208,7 +226,7 @@ class _Ctx:
     ) -> None:
         self.agg = agg
         self.owner = owner
-        self.owner_path: Path = source_anchor_path(source)
+        self.owner_path: KeyPath = source_anchor_path(source)
         self.bundle = bundle
         self.root = bundle.population
 
@@ -319,7 +337,7 @@ def _sqlglot_name(bundle: ResolvedSourceBundle) -> str:
 
 
 def _field_key(
-    *, root: SlayerDataset, path: Path, leaf: str, spelled: str, bundle: ResolvedSourceBundle,
+    *, root: SlayerDataset, path: KeyPath, leaf: str, spelled: str, bundle: ResolvedSourceBundle,
 ) -> FieldRef:
     terminal = walk_key_path(dataset=root, path=path, bundle=bundle)
     if terminal is None:
@@ -340,9 +358,9 @@ def _field_key(
 
 
 def resolve_default_path(
-    *, qualifiers: Path, leaf: str, root_dataset: SlayerDataset, owner_path: Path,
-    root_path: Path, bundle: ResolvedSourceBundle,
-) -> Path:
+    *, qualifiers: Path, leaf: str, root_dataset: SlayerDataset, owner_path: KeyPath,
+    root_path: KeyPath, bundle: ResolvedSourceBundle,
+) -> KeyPath:
     """The absolute path of a default reference: owner-first with cancellation, else
     the query root; unreachable from both, or circular from the root, fails closed."""
     mbn = bundle.datasets_by_name
@@ -371,7 +389,7 @@ def resolve_default_path(
 
 def _anchored_default_path(
     *, qualifiers: Path, leaf: str, reader: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
-) -> Optional[Path]:
+) -> Optional[KeyPath]:
     """A default's qualifier read as a query reference (Principle 1): anchored at its first segment, reached from
     ``reader`` by its only to-one path, else its only route; ``None`` when it names no dataset (an ambiguous route
     raises)."""
@@ -391,9 +409,9 @@ def resolve_default_qualifier_path(
     qualifiers: Path,
     leaf: str,
     root_dataset: SlayerDataset,
-    owner_path: Path,
+    owner_path: KeyPath,
     datasets_by_name: Dict[str, SlayerDataset],
-) -> Optional[Path]:
+) -> Optional[KeyPath]:
     """Owner-first resolution of a default's qualifier chain with reverse-hop
     cancellation, from ``root_dataset`` walked along ``owner_path``: the absolute path, or
     ``None`` on a clean first-token miss (the caller retries at the root). A revisit
@@ -435,7 +453,7 @@ def resolve_default_qualifier_path(
 
 
 def _raise_if_circular(
-    *, qualifiers: Path, leaf: str, root_dataset: SlayerDataset, owner_path: Path,
+    *, qualifiers: Path, leaf: str, root_dataset: SlayerDataset, owner_path: KeyPath,
     datasets_by_name: Dict[str, SlayerDataset],
 ) -> None:
     revisit = cancelling_revisit(
@@ -466,9 +484,9 @@ def default_reference_sites(definition: Aggregation) -> List[Tuple[Path, str]]:
 
 
 def resolve_default_reference_paths(
-    *, parsed: Expression, owner_path: Path,
-    root_dataset: SlayerDataset, root_path: Path, bundle: ResolvedSourceBundle,
-) -> List[Tuple[Path, str]]:
+    *, parsed: Expression, owner_path: KeyPath,
+    root_dataset: SlayerDataset, root_path: KeyPath, bundle: ResolvedSourceBundle,
+) -> List[Tuple[KeyPath, str]]:
     """``(absolute path, leaf)`` per root-scope reference of a parsed default, each
     resolved in its own frame (reference-site order)."""
     return [

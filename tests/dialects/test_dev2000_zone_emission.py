@@ -78,6 +78,7 @@ async def test_without_a_zone_nothing_converts(dialect: str) -> None:
     ("snowflake", "CONVERT_TIMEZONE('UTC', 'America/New_York', orders.ordered_at)"),
     ("bigquery", "DATETIME(TIMESTAMP(orders.ordered_at, 'UTC'), 'America/New_York')"),
     ("mysql", "CONVERT_TZ(orders.ordered_at, 'UTC', 'America/New_York')"),
+    ("mariadb", "CONVERT_TZ(orders.ordered_at, 'UTC', 'America/New_York')"),
     ("clickhouse", "toTimeZone("),
     ("sqlite", "slayer_convert_tz(orders.ordered_at, 'UTC', 'America/New_York')"),
     ("trino", "with_timezone(orders.ordered_at, 'UTC')"),
@@ -94,6 +95,7 @@ async def test_naive_primitive(dialect: str, fragment: str) -> None:
     ("snowflake", "CONVERT_TIMEZONE('America/New_York', orders.paid_at)"),
     ("bigquery", "DATETIME(orders.paid_at, 'America/New_York')"),
     ("mysql", "UNIX_TIMESTAMP(orders.paid_at)"),
+    ("mariadb", "UNIX_TIMESTAMP(orders.paid_at)"),
     ("clickhouse", "toTimeZone(orders.paid_at, 'America/New_York')"),
     ("trino", "orders.paid_at AT TIME ZONE 'America/New_York'"),
     ("tsql", "orders.paid_at AT TIME ZONE 'Eastern Standard Time'"),
@@ -137,10 +139,9 @@ async def test_tier2_fails_when_a_conversion_is_needed(dialect: str) -> None:
         await render(dialect, query)
 
 
-async def test_presto_a_tier2_trino_sibling_refuses_a_conversion() -> None:
+async def test_athena_converts_as_presto_does() -> None:
     query = zoned_query(zone="UTC", **_queries("ordered_at")["bucket"])
-    with pytest.raises(TimeZoneError):
-        await render("presto", query)
+    assert await render("athena", query) == await render("presto", query)
 
 
 @pytest.mark.parametrize("dialect", TIER2)

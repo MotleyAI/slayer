@@ -32,41 +32,41 @@ from tests._engine_helpers import seeded_exec_engine
 
 def orders_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source="test",
+        name="orders", source="orders", data_source="test",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.INTEGER),
             DatasetField(name="status", datatype=DataType.STRING),
             DatasetField(name="ordered_at", datatype=DataType.DATETIME),
             DatasetField(name="order_date", datatype=DataType.DATE),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
     )
 
 
 def customers_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="customers", sql_table="customers", data_source="test",
+        name="customers", source="customers", data_source="test",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="region_id", datatype=DataType.INTEGER),
             DatasetField(name="spend", datatype=DataType.INTEGER),
             DatasetField(name="spend_x2", expression="spend * 2", datatype=DataType.INTEGER),
             DatasetField(name="signup_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
     )
 
 
 def regions_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="regions", sql_table="regions", data_source="test",
+        name="regions", source="regions", data_source="test",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING),
             DatasetField(name="weight", datatype=DataType.INTEGER),
-        ],
+        ], primary_key=['id'],
     )
 
 

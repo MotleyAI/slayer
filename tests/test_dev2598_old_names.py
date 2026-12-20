@@ -153,7 +153,7 @@ async def test_saving_rewrites_an_old_name(engine: SlayerQueryEngine) -> None:
     stored = await engine.storage.get_dataset("saved_old")
     assert stored is not None
     [stage] = query_stages(stored.source_queries)
-    assert stage.filter == [f"{NEW} > 205"]
+    assert stage.filters == [f"{NEW} > 205"]
     assert [o.field for o in stage.order or []] == [NEW]
     assert len(structured_naming(out, NEW)) == 1, out
     assert len(future_naming(caught, NEW)) == 1
@@ -173,7 +173,7 @@ def _stored_query(**body: Any) -> dict[str, Any]:
 def test_stored_query_is_migrated_silently() -> None:
     with recorded() as caught:
         query = SlayerQuery.model_validate(_stored_query(**_filtered(OLD)))
-    assert query.filter == [f"{NEW} > 205"]
+    assert query.filters == [f"{NEW} > 205"]
     assert [o.field for o in query.order or []] == [NEW]
     assert [str(w.message) for w in caught if issubclass(w.category, FutureWarning)] == []
 
@@ -214,7 +214,7 @@ def test_stored_memory_is_migrated_silently() -> None:
     with recorded() as caught:
         memory = Memory.model_validate(doc)
     assert memory.query is not None
-    assert memory.query.filter == [f"{NEW} > 205"]
+    assert memory.query.filters == [f"{NEW} > 205"]
     assert [str(w.message) for w in caught if issubclass(w.category, FutureWarning)] == []
 
 

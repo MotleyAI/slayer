@@ -33,10 +33,11 @@ def _orders_with_customers_relationship(**overrides) -> SlayerDataset:
         data_source="prod",
         sql_table="orders",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT),
         ],
+        primary_key=["id"],
         relationships=[
             DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"]),
         ],
@@ -49,12 +50,12 @@ def _customers() -> SlayerDataset:
     return SlayerDataset(
         name="customers",
         data_source="prod",
-        sql_table="customers",
+        source="customers",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING),
             DatasetField(name="region_id", datatype=DataType.INTEGER),
-        ],
+        ], primary_key=['id'],
         relationships=[
             DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"]),
         ],
@@ -65,11 +66,11 @@ def _regions() -> SlayerDataset:
     return SlayerDataset(
         name="regions",
         data_source="prod",
-        sql_table="regions",
+        source="regions",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -146,10 +147,10 @@ class TestNormalizeQueryLeavesModeBText:
         m = _orders_with_customers_relationship()
         q = SlayerQuery(
             population="orders",
-            filter=["customers.regions.name = 'EU'"],
+            filters=["customers.regions.name = 'EU'"],
         )
         result = normalize_query(q, dataset=m)
         # Mode-B dotted form preserved verbatim, and no rewrite warning of any
         # kind (DOT_PATH_IN_SQL and FUNC_STYLE_AGG are both retired).
-        assert result.query.filter[0] == "customers.regions.name = 'EU'"
+        assert result.query.filters[0] == "customers.regions.name = 'EU'"
         assert result.warnings == []

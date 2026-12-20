@@ -47,9 +47,8 @@ from tests._dev1910_fixtures import (
     SPEND_WAVG_SOUTH,
 )
 from tests._engine_helpers import _engine_generate, seeded_exec_engine
+from tests._ossie_gate import TIER1, sqlglot_name
 from tests._trusted import trusting
-
-TIER1 = ["postgres", "sqlite", "duckdb", "mysql", "clickhouse", "tsql", "snowflake", "bigquery"]
 
 _ROWS = [(1, 10.0, 2.0, 1.0), (2, 20.0, 5.0, 3.0), (3, 30.0, 0.0, 2.0)]
 WAVG_NETD_BY_QTY = 113.0 / 6.0
@@ -64,15 +63,15 @@ def _squash(sql: str) -> str:
 
 def _orders(aggs: tuple[Aggregation, ...] = ()) -> SlayerDataset:
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source="test",
+        name="orders", source="orders", data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="price", expression="price", datatype=DataType.FLOAT),
             DatasetField(name="discount", expression="discount", datatype=DataType.FLOAT),
             DatasetField(name="netd", expression="price - discount", datatype=DataType.FLOAT),
             DatasetField(name="quantity", expression="quantity", datatype=DataType.FLOAT),
             DatasetField(name="q2", expression="quantity + 1"),
-        ],
+        ], primary_key=['id'],
         aggregations=list(aggs),
     )
 
@@ -90,11 +89,11 @@ async def _sql(
 
 async def _joined_sql(*, agg: Aggregation, expression: str, validate: bool = True) -> str:
     customers = SlayerDataset(
-        name="customers", sql_table="customers", data_source="test",
+        name="customers", source="customers", data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="weight", expression="weight", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
     host = _orders((agg,)).model_copy(
         update={"relationships": [DatasetRelationship(to="customers", from_columns=["id"], to_columns=["id"])]},
@@ -135,8 +134,8 @@ def _seed(db_path: str) -> None:
 
 
 _CAST = {
-    "postgres": "DOUBLEPRECISION", "sqlite": "REAL", "duckdb": "DOUBLE", "mysql": "DOUBLE",
-    "clickhouse": "Nullable(Float64)", "tsql": "FLOAT", "snowflake": "DOUBLE", "bigquery": "FLOAT64",
+    "postgres": "DOUBLEPRECISION", "sqlite": "REAL", "duckdb": "DOUBLE", "mysql": "DOUBLE", "mariadb": "DOUBLE",
+    "clickhouse": "Nullable(Float64)", "tsql": "FLOAT", "trino": "DOUBLE", "presto": "DOUBLE", "snowflake": "DOUBLE", "bigquery": "FLOAT64",
 }
 
 
@@ -160,7 +159,7 @@ class TestCompoundValueKeepsGrouping:
     @pytest.mark.parametrize("dialect", TIER1)
     async def test_weighted_avg_multiplies_the_whole_value(self, dialect: str) -> None:
         sql = await _sql("weighted_avg(orders.netd, weight=orders.quantity)", dialect=dialect)
-        tree = sqlglot.parse_one(sql, dialect=dialect)
+        tree = sqlglot.parse_one(sql, dialect=sqlglot_name(dialect))
         mul = next(m for m in tree.find_all(exp.Mul) if m.find_ancestor(exp.Sum))
         left_cols = {c.name for c in mul.this.find_all(exp.Column)}
         assert left_cols == {"price", "discount"}, sql
@@ -187,7 +186,7 @@ class TestCompoundValueKeepsGrouping:
     @pytest.mark.parametrize("dialect", TIER1)
     async def test_custom_repeated_placeholder_renders_each_occurrence(self, dialect: str) -> None:
         sql = await _sql("sumsq(orders.netd)", dialect=dialect, aggs=(_SUMSQ,))
-        tree = sqlglot.parse_one(sql, dialect=dialect)
+        tree = sqlglot.parse_one(sql, dialect=sqlglot_name(dialect))
         mul = next(m for m in tree.find_all(exp.Mul) if m.find_ancestor(exp.Sum))
         assert mul.this is not mul.expression
         for side in (mul.this, mul.expression):
@@ -560,15 +559,15 @@ _COUNT_K = Aggregation(
 
 async def _star_sql(expression: str, *, filters: list[str] | None = None) -> str:
     query = SlayerQuery(
-        population="orders", metrics=[QueryMetric(metric=expression, alias="m")], filter=filters,
+        population="orders", metrics=[QueryMetric(metric=expression, alias="m")], filters=filters,
     )
     return " ".join((await _engine_generate(query=query, dataset=_orders((_COUNT_K,)))).split())
 
 
 async def _associated_star_sql(expression: str) -> str:
     customers = SlayerDataset(
-        name="customers", sql_table="customers", data_source="test", aggregations=[_COUNT_K],
-        fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True)],
+        name="customers", source="customers", data_source="test", aggregations=[_COUNT_K],
+        fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT)], primary_key=['id'],
     )
     host = _orders().model_copy(update={"relationships": [DatasetRelationship(to="customers", from_columns=["id"], to_columns=["id"])]})
     query = SlayerQuery(

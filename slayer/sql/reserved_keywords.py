@@ -72,12 +72,18 @@ DIALECT_RESERVED_KEYWORDS: dict[str, frozenset[str]] = {
     "clickhouse": frozenset({"top"}),
     "bigquery": frozenset({"current_datetime", "match_recognize"}),
     "trino": frozenset({"cube", "current_schema", "grouping", "json_table", "recursive", "rollup", "unnest"}),
+    "presto": frozenset({"cube", "grouping", "recursive", "rollup", "unnest"}),
     "mysql": frozenset({
         "_armscii8", "_ascii", "_big5", "_binary", "_cp1250", "_cp1251", "_cp1256", "_cp1257", "_cp850",
         "_cp852", "_cp866", "_cp932", "_dec8", "_eucjpms", "_euckr", "_gb18030", "_gb2312", "_gbk",
         "_geostd8", "_greek", "_hebrew", "_hp8", "_keybcs2", "_koi8r", "_koi8u", "_latin1", "_latin2",
         "_latin5", "_latin7", "_macce", "_macroman", "_sjis", "_swe7", "_tis620", "_ucs2", "_ujis",
         "_utf16", "_utf16le", "_utf32", "_utf8", "_utf8mb3", "_utf8mb4",
+        # MariaDB renders as ``mysql``; these it alone reserves.
+        "delete_domain_id", "do_domain_ids", "ignore_domain_ids", "master_demote_to_replica",
+        "master_demote_to_slave", "page_checksum", "parse_vcol_expr", "portion", "ref_system_id",
+        "sql_after_gtids", "sql_before_gtids", "stats_auto_recalc", "stats_persistent", "stats_sample_pages",
+        "vector",
     }),
     "tsql": frozenset({
         "add", "backup", "begin", "by", "cascade", "commit", "contains", "continue", "convert", "current",

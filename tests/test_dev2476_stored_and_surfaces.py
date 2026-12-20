@@ -169,7 +169,7 @@ async def test_a_stored_concept_query_has_its_column_types_probed(tmp_path: Path
 def test_a_refinement_cannot_set_the_ontology() -> None:
     """Spec scenario: A refinement cannot set the ontology."""
     with pytest.raises(ValueError, match="ontology"):
-        QueryRefinement.model_validate({"ontology": FLIGHTS, "filter": "Airport.code = 'ATL'"})
+        QueryRefinement.model_validate({"ontology": FLIGHTS, "filters": "Airport.code = 'ATL'"})
 
 
 async def test_layer_3_refuses_the_field(tmp_path: Path) -> None:
@@ -227,4 +227,4 @@ async def test_the_ontology_setting_in_a_cte(tmp_path: Path) -> None:
 
 async def test_layer_2_refuses_the_setting(tmp_path: Path) -> None:
     async with flights_engine("duckdb", tmp_path) as engine:
-        await refused(engine, STATEMENT, BASE_ERROR, conformance="ossie-l2")
+        await refused(engine, STATEMENT, BASE_ERROR, conformance="ossie")

@@ -1,0 +1,12 @@
+version: 0.3.0.dev0
+name: Ledger
+datasets:
+- name: fees
+  source: fees
+  primary_key:
+  - fee_id
+  fields:
+  - name: fee_id
+    expression:
+      sql: fee_id
+    datatype: String

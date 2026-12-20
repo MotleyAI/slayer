@@ -23,7 +23,7 @@
       "alias": "n"
      }
     ],
-    "filter": [
+    "filters": [
      "skills = 'go'"
     ]
    }

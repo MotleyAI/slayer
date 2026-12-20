@@ -118,7 +118,7 @@
     "metrics": [
      "count(*)"
     ],
-    "filter": [
+    "filters": [
      "amount:sum > 100"
     ]
    }
@@ -168,7 +168,7 @@
    },
    "new": {
     "population": "orders",
-    "filter": [
+    "filters": [
      "note = 'a:sum'"
     ],
     "metrics": [

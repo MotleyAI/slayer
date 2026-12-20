@@ -19,12 +19,14 @@ from sqlglot.dialects.dialect import Dialect
 from sqlglot.errors import ParseError, TokenError
 from sqlglot.tokenizer_core import TokenType
 
+from slayer.core.names import text_words
+from slayer.core.minting import mint
 from slayer.core.errors import agg_in_field_text
 from slayer.core.syntax import filtered_spans
 
-__all__ = ["PORTABLE_DIALECT", "SOURCE_MEASURE_REASON", "SQLGLOT_DIALECTS", "agg_arguments", "agg_calls", "columns",
-           "is_agg_call", "parse_ossie_sql", "portable_construct_problem", "portable_problem", "reads_source_measure",
-           "semantic_errors", "source_measure", "unwindowed_aggregates"]
+__all__ = ["PORTABLE_DIALECT", "SQLGLOT_DIALECTS", "agg_arguments", "agg_calls", "columns",
+           "distinct_source_agg", "is_agg_call", "parse_ossie_sql", "portable_construct_problem", "portable_problem", "reads_source_measure",
+           "foreign_qualifiers", "nonportable_qualifiers", "semantic_errors", "source_measure", "unwindowed_aggregates", "validity_warnings"]
 
 PORTABLE_DIALECT = "OSSIE_SQL_2026"
 #: Ossie dialect tokens upstream syntax-checks, each with its sqlglot reader (``None`` = the default reader).
@@ -46,7 +48,10 @@ class _Expr(BaseModel):
     name: str
     dialect: str
     text: str
-    superseded: bool = False
+    #: The top-level ``sql``: the only ``OSSIE_SQL_2026`` text the portable rules check.
+    portable: bool = False
+    #: A ``nonportable_dialects`` entry labelled ``OSSIE_SQL_2026``: carried, never read.
+    opaque: bool = False
 
     def label(self, model: str) -> str:
         what = {"field": f"Field '{self.dataset}.{self.name}'", "dataset_metric": f"Metric '{self.dataset}.{self.name}'"}
@@ -146,10 +151,10 @@ def _expressions(member: dict[str, Any], kind: str, dataset: str) -> Iterator[_E
     expression = member["expression"]
     sql = expression.get("sql")
     if sql is not None:
-        yield _Expr(kind=kind, dataset=dataset, name=member["name"], dialect=PORTABLE_DIALECT, text=sql)
+        yield _Expr(kind=kind, dataset=dataset, name=member["name"], dialect=PORTABLE_DIALECT, text=sql, portable=True)
     for entry in expression.get("nonportable_dialects") or []:
         yield _Expr(kind=kind, dataset=dataset, name=member["name"], dialect=entry["dialect"],
-                    text=entry["expression"], superseded=entry["dialect"] == PORTABLE_DIALECT and sql is not None)
+                    text=entry["expression"], opaque=entry["dialect"] == PORTABLE_DIALECT)
 
 
 def _all_expressions(data: dict[str, Any]) -> Iterator[_Expr]:
@@ -238,10 +243,6 @@ def columns(tree: exp.Expr, dialect: str) -> Iterator[exp.Column]:
 _AGG_NODE: type[exp.Expr] | None = getattr(exp, "Agg", None)
 
 
-#: The call each ``FILTER``-ed term of a Mode B reading stands in as while the rest of its text parses.
-_FILTERED_STAND_IN = "__slayer_filtered_{}"
-
-
 def parse_slayer_reading(text: str, dialect: str) -> tuple[exp.Expr | None, str | None]:
     """``text`` parsed as :func:`parse_ossie_sql` does, each ``FILTER`` Mode B reads held where it is written
     (``exp.Filter`` over its term, the metric name ``m`` of ``m FILTER`` included)."""
@@ -252,8 +253,10 @@ def parse_slayer_reading(text: str, dialect: str) -> tuple[exp.Expr | None, str 
     if not spans:
         return parse_ossie_sql(text, dialect)
     skeleton, last, terms = [], 0, {}
+    words = text_words(text)
     for i, span in enumerate(spans):
-        name = _FILTERED_STAND_IN.format(i)
+        # The call the ``FILTER``-ed term stands in as while the rest of its text parses.
+        name = mint(f"filtered_{i}", taken=words)
         skeleton += [text[last:span.whole[0]], f"{name}()"]
         last = span.whole[1]
         terms[name] = span
@@ -338,9 +341,15 @@ def source_measure(args: list[exp.Expr]) -> exp.Column | None:
     return arg
 
 
-#: Why SLayer cannot evaluate ``AGG(source.measure)`` (Ossie Metric Scoping, rule 9).
-SOURCE_MEASURE_REASON = ("evaluates a measure of its source with AGG(source.<measure>), which SLayer cannot evaluate yet: "
-                         "SLayer's sources expose no measure columns")
+def distinct_source_agg(text: str | None) -> str | None:
+    """The column of the first ``AGG(DISTINCT source.<column>)`` in portable ``text``, else ``None``."""
+    tree, _ = parse_ossie_sql(text, PORTABLE_DIALECT) if text else (None, None)
+    for _, args in agg_calls(tree) if tree is not None else ():
+        inner = args[0].expressions if len(args) == 1 and isinstance(args[0], exp.Distinct) else []
+        found = source_measure(list(inner))
+        if found is not None:
+            return found.name
+    return None
 
 
 def reads_source_measure(text: str | None) -> bool:
@@ -364,7 +373,7 @@ def _source_agg_problem(call: exp.Expr, args: list[exp.Expr], *, field_names: se
 
 def _expression_agg_errors(e: _Expr, *, model: str, fields: dict[str, set[str]],
                            dataset_metrics: dict[str, set[str]], model_metrics: dict[str, str]) -> list[str]:
-    if e.dialect != PORTABLE_DIALECT or e.superseded:
+    if not e.portable:
         return []
     tree, _ = _shared_parse(e.text, e.dialect)
     if tree is None:
@@ -398,48 +407,113 @@ def _agg_rules(data: dict[str, Any], model: str) -> list[str]:
     return out
 
 
-def _scoped_references(tree: exp.Expr, *, dialect: str, names: set[str]) -> tuple[set[str], set[str], bool]:
-    """A dataset-scoped metric's qualifiers, undeclared fields and whether it reads ``source.column``, outside AGG."""
-    inside_agg = {id(c) for call, _ in agg_calls(tree) for c in call.find_all(exp.Column)} \
-        if dialect == PORTABLE_DIALECT else set()
+class _Scoping(BaseModel):
+    """A dataset-scoped metric's references outside AGG: its qualifiers (each first part as written, nested-path
+    readings excluded outside portable ``sql``), undeclared fields and whether it reads ``source.column``."""
+
+    qualifiers: list[str] = []
+    undeclared: list[str] = []
+    uses_source: bool = False
+
+
+def _scoped_references(tree: exp.Expr, *, portable: bool, dialect: str, names: set[str]) -> _Scoping:
+    inside_agg = {id(c) for call, _ in agg_calls(tree) for c in call.find_all(exp.Column)} if portable else set()
     stars = (c for c in tree.find_all(exp.Column) if isinstance(c.this, exp.Star) and c.table)
-    qualifiers: set[str] = set()
-    undeclared: set[str] = set()
-    uses_source = False
+    out = _Scoping()
     for col in (*columns(tree, dialect), *stars):
-        if id(col) in inside_agg:
-            continue
-        parts = [p.name for p in col.parts]
-        if len(parts) == 2 and parts[0].casefold() == _SOURCE:
-            uses_source = True
-        elif len(parts) > 1 and parts[0]:
-            qualifiers.add(parts[0])
-        elif parts and parts[0].casefold() not in names:
-            undeclared.add(parts[0])
-    return qualifiers, undeclared, uses_source
+        if id(col) not in inside_agg:
+            _scope_column([p.name for p in col.parts], out=out, portable=portable, names=names)
+    return out
+
+
+def _scope_column(parts: list[str], *, out: _Scoping, portable: bool, names: set[str]) -> None:
+    first = parts[0].casefold() if parts else ""
+    if len(parts) == 2 and first == _SOURCE:
+        out.uses_source = True
+    elif len(parts) > 1 and parts[0]:
+        # Outside portable sql a declared field or ``source`` starts a nested path the dialect reads.
+        if (portable or (first not in names and first != _SOURCE)) and parts[0] not in out.qualifiers:
+            out.qualifiers.append(parts[0])
+    elif parts and first not in names and parts[0] not in out.undeclared:
+        out.undeclared.append(parts[0])
+
+
+def _scoping_of(e: _Expr, names: set[str]) -> _Scoping | None:
+    if e.kind != "dataset_metric" or e.opaque:
+        return None
+    tree, _ = _shared_parse(e.text, e.dialect)
+    return _scoped_references(tree, portable=e.portable, dialect=e.dialect, names=names) if tree is not None else None
+
+
+def _scope_prefix(e: _Expr, model: str) -> str:
+    return f"Dataset-scoped metric '{e.dataset}.{e.name}' in model '{model}' ({e.dialect})"
 
 
 def _metric_scoping(data: dict[str, Any], model: str) -> list[str]:
     out: list[str] = []
     declared = {d["name"]: _field_names(d) for d in data["datasets"]}
     for e in _all_expressions(data):
-        if e.kind != "dataset_metric" or e.superseded:
+        found = _scoping_of(e, declared.get(e.dataset, set()))
+        if found is None:
             continue
-        tree, _ = _shared_parse(e.text, e.dialect)
-        if tree is None:
-            continue
-        names = declared[e.dataset]
-        qualifiers, undeclared, uses_source = _scoped_references(tree, dialect=e.dialect, names=names)
-        prefix = f"[Scope] Dataset-scoped metric '{e.dataset}.{e.name}' in model '{model}' ({e.dialect})"
-        if qualifiers:
-            out.append(f"{prefix} uses qualified reference(s) {', '.join(repr(q) for q in sorted(qualifiers))}. A "
-                       "dataset-scoped metric references the dataset's fields by unqualified name and its source "
+        prefix = f"[Scope] {_scope_prefix(e, model)}"
+        if found.qualifiers and e.portable:
+            out.append(f"{prefix} uses qualified reference(s) {', '.join(repr(q) for q in sorted(found.qualifiers))}. "
+                       "A dataset-scoped metric references the dataset's fields by unqualified name and its source "
                        "columns as source.column; a metric reading another dataset belongs in the model metrics.")
-        if undeclared:
-            out.append(f"{prefix} references undeclared field(s) {', '.join(repr(n) for n in sorted(undeclared))}.")
-        if uses_source and _SOURCE in names:
+        if found.undeclared:
+            out.append(f"{prefix} references undeclared field(s) "
+                       f"{', '.join(repr(n) for n in sorted(found.undeclared))}.")
+        if found.uses_source and _SOURCE in declared.get(e.dataset, set()):
             out.append(f"{prefix} uses source.column, but dataset '{e.dataset}' declares a field named 'source', "
                        "which takes precedence over the source qualifier.")
+    return out
+
+
+def foreign_qualifiers(text: str, *, names: set[str]) -> list[str]:
+    """The qualifiers a dataset-scoped metric's non-portable ``text`` (read as Ossie SQL) uses that are neither a
+    declared field (``names``, case-folded) nor ``source``."""
+    tree, _ = _shared_parse(text, PORTABLE_DIALECT)
+    return _scoped_references(tree, portable=False, dialect=PORTABLE_DIALECT, names=names).qualifiers \
+        if tree is not None else []
+
+
+def nonportable_qualifiers(data: dict[str, Any]) -> dict[tuple[str, str], list[str]]:
+    """Each dataset-scoped metric's non-portable-entry qualifiers that are neither a declared field nor ``source``,
+    by ``(dataset, metric)``."""
+    declared = {d["name"]: _field_names(d) for d in data["datasets"]}
+    out: dict[tuple[str, str], list[str]] = {}
+    for e in _all_expressions(data):
+        found = None if e.portable else _scoping_of(e, declared.get(e.dataset, set()))
+        if found is not None and found.qualifiers:
+            held = out.setdefault((e.dataset, e.name), [])
+            held += [q for q in found.qualifiers if q not in held]
+    return out
+
+
+#: Dialect tokens of languages other than SQL, which no check reads.
+NON_SQL_DIALECTS = frozenset({"MDX", "TABLEAU", "MAQL", "SIGMA", "THOUGHTSPOT", "DAX"})
+
+
+def validity_warnings(data: dict[str, Any]) -> list[str]:
+    """Upstream's warnings for a valid document: dialect entries the check does not read (an ``OSSIE_SQL_2026`` entry
+    is opaque) and dataset-scoped metric qualifiers in non-portable entries."""
+    model = data["name"]
+    datasets = {str(d["name"]).casefold() for d in data["datasets"]}
+    unchecked: dict[str, int] = {}
+    for e in _all_expressions(data):
+        if not e.portable and e.dialect not in NON_SQL_DIALECTS and (e.opaque or e.dialect not in SQLGLOT_DIALECTS):
+            unchecked[e.dialect] = unchecked.get(e.dialect, 0) + 1
+    opaque = f" (an {PORTABLE_DIALECT} entry is opaque: only the top-level sql is portable)"
+    out = [f"[SQL] Warning: dialect '{d}' is not checked{opaque if d == PORTABLE_DIALECT else ''}; {n} "
+           f"expression{'s' if n != 1 else ''} not syntax-checked" for d, n in sorted(unchecked.items())]
+    for (dataset, metric), qualifiers in nonportable_qualifiers(data).items():
+        for qualifier in qualifiers:
+            what = "a dataset this model declares" if qualifier.casefold() in datasets else (
+                f"neither a declared field of dataset '{dataset}' nor a dataset this model declares")
+            out.append(f"[Scope] Warning: Dataset-scoped metric '{dataset}.{metric}' in model '{model}' uses the "
+                       f"qualified reference {qualifier!r}, which names {what}; its dialect is opaque, so it does not "
+                       "fail the document.")
     return out
 
 
@@ -465,6 +539,63 @@ def _token_problem(text: str) -> str | None:
     if TokenType.L_BRACE in kinds:
         return f"'{{...}}' literals are not part of {PORTABLE_DIALECT}"
     return None
+
+
+_NO_CHAIN = "comparisons do not chain; parenthesize each comparison, as in (a = b) = c"
+_PREDICATES = frozenset({TokenType.EQ, TokenType.NEQ, TokenType.LT, TokenType.LTE, TokenType.GT, TokenType.GTE,
+                         TokenType.LIKE, TokenType.ILIKE, TokenType.IN, TokenType.BETWEEN, TokenType.IS})
+_CLAUSE_ENDS = frozenset({TokenType.AND, TokenType.OR, TokenType.COMMA, TokenType.WHEN, TokenType.THEN,
+                          TokenType.ELSE})
+_GROUPS = {TokenType.L_PAREN: TokenType.R_PAREN, TokenType.CASE: TokenType.END}
+
+
+def _group_end(tokens: list[Any], start: int, end: int) -> int | None:
+    """The index of the token closing the group ``tokens[start]`` opens; None when it is unclosed."""
+    opened, closer, depth = tokens[start].token_type, _GROUPS[tokens[start].token_type], 0
+    for index in range(start, end):
+        kind = tokens[index].token_type
+        depth += (kind == opened) - (kind == closer)
+        if depth == 0:
+            return index
+    return None
+
+
+def _chains(tokens: list[Any], start: int, end: int) -> bool:
+    """Whether a clause of ``tokens[start:end]`` holds two predicates outside parentheses and CASE; a clause ends at
+    AND (not ``BETWEEN … AND``), OR, a comma, WHEN, THEN or ELSE (upstream's ``_tokens_chain_predicates``)."""
+    predicates, between, index = 0, False, start
+    while index < end:
+        kind = tokens[index].token_type
+        if kind in _GROUPS:
+            close = _group_end(tokens, index, end)
+            if close is None or _chains(tokens, index + 1, close):
+                return close is not None
+            index = close + 1
+            continue
+        predicates, between = _clause_step(kind, predicates=predicates, between=between)
+        if predicates > 1:
+            return True
+        index += 1
+    return False
+
+
+def _clause_step(kind: Any, *, predicates: int, between: bool) -> tuple[int, bool]:
+    """A clause's (predicate count, inside ``BETWEEN … AND``) after a token of ``kind``."""
+    if kind == TokenType.AND and between:
+        return predicates, False
+    if kind in _CLAUSE_ENDS:
+        return 0, False
+    if kind in _PREDICATES:
+        return predicates + 1, between or kind == TokenType.BETWEEN
+    return predicates, between
+
+
+def _chained_comparison(text: str) -> bool:
+    try:
+        tokens = sqlglot.tokenize(text)
+    except (TokenError, RecursionError):
+        return False
+    return _chains(tokens, 0, len(tokens))
 
 
 def _misplaced_star(tree: exp.Expr) -> bool:
@@ -495,21 +626,79 @@ def portable_construct_problem(tree: exp.Expr, text: str | None = None) -> str |
         return _ALIAS
     if any(node.args.get("this") is None and not node.args.get("expressions") for node in tree.find_all(exp.Distinct)):
         return "DISTINCT requires an argument"
+    if text is not None and _chained_comparison(text):
+        return _NO_CHAIN
     return None
+
+
+_NOT_A_QUERY = ("an expression is an aggregate or scalar expression over fields, not a query "
+                "(expression_language.md, Not Supported in Expressions)")
+#: How a root ``SELECT``'s argument is named as a clause, where its name does not read as one (upstream's table).
+_CLAUSE_NAMES = {
+    "with": "WITH", "with_": "WITH", "from": "FROM", "from_": "FROM", "joins": "JOIN", "group": "GROUP BY",
+    "order": "ORDER BY", "distinct": "DISTINCT", "windows": "WINDOW", "laterals": "LATERAL VIEW",
+    "cluster": "CLUSTER BY", "sort": "SORT BY", "distribute": "DISTRIBUTE BY", "hint": "hint", "locks": "locking",
+}
+_STATEMENT = "expected an expression, found a statement"
+
+
+def _clause_name(arg: str) -> str:
+    return _CLAUSE_NAMES.get(arg, arg.rstrip("_").replace("_", " ").upper())
+
+
+def query_shape_problem(tree: exp.Expr) -> str | None:
+    """Why a parsed portable expression is a query (upstream's ``query_shape_error``), if it is one."""
+    if isinstance(tree, exp.SetOperation):
+        return f"is a set operation ({tree.key.upper()}); {_NOT_A_QUERY}"
+    if isinstance(tree, exp.Values):
+        return f"is a VALUES list; {_NOT_A_QUERY}"
+    inner = [tree]
+    if isinstance(tree, exp.Select):
+        clause = next((_clause_name(arg) for arg, value in tree.args.items() if value and arg != "expressions"), None)
+        if clause is not None:
+            return f"contains {'an' if clause[0] in 'AEIOU' else 'a'} {clause} clause; {_NOT_A_QUERY}"
+        if len(tree.expressions) != 1:
+            return (f"holds {len(tree.expressions)} expressions; an expression is one aggregate or scalar expression "
+                    "over fields, not a projection list (expression_language.md, Not Supported in Expressions)")
+        inner = list(tree.expressions)
+    if any(node.find(exp.Query, exp.Values) is not None for node in inner):
+        return ("contains a subquery; the expression language does not support subqueries "
+                "(expression_language.md, Not Supported in Expressions)")
+    return None
+
+
+@lru_cache(maxsize=8192)
+def _portable_syntax_problem(text: str) -> str | None:
+    """Why ``text`` is not a valid ``OSSIE_SQL_2026`` expression, in upstream's order of checks."""
+    tree, problem = _shared_parse(text, PORTABLE_DIALECT)
+    if tree is None:
+        if problem != _STATEMENT:
+            return problem
+        try:
+            wrapped = sqlglot.parse_one(f"SELECT {text}")
+        except (ParseError, TokenError, RecursionError):
+            return problem
+        return query_shape_problem(wrapped) or problem
+    if isinstance(tree, exp.Select):
+        return query_shape_problem(tree) or f"is written as a SELECT; {_NOT_A_QUERY}"
+    wrapper = tree.parent
+    if isinstance(wrapper, exp.Select) and not _bare_projection(wrapper):
+        return query_shape_problem(wrapper)
+    return portable_construct_problem(tree, text) or query_shape_problem(tree)
 
 
 def portable_problem(text: str) -> str | None:
     """Why ``text`` is not a valid ``OSSIE_SQL_2026`` expression, if it is not."""
-    tree, problem = parse_ossie_sql(text, PORTABLE_DIALECT)
-    return problem if tree is None else portable_construct_problem(tree, text)
+    return _portable_syntax_problem(text)
 
 
 def _sql_syntax_of(e: _Expr, model: str) -> list[str]:
-    if e.superseded:
+    if e.opaque:
         return []
-    tree, problem = _shared_parse(e.text, e.dialect)
-    if tree is not None and e.dialect == PORTABLE_DIALECT:
-        problem = portable_construct_problem(tree, e.text)
+    if e.portable:
+        problem = _portable_syntax_problem(e.text)
+    else:
+        problem = _shared_parse(e.text, e.dialect)[1]
     return [f"[SQL] {e.label(model)}: {problem}"] if problem is not None else []
 
 
@@ -563,7 +752,7 @@ def unwindowed_aggregates(tree: exp.Expr) -> list[str]:
 def _field_aggregates(data: dict[str, Any], model: str) -> list[str]:
     out: list[str] = []
     for e in _all_expressions(data):
-        if e.kind != "field" or e.dialect != PORTABLE_DIALECT or e.superseded:
+        if e.kind != "field" or not e.portable:
             continue
         tree, _ = _shared_parse(e.text, e.dialect)
         names = unwindowed_aggregates(tree) if tree is not None else []

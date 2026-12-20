@@ -174,12 +174,12 @@ class TestMovedBounds:
 
     async def test_a_relational_frame_bound_moves_beside_date_range(self, engine) -> None:
         [got] = await _run(engine, f"time_shift(cumsum({AMOUNT}), -1)", date_range=["2024-01-01", "2024-05-31"],
-                           filter=["orders.ordered_at >= '2024-02-01'"])
+                           filters=["orders.ordered_at >= '2024-02-01'"])
         assert got == {"2024-02": 30.0, "2024-04": None, "2024-05": 100.0}
 
     @pytest.mark.parametrize("shift", [SHIFT, SHIFT_RW], ids=["plain", "rewrite"])
     async def test_a_frame_bound_on_another_time_dimension_stays(self, engine, shift: str) -> None:
-        [got] = await _run(engine, shift, filter=["orders.shipped_at >= '2024-01-15'"],
+        [got] = await _run(engine, shift, filters=["orders.shipped_at >= '2024-01-15'"],
                            extra_time_dimensions=({"field": "orders.shipped_at", "granularity": "year"},))
         assert got == {"2024-02": None, "2024-04": None, "2024-05": 30.0}  # January's row shipped 01-12
 
@@ -187,7 +187,7 @@ class TestMovedBounds:
 class TestRouting:
     @pytest.mark.parametrize("shift", [SHIFT, SHIFT_RW], ids=["plain", "rewrite"])
     async def test_a_filter_only_shift(self, engine, shift: str) -> None:
-        [got] = await _run(engine, AMOUNT, filter=[f"{shift} > 25"])
+        [got] = await _run(engine, AMOUNT, filters=[f"{shift} > 25"])
         assert got == {"2024-02": 40.0, "2024-05": 5.0}
 
     @pytest.mark.parametrize("shift", [SHIFT, SHIFT_RW], ids=["plain", "rewrite"])
@@ -243,8 +243,8 @@ class TestSpineAgrees:
         assert {m: spine[m] for m in plain} == plain
 
     async def test_filter(self, engine) -> None:
-        [plain] = await _run(engine, AMOUNT, filter=[f"{SHIFT_RW} > 25"])
-        [spine] = await _run(engine, AMOUNT, filter=[f"{SHIFT_RW} > 25"], spine=True)
+        [plain] = await _run(engine, AMOUNT, filters=[f"{SHIFT_RW} > 25"])
+        [spine] = await _run(engine, AMOUNT, filters=[f"{SHIFT_RW} > 25"], spine=True)
         assert set(plain) == set(spine) - {"2024-03"}  # March reads February's 40 on the spine only
 
     # Order position: spine queries refuse transform order keys until DEV-2506.
@@ -254,9 +254,9 @@ class TestSpineAgrees:
         metric = f"time_shift(lead({AMOUNT}), -1)"
         lower = "time_spine.timestamp >= '2024-02-01'"
         async with moved_frame_engine(backend, clock=lambda: datetime(2024, 5, 15)) as eng:
-            [implicit] = await _run(eng, metric, date_range=None, spine=True, filter=[lower])
+            [implicit] = await _run(eng, metric, date_range=None, spine=True, filters=[lower])
             [explicit] = await _run(eng, metric, date_range=None, spine=True,
-                                    filter=[lower, "time_spine.timestamp < '2024-06-01'"])
+                                    filters=[lower, "time_spine.timestamp < '2024-06-01'"])
         assert implicit == explicit
         assert implicit["2024-05"] is None  # April is the moved frame's end
 
@@ -297,10 +297,9 @@ def _moved(op: str, value: date, *, bucket: TimeGranularity, date_axis: bool,
     """``(op, literal)`` of each frame bound ``ordered_at <op> value`` moves to under a ``periods``-``bucket`` shift."""
     frame = moved_frame(
         filters=[bound_filter_from_key(ArithmeticKey(op=op, operands=(_AT, LiteralKey(value=value))))],
-        n_date_range=0, axis=TimeTruncKey(source=_AT, granularity=bucket), date_axis=date_axis, periods=periods,
+        axis=TimeTruncKey(source=_AT, granularity=bucket), date_axis=date_axis, periods=periods,
         unit=bucket,
     )
-    assert frame.n_frame == len(frame.filters)
     out = []
     for bf in frame.filters:
         assert isinstance(bf.value_key, ArithmeticKey)
@@ -364,6 +363,6 @@ class TestFramesAtTheRepresentableEdges:
         assert shifted["2024-04"] == 5.0  # May
 
     async def test_a_filter_to_the_last_date_bounds_nothing(self, engine) -> None:
-        [filtered] = await _run(engine, SHIFT_RW, date_range=None, filter=["orders.ordered_at <= '9999-12-31'"])
+        [filtered] = await _run(engine, SHIFT_RW, date_range=None, filters=["orders.ordered_at <= '9999-12-31'"])
         [plain] = await _run(engine, SHIFT_RW, date_range=None)
         assert filtered == plain

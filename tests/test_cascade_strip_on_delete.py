@@ -31,9 +31,9 @@ async def storage(mydb_orders_storage: StorageBackend) -> StorageBackend:
     await mydb_orders_storage.save_dataset(
         SlayerDataset(
             name="orders_archive",
-            sql_table="orders_archive",
+            source="orders_archive",
             data_source="mydb",
-            fields=[DatasetField(name="id", expression="id", primary_key=True)],
+            fields=[DatasetField(name="id", expression="id")], primary_key=['id'],
         )
     )
     return mydb_orders_storage

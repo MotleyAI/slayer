@@ -32,7 +32,7 @@ def _field(name: str, datatype: DataType, **extra: object) -> DatasetField:
 
 
 ORDERS = SlayerDataset(
-    name="orders", sql_table="orders", data_source=DS,
+    name="orders", source="orders", data_source=DS,
     fields=[_field("order_id", DataType.STRING, primary_key=True), _field("status", DataType.STRING),
             _field("amount", DataType.INTEGER), _field("order_date", DataType.DATE)],
     metrics=[DatasetMetric(name="total_revenue", expression="sum(amount)")],
@@ -47,7 +47,7 @@ async def orders_engine(base: Path) -> AsyncGenerator[SlayerQueryEngine]:
 
 
 def revenue_query(filter_text: str) -> dict[str, Any]:
-    return {"metrics": ["orders.total_revenue"], "filter": filter_text}
+    return {"metrics": ["orders.total_revenue"], "filters": [filter_text]}
 
 
 @contextlib.asynccontextmanager

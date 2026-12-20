@@ -34,14 +34,14 @@ DDL = [
 
 
 def datasets(ds: str) -> list[SlayerDataset]:
-    clusters = SlayerDataset(name="clusters", sql_table="clusters", data_source=ds, fields=[
-        DatasetField(name="CLSTR_PIN", datatype=DataType.STRING, primary_key=True),
-        DatasetField(name="score", datatype=DataType.FLOAT)])
+    clusters = SlayerDataset(name="clusters", source="clusters", data_source=ds, fields=[
+        DatasetField(name="CLSTR_PIN", datatype=DataType.STRING),
+        DatasetField(name="score", datatype=DataType.FLOAT)], primary_key=['CLSTR_PIN'])
     accounts = SlayerDataset(
-        name="accounts", sql_table="accounts", data_source=ds,
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        name="accounts", source="accounts", data_source=ds,
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="clu_ref", datatype=DataType.STRING),
-                DatasetField(name="amount", datatype=DataType.FLOAT)],
+                DatasetField(name="amount", datatype=DataType.FLOAT)], primary_key=['id'],
         relationships=[DatasetRelationship(to="clusters", from_columns=["clu_ref"], to_columns=["CLSTR_PIN"],
                                            cardinality=RelationshipCardinality.MANY_TO_ONE)],
         metrics=[DatasetMetric(name="revenue", expression="sum(amount)")])

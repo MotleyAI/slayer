@@ -10,24 +10,24 @@ from sqlglot.expressions.core import Expression
 
 from slayer.core.enums import DataType, TimeGranularity
 from slayer.core.models import DatasetField, SlayerDataset
-from slayer.sql.dialects import SqlDialect, get_dialect
+from slayer.sql.dialects import SqlDialect, dialect_for_ds_type
 from tests._engine_helpers import _engine_generate
 from tests._golden_harness import bind_golden_tests, record_raise
+from tests._ossie_gate import TIER1
 
 GOLDEN_PATH = Path(__file__).parent.parent / "golden" / "dev1737_date_add_parity.json"
-TIER1 = ["sqlite", "postgres", "duckdb", "mysql", "clickhouse", "tsql", "snowflake", "bigquery"]
 TG = TimeGranularity
 SHIFT_GRANULARITIES = [TG.HOUR, TG.DAY, TG.WEEK, TG.WEEK_SUNDAY, TG.MONTH, TG.QUARTER, TG.YEAR]
 
 
 def _ev_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="ev", sql_table="ev", data_source="test", default_time_dimension="ts",
+        name="ev", source="ev", data_source="test", default_time_dimension="ts",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="ts", datatype=DataType.DATETIME),
             DatasetField(name="v", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -91,7 +91,7 @@ def test_every_case_generates_sql(baseline) -> None:
 def test_parallel_date_arithmetic_hooks_are_gone(hook: str) -> None:
     assert not hasattr(SqlDialect, hook)
     for name in TIER1:
-        assert not hasattr(get_dialect(name), hook), name
+        assert not hasattr(dialect_for_ds_type(name), hook), name
 
 
 # ---------------------------------------------------------------------------
@@ -119,7 +119,7 @@ def spy(monkeypatch: pytest.MonkeyPatch):
     calls: list[tuple[str, int]] = []
 
     def install(dialect: str) -> list[tuple[str, int]]:
-        cls = type(get_dialect(dialect))
+        cls = type(dialect_for_ds_type(dialect))
         orig = cls.build_date_add
         sig = inspect.signature(orig)
 

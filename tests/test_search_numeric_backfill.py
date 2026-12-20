@@ -49,16 +49,16 @@ async def search_setup(tmp_path) -> AsyncIterator[tuple[SearchService, object]]:
     )
     await storage.save_dataset(SlayerDataset(
         name="orders",
-        sql_table="orders",
+        source="orders",
         data_source="ds",
         description="Checkout orders.",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT,
                    description="Order total in USD."),
             DatasetField(name="status", datatype=DataType.STRING,
                    description="Order lifecycle status."),
-        ],
+        ], primary_key=['id'],
     ))
     engine = SlayerQueryEngine(storage=storage)
     yield SearchService(storage=storage, engine=engine), storage

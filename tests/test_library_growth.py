@@ -67,6 +67,8 @@ OSSIE_NAMES = frozenset({
 })
 #: Date-part words with no function form; a stored aggregation of the name keeps working.
 PART_ONLY_NAMES = frozenset({"millisecond", "dayofweek"})
+#: Built-in aggregations reserved after ``PINNED`` that a model's own aggregation of the name shadows.
+SHADOWABLE_AGGREGATIONS = frozenset({"array_agg"})
 
 #: A newly reserved name outside ``SHADOWABLE`` → the ``(entity, source_version)`` migration that renames it in stores.
 MIGRATED: dict[str, tuple[str, int]] = {
@@ -94,6 +96,8 @@ def unpinned(
         if vocabulary in SHADOWABLE:
             continue
         for name in sorted(names - pinned.get(vocabulary, frozenset())):
+            if vocabulary == "aggregations" and name in SHADOWABLE_AGGREGATIONS:
+                continue
             if migrated.get(name) not in migrations._REGISTRY:
                 out.append(f"{vocabulary}:{name}")
     return out
@@ -210,16 +214,16 @@ class TestRenameGates:
         assert gate_findings(reserved=reserved, gates=gates) == ["new_window"]
 
     def test_a_stepped_gate_passes(self) -> None:
-        reserved, gates = _with("new_window", {"SlayerModel": 34, "SlayerQuery": 22, "Memory": 17})
+        reserved, gates = _with("new_window", {"SlayerModel": 36, "SlayerQuery": 25, "Memory": 19})
         assert gate_findings(reserved=reserved, gates=gates) == []
 
     @pytest.mark.parametrize(("second", "caught"), [
-        ({"SlayerModel": 35, "SlayerQuery": 22, "Memory": 18}, ["new_a", "new_b"]),
-        ({"SlayerModel": 35, "SlayerQuery": 23, "Memory": 18}, []),
-        ({"SlayerModel": 34, "SlayerQuery": 22, "Memory": 17}, []),
+        ({"SlayerModel": 37, "SlayerQuery": 25, "Memory": 20}, ["new_a", "new_b"]),
+        ({"SlayerModel": 37, "SlayerQuery": 26, "Memory": 20}, []),
+        ({"SlayerModel": 36, "SlayerQuery": 25, "Memory": 19}, []),
     ], ids=["not-stepped", "stepped", "same-release"])
     def test_later_gates_step_each_other(self, second: dict[str, int], caught: list[str]) -> None:
-        reserved, gates = _with("new_a", {"SlayerModel": 34, "SlayerQuery": 22, "Memory": 17})
+        reserved, gates = _with("new_a", {"SlayerModel": 36, "SlayerQuery": 25, "Memory": 19})
         gates = {**gates, "new_b": second}
         assert gate_findings(reserved=reserved | {"new_b"}, gates=gates) == caught
 

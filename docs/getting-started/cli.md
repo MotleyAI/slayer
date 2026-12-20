@@ -138,7 +138,7 @@ If you see "Dataset 'orders' not found", check that `slayer ingest` ran successf
 
 ## Search & memories
 
-`slayer search` runs semantic retrieval over memories and canonical entities (datasets, fields, named metrics, custom aggregations). Three channels run in parallel — BM25 over memory entity tags, Tantivy full-text, and (with `motley-slayer[advanced_search]` plus a provider API key) dense embeddings — and are RRF-fused into a single ranked list.
+`slayer search` runs semantic retrieval over memories and canonical entities (datasets, fields, named metrics, custom aggregations, semantic models). Three channels run in parallel — BM25 over memory entity tags, Tantivy full-text, and (with `motley-slayer[advanced_search]` plus a provider API key) dense embeddings — and are RRF-fused into a single ranked list.
 
 ```bash
 # Entity-driven
@@ -147,12 +147,14 @@ slayer search --entity jaffle_shop.orders.order_total
 # Question-driven
 slayer search --question "What stores are in jaffle_shop?"
 
-# Graph-narrow with cypher_filter (naive form, always available)
-slayer search --question "Brooklyn POS" \
-  --cypher-filter 'MATCH (n:Memory) RETURN n.id AS id'
+# Only memory hits (--kind is repeatable)
+slayer search --question "Brooklyn POS" --kind memory
+
+# Search SLayer's help topics
+slayer search --question "running total from the start" --kind help
 ```
 
-`--cypher-filter` accepts full openCypher when `advanced_search` is installed (LadybugDB property graph with `Memory` / `Datasource` / `Dataset` / `DatasetField` / `Metric` / `Aggregation` nodes and `MENTIONS` / `CONTAINS` / `RELATIONSHIPS` edges). Without the extra, only the naive `MATCH (n:Label) RETURN n.id AS id` kind-filter form is accepted; richer Cypher raises with an install hint. Without the extra (or a provider API key) the embedding channel emits a single warning into `SearchResponse.warnings` and search degrades to BM25 + Tantivy.
+`--kind` keeps only hits of the given kinds; by default every kind except `help` is returned. Without `advanced_search` (or a provider API key) the embedding channel emits a single warning into `SearchResponse.warnings` and search degrades to BM25 + Tantivy.
 
 Persist a note with `slayer memory save` so the next session inherits it:
 

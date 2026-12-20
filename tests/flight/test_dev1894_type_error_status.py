@@ -26,14 +26,14 @@ def _seed(db_path: str) -> None:
 
 def _orders() -> SlayerDataset:
     return SlayerDataset(
-        name="orders", data_source="test", sql_table="orders",
+        name="orders", data_source="test", source="orders",
         default_time_dimension="created_at",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT),
             DatasetField(name="status", datatype=DataType.STRING),
             DatasetField(name="created_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
         metrics=[
             DatasetMetric(name="bad_window", expression="sum(amount, window='90x')"),
             DatasetMetric(name="no_axis", expression="sum(cumsum(sum(amount, partition_by=status)))"),

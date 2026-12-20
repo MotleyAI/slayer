@@ -13,8 +13,26 @@ response.columns  # ['deptno', 'payroll']
 ```
 
 `execute_slayer_sql(text, variables=None, *, parameters=None, dry_run=False, explain=False, data_source=None,
-conformance="slayer")` is async; `execute_slayer_sql_sync` is its twin. The [SQL API](pg-facade.md) and
-[Flight SQL](flight-sql.md) run every data statement through it. MCP, REST and the CLI do not take SLayer SQL yet.
+conformance="slayer", row_cap=None)` is async; `execute_slayer_sql_sync` is its twin. `row_cap` bounds the rows of a
+statement whose outermost query sets no `LIMIT` or `FETCH` of its own, the response cut short carrying a truncation
+warning.
+
+Every surface runs a statement through it:
+
+| Surface | How |
+|---|---|
+| Python engine | `engine.execute_slayer_sql(...)` |
+| Python client | `client.execute_slayer_sql(...)` and `execute_slayer_sql_sync`, over a storage or a server's URL ([Python client](../reference/python-client.md)) |
+| REST | `POST /sql` with `{"sql": ..., "parameters": [...], "variables": {...}, "data_source": ..., "dry_run": ..., "explain": ...}` and `?conformance=` ([REST API](../reference/rest-api.md#slayer-sql)) |
+| MCP | the `query` tool's `sql` argument, instead of `query`, with `parameters` and `data_source` ([MCP](../reference/mcp.md)) |
+| CLI | `slayer query --sql "<statement>"`, `--sql @file` or `--sql -`, with `--parameters` and `--data-source` ([CLI](../reference/cli.md)) |
+| SQL API, Flight SQL | every data statement ([SQL API](pg-facade.md), [Flight SQL](flight-sql.md)) |
+
+Over JSON (REST, MCP, the CLI's `--parameters`, the remote client) a positional value is a JSON string, number,
+boolean or `null`, or a typed value `{"type": "date" | "time" | "timestamp" | "timestamptz" | "decimal", "value":
+"<text>"}`: an ISO date, an ISO time or timestamp without a zone, an ISO timestamp with its zone offset, or a decimal's
+exact text. A JSON string always binds as text. The remote client writes each `date`, `time`, `datetime` and `Decimal`
+as its typed value, and refuses a `time` with a zone offset.
 
 ## Positional placeholders
 
@@ -98,7 +116,7 @@ SELECT deptno, AGG(avg_pay) AS avg_pay FROM v GROUP BY deptno
 ```
 
 - `<aggregate> TO MEASURE AS name` is the deprecated spelling of `METRIC`: read under `slayer` with a deprecation
-  warning, refused under `ossie-l2`.
+  warning, refused under `ossie`.
 - An ordinary aggregate reads the evaluated values of a subquery: `SELECT AVG(s) FROM (SELECT deptno, AGG(sum_sal) AS s
   FROM scott_model.emp GROUP BY deptno) d`.
 - A query-backed dataset's metrics are its measure columns, evaluated over the rows of its final stage.
@@ -160,14 +178,15 @@ rejects:
 
 A bare measure in a subquery's select list is carried unevaluated, as Layer 2 reads it.
 
-`conformance="ossie-l2"` accepts Layer 2 queries only: each form in the table is refused with an
+`conformance="ossie"` accepts Layer 2 queries only: each form in the table is refused with an
 `OssieL2RefusalError` naming the construct and its clause (a statement without `FROM` with an
-`UnsupportedSlayerSqlError`), and every expression must be Ossie Layer 1.
+`UnsupportedSlayerSqlError`), and every expression must be Ossie Layer 1. The earlier spelling `ossie-l2` is still
+read as `ossie`, with a deprecation warning; `ossie-l3` is refused, Ossie Layer 3 having no SQL query representation.
 
 ## Extensions
 
 These spell what a native query can say and Layer 2 cannot. They use syntax Layer 2 leaves undefined, so a Layer 2
-query never changes meaning. Each extension is refused under `ossie-l2`.
+query never changes meaning. Each extension is refused under `ossie`.
 
 **Trailing settings.** A query (the statement or a CTE body) takes one `WITH (k = v, …)` after `ORDER BY`, `LIMIT` and
 `OFFSET`. The keys set the native query's fields of the same name: `name` (outermost query only), `ontology`,
@@ -215,7 +234,7 @@ A metric's expression may instead be a map, `METRIC m WITH (expression = (sql = 
 
 **Statements without `FROM`.** `SELECT AGG(emp.emp_count) AS n, count(dept.*) AS d` is the native query with no
 population: one row here, `(14, 4)`. A select list of constants (`SELECT 1 AS n`) is one row, under either
-conformance; under `ossie-l2` a statement without `FROM` that reads a dataset is refused.
+conformance; under `ossie` a statement without `FROM` that reads a dataset is refused.
 
 **`native_names = TRUE`.** The query reads every expression as a native query reads it, with the `FROM` relation as
 the population: a bare name is never a column by SQL scope, `GROUP BY` names select items, an aggregate over an

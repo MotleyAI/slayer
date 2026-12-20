@@ -56,6 +56,10 @@ KNOWN_PROSE = frozenset({
     "- `_` \\- Match any single character",
     "All standard aggregation functions can be used as window functions:",
     "Supported target types:",
+    "`DAYOFWEEK` is the ISO 8601 day number: Monday is `1` and Sunday is `7`, so day `1` is the day "
+    "`DATE_TRUNC('week', d)` returns. It does not depend on any session setting.",
+    "Ossie supports the `GREATEST` and `LEAST` functions as defined by SQL:2023 (ISO/IEC 9075-2:2023, optional feature "
+    "T054): the result is NULL if any argument is NULL.",
 })
 #: Every line of a REQUIRED or RECOMMENDED section's code blocks, as the vendored spec writes it.
 KNOWN_CODE = frozenset({
@@ -81,9 +85,9 @@ KNOWN_CODE = frozenset({
     "DATE_TRUNC('week', order_date)     -- First day of week (Monday)",
     "-- Add/subtract intervals", "DATEADD(day, 7, order_date)         -- Add 7 days",
     "DATEADD(month, -1, order_date)      -- Subtract 1 month", "DATEADD(year, 1, order_date)        -- Add 1 year",
-    "-- Calculate differences", "DATEDIFF(day, start_date, end_date)    -- Days between dates",
-    "DATEDIFF(month, start_date, end_date)  -- Months between dates",
-    "DATEDIFF(year, start_date, end_date)   -- Years between dates",
+    "-- Calculate differences", "DATEDIFF(day, start_date, end_date)    -- Day boundaries crossed (days between two dates)",
+    "DATEDIFF(month, start_date, end_date)  -- Month boundaries crossed",
+    "DATEDIFF(year, start_date, end_date)   -- Year boundaries crossed",
     "-- Searched CASE", "CASE", "WHEN condition1 THEN result1", "WHEN condition2 THEN result2",
     "ELSE default_result", "END", "-- Simple CASE", "CASE expression", "WHEN value1 THEN result1",
     "WHEN value2 THEN result2",

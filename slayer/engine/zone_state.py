@@ -14,6 +14,7 @@ from slayer.core.relationship_walker import OrientedRelationship, follow
 from slayer.core.time_spine import is_spine
 from slayer.core.time_zones import CIVIL
 from slayer.engine.field_dependency import value_reads
+from slayer.sql.dialects import SqlDialect
 
 ReadKind = Literal["converted", "civil", "undeclared"]
 
@@ -23,8 +24,10 @@ class _Reads:
 
     def __init__(
         self, *, datasets_by_name: Mapping[str, SlayerDataset], datasource_zone: Optional[str], stages: frozenset[str],
+        dialect: SqlDialect,
     ) -> None:
         self.datasets_by_name = dict(datasets_by_name)
+        self.dialect = dialect
         self.datasource_zone = datasource_zone
         self.stages = stages
 
@@ -47,7 +50,7 @@ class _Reads:
         key = (dataset.name, field.name)
         if key in seen:
             return
-        for target, name, column in value_reads(field, host=dataset, reachable=self.datasets_by_name):
+        for target, name, column in value_reads(field, host=dataset, reachable=self.datasets_by_name, dialect=self.dialect):
             read = _column_reader(target, name) if column else target.get_field(name)
             if column and read is None:
                 yield "undeclared"
@@ -90,13 +93,13 @@ def _value_leaves(key: ValueKey) -> Iterator[FieldKey | FieldSqlKey]:
 
 def output_time_zone(
     key: ValueKey, *, root: Optional[SlayerDataset], datasets_by_name: Mapping[str, SlayerDataset],
-    zone: Optional[str], datasource_zone: Optional[str], stages: frozenset[str],
+    zone: Optional[str], datasource_zone: Optional[str], stages: frozenset[str], dialect: SqlDialect,
 ) -> Optional[str]:
     """The zone state of a stage output ``key`` in ``zone``: that zone, ``civil``, or ``None`` (undeclared, or no
     zone)."""
     if zone is None or root is None:
         return None
-    reads = _Reads(datasets_by_name=datasets_by_name, datasource_zone=datasource_zone, stages=stages)
+    reads = _Reads(datasets_by_name=datasets_by_name, datasource_zone=datasource_zone, stages=stages, dialect=dialect)
     kinds: set[ReadKind] = set()
     for leaf in _value_leaves(key):
         try:

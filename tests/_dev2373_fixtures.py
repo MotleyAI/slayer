@@ -76,8 +76,8 @@ def _seed(db_path: str, *, dialect: str) -> None:
             cur.executemany(f"INSERT INTO {table} VALUES ({','.join('?' * len(rows[0]))})", sqlite_rows)
 
 
-def _fields(*spec: tuple[str, DataType], pk: Optional[str] = "id") -> list[DatasetField]:
-    return [DatasetField(name=n, datatype=t, primary_key=n == pk) for n, t in spec]
+def _fields(*spec: tuple[str, DataType]) -> list[DatasetField]:
+    return [DatasetField(name=n, datatype=t) for n, t in spec]
 
 
 def custom_aggregations(*, trues_datatype: Optional[str] = None) -> list[Aggregation]:
@@ -98,12 +98,13 @@ def custom_aggregations(*, trues_datatype: Optional[str] = None) -> list[Aggrega
 
 def orders(*, aggregations: Optional[list[Aggregation]] = None) -> SlayerDataset:
     return SlayerDataset(
-        name="orders", data_source=DS, sql_table="orders", default_time_dimension="ordered_at",
+        name="orders", data_source=DS, source="orders", default_time_dimension="ordered_at",
         fields=_fields(
             ("id", _INT), ("customer_id", _INT), ("status", _TEXT), ("amount", _DOUBLE), ("quantity", _INT),
             ("rate", _DOUBLE), ("price", _DEC), ("flag", _BOOL), ("order_date", _DATE), ("ordered_at", _TS),
             ("region", _TEXT),
         ),
+        primary_key=["id"],
         aggregations=custom_aggregations() if aggregations is None else aggregations,
         relationships=[DatasetRelationship(
             to="customers", from_columns=["customer_id"], to_columns=["id"],
@@ -114,8 +115,9 @@ def orders(*, aggregations: Optional[list[Aggregation]] = None) -> SlayerDataset
 
 def customers() -> SlayerDataset:
     return SlayerDataset(
-        name="customers", data_source=DS, sql_table="customers",
+        name="customers", data_source=DS, source="customers",
         fields=_fields(("id", _INT), ("name", _TEXT), ("created_at", _TS), ("spend", _DEC)),
+        primary_key=["id"],
     )
 
 

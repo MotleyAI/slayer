@@ -29,7 +29,7 @@ def _zoned_lib() -> SlayerDataset:
 
 
 async def _sql(expr: str, *, dialect: str = "bigquery", filtered: bool = False, zoned: bool = False) -> str:
-    query = lib_query(filter=[expr]) if filtered else lib_query(expr)
+    query = lib_query(filters=[expr]) if filtered else lib_query(expr)
     sql = await emit_lib(query, dialect=dialect, datasets=[_zoned_lib()] if zoned else None)
     return " ".join(sql.upper().split())
 
@@ -83,7 +83,7 @@ class TestZonedColumn:
 
     async def test_a_stage_reads_the_zoned_column_naive(self) -> None:
         s1 = SlayerQuery.model_validate({"name": "s1", "population": "lib", "dimensions": ["lib.id", "lib.ts"]})
-        root = SlayerQuery.model_validate({"population": "s1", "dimensions": ["s1.id"], "filter": ["s1.ts < now()"]})
+        root = SlayerQuery.model_validate({"population": "s1", "dimensions": ["s1.id"], "filters": ["s1.ts < now()"]})
         sql = " ".join((await _engine_generate(query=[s1, root], dataset=_zoned_lib(), dialect="bigquery")).upper().split())
         assert "CAST(LIB.TS AS DATETIME) AS `LIB___TS`" in sql, sql
         assert "WHERE S1.`TS` < CURRENT_DATETIME()" in sql, sql
@@ -155,29 +155,29 @@ class TestZonedColumnReadsNaive:
     ])
     async def test_join_keys_meet_in_one_type(self, target_db_type: str | None, on: str) -> None:
         # The zoned key's logical name differs from its physical one.
-        a = SlayerDataset(name="a", sql_table="a", data_source="test", relationships=[
+        a = SlayerDataset(name="a", source="a", data_source="test", relationships=[
             DatasetRelationship(to="b", from_columns=["at"], to_columns=["bt"])], fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="at", expression="at_raw", datatype=DataType.DATETIME_TZ, db_type="TIMESTAMP"),
-            DatasetField(name="ts_shifted", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="BIGQUERY", expression="TIMESTAMP_ADD(at_raw, INTERVAL 1 HOUR)")]), datatype=DataType.DATETIME)])
-        b = SlayerDataset(name="b", sql_table="b", data_source="test", fields=[
+            DatasetField(name="ts_shifted", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="BIGQUERY", expression="TIMESTAMP_ADD(at_raw, INTERVAL 1 HOUR)")]), datatype=DataType.DATETIME)], primary_key=['id'])
+        b = SlayerDataset(name="b", source="b", data_source="test", fields=[
             DatasetField(name="bt", datatype=DataType.DATETIME if target_db_type is None else DataType.DATETIME_TZ,
-                         db_type=target_db_type, primary_key=True),
-            DatasetField(name="label", datatype=DataType.STRING)])
+                         db_type=target_db_type),
+            DatasetField(name="label", datatype=DataType.STRING)], primary_key=['bt'])
         query = SlayerQuery.model_validate({"population": "a", "dimensions": ["b.label"]})
         sql = await _engine_generate(query=query, dataset=a, extra_datasets=[b], dialect="bigquery")
         assert on in " ".join(sql.split()), sql
 
     async def test_join_key_type_comes_from_the_named_column(self) -> None:
         # An earlier column sharing the key's physical spelling must not decide the key's read.
-        a = SlayerDataset(name="a", sql_table="a", data_source="test", relationships=[
+        a = SlayerDataset(name="a", source="a", data_source="test", relationships=[
             DatasetRelationship(to="b", from_columns=["at"], to_columns=["bt"])], fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="at_copy", expression="at_raw", datatype=DataType.DATETIME),
-            DatasetField(name="at", expression="at_raw", datatype=DataType.DATETIME_TZ, db_type="TIMESTAMP")])
-        b = SlayerDataset(name="b", sql_table="b", data_source="test", fields=[
-            DatasetField(name="bt", datatype=DataType.DATETIME, primary_key=True),
-            DatasetField(name="label", datatype=DataType.STRING)])
+            DatasetField(name="at", expression="at_raw", datatype=DataType.DATETIME_TZ, db_type="TIMESTAMP")], primary_key=['id'])
+        b = SlayerDataset(name="b", source="b", data_source="test", fields=[
+            DatasetField(name="bt", datatype=DataType.DATETIME),
+            DatasetField(name="label", datatype=DataType.STRING)], primary_key=['bt'])
         query = SlayerQuery.model_validate({"population": "a", "dimensions": ["b.label"]})
         sql = await _engine_generate(query=query, dataset=a, extra_datasets=[b], dialect="bigquery")
         assert "ON CAST(a.at_raw AS DATETIME) = b.bt" in " ".join(sql.split()), sql

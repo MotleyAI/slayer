@@ -1,8 +1,22 @@
 # Upgrading to the Ossie stored format
 
 From this release, the YAML and SQLite stores keep every dataset as an [Ossie](https://github.com/apache/ossie)
-dataset inside an Ossie semantic model. This is the stored format later releases keep, so a store needs this one
-migration.
+dataset inside an Ossie semantic model.
+
+## What stays stable
+
+Until SLayer follows Ossie 0.4.0, every later release loads a semantic-model, dataset, ontology or mapping document
+stored in this format, with its `SLAYER` entries, as current:
+
+- with no upgrade step and no upgrade warning;
+- with the same meaning (a later release may only accept what this one refuses);
+- re-saving an unchanged entity reproduces its stored text byte for byte.
+
+The queries a `SLAYER` entry embeds, datasource configs, the datasource priority, memories and embeddings are not covered:
+they keep their versioned upgrades, which every load applies. A later change to this format is a new `SLAYER` payload
+version that every later release reads. When SLayer adopts a newer Ossie version, a document declaring the earlier one
+still loads as current; only a document a save changes is written in the newer version, and re-stamping the others is
+an optional `slayer storage upgrade` step.
 
 ## What changes on disk
 
@@ -20,10 +34,20 @@ semantic_models/shop/
 SQLite holds the same texts in its `documents` table. Datasource configs, the datasource priority, memories and
 embeddings keep their storage.
 
-Every Ossie construct is stored as Ossie defines it: `source` as a string, dataset-level `primary_key` and
-`unique_keys` (composite keys included), `nonportable_extensions` and `ai_context` at every level, `dimension.is_time`,
-every `expression.dialects` entry, exact datatypes (`Decimal`, `Time`, `DateTimeTz`), and names as written. SLayer-only
-content stays in each entity's `SLAYER` entry, whose payload is now version 4 (a version-3 payload still reads).
+Every Ossie construct is stored as Ossie defines it: `source` as a string or a structured `{kind: table, identifier}`,
+dataset-level `primary_key` and `unique_keys` (composite keys included; a key naming a field core cannot hold in the dataset's `SLAYER` entry), `nonportable_extensions` and `ai_context` at
+every level, `dimension.is_time`, every `expression.nonportable_dialects` entry, exact datatypes (`Decimal`, `Time`,
+`DateTimeTz`), a field's and metric's display label as `display_name` and its `hidden`, `group_labels` and other
+presentation attributes in `extended_metadata`, and names as written. SLayer-only content stays in each entity's
+`SLAYER` entry, whose payload is now version 4 (a version-3 payload still reads; a field's `hidden` or a metric's label
+it holds reads as core and moves there when the entity is next saved).
+
+A `SLAYER` entry holds only what core does not: no key at its default value, and no entry at all for a named relationship
+with default settings or a dataset metric core holds entirely. An entry written with default values still reads as its
+minimal form.
+
+A save writes only the entities it changes; every other entity keeps its stored text, and an edited entity keeps every
+core key the edit does not touch, its `nonportable_dialects` entries included.
 
 ## Upgrading a store
 
@@ -43,6 +67,13 @@ The upgrade compares each file or row it writes over with what it read; if one c
 as it was, the conflict is reported and the command exits 1, and a later run upgrades it. A dataset the upgrade refuses
 stays as it was beside its upgraded siblings. An interrupted upgrade converges when run again.
 
+**Field labels.** Ossie now separates a field's display label (`display_name`) from its `label`, a categorization. In a
+datasource whose config was stored before this release (config `version` below 5), each field `label` with no
+`display_name` keeps displaying: a load reads it as the display label, and the upgrade, or the first write to the
+datasource's documents, copies it into `display_name` (the `label` kept) in every document and stamps the config
+`version` 5. The copy runs once per datasource; a document imported after it reads its `label` as a categorization only.
+`slayer storage upgrade --dry-run` shows the copy.
+
 Until you upgrade, a store reads as before: each 2.0 standalone dataset loads as a dataset of its datasource model,
 with a `stored_upgrade_needed` warning, and a load writes nothing. Saving such a dataset stores it in the new format.
 
@@ -57,8 +88,12 @@ with a `stored_upgrade_needed` warning, and a load writes nothing. Saving such a
 - **One export rule.** `slayer export-osi` exports every dataset's stored Ossie keys as stored. A document dataset
   carrying a SLayer row filter now exports as a query `source` returning only the rows where the filter holds, where 2.0
   copied its document verbatim.
-- **Names are stored as written.** A dataset, field, metric or relationship whose name SLayer cannot reference yet
-  (one holding `.` or `:`) loads inert with a warning instead of making its document unloadable.
+- **Names are stored as written.** Any name loads and is referenced double-quoted, one starting with `__slayer_`
+  included.
+- **Keys of non-regular names are quoted.** A result key or stage column of a name that is not a regular identifier
+  keeps the name as written: `customers."Full Name"` where SLayer returned `customers.Full_Name`, `orders."1st_max"`
+  where it returned `orders.e_1st_max`. A query reading an old key keeps working with a deprecation warning until
+  SLayer 3.0; stored queries and memories are upgraded silently.
 
 ## Relationship cardinality
 
@@ -72,7 +107,7 @@ measured from `from` to `to`.
 - A relationship entry written by 2.0 or 2.1 is read as the core key on load, and `slayer storage upgrade` stores it
   that way.
 
-**Strict Layer 3 (`conformance="ossie-l3"`) only:** a one-to-one relationship now steps both ways, so a path that was
+**Strict Layer 3 (`conformance="ossie"`) only:** a one-to-one relationship now steps both ways, so a path that was
 the only one can become one of two (`E_AMBIGUOUS_PATH`). A many-to-many or unset-cardinality relationship of a
 document gives no step. SLayer's own queries are unaffected.
 
@@ -90,6 +125,14 @@ expression:
 `dialects` still reads as `nonportable_dialects`, with a deprecation warning, until SLayer 3.0; an expression carrying
 both is refused. Stored documents and datasets upgrade in memory, and `slayer import-osi` converts the key with one
 report entry per document.
+
+## Ontologies stored by 2.1 to 2.3
+
+SLayer 2.1 to 2.3 stored ontologies in the shape before Ossie 0.3.0: a root `ontology` list whose concepts declare their
+name in `concept`. Such an ontology loads as the current shape (`concepts`, each concept's `name`) with a
+`stored_upgrade_needed` warning, and its mappings resolve. `slayer storage upgrade` rewrites only those two keys, keeping
+every other byte; editing the ontology also stores it in the current shape. Saving or importing an ontology in the old
+shape is still refused.
 
 ## `METRIC` is reserved
 
@@ -116,6 +159,17 @@ An alias at the root of an expression (`amount AS total`, `price quantity`) is r
 document holding one of these does not load until edited; the error names the document, the expression and the fix.
 Fields and metrics saved through SLayer are written in the portable form, so `amount::int` is stored as
 `CAST(amount AS int)`.
+
+## `ai_context` and the time role
+
+- **`ai_context` is an attribute.** A load no longer copies an entity's `ai_context` into `meta["osi_ai_context"]`; read
+  the entity's `ai_context` (a dataset, field, metric or relationship), which holds the same value. A dataset given
+  with `meta.osi_ai_context`, or a field with `meta.osi_is_time`, still reads it into `ai_context` / `dimension`;
+  `meta.osi_ai_context` converts with a deprecation warning until 3.0.
+- **`is_time: false` removes a field from the time axis.** A dataset's axis is a field with the
+  [time role](../concepts/datasets.md#the-time-role) and a calendar type. Saving a `default_time_dimension` that names
+  a field marked `dimension.is_time: false` is refused, and a dataset stored that way fails when a query needs its
+  axis; remove the default or the flag.
 
 ## Rolling back
 

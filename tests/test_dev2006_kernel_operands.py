@@ -251,7 +251,7 @@ class TestConsumerPositions:
     async def test_measure_typed_filter(self, exec_engine):
         resp = await exec_engine.execute(snap_q(
             dimensions=["account_snapshots.customer_id"], metrics=[m("sum(account_snapshots.balance)")],
-            filter=[f"sum({LAST}) > 100"],
+            filters=[f"sum({LAST}) > 100"],
         ))
         assert [r["account_snapshots.customer_id"] for r in resp.data] == [100]
 

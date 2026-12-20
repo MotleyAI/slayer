@@ -66,11 +66,11 @@ async def rich_storage() -> AsyncIterator[YAMLStorage]:
         await storage.save_dataset(
             SlayerDataset(
                 name="orders",
-                sql_table="orders",
+                source="orders",
                 data_source="shop",
                 description="Order transactions",
                 fields=[
-                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                     DatasetField(
                         name="amount",
                         expression="amount",
@@ -80,7 +80,7 @@ async def rich_storage() -> AsyncIterator[YAMLStorage]:
                     ),
                     DatasetField(name="status", expression="status", datatype=DataType.STRING),
                     DatasetField(name="customer_id", datatype=DataType.INTEGER, hidden=True),
-                ],
+                ], primary_key=['id'],
                 metrics=[
                     DatasetMetric(
                         name="total_revenue",
@@ -107,29 +107,29 @@ async def rich_storage() -> AsyncIterator[YAMLStorage]:
         await storage.save_dataset(
             SlayerDataset(
                 name="customers",
-                sql_table="customers",
+                source="customers",
                 data_source="shop",
                 description="Customer master data",
                 fields=[
-                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                     DatasetField(name="email", expression="email", datatype=DataType.STRING),
                     DatasetField(name="region", expression="region", datatype=DataType.STRING),
-                ],
+                ], primary_key=['id'],
             )
         )
 
         await storage.save_dataset(
             SlayerDataset(
                 name="events",
-                sql_table="events",
+                source="events",
                 data_source="analytics",
                 description="Clickstream events",
                 fields=[
-                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                     DatasetField(
                         name="event_type", expression="event_type", datatype=DataType.STRING
                     ),
-                ],
+                ], primary_key=['id'],
             )
         )
 
@@ -167,12 +167,12 @@ async def shop_only_storage() -> AsyncIterator[YAMLStorage]:
         await storage.save_dataset(
             SlayerDataset(
                 name="orders",
-                sql_table="orders",
+                source="orders",
                 data_source="shop",
                 fields=[
-                    DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                    DatasetField(name="id", datatype=DataType.INTEGER),
                     DatasetField(name="amount", datatype=DataType.FLOAT),
-                ],
+                ], primary_key=['id'],
             )
         )
         clear_cache()
@@ -275,9 +275,9 @@ async def test_sqlite_storage_fingerprint_changes_after_write() -> None:
         await storage.save_dataset(
             SlayerDataset(
                 name="m",
-                sql_table="m",
+                source="m",
                 data_source="ds",
-                fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
+                fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'],
             )
         )
         fp_before = await storage.graph_fingerprint()
@@ -428,8 +428,8 @@ async def descriptions_storage() -> AsyncIterator[YAMLStorage]:
             description="warehouse_reconciliation_alpha unique term",
         ))
         await storage.save_dataset(SlayerDataset(
-            name="orders", sql_table="orders", data_source="warehouse",
-            fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
+            name="orders", source="orders", data_source="warehouse",
+            fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'],
         ))
         await storage.save_memory(
             learning="orders body",
@@ -556,9 +556,9 @@ async def test_mentions_memory_to_measure(rich_storage: YAMLStorage) -> None:
         await storage.save_dataset(
             SlayerDataset(
                 name="orders",
-                sql_table="orders",
+                source="orders",
                 data_source="ds",
-                fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
+                fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'],
                 metrics=[DatasetMetric(name="rev", expression="sum(id)")],
             )
         )
@@ -719,12 +719,12 @@ async def test_hidden_column_excluded_from_graph() -> None:
         await storage.save_dataset(
             SlayerDataset(
                 name="orders",
-                sql_table="orders",
+                source="orders",
                 data_source="ds",
                 fields=[
-                    DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                    DatasetField(name="id", datatype=DataType.INTEGER),
                     DatasetField(name="internal_flag", datatype=DataType.STRING, hidden=True),
-                ],
+                ], primary_key=['id'],
             )
         )
         clear_cache()
@@ -746,18 +746,18 @@ async def test_hidden_model_excluded_from_graph() -> None:
         await storage.save_dataset(
             SlayerDataset(
                 name="visible",
-                sql_table="visible",
+                source="visible",
                 data_source="ds",
-                fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
+                fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'],
             )
         )
         await storage.save_dataset(
             SlayerDataset(
                 name="hidden_dataset",
-                sql_table="hidden_table",
+                source="hidden_table",
                 data_source="ds",
                 hidden=True,
-                fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
+                fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'],
             )
         )
         clear_cache()
@@ -822,9 +822,9 @@ async def test_two_storage_paths_use_independent_caches() -> None:
             await s.save_dataset(
                 SlayerDataset(
                     name="m",
-                    sql_table="m",
+                    source="m",
                     data_source=ds_name,
-                    fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
+                    fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'],
                 )
             )
         clear_cache()

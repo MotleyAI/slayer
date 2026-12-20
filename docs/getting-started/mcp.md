@@ -18,6 +18,8 @@ claude mcp add slayer -- uvx --from 'motley-slayer[advanced_search]' slayer mcp 
 
 `--ingest-on-startup` walks every configured datasource on boot and runs idempotent auto-ingestion in the background; the handshake answers at once and the agent's first tool call waits until the datasets are in. Drop it to defer ingestion to a manual `ingest_datasource` call.
 
+For an agent that should only query, start it with `--read-only-storage` instead: it lists only the read-only tools and never changes the stored datasets or memories (see [Read-only storage](../reference/cli.md#read-only-storage)).
+
 The `advanced_search` extra enables semantic search over datasets and memories. When it's installed **and** a provider API key is in the environment (`OPENAI_API_KEY` by default; override the embedding model with `SLAYER_EMBEDDING_MODEL=voyage/voyage-3` + `VOYAGE_API_KEY`, etc.), the boot-time ingest pass also refreshes per-entity embeddings — hash-skipped, so steady-state boots make zero embedding API calls. Without the extra (or without a provider key), search and ingest still work; the embedding channel is silently disabled.
 
 For databases other than SQLite, add the driver extra alongside (see [full list](../configuration/datasources.md#database-drivers)):
@@ -48,7 +50,14 @@ Replace `postgres` with your database driver, or use `motley-slayer[all]` for al
 
 ### Remote / shared server
 
-SLayer also supports HTTP/SSE transport for running on a different machine, in Docker, or sharing between multiple agents. See the [MCP Reference](../reference/mcp.md#sse-remote) for details.
+To run SLayer on a different machine, in Docker, or shared between several agents, start `slayer serve` and connect over Streamable HTTP at `/mcp`:
+
+```bash
+slayer serve --ingest-on-startup
+claude mcp add --transport http slayer-remote http://localhost:5143/mcp
+```
+
+Other agents take `{"mcpServers": {"slayer-remote": {"type": "http", "url": "http://localhost:5143/mcp"}}}`. See the [MCP Reference](../reference/mcp.md#streamable-http-remote) for details.
 
 ### Verify
 
@@ -114,7 +123,7 @@ Try it conversationally:
 
 The agent calls `save_memory` then `search` and gets back a `SearchResponse` with `results: [...]` — each hit carries a `kind` discriminator (`"memory"` for prior notes, `"field"` / `"dataset"` / etc. for entity discovery hits) and a `score`.
 
-The same `search` call also accepts `cypher_filter` for graph-shaped narrowing (full openCypher with `advanced_search` installed, naive `MATCH (n:Label) RETURN n.id AS id` kind-filter without). The embedding channel needs `motley-slayer[advanced_search]` plus a provider API key — without those, search degrades to BM25 + Tantivy with a single warning in `SearchResponse.warnings`.
+The same `search` call also accepts `kinds` to keep only some kinds of hit (`kinds=["field"]`); by default every kind except `help` is returned, and `kinds=["help"]` searches SLayer's help topics. The embedding channel needs `motley-slayer[advanced_search]` plus a provider API key — without those, search degrades to BM25 + Tantivy with a single warning in `SearchResponse.warnings`.
 
 See [Search](../concepts/search.md), [Memories](../concepts/memories.md), and the [MCP Reference](../reference/mcp.md#memories-semantic-search) for full signatures.
 

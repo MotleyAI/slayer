@@ -107,10 +107,10 @@ class TestStoredModelsReject:
 class TestOtherInlineSourcesRejected:
     def test_inline_table_backed(self) -> None:
         inline = {
-            "name": "orders_inline", "data_source": "test", "sql_table": "orders",
-            "fields": [{"name": "id", "datatype": "Integer", "primary_key": True},
+            "name": "orders_inline", "data_source": "test", "source": "orders",
+            "fields": [{"name": "id", "datatype": "Integer"},
                         {"name": "customer_id", "datatype": "Integer"},
-                        {"name": "amount", "datatype": "Float"}],
+                        {"name": "amount", "datatype": "Float"}], "primary_key": ['id'],
         }
         measures = [m("sum(orders.amount)", "a")]
         with pytest.raises(ValueError, match="(?i)inline"):
@@ -119,10 +119,10 @@ class TestOtherInlineSourcesRejected:
     def test_inline_sql_backed(self) -> None:
         inline = {
             "name": "orders_sql", "data_source": "test",
-            "sql": "SELECT id, customer_id, amount FROM orders",
-            "fields": [{"name": "id", "datatype": "Integer", "primary_key": True},
+            "source": "SELECT id, customer_id, amount FROM orders",
+            "fields": [{"name": "id", "datatype": "Integer"},
                         {"name": "customer_id", "datatype": "Integer"},
-                        {"name": "amount", "datatype": "Float"}],
+                        {"name": "amount", "datatype": "Float"}], "primary_key": ['id'],
         }
         measures = [m("sum(orders.amount)", "a")]
         with pytest.raises(ValueError, match="(?i)inline"):

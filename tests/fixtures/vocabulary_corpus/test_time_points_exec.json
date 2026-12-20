@@ -29,7 +29,7 @@
       "alias": "n"
      }
     ],
-    "filter": [
+    "filters": [
      "max(ts) >= 'last month'"
     ]
    }
@@ -62,7 +62,7 @@
       "alias": "n"
      }
     ],
-    "filter": [
+    "filters": [
      "max(ts) < '2024-06'"
     ]
    }
@@ -89,7 +89,7 @@
       "alias": "r"
      }
     ],
-    "filter": [
+    "filters": [
      "ts = '2025-Q1'"
     ]
    }
@@ -112,7 +112,7 @@
      "id",
      "code"
     ],
-    "filter": [
+    "filters": [
      "max(ts, partition_by=[code]) >= 'last month'"
     ]
    }
@@ -216,7 +216,7 @@
       "alias": "v"
      }
     ],
-    "filter": [
+    "filters": [
      "id = 1"
     ]
    }

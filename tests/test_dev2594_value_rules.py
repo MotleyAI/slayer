@@ -26,7 +26,7 @@ LONG_NUMBER = "P1234567890"
 def sap_value_rules() -> set[str]:
     """Every value-type ``requires`` entry of the SAP ontology."""
     document = load(sap().ontology[1])
-    return {e for c in document["ontology"] if c.get("type") == "ValueType" for e in c.get("requires") or []}
+    return {e for c in document["concepts"] if c.get("type") == "ValueType" for e in c.get("requires") or []}
 
 
 def broken(findings: list[Any], entry: str) -> list[Any]:

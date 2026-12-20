@@ -18,6 +18,7 @@ from slayer.core.errors import TimeOfDayValueError
 from slayer.core.format import NumberFormat, NumberFormatType
 from slayer.core.relationship_walker import dataset_field_type, resolved_terminal
 from slayer.core.keys import (
+    KeyPath,
     AggregateKey,
     CastKey,
     FieldKey,
@@ -39,6 +40,17 @@ from slayer.sql.naming import expression_source_leaf, slot_result_key
 
 
 class FieldMetadata(BaseModel):
+    label: Optional[str] = None
+    format: Optional[NumberFormat] = None
+
+
+class ResultColumn(BaseModel):
+    """A strict Ossie Layer 3 result column: its name, reference in the model's spelling, SQL result binding name,
+    label and format."""
+
+    name: str
+    expression: str
+    sql_name: str
     label: Optional[str] = None
     format: Optional[NumberFormat] = None
 
@@ -170,7 +182,7 @@ def projection_result_keys(*, root_planned: PlannedQuery) -> List[str]:
 
 
 def _dataset_for_path(
-    *, bundle: ResolvedSourceBundle, path: Tuple[str, ...]
+    *, bundle: ResolvedSourceBundle, path: KeyPath
 ) -> Optional[SlayerDataset]:
     """The dataset a bound (possibly composed) relationship ``path`` lands on; the host source dataset
     for an empty or unresolvable path."""

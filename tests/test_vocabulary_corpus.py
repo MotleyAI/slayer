@@ -44,6 +44,11 @@ def _outside_the_rename(reported: tuple[str, str]) -> bool:
     return reported == ("sql", "expression") or "broadcast" in reported[0]
 
 
+def _spelled_as(old: str) -> str:
+    """The key a reported old spelling is written as: a field flag's ``a field's <key>`` is ``<key>``."""
+    return old.removeprefix("a field's ")
+
+
 def problem(pair: dict[str, Any]) -> str | None:
     old, old_reported = converted(pair["kind"], pair["old"])
     new, new_reported = converted(pair["kind"], pair["new"])
@@ -55,7 +60,7 @@ def problem(pair: dict[str, Any]) -> str | None:
         return f"the respelled literal reports {sorted(new_reported)}"
     if not old_reported:
         return "converts without a deprecation"
-    unspelled = sorted(o for o, _ in old_reported if f'"{o}"' not in json.dumps(pair["old"]))
+    unspelled = sorted(o for o, _ in old_reported if f'"{_spelled_as(o)}"' not in json.dumps(pair["old"]))
     return f"reports spellings it does not contain: {unspelled}" if unspelled else None
 
 

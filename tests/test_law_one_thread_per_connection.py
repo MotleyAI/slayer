@@ -22,6 +22,7 @@ from slayer.core.models import DatasourceConfig
 from slayer.database import engine_factory
 from slayer.database.client import SlayerSQLClient
 from slayer.storage.sqlite_conn import transaction
+from tests._ossie_gate import TIER1
 
 pytestmark = pytest.mark.filterwarnings("ignore::FutureWarning")
 
@@ -184,8 +185,6 @@ def test_a_nested_in_memory_checkout_fails_at_once() -> None:
 # Every engine SLayer builds hands each connection to one caller at a time
 # ---------------------------------------------------------------------------
 
-# One datasource type per Tier 1 database (docs/database-support.md).
-TIER1_TYPES = ("sqlite", "postgres", "duckdb", "mysql", "clickhouse", "sqlserver", "trino", "snowflake", "bigquery")
 
 
 def _exclusive(pool: Pool) -> bool:
@@ -202,6 +201,9 @@ def _config(ds_type: str, directory: Path) -> DatasourceConfig:
         return DatasourceConfig(
             name="d", type=ds_type, connection_string="bigquery://proj/dset", oauth_credentials_json=json.dumps(grant),
         )
+    if ds_type == "presto":
+        return DatasourceConfig(name="d", type=ds_type, host="pool.invalid", port=1234, username="u", catalog="memory",
+                                schema_name="d")
     return DatasourceConfig(
         name="d", type=ds_type, host="pool.invalid", port=1234, database="d", username="u", password="p",
         warehouse="wh",
@@ -218,7 +220,7 @@ def isolated_engines(monkeypatch: pytest.MonkeyPatch) -> Generator[None]:
 
 
 @pytest.mark.usefixtures("isolated_engines")
-@pytest.mark.parametrize("ds_type", TIER1_TYPES)
+@pytest.mark.parametrize("ds_type", TIER1)
 async def test_every_engine_hands_each_connection_to_one_caller(ds_type: str, tmp_path: Path) -> None:
     configs = [_config(ds_type, tmp_path)]
     if ds_type == "sqlite":

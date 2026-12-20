@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Awaitable, Callable, Hashable, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Hashable, Iterable, Mapping, Sequence
 from typing import Any, TypeVar
 
 from pydantic import BaseModel, ConfigDict
@@ -25,6 +25,7 @@ from slayer.core.field_expression import Expression
 from slayer.core.semantic_model import ModelScopedMetric
 from slayer.core.models import DatasourceConfig, SlayerDataset
 from slayer.core.query import SlayerQuery
+from slayer.core.syntax import entity_segments
 from slayer.core.warnings import OntologyMismatchWarning, RuleNotEvaluatedWarning, SlayerWarning
 from slayer.embeddings.models import Embedding
 from slayer.engine.dataset_reads import Identity, datasets_read_by, placeholder
@@ -40,7 +41,7 @@ from slayer.storage.document_mapping import as_expression, document_payload, wit
 from slayer.storage.model_metric_rules import metric_references, visible_model_metrics
 from slayer.storage.ontology_documents import StoredMapping, stored_data
 from slayer.storage.semantic_model_edits import metric_spec
-from slayer.storage.semantic_models import holder_text
+from slayer.storage.stored_layout import Folder, resolve
 
 _SEMANTIC_MODEL = "semantic model"
 _ONTOLOGY = "ontology"
@@ -56,8 +57,8 @@ def entity_dataset(entity: str) -> Identity | None:
     """``(data_source, dataset)`` a ``<ds>.<dataset>[.<leaf>]`` entity names; ``None`` for datasource and memory refs."""
     if entity.startswith(MEMORY_CANONICAL_PREFIX):
         return None
-    parts = entity.split(".")
-    return (parts[0], parts[1]) if len(parts) >= 2 else None
+    parts = entity_segments(entity)
+    return (parts[0], parts[1]) if parts is not None and len(parts) >= 2 else None
 
 
 def _fold(name: Any) -> str:
@@ -141,6 +142,7 @@ class _Withheld(BaseModel):
     """The parts of a visible memory its caller does not see."""
 
     entities: list[str]
+    links: list[str] = []
     query: SlayerQuery | None = None
 
 
@@ -159,14 +161,15 @@ class _View(BaseModel):
 
     def hides(self, canonical_id: str) -> bool:
         if canonical_id.startswith(MEMORY_CANONICAL_PREFIX):
-            return canonical_id[len(MEMORY_CANONICAL_PREFIX):] in self.hidden_memories
+            return canonical_id[len(MEMORY_CANONICAL_PREFIX):].partition("#")[0] in self.hidden_memories
         return entity_dataset(canonical_id) in self.hidden
 
     def hides_under(self, prefix: str) -> bool:
         """Whether a hidden dataset or memory id is ``prefix`` or descends from it."""
         hidden = [f"{ds}.{name}" for ds, name in self.hidden]
         hidden += [f"{MEMORY_CANONICAL_PREFIX}{m}" for m in self.hidden_memories]
-        return any(cid == prefix or cid.startswith(f"{prefix}.") for cid in hidden)
+        child = "#" if prefix.startswith(MEMORY_CANONICAL_PREFIX) else "."
+        return any(cid == prefix or cid.startswith(f"{prefix}{child}") for cid in hidden)
 
     def pruned(self, dataset: SlayerDataset) -> SlayerDataset:
         relationships = [j for j in dataset.relationships if (dataset.data_source, j.to) not in self.hidden]
@@ -204,6 +207,9 @@ class AccessFilteredStorage(StorageBackend):
         self._memo_fingerprint: str | None = None
         self._lock = asyncio.Lock()
 
+    def opened_read_only(self) -> str | None:
+        return self._opened_read_only or self._inner.opened_read_only()
+
     # ---- the view ---------------------------------------------------------
 
     async def _inner_fingerprint(self) -> str | None:
@@ -239,7 +245,8 @@ class AccessFilteredStorage(StorageBackend):
         query_reads = {m.id: datasets_read_by(m.query, datasets=known) if m.query else frozenset() for m in rows}
         hidden_memories = {e.name for e in unloadable} | {
             m.id for m in rows
-            if (linked := {i for e in m.entities if (i := entity_dataset(e))} | query_reads[m.id]) and linked <= hidden
+            if (linked := {i for e in m.effective_entities if (i := entity_dataset(e))} | query_reads[m.id])
+            and linked <= hidden
         }
         view = _View(
             identities=[i for i in identities if i in visible], datasets={}, full={k: full[k] for k in visible},
@@ -250,13 +257,14 @@ class AccessFilteredStorage(StorageBackend):
             if memory.id in hidden_memories:
                 continue
             dropped = [e for e in memory.entities if view.hides(e)]
+            links = [e for e in memory.link_entities if view.hides(e)]
             withheld_query = memory.query if query_reads[memory.id] & hidden else None
             view.memories[memory.id] = memory.model_copy(update={
                 "entities": [e for e in memory.entities if e not in dropped],
                 "query": None if withheld_query is not None else memory.query,
-            })
-            if dropped or withheld_query is not None:
-                view.withheld[memory.id] = _Withheld(entities=dropped, query=withheld_query)
+            }).withholding(frozenset(links))
+            if dropped or links or withheld_query is not None:
+                view.withheld[memory.id] = _Withheld(entities=dropped, links=links, query=withheld_query)
         return view
 
     # ---- cache keys ---------------------------------------------------------
@@ -302,7 +310,7 @@ class AccessFilteredStorage(StorageBackend):
         read |= {_fold(r.get(end)) for r in relationships for end in ("from", "to")}
         named = {_fold(n) for n in names} | {_fold(m.get("name")) for m in metrics}
         for expression in [*expressions, *(as_expression(metric_spec(m)["expression"]) for m in metrics)]:
-            read_datasets, read_metrics = metric_references(expression)
+            read_datasets, read_metrics = metric_references(expression, every_form=True)
             read |= read_datasets
             named |= read_metrics
         if read & hidden.datasets or named & (hidden.datasets | hidden.metrics):
@@ -385,15 +393,18 @@ class AccessFilteredStorage(StorageBackend):
         await self._unbroken(self._inner.save_dataset_extensions(dataset), kind="dataset", name=dataset.name)
 
     async def adopt_semantic_model(self, *, data_source: str, name: str, text: str, replacing: list[str],
+                                   datasets: Mapping[str, str] | None = None, file: str | None = None,
                                    warnings_out: list[SlayerWarning] | None = None) -> None:
-        entities = _entities(text, name=name)
+        source = file or "model"
+        entities = resolve(Folder(data_source=data_source, texts={**datasets, source: text}), source).document \
+            if datasets else _entities(text, name=name)
         if not self._bypass:
             await self._refuse_hidden_in_document(data_source=data_source, document=name, entities=entities,
                                                   datasets=replacing)
         members = [*(str(d.get("name")) for d in entities.get("datasets") or [] if isinstance(d, dict)), *replacing]
         await self._visible_mismatches(lambda out: self._unbroken(self._inner.adopt_semantic_model(
-            data_source=data_source, name=name, text=text, replacing=replacing, warnings_out=out),
-            kind=_SEMANTIC_MODEL, name=name),
+            data_source=data_source, name=name, text=text, replacing=replacing, datasets=datasets, file=file,
+            warnings_out=out), kind=_SEMANTIC_MODEL, name=name),
             warnings_out=warnings_out, data_source=data_source, datasets=members)
 
     async def store_split_model(self, *, data_source: str, document: dict[str, Any], merge: bool = False) -> None:
@@ -421,14 +432,10 @@ class AccessFilteredStorage(StorageBackend):
         return [m for m in members if m.casefold() not in hidden]
 
     async def ignored_entities(self, data_source: str) -> list[str]:
-        found = await self._inner.ignored_entities(data_source)
-        if self._bypass:
-            return found
-        hidden = [holder_text(n) for ds, n in (await self._view()).hidden if ds == data_source]
-        return [message for message in found if not any(h in message for h in hidden)]
+        return await self._inner.ignored_entities(data_source)
 
     async def create_semantic_model(self, *, data_source: str, name: str | None = None, content: str | dict[str, Any] | None = None,
-                                    datasets: list[str] | None = None,
+                                    datasets: list[str] | None = None, layout: str | None = None,
                                     warnings_out: list[SlayerWarning] | None = None) -> None:
         members: list[str] = []
         if not self._bypass:
@@ -438,7 +445,7 @@ class AccessFilteredStorage(StorageBackend):
             members = [*(str(d.get("name")) for d in entities.get("datasets") or [] if isinstance(d, dict)),
                        *(datasets or [])]
         await self._visible_mismatches(lambda out: self._unbroken(self._inner.create_semantic_model(
-            data_source=data_source, name=name, content=content, datasets=datasets, warnings_out=out),
+            data_source=data_source, name=name, content=content, datasets=datasets, layout=layout, warnings_out=out),
             kind=_SEMANTIC_MODEL, name=str(name or _entities(content, name=name).get("name"))),
             warnings_out=warnings_out, data_source=data_source, datasets=members)
 
@@ -729,10 +736,17 @@ class AccessFilteredStorage(StorageBackend):
         if self._bypass:
             return await self._inner._list_memories_rows(entities=entities)
         wanted = set(entities) if entities is not None else None
+        view = await self._view()
         return [
-            m.model_copy(deep=True) for m in (await self._view()).memories.values()
-            if wanted is None or wanted & set(m.entities)
+            m.model_copy(deep=True) for m in view.memories.values()
+            if wanted is None or wanted & set(m.effective_entities)
         ], []
+
+    async def withheld_link_destinations(self, memory_id: str) -> frozenset[str]:
+        if self._bypass:
+            return await self._inner.withheld_link_destinations(memory_id)
+        withheld = (await self._view()).withheld.get(memory_id)
+        return frozenset(withheld.links) if withheld is not None else frozenset()
 
     async def _memory_ids(self) -> list[str]:
         if self._bypass:
@@ -855,4 +869,18 @@ class AccessFilteredStorage(StorageBackend):
             if view.hides_under(canonical_id_prefix):
                 raise HiddenContentConflictError(kind="embedding", name=canonical_id_prefix)
         return await self._inner.delete_embeddings_for_canonical(canonical_id_prefix=canonical_id_prefix)
+
+    async def get_embeddings_under(self, *, canonical_id: str, embedding_model_name: str) -> dict[str, Embedding]:
+        if await self._hides(canonical_id):
+            return {}
+        return await self._inner.get_embeddings_under(canonical_id=canonical_id,
+                                                      embedding_model_name=embedding_model_name)
+
+    async def replace_embeddings(self, *, rows: list[Embedding], delete: list[str]) -> None:
+        await self._refuse_hidden(list(rows))
+        if not self._bypass:
+            view = await self._view()
+            if (hidden := next((c for c in delete if view.hides(c)), None)) is not None:
+                raise HiddenContentConflictError(kind="embedding", name=hidden)
+        await self._inner.replace_embeddings(rows=rows, delete=delete)
 

@@ -14,9 +14,8 @@ from sqlglot import exp
 from sqlglot.expressions.core import Expr, Expression
 
 from slayer.core.enums import DataType, TypeKind, kind_of
-
-_ROWS = "__slayer_os"
-_COLUMN = "__slayer_o"
+from slayer.core.minting import mint
+from slayer.sql.minted_columns import identifiers_in, minted_column
 
 #: Row-level window columns, and the pick over their outer reads.
 Columns = Tuple[Sequence[Expr], Callable[[List[exp.Column]], Expr]]
@@ -31,7 +30,7 @@ class PercentileColumns(Protocol):
 #: The columns builder splitting an ordered-set node, ``None`` to leave it in place.
 ColumnsFor = Callable[[exp.WithinGroup], Optional[PercentileColumns]]
 #: Marks a ``PERCENTILE_DISC`` node the split ranks even where the database has a native one.
-RANKED = "__slayer_ranked_percentile"
+RANKED = "slayer_ranked_percentile"
 
 
 def _ranked(value: Expr, partition: Sequence[Expr]) -> List[Expr]:
@@ -92,7 +91,7 @@ def interpolated_percentile(p: Expr, value: Expr, partition: Sequence[Expr], *, 
 
 def ranked_unless_numeric(node: exp.WithinGroup, *, input_type: Optional[DataType]) -> exp.WithinGroup:
     """``node`` marked for ranking unless it orders numbers (a native ``PERCENTILE_DISC`` that orders numbers only)."""
-    if kind_of(input_type) not in (TypeKind.INT, TypeKind.DOUBLE):
+    if kind_of(input_type) not in (TypeKind.INT, TypeKind.DECIMAL, TypeKind.DOUBLE):
         node.meta[RANKED] = True
     return node
 
@@ -179,21 +178,26 @@ def _split(select: exp.Select, *, columns: ColumnsFor) -> None:
     reads = _row_reads(select, nodes, [n for n, _ in builders])
     names: Dict[Tuple[str, str], str] = {}
     projected: List[Expr] = []
+    taken = identifiers_in(select)
+    rows = mint("os", taken=taken)
 
     def read(name: str) -> exp.Column:
-        return exp.Column(this=exp.to_identifier(name), table=exp.to_identifier(_ROWS))
+        return exp.Column(this=exp.to_identifier(name), table=exp.to_identifier(rows))
+
+    def column_name() -> str:
+        return minted_column(f"o{len(projected)}", taken=taken)
 
     for column in reads:
         ident = (column.table, column.name)
         if ident not in names:
-            names[ident] = f"{_COLUMN}{len(projected)}"
+            names[ident] = column_name()
             projected.append(column.copy().as_(names[ident]))
     for node, builder in builders:
         p, ordered = node.this.this, node.expression.expressions[0]
         windowed, pick = builder(p, ordered.this, partition, descending=bool(ordered.args.get("desc")))
         outer: List[exp.Column] = []
         for window in windowed:
-            name = f"{_COLUMN}{len(projected)}"
+            name = column_name()
             projected.append(window.as_(name))
             outer.append(read(name))
         node.replace(pick(outer))
@@ -203,4 +207,4 @@ def _split(select: exp.Select, *, columns: ColumnsFor) -> None:
                                                  if select.args.get(k)})
     select.set("joins", None)
     select.set("where", None)
-    select.set("from_", exp.From(this=exp.Subquery(this=inner, alias=exp.TableAlias(this=exp.to_identifier(_ROWS)))))
+    select.set("from_", exp.From(this=exp.Subquery(this=inner, alias=exp.TableAlias(this=exp.to_identifier(rows)))))

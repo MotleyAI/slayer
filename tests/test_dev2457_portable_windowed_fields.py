@@ -51,11 +51,11 @@ def _to(target: str, source_key: str) -> DatasetRelationship:
 def _twin() -> list[SlayerDataset]:
     """The datasets reading ``rn``, every window a portable expression; join targets first."""
     return [
-        SlayerDataset(name="customers", data_source="test", sql_table="customers",
+        SlayerDataset(name="customers", data_source="test", source="customers",
                       fields=[_col("id", primary_key=True), _col("tier", DataType.STRING)]),
-        SlayerDataset(name="slots", data_source="test", sql_table="slots",
+        SlayerDataset(name="slots", data_source="test", source="slots",
                       fields=[_col("pos", primary_key=True), _col("label", DataType.STRING)]),
-        SlayerDataset(name="slots_w", data_source="test", sql_table="slot_src",
+        SlayerDataset(name="slots_w", data_source="test", source="slot_src",
                       fields=[_col("label", DataType.STRING), _col("sort_key"), _portable("pos", POS)]),
         _orders_like("orders", relationships=[_to_customers()], fields=[
             _portable("rn", RN),
@@ -65,7 +65,7 @@ def _twin() -> list[SlayerDataset]:
             _portable("rn_eu", RN, filter="region = 'EU'"),
         ]),
         _orders_like("big_orders", fields=[_portable("rn", RN)], filters=["amount >= 20"]),
-        _orders_like("sql_orders", fields=[_portable("rn", RN)], sql_table=None, sql="SELECT * FROM orders"),
+        _orders_like("sql_orders", fields=[_portable("rn", RN)], source="SELECT * FROM orders"),
         _orders_like("orders_s", fields=[_portable("rn", RN)], relationships=[_to("slots", "rn")]),
         _orders_like("orders_wt", relationships=[_to("slots_w", "slot")]),
         _orders_like("orders_ws", fields=[_portable("rn", RN)], relationships=[_to("slots_w", "rn")]),

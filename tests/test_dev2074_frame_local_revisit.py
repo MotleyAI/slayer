@@ -10,6 +10,7 @@ import sqlalchemy as sa
 import sqlglot
 from sqlglot import exp
 
+from slayer.core.keys import KeyPath
 from slayer.core import errors as core_errors
 from slayer.core.enums import DataType, RelationshipCardinality, TimeGranularity
 from slayer.core.errors import CircularRelationshipPathError
@@ -79,14 +80,14 @@ def _seed(db_path: str, *, duck: bool) -> None:
 
 def _orders() -> SlayerDataset:
     return SlayerDataset(
-        name="orders", data_source=DS, sql_table="orders", default_time_dimension="ordered_at",
+        name="orders", data_source=DS, source="orders", default_time_dimension="ordered_at",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT, format=CURRENCY),
             DatasetField(name="big", datatype=DataType.BOOLEAN),
             DatasetField(name="ordered_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", name="customer",
                          from_columns=["customer_id"], to_columns=["id"], cardinality=M2O)],
     )
@@ -94,9 +95,9 @@ def _orders() -> SlayerDataset:
 
 def _customers() -> SlayerDataset:
     return SlayerDataset(
-        name="customers", data_source=DS, sql_table="customers",
+        name="customers", data_source=DS, source="customers",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING),
             DatasetField(name="last_order_id", datatype=DataType.INTEGER),
             DatasetField(name="first_order_id", datatype=DataType.INTEGER),
@@ -104,7 +105,7 @@ def _customers() -> SlayerDataset:
                    label="Latest amount", format=CURRENCY),
             DatasetField(name="first_amount", datatype=DataType.FLOAT, expression="first_order.amount"),
             DatasetField(name="last_ordered_at", datatype=DataType.DATETIME, expression="last_order.ordered_at"),
-        ],
+        ], primary_key=['id'],
         relationships=[
             DatasetRelationship(to="orders", name="last_order",
                       from_columns=["last_order_id"], to_columns=["id"], cardinality=M2O),
@@ -124,10 +125,10 @@ def _customers() -> SlayerDataset:
 def _cycle_datasets() -> list[SlayerDataset]:
     def node(name: str, nxt: str, extra: Sequence[DatasetField] = ()) -> SlayerDataset:
         return SlayerDataset(
-            name=name, data_source=DS, sql_table=name,
-            fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            name=name, data_source=DS, source=name,
+            fields=[DatasetField(name="id", datatype=DataType.INTEGER),
                      DatasetField(name=f"{nxt}_id", datatype=DataType.INTEGER),
-                     DatasetField(name="v", datatype=DataType.STRING), *extra],
+                     DatasetField(name="v", datatype=DataType.STRING), *extra], primary_key=['id'],
             relationships=[DatasetRelationship(to=nxt, from_columns=[f"{nxt}_id"], to_columns=["id"], cardinality=M2O)],
         )
 
@@ -140,18 +141,18 @@ def _cycle_datasets() -> list[SlayerDataset]:
 
 def _ab_datasets() -> list[SlayerDataset]:
     a = SlayerDataset(
-        name="a", data_source=DS, sql_table="a",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        name="a", data_source=DS, source="a",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
                  DatasetField(name="b_id", datatype=DataType.INTEGER),
-                 DatasetField(name="bw", datatype=DataType.FLOAT, expression="to_b.w")],
+                 DatasetField(name="bw", datatype=DataType.FLOAT, expression="to_b.w")], primary_key=['id'],
         relationships=[DatasetRelationship(to="b", name="to_b", from_columns=["b_id"], to_columns=["id"], cardinality=M2O)],
     )
     b = SlayerDataset(
-        name="b", data_source=DS, sql_table="b",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        name="b", data_source=DS, source="b",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
                  DatasetField(name="a_id", datatype=DataType.INTEGER),
                  DatasetField(name="w", datatype=DataType.FLOAT),
-                 DatasetField(name="abw", datatype=DataType.FLOAT, expression="to_a.bw")],
+                 DatasetField(name="abw", datatype=DataType.FLOAT, expression="to_a.bw")], primary_key=['id'],
         relationships=[DatasetRelationship(to="a", name="to_a", from_columns=["a_id"], to_columns=["id"], cardinality=M2O)],
     )
     return [a, b]
@@ -480,7 +481,7 @@ class TestComposedWalk:
 
 class TestCancellationToTheNearestOccurrence:
     def _cancel(self, *, owner_path: tuple[str, ...], tokens: tuple[str, ...],
-                datasets: dict[str, SlayerDataset] | None = None, root: str = "orders") -> tuple[str, ...] | None:
+                datasets: dict[str, SlayerDataset] | None = None, root: str = "orders") -> KeyPath | None:
         datasets = datasets or _by_name()
         return walk_cancelling(root=datasets[root], owner_path=owner_path, tokens=tokens, datasets_by_name=datasets)
 
@@ -510,8 +511,8 @@ class TestCancellationToTheNearestOccurrence:
 
     def test_incident_edge_name_colliding_with_another_edges_target_is_ambiguous(self) -> None:
         notes = SlayerDataset(
-            name="notes", data_source=DS, sql_table="notes",
-            fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)])
+            name="notes", data_source=DS, source="notes",
+            fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'])
         cust = _customers().model_copy(update={
             "fields": [*_customers().fields, DatasetField(name="note_id", datatype=DataType.INTEGER)],
             "relationships": [*_customers().relationships, DatasetRelationship(
@@ -527,12 +528,12 @@ class TestCancellationToTheNearestOccurrence:
     def test_incident_edge_name_hops_rather_than_cancels(self) -> None:
         # regions' edge "orders" collides with no other edge's target; orders is two hops back.
         notes = SlayerDataset(
-            name="notes", data_source=DS, sql_table="notes",
-            fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)])
+            name="notes", data_source=DS, source="notes",
+            fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'])
         regions = SlayerDataset(
-            name="regions", data_source=DS, sql_table="regions",
-            fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                    DatasetField(name="note_id", datatype=DataType.INTEGER)],
+            name="regions", data_source=DS, source="regions",
+            fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                    DatasetField(name="note_id", datatype=DataType.INTEGER)], primary_key=['id'],
             relationships=[DatasetRelationship(
                 to="notes", name="orders", from_columns=["note_id"], to_columns=["id"], cardinality=M2O)])
         cust = _customers().model_copy(update={

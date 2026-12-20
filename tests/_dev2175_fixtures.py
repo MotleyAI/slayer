@@ -96,13 +96,13 @@ def datasource(*, dialect: str, db_path: str) -> DatasourceConfig:
 
 def orders_doc(*fields: dict[str, Any], **extra: Any) -> dict[str, Any]:
     """Dataset ``orders`` over table ``orders`` with ``id`` (primary key) plus ``fields``."""
-    return {"name": "orders", "sql_table": "orders", "data_source": DS,
-            "fields": [{"name": "id", "primary_key": True, "datatype": "Integer"}, *fields], **extra}
+    return {"name": "orders", "source": "orders", "data_source": DS,
+            "fields": [{"name": "id", "datatype": "Integer"}, *fields], "primary_key": ['id'], **extra}
 
 
 def customers_doc(*fields: dict[str, Any]) -> dict[str, Any]:
-    return {"name": "customers", "sql_table": "customers", "data_source": DS,
-            "fields": [{"name": "id", "primary_key": True, "datatype": "Integer"}, {"name": "name"}, *fields]}
+    return {"name": "customers", "source": "customers", "data_source": DS,
+            "fields": [{"name": "id", "datatype": "Integer"}, {"name": "name"}, *fields], "primary_key": ['id']}
 
 
 def to_customers(**extra: Any) -> dict[str, Any]:

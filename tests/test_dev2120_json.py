@@ -152,7 +152,7 @@ class TestPathSubset:
         await _rejected(engine, "json_value(lib.payload, lib.prefix)", any_of=("path",))
 
     async def test_variable_path(self, engine: SlayerQueryEngine) -> None:
-        resp = await engine.execute(lib_query("json_value(lib.payload, {p})", filter=["lib.id = 1"], variables={"p": "$.a.b"}))
+        resp = await engine.execute(lib_query("json_value(lib.payload, {p})", filters=["lib.id = 1"], variables={"p": "$.a.b"}))
         assert lib_values(resp) == {1: "x"}
 
     async def test_bad_variable_path_rejected(self, engine: SlayerQueryEngine) -> None:
@@ -166,7 +166,7 @@ def _metric_query(expression: str, **kw: Any) -> SlayerQuery:
 class TestTyping:
     async def test_typed_sum(self, engine: SlayerQueryEngine) -> None:
         resp = await engine.execute(_metric_query("sum(json_value(lib.payload, '$.qty' RETURNING INT))",
-                                                   filter=["lib.id IN (1, 2, 3, 8)"]))
+                                                   filters=["lib.id IN (1, 2, 3, 8)"]))
         assert float(resp.data[0]["v"]) == 5
 
     async def test_text_result_keeps_the_numeric_aggregation_error(self, engine: SlayerQueryEngine) -> None:

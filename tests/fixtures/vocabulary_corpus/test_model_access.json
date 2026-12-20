@@ -114,7 +114,7 @@
       "metric": "sum(amount)"
      }
     ],
-    "filter": [
+    "filters": [
      "hr.dept = 'eng'"
     ]
    }

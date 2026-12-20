@@ -36,7 +36,7 @@ from tests._dev2437_fixtures import DUP_C1
 from tests._dev2437_fixtures import engine as dev2437_engine
 from tests._dev2541_fixtures import plan_and_render, twins
 from tests._engine_helpers import _engine_generate
-from tests._ossie_gate import TIER1
+from tests._ossie_gate import TIER1, sqlglot_name
 from tests._unrelated_datasets_fixtures import main_engine
 from tests._unrelated_datasets_fixtures import m as m_unrelated
 from tests._unrelated_datasets_fixtures import query as unrelated_query
@@ -126,7 +126,7 @@ async def test_the_type_probe_reads_a_shared_statement(dev2006_engine) -> None:
 
 async def test_a_correlated_semi_join_reads_a_shared_statement(dev1840_engine) -> None:
     payload = q1840(dimensions=[{"field": SPEND_BAND_170, "alias": "sband"}],
-                    metrics=[QueryMetric(metric="sum(orders.amount)", alias="m")], filter=["orders.channel = 'app'"])
+                    metrics=[QueryMetric(metric="sum(orders.amount)", alias="m")], filters=["orders.channel = 'app'"])
     resp = await dev1840_engine.execute(payload)
     # app orders' customers: gold c1, c3 (spend 160) and silver c2, c5 (230)
     assert {r["sband"]: r["m"] for r in resp.data} == {"lo": 25.0, "hi": 40.0}
@@ -176,7 +176,7 @@ async def test_a_spine_stages_row_supply_shares_the_stages_host_rows(exec_engine
             "population": "sp", "dimensions": ["sp.region"],
             "metrics": [{"metric": "count(sp.*)", "alias": "n"}, {"metric": "sum(sp.amt)", "alias": "s"},
                         {"metric": "sum(sp.amt, partition_by=[])", "alias": "grand"}],
-            "filter": ["sp.amt > avg(sp.amt, partition_by=sp.region)"]}),
+            "filters": ["sp.amt > avg(sp.amt, partition_by=sp.region)"]}),
     ]
     assert table1997(await exec_engine.execute(payload)) == [{"sp.region": "North", "n": 1, "s": 70.0, "grand": 70.0}]
     await _no_twins(exec_engine, payload)
@@ -223,7 +223,7 @@ async def test_a_shared_statement_renders_on_every_tier1_dialect(dialect: str) -
     payload = snap_q(dimensions=["account_snapshots.customer_id"],
                      metrics=[m(f"avg({LAST})"), m(f"count({LAST})", "v1"), m(f"sum({FIRST})", "v2")])
     sql = await _engine_generate(query=payload, dataset=datasets[0], extra_datasets=datasets[1:], dialect=dialect)
-    assert twins(sqlglot.parse_one(sql, read=dialect)) == []
+    assert twins(sqlglot.parse_one(sql, read=sqlglot_name(dialect))) == []
 
 
 def _splice_datasets() -> list[SlayerDataset]:

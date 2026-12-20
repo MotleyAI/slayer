@@ -17,7 +17,7 @@
    },
    "new": {
     "population": "orders",
-    "filter": [
+    "filters": [
      "status = 'ok'"
     ],
     "metrics": [
@@ -44,7 +44,7 @@
    },
    "new": {
     "population": "orders",
-    "filter": [
+    "filters": [
      "status = 'ok'"
     ],
     "metrics": [
@@ -77,7 +77,7 @@
       "alias": "rp"
      }
     ],
-    "filter": [
+    "filters": [
      "billing_customer.tier = 'gold'"
     ]
    }
@@ -104,7 +104,7 @@
       "alias": "rp"
      }
     ],
-    "filter": [
+    "filters": [
      "billing_customer.status = 'ok'"
     ]
    }

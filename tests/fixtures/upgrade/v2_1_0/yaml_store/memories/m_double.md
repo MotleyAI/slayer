@@ -1,5 +1,5 @@
 ---
-created_at: '2026-12-01T11:22:26.716813Z'
+created_at: '2026-12-16T11:15:21.205427Z'
 entities:
 - agg.orders
 query:

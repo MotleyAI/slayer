@@ -21,9 +21,12 @@ from slayer.core.ossie_expression import OSIExpression
 from slayer.core.query import query_list_entry
 from slayer.core.semantic_model import OssieExpression, OssieRelationship
 from slayer.engine.binding import bind_dataset_expression
+from slayer.core.vocabulary import query_source
+from slayer.sql.naming import as_sql_dialect
 from slayer.sql.ossie_dialects import expression_digest, source_digest
+from slayer.sql.ossie_source import ossie_source
 
-__all__ = ["Entry", "Restored", "apply_field_entry", "dataset_values", "metric_entry", "read_entry",
+__all__ = ["Entry", "Restored", "apply_field_entry", "dataset_values", "loadable_keys", "metric_entry", "read_entry",
            "relocate_metrics", "restore_metrics", "settle_restored",
            "STALE"]
 
@@ -104,10 +107,42 @@ def apply_field_entry(field: DatasetField, entry: Entry | None, *, notes: list[E
     return out
 
 
+def loadable_keys(values: Mapping[str, Any], *, notes: list[ExtensionNote]) -> dict[str, Any]:
+    """``values``' ``primary_key`` and ``unique_keys`` without a key naming a field the dataset does not load (noted)."""
+    names = [f.name for f in values.get("fields") or []]
+
+    def loads(key: list[str]) -> bool:
+        if all(match_name(name=m, declared=names, quoted=False) is not None for m in key):
+            return True
+        notes.append(ExtensionNote(kind="dataset", entity=str(values.get("name")), message=(
+            f"dataset {values.get('name')!r}: key {key!r} names a field the dataset does not load; ignored")))
+        return False
+
+    primary = list(values.get("primary_key") or [])
+    return {"primary_key": primary if not primary or loads(primary) else [],
+            "unique_keys": [k for k in values.get("unique_keys") or [] if k and loads(list(k))]}
+
+
+def _keys(core: Mapping[str, Any], payload: ext.DatasetPayload) -> dict[str, Any]:
+    """The dataset's keys: core's and the payload's (keys over SLayer-only fields); a version 1–3 payload's flagged
+    members join core's primary key in field order."""
+    primary = list(core.get("primary_key") or [])
+    if payload.written_version < ext.PAYLOAD_VERSION and payload.primary_key:
+        members = {*primary, *payload.primary_key}
+        order = [f.name for f in core.get("fields") or []] + [f.name for f in payload.fields]
+        primary = [n for n in dict.fromkeys(order) if n in members]
+    elif payload.primary_key:
+        primary = list(payload.primary_key)
+    unique = [list(k) for k in core.get("unique_keys") or []]
+    unique += [list(k) for k in payload.unique_keys if list(k) not in unique]
+    return {"primary_key": primary, "unique_keys": unique}
+
+
 def dataset_values(core: dict[str, Any], entry: Entry | None, *, notes: list[ExtensionNote],
-                   target: str) -> tuple[dict[str, Any], tuple[int | None, ...]]:
+                   target: str, reader: str | None = None) -> tuple[dict[str, Any], tuple[int | None, ...]]:
     """A dataset's ``core`` values with ``entry`` applied, and the versions its stored stages were written at.
-    ``target`` (the datasource's Ossie dialect token) tags an older payload's SLayer-only field ``sql``."""
+    ``target`` (the datasource's Ossie dialect token) tags an older payload's SLayer-only field ``sql``; ``reader``
+    (its sqlglot dialect) spells the payload's table."""
     if entry is None:
         return dict(core), ()
     payload: ext.DatasetPayload = entry.payload
@@ -116,18 +151,21 @@ def dataset_values(core: dict[str, Any], entry: Entry | None, *, notes: list[Ext
     if entry.matched:
         values["enforced_keys"] = [list(k) for k in payload.enforced_keys]
     values["fields"] = _with_extra_fields(core, payload=payload, notes=notes, target=target)
+    values.update(_keys(core, payload))
+    if payload.document_index is not None:
+        values["document_index"] = payload.document_index
     time_dimension = payload.default_time_dimension
     if time_dimension is None or match_name(name=time_dimension, declared=[f.name for f in values["fields"]],
                                             quoted=False) is not None:
         values["default_time_dimension"] = time_dimension
-    written = _apply_source(values, name=core["name"], entry=entry, notes=notes)
+    written = _apply_source(values, name=core["name"], entry=entry, notes=notes, reader=reader)
     values["metrics"] = [*core.get("metrics", []), *payload.metrics]
     values["relationships"] = [*core.get("relationships", []), *payload.relationships]
     return values, written
 
 
-def _apply_source(update: dict[str, Any], *, name: str, entry: Entry,
-                  notes: list[ExtensionNote]) -> tuple[int | None, ...]:
+def _apply_source(update: dict[str, Any], *, name: str, entry: Entry, notes: list[ExtensionNote],
+                  reader: str | None) -> tuple[int | None, ...]:
     """Add a matching entry's SLayer source to ``update``; the stage versions its source queries were written at."""
     source = entry.payload.source
     if source.source_kind is not None and entry.matched:
@@ -139,10 +177,14 @@ def _apply_source(update: dict[str, Any], *, name: str, entry: Entry,
                                    message=f"dataset {name!r}: {STALE}; its source is the document's"))
         return ()
     if not source.source_queries:
-        update.update(sql_table=source.sql_table, sql=source.sql, filters=list(source.filters or []),
-                      query_variables=dict(source.query_variables))
+        held = update.get("source")
+        if source.sql_table is not None:
+            held = ossie_source(source.sql_table, dialect=as_sql_dialect(reader))
+        elif source.sql is not None:
+            held = query_source(source.sql)
+        update.update(source=held, filters=list(source.filters or []), query_variables=dict(source.query_variables))
         return ()
-    update.update(sql=None, sql_table=None, filters=list(source.filters or []),
+    update.update(source=None, filters=list(source.filters or []),
                   query_variables=dict(source.query_variables),
                   source_queries=[query_list_entry(q) for q in source.source_queries])
     return tuple(q.get("version") if isinstance(q, dict) else None for q in source.source_queries)
@@ -176,6 +218,16 @@ class Restored(BaseModel):
     core: DatasetMetric
 
 
+_METRIC_METADATA = ("label", "hidden", "group_labels", "desired_direction")
+
+
+def _core_metadata(restored: DatasetMetric, *, core: DatasetMetric) -> DatasetMetric:
+    """``restored`` with core ``display_name`` and ``extended_metadata``; a payload's own (an earlier writer kept the
+    label and hidden flag there) only where core sets none."""
+    update = {k: v for k in _METRIC_METADATA if (v := getattr(core, k)) not in (None, False)}
+    return restored.model_copy(update=update) if update else restored
+
+
 def metric_entry(metric: DatasetMetric, entry: Entry | None, *, home: str, members: set[str],
                  notes: list[ExtensionNote], label: str) -> tuple[DatasetMetric, Restored | None]:
     """``metric`` restored from its matching entry, and the restoration (its binding is checked once every dataset is
@@ -185,8 +237,8 @@ def metric_entry(metric: DatasetMetric, entry: Entry | None, *, home: str, membe
     payload: ext.MetricPayload = entry.payload
     if payload.dataset.casefold() != home.casefold():
         if entry.matched and payload.dataset.casefold() in members:
-            restored = payload.metric.model_copy(update={"description": metric.description
-                                                          or payload.metric.description})
+            restored = _core_metadata(payload.metric.model_copy(update={
+                "description": metric.description or payload.metric.description}), core=metric)
             return restored, Restored(origin=home, home=payload.dataset, name=restored.name, core=metric)
         reason = "which the document does not hold" if payload.dataset.casefold() not in members else STALE
         notes.append(ExtensionNote(kind="metric", entity=metric.name, message=(
@@ -196,9 +248,10 @@ def metric_entry(metric: DatasetMetric, entry: Entry | None, *, home: str, membe
         if payload.metric.expression != metric.expression:
             notes.append(ExtensionNote(kind="metric", entity=metric.name, message=f"{label}: {STALE}; its formula "
                                        "is read from the document"))
-        return metric.model_copy(update={"label": payload.metric.label, "meta": payload.metric.meta}), None
-    restored = payload.metric.model_copy(update={"name": metric.name,
-                                                 "description": metric.description or payload.metric.description})
+        legacy = {k: getattr(payload.metric, k) for k in ("label", "hidden")}
+        return _core_metadata(metric.model_copy(update={**legacy, "meta": payload.metric.meta}), core=metric), None
+    restored = _core_metadata(payload.metric.model_copy(update={
+        "name": metric.name, "description": metric.description or payload.metric.description}), core=metric)
     return restored, Restored(origin=home, home=home, name=metric.name, core=metric)
 
 

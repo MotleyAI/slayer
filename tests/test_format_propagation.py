@@ -50,7 +50,7 @@ class TestInferAggregatedFormat:
     def dataset(self):
         return SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="test_ds",
             fields=[
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
@@ -187,7 +187,7 @@ class TestSharedClassifier:
     def dataset(self):
         return SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="test_ds",
             fields=[
                 DatasetField(

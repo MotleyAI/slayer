@@ -149,9 +149,9 @@ def test_boolean_combinators_and_null(client: TestClient) -> None:
 
 
 def test_metric_filter(client: TestClient) -> None:
-    query = ("query($t: Float) { shop { orders(where: {revenue: {gt: $t}}, orderBy: [{customers: {region: ASC}}]) "
+    query = ("query($t: Decimal) { shop { orders(where: {revenue: {gt: $t}}, orderBy: [{customers: {region: ASC}}]) "
              "{ customers { region } } } }")
-    rows = _rows(gql(client, query, {"t": 40.5}), "shop", "orders")
+    rows = _rows(gql(client, query, {"t": "40.5"}), "shop", "orders")
     assert [r["customers"]["region"] for r in rows] == ["EU", "US"]
 
 
@@ -341,3 +341,20 @@ def test_extensions_and_a_null_operation_name(client: TestClient) -> None:
                                              "extensions": {"trace": True}})
     assert response.status_code == 200, response.text
     assert response.json() == {"data": {"__typename": "Query"}}
+
+
+def test_a_dataset_variable_named_like_a_translator_variable(tmp_path: Path, runs: list[dict[str, Any]]) -> None:
+    """Spec scenario: A dataset variable named like a translator variable."""
+    storage = build_shop(tmp_path)
+    asyncio.run(storage.save_dataset(orders_dataset().model_copy(update={
+        "filters": ["status <> '{__slayer_w0}'"], "query_variables": {"__slayer_w0": "cancelled"}})))
+    client = serving(create_app(storage=storage))
+    graphql = _rows(gql(client, "{ shop { orders(where: {amount: {gt: 5}}) { id } } }"), "shop", "orders")
+    [run] = runs
+    rest = client.post("/query", json={"population": "orders", "dimensions": ["orders.id"],
+                                       "filter": ["orders.amount > 5"]})
+    assert rest.status_code == 200, rest.text
+    assert sorted(o["id"] for o in graphql) == sorted(r["orders.id"] for r in rest.json()["data"])
+    variables = run["variables"] or {}
+    assert "__slayer_w0" not in variables
+    assert [str(v) for v in variables.values()] == ["5"]  # a Decimal operand travels as text

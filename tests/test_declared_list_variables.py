@@ -17,6 +17,7 @@ import tempfile
 import pytest
 
 from slayer.core.enums import DataType
+from slayer.core.errors import VariableError
 from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
 from slayer.core.query import (
     SlayerQuery,
@@ -48,12 +49,12 @@ def _meta(**flags) -> dict:
 
 def _dataset(*, sql: str, meta: dict | None = None) -> SlayerDataset:
     return SlayerDataset(
-        name="orders", sql=sql, data_source="ds", meta=meta,
+        name="orders", source=sql, data_source="ds", meta=meta,
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="region", expression="region", datatype=DataType.STRING),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -120,7 +121,7 @@ def test_unrelated_meta_under_the_same_key_is_not_a_declaration(bag):
     out = _substitute_dataset_sql_surfaces(
         dataset=model, variables={}, dialect=SqliteDialect()
     )
-    assert out.sql == "SELECT * FROM t WHERE tags = '{1,2,3}'"  # still protected
+    assert out.source_query() == "SELECT * FROM t WHERE tags = '{1,2,3}'"  # still protected
 
 
 # ── coerce_declared_list_variables ──────────────────────────────────────────
@@ -180,15 +181,13 @@ def test_declares_variables_true_only_for_a_declaring_model():
 
 
 def test_declared_required_var_with_zero_variables_raises():
-    # The fast-path hole Codex flagged, closed for GENERATED datasets: a dataset
-    # whose pushdowns are all required has no block to force the pass, so a
-    # zero-variable call used to emit a bare {var} into the SQL.
-    model = _dataset(
-        sql="SELECT * FROM orders WHERE d >= '{cutoff}'", meta=_meta(cutoff=False)
-    )
-    dialect = SqliteDialect()  # hoisted: only one call may throw (sonar S5778)
-    with pytest.raises(ValueError, match="Undefined variable 'cutoff'"):
-        _substitute_dataset_sql_surfaces(dataset=model, variables={}, dialect=dialect)
+    # A zero-variable call records the missing value; reading the model refuses it.
+    sql = "SELECT * FROM orders WHERE d >= '{cutoff}'"
+    model = _dataset(sql=sql, meta=_meta(cutoff=False))
+    out = _substitute_dataset_sql_surfaces(dataset=model, variables={}, dialect=SqliteDialect())
+    assert isinstance(out.binding_error, VariableError)
+    assert "Undefined variable 'cutoff'" in str(out.binding_error)
+    assert out.source_query() == sql
 
 
 def test_hand_written_model_keeps_the_brace_literal_protection():
@@ -198,7 +197,7 @@ def test_hand_written_model_keeps_the_brace_literal_protection():
     out = _substitute_dataset_sql_surfaces(
         dataset=model, variables={}, dialect=SqliteDialect()
     )
-    assert out.sql == "SELECT * FROM t WHERE tags = '{1,2,3}'"
+    assert out.source_query() == "SELECT * FROM t WHERE tags = '{1,2,3}'"
     assert out is model  # untouched, not even copied
 
 
@@ -206,9 +205,11 @@ def test_hand_written_model_keeps_the_brace_literal_protection():
 
 
 def _sub(dataset: SlayerDataset, variables: dict) -> str:
-    return _substitute_dataset_sql_surfaces(
+    query = _substitute_dataset_sql_surfaces(
         dataset=dataset, variables=variables, dialect=SqliteDialect()
-    ).sql
+    ).source_query()
+    assert query is not None
+    return query
 
 
 def test_declared_scalar_renders_quoted_in_list():

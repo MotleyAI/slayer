@@ -13,14 +13,17 @@ import math
 from collections.abc import Mapping
 from typing import Annotated, Any, Literal, Union
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, TypeAdapter
+from pydantic import (
+    BaseModel, BeforeValidator, ConfigDict, Field, PrivateAttr, SerializerFunctionWrapHandler, TypeAdapter,
+    WrapSerializer,
+)
 
-from slayer.core.enums import DataType, ObjectKind
+from slayer.core.enums import DataType, DesiredDirection, ObjectKind
 from slayer.core.field_expression import Expression as FieldExpression
 from slayer.core.field_expression import unquoted_identifier
 from slayer.core.format import NumberFormat
 from slayer.core.granularity import GranularitySpec
-from slayer.core.models import Aggregation, DatasetField, DatasetRelationship, DatasetMetric
+from slayer.core.models import Aggregation, DatasetDocumentIndex, DatasetField, DatasetRelationship, DatasetMetric
 from slayer.core import vocabulary
 from slayer.core.vocabulary import Spellings
 from slayer.core.ossie_expression import OSINonportableExtension
@@ -29,7 +32,10 @@ VENDOR = "SLAYER"
 PAYLOAD_VERSION = 4
 #: Every payload version ``decode`` reads.
 KNOWN_VERSIONS = (1, 2, 3, PAYLOAD_VERSION)
-_FINGERPRINT_VERSION = 1
+#: Fingerprint version 1 (2.x) hashes the payload as written; version 2 its minimal form.
+_FINGERPRINT_VERSION = 2
+#: The keys every payload holds, whatever its content.
+COMMON_KEYS = ("version", "entity", "kind")
 
 
 class _Payload(BaseModel):
@@ -54,9 +60,69 @@ class _Payload(BaseModel):
     def written_version(self) -> int:
         return self._written_version
 
+    def _excluded(self) -> Any:
+        return {"fingerprint"}
+
     def content(self) -> dict[str, Any]:
         """The payload as written, its fingerprint left out."""
-        return self.model_dump(mode="json", exclude={"fingerprint"}, exclude_none=True)
+        return self.model_dump(mode="json", exclude=self._excluded(), exclude_none=True)
+
+    def minimal(self) -> dict[str, Any]:
+        """The payload without any key at its default, at any depth; its common keys always held."""
+        rest = self.model_dump(mode="json", exclude=self._excluded(), exclude_none=True, exclude_defaults=True)
+        common = {k: getattr(self, k) for k in COMMON_KEYS}
+        return {**common, **{k: v for k, v in rest.items() if k not in common}}
+
+    def holds_nothing(self) -> bool:
+        """Whether the minimal payload holds only its common keys."""
+        return set(self.minimal()) <= set(COMMON_KEYS)
+
+
+def v4_member(data: Any) -> Any:
+    """A dumped SLayer-only member as version 4 holds it: ``ai_context``, ``nonportable_extensions`` and
+    ``dimension.is_time`` under ``meta`` (``osi_ai_context``, ``osi_nonportable_extensions``, ``osi_is_time``); a load
+    reads them back into the attributes."""
+    if not isinstance(data, dict) or not ({"ai_context", "nonportable_extensions", "dimension"} & set(data)):
+        return data
+    out = {k: v for k, v in data.items() if k not in ("ai_context", "nonportable_extensions", "dimension")}
+    moved: dict[str, Any] = {}
+    if data.get("ai_context") is not None:
+        moved["osi_ai_context"] = data["ai_context"]
+    if data.get("nonportable_extensions"):
+        moved["osi_nonportable_extensions"] = data["nonportable_extensions"]
+    dimension = data.get("dimension")
+    if isinstance(dimension, dict) and dimension.get("is_time") is not None:
+        moved["osi_is_time"] = dimension["is_time"]
+    if moved:
+        out["meta"] = {**(out.get("meta") or {}), **moved}
+    return out
+
+
+#: A held member's ``meta`` key for each attribute version 4 keeps there.
+_V4_META = {"osi_ai_context": "ai_context", "osi_nonportable_extensions": "nonportable_extensions"}
+
+
+def v4_read(data: Any) -> Any:
+    """A SLayer-only member as ``v4_member`` wrote it, its ``meta`` entries read back into the attributes."""
+    meta = data.get("meta") if isinstance(data, dict) else None
+    if not isinstance(meta, dict) or not ({*_V4_META, "osi_is_time"} & set(meta)):
+        return data
+    out = {**data, "meta": {k: v for k, v in meta.items() if k not in _V4_META and k != "osi_is_time"} or None}
+    for key, attribute in _V4_META.items():
+        if key in meta and out.get(attribute) is None:
+            out[attribute] = meta[key]
+    if isinstance(meta.get("osi_is_time"), bool) and out.get("dimension") is None:
+        out["dimension"] = {"is_time": meta["osi_is_time"]}
+    return out
+
+
+def _v4(value: Any, handler: SerializerFunctionWrapHandler) -> Any:
+    return v4_member(handler(value))
+
+
+#: A SLayer-only member a payload embeds, in the version-4 spelling.
+_Held = WrapSerializer(_v4)
+_HeldInput = BeforeValidator(v4_read)
 
 
 class RelationshipDeclaration(BaseModel):
@@ -65,7 +131,7 @@ class RelationshipDeclaration(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     dataset: str
-    relationship: DatasetRelationship
+    relationship: Annotated[DatasetRelationship, _Held, _HeldInput]
 
 
 class RelationshipPayload(_Payload):
@@ -74,15 +140,24 @@ class RelationshipPayload(_Payload):
     kind: Literal["relationship"] = "relationship"
     declarations: list[RelationshipDeclaration]
 
-    def content(self) -> dict[str, Any]:
-        return self.model_dump(mode="json", exclude_none=True, exclude={
-            "fingerprint": True, "declarations": {"__all__": {"relationship": {"cardinality"}}}})
+    def _excluded(self) -> Any:
+        return {"fingerprint": True, "declarations": {"__all__": {"relationship": {
+            "cardinality", "ai_context", "nonportable_extensions"}}}}
+
+
+#: A core metric's attributes Ossie holds (``display_name``, ``extended_metadata``, ``ai_context``,
+#: ``nonportable_extensions``), never written to its payload.
+CORE_METRIC_ATTRIBUTES = frozenset({"label", "hidden", "group_labels", "desired_direction", "ai_context",
+                                    "nonportable_extensions"})
 
 
 class MetricPayload(_Payload):
     kind: Literal["metric"] = "metric"
     dataset: str
     metric: DatasetMetric
+
+    def _excluded(self) -> Any:
+        return {"fingerprint": True, "metric": set(CORE_METRIC_ATTRIBUTES)}
 
 
 class FieldContent(BaseModel):
@@ -95,7 +170,8 @@ class FieldContent(BaseModel):
     sql: str | None = None
     filter: str | None = None
     datatype: DataType | None = None
-    hidden: bool = False
+    #: Read only: a payload written before this release held the field's hidden flag, now core's.
+    hidden: bool | None = None
     format: NumberFormat | None = None
     granularity: GranularitySpec | None = None
     time_zone: str | None = None
@@ -129,17 +205,21 @@ class SourceStructure(BaseModel):
 
 class DatasetPayload(_Payload):
     kind: Literal["dataset"] = "dataset"
-    source: SourceStructure
+    source: SourceStructure = SourceStructure()
     hidden: bool = False
     access_tags: list[str] = []
     default_time_dimension: str | None = None
     meta: dict[str, Any] | None = None
     aggregations: list[Aggregation] = []
     #: SLayer-only content: fields reading joined datasets, metrics and relationships Ossie cannot express.
-    fields: list[DatasetField] = []
-    metrics: list[DatasetMetric] = []
-    relationships: list[DatasetRelationship] = []
+    fields: list[Annotated[DatasetField, _Held, _HeldInput]] = []
+    metrics: list[Annotated[DatasetMetric, _Held, _HeldInput]] = []
+    relationships: list[Annotated[DatasetRelationship, _Held, _HeldInput]] = []
     enforced_keys: list[list[str]] = []
+    #: The keys naming a field core does not hold.
+    primary_key: list[str] = []
+    unique_keys: list[list[str]] = []
+    document_index: DatasetDocumentIndex | None = None
 
 
 class ModelMetricContent(BaseModel):
@@ -152,6 +232,10 @@ class ModelMetricContent(BaseModel):
     description: str | None = None
     datatype: DataType | None = None
     ai_context: Any = None
+    label: str | None = None
+    hidden: bool | None = None
+    group_labels: list[str] | None = None
+    desired_direction: DesiredDirection | None = None
 
 
 class RenamedRelationship(BaseModel):
@@ -220,23 +304,38 @@ def relationship_matches(payload: RelationshipPayload, *, relationship: Mapping[
     return matches(payload, ossie=digest if payload.written_version >= PAYLOAD_VERSION else digest[:4])
 
 
-def _hash(*, ossie: Any, content: dict[str, Any]) -> str:
-    blob = json.dumps({"v": _FINGERPRINT_VERSION, "ossie": ossie, "content": content}, sort_keys=True,
-                      separators=(",", ":"))
+def _hash(*, ossie: Any, content: dict[str, Any], version: int = _FINGERPRINT_VERSION) -> str:
+    blob = json.dumps({"v": version, "ossie": ossie, "content": content}, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
 def fingerprint(payload: _Payload, *, ossie: Any) -> str:
-    """A versioned hash over the entity's normalized Ossie content and the payload's content as written."""
-    return _hash(ossie=ossie, content=_content(payload))
+    """A versioned hash over the entity's normalized Ossie content and the payload's minimal form."""
+    return _hash(ossie=ossie, content=payload.minimal())
 
 
-def encode(payload: _Payload, *, ossie: Any) -> dict[str, Any]:
-    """``payload`` in the current version, fingerprinted against ``ossie``, as a ``SLAYER`` non-portable extension
-    entry."""
-    content = payload.content()
+def _says_the_same(entry: Mapping[str, Any], payload: _Payload, *, ossie: Any) -> bool:
+    """Whether stored ``SLAYER`` entry ``entry`` holds ``payload``'s content and its fingerprint holds against
+    ``ossie``."""
+    data = entry.get("data")
+    if not isinstance(data, dict):
+        return False
+    try:
+        held = decode(data)
+    except ValueError:
+        return False
+    return (type(held) is type(payload) and not held.legacy_sql and held.minimal() == payload.minimal()
+            and matches(held, ossie=ossie))
+
+
+def encode(payload: _Payload, *, ossie: Any, held: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """``payload`` in the current version and its minimal form, fingerprinted against ``ossie``, as a ``SLAYER``
+    non-portable extension entry; ``held``, the entity's stored entry, as stored when it says the same."""
+    if held is not None and _says_the_same(held, payload, ossie=ossie):
+        return dict(held)
+    content = payload.minimal()
     head = {"version": content.pop("version"), "entity": content.pop("entity"),
-            "fingerprint": _hash(ossie=ossie, content=payload.content())}
+            "fingerprint": fingerprint(payload, ossie=ossie)}
     return {"vendor_name": VENDOR, "data": {**head, **content}}
 
 
@@ -256,20 +355,28 @@ def _version_2(data: dict[str, Any]) -> dict[str, Any]:
         out = spellings.rename(out, {"model": "dataset", "measure": "metric"})
         out["metric"] = vocabulary.metric(out.get("metric"), spellings)
     elif kind == "relationship" and isinstance(out.get("declarations"), list):
-        declarations = [spellings.rename(d, {"model": "dataset", "join": "relationship"}) if isinstance(d, dict) else d
-                        for d in out["declarations"]]
-        out["declarations"] = [
-            {**d, "relationship": vocabulary.relationship(d["relationship"], spellings)}
-            if isinstance(d, dict) and isinstance(d.get("relationship"), dict) else d for d in declarations
-        ]
+        out["declarations"] = _version_2_declarations(out["declarations"], spellings)
     elif kind == "dataset":
-        out = vocabulary.dataset(out, spellings)
-        if isinstance(out.get("source"), dict):
-            source = {**out["source"], "source_queries": _converted_each(
-                out["source"].get("source_queries"), vocabulary.query, spellings)}
-            out["source"] = {k: v for k, v in source.items() if v is not None and not (k == "filters" and v == [])}
-        out = {k: v for k, v in out.items() if v is not None}
+        out = _version_2_dataset(out, spellings)
     return out
+
+
+def _version_2_declarations(declarations: list[Any], spellings: Spellings) -> list[Any]:
+    renamed = [spellings.rename(d, {"model": "dataset", "join": "relationship"}) if isinstance(d, dict) else d
+               for d in declarations]
+    return [{**d, "relationship": vocabulary.relationship(d["relationship"], spellings)}
+            if isinstance(d, dict) and isinstance(d.get("relationship"), dict) else d for d in renamed]
+
+
+def _version_2_dataset(out: dict[str, Any], spellings: Spellings) -> dict[str, Any]:
+    meta = out.pop("meta", None)  # the payload's own metadata, kept as written
+    out = vocabulary.dataset(out, spellings)
+    out = {**out, "meta": meta} if meta is not None else out
+    if isinstance(out.get("source"), dict):
+        source = {**out["source"], "source_queries": _converted_each(
+            out["source"].get("source_queries"), vocabulary.query, spellings)}
+        out["source"] = {k: v for k, v in source.items() if v is not None and not (k == "filters" and v == [])}
+    return {k: v for k, v in out.items() if v is not None}
 
 
 def renamed_expression_keys(node: Any) -> Any:
@@ -292,16 +399,33 @@ def decode(data: dict[str, Any]) -> Payload:
     as written); raises ``ValueError`` when malformed or of an unknown version or kind."""
     version = data.get("version")
     if version not in (1, 2, 3):
-        return _ADAPTER.validate_python(data)
+        payload = _ADAPTER.validate_python(data)
+        payload._written = {k: v for k, v in data.items() if k != "fingerprint"}
+        return payload
     upgraded = {**renamed_expression_keys(_version_2(data) if version == 1 else data), "version": PAYLOAD_VERSION}
     legacy: dict[str, str] = {}
     if version != 3 and upgraded.get("kind") == "dataset" and isinstance(upgraded.get("fields"), list):
         upgraded["fields"] = [_without_sql(f, legacy) if isinstance(f, dict) else f for f in upgraded["fields"]]
+    if upgraded.get("kind") == "dataset" and isinstance(upgraded.get("fields"), list):
+        upgraded = _flags_as_keys(upgraded)
     payload = _ADAPTER.validate_python(upgraded)
     payload._written = {k: v for k, v in data.items() if k != "fingerprint"}
     payload._written_version = version
     payload._legacy_sql = legacy
     return payload
+
+
+def _flags_as_keys(data: dict[str, Any]) -> dict[str, Any]:
+    """A version 1–3 dataset payload with its field members' key flags as its ``primary_key`` and ``unique_keys``."""
+    fields, primary, unique = [], [], []
+    for item in data["fields"]:
+        if isinstance(item, dict):
+            item, (pk, one) = vocabulary.field_key_flags(item)
+            primary += [item.get("name")] if pk else []
+            unique += [[item.get("name")]] if one else []
+        fields.append(item)
+    return {**data, "fields": fields, **({"primary_key": primary} if primary else {}),
+            **({"unique_keys": unique} if unique else {})}
 
 
 def _without_sql(field: dict[str, Any], legacy: dict[str, str]) -> dict[str, Any]:
@@ -317,7 +441,9 @@ def _without_sql(field: dict[str, Any], legacy: dict[str, str]) -> dict[str, Any
 
 
 def matches(payload: _Payload, *, ossie: Any) -> bool:
-    return payload.fingerprint == fingerprint(payload, ossie=ossie)
+    """Whether ``payload``'s fingerprint, version 2 or (as 2.x wrote it) version 1, holds against ``ossie``."""
+    return payload.fingerprint in (fingerprint(payload, ossie=ossie),
+                                   _hash(ossie=ossie, content=_content(payload), version=1))
 
 
 def renamed_relationship(entity: dict[str, Any], *, name: str) -> dict[str, Any]:

@@ -6,10 +6,11 @@ A tiny example to anchor what follows:
 
 ```yaml
 name: orders
-sql_table: public.orders
+source: public.orders
 data_source: my_postgres
+primary_key: [id]
 fields:
-  - {name: id, datatype: Integer, primary_key: true}
+  - {name: id, datatype: Integer}
   - {name: status, datatype: String}
   - {name: revenue, expression: amount, datatype: Decimal}
 metrics:
@@ -23,19 +24,23 @@ A query then asks for `sum(orders.revenue)` (aggregate the `revenue` field), `or
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `name` | string | Yes | Unique dataset name, across standalone datasets and [semantic models](semantic-models.md#one-namespace-per-datasource) of the datasource. In the default YAML storage, names differing only by letter case (`Orders` vs `orders`) are rejected at save time (`IdCollisionError`) — they would collide as filenames on macOS / Windows |
-| `sql_table` | string | One of | A physical database table or view (e.g. `public.orders`) |
-| `sql` | string | these | A SQL subquery to use as the source |
-| `source_queries` | list[SlayerQuery] | three | Saved query stages — makes the dataset **query-backed** |
-| `source_kind` | string | No | What kind of object `sql_table` names: `table`, `view`, or `materialized_view`. Set by auto-ingestion; `null` means unknown |
+| `source` | string | One of | A table or view name (e.g. `public.orders`, read by Ossie's identifier rule: quote a part to read it exactly, `'"Sales".orders'`), or a SQL query |
+| `source_queries` | list[SlayerQuery] | these two | Saved query stages — makes the dataset **query-backed** |
+| `source_kind` | string | No | What kind of object a table `source` names: `table`, `view`, or `materialized_view`. Set by auto-ingestion; `null` means unknown |
+| `primary_key` | list[str] | No | The fields identifying each row, in order; a composite key lists several. `[]`: none. See [Keys](#keys) |
+| `unique_keys` | list[list[str]] | No | Further field sets unique on each row, each of one field or several |
+| `ai_context` | string or object | No | Ossie's context for AI agents (`instructions`, `synonyms`, `examples`); also on fields, metrics and relationships |
+| `nonportable_extensions` | list | No | Other vendors' `{vendor_name, data}` entries, kept as written; also on fields, metrics and relationships |
 | `data_source` | string | Yes | Datasource name |
 | `fields` | list[DatasetField] | No | Field definitions. For query-backed datasets this is an engine-managed cache |
 | `metrics` | list[DatasetMetric] | No | Named expression library — referenced as `<dataset>.<metric>` in queries |
 | `aggregations` | list[Aggregation] | No | Custom aggregation operators |
 | `relationships` | list[DatasetRelationship] | No | LEFT JOIN relationships to other datasets |
 | `filters` | list[str] | No | Dataset-level WHERE filters (always applied) |
-| `default_time_dimension` | string | No | Default time dim for time-dependent expressions; when unset, a dataset's only DATE / TIMESTAMP field serves, and it is the dataset's [time spine](time.md#time-spine) axis; saving a dataset whose declared default isn't a DATE / TIMESTAMP field fails |
+| `default_time_dimension` | string | No | Default time dim for time-dependent expressions; when unset, a dataset's only DATE / TIMESTAMP field with the [time role](#the-time-role) serves, and it is the dataset's [time spine](time.md#time-spine) axis; saving a dataset whose declared default isn't a DATE / TIMESTAMP field with the time role fails |
 | `query_variables` | dict | No | Defaults for `{var}` placeholders (query-backed datasets only) |
 | `description` | string | No | Helps agents and users understand the dataset |
+| `ai_context` | string or object | No | [Agent context](#agent-context): a string, or `{instructions, synonyms, examples}` |
 | `hidden` | bool | No | Hide from listings (still queryable by name and joinable). Set automatically at ingest for recognised ELT/migration internals — see [Recognised internals](../reference/cli.md#recognised-internals) |
 | `access_tags` | list[str] | No | Access groups: through an [access-filtered store](../configuration/storage.md#access-filtered-storage) a caller sees the dataset only if it is untagged or shares a tag, else it reads as deleted (unlike `hidden`, which curates listings for everyone) |
 | `meta` | dict | No | Arbitrary JSON metadata for caller bookkeeping. Ingestion writes `internal_table: <tool>` on auto-hidden internals |
@@ -43,15 +48,14 @@ A query then asks for `sum(orders.revenue)` (aggregate the `revenue` field), `or
 
 ## Source modes
 
-A dataset has exactly one source — set by one of three mutually exclusive fields:
+A dataset has exactly one source — set by one of two mutually exclusive fields:
 
-- **`sql_table`** — a physical database table or view.
-- **`sql`** — an explicit SQL subquery (a `SELECT` statement). Useful when the dataset's underlying shape requires cleaning or joining beyond what SLayer expresses natively.
+- **`source`** — a physical database table or view, or an explicit SQL query (a `SELECT` statement). A table name is read by Ossie's identifier rule: an unquoted part folds as the database folds it, a quoted part reads exactly. A query is useful when the dataset's underlying shape requires cleaning or joining beyond what SLayer expresses natively.
 - **`source_queries`** — one or more saved `SlayerQuery` stages. Makes the dataset **query-backed**: see [Query-backed datasets](#query-backed-datasets).
 
 Validators reject empty `source_queries=[]`, multiple sources, or missing names on non-final stages.
 
-`sql_table` may name a **view** as well as a table — auto-ingestion creates
+A table `source` may name a **view** as well as a table — auto-ingestion creates
 datasets for views by default and records which it was in `source_kind`. Views
 expose no primary key and no foreign keys, so a view-backed dataset has no
 primary-key field and no auto-generated relationships; `source_kind` is what tells you
@@ -62,7 +66,44 @@ Dataset names may contain `__`; it is matched as part of the exact name, not a
 relationship-path delimiter (dots are the only path separator). Auto-ingestion preserves
 the faithful object name: an object named `reports__patient__drug` becomes a
 dataset named `reports__patient__drug`, and `a__b` and `a_b` are distinct datasets.
-Only the `__slayer_` prefix is reserved for SLayer-internal identifiers.
+No prefix is reserved: a name starting with `__slayer_` works like any other.
+
+A dataset, field, metric or relationship name may be any non-empty string, spaces, dots, colons, double quotes,
+non-ASCII letters, keywords and a leading digit included. A reference double-quotes a name that is not a regular
+identifier, a double quote inside it written twice: `"My Orders"."Order Total"`, `orders."x.y"`, `orders."1st"`. A
+field whose expression is one such quoted column (`expression: '"Order Total"'`) reads that source column.
+
+## Keys
+
+A dataset declares its keys by field name, as Ossie does: `primary_key` lists the fields identifying each row, and
+`unique_keys` lists further sets of fields unique on each row, each of one field or several.
+
+```yaml
+name: order_lines
+source: public.order_lines
+data_source: my_postgres
+primary_key: [order_id, line_no]
+unique_keys: [[line_ref]]
+fields:
+  - {name: order_id, datatype: Integer}
+  - {name: line_no, datatype: Integer}
+  - {name: line_ref, datatype: String}
+  - {name: sku, datatype: String}
+```
+
+Every key, composite or not, counts wherever a key does: a relationship onto fields covering a key reaches one row; a
+grain covering a key determines the dataset's other fields; an export writes the cardinality the keys prove, and an
+ontology's identifiers are checked against them. Part of a composite key proves nothing. A dataset's rows are told apart
+by its primary key, and a dataset with unique keys only by a per-query row number, since a unique key may hold NULLs.
+The field of a one-field primary key is an identifier, restricted to counting, `min` / `max`, `collect` and
+`array_agg`; members of a composite key, and fields that are only a unique key, are ordinary fields.
+
+Saving refuses a key that names a field the dataset does not have, names one field twice, or (a unique key) is empty;
+members match fields exactly, else case-insensitively, and are stored in the field's spelling. A unique key restating
+another key is kept, with a `restated_key` warning. Removing a member field drops its whole key: `edit_dataset` lists
+each dropped key among its changes, and schema drift reports it beside the vanished field. Ingestion declares a table's
+primary key and each unconditional `UNIQUE` constraint, of one column or several; re-ingestion adds a missing key and
+never removes one.
 
 ## Fields
 
@@ -72,17 +113,20 @@ A field is the unit of structure on the dataset. The same field entry can serve 
 
 | Field | Type | Required | Default | Description |
 |-------|------|----------|---------|-------------|
-| `name` | string | Yes | — | Unique within the dataset. Must not contain `.` or `:`; the `__slayer_` prefix is reserved. `__` is otherwise allowed |
+| `name` | string | Yes | — | Unique within the dataset. Any non-empty string |
 | `description` | string | No | — | Clarifies meaning for agents and users |
-| `label` | string | No | — | Display name; propagates into query result metadata |
+| `ai_context` | string or object | No | — | [Agent context](#agent-context): a string, or `{instructions, synonyms, examples}` |
+| `dimension` | object | No | — | Ossie's `{is_time}`: the field's [time role](#the-time-role); unset follows its datatype |
+| `label` | string | No | — | Display label, stored as Ossie `display_name`; propagates into query result metadata. Ossie's own `label` (a categorization) is kept as written and shown by `inspect` |
 | `expression` | string or object | No | (the source column of the field's name) | The definition: portable SQL as a string (shorthand for `{sql: …}`), or Ossie's `{sql, nonportable_dialects: [{dialect, expression}]}`. See [Field expressions](#field-expressions) |
 | `sql` | string | No | — | Deprecated spelling of `expression`, converted on load; removed in 3.0 |
 | `datatype` | string | No | `String` | One of the [data types](#data-types), matched by exact case. A semantic-model field that declares none has an [unknown type](semantic-models.md#fields-without-a-datatype), read from the live column at query time |
 | `element_type` | string | With `Array` on a table-backed dataset | `Opaque` on an `sql`-mode dataset's `Array` | A list's element type (any data type but `Array`; `Opaque` for nested lists and records, which support only NULL tests and `count`); rejected on any other type |
 | `db_type` | string | No | — | The raw database type, recorded by ingestion where `datatype` loses information: `Opaque`, exact `NUMERIC` / `DECIMAL`, JSON, zoned timestamps and lists |
-| `primary_key` | bool | No | `false` | A dataset's sole primary key is an identifier, restricted to counting, `min` / `max` and `collect`; members of a composite key are ordinary fields |
-| `unique` | bool | No | `false` | Single-field uniqueness (non-PK). A sole `primary_key` implies unique; a composite-key member does not. Auto-set from `UNIQUE` constraints / unique indexes; used to infer one-to-one relationships |
-| `hidden` | bool | No | `false` | Hide from listings |
+| `hidden` | bool | No | `false` | Left out of listings (inspect, search, `datasets_summary`, REST, GraphQL, the SQL catalog); still queryable and referable. Not access control. Stored as `extended_metadata.hidden` |
+| `group_labels` | list[str] | No | — | UI groups, such as folders. Stored in `extended_metadata` |
+| `default_aggregation` | string | No | — | The aggregation to suggest: `sum`, `avg`, `min`, `max`, `count`, `count_distinct`, `median`, `stddev`, `variance` or `none`. Never restricts or applies one |
+| `default_time_granularity` | string | No | — | The time bucket to suggest: `day`, `week`, `month`, `quarter`, `year` or `auto`. Never buckets a query |
 | `format` | dict | No | — | `NumberFormat` used by response metadata |
 | `allowed_aggregations` | list[str] | No | — | Whitelist (must be a subset of the type-default eligibility set, or a custom aggregation defined on this dataset) |
 | `filter` | string | No | — | SQL condition wrapping the field value in `CASE WHEN` — a value mask that fires in every position. See [Filtered fields](#filtered-fields) |
@@ -107,7 +151,7 @@ Data types are Ossie's datatype names plus `Array`, stored and shown as written.
 |------|-------------|--------------|
 | `String` | Text values | VARCHAR, TEXT, CHAR |
 | `Integer` | Integers | INTEGER, BIGINT, SMALLINT |
-| `Decimal` | Exact decimal numbers; behave as `Float` | NUMERIC, DECIMAL |
+| `Decimal` | Exact decimal numbers, computed without float loss (see [exact decimals](#exact-decimals)) | NUMERIC, DECIMAL |
 | `Float` | Floating-point numbers | FLOAT, DOUBLE, REAL |
 | `Boolean` | True/false | BOOLEAN |
 | `Date` | Date only | DATE |
@@ -121,23 +165,43 @@ The pre-2.0 values `TEXT`, `INT`, `BOOLEAN`, `DATE`, `UNKNOWN` and `ARRAY` (and 
 
 Ingestion types a database time-of-day column (`TIME`, `TIME(p)`, ClickHouse `Time` / `Time64(p)`) as `Time` and a time type with a time zone as `Opaque`; a re-ingest re-types a stored field of another type over such a column to `Time`, keeping its other attributes.
 
+### The time role
+
+A field's time role says whether it is a time dimension: its `dimension.is_time` when set, else true for a `Date`, `Time`, `DateTime` or `DateTimeTz` field. A dataset's time axis is a field with the time role and a `Date`, `DateTime` or `DateTimeTz` type, so `is_time: false` takes a date out of the axis candidates while queries can still bucket it, and a declared `default_time_dimension` naming it is refused at save. An `Integer` or `String` field marked `is_time: true` is classified as a time dimension but is no axis and no query time dimension; define a `Date` field over it instead. `inspect` and search state a role that differs from the datatype's default, and a query stage's column that is exactly one field keeps that field's `dimension`.
+
+### Agent context
+
+`ai_context` on a dataset, field, metric or relationship (and on a semantic model or a model-scoped metric) is a string, or `{instructions, synonyms, examples}` with any other key kept. Search indexes each part, matching a synonym above a mere mention; full `inspect` shows every part, and compact views and `datasets_summary` show the instructions beside the description. `edit_dataset` sets it on the dataset and on each field, metric and relationship entry, and `null` clears it.
+
 ### Aggregation eligibility
 
 A field with no explicit `allowed_aggregations` whitelist gets a default set based on its data type. The defaults are deliberately liberal for numerics and strict for the rest, so an agent doesn't accidentally `SUM` a string field.
 
 | Type | Default eligible aggregations |
 |------|-------------------------------|
-| `Integer` / `Decimal` / `Float` | sum, avg, min, max, count, count_distinct, count_distinct_approx, median, weighted_avg, percentile, first, last, stddev_samp, stddev_pop, var_samp, var_pop, corr, covar_samp, covar_pop, collect |
-| `String` | count, count_distinct, count_distinct_approx, first, last, min, max, collect |
+| `Integer` / `Decimal` / `Float` | sum, avg, min, max, count, count_distinct, count_distinct_approx, median, weighted_avg, percentile, first, last, stddev_samp, stddev_pop, var_samp, var_pop, corr, covar_samp, covar_pop, collect, array_agg |
+| `String` | count, count_distinct, count_distinct_approx, first, last, min, max, collect, array_agg |
 | `Boolean` | the `Integer` set |
-| `Date` / `DateTime` / `DateTimeTz` | count, count_distinct, count_distinct_approx, first, last, min, max, collect |
+| `Date` / `DateTime` / `DateTimeTz` | count, count_distinct, count_distinct_approx, first, last, min, max, collect, array_agg |
 | `Array` | count (non-NULL lists), count_distinct (distinct element sets) |
-| `Time` | count, count_distinct, count_distinct_approx, first, last, min, max, collect |
+| `Time` | count, count_distinct, count_distinct_approx, first, last, min, max, collect, array_agg |
 | `Opaque` | none |
+
+### Exact decimals
+
+A `Decimal` value is never computed through a float, on every database, SQLite included:
+
+- `+`, `-`, `*`, `%`, `sum`, `min`, `max`, `first`, `last`, `percentile_disc`, `cumsum`, `change`, `abs`, `ceil`, `floor`, `round` and `trunc` with literal digits, and `mod` over a `Decimal` are `Decimal` (`round` and `trunc` by any other digits are `Float`); an `Integer` beside a `Decimal` is `Decimal`, and anything beside a `Float` is `Float`.
+- A quotient `/`, `avg`, `weighted_avg`, `median`, `percentile`, `change_pct` and the statistical aggregates are `Float`.
+- A numeric literal with a fraction (`1.5`) is `Decimal`, so `quantity * 1.5` is `Decimal`; a whole-number literal (`1`, `1.0`, `1e3`) is `Integer`.
+- `round(a / b, n)` and `trunc(a / b, n)` over `Integer` / `Decimal` operands, at least one `Decimal`, with a literal `n` no greater than 9, are `Decimal`: the quotient is computed in decimal and rounded once (on SQLite exactly, on DuckDB exactly for operands with at most 10 fractional digits, elsewhere carried to `n + 10` fractional digits first).
+- A metric declared `"datatype": "Decimal"` over a non-decimal value is cast to a decimal of precision 38 and scale 9 (BigQuery `NUMERIC`), rounding half away from zero.
+
+A result is exact while it fits the database's decimal type; an overflow the database reports is the query's error. SQLite holds a `Decimal` as decimal text and computes it with functions SLayer registers on the connection; text that is not a number reads as NULL. A `Decimal` that a custom aggregation's expression reads as `{value}` is read there as a floating-point number, since the expression is the author's SQL; a custom aggregation typed `Decimal` returns its value as a decimal.
 
 A boolean is its integer (true 1, false 0, NULL ignored) inside every numeric aggregation, so `sum` counts the true rows, `avg` is their share (formatted as a percentage), and `min` / `max` stay boolean.
 
-`count_distinct_approx` is dialect-aware: it emits the database-native approximate-distinct function where one exists and falls back to an exact `COUNT(DISTINCT)` where it does not (Postgres / SQLite / MySQL). A dataset's sole primary-key field is always restricted to `count` / `count_distinct` / `count_distinct_approx` / `min` / `max` / `collect` regardless of type, and is skipped by sampling and profiling; composite primary-key members aggregate by their type. When `allowed_aggregations` is set, every entry must already be eligible under the type-default map (or be a custom aggregation defined on this dataset); violations are caught at dataset construction time, so query-time validation is a single membership check. On a list field it may name only `count` and `count_distinct`, and a custom aggregation over a list is rejected.
+`count_distinct_approx` is dialect-aware: it emits the database-native approximate-distinct function where one exists and falls back to an exact `COUNT(DISTINCT)` where it does not (Postgres / SQLite / MySQL). A dataset's sole primary-key field is always restricted to `count` / `count_distinct` / `count_distinct_approx` / `min` / `max` / `collect` / `array_agg` regardless of type, and is skipped by sampling and profiling; composite primary-key members aggregate by their type. When `allowed_aggregations` is set, every entry must already be eligible under the type-default map (or be a custom aggregation defined on this dataset); violations are caught at dataset construction time, so query-time validation is a single membership check. On a list field it may name only `count` and `count_distinct`, and a custom aggregation over a list is rejected.
 
 ### Filtered fields
 
@@ -155,7 +219,7 @@ fields:
     filter: "status = 'completed'"
 ```
 
-`sum(orders.active_revenue)` then generates `SUM(CASE WHEN status = 'active' THEN amount END)`. The filter is pure syntactic sugar for `CASE WHEN <filter> THEN <value> END`, a **value mask** that fires in *every* position: as a group-by dimension, rows where the filter is false fall into the `NULL` group; a `first`/`last` picks the masked value at the chosen row (`NULL` if it does not match). It never removes rows or changes which row is picked — a genuine row restriction belongs in a query `filter`.
+`sum(orders.active_revenue)` then generates `SUM(CASE WHEN status = 'active' THEN amount END)`. The filter is pure syntactic sugar for `CASE WHEN <filter> THEN <value> END`, a **value mask** that fires in *every* position: as a group-by dimension, rows where the filter is false fall into the `NULL` group; a `first`/`last` picks the masked value at the chosen row (`NULL` if it does not match). It never removes rows or changes which row is picked — a genuine row restriction belongs in a query's `filters`.
 
 A bare name in a filter reads the source column and a path (`orders.status`, `categories.type`) reads a field. Filtered and unfiltered fields coexist freely in the same query and combine cleanly in arithmetic expressions (e.g. `"sum(orders.active_revenue) / sum(orders.total_revenue)"`).
 
@@ -173,7 +237,7 @@ fields:
         - {dialect: POSTGRES, expression: "round(amount::numeric, 2)"}
 ```
 
-- **Which form runs**: the entry for the datasource's own dialect (its type's SQL dialect name, upper-cased: `POSTGRES`, `DUCKDB`, `SQLITE`, …), else the portable `sql`, else an `OSSIE_SQL_2026` entry. Entries for other dialects are kept and never run; a field with two entries for its datasource's dialect, or with no form that runs there, is refused at save.
+- **Which form runs**: the entry for the datasource's own dialect (its type's SQL dialect name, upper-cased: `POSTGRES`, `DUCKDB`, `SQLITE`, …), else the portable `sql`. A metric with `sql` always runs its `sql`, also when it holds an entry for the datasource's dialect. Only the top-level `sql` is portable: an `OSSIE_SQL_2026` entry is a dialect entry like any other. Entries for other dialects are kept and never run, except that a semantic-model document's field with no runnable form runs by translation, in memory, from its first entry that translates (`ANSI_SQL` first, then the rest in order). An entry read in another dialect than the datasource's that calls a function its reader does not recognise does not translate. A document metric with no `sql` is translated the same way, trying `ANSI_SQL`, the datasource's own entry, then the rest, and an entry translates only when SLayer reads the result and knows each function it calls. With no entry left, the field or metric loads but [cannot be evaluated yet](semantic-models.md#what-loads-but-cannot-be-evaluated-yet). A field with two entries for its datasource's dialect, or with no form that runs there, is refused when the dataset tools save it; one whose only form is an `OSSIE_SQL_2026` entry is refused with the hint to write that text in `sql`.
 - **Portable `sql`** is read by SLayer's Mode B grammar with [Ossie's meaning](expressions.md); a dialect entry reaches the database verbatim.
 - **Names**: inside a field's `expression` or `filter`, and a dataset's `filters`, a bare name or `source.x` reads the dataset's **source column**, and a path from the dataset reads a **field** (`orders.gross`, `customers.region`). So a derived field may take a source column's name (`status: UPPER(status)` upper-cases the physical `status`).
 - **Physical reader**: a field whose running form is one bare source column and which has no `filter`; schema drift and live typing read only these.
@@ -210,7 +274,7 @@ Cycles in the reference graph (e.g., `c1: "orders.c2 + 1"` and `c2: "orders.c1 -
 
 ### Window functions in a field's expression
 
-A field whose definition — portable `sql`, `OSSIE_SQL_2026` or dialect entry — contains a window function (`ROW_NUMBER() OVER (PARTITION BY region ORDER BY ordered_at)`, …) is computed over its dataset's filtered rows before any join, query filter or aggregation, then read as a column in every position; a field's `filter` may hold one too. A dataset filter holding a window, or reading its own dataset's windowed field, is a filter cycle. A portable window places NULL as Ossie does ([SQL window functions](expressions.md#sql-window-functions-over)); a dialect entry or a `filter` keeps the database's placement.
+A field whose definition — portable `sql` or dialect entry — contains a window function (`ROW_NUMBER() OVER (PARTITION BY region ORDER BY ordered_at)`, …) is computed over its dataset's filtered rows before any join, query filter or aggregation, then read as a column in every position; a field's `filter` may hold one too. A dataset filter holding a window, or reading its own dataset's windowed field, is a filter cycle. A portable window places NULL as Ossie does ([SQL window functions](expressions.md#sql-window-functions-over)); a dialect entry or a `filter` keeps the database's placement.
 
 ### SQLite JSON extraction
 
@@ -257,18 +321,26 @@ A metric is a saved expression. Its shape is identical to an inline `SlayerQuery
 |-------|------|----------|-------------|
 | `expression` | string | Yes | e.g. `"sum(revenue) / count(*)"`, `"cumsum(sum(revenue))"` |
 | `name` | string | No | Queries reference this as `<dataset>.<name>` (auto-derived if omitted) |
-| `label` | string | No | Display name |
+| `label` | string | No | Display label, stored as Ossie `display_name` |
+| `hidden` | bool | No | Left out of listings like a hidden field; still queryable |
+| `group_labels` | list[str] | No | UI groups, such as folders |
+| `desired_direction` | string | No | `higher_is_better`, `lower_is_better` or `neutral` |
 | `description` | string | No | Explanatory text |
+| `ai_context` | string or object | No | [Agent context](#agent-context) |
 | `datatype` | DataType | No | Declares the expression's result type (drives outer CAST) |
 | `meta` | dict | No | Arbitrary JSON metadata |
+
+`label`, `hidden`, `group_labels`, `desired_direction`, `default_aggregation` and `default_time_granularity` are
+presentation metadata (Ossie's `display_name` and `extended_metadata`): none changes the SQL a query generates or the
+rows it returns.
 
 An inferred integer metric type describes the result without narrowing the
 database's native integer range. For example, `"sum(amount)"` can return a total
 larger than a 32-bit integer even when each source value fits in one. An explicit
 metric `"datatype": "Integer"` still requests the database's INT cast and can reject
-out-of-range results. Auto-ingested NUMERIC/DECIMAL fields likewise retain the
-database's exact aggregate type instead of being coerced through floating point
-(except on SQLite, whose numeric affinity has no exact decimal type to retain).
+out-of-range results. A `Decimal` value keeps the database's exact type
+([exact decimals](#exact-decimals)), and so does an aggregate over a `Float` field whose
+`db_type` is an exact numeric (except on SQLite, whose numeric affinity has none).
 An explicit metric `"datatype": "Float"` still requests a floating-point cast.
 Other type casts, including declared derived-field types, are unchanged.
 
@@ -284,7 +356,7 @@ Field and metric names share a namespace within a dataset — you can't have a f
 
 A saved expression produces the same SQL as writing it out longhand. Cycles (`a → b → a`) are rejected during binding. Names shadowing built-in transforms are rejected at dataset construction.
 
-`AGG(m)` evaluates a metric as one aggregate, with the same values as `m`: inside a metric's expression `AGG(aov)` or `AGG(customers.aov)`, in a query `AGG(orders.aov)`. Its argument must be a single metric; `AGG` of a field or any other expression is refused.
+`AGG(m)` evaluates a metric as one aggregate, with the same values as `m`: inside a metric's expression `AGG(aov)` or `AGG(customers.aov)`, in a query `AGG(orders.aov)`. Its argument must be a single metric; `AGG` of a field or any other expression is refused. In a metric of a dataset whose source is a measure relation, `AGG(source.m)` evaluates the source's measure `m` instead ([engine compliance](../interfaces/engine-compliance.md)).
 
 A metric takes a `FILTER (WHERE c)` clause like an aggregation does: `orders.aov FILTER (WHERE orders.status = 'paid')` and `AGG(orders.aov) FILTER (WHERE …)` return the values of the metric's expression with `FILTER (WHERE c)` on every aggregation it reads (see [filtered aggregation](expressions.md#filtered-aggregation-filter-where)). Metrics of a [semantic model](semantic-models.md#model-scoped-metrics) as a whole, queried by bare name, are model-scoped metrics.
 
@@ -316,7 +388,8 @@ Aggregations are the operators that turn a field expression into a value: `sum`,
 | `var_samp` / `var_pop` | `var_samp(orders.latency)` | Sample / population variance |
 | `corr` | `corr(orders.price, other=orders.quantity)` | Pearson correlation between two fields |
 | `covar_samp` / `covar_pop` | `covar_samp(orders.price, other=orders.quantity)` | Sample / population covariance |
-| `collect` | `collect(customers.name)` | The values as a list, see [list fields](filters.md#list-fields) |
+| `collect` | `collect(customers.name)` | The distinct values as a sorted list, see [list fields](filters.md#list-fields) |
+| `array_agg` | `ARRAY_AGG(orders.status ORDER BY orders.placed)` | SQL's `ARRAY_AGG`, NULLs kept, see [list fields](filters.md#list-fields) |
 
 `count(orders.*)` is always available with no metric definition. `*` means "all rows" and is **only** valid with `count` — `sum(orders.*)` and friends are rejected. Detailed NULL / N=1 semantics for the statistical aggregations are documented in [database-support.md](../database-support.md).
 
@@ -329,7 +402,7 @@ fields:
   - {name: balance, datatype: Float}
 ```
 
-`last(accounts.balance, accounts.updated_at)` gives the most recent balance per group; `first(accounts.balance, accounts.updated_at)` the earliest. A row whose ranking key is NULL is never picked, on every database, unlike in Ossie's `LAST_VALUE` / `FIRST_VALUE`, which can land on a NULL key; a group whose keys are all NULL returns NULL. When grouped by month, each month returns the latest (or earliest) record's balance in that month. If no time field is specified, ordering resolves via: the first DATE / TIMESTAMP row-level dimension in the query → the first time dimension's untruncated field or expression → the dataset's `default_time_dimension` (its only DATE / TIMESTAMP field when unset). Whichever field wins is an input of the aggregation: if it, or a derived definition it names, crosses a relationship hop that is not provably to-one from the aggregation's root, the query fails with the input-safety error exactly as an explicit ranking argument would. The value and the ranking key may each be a row-level expression (`first(orders.amount - customers.discount)`, `last(accounts.balance, coalesce(accounts.updated_at, accounts.created_at))`), and a computed dimension typed DATE / TIMESTAMP counts as a DATE / TIMESTAMP dimension in that order.
+`last(accounts.balance, accounts.updated_at)` gives the most recent balance per group; `first(accounts.balance, accounts.updated_at)` the earliest. A row whose ranking key is NULL is never picked, on every database, unlike in Ossie's `LAST_VALUE` / `FIRST_VALUE`, which can land on a NULL key; a group whose keys are all NULL returns NULL. When grouped by month, each month returns the latest (or earliest) record's balance in that month. If no time field is specified, ordering resolves via: the first DATE / TIMESTAMP row-level dimension in the query → the first time dimension's untruncated field or expression → the dataset's `default_time_dimension` (its only DATE / TIMESTAMP field with the time role when unset). Whichever field wins is an input of the aggregation: if it, or a derived definition it names, crosses a relationship hop that is not provably to-one from the aggregation's root, the query fails with the input-safety error exactly as an explicit ranking argument would. The value and the ranking key may each be a row-level expression (`first(orders.amount - customers.discount)`, `last(accounts.balance, coalesce(accounts.updated_at, accounts.created_at))`), and a computed dimension typed DATE / TIMESTAMP counts as a DATE / TIMESTAMP dimension in that order.
 
 The ranking key is consumed: when it is itself one of the query's dimensions (or named in `partition_by=`), the aggregation returns one value per coarser cell — grouped by `accounts.customer_id` and the raw `accounts.updated_at`, `last(accounts.balance, accounts.updated_at)` is each customer's latest balance on every row. Only an exact match is consumed: a raw date key never drops its month bucket.
 
@@ -347,7 +420,7 @@ aggregations:
     expression: "avg(CASE WHEN {value} BETWEEN {low} AND {high} THEN {value} END)"
 ```
 
-Use at query time: `weighted_avg(orders.price, weight=orders.quantity)`, `trimmed_mean(orders.revenue, low=10, high=1000)`. An aggregation entry can also override a built-in's default parameters without redefining the SQL, or give a built-in other than `first`/`last` an `expression`, which then replaces its SQL. Like fields and metrics, aggregations accept an optional `meta` dict for caller bookkeeping. An expression that does not parse as SQL is rejected when the dataset is saved, and so is a parameter whose default `sql` is empty, whose name is `value` (which always stands for the aggregated field) or `window` (the trailing-window argument), or that the expression never references; a query argument the aggregation does not accept is rejected, listing the accepted names. A built-in aggregation's name, in any case, resolves only to an aggregation named exactly that built-in's lowercase name. Saving an aggregation named like a built-in in another case, such as `Sum`, returns a `builtin_aggregation_case` warning, because every surface runs the built-in under that name and never the aggregation's own definition.
+Use at query time: `weighted_avg(orders.price, weight=orders.quantity)`, `trimmed_mean(orders.revenue, low=10, high=1000)`. A metric may call it too; the dataset owning the aggregated value must declare it, or saving the metric is refused. An aggregation entry can also override a built-in's default parameters without redefining the SQL, or give a built-in other than `first`/`last` an `expression`, which then replaces its SQL. Like fields and metrics, aggregations accept an optional `meta` dict for caller bookkeeping. An expression that does not parse as SQL is rejected when the dataset is saved, and so is a parameter whose default `sql` is empty, whose name is `value` (which always stands for the aggregated field) or `window` (the trailing-window argument), or that the expression never references; a query argument the aggregation does not accept is rejected, listing the accepted names. A built-in aggregation's name, in any case, resolves only to an aggregation named exactly that built-in's lowercase name. Saving an aggregation named like a built-in in another case, such as `Sum`, returns a `builtin_aggregation_case` warning, because every surface runs the built-in under that name and never the aggregation's own definition.
 
 An aggregation may take the name of a library function or function spelling (`reverse`, `left`, `strpos`, …): inside its own dataset every call over that dataset's fields — `reverse(a)`, `t.reverse(a)`, in any letter case — is the aggregation, the library function stays reachable everywhere else (another dataset's fields, a literal argument), and saving, loading and every query response that resolves through it carry a `library_name_shadow` warning; transform, date-part and granularity names stay reserved.
 
@@ -365,7 +438,7 @@ Datasets declare explicit LEFT JOIN relationships to other datasets:
 
 ```yaml
 name: orders
-sql_table: public.orders
+source: public.orders
 relationships:
   - to: customers
     from_columns: ["customer_id"]
@@ -376,6 +449,8 @@ relationships:
 ```
 
 `from_columns` and `to_columns` are equal-length, non-empty lists: the n-th entries form one key pair, and a composite key lists several in pair order, kept as written in storage, dumps, exports and the generated `ON` condition. Each entry names a field declared on its side by its `name`, without a `filter`, whose expression reads only its own dataset's source columns: a physical reader (an `expression` unset or one source column), whose column is applied when the join is emitted, or a computed field (`CAST(cust_fk AS INT)`), whose expression is. The pre-2.0 `join_pairs: [["customer_id", "id"]]` still converts, with a deprecation; giving it beside either list is refused.
+
+A relationship may carry a `description` and an [`ai_context`](#agent-context), shown on its row when either dataset is inspected.
 
 A relationship's `to` spells its dataset exactly: a save whose target matches a dataset only by case (`customers` for `Customers`), or whose name a stored relationship reaches only by case, fails naming the declared spelling.
 
@@ -426,7 +501,7 @@ slayer validate-datasets --datasource mydb --cardinality                        
 slayer validate-datasets --datasource mydb --cardinality --persist-cardinality  # write it back
 ```
 
-Detection full-scans each side of the relationship and reports the observed arity, a `verdict` (whether it confirms, refines, or hard-contradicts the stored value), and any field declared `unique` that the data shows has duplicates. It is a strong guess, not a guarantee — a duplicate disproves uniqueness with certainty, but the absence of duplicates only suggests it.
+Detection full-scans each side of the relationship and reports the observed arity, a `verdict` (whether it confirms, refines, or hard-contradicts the stored value), and any one-field key that the data shows has duplicates. It is a strong guess, not a guarantee — a duplicate disproves uniqueness with certainty, but the absence of duplicates only suggests it.
 
 A side with no non-null key rows reports `no_evidence` and detects nothing: an empty scan would trivially look unique, and that is not weak evidence — it is none. Re-run once the table has data. A relationship whose scan fails outright reports `scan_failed` and does not stop the rest of the report. Full verdict table: [CLI reference](../reference/cli.md#slayer-validate-datasets).
 
@@ -449,7 +524,7 @@ relationships:
     trusted: true             # the data never repeats a customer; skip de-duplication
 ```
 
-On data that satisfies the declarations, trusted and untrusted hops return the same values. On data that violates a trusted relationship, the result is undefined. `trusted` covers every orientation of the relationship that is provably to-one, and has no effect on a relationship with none. Ingestion records `enforced_keys` from primary and unique constraints on databases that enforce them (Postgres, MySQL/MariaDB, SQLite, SQL Server, Oracle, DuckDB), never on Snowflake, BigQuery, Redshift, Databricks, ClickHouse or Trino. An enforced key must name the dataset's primary key or a unique field of a table-backed dataset. Saving a dataset with a different source drops its enforced keys. Models stored before 2.0 upgrade with `trusted: true` on every relationship, so their results do not change.
+On data that satisfies the declarations, trusted and untrusted hops return the same values. On data that violates a trusted relationship, the result is undefined. `trusted` covers every orientation of the relationship that is provably to-one, and has no effect on a relationship with none. Ingestion records `enforced_keys` from primary and unique constraints on databases that enforce them (Postgres, MySQL/MariaDB, SQLite, SQL Server, Oracle, DuckDB), never on Snowflake, BigQuery, Redshift, Databricks, ClickHouse or Trino. An enforced key must name the dataset's primary key or one of its unique keys, of one field or several, on a table-backed dataset. Saving a dataset with a different source drops its enforced keys. Models stored before 2.0 upgrade with `trusted: true` on every relationship, so their results do not change.
 
 `validate-datasets` also prints a **Join safety** section with one finding per declared edge, reporting the provability of **both orientations**; an edge neither declared `many_to_one`/`one_to_one` nor structurally proven (via a primary/unique key on the target side) is flagged as a warning — dimensions across such a relationship are [associated](cross-dataset-queries.md#cross-dataset-metrics) rather than partitioning the rows, and aggregation inputs across it are refused, so each finding names the remedy.
 
@@ -468,7 +543,7 @@ Dataset filters are SQL conditions always-applied to the underlying table:
 
 ```yaml
 name: active_orders
-sql_table: public.orders
+source: public.orders
 filters:
   - "deleted_at IS NULL"
   - "status <> 'test'"
@@ -498,9 +573,11 @@ await engine.create_dataset_from_query(
 )
 ```
 
-This saves the query structure in `dataset.source_queries`, saves any defaults in `dataset.query_variables`, runs save-time validation (rendered exactly as execution with no runtime variables, so a `{var}` without a default refuses the save), and caches the resulting `fields` on the dataset for fast inspection; a `dry_run` query on the dataset returns its SQL.
+This saves the query structure in `dataset.source_queries`, saves any defaults in `dataset.query_variables`, runs save-time validation (rendered exactly as execution with no runtime variables, so a `{var}` the stages read without a default refuses the save, while a source metric the stages do not read never does), and caches the resulting `fields` on the dataset for fast inspection; a `dry_run` query on the dataset returns its SQL.
 
 `create_dataset_from_query` accepts a single `SlayerQuery` or a list of stages; for multi-stage queries, every non-final stage must have a `name` so it can be referenced. Stages form a DAG: any stage may use a *prior* named sibling as `population` or as `relationships.to`. Forward and self references are rejected.
+
+A query-backed dataset's keys are the ones its backing query determines (its grouped dimensions, for one); a save refuses a `primary_key` or `unique_keys` entry the backing query does not determine.
 
 ### Three ways to use a saved query
 
@@ -538,7 +615,7 @@ The four substituted surfaces are:
 
 | Surface | What it holds |
 | -- | -- |
-| `SlayerDataset.sql` | the raw SQL body of an `sql`-mode dataset (WHERE inside CTEs, projected scalars, anywhere) |
+| `SlayerDataset.source` | the query of a SQL-backed dataset (WHERE inside CTEs, projected scalars, anywhere) |
 | `SlayerDataset.filters` | dataset-level always-applied WHERE predicates |
 | a field's dialect entry | a field's row-level SQL in its datasource's dialect |
 | `DatasetField.filter` | a field's CASE-WHEN conditional (e.g. a windowed TY/LY sum with scalar bounds) |
@@ -547,10 +624,11 @@ The four substituted surfaces are:
 {
   "name": "floored_orders",
   "data_source": "shop",
-  "sql": "SELECT id, region, amount FROM orders WHERE amount >= {floor}",
+  "source": "SELECT id, region, amount FROM orders WHERE amount >= {floor}",
   "query_variables": {"floor": 0},
+  "primary_key": ["id"],
   "fields": [
-    {"name": "id", "datatype": "Integer", "primary_key": true},
+    {"name": "id", "datatype": "Integer"},
     {"name": "region", "datatype": "String"},
     {"name": "amount", "datatype": "Float"}
   ]
@@ -562,8 +640,8 @@ Querying this dataset with `variables={"floor": 100}` binds `100` as the literal
 Rules:
 
 - **Same precedence** as everywhere else (runtime kwarg > stage > outer query > `dataset.query_variables`), and the same `{{`/`}}` literal-brace escaping.
-- **Raise on missing — once any variable is in play.** As soon as at least one variable is supplied (a `query_variables` default, or a caller/stage/runtime value), every `{var}` placeholder must resolve or execution raises `Undefined variable` — a parameterized dataset is meant to fail without its value, not silently render a neutral predicate.
-- **Variable-free executions treat braces as literals.** When there is *no* variable in play at all (no `query_variables` and no caller variables), the four surfaces are left untouched: a raw brace literal (e.g. a Postgres array `'{1,2,3}'`) survives verbatim, and a placeholder-shaped token like `'{status}'` is emitted as-is rather than raising. This is the deliberate contract that lets brace-bearing SQL coexist with the feature. If a dataset *does* use variables, escape any literal braces as `{{`/`}}`. Two kinds of dataset are exempt and always run substitution — one carrying an optional `{? ... ?}` block (so the block collapses), and a **generated** dataset that declares its variables in `meta.cube_variables` (an importer wrote the template, so there is no brace-literal ambiguity to protect and a missing variable raises normally).
+- **Raise on missing, when the text is read.** A placeholder with no value from the query, a stage or the dataset's defaults fails the query with `Undefined variable` before any SQL runs, with or without other variables in play. A dataset's source query and `filters` refuse whenever the query reads its rows (as the population, through a relationship, a semi-join or a stage). A field's `sql` or `filter` refuses only when the query reads that field, directly or through a field that reads it. A dataset or field the query does not read never refuses. Saving a dataset with an undefaulted placeholder still succeeds.
+- **Only `{identifier}` is a placeholder.** `{{` and `}}` are literal braces (`'{{tag}}'` reads `{tag}`). Any other brace text, such as a Postgres array `'{1,2,3}'`, JSON `'{"a": 1}'`, `'{}'`, a DuckDB struct `{'a': 1}` or `'{bad-name}'`, is literal SQL passed to the database verbatim. A placeholder-shaped literal like `'{status}'` must be written `'{{status}}'`.
 - **String escaping is dialect-aware.** Write the surrounding quotes yourself (`WHERE region = '{region}'`); the value is spelled into that literal in the datasource dialect's own escaping, so a value like `a\'b` stays exactly that text. An unquoted placeholder takes a number, a numeric string or a boolean; non-finite floats are rejected.
 - **List values render an `IN`-list.** A `list` (or `tuple`) variable renders a comma-separated, injection-safe `IN`-list body. Write the parentheses yourself and **omit** per-element quotes — each string element is auto-quoted for you (the opposite of the scalar-string rule above, because a single placeholder can't carry per-element quotes):
 
@@ -575,7 +653,7 @@ Rules:
 - **Optional blocks `{? ... ?}` — a filter that disappears when its variable is absent.** Wrap a predicate in `{? ... ?}` (Mode-A surfaces only): when every `{var}` inside is supplied, the block renders parenthesised; when any is missing, the whole block collapses to the neutral `(1=1)`. This is the SLayer form of a Cube `FILTER_PARAMS` optional pushdown. Put the `AND` outside the block so the collapse leaves valid SQL (open your `WHERE` with `1=1`):
 
     ```json
-    { "sql": "SELECT * FROM orders WHERE 1=1 AND {? region IN ({regions}) ?}" }
+    { "source": "SELECT * FROM orders WHERE 1=1 AND {? region IN ({regions}) ?}" }
     ```
 
     With `variables={"regions": ["US","CA"]}` this renders `... WHERE 1=1 AND (region IN ('US', 'CA'))`; with no `regions` supplied it renders `... WHERE 1=1 AND (1=1)`. A block must contain at least one `{var}`; blocks do not nest; a block collapses even on a **zero-variable** call (unlike bare placeholders, which are left literal when no variable is in play at all). Optional blocks are rejected in every Mode-B expression.
@@ -583,7 +661,7 @@ Rules:
 
 **Scope:** every dataset a query reads (its population, a joined dataset, an aggregate's own dataset, each stage of a query-backed source) binds its `{var}` with its own `query_variables` defaults, overridden by the query's variables and runtime variables; another dataset's defaults never reach it.
 
-**Saved metric expressions** (`DatasetMetric.expression`) on those same datasets take variables too, bound as literals like any Mode-B expression and with no optional blocks, and inspection lists their placeholders as required unless defaulted.
+**Saved metric expressions** (`DatasetMetric.expression`) on those same datasets, a query-backed dataset's own included, take variables too, bound as literals like any Mode-B expression and with no optional blocks, and inspection lists their placeholders as required unless defaulted. Each metric binds on its own, wherever its dataset is read (through a relationship too): a metric missing a value is refused with `Undefined variable` only when the query reads it, and never stops the dataset's other metrics or a query that does not read it.
 
 **Literals only.** No value a query, a stage or a `query_variables` default supplies can change the structure of the SQL it binds into. The backslash-dialect escaping assumes the server's **default** string mode — a MySQL server running with `sql_mode=NO_BACKSLASH_ESCAPES` treats backslash as an ordinary char, which the whole sqlglot dialect layer (not just this feature) assumes is off.
 

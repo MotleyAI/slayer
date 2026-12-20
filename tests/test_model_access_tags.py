@@ -32,8 +32,8 @@ SECRET_TAG = "zz-secret-tag"
 
 
 def _dataset(name: str = "items", **extra) -> SlayerDataset:
-    return SlayerDataset(name=name, sql_table="items", data_source=DS,
-                       fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)], **extra)
+    return SlayerDataset(name=name, source="items", data_source=DS,
+                       fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'], **extra)
 
 
 @pytest.fixture(params=["yaml", "sqlite"])
@@ -85,7 +85,7 @@ class TestMcp:
         return await mcp_text(storage, tool, **arguments)
 
     async def test_create_model_sets_tags(self, storage: StorageBackend) -> None:
-        out = await self.call(storage, "create_dataset", name="items", sql_table="items", data_source=DS,
+        out = await self.call(storage, "create_dataset", name="items", source="items", data_source=DS,
                               fields=[{"name": "id", "datatype": "number", "primary_key": True}], access_tags=["hr"])
         assert "Error" not in out, out
         assert (await must_get(storage, "items", DS)).access_tags == ["hr"]

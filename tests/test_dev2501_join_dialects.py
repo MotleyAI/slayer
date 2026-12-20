@@ -13,26 +13,26 @@ from sqlglot import exp
 from slayer.core.enums import DataType
 from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
 from slayer.engine.query_engine import SlayerQueryEngine
-from slayer.sql.dialects import get_dialect
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._dev2243_fixtures import store_document
 from tests._dev2501_fixtures import KINDS, join, joined, self_join
-from tests._ossie_case_scripts import QUERY
-from tests._ossie_gate import TIER1
-from tests._ossie_gate_fixtures import QUERY_DS, QUERY_MODELS, Placement, placed_model
+from tests._ossie_gate import TIER1, sqlglot_name
+from tests._ossie_gate_fixtures import QUERY_DS, Placement, model_text, placed_model
 
 #: The datasource type each Tier-1 engine is configured as.
 DS_TYPE = {"tsql": "mssql"}
+#: Where each engine's datasource points; Presto names a catalog and schema, not a database.
+DS_PLACE = {"presto": {"catalog": "memory", "schema_name": "gate", "username": "u"}}
 #: Dialects with no ``FULL JOIN`` at all, and those with none over a predicate holding no equality.
-NO_FULL = {"mysql"}
+NO_FULL = {"mysql", "mariadb"}
 NO_FULL_WITHOUT_EQUALITY = {"bigquery"}
 
 
 async def _engine(engine: str, base: Path) -> SlayerQueryEngine:
     storage = YAMLStorage(base_dir=str(base))
-    await storage.save_datasource(DatasourceConfig(name=QUERY_DS, type=DS_TYPE.get(engine, engine), host="h",
-                                                   database="d"))
-    text = (QUERY / QUERY_MODELS["scott"]).read_text(encoding="utf-8")
+    await storage.save_datasource(DatasourceConfig.model_validate(
+        {"name": QUERY_DS, "type": DS_TYPE.get(engine, engine), "host": "h", **DS_PLACE.get(engine, {"database": "d"})}))
+    text = model_text("scott_model")
     await store_document(storage, placed_model(text, Placement(engine=engine, token="t")), data_source=QUERY_DS)
     return SlayerQueryEngine(storage=storage)
 
@@ -40,7 +40,7 @@ async def _engine(engine: str, base: Path) -> SlayerQueryEngine:
 async def _sql(engine: str, base: Path, query: Any) -> exp.Expr:
     sql = (await (await _engine(engine, base)).execute(query, dry_run=True)).sql
     assert sql, query
-    return sqlglot.parse_one(sql, dialect=get_dialect(engine).sqlglot_name)
+    return sqlglot.parse_one(sql, dialect=sqlglot_name(engine))
 
 
 def _sides(tree: exp.Expr) -> set[str]:
@@ -99,7 +99,7 @@ async def test_a_null_safe_join_key_is_clickhouses_join_key(tmp_path: Path) -> N
 async def test_a_filter_across_aliases_reads_each_alias_row_once(tmp_path: Path, engine: str) -> None:
     """Every row of an alias is in its joined relation: the semi-join back to it is never NULL-extended."""
     tree = await _sql(engine, tmp_path, _ACROSS_ALIASES)
-    assert "__slayer_spine" not in tree.sql(dialect=get_dialect(engine).sqlglot_name)
+    assert "__slayer_spine" not in tree.sql(dialect=sqlglot_name(engine))
 
 
 async def test_a_filter_across_aliases_is_an_uncorrelated_membership_on_clickhouse(tmp_path: Path) -> None:
@@ -112,12 +112,12 @@ async def test_clickhouse_pads_a_compound_operand_field_unwrapped(tmp_path: Path
     """ClickHouse has no Nullable Array, Map or Tuple: those fields are read as they are, every other one Nullable."""
     engine = await _engine("clickhouse", tmp_path)
     await engine.storage.save_dataset(SlayerDataset(
-        name="things", data_source=QUERY_DS, sql_table="things", fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        name="things", data_source=QUERY_DS, source="things", fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="tags", datatype=DataType.ARRAY, element_type=DataType.STRING),
             DatasetField(name="attrs", datatype=DataType.OPAQUE, db_type="Map(String, Int32)"),
             DatasetField(name="pair", datatype=DataType.OPAQUE, db_type="Tuple(Int32, String)"),
-        ]), _validate=False)
+        ], primary_key=['id']), _validate=False)
     population = joined("emp", "e", join("left", "things", "t", on="e.empno = t.id"))
     sql = (await engine.execute({"population": population, "metrics": ["e.emp_count"]}, dry_run=True)).sql
     assert sql is not None
@@ -158,7 +158,7 @@ STAGE_K = {"name": "s", "population": "emp", "dimensions": [{"field": "emp.deptn
 async def test_a_column_of_slayers_own_relation_is_read_as_declared(tmp_path: Path, engine: str, query: Any) -> None:
     """Snowflake folds an unquoted name and not a quoted one: a read must spell a column exactly as declared."""
     tree = await _sql(engine, tmp_path, query)
-    assert not _misspelled_reads(tree), tree.sql(dialect=get_dialect(engine).sqlglot_name)
+    assert not _misspelled_reads(tree), tree.sql(dialect=sqlglot_name(engine))
 
 
 async def test_a_raw_row_stage_reads_its_aliases_identities_from_the_joined_relation(tmp_path: Path) -> None:
@@ -177,4 +177,5 @@ async def test_a_measure_through_an_alias_reads_its_column_not_a_string(tmp_path
     tree = await _sql(engine, tmp_path, {"population": self_join("left"), "metrics": ["m.sum_sal"]})
     names = {"sal", "m__sal"}
     assert not [s for s in tree.find_all(exp.Literal) if s.is_string and s.this in names], tree.sql()
-    assert any(c.name == "sal" for s in tree.find_all(exp.Sum) for c in s.find_all(exp.Column)), tree.sql()
+    sums = [*tree.find_all(exp.Sum), *(f for f in tree.find_all(exp.Anonymous) if f.name.upper() == "SLAYER_DEC_SUM")]
+    assert any(c.name == "sal" for s in sums for c in s.find_all(exp.Column)), tree.sql()

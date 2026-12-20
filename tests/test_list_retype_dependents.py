@@ -54,28 +54,28 @@ Key = tuple[str, str, str]
 
 def contractors(*, fields: tuple[DatasetField, ...] = (), metrics: tuple[DatasetMetric, ...] = (NT,),
                 filters: tuple[str, ...] = ()) -> SlayerDataset:
-    return SlayerDataset(name="contractors", sql_table="contractors", data_source="ds", filters=list(filters), fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name="name", datatype=DataType.STRING),
-        DatasetField(name="tags", datatype=DataType.STRING), *fields], metrics=list(metrics))
+    return SlayerDataset(name="contractors", source="contractors", data_source="ds", filters=list(filters), fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER), DatasetField(name="name", datatype=DataType.STRING),
+        DatasetField(name="tags", datatype=DataType.STRING), *fields], primary_key=['id'], metrics=list(metrics))
 
 
 def orders(*, fields: tuple[DatasetField, ...] = (), metrics: tuple[DatasetMetric, ...] = ()) -> SlayerDataset:
-    return SlayerDataset(name="orders", sql_table="orders", data_source="ds", fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name="contractor_id", datatype=DataType.INTEGER),
-        DatasetField(name="amount", datatype=DataType.FLOAT), *fields], metrics=list(metrics),
+    return SlayerDataset(name="orders", source="orders", data_source="ds", fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER), DatasetField(name="contractor_id", datatype=DataType.INTEGER),
+        DatasetField(name="amount", datatype=DataType.FLOAT), *fields], primary_key=['id'], metrics=list(metrics),
         relationships=[DatasetRelationship(to="contractors", from_columns=["contractor_id"], to_columns=["id"])])
 
 
 def notes() -> SlayerDataset:
-    return SlayerDataset(name="notes", sql_table="notes", data_source="ds", fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name="tags", datatype=DataType.STRING)],
+    return SlayerDataset(name="notes", source="notes", data_source="ds", fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER), DatasetField(name="tags", datatype=DataType.STRING)], primary_key=['id'],
         metrics=[DatasetMetric(name="nn", expression="max(tags)")])
 
 
 def skills(*, metrics: tuple[DatasetMetric, ...]) -> SlayerDataset:
-    return SlayerDataset(name="skills", sql_table="skills", data_source="ds", fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name="langs", datatype=DataType.STRING),
-        DatasetField(name="tools", datatype=DataType.STRING)], metrics=list(metrics))
+    return SlayerDataset(name="skills", source="skills", data_source="ds", fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER), DatasetField(name="langs", datatype=DataType.STRING),
+        DatasetField(name="tools", datatype=DataType.STRING)], primary_key=['id'], metrics=list(metrics))
 
 
 async def _seed(base: str, *, datasets: tuple[SlayerDataset, ...],

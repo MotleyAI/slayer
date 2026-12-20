@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from itertools import count
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
 import sqlglot
@@ -12,6 +11,8 @@ from sqlglot import exp
 from sqlglot.errors import SqlglotError
 
 from slayer.core.errors import VariableError
+from slayer.core.minting import mint
+from slayer.core.names import begins_a_word
 from slayer.core.query import mask_placeholders, resolve_optional_blocks
 from slayer.core.syntax import bare_literal_text, value_text
 from slayer.sql.dialects import SqlDialect
@@ -41,8 +42,7 @@ class _Masked(BaseModel):
 
 
 def _masked(text: str) -> _Masked:
-    salt = next(n for n in count() if f"__slayer_v{n}_" not in text)
-    prefix = f"__slayer_v{salt}_"
+    prefix = mint("v0_", taken=(), avoid=begins_a_word(text))
     names: List[str] = []
 
     def _mask(name: str) -> str:
@@ -204,7 +204,8 @@ def bind_mode_a(text: str, variables: Mapping[str, Any], *, dialect: SqlDialect,
     for name in masked.names:
         if name not in variables:
             raise VariableError(
-                f"Undefined variable '{name}' in {field}: {text!r}. Available variables: {sorted(variables)}"
+                f"Undefined variable '{name}' in {field}: {text!r}. Available variables: {sorted(variables)}. "
+                f"For literal braces, write {{{{ and }}}}."
             )
     if not masked.names:
         return masked.text

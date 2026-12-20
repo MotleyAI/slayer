@@ -1,0 +1,26 @@
+version: 0.3.0.dev0
+dataset:
+  name: shifts
+  source: shifts
+  fields:
+  - name: shift_day
+    expression:
+      sql: shift_day
+    datatype: String
+  - name: agent_id
+    expression:
+      sql: agent_id
+    datatype: String
+  nonportable_extensions:
+  - vendor_name: SLAYER
+    data:
+      version: 4
+      entity: shifts
+      fingerprint: 6c92ac8d6f20ada776bc6333b68afe3dae284b08260ec322ac0256878aeb1f6c
+      kind: dataset
+      fields:
+      - name: agent_team
+        expression: agents.team
+      primary_key:
+      - shift_day
+      - agent_team

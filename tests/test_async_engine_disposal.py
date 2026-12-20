@@ -62,11 +62,11 @@ def _sqlite_engine(workspace: Path, *, rows: str) -> SlayerQueryEngine:
     storage = YAMLStorage(base_dir=str(workspace / "store"))
     asyncio.run(storage.save_datasource(DatasourceConfig(name="lite", type="sqlite", database=str(db))))
     asyncio.run(storage.save_dataset(SlayerDataset(
-        name="t", data_source="lite", sql_table="t",
+        name="t", data_source="lite", source="t",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="val", expression="val", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )))
     return SlayerQueryEngine(storage=storage)
 
@@ -200,11 +200,11 @@ class TestAsyncEngineDisposal:
             DatasourceConfig(name="lite", type="sqlite", database=str(db)),
         ))
         asyncio.run(storage.save_dataset(SlayerDataset(
-            name="t", data_source="lite", sql_table="t",
+            name="t", data_source="lite", source="t",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="v", expression="v", datatype=DataType.INTEGER),
-            ],
+            ], primary_key=['id'],
         )))
         engine = SlayerQueryEngine(storage=storage)
 

@@ -108,7 +108,7 @@ Operators SHALL bind, loosest first: `OR`; `AND`; `NOT`; comparison, `IS`, `IN`,
 
 ### Requirement: Identifiers and quoted identifiers
 
-A bare identifier or dotted path SHALL name a column, measure, alias or join path as before. A double-quoted name (`"order total"`, `customers."Region"`) SHALL be an identifier in every identifier position, with `""` standing for one `"` inside it. A name beginning `__slayer_` SHALL be rejected, quoted or not. A double-quoted name that resolves to nothing SHALL fail with the unresolved-reference error plus a hint that strings use single quotes.
+A bare identifier or dotted path SHALL name a column, measure, alias or join path as before. A double-quoted name (`"order total"`, `customers."Region"`) SHALL be an identifier in every identifier position, with `""` standing for one `"` inside it. A name beginning `__slayer_` SHALL be an identifier like any other, quoted or not. A double-quoted name that resolves to nothing SHALL fail with the unresolved-reference error plus a hint that strings use single quotes.
 
 #### Scenario: Quoted column name
 
@@ -124,6 +124,11 @@ A bare identifier or dotted path SHALL name a column, measure, alias or join pat
 
 - **WHEN** a query on `orders` filters `status = "paid"` and no column or alias is named `paid`
 - **THEN** it fails with the unresolved-reference error naming `paid` and stating that strings use single quotes
+
+#### Scenario: An identifier starting with the internal prefix
+
+- **WHEN** model `orders` has a column named `__slayer_x` and a query has the measures `sum(__slayer_x)` and `sum("__slayer_x")`
+- **THEN** both parse and sum that column
 
 ### Requirement: String literals follow SQL rules
 
@@ -364,7 +369,7 @@ The expression text SLayer derives from a Mode-B expression, parsed or built, SH
 
 ### Requirement: An unparenthesised IN right-hand side tests list membership
 
-When the right-hand side of `IN` / `NOT IN` is not a parenthesised list, a bracketed list, a `{variable}` placeholder or a single string literal, it SHALL be read as one expression at comparison-operand precedence, and `x IN y` SHALL mean `contains(y, x)` and `x NOT IN y` SHALL mean `NOT contains(y, x)`, list-only per `queries/list-functions` › List-membership spellings take only lists. Every parenthesised, bracketed, placeholder and single-string right-hand side SHALL keep its meaning. `x IN (y)` with a parenthesised item that is not a literal, an array literal or a placeholder SHALL fail at parse time; when the parentheses hold exactly one item, the error SHALL name `x IN y` as the spelling of list membership. The spelling SHALL be SLayer syntax, not Ossie: under `ossie-l3` and in a strict Ossie check it SHALL be refused as `x = ANY(y)` is. Canonical expression text and SLayer SQL text SHALL write a list membership written `x IN y`, `x NOT IN y` or `x = ANY(y)` as `x in y` (negated `not x in y`), or as `x = ANY(y)` when `y`'s text opens with a parenthesis, a bracket, a placeholder or a string, which `in` would read as a value list; either SHALL read back with the same meaning; its result key SHALL be the one `contains(y, x)` gets.
+When the right-hand side of `IN` / `NOT IN` is not a parenthesised list, a bracketed list, a `{variable}` placeholder or a single string literal, it SHALL be read as one expression at comparison-operand precedence, and `x IN y` SHALL mean `contains(y, x)` and `x NOT IN y` SHALL mean `NOT contains(y, x)`, list-only per `queries/list-functions` › List-membership spellings take only lists. Every parenthesised, bracketed, placeholder and single-string right-hand side SHALL keep its meaning. `x IN (y)` with a parenthesised item that is not a literal, an array literal or a placeholder SHALL fail at parse time; when the parentheses hold exactly one item, the error SHALL name `x IN y` as the spelling of list membership. The spelling SHALL be SLayer syntax, not Ossie: under `ossie` and in a strict Ossie check it SHALL be refused as `x = ANY(y)` is. Canonical expression text and SLayer SQL text SHALL write a list membership written `x IN y`, `x NOT IN y` or `x = ANY(y)` as `x in y` (negated `not x in y`), or as `x = ANY(y)` when `y`'s text opens with a parenthesis, a bracket, a placeholder or a string, which `in` would read as a value list; either SHALL read back with the same meaning; its result key SHALL be the one `contains(y, x)` gets.
 
 #### Scenario: A list column on the right
 
@@ -393,10 +398,73 @@ When the right-hand side of `IN` / `NOT IN` is not a parenthesised list, a brack
 
 #### Scenario: Not an Ossie spelling
 
-- **WHEN** a query under `conformance: "ossie-l3"` filters `'go' IN skills`
+- **WHEN** a query under `conformance: "ossie"` filters `'go' IN skills`
 - **THEN** it fails with `E_INVALID_QUERY`
 
 #### Scenario: Written back as in
 
 - **WHEN** a derived field defined as `'go' IN skills` or as `'go' = ANY(skills)` is canonicalised, and a SLayer SQL statement with `WHERE 'go' IN contractors.skills` is printed
 - **THEN** each is written with `in`, reads back with the same meaning, and the statement returns the rows it returned before printing
+
+### Requirement: Ossie's grammar refusals hold under the strict conformances
+Under `conformance="ossie"`, a filter using a construct the vendored `compliance/expressions/invalid.txt` lists — a `::` cast, a `?`, `:name` or `@name` parameter, a `[...]` array or subscript, a `{...}` literal, `LIKE ... ESCAPE`, a `*` or `t.*` outside a function call, or a query — SHALL fail with `E_INVALID_QUERY` before any database is read. Under `conformance="ossie"`, a `::` cast in a statement SHALL fail with the typed error naming `::` and its clause. Under the default conformance, `x::type` SHALL stay SLayer's spelling of `CAST(x AS type)`, and SLayer SHALL write it as `CAST(x AS type)` wherever it writes Ossie portable SQL.
+
+#### Scenario: Each refusal holds in an ossie-l3 filter
+- **WHEN** a query under `ossie` has a filter using each construct of `invalid.txt`'s "Constructs the grammar has no token or rule for" section, and separately a filter that is `SELECT a FROM t`
+- **THEN** each fails with `E_INVALID_QUERY` and no SQL is executed
+
+#### Scenario: A cast written with :: under ossie-l2
+- **WHEN** `SELECT ename FROM scott_model.emp WHERE sal::int > 2000` runs under `ossie`
+- **THEN** it fails with the typed error naming `::` and `WHERE`, while under `slayer` it returns the same rows as `CAST(sal AS INT) > 2000`
+
+#### Scenario: A :: cast SLayer stores is written as CAST
+- **WHEN** a dataset tool saves a field with expression `amount::int`
+- **THEN** the stored portable expression is `CAST(amount AS int)` and the document passes the native validity check
+
+### Requirement: Comparisons do not chain
+
+A comparison (`=`, `<>`, `!=`, `<`, `<=`, `>`, `>=`), an `IS` test, an `IN` test, a `BETWEEN` test or a `LIKE` / `ILIKE` test SHALL NOT take another of these as an unparenthesised operand, in every Mode-B position and under every conformance: such an expression SHALL fail at parse time with an error stating that chained comparisons are not supported and how to write them. A parenthesised comparison SHALL be an ordinary boolean operand, and comparisons joined by `AND` / `OR` or passed as separate arguments SHALL NOT count as chained.
+
+#### Scenario: A chained comparison is refused
+
+- **WHEN** a filter is `a = b = c`, `x IS NOT NULL = TRUE`, `x NOT IN (1, 2) = TRUE`, `x NOT BETWEEN 1 AND 2 = TRUE`, `FALSE = NULL IS NULL` or `x = y NOT IN (1, 2)`
+- **THEN** each fails at parse time with an error stating that chained comparisons are not supported
+
+#### Scenario: Parenthesised comparisons parse
+
+- **WHEN** a filter is `(a = b) = c`, `(x IS NOT NULL) = TRUE` or `a = b AND b = c`, and a dimension is `coalesce(x > 0, y > 0)`
+- **THEN** each parses, the first meaning a comparison of the boolean `a = b` with `c`
+
+### Requirement: Reading does not depend on the pyparsing release
+
+On every pyparsing release the package's dependency constraint allows, Mode-B text SHALL read to the same tree or fail with the same error. The work of reading SHALL grow at most linearly with the text's nesting depth and with its number of operators. At Python's default recursion limit (1000), text SHALL read with parentheses nested up to the nesting limit (32), with at least 29 nested calls, 26 nested `CASE` expressions or 25 nested `coalesce` calls, and with operator chains of at least 800 `NOT`s, 800 `OR`-joined comparisons, 800 unary minuses, 400 `**` and 400 `||`. An operator missing its right operand SHALL fail the expression it belongs to, so the error names the construct that needed that expression.
+
+#### Scenario: The same reading at the floor and at the newest release
+
+- **WHEN** the grammar's tests run with pyparsing at the lowest release the constraint allows, and again at the newest release
+- **THEN** they pass on both, with the same trees and the same error messages
+
+#### Scenario: Work grows linearly with nesting and chain length
+
+- **WHEN** an expression is read at size n and at size 2n, for nested parentheses, nested calls, a chain of each arithmetic operator, `AND` / `OR` / `NOT` chains, and mixed expressions combining `::` casts with comparisons, `IN`, `BETWEEN` and `LIKE` inside boolean chains
+- **THEN** the operands attempted at size 2n are at most twice those at size n, plus a constant
+
+#### Scenario: Deep nesting at the default recursion limit
+
+- **WHEN** the recursion limit is 1000 and an expression nests 32 parentheses, 29 calls, 26 `CASE` expressions or 25 `coalesce` calls
+- **THEN** it reads
+- **AND** an expression nesting 33 parentheses is refused with "parentheses nest more than 32 deep"
+
+#### Scenario: Long operator chains at the default recursion limit
+
+- **WHEN** the recursion limit is 1000 and an expression chains 800 `NOT`s, 800 `OR`-joined comparisons, 800 unary minuses, 400 `**` or 400 `||`
+- **THEN** it reads
+
+#### Scenario: A dangling operator
+
+- **WHEN** a measure is `sum(a) FILTER (WHERE a > 1 AND )`
+- **THEN** it is refused with "FILTER (WHERE …) needs a condition."
+- **WHEN** a filter is `a and`
+- **THEN** it is refused with "unexpected end of expression at column 6."
+- **WHEN** a measure is `abs(a +)`
+- **THEN** it is refused with "syntax error at column 8, near ')'."

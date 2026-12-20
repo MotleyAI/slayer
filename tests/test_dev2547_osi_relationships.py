@@ -39,7 +39,7 @@ def _to_orders(cardinality: RelationshipCardinality | None, **extra: Any) -> Dat
 
 
 def _invoices() -> SlayerDataset:
-    return SlayerDataset(name="invoices", sql_table="invoices", data_source=DATASOURCE,
+    return SlayerDataset(name="invoices", source="invoices", data_source=DATASOURCE,
                          fields=[col("order_id", DataType.INTEGER, primary_key=True), col("total")])
 
 

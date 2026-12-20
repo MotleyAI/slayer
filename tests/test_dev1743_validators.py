@@ -1,13 +1,5 @@
-"""Validator relaxation (WP1) and the ``__slayer_`` reservation (P3).
-
-The flip lifts the ``__`` ban on dataset/query names while keeping ``.``/``:``
-banned, and reserves the ``__slayer_`` prefix (which the colon-agg preprocessor
-mints internally) so user input cannot spoof a placeholder.
-
-These fail today because the ban is still in force: constructing a ``__``-named
-dataset raises, and the parser lets a literal ``__slayer_agg_0__`` through (the
-pre-existing spoof hole [C3] closes).
-"""
+"""Validator relaxation (WP1): ``__`` is legal in dataset/query names, and a ``__slayer_`` name is a name like any
+other."""
 
 from __future__ import annotations
 
@@ -31,7 +23,7 @@ from tests._dev1743_fixtures import datasource
 class TestDunderNamesAccepted:
     def test_model_name_with_dunder_constructs(self) -> None:
         m = SlayerDataset(name="customer__region", data_source="ds",
-                        sql_table="customer_region")
+                        source="customer_region")
         assert m.name == "customer__region"
 
     def test_query_name_with_dunder_constructs(self) -> None:
@@ -39,33 +31,29 @@ class TestDunderNamesAccepted:
         assert q.name == "stage__two"
 
     def test_triple_underscore_model_name_constructs(self) -> None:
-        m = SlayerDataset(name="a___b", data_source="ds", sql_table="a___b")
+        m = SlayerDataset(name="a___b", data_source="ds", source="a___b")
         assert m.name == "a___b"
 
 
 # --------------------------------------------------------------------------- #
 # The remaining bans stay: dots and colons are still illegal in names.
 # --------------------------------------------------------------------------- #
-class TestDotAndColonStillRejected:
-    @pytest.mark.parametrize("bad", ["a.b", "orders.customers", "a:b"])
-    def test_dotted_or_coloned_model_name_rejected(self, bad: str) -> None:
-        with pytest.raises(ValueError):
-            SlayerDataset(name=bad, data_source="ds", sql_table="t")
+class TestDottedAndColonedNamesAccepted:
+    @pytest.mark.parametrize("name", ["a.b", "orders.customers", "a:b"])
+    def test_dotted_or_coloned_model_name_accepted(self, name: str) -> None:
+        assert SlayerDataset(name=name, data_source="ds", source="t").name == name
 
-    @pytest.mark.parametrize("bad", ["a.b", "a:b"])
-    def test_dotted_or_coloned_column_name_rejected(self, bad: str) -> None:
-        with pytest.raises(ValueError):
-            DatasetField(name=bad, datatype=DataType.STRING)
+    @pytest.mark.parametrize("name", ["a.b", "a:b"])
+    def test_dotted_or_coloned_column_name_accepted(self, name: str) -> None:
+        assert DatasetField(name=name, datatype=DataType.STRING).name == name
 
-    @pytest.mark.parametrize("bad", ["a.b", "a:b"])
-    def test_dotted_or_coloned_measure_name_rejected(self, bad: str) -> None:
-        with pytest.raises(ValueError):
-            DatasetMetric(name=bad, expression="sum(amount)")
+    @pytest.mark.parametrize("name", ["a.b", "a:b"])
+    def test_dotted_or_coloned_measure_name_accepted(self, name: str) -> None:
+        assert DatasetMetric(name=name, expression="sum(amount)").name == name
 
-    @pytest.mark.parametrize("bad", ["a.b", "a:b"])
-    def test_dotted_or_coloned_query_name_rejected(self, bad: str) -> None:
-        with pytest.raises(ValueError):
-            SlayerQuery(name=bad, population="orders")
+    @pytest.mark.parametrize("name", ["a.b", "a:b"])
+    def test_dotted_or_coloned_query_name_accepted(self, name: str) -> None:
+        assert SlayerQuery(name=name, population="orders").name == name
 
 
 # --------------------------------------------------------------------------- #
@@ -78,43 +66,33 @@ class TestFlatColumnNamesUnchanged:
 
 
 # --------------------------------------------------------------------------- #
-# P3 — the __slayer_ prefix is reserved on every user-facing name surface.
+# The __slayer_ prefix is accepted on every user-facing name surface.
 # --------------------------------------------------------------------------- #
-class TestSlayerPrefixReservedOnNames:
-    def test_model_name_reserved(self) -> None:
-        with pytest.raises(ValueError):
-            SlayerDataset(name="__slayer_x", data_source="ds", sql_table="t")
+class TestSlayerPrefixAcceptedOnNames:
+    def test_model_name_accepted(self) -> None:
+        assert SlayerDataset(name="__slayer_x", data_source="ds", source="t").name == "__slayer_x"
 
-    def test_query_name_reserved(self) -> None:
-        with pytest.raises(ValueError):
-            SlayerQuery(name="__slayer_x", population="orders")
+    def test_query_name_accepted(self) -> None:
+        assert SlayerQuery(name="__slayer_x", population="orders").name == "__slayer_x"
 
-    def test_column_name_reserved(self) -> None:
-        with pytest.raises(ValueError):
-            DatasetField(name="__slayer_agg_0__", datatype=DataType.STRING)
+    def test_column_name_accepted(self) -> None:
+        assert DatasetField(name="__slayer_agg_0__", datatype=DataType.STRING).name == "__slayer_agg_0__"
 
-    def test_measure_name_reserved(self) -> None:
-        with pytest.raises(ValueError):
-            DatasetMetric(name="__slayer_x", expression="sum(amount)")
+    def test_measure_name_accepted(self) -> None:
+        assert DatasetMetric(name="__slayer_x", expression="sum(amount)").name == "__slayer_x"
 
 
 # --------------------------------------------------------------------------- #
-# P3 — the parser rejects a literal __slayer_ spoof.
+# The parser reads a __slayer_ identifier like any other.
 # --------------------------------------------------------------------------- #
-class TestParserSlayerPrefixReservation:
-    def test_literal_placeholder_spoof_rejected(self) -> None:
-        with pytest.raises(ValueError):
-            parse_expr("__slayer_agg_0__")
+class TestParserSlayerPrefix:
+    def test_literal_placeholder_spelling_parses(self) -> None:
+        assert parse_expr("__slayer_agg_0__") is not None
 
-    def test_slayer_prefixed_identifier_rejected(self) -> None:
-        with pytest.raises(ValueError):
-            parse_expr("__slayer_secret + 1")
+    def test_slayer_prefixed_identifier_parses(self) -> None:
+        assert parse_expr("__slayer_secret + 1") is not None
 
     def test_embedded_slayer_run_still_parses(self) -> None:
-        # A2/A1 carve-out: name validation reserves ``__slayer_`` only as a
-        # *prefix*, so ``foo__slayer_bar`` is a legal saved name and must stay
-        # referenceable in Mode-B. The reservation scan matches at an identifier
-        # boundary, not as a raw substring, so the embedded run is allowed.
         parsed = parse_expr("foo__slayer_bar")
         assert parsed is not None
 
@@ -123,9 +101,6 @@ class TestParserSlayerPrefixReservation:
         assert parsed is not None
 
     def test_unicode_embedded_slayer_run_still_parses(self) -> None:
-        # The identifier-boundary check must be Unicode-aware (Codex): a name
-        # like ``é__slayer_bar`` is a legal saved name (reservation is a prefix
-        # check) and a valid Python identifier, so it stays referenceable.
         assert parse_expr("é__slayer_bar") is not None
         assert parse_expr("变量__slayer_bar") is not None
 
@@ -147,9 +122,8 @@ class TestDunderNameRoundTripsStorage:
         with tempfile.TemporaryDirectory() as d:
             storage = YAMLStorage(base_dir=d)
             await storage.save_datasource(datasource())
-            m = SlayerDataset(name="a__b", data_source="test", sql_table="a_b",
-                            fields=[DatasetField(name="id", datatype=DataType.INTEGER,
-                                            primary_key=True)])
+            m = SlayerDataset(name="a__b", data_source="test", source="a_b",
+                            fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'])
             await storage.save_dataset(m)
             loaded = await storage.get_dataset("a__b", data_source="test")
             assert loaded is not None
@@ -160,9 +134,8 @@ class TestDunderNameRoundTripsStorage:
         with tempfile.TemporaryDirectory() as d:
             storage = SQLiteStorage(db_path=f"{d}/s.db")
             await storage.save_datasource(datasource())
-            m = SlayerDataset(name="a__b", data_source="test", sql_table="a_b",
-                            fields=[DatasetField(name="id", datatype=DataType.INTEGER,
-                                            primary_key=True)])
+            m = SlayerDataset(name="a__b", data_source="test", source="a_b",
+                            fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'])
             await storage.save_dataset(m)
             loaded = await storage.get_dataset("a__b", data_source="test")
             assert loaded is not None

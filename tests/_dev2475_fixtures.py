@@ -16,7 +16,7 @@ Contract the tests read (names new to this change, reached at call time):
   ``{ontology, mapping, concept, chain, role, entity, relationship, expression, description, verbalization, domains,
   not_checked}``; a dataset carries ``own_concepts`` and ``also_populated`` (each ``{ontology, mapping, concept}``);
   a relationship carries ``concepts`` (each ``{ontology, mapping, relationship, multiplicity, verbalization}``).
-- inspect json of an ontology carries ``concept_graph``: one entry per concept ``{concept, type, extends,
+- inspect json of an ontology carries ``concept_graph``: one entry per concept ``{name, type, extends,
   description, identify_by, requires, relationships, fields}``, each relationship ``{name, roles, multiplicity,
   verbalizes, requires}``; ``fields`` holds the canonical ids of the fields annotated with the concept.
 """
@@ -40,7 +40,7 @@ from slayer.inspect.service import InspectService
 from slayer.storage.base import StorageBackend
 from tests._dev2243_fixtures import make_storage
 from tests._dev2474_fixtures import (
-    FLIGHTS, FLIGHTS_DS, FLIGHTS_MAPPING, FLIGHTS_MODEL, dump, example, load,
+    FLIGHTS, FLIGHTS_DS, FLIGHTS_MAPPING, FLIGHTS_MODEL, OWNER, dump, example, load, owned,
 )
 from tests._engine_helpers import owned_query_engine
 
@@ -135,12 +135,13 @@ SEATING_DS = "seating"
 
 
 def _value(name: str, built_in: str, *requires: str) -> dict[str, Any]:
-    return {"concept": name, "type": "ValueType", "extends": [built_in], **({"requires": list(requires)} if requires
-                                                                             else {})}
+    return {"name": name, "type": "ValueType", "extends": [built_in], **({"requires": list(requires)} if requires
+                                                                           else {})}
 
 
 def _rel(name: str, concept: str | None, multiplicity: str | None = "ManyToOne", verb: str = "has") -> dict[str, Any]:
-    out: dict[str, Any] = {"name": name, "verbalizes": [f"{{_}} {verb} {{{concept}}}" if concept else f"{{_}} {verb}"]}
+    pattern = f"{OWNER} {verb} {{{concept}}}" if concept else f"{OWNER} {verb}"
+    out: dict[str, Any] = {"name": name, "verbalizes": [pattern]}
     if concept:
         out["roles"] = [{"concept": concept}]
     if multiplicity:
@@ -152,11 +153,12 @@ def seating_ontology() -> str:
     """Seats identified by (row, letter) and required to have a zone; bookings of a seat, an original seat (a parallel
     relationship), a ticket (``OneToOne``), a fare (ternary) and a cancellation (unary)."""
     def entity(name: str, **extra: Any) -> dict[str, Any]:
-        return {"concept": name, "type": "EntityType", **extra}
+        extra["relationships"] = [owned(name, r) for r in extra.get("relationships", [])]
+        return {"name": name, "type": "EntityType", **extra}
 
     for_verb = {"name": "fare_for", "roles": [{"concept": "Seat"}, {"concept": "Ticket"}],
                 "verbalizes": ["{Booking} pays for {Seat} with {Ticket}"], "multiplicity": "ManyToOne"}
-    return dump({"version": "0.3.0.dev0", "name": SEATING, "ontology": [
+    return dump({"version": "0.3.0.dev0", "name": SEATING, "concepts": [
         _value("RowNr", "Integer", "NOT (RowNr > 50)", "RowNr >= 1"),
         _value("SeatLetter", "String", "SeatLetter IN ('A', 'B', 'C')"),
         _value("Zone", "String", "Zone != 'Zone'"),

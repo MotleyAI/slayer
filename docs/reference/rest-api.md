@@ -8,7 +8,10 @@ SLayer provides a FastAPI-based REST API on port **5143** by default.
 slayer serve --storage ./slayer_data
 slayer serve --host 0.0.0.0 --port 8080 --storage ./slayer_data
 slayer serve --ingest-on-startup --storage ./slayer_data   # idempotent ingest across every configured datasource before the port opens
+slayer serve --read-only-storage --storage ./slayer_data   # serve only the read routes; write nothing to the store
 ```
+
+With `--read-only-storage` (or `SLAYER_READ_ONLY_STORAGE=1`) no route that creates, edits or deletes stored content is served or listed in `/openapi.json`: a request to one answers 405, or 404 where the path serves no read, and a request reaching a storage write answers 403. See [Read-only storage](cli.md#read-only-storage).
 
 ## Endpoints
 
@@ -67,7 +70,7 @@ Status codes:
 | Status | When |
 | -- | -- |
 | 200 | The query ran, or a `dry_run` / `explain` succeeded. |
-| 400 | The query is refused, for example an unknown reference or an ambiguous dataset name. `detail` is the message. |
+| 400 | The query is refused, for example an unknown reference or an ambiguous dataset name: `{"detail": <message>, "error": <class name>, "attributes": {...}}` (see [Errors](#errors)). |
 | 422 | The body names a key that the query does not read (`UnknownKeyError`), or a stored dataset no longer matches the database: `{"detail": {"error": "schema_drift", ...}}` (see [Schema Drift](../concepts/schema-drift.md)). |
 | 502 | The database failed: `{"detail": {"error": "database_error", "kind": ...}}`, where `kind` is `unavailable`, `authentication`, `refused`, `not_found`, `timeout` (the statement was cancelled at its timeout) or `query_failed`. The body carries no database message; the server log has it. |
 
@@ -90,7 +93,7 @@ The body accepts the same fields as a `SlayerQuery`, plus `dry_run`, `explain`, 
 - `whole_periods_only` (bool) — snap time bounds to bucket boundaries; see [Time](../concepts/time.md#whole_periods_only).
 - `ontology` (str, optional) — a stored ontology's name: the query reads its concepts and relationships; see [Queries by concept](../concepts/ontologies.md#queries-by-concept).
 - `time_zone` (str, optional) — IANA zone timestamps are bucketed, filtered and returned in; the response reports it as `time_zone`. See [Time zones](../concepts/time.md#time-zones).
-- `distinct_dimension_values` (bool, default `true`) — set `false` to emit raw rows (no top-level `GROUP BY`); rejects any metric reference in `metrics` / `filter` / `order`.
+- `distinct_dimension_values` (bool, default `true`) — set `false` to emit raw rows (no top-level `GROUP BY`); rejects any metric reference in `metrics` / `filters` / `order`.
 - `to_many_handling` (str, optional) — how an aggregate resolves query dimensions [unattributable from its root](../concepts/cross-dataset-queries.md#cross-dataset-metrics): omitted or `associate` (per-cell value over the distinct associated rows) or `error` (refuse); `broadcast` is deprecated, removed in 3.0 — give each aggregate `partition_by=` instead. Rejected at the top level of run-by-name bodies (`{"name": ...}`) — put it in `refine` instead.
 
 Run-by-name bodies (`{"name": ...}`) run a query-backed dataset's stored query and allow only `name`, `variables`, `dry_run`, `explain` and `refine`; query clauses go inside `refine`, which merges them into the saved query's final stage ([Refining a saved query](../concepts/saved-and-multistage-queries.md#refining-a-saved-query)).
@@ -101,9 +104,45 @@ curl -X POST http://localhost:5143/query \
   -d '{"name": "monthly_revenue", "variables": {"region": "US"}}'
 ```
 
-`POST /query?conformance=ossie-l3` runs the body under the strict [Ossie Layer 3 binding](../interfaces/ossie-layer-3.md): the body is the query, beside the wrappers `variables`, `dry_run`, `explain`, `name` and `refine`, and a refusal answers 400 with `detail.code`.
+`POST /query?conformance=ossie` runs the body under the strict [Ossie Layer 3 binding](../interfaces/ossie-layer-3.md): the body is the query, beside the wrappers `variables`, `dry_run`, `explain`, `name` and `refine`, and a refusal answers 400 with `detail.code`. `&result_binding=sql` selects the SQL result binding, whose rows arrive in `rows` by position; every strict response lists its `result_columns`. `ossie-l3` is a deprecated spelling of `ossie`, read with a `deprecated_input` warning.
 
 Multi-stage DAG bodies use `{"queries": [...]}` — each stage in the list honours its own `distinct_dimension_values`.
+
+### SLayer SQL
+
+```
+POST /sql
+```
+
+`POST /sql` runs a [SLayer SQL](../interfaces/slayer-sql.md) statement. The body takes exactly `sql` (required),
+`parameters` (the values of its `$1`, `$2`, … or `?` placeholders), `variables` (its `{name}` placeholders),
+`data_source` (the datasource names resolve in), `dry_run` and `explain`; any other key is answered 422.
+`?conformance=` is `slayer` (the default) or `ossie` (Ossie Layer 2 only); `ossie-l2` is a deprecated spelling of
+`ossie`, read with a `deprecated_input` warning. `POST /query` keeps taking native queries only.
+
+```bash
+curl -X POST http://localhost:5143/sql \
+  -H "Content-Type: application/json" \
+  -d '{"sql": "SELECT status, count(*) AS n FROM orders WHERE ordered_at >= $1 GROUP BY status ORDER BY status",
+       "parameters": [{"type": "date", "value": "2024-01-01"}]}'
+```
+
+The response, its status codes and its error bodies are `POST /query`'s. Each parameter is a JSON string, number,
+boolean or `null`, or a typed value `{"type": <t>, "value": <text>}` with `<t>` one of `date`, `time`, `timestamp`,
+`timestamptz` and `decimal`; a JSON string always binds as text. A malformed value is answered 422 naming its
+position (`parameter 1`), before any database is read.
+
+### Errors
+
+A SLayer error on `POST /query` or `POST /sql` is answered 400 with its message, its class name and its public
+attributes:
+
+```json
+{"detail": "MeasureTypeError: sal: ...", "error": "MeasureTypeError", "attributes": {"construct": "sal", "clause": "SELECT", "hint": "..."}}
+```
+
+The [Python client](python-client.md) raises it again as that class. A strict Ossie refusal keeps its `detail` object
+with `code`; schema drift (422), an unknown key (422) and a database failure (502) keep the bodies above.
 
 ### GraphQL
 
@@ -134,7 +173,7 @@ curl http://localhost:5143/datasets/orders
 # Create a dataset
 curl -X POST http://localhost:5143/datasets \
   -H "Content-Type: application/json" \
-  -d '{"name": "orders", "sql_table": "public.orders", "data_source": "mydb", ...}'
+  -d '{"name": "orders", "source": "public.orders", "data_source": "mydb", ...}'
 
 # Create a query-backed dataset
 curl -X POST http://localhost:5143/datasets \
@@ -151,6 +190,8 @@ curl -X POST http://localhost:5143/datasets \
   }'
 ```
 
+A dataset body carries `ai_context` on the dataset and on each field, metric and relationship, and `dimension` (`{"is_time": true | false}`) on each field, as [Datasets](../concepts/datasets.md#agent-context) describes; `GET` returns them.
+
 `POST /datasets` and `PUT /datasets/{name}` return `{"status": "created" | "updated", "name": ..., "warnings": [...]}`; `warnings` holds the same `kind`-tagged entries as a query response, here `deprecated_input`, `deprecated_spelling`, `narrowed_access` (the saved dataset reads tagged datasets whose access tags do not cover its own: `data_source`, `dataset`, `narrowed_by`) and, from `slayer serve`, `graphql_name` (a dataset or member the [GraphQL API](graphql.md) leaves out: `data_source`, `dataset`, `member` (`null` for a dataset), `member_kind`, `reason` and `detail`) and `builtin_aggregation_case` (a custom aggregation whose name differs from a built-in's only in case, which every surface runs as the built-in: `dataset`, `aggregation`, `builtin`).
 
 A query-backed dataset's `fields` are generated at save, so supplying them returns 400.
@@ -166,10 +207,11 @@ GET    /semantic-models                        # List: [{"data_source", "name"}]
 GET    /semantic-models/{data_source}/{name}   # {"data_source", "name", "text"}: the stored text
 POST   /semantic-models                        # Create
 PUT    /semantic-models/{data_source}/{name}   # Replace the document's text
+PATCH  /semantic-models/{data_source}/{name}   # Edit it in place
 DELETE /semantic-models/{data_source}/{name}   # Delete it and its datasets
 ```
 
-`POST` takes `{"data_source", "name", "content"}`, where `content` is an Ossie `0.3.0.dev0` document as YAML/JSON text or an object, or `{"data_source", "name", "datasets": [...]}` to move standalone datasets into a new document. `PUT` takes `{"content"}`. A refused document, or a delete that would break a stored dependent, returns 400 with the reasons; an unknown document returns 404. See [Semantic models](../concepts/semantic-models.md).
+`POST` takes `{"data_source", "name", "content"}`, where `content` is an Ossie `0.3.0.dev0` document as YAML/JSON text or an object, or `{"data_source", "name", "datasets": [...]}` to move standalone datasets into a new document; either takes `"layout": "flat" | "split"`. `PUT` takes `{"content"}` and optionally `layout`. `PATCH` takes any of `description`, `ai_context`, `metrics` (model-scoped metrics to add or replace, each optionally with `label`, `hidden`, `group_labels`, `desired_direction`), `remove_metrics`, `relationships`, `remove_relationships`, `add_datasets` and `layout`. A refused document, or a delete that would break a stored dependent, returns 400 with the reasons; an unknown document returns 404. See [Semantic models](../concepts/semantic-models.md).
 
 ```bash
 curl -X POST http://localhost:5143/semantic-models \
@@ -256,15 +298,15 @@ When `errors` is non-empty the status is 422 and the same result sits under `det
 
 ### Inspect (single-entity point lookup)
 
-`POST /inspect` returns the rendered detail for **exactly one** entity by `reference` + required `entity_type`. Unlike `POST /search`, there is no fusion / ranking / `cypher_filter` and no bundled memories — use `/search` when you want an entity surfaced *in context*.
+`POST /inspect` returns the rendered detail for **exactly one** entity by `reference` + required `entity_type`. Unlike `POST /search`, there is no fusion / ranking / kind filter and no bundled memories — use `/search` when you want an entity surfaced *in context*.
 
 **`POST /inspect` body:**
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `reference` | str \| array[str] \| null | Canonical id (`mydb.orders.amount`), bare name, relationship path (`orders.customers.region` → resolved to the owning dataset), or `memory:<id>`. Normalised via the shared resolver; the normalised id is echoed in the result. **A list is a homogeneous-kind batch**: one `entity_type` for every id; `result` is one block per id in input order (a `## <canonical>` header per block in markdown, a JSON-array string under `format="json"`). Per-id resolution errors are isolated; a non-string member returns HTTP 422. **`null` / omitted (or `[]`) is the collection view**: lists the whole kind at `entity_type` — `dataset` (all datasets grouped by datasource) or `datasource` (all datasources); other kinds return HTTP 400. `compact` toggles verbosity; the JSON `result` is a `{"entity_type", "collection": true, "datasources": [...], "warnings": []}` envelope string. Subsumes `datasets_summary` / `list_datasources`. |
-| `entity_type` | str | **Required.** One of `datasource`, `dataset`, `field`, `metric`, `aggregation`, `memory`. Disambiguates the 3-part canonical collision (a name shared by, e.g., a field and an aggregation) and asserts the kind — a mismatch returns HTTP 400. |
-| `compact` | bool | Default `true`. Description-only for field / metric / aggregation / datasource / memory (`compact` never shortens a `help.*` memory; `descriptions_max_chars` still does); a cheap schema **skeleton** (field / metric / aggregation names + relationship targets, zero DB calls) for `dataset`. `false` returns the full render, and a per-dataset skeleton for each visible dataset for `datasource`. |
+| `reference` | str \| array[str] \| null | Canonical id (`mydb.orders.amount`), bare name, relationship path (`orders.customers.region` → resolved to the owning dataset), `memory:<id>`, or `help:<topic>` (a bare topic name with `entity_type="help"`). Normalised via the shared resolver; the normalised id is echoed in the result. **A list is a homogeneous-kind batch**: one `entity_type` for every id; `result` is one block per id in input order (a `## <canonical>` header per block in markdown, a JSON-array string under `format="json"`). Per-id resolution errors are isolated; a non-string member returns HTTP 422. **`null` / omitted (or `[]`) is the collection view**: lists the whole kind at `entity_type` — `dataset` (all datasets grouped by datasource), `datasource` (all datasources) or `help` (every help topic with its id and description); other kinds return HTTP 400. `compact` toggles verbosity; the JSON `result` is a `{"entity_type", "collection": true, "datasources": [...], "warnings": []}` envelope string for `dataset` and `datasource`, and `{"entity_type": "help", "topics": [{"canonical_id", "description"}]}` for `help`. Subsumes `datasets_summary` / `list_datasources`. |
+| `entity_type` | str | **Required.** One of `datasource`, `dataset`, `field`, `metric`, `aggregation`, `memory`, `semantic_model`, `ontology`, `ontology_mapping`, `help`. Disambiguates the 3-part canonical collision (a name shared by, e.g., a field and an aggregation) and asserts the kind — a mismatch returns HTTP 400. |
+| `compact` | bool | Default `true`. Description-only for field / metric / aggregation / datasource / memory (`compact` never shortens a [help topic](mcp.md#help-topics); `descriptions_max_chars` still does); a cheap schema **skeleton** (field / metric / aggregation names + relationship targets, zero DB calls) for `dataset`. `false` returns the full render, and a per-dataset skeleton for each visible dataset for `datasource`. |
 | `format` | str | `"markdown"` (default) or `"json"`. |
 | `num_rows` | int | Sample-data rows for `entity_type="dataset"`. Ignored (with a warning) for other kinds. Default `3`. |
 | `show_sql` | bool | Include generated SQL for `entity_type="dataset"`. Ignored (with a warning) for datasource / memory; a silent no-op for field / metric / aggregation. |
@@ -303,8 +345,9 @@ DELETE /memories/{id}         # Delete a memory (cascade-strips memory:<id> refs
 | `query` | object | Inline SLayer query; its `population` / dimensions / metrics / time dims / filter are walked for canonical entities. |
 | `question` | str | Free-text question. Drives the Tantivy channel and (when available) the embedding channel. |
 | `datasource` | str | Pre-narrows every channel to ids rooted at the named datasource. Unknown name → HTTP 400. |
-| `cypher_filter` | str | Graph pre-filter applied to all three channels. Full openCypher when `advanced_search` is installed (LadybugDB property graph with `Memory` / `Datasource` / `Dataset` / `DatasetField` / `Metric` / `Aggregation` nodes and `MENTIONS` / `CONTAINS` / `RELATIONSHIPS` edges; read-only — mutation clauses rejected). Without the extra, only the naive form `MATCH (n:Label1:Label2…) RETURN n.id AS id` is accepted as a label/kind filter; anything richer returns HTTP 400 with an install hint. |
-| `max_results` | int | Applied **after** RRF fusion and after the `cypher_filter` allowlist. Default `10`. |
+| `kinds` | array[str] | Keep only hits of these kinds: `datasource`, `dataset`, `field`, `metric`, `aggregation`, `semantic_model`, `memory`, `help`. Default: every kind except `help`. A named entity outside the kinds is dropped with a warning; an unknown kind or `[]` returns HTTP 400. |
+| `cypher_filter` | str | Deprecated until 3.0: use `kinds`. Still applied (intersected with `kinds`), with a deprecation warning in `warnings`; never returns help hits. |
+| `max_results` | int | Applied **after** RRF fusion and the `kinds` filter. Default `10`. |
 
 ```bash
 curl -X POST http://localhost:5143/search \

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import itertools
 import warnings
+from pathlib import Path
 from typing import Any
 
 from pydantic import Field
@@ -34,7 +35,7 @@ from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.ingest_report import ConversionReport, ConversionWarning
 from slayer.core import slayer_extension as ext
 from slayer.sql.ossie_dialects import expression_digest, source_digest
-from slayer.sql.ossie_source import ossie_source
+from slayer.sql.ossie_source import ossie_source, source_table, table_identifier
 from slayer.osi.yaml_writer import dump_yaml
 from slayer.core.ossie_expression import OSIExpression
 from slayer.core.ossie_validity import parse_ossie_sql
@@ -42,7 +43,7 @@ from slayer.sql.dialects import dialect_for_ds_type
 from slayer.sql.dialects.base import SqlDialect
 from slayer.storage.document_mapping import same_expression
 from slayer.storage.ossie_render import Admission, OssieRenderer, RenderedDataset, RenderedMetric, admission, slayer_meta
-from slayer.storage.stored_layout import is_split
+from slayer.storage.stored_layout import DATASET_SUFFIX, MODEL_SUFFIX, file_name, iri_of, is_split
 
 OSSIE_VERSION = "0.3.0.dev0"
 
@@ -52,9 +53,39 @@ class OsiExportError(Exception):
 
 
 class OsiExportResult(ConversionReport):
-    """The exported Ossie document, its text and its report."""
+    """The exported Ossie document, its text and its report; a split export's files by name, as written."""
     document: dict[str, Any] = Field(default_factory=dict)
     text: str = ""
+    files: dict[str, str] = Field(default_factory=dict)
+
+
+def split_files(document: dict[str, Any]) -> dict[str, str]:
+    """``document`` as Ossie's multi-file models split it: one model document referencing one dataset document per
+    dataset, in order; file names by the stored file-name rule."""
+    taken: list[str] = []
+    model_file = file_name(str(document.get("name")), suffix=MODEL_SUFFIX, taken=taken)
+    taken.append(model_file)
+    files: dict[str, str] = {}
+    references: list[dict[str, Any]] = []
+    for dataset in document.get("datasets") or []:
+        name = str(dataset.get("name"))
+        file = file_name(name, suffix=DATASET_SUFFIX, taken=taken)
+        taken.append(file)
+        files[file] = dump_yaml({"version": document.get("version"), "dataset": dataset})
+        references.append({"name": name, "iri": iri_of(file)})
+    model = {k: references if k == "datasets" else v for k, v in document.items()}
+    return {model_file: dump_yaml(model), **files}
+
+
+def write_split(files: dict[str, str], *, out: Path) -> None:
+    """Write ``files`` into the folder ``out``; ``OsiExportError`` naming any that exists, writing nothing."""
+    existing = [f for f in files if (out / f).exists()]
+    if existing:
+        raise OsiExportError(f"{out} already holds {', '.join(existing)}; a split export never overwrites a file. "
+                             "Export into an empty folder.")
+    out.mkdir(parents=True, exist_ok=True)
+    for file, text in files.items():
+        (out / file).write_text(text, encoding="utf-8")  # NOSONAR(S8707) — the folder the user names is the feature
 
 
 def _payload_of(entity: dict[str, Any]) -> Any:
@@ -88,8 +119,9 @@ def _source_changes_core(source: ext.SourceStructure, *, core: Any, dialect: Sql
     """Whether a dataset's ``SLAYER`` source structure means anything but its core ``source``."""
     if source.filters or source.source_queries or source.sql or source.query_variables:
         return True
+    core_table = source_table(core, dialect=dialect) if table_identifier(core) is not None else str(core or "")
     return source.sql_table is not None and ossie_source(source.sql_table, dialect=dialect) != ossie_source(
-        str(core or ""), dialect=dialect)
+        core_table, dialect=dialect)
 
 
 def _dataset_changes_core(entity: dict[str, Any], *, dialect: SqlDialect, members: bool = True) -> bool:
@@ -165,14 +197,24 @@ class _Exporter(OssieRenderer):
         """What core holds of loaded dataset ``name`` as the export renders it."""
         if name not in self._admissions:
             self._admissions[name] = admission(
-                self.datasets[name], config=self.config, source=str(self._entities[name].get("source")),
+                self.datasets[name], config=self.config, source=self._entities[name].get("source"),
                 peers=self.datasets, stored=self._entities)
         return self._admissions[name]
 
     def _report_members(self, name: str, entity: dict[str, Any]) -> None:
-        """Report a stored dataset's SLayer-only fields and metrics, which travel in its stored entry."""
+        """Report a stored dataset's SLayer-only fields and metrics, which travel in its stored entry, and each key of
+        its entry over core fields, which Ossie cannot hold."""
         payload = _payload_of(entity)
-        if not isinstance(payload, ext.DatasetPayload) or not (payload.fields or payload.metrics):
+        if not isinstance(payload, ext.DatasetPayload):
+            return
+        core = {str(f.get("name")) for f in entity.get("fields") or []}
+        keys = [("primary key", list(payload.primary_key))] if payload.primary_key else []
+        for kind, key in [*keys, *(("unique key", list(k)) for k in payload.unique_keys)]:
+            if set(key) <= core:
+                self._report(f"The {kind} {key} of {name!r} names fields that are not plain, unfiltered fields; "
+                             f"not exported.", severity="dropped", category="key",
+                             suggestion="Key on plain, unfiltered fields of the dataset.", dataset=name)
+        if not (payload.fields or payload.metrics):
             return
         members = {f.name for f in payload.fields} | {m.name for m in payload.metrics}
         self.notes += [n for n in self._admission(name).notes
@@ -614,7 +656,7 @@ def _member_digest(entity: dict[str, Any]) -> Any:
 
 def exported_dataset(entity: dict[str, Any], *, reader: str) -> dict[str, Any]:
     """A stored dataset entity, its fields and metrics with their ``SLAYER`` entries as an export writes them."""
-    out = _exported_entry(entity, ossie=source_digest(str(entity.get("source")), reader=reader))
+    out = _exported_entry(entity, ossie=source_digest(entity.get("source"), reader=reader))
     for key in ("fields", "metrics"):
         if out.get(key):
             out = {**out, key: [_exported_entry(m, ossie=_member_digest(m)) for m in out[key]]}
@@ -623,15 +665,18 @@ def exported_dataset(entity: dict[str, Any], *, reader: str) -> dict[str, Any]:
 
 def _verbatim_text(documents: list[tuple[str, str, Any]], *, stored: dict[str, SlayerDataset],
                    datasets: list[str] | None, dialect: SqlDialect) -> str | None:
-    """The one stored model's text when the export is that model as written: one flat document none of whose
-    datasets' ``SLAYER`` content changes its core, holding every exported dataset, and no subset asked for."""
+    """The one stored model as written when the export is that model: its text when flat, its resolved document when
+    split; none of its datasets' ``SLAYER`` content changes its core, it holds every exported dataset, and no subset
+    is asked for."""
     if datasets is not None or len(documents) != 1:
         return None
     name, text, data = documents[0]
-    if is_split(parse_document_text(text)) or any(changes_core(d, dialect=dialect) or exported_dataset(d, reader=dialect.sqlglot_name) != d
-                       for d in data["datasets"]):
+    if any(changes_core(d, dialect=dialect) or exported_dataset(d, reader=dialect.sqlglot_name) != d
+           for d in data["datasets"]):
         return None
-    return text if all(d.semantic_model == name for d in stored.values()) else None
+    if not all(d.semantic_model == name for d in stored.values()):
+        return None
+    return dump_yaml(data) if is_split(parse_document_text(text)) else text
 
 
 def _left_out(skipped: list[StoredDocumentLoadError]) -> list[ConversionWarning]:
@@ -646,8 +691,23 @@ def _left_out(skipped: list[StoredDocumentLoadError]) -> list[ConversionWarning]
 
 
 async def export_osi(*, engine: SlayerQueryEngine, datasource: str, datasets: list[str] | None = None,
-                     extensions: bool = True) -> OsiExportResult:
-    """Export ``datasource``'s datasets (or the ``datasets`` subset) as an Ossie document and its report."""
+                     extensions: bool = True, layout: str = "flat", out: Path | None = None) -> OsiExportResult:
+    """Export ``datasource``'s datasets (or the ``datasets`` subset) as an Ossie document and its report; with
+    ``layout="split"``, as a model folder written into ``out`` (YAML, never overwriting a file)."""
+    if layout not in ("flat", "split"):
+        raise OsiExportError(f"layout {layout!r} is not one of flat, split")
+    if layout == "split" and out is None:
+        raise OsiExportError("A split export needs the folder to write into (out).")
+    result = await _export_flat(engine=engine, datasource=datasource, datasets=datasets, extensions=extensions)
+    if layout == "split":
+        assert out is not None
+        result.files = split_files(result.document)
+        write_split(result.files, out=Path(out))
+    return result
+
+
+async def _export_flat(*, engine: SlayerQueryEngine, datasource: str, datasets: list[str] | None,
+                       extensions: bool) -> OsiExportResult:
     storage = engine.storage
     config = await storage.get_datasource(datasource)
     if config is None:

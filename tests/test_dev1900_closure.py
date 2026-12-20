@@ -181,7 +181,7 @@ class TestModelsByName:
         NOT replace the source — the source is inserted first and wins."""
         by = {m.name: m for m in dev1900_datasets()}
         source_orders = by["orders"]
-        shadow_orders = SlayerDataset(name="orders", data_source="test", sql_table="orders")
+        shadow_orders = SlayerDataset(name="orders", data_source="test", source="orders")
         assert shadow_orders is not source_orders
         bundle = ResolvedSourceBundle(
             dialect="postgres",

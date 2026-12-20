@@ -58,15 +58,15 @@ async def storage_rich() -> AsyncIterator[StorageBackend]:
         ))
         await s.save_dataset(SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="warehouse",
             description="Orders table desc.",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="amount_paid", datatype=DataType.FLOAT,
                        description="amount_paid column desc."),
                 DatasetField(name="status", datatype=DataType.STRING),  # no description
-            ],
+            ], primary_key=['id'],
             metrics=[
                 DatasetMetric(
                     name="revenue",
@@ -98,7 +98,7 @@ def test_rendered_entity_has_description_field() -> None:
 def test_render_datasource_pair_propagates_description() -> None:
     pair = render_datasource_pair(
         name="warehouse",
-        datasets=[SlayerDataset(name="orders", sql_table="t", data_source="warehouse")],
+        datasets=[SlayerDataset(name="orders", source="t", data_source="warehouse")],
     )
     # render_datasource_pair does not take an explicit description arg,
     # so this test pins the helper's behaviour: it must surface the

@@ -60,23 +60,23 @@ _ORDERS_ROWS = [
 
 def _stores() -> SlayerDataset:
     return SlayerDataset(
-        name="stores", data_source="test", sql_table="stores",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name="name", datatype=DataType.STRING)],
+        name="stores", data_source="test", source="stores",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER), DatasetField(name="name", datatype=DataType.STRING)], primary_key=['id'],
     )
 
 
 def _customers() -> SlayerDataset:
     return SlayerDataset(
-        name="customers", data_source="test", sql_table="customers",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name="name", datatype=DataType.STRING)],
+        name="customers", data_source="test", source="customers",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER), DatasetField(name="name", datatype=DataType.STRING)], primary_key=['id'],
     )
 
 
 def _orders() -> SlayerDataset:
     return SlayerDataset(
-        name="orders", data_source="test", sql_table="orders", default_time_dimension="ordered_at",
+        name="orders", data_source="test", source="orders", default_time_dimension="ordered_at",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="store_id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="status", datatype=DataType.STRING),
@@ -88,7 +88,7 @@ def _orders() -> SlayerDataset:
                 name="size_label", datatype=DataType.STRING,
                 expression="CASE WHEN order_total >= 50 THEN 'a-big' ELSE 'b-small' END",
             ),
-        ],
+        ], primary_key=['id'],
         relationships=[
             DatasetRelationship(to="stores", from_columns=["store_id"], to_columns=["id"]),
             DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"]),

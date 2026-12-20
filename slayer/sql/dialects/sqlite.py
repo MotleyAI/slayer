@@ -24,6 +24,7 @@ from sqlglot.expressions.core import Expr, Expression
 
 from slayer.core.enums import DataType, DatePart, TEMPORAL_DATATYPES, TimeGranularity, TypeKind
 from slayer.core.granularity import bucket_type
+from slayer.core.keys import NULL_SAFE_COMPARISON_OPS
 from slayer.core.json_path import JsonPath
 from slayer.core.like_pattern import LikePattern, LikeWildcard, parse_like
 from slayer.core.regex_pattern import RegexGroupRef, RegexPattern, RegexReplacement, parse_replacement
@@ -31,6 +32,10 @@ from slayer.core.time_points import parse_temporal_value, parse_time_of_day
 from slayer.core.time_zones import from_zone
 from slayer.sql.dialects.base import (
     COMPARISON_NODES,
+    DecimalAggregateName,
+    DecimalArithmeticOp,
+    DecimalComparisonOp,
+    DecimalScalarName,
     FALSE_WORDS,
     INTEGER_TEXT_PATTERN,
     NARROW_INTEGER_BOUNDS,
@@ -72,6 +77,16 @@ from slayer.sql.dialects.reflection import (
     time_of_day_type,
 )
 from slayer.sql.dialects.connection import file_database_url
+from slayer.sql.dialects.sqlite_decimals import (
+    DECIMAL_AGGREGATES,
+    DECIMAL_COLLATION,
+    DECIMAL_FUNCTIONS,
+    DECIMAL_WINDOW_AGGREGATES,
+    cast_decimal,
+    decimal_of,
+    decimal_text,
+    register_decimal_functions,
+)
 
 if TYPE_CHECKING:
     from slayer.core.models import DatasourceConfig
@@ -567,6 +582,15 @@ def _slayer_try_integer(value, low, high):
     return number if number is not None and low <= number <= high else None
 
 
+def _slayer_try_number(value, low, high, _number):
+    """``TRY_CAST`` of a number to an integer type in ``[low, high]``: a ``Decimal``'s text read exactly, then as
+    ``_slayer_try_integer``."""
+    if isinstance(value, str):
+        exact = decimal_of(value)
+        value = None if exact is None else int(exact.to_integral_value(rounding=ROUND_HALF_UP))
+    return _slayer_try_integer(value, low, high)
+
+
 def _half_away(exact: Decimal, digits: int) -> Decimal:
     """``exact`` rounded to ``digits`` fractional digits, ties away from zero, at any magnitude."""
     exponent = -digits
@@ -578,6 +602,8 @@ def _half_away(exact: Decimal, digits: int) -> Decimal:
 
 def _round(x, digits):
     """``round(x, digits)``, ties away from zero; a negative ``digits`` rounds left of the decimal point."""
+    if isinstance(x, float) and math.isinf(x) and digits is not None:
+        return x
     exact = _exact(x) if isinstance(x, (int, float)) else None
     if exact is None or digits is None:
         return None
@@ -600,17 +626,6 @@ def _trunc_digits(x, digits):
 def _sqlite_number(value: Decimal, *, integer: bool):
     """``value`` as SQLite stores it: an INTEGER when wanted and in range, else a REAL."""
     return int(value) if integer and _INT64_MIN <= value <= _INT64_MAX else float(value)
-
-
-def _slayer_cast_decimal(value, precision, scale):
-    """A cast to ``DECIMAL(precision, scale)``: rounded half away from zero; NULL for other text or overflow."""
-    exact = _exact(value)
-    if exact is None:
-        return None
-    rounded = _half_away(exact, scale)
-    if rounded and rounded.adjusted() >= precision - scale:
-        return None
-    return _sqlite_number(rounded, integer=scale == 0)
 
 
 def _try_boolean(text: str):
@@ -641,6 +656,8 @@ def _slayer_try_cast(text, target):
         return _slayer_try_integer(text, _INT64_MIN, _INT64_MAX)
     if kind.kind is TypeKind.DOUBLE:
         return _try_double(text)
+    if kind is DataType.DECIMAL:
+        return decimal_text(decimal_of(text))
     if kind is DataType.BOOLEAN:
         return _try_boolean(text)
     if kind in TEMPORAL_DATATYPES:
@@ -779,7 +796,8 @@ _SCALAR_UDFS: tuple[tuple[str, int, Callable[..., Any], bool], ...] = (
     (CONVERT_TZ_FUNCTION, 3, _slayer_convert_tz, True),
     ("slayer_try_cast", 2, _slayer_try_cast, False),
     ("slayer_try_cast", 3, _slayer_try_integer, False),
-    ("slayer_cast_decimal", 3, _slayer_cast_decimal, True),
+    ("slayer_try_cast", 4, _slayer_try_number, False),
+    ("slayer_cast_decimal", 3, cast_decimal, True),
     ("slayer_round", 2, _round, True),
     ("slayer_trunc", 2, _trunc_digits, True),
 )
@@ -800,8 +818,19 @@ _AGGREGATE_UDFS: tuple[tuple[str, int, type], ...] = (
     ("covar_pop", 2, _CovarPopAgg),
 )
 
+#: The registered function of each ``Decimal`` arithmetic operator.
+_DECIMAL_ARITHMETIC = {"+": "slayer_dec_add", "-": "slayer_dec_sub", "*": "slayer_dec_mul", "%": "slayer_dec_mod"}
+#: Each comparison of ``slayer_dec_cmp``'s sign with 0.
+_COMPARISONS: dict[str, Callable[[Expression], Expression]] = {
+    "=": lambda s: exp.EQ(this=s, expression=lit(0)), "==": lambda s: exp.EQ(this=s, expression=lit(0)),
+    "!=": lambda s: exp.NEQ(this=s, expression=lit(0)), "<>": lambda s: exp.NEQ(this=s, expression=lit(0)),
+    "<": lambda s: exp.LT(this=s, expression=lit(0)), "<=": lambda s: exp.LTE(this=s, expression=lit(0)),
+    ">": lambda s: exp.GT(this=s, expression=lit(0)), ">=": lambda s: exp.GTE(this=s, expression=lit(0)),
+}
+
 SLAYER_REGISTERED_FUNCTIONS: frozenset[str] = frozenset(
-    name for name, *_ in (*_SCALAR_UDFS, *_AGGREGATE_UDFS)
+    name for name, *_ in (*_SCALAR_UDFS, *_AGGREGATE_UDFS, *DECIMAL_FUNCTIONS, *DECIMAL_WINDOW_AGGREGATES,
+                          *DECIMAL_AGGREGATES)
 )
 
 
@@ -817,6 +846,7 @@ def register_sqlite_udfs(dbapi_connection) -> None:
             dbapi_connection.create_window_function(name, narg, cls)  # also usable under OVER
         else:
             dbapi_connection.create_aggregate(name, narg, cls)
+    register_decimal_functions(dbapi_connection)
 
 
 def _like_source(pattern: LikePattern) -> str:
@@ -1028,6 +1058,7 @@ class SqliteDialect(SqlDialect):
     regex_flavour: ClassVar[Optional[RegexFlavour]] = PYTHON
     json_db_types: ClassVar[frozenset[str]] = frozenset()
     library_functions: ClassVar[frozenset[str]] = PORTABLE_LIBRARY
+    extremum_propagates_null: ClassVar[bool] = True
 
     def build_text_call(self, fn: TextFn, args: tuple[Expression, ...]) -> Expression:
         """SQLite lacks the padding, reversing, repeating and separator functions: registered ones stand in."""
@@ -1058,11 +1089,14 @@ class SqliteDialect(SqlDialect):
     def truncate(self, value: Expression) -> Expression:
         return anon("slayer_trunc", value)
 
-    def build_round(self, value: Expression, digits: Expression) -> Optional[Expression]:
-        """``ROUND`` ignores a negative digits argument: a registered one stands in unless the digits are known
-        non-negative."""
+    def build_round(
+        self, value: Expression, digits: Expression, *, floating: bool, integer: bool = False,
+    ) -> Optional[Expression]:
+        """``ROUND`` ignores a negative digits argument and rounds a REAL just below a tie up: a registered one stands
+        in unless the digits are known non-negative and the value is exact."""
         known = literal_int(digits)
-        return None if known is not None and known >= 0 else anon("slayer_round", value, digits)
+        native = not floating and known is not None and known >= 0
+        return None if native else anon("slayer_round", value, digits)
 
     def build_trunc(self, value: Expression, digits: Expression, *, integer: bool) -> Expression:  # NOSONAR(S1172) — hook signature
         return anon("slayer_trunc", value, digits)
@@ -1070,9 +1104,9 @@ class SqliteDialect(SqlDialect):
     def build_regexp_count(self, value: Expression, pattern: RegexPattern, case_insensitive: bool) -> Expression:
         return anon("slayer_regexp_count", value, self.regex_text(pattern), lit("i" if case_insensitive else ""))
 
-    def build_extremum(self, fn: ExtremumFn, args: tuple[Expression, ...]) -> Expression:
-        """Scalar ``MAX`` / ``MIN`` propagate NULL: each term coalesces to a present argument."""
-        return self.coalesced_extremum(fn, args, spelling="min_max")
+    def extremum_call(self, fn: ExtremumFn, args: tuple[Expression, ...]) -> Expression:
+        """Scalar ``MAX`` / ``MIN``."""
+        return anon("MAX" if fn == "greatest" else "MIN", *args)
 
     def build_modulo(self, left: Expression, right: Expression, integer: bool) -> Expression:
         """``%`` truncates real operands to integers first; non-integers use ``fmod``."""
@@ -1191,6 +1225,62 @@ class SqliteDialect(SqlDialect):
         """Converts as ``TRY_CAST`` does: there is no fixed-point type here."""
         return anon("slayer_cast_decimal", value, lit(precision), lit(scale))
 
+    # A ``Decimal`` is decimal text carrying the ``SLAYER_DECIMAL`` collation, computed by registered functions.
+    def read_decimal(self, column: Expression) -> Expression:
+        """Canonical decimal text, NULL for text that is not a number."""
+        return self.carry_decimal(anon("slayer_dec", column))
+
+    def carry_decimal(self, value: Expression) -> Expression:
+        if isinstance(value, exp.Collate):
+            return value
+        return exp.Collate(this=value, expression=exp.Var(this=DECIMAL_COLLATION))
+
+    def decimal_as_float(self, value: Expression) -> Expression:
+        """A bare number literal is a REAL already."""
+        if isinstance(value, exp.Literal) and not value.is_string:
+            return value
+        return exp.Cast(this=value, to=exp.DataType.build("REAL"))
+
+    def exact_decimal_literal(self, literal: Expression, value: Decimal) -> Expression:
+        return lit(format(value, "f"))
+
+    def build_decimal_arithmetic(self, op: DecimalArithmeticOp, operands: Sequence[Expression]) -> Optional[Expression]:
+        if len(operands) == 1:
+            return anon("slayer_dec_neg", operands[0]) if op == "-" else operands[0]
+        result = operands[0]
+        for operand in operands[1:]:
+            result = anon(_DECIMAL_ARITHMETIC[op], result, operand)
+        return result
+
+    def build_decimal_comparison(
+        self, op: DecimalComparisonOp, left: Expression, right: Expression,
+    ) -> Optional[Expression]:
+        if op in NULL_SAFE_COMPARISON_OPS:
+            distinct = int(op == "is distinct from")
+            return exp.EQ(this=anon("slayer_dec_distinct", left, right), expression=lit(distinct))
+        return _COMPARISONS[op](anon("slayer_dec_cmp", left, right))
+
+    def build_decimal_scalar(self, name: DecimalScalarName, args: Sequence[Expression]) -> Optional[Expression]:
+        if name in ("round", "trunc"):
+            return anon(f"slayer_dec_{name}", args[0], args[1] if len(args) > 1 else lit(0))
+        if name == "mod":
+            return anon("slayer_dec_mod", *args)
+        return anon(f"slayer_dec_{'ceil' if name == 'ceiling' else name}", args[0])
+
+    def build_decimal_aggregate(self, name: DecimalAggregateName, value: Expression) -> Optional[Expression]:
+        return anon(f"slayer_dec_{name}", value) if name in ("sum", "min", "max") else None
+
+    def build_decimal_quotient(
+        self, dividend: Expression, divisor: Expression, *, digits: int, truncate: bool,
+    ) -> Expression:
+        return anon("slayer_dec_quotient", dividend, divisor, lit(digits), lit(int(truncate)))
+
+    def decimal_cells(self, rows: list[dict[str, Any]], *, columns: Sequence[str]) -> list[dict[str, Any]]:
+        """Each ``Decimal`` cell's text (or a number numeric affinity stored) as a decimal value."""
+        if not columns:
+            return rows
+        return [{**row, **{c: decimal_of(row[c]) for c in columns if c in row}} for row in rows]
+
     def declared_cast_type(self, dt: Optional[DataType]) -> Optional[DataType]:
         """No DATE / TIMESTAMP cast: under numeric affinity it collapses a text date to its year."""
         if dt in TEMPORAL_DATATYPES:
@@ -1203,8 +1293,11 @@ class SqliteDialect(SqlDialect):
         ])
 
     def build_integer_try_cast(self, value: Expression, to: exp.DataType, *, source: Optional[DataType]) -> Expression:
-        """Every integer is 64-bit here: a narrower type's range is checked; a number is read as itself."""
+        """Every integer is 64-bit here: a narrower type's range is checked; a number (a ``Decimal``'s text
+        included) is read as itself."""
         low, high = NARROW_INTEGER_BOUNDS.get(to.this, (_INT64_MIN, _INT64_MAX))
+        if source is DataType.FLOAT:
+            return anon("slayer_try_cast", value, lit(low), lit(high), lit(1))
         return anon("slayer_try_cast", as_text(value) if source is None else value, lit(low), lit(high))
 
     def build_null_safe_eq(
@@ -1350,8 +1443,11 @@ class SqliteDialect(SqlDialect):
     def build_percentile_disc(
         self, *, p: Expression, col_expr: Expression, input_type: Optional[DataType],
     ) -> Expression:
-        """SQLite: ``percentile_disc(value, p)`` — registered UDF; a literal ``p`` passed as text, every digit kept."""
+        """SQLite: ``percentile_disc(value, p)`` — registered UDF (a ``Decimal``'s orders by value); a literal ``p``
+        passed as text, every digit kept."""
         exact = exp.Literal.string(p.this) if isinstance(p, exp.Literal) and p.is_number else p.copy()
+        if input_type is DataType.DECIMAL:
+            return anon("slayer_dec_percentile_disc", col_expr.copy(), exact)
         return exp.PercentileDisc(this=col_expr.copy(), expression=exact)
 
     def rewrite_parsed_ast(self, tree: Expression) -> Expression:

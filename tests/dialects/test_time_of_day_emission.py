@@ -61,14 +61,10 @@ class TestTier1:
             dimensions=["shifts.starts_at"],
             metrics=[m("min(shifts.ends_at)", "lo"), m("max(shifts.ends_at)", "hi"),
                      m("count_distinct(shifts.ends_at)", "n"), m("first(shifts.ends_at, shifts.created_at)", "f")],
-            filter=["shifts.starts_at >= '09:00'", "shifts.ends_at BETWEEN TIME '12:00' AND CURRENT_TIME",
+            filters=["shifts.starts_at >= '09:00'", "shifts.ends_at BETWEEN TIME '12:00' AND CURRENT_TIME",
                     "shifts.starts_at IN ('09:30', '17:00')", "shifts.ends_at IS DISTINCT FROM TIME '17:00'"],
             order=[{"field": "shifts.starts_at", "direction": "desc"}],
         ), dialect=dialect)
-
-    async def test_the_literal_keeps_its_microseconds(self, dialect: str) -> None:
-        sql = await emit(q(dimensions=[d("TIME '10:30:00.123456'")]), dialect=dialect)
-        assert "10:30:00.123456" in sql, sql
 
     async def test_under_a_zone_the_clock_is_a_literal(self, dialect: str) -> None:
         sql = await emit(q(time_zone=NY, dimensions=[d("current_time()", "ct"), d("now()", "nw")]), dialect=dialect,
@@ -81,6 +77,12 @@ class TestTier1:
         zoned = await emit(q(dimensions=["shifts.starts_at"], time_zone=NY), dialect=dialect,
                            datasource_fields={"time_zone": "UTC"})
         assert zoned == plain
+
+
+@pytest.mark.parametrize("dialect", [x for x in TIER1 if x != "presto"])  # Presto holds milliseconds
+async def test_the_literal_keeps_its_microseconds(dialect: str) -> None:
+    sql = await emit(q(dimensions=[d("TIME '10:30:00.123456'")]), dialect=dialect)
+    assert "10:30:00.123456" in sql, sql
 
 
 class TestSqliteText:

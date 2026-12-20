@@ -294,9 +294,9 @@ Saving a dataset, saving a document dataset's SLayer extensions, and saving a da
 
 ### Requirement: Enforced keys name declared keys of a table-backed dataset
 Saving a dataset SHALL refuse an `enforced_keys` entry that is not one of its declared key
-sets (its primary key, or a unique field), one naming a field that is not a base column,
+sets (its primary key, or one of its unique keys, of one field or several), one naming a field that is not a base column,
 and any `enforced_keys` on a dataset backed by `sql` or a backing query. A save that changes
-a dataset's `sql_table`, `sql`, backing query or datasource SHALL drop its `enforced_keys`;
+a dataset's `source`, backing query or datasource SHALL drop its `enforced_keys`;
 one that makes a field an enforced key names no longer a base column, or a different one,
 SHALL drop that key.
 
@@ -305,13 +305,17 @@ SHALL drop that key.
   is not unique
 - **THEN** the save fails naming the entry
 
+#### Scenario: A composite unique key may be enforced
+- **WHEN** a table-backed dataset with `unique_keys: [[first_name, last_name]]` is saved with `enforced_keys: [[first_name, last_name]]`
+- **THEN** the save succeeds and a relationship onto both fields is trusted
+
 #### Scenario: A query-backed dataset cannot carry enforced keys
-- **WHEN** a dataset backed by `sql` is saved with an enforced key
+- **WHEN** a dataset whose `source` is a query is saved with an enforced key
 - **THEN** the save fails
 
 #### Scenario: Repointing drops enforced keys
-- **WHEN** a dataset recording `[customer_id]` as enforced is saved with a different
-  `sql_table`
+- **WHEN** a dataset recording `[customer_id]` as enforced is saved with a `source` naming
+  another table
 - **THEN** the stored dataset has no enforced keys
 
 #### Scenario: An enforced key on a computed field is refused
@@ -323,17 +327,6 @@ SHALL drop that key.
 - **WHEN** a dataset recording `[customer_id]` as enforced is saved with field `customer_id`
   reading another column, or a computed expression
 - **THEN** the stored dataset no longer records `[customer_id]` as enforced
-
-### Requirement: Dataset query variables do not use the reserved prefix
-Saving a dataset whose query variables, declared in `query_variables` or referenced in its SQL as `{name}`, include a name that starts with `__slayer_` SHALL fail with a message naming the variable, as a saved name with that prefix does. The check SHALL run in the save path only. A stored dataset with such a variable SHALL still load.
-
-#### Scenario: A reserved variable name
-- **WHEN** a dataset with the SQL `SELECT * FROM orders WHERE status <> '{__slayer_w0}'` and the query variable `__slayer_w0` is saved
-- **THEN** the save fails with a message naming `__slayer_w0`, and the same dataset with the variable `x` saves
-
-#### Scenario: A stored dataset with a reserved variable still loads
-- **WHEN** the storage already holds a dataset with the query variable `__slayer_w0`
-- **THEN** the dataset loads, and the storage lists it with its other datasets
 
 ### Requirement: A custom aggregation named like a built-in warns
 Saving a dataset with a custom aggregation whose name equals a built-in aggregation's name compared without case, but not exactly, SHALL succeed and SHALL return a warning naming the dataset, the aggregation and the built-in, saying that every surface runs the built-in under that name. An aggregation with exactly a built-in's name SHALL get no such warning. An aggregation named `count` in another case SHALL get this warning and the GraphQL name warning for the reserved name `count`.
@@ -364,3 +357,17 @@ An engine SHALL hold a list of save-warning providers, empty by default. After a
 #### Scenario: A provider that raises
 - **WHEN** a provider that raises and a provider that returns one warning are registered, and a dataset is saved
 - **THEN** the dataset is stored, the save returns the second provider's warning, and the server log has the first provider's error
+
+### Requirement: A query-backed dataset's keys come from its backing query
+Saving a dataset backed by a backing query SHALL refuse a `primary_key` or `unique_keys` entry that is not one of
+the keys its backing query determines, naming the entry. The stored dataset SHALL carry the keys its backing query
+determines.
+
+#### Scenario: A key the backing query does not determine is refused
+- **WHEN** a dataset backed by a query grouped by `status` is saved with `primary_key: [amount_sum]`
+- **THEN** the save fails naming `[amount_sum]`
+
+#### Scenario: A key the backing query determines is kept
+- **WHEN** a dataset backed by a query grouped by `status` is saved with `primary_key: [status]`, or is loaded and
+  saved again
+- **THEN** the save succeeds and the stored dataset carries the keys its backing query determines

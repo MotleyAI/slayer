@@ -59,28 +59,28 @@ def _jaffle(*, configured: bool) -> list[SlayerDataset]:
         relationships.append(DatasetRelationship(to="stores", from_columns=["store_id"], to_columns=["id"],
                                                  join_type=JoinType.LEFT))
     orders = SlayerDataset(
-        name="orders", data_source="jaffle", sql_table="orders",
+        name="orders", data_source="jaffle", source="orders",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="store_id", datatype=DataType.INTEGER),
             DatasetField(name="revenue", datatype=DataType.FLOAT),
             DatasetField(name="status", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
         metrics=[DatasetMetric(name="aov", expression="sum(revenue) / count(*)", datatype=DataType.FLOAT)],
         relationships=relationships,
     )
     customers = SlayerDataset(
-        name="customers", data_source="jaffle", sql_table="customers",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name="region", datatype=DataType.STRING)],
+        name="customers", data_source="jaffle", source="customers",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER), DatasetField(name="region", datatype=DataType.STRING)], primary_key=['id'],
     )
     stores = SlayerDataset(
-        name="stores", data_source="jaffle", sql_table="stores",
+        name="stores", data_source="jaffle", source="stores",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING),
             DatasetField(name="tax_rate", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
     return [orders, customers, stores]
 
@@ -102,7 +102,7 @@ def _emitted(query: dict[str, Any]) -> list[str]:
     """Every expression text of a native query a statement lowers to."""
     return [*(_text(d, "field") for d in query.get("dimensions", [])),
             *(_text(m, "metric") for m in query.get("metrics", [])),
-            *query.get("filter", []), *(_text(o, "field") for o in query.get("order", []))]
+            *query.get("filters", []), *(_text(o, "field") for o in query.get("order", []))]
 
 
 def _joined_having(predicate: str) -> str:
@@ -170,7 +170,7 @@ class TestMemoryTokens:
     async def test_query_entities(self, make_store: StoreFactory) -> None:  # noqa: F811
         storage = await make_store()
         query = SlayerQuery.model_validate({
-            "population": "orders", "filter": ["max(orders.price) > 1"],
+            "population": "orders", "filters": ["max(orders.price) > 1"],
             "metrics": ["sum(orders.amount) / count(orders.*)", "count(customers.*)", "sum(customers.regions.population)"],
         })
         resolved = await extract_entities_from_query(query, storage=storage)

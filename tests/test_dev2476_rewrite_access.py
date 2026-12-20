@@ -28,7 +28,7 @@ from tests._dev2476_fixtures import (
 N = metric("count(Flight.*)", "n")
 BY_CARRIER = concept_query(dimensions=[dim("Flight.operated_by.name", "name")], metrics=[N])
 HIDDEN = ("AIRCRAFT", "serial_nr", "nr_seats")
-CONCEPTS = [c["concept"] for c in load(example("flights.ontology.yaml"))["ontology"]]
+CONCEPTS = [c["name"] for c in load(example("flights.ontology.yaml"))["concepts"]]
 
 
 # --------------------------------------------------------------------------- #

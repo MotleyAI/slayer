@@ -2,9 +2,10 @@
 
 SLayer ships a `search` tool that lets agents find both **memories** and
 **entities** (datasources, datasets, fields, named metrics, custom
-aggregations) using up to three parallel retrieval channels merged by
+aggregations, semantic models) using up to three parallel retrieval channels merged by
 Reciprocal Rank Fusion. It is the **only** retrieval surface — there is
-no separate recall tool.
+no separate recall tool. On request it also searches the
+[help topics](#help-topics).
 
 !!! tip "`search` vs `inspect`"
     `search` is the *fusion / ranking* surface — use it to discover entities
@@ -12,7 +13,7 @@ no separate recall tool.
     you already know the exact entity and just want its definition, use the
     [`inspect`](../reference/mcp.md) tool instead: `inspect(reference,
     entity_type)` returns the rendered detail for **exactly one** entity —
-    no ranking, no `cypher_filter`, and no bundled memories.
+    no ranking, no kind filter, and no bundled memories.
 
 A third channel (dense embeddings via litellm) is gated behind the
 optional `advanced_search` extra. When the extra is not installed or
@@ -84,13 +85,23 @@ A fresh tantivy in-memory index is built per call covering:
   its `description` / `label` / `format` / `allowed_aggregations`);
 - one doc per named `DatasetMetric` (expression + description + label);
 - one doc per custom `Aggregation` (expression + params + description);
-- one doc per memory (learning text + canonical entity tags).
+- one doc per [semantic model](semantic-models.md);
+- one doc per memory (learning text + canonical entity tags);
+- one doc per help topic (description + body), only when `kinds` includes `help`.
 
-The index uses tantivy's `en_stem` analyzer (Porter stemmer + default
-tokenizer that splits on `_` and `.`), so a search for `"shipped"`
-matches docs containing `"shipping"`, and `"customer"` matches
-`customer_id`. An exact-match `canonical` field also lets agents paste
-a literal canonical string and get the doc back.
+An entity's `ai_context` is part of its doc on labelled lines (`Instructions`, `Synonyms`, `Examples`, or one
+`AI context` line for the string form); a relationship's lines are part of its declaring dataset's doc. Synonyms are
+also indexed in a field of their own, searched with the text and weighted above it, so an entity whose synonym matches
+the question ranks above one that only mentions the word.
+
+The analyzer lower-cases, splits on `_` and `.`, drops English stop words
+(tantivy's English list) and applies the Porter stemmer, to the indexed
+text, the synonyms and the question alike. A search for `"shipped"`
+matches docs containing `"shipping"`, `"customer"` matches
+`customer_id`, and words such as `in`, `a` or `the` match nothing, so a
+question made only of stop words gets no full-text hit. An exact-match
+`canonical` field also lets agents paste a literal canonical string and
+get the doc back.
 
 Activated when `question` is supplied.
 
@@ -117,6 +128,7 @@ continues via channels 1 and 2.
 embedding model, in `<provider>/<model-name>` litellm format. Defaults
 to `openai/text-embedding-3-small`. Provider credentials
 (`OPENAI_API_KEY`, `AZURE_API_KEY`, etc.) are read by litellm itself.
+See [Search configuration](../configuration/search.md).
 
 **Refresh.** Embedding rows are refreshed inline on the same write-side
 edges as `DatasetField.sampled`:
@@ -146,28 +158,31 @@ written, and a warning is appended to the surfaced response (or to
 
 ### Reciprocal Rank Fusion
 
-Memory rankings from every active channel are fused via RRF (`k = 60`):
+Each channel's rankings are fused via RRF (`k = 60`):
 
 ```text
 score(d) = Σ_r 1 / (k + rank_r(d))
 ```
 
-Entity rankings from channels 1, 2, and 3 are RRF-fused the same way.
-Channel 1's entity ranking is the user-supplied canonical refs in
-supplied order; channels 2 and 3 contribute fuzzy hits.
+By default each channel ranks memories and entities in **one list**:
+channels 2 and 3 score every kind in force together, channel 1's BM25
+scores memories, and the canonical refs named in `entities` / `query`
+form their own ranking in the order given. A memory and an entity
+therefore take their places by score; no kind gets a place for being a
+kind.
+
+The earlier method, in which each channel ranks memories and entities in
+two lists that fusion interleaves, is selectable with
+`SLAYER_SEARCH_FUSION=per_kind` (see
+[Search configuration](../configuration/search.md)). The method is fixed
+when the search service is built; it is not a parameter of a call.
 
 ### Ranking stability
 
-Each channel produces a **full per-kind ranking** — channel 2 runs as
-two kind-filtered tantivy queries (one over memory docs only, one over
-entity docs only), and channel 3 partitions the embedding corpus by
-`entity_kind` and ranks each side independently. The per-kind rankings
-are RRF-fused into a single flat list before the `max_results` cap is
-applied. Because the fusion is deterministic, the relative order of any
-subset of the flat list is stable with respect to the corpus and
-question — changing only `max_results` never reorders existing entries
-nor causes an entry to appear or disappear unless the cap boundary
-moves past it.
+The fused rankings form a single flat list before the `max_results` cap
+is applied, and ties break the same way on every run. Under either
+method, changing only `max_results` never reorders hits: the result for
+a smaller cap is a prefix of the result for a larger one.
 
 ## Tool surface
 
@@ -178,17 +193,58 @@ search(
     question: Optional[str] = None,
     datasource: Optional[str] = None,
     max_results: int = 10,
-    cypher_filter: Optional[str] = None,
+    kinds: Optional[List[str]] = None,
+    cypher_filter: Optional[str] = None,  # deprecated until 3.0: use kinds
     compact: bool = True,
 ) -> SearchResponse
 ```
 
 | Surface | How to call |
 |---|---|
-| MCP | `search(entities=[...], question="...")` tool |
+| MCP | `search(entities=[...], question="...", kinds=[...])` tool |
 | REST | `POST /search` with `SearchRequest` body |
-| CLI  | `slayer search "..." --entity <e> [--format json] [--verbose]` |
-| Python client | `await client.search(entities=[...], question="...")` |
+| CLI  | `slayer search "..." --entity <e> [--kind <k>] [--format json] [--verbose]` |
+| Python client | `await client.search(entities=[...], question="...", kinds=[...])` |
+
+### `kinds` filter
+
+`kinds` keeps only the hits of the listed kinds: any of `datasource`,
+`dataset`, `field`, `metric`, `aggregation`, `semantic_model`, `memory`
+and `help` (CLI: repeatable `--kind`). Unset, it is every kind except
+`help`.
+
+- The filter applies before the `max_results` cap, so
+  `kinds=["field"], max_results=3` returns three field hits.
+- An entity named in `entities` or `query` whose kind is outside `kinds`
+  is dropped with a warning naming it and `kinds`.
+- An unknown kind or an empty list is refused with an error listing the
+  valid kinds.
+
+```json
+{"question": "which city does a customer live in", "kinds": ["field"], "max_results": 3}
+```
+
+### Help topics
+
+SLayer's [help topics](../reference/mcp.md#help-topics) are searched only
+when `kinds` includes `help`:
+
+```json
+{"question": "running total from the start", "kinds": ["help"]}
+```
+
+Each topic's description and body are searched by `question` in the
+full-text channel, and in the embedding channel when one is configured
+(topic vectors are cached per machine, never in the store; see
+[Search configuration](../configuration/search.md#help-embeddings-cache)).
+A help hit has `kind="help"`, `id="help:<topic>"` and the topic's
+one-line `description`; under `compact=False` its `text` is its best
+section's text (see [Sections](#sections)).
+Help topics belong to no datasource, so a `datasource` filter excludes
+them, with a warning when `kinds` names `help`. With `kinds` unset, a
+topic named in `entities` (`entities=["help:time"]`) returns the
+memories linked to it but not the topic itself, with a warning naming
+`kinds`. To list every topic, call `inspect(entity_type="help")`.
 
 ### `compact=True` default (0.7.3)
 
@@ -202,8 +258,9 @@ symmetric across hit kinds:
   is empty (`""`). `query` is preserved for example-query memories.
 - **Entity hits** (datasource / dataset / field / metric / aggregation)
   — `SearchHit.description` holds the entity's structured
-  `description` field (`None` when the entity has none). `SearchHit.text`
-  is empty.
+  `description` field (`None` when the entity has none), and
+  `SearchHit.instructions` its `ai_context` instructions (in both modes).
+  `SearchHit.text` is empty.
 - `matched_entities` is identical across modes.
 
 Pass `compact=False` (CLI: `--verbose`) to restore the full per-hit
@@ -249,7 +306,15 @@ already enforces. Datasource names cannot contain `.` (rejected
 by `DatasourceConfig.name` + `SlayerDataset.data_source` validators), so the
 prefix match is unambiguous.
 
-### `cypher_filter` graph pre-filter
+### `cypher_filter` graph pre-filter (deprecated)
+
+!!! warning "Deprecated until 3.0"
+    Use [`kinds`](#kinds-filter) instead. `cypher_filter` keeps working,
+    and every search carrying it reports a `deprecated_input` warning naming
+    `kinds` (the CLI prints one `Deprecated: …` line on stderr). Given
+    together with `kinds`, both filters apply. The graph holds no help
+    topic, so a search carrying `cypher_filter` returns no help hit, with a
+    warning when `kinds` names `help` or `entities` names a help topic.
 
 All four surfaces accept an optional `cypher_filter: Optional[str] = None`
 argument. When set, an openCypher `MATCH … RETURN … AS id` query is run
@@ -337,20 +402,21 @@ RETURN c.id AS id
 | set | set | All eligible channels run. Memories and entities are RRF-fused across all active channels. Channel 3 is skipped with a warning when the `advanced_search` extra is missing. |
 | set | unset/empty | Channel 1 only. Memory hits ranked by entity-tag overlap; entity hits = the named refs themselves. |
 | unset/empty | set | Channels 2 and 3 (when eligible). Memories and entities RRF-fused. |
-| unset/empty | unset/empty | Recency fallback: newest memories (any kind) capped at `max_results`, with a warning. |
+| unset/empty | unset/empty | Recency fallback: newest memories (any kind) capped at `max_results`, with a warning, when `memory` is among the kinds in force. Otherwise no hit and a warning (naming `inspect(entity_type="help")` when `kinds` includes `help`). |
 
 ### Response shape
 
-All hits — memories (both learning-only and query-bearing) and entities
-(datasources, datasets, fields, metrics, aggregations) — are returned
+All hits — memories (both learning-only and query-bearing), entities
+(datasources, datasets, fields, metrics, aggregations, semantic models)
+and, when asked for, help topics — are returned
 as a single flat ranked `results` list capped at `max_results`.
 Query-bearing memories have `query` set; learning-only memories have
 `query=None`; entity hits have `kind` set to their entity type.
 
 ```python
 class SearchHit(BaseModel):
-    id: str            # memory id OR canonical entity string
-    kind: str          # "memory"|"datasource"|"dataset"|"field"|"metric"|"aggregation"
+    id: str            # memory id, canonical entity string, or help:<topic>
+    kind: str          # "memory"|"datasource"|"dataset"|"field"|"metric"|"aggregation"|"semantic_model"|"help"
     score: float       # RRF-fused score
     text: str          # full indexed text under compact=False; "" under compact=True
     description: Optional[str]    # compact preview (always populated for
@@ -359,12 +425,27 @@ class SearchHit(BaseModel):
     matched_entities: List[str]   # channel-1 overlap (memory hits only;
                                   # stale tags filtered)
     query: Optional[SlayerQuery]  # set on query-bearing memory hits
+    section: Optional[str]        # memory / help hits: best section,
+                                  # "<id>#<anchor>"; None without an anchor
+    heading_trail: List[str]      # headings above and including it
 
 class SearchResponse(BaseModel):
     results: List[SearchHit]
     resolved_input_entities: List[str]   # echo of the resolver output
     warnings: List[str]
 ```
+
+### Sections
+
+Memories and help topics are split into sections at their headings.
+The full-text and embedding channels score each section on its own (its
+heading trail, its text up to the next heading, and a memory's
+description) and rank the memory or help topic by its best section, so a
+long memory is returned once, carrying the section that matched:
+`section` is `memory:<id>#<anchor>` (or `help:<topic>#<anchor>`) and,
+under `compact=False`, `text` is that section's text. A text without
+headings is searched whole. `inspect` reads one section by its
+reference.
 
 ### Lenient input validation
 
@@ -431,8 +512,8 @@ refreshed; tantivy/embeddings catch up on the next `slayer ingest`.
 - The tantivy index is rebuilt fresh per call (no persistence/invalidation) —
   fast at SLayer's scale; on-disk indexing is a future follow-up.
 - `meta` (arbitrary user JSON) is excluded; hidden datasets/fields are skipped.
-- Each doc has four fields: `id`, `kind`, `canonical` (exact-match), `text`
-  (en-stemmed + tokenised).
+- Each doc has the fields `id`, `kind`, `canonical` (exact-match), `text`
+  and `synonyms` (both tokenised, stop words dropped, stemmed).
 
 ## Embedding sidecar design notes
 

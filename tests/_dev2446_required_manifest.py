@@ -15,7 +15,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict
 
 from slayer.core.errors import (
-    ServerVersionError, UnsupportedServerFunctionError,
+    ServerVersionError, TimeLiteralError, UnsupportedServerFunctionError,
 )
 from tests._ossie_gate import PASS, TIER1, Approx, Declared, Now, expand
 from tests._ossie_gate import gap as gap_state
@@ -125,27 +125,34 @@ JAN_15_1030 = datetime.datetime(2024, 1, 15, 10, 30)
 TEN_THIRTY = datetime.time(10, 30)
 #: ISO numbering: row 3 is a Monday.
 DAYOFWEEK = 1
+#: The Sunday before row 3.
+SUNDAY = f"DATEADD(day, -1, {TS})"
+#: A NULL integer at row 3 (qty 1).
+NULL_INT = "NULLIF(orders.qty, 1)"
 #: The millisecond component of a whole-second timestamp.
 MILLISECOND = 0
 #: Order 3's value under ``OVER``: amounts ascending are 10, 20, 30, 40, 60, NULL.
 WINDOW_VALUES = {"ROW_NUMBER": 3, "RANK": 3, "DENSE_RANK": 3, "NTILE": 1, "PERCENT_RANK": 0.4, "CUME_DIST": 0.5,
                  "LAG": 20, "LEAD": 40, "FIRST_VALUE": 10, "LAST_VALUE": 30, "NTH_VALUE": 20}
-FRAMES = ("ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW", "ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING",
-          "RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW")
+FRAMES = ("ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW", "ROWS BETWEEN 1 PRECEDING AND CURRENT ROW",
+          "ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING", "RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW")
 #: Order 3's ``SUM(orders.amount) OVER (ORDER BY orders.id <frame>)``.
-FRAME_VALUES = dict(zip(FRAMES, (60, 90, 60)))
+FRAME_VALUES = dict(zip(FRAMES, (60, 50, 90, 60)))
 #: Spec form of each frame clause.
 FRAME_FORMS = dict(zip(FRAMES, ("ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW",
+                                "ROWS BETWEEN N PRECEDING AND CURRENT ROW",
                                 "ROWS BETWEEN N PRECEDING AND N FOLLOWING",
                                 "RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW")))
 
 
 #: The gate's SQL Server (2022) has no regular expressions; 2025 runs these rows too.
 NO_REGEX = "tsql"
+#: Presto's time of day holds milliseconds: a finer literal is refused.
+MILLISECOND_TIME = "presto"
 #: REQUIRED cells refused where the database has no translation.
-REQUIRED_REFUSALS = frozenset({("REGEXP_LIKE", NO_REGEX)})
-#: MySQL has no translation of ``REGEXP_COUNT``.
-NO_REGEXP_COUNT = "mysql"
+REQUIRED_REFUSALS = frozenset({("REGEXP_LIKE", NO_REGEX), ("TIME '10:30:00'", MILLISECOND_TIME)})
+#: MySQL and MariaDB have no translation of ``REGEXP_COUNT``.
+NO_REGEXP_COUNT = ("mysql", "mariadb")
 
 
 def _regex(section: str, form: str, expression: str, value: Any) -> Row:
@@ -155,9 +162,9 @@ def _regex(section: str, form: str, expression: str, value: Any) -> Row:
 
 def _regexp_count(section: str, form: str, expression: str, value: Any) -> Row:
     return Row(section=section, form=form, expression=expression, value=value,
-               states=(passes(*(e for e in TIER1 if e not in (NO_REGEX, NO_REGEXP_COUNT))),
+               states=(passes(*(e for e in TIER1 if e != NO_REGEX and e not in NO_REGEXP_COUNT)),
                        refused_state(ServerVersionError, NO_REGEX),
-                       refused_state(UnsupportedServerFunctionError, NO_REGEXP_COUNT)))
+                       refused_state(UnsupportedServerFunctionError, *NO_REGEXP_COUNT)))
 
 
 def _window(section: str, form: str, expression: str, value: Any) -> Row:
@@ -215,16 +222,27 @@ ROWS: tuple[Row, ...] = (
     *(ok(ALT, f"DATE_PART({p})", f"DATE_PART('{p.lower()}', {TS})", v) for p, v in PARTS.items()),
     *(ok(ALT, f"{fn}({p})", f"EXTRACT({p} FROM {TS})" if fn == "EXTRACT" else f"DATE_PART('{p.lower()}', {TS})", v)
       for p, v in (("DAYOFWEEK", DAYOFWEEK), ("MILLISECOND", MILLISECOND)) for fn in ("EXTRACT", "DATE_PART")),
+    ok(ALT, "EXTRACT(DAYOFWEEK)", f"EXTRACT(DAYOFWEEK FROM {SUNDAY})", 7),
+    ok(ALT, "DATE_PART(DAYOFWEEK)", f"DATE_PART('dayofweek', {SUNDAY})", 7),
     ok(TRUNC, "DATE_TRUNC", f"DATE_TRUNC('month', {TS})", TRUNCATED["MONTH"]),
     *(ok(TRUNC, f"DATE_TRUNC({p})", f"DATE_TRUNC('{p.lower()}', {TS})", v) for p, v in TRUNCATED.items()),
     ok(ARITH, "DATEADD", "DATEADD(day, 7, orders.order_date)", datetime.date(2025, 1, 6)),
     ok(ARITH, "DATEADD", "DATEADD(month, -1, orders.order_date)", datetime.date(2024, 11, 30)),
     ok(ARITH, "DATEDIFF", "DATEDIFF(day, orders.order_date, DATE '2025-01-09')", 10),
     ok(ARITH, "DATEDIFF", "DATEDIFF(month, orders.order_date, DATE '2025-03-01')", 3),
+    ok(ARITH, "DATEDIFF", "DATEDIFF(month, DATE '2015-12-31', DATE '2016-01-01')", 1),
+    ok(ARITH, "DATEDIFF", "DATEDIFF(year, DATE '2015-12-31', DATE '2016-01-01')", 1),
+    ok(ARITH, "DATEDIFF", "DATEDIFF(month, DATE '2026-01-01', DATE '2026-01-31')", 0),
+    ok(ARITH, "DATEDIFF",
+       "DATEDIFF(day, TIMESTAMP_NTZ '2026-01-01 23:59:59', TIMESTAMP_NTZ '2026-01-02 00:00:01')", 1),
+    ok(ARITH, "DATEDIFF", "DATEDIFF(month, DATE '2016-01-01', DATE '2015-12-31')", -1),
+    ok(ARITH, "DATEDIFF", "DATEDIFF(week, DATEADD(day, -1, orders.order_date), orders.order_date)", 1),
     ok(BUILD, "DATE '2024-01-15'", "DATE '2024-01-15'", JAN_15),
     ok(BUILD, "TIMESTAMP_NTZ '2024-01-15 10:30:00'", "TIMESTAMP_NTZ '2024-01-15 10:30:00'", JAN_15_1030),
     ok(BUILD, "TIME '10:30:00'", "TIME '10:30:00'", TEN_THIRTY),
-    ok(BUILD, "TIME '10:30:00'", "TIME '10:30:00.123456'", datetime.time(10, 30, 0, 123456)),
+    Row(section=BUILD, form="TIME '10:30:00'", expression="TIME '10:30:00.123456'",
+        value=datetime.time(10, 30, 0, 123456),
+        states=(passes(*(e for e in TIER1 if e != MILLISECOND_TIME)), refused_state(TimeLiteralError, MILLISECOND_TIME))),
     ok(BUILD, "CAST('2024-01-15' AS DATE)", "CAST('2024-01-15' AS DATE)", JAN_15),
     ok(BUILD, "CAST('2024-01-15 10:30:00' AS TIMESTAMP_NTZ)", "CAST('2024-01-15 10:30:00' AS TIMESTAMP_NTZ)",
        JAN_15_1030),
@@ -267,6 +285,13 @@ ROWS: tuple[Row, ...] = (
     ok(NUMERIC, "ROUND TIES", "ROUND(2.5, 0)", 3),
     ok(NUMERIC, "ROUND TIES", "ROUND(-2.5, 0)", -3),
     ok(NUMERIC, "ROUND TIES", "ROUND(0.125, 2)", 0.13),
+    ok(NUMERIC, "ROUND TIES", "ROUND(CAST(2.5 AS DOUBLE), 0)", 3),
+    ok(NUMERIC, "ROUND TIES", "ROUND(CAST(-2.5 AS DOUBLE), 0)", -3),
+    ok(NUMERIC, "ROUND TIES", "ROUND(CAST(0.125 AS DOUBLE), 2)", 0.13),
+    ok(NUMERIC, "ROUND TIES", "ROUND(CAST(-0.125 AS DOUBLE), 2)", -0.13),
+    ok(NUMERIC, "ROUND TIES", "ROUND(orders.amount / 12, 0)", 3),
+    ok(NUMERIC, "ROUND TIES", "ROUND(-orders.amount / 12, 0)", -3),
+    ok(NUMERIC, "ROUND TIES", "ROUND(orders.qty / 2, 0)", 1),
     ok(NUMERIC, "ROUND NEGATIVE DIGITS", "ROUND(1250, -2)", 1300),
     ok(NUMERIC, "ROUND NEGATIVE DIGITS", "ROUND(1234.5678, -1)", 1230),
     ok(NUMERIC, "TRUE DIVISION", "5 / 2", 2.5),
@@ -289,6 +314,11 @@ ROWS: tuple[Row, ...] = (
     ok(TRIG, "PI", "PI()", Approx(value=math.pi)),
     ok(COMPARE, "GREATEST", "GREATEST(1, 5, 3)", 5),
     ok(COMPARE, "LEAST", "LEAST(4, 2, 8)", 2),
+    ok(COMPARE, "GREATEST", f"GREATEST({NULL_INT}, 5)", None),
+    ok(COMPARE, "GREATEST", f"GREATEST(1, {NULL_INT}, 3)", None),
+    ok(COMPARE, "LEAST", f"LEAST({NULL_INT}, 5)", None),
+    ok(COMPARE, "LEAST", f"LEAST(4, {NULL_INT}, 8)", None),
+    ok(COMPARE, "LEAST", "LEAST(orders.order_date, orders.shipped_at)", None),
     ok(CASE, "SEARCHED CASE", "CASE WHEN orders.amount > 20 THEN 'big' ELSE 'small' END", "big"),
     ok(CASE, "SIMPLE CASE", "CASE orders.status WHEN 'pending' THEN 1 WHEN 'paid' THEN 2 ELSE 0 END", 1),
     ok(COND, "IF", "IF(orders.amount > 20, 1, 0)", 1),
@@ -339,6 +369,7 @@ ROWS: tuple[Row, ...] = (
     ok(CAST, "CAST AS BOOLEAN", "CAST(0 AS BOOLEAN)", False),
     ok(CAST, "CAST AS DATE", "CAST('2024-01-15' AS DATE)", JAN_15),
     ok(CAST, "CAST AS TIMESTAMP", "CAST('2024-01-15 10:30:00' AS TIMESTAMP)", JAN_15_1030),
+    ok(CAST, "CAST AS TIMESTAMP_NTZ", "CAST('2024-01-15 10:30:00' AS TIMESTAMP_NTZ)", JAN_15_1030),
     ok(CAST, "CAST AS TIME", "CAST('10:30:00' AS TIME)", TEN_THIRTY),
     ok(CAST, "CAST AS VARCHAR", "CAST('abcdef' AS VARCHAR(3))", "abc"),
     ok(TRY_CAST, "TRY_CAST", "TRY_CAST('12' AS INTEGER)", 12),

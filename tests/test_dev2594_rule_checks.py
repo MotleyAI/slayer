@@ -12,7 +12,7 @@ import pytest
 
 from slayer.core.policy import ColumnFilterRuleset, SessionPolicy
 from tests._dev2474_fixtures import (
-    FLIGHTS, FLIGHTS_DS, FLIGHTS_MAPPING, FLIGHTS_MODEL, component, dump, edited, example, load,
+    FLIGHTS, FLIGHTS_DS, FLIGHTS_MAPPING, component, dump, edited, example, load,
 )
 from tests._dev2475_fixtures import validate
 from tests._dev2476_fixtures import BACKENDS, PEOPLE, SHOP, documents_engine, people, people_ontology, shop
@@ -152,7 +152,7 @@ def _split_mapping() -> tuple[str, str]:
     carrier = [m for m in document["concept_mappings"] if m["concept"] == "Carrier"]
     document["concept_mappings"] = [m for m in document["concept_mappings"] if m["concept"] != "Carrier"]
     second = {"version": document["version"], "name": "carriers_mapping", "ontology_ref": {"name": FLIGHTS},
-              "semantic_model_ref": {"name": FLIGHTS_MODEL}, "concept_mappings": carrier}
+              "semantic_model_ref": {"name": FLIGHTS_DS}, "concept_mappings": carrier}
     return dump(document), dump(second)
 
 

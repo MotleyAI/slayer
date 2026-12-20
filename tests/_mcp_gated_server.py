@@ -40,8 +40,8 @@ def tiny_orders_datasource(*, directory: str, name: str) -> tuple[DatasourceConf
         conn.executemany("INSERT INTO orders (id) VALUES (?)", [(i,) for i in range(ORDERS_ROWS)])
     ds = DatasourceConfig(name=name, type="sqlite", database=db)
     dataset = SlayerDataset(
-        name="orders", sql_table="orders", data_source=name,
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
+        name="orders", source="orders", data_source=name,
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'],
     )
     return ds, dataset
 

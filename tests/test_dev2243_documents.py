@@ -363,8 +363,7 @@ async def test_a_composite_primary_key_marks_every_member(tmp_path: Path) -> Non
     await store_document(storage, text)
     lines = await storage.get_dataset("lines", data_source=DS)
     assert lines is not None
-    flags = {f.name: (f.primary_key, f.unique) for f in lines.fields}
-    assert flags == {"order_id": (True, False), "line_number": (True, False), "sku": (False, False)}
+    assert (lines.primary_key, lines.unique_keys) == (["order_id", "line_number"], [])
 
 
 LINES = TableSpec(name="lines", columns=[("order_id", "TEXT"), ("line_number", "INT"), ("sku", "TEXT")],
@@ -388,33 +387,32 @@ async def test_a_reordered_composite_key_joins_on_its_declared_pairs() -> None:
     async with document_engine(documents=(text,), tables=[LINES, SHIPMENTS]) as engine:
         lines = await engine.storage.get_dataset("lines", data_source=DS)
         assert lines is not None
-        assert {f.name for f in lines.fields if f.primary_key} == {"order_id", "line_number"}
+        assert lines.primary_key == ["line_number", "order_id"]
         resp = await engine.execute({"dimensions": ["lines.sku"],
                                      "metrics": [{"metric": "sum(shipments.qty)", "alias": "q"}]})
         assert by(resp, "lines.sku", "q") == {"A": 17.0, "B": 7.0}
 
 
 @pytest.mark.parametrize("kind", STORAGES)
-async def test_a_one_field_unique_key_sets_unique(tmp_path: Path, kind: str) -> None:
+async def test_a_one_field_unique_key_is_a_unique_key(tmp_path: Path, kind: str) -> None:
     storage = make_storage(kind, tmp_path)
     text = document_text(datasets=[dataset("customers", fields=[field("customer_id"), field("region")],
                                            unique_keys=[["customer_id"]])])
     await store_document(storage, text)
     customers = await storage.get_dataset("customers", data_source=DS)
     assert customers is not None
-    assert {f.name: (f.unique, f.primary_key) for f in customers.fields} == {
-        "customer_id": (True, False), "region": (False, False)}
+    assert (customers.primary_key, customers.unique_keys) == ([], [["customer_id"]])
 
 
 @pytest.mark.parametrize("kind", STORAGES)
-async def test_a_multi_field_unique_key_is_kept_and_not_a_proof(tmp_path: Path, kind: str) -> None:
+async def test_a_multi_field_unique_key_is_a_unique_key(tmp_path: Path, kind: str) -> None:
     storage = make_storage(kind, tmp_path)
     text = document_text(datasets=[dataset("customers", fields=[field("region"), field("manager_id")],
                                            unique_keys=[["region", "manager_id"]])])
     await store_document(storage, text)
     customers = await storage.get_dataset("customers", data_source=DS)
     assert customers is not None
-    assert not any(f.unique or f.primary_key for f in customers.fields)
+    assert (customers.primary_key, customers.unique_keys) == ([], [["region", "manager_id"]])
     text = await storage.get_semantic_model_text("sales", data_source=DS)
     assert text is not None
     stored = yaml.safe_load(text)
@@ -467,7 +465,8 @@ async def test_descriptions_labels_ai_context_and_extensions_are_kept(tmp_path: 
     assert orders is not None
     assert orders.description == "One row per order."
     [amount] = orders.fields
-    assert (amount.label, amount.description) == ("Amount", "Gross.")
+    assert (amount.label, amount.description) == (None, "Gross.")
+    assert (amount.meta or {}).get("osi_label") == "Amount"
     assert await storage.get_semantic_model_text("sales", data_source=DS) == text
 
 
@@ -571,7 +570,7 @@ UNEVALUABLE = document_text(
     name="ledger",
     datasets=[dataset("sales", fields=[field("order_id"), field("amount", datatype="Float"),
                                        field("order_date", datatype="Date"),
-                                       field("flag", "(SELECT 1)", datatype="Integer")])],
+                                       field("flag", "(" * 100 + "amount" + ")" * 100, datatype="Integer")])],
     metrics=[metric("total", "SUM(sales.amount)"), metric("bare", "sales.amount * 2"),
              metric("row_window", "SUM(sales.amount) OVER ()")],
 )
@@ -859,7 +858,7 @@ def _pick(*entries: tuple[str, str], sql: str | None = None) -> dict[str, Any]:
 
 @pytest.mark.parametrize("kind", STORAGES)
 @pytest.mark.parametrize(("pick", "expected"), [
-    pytest.param(_pick(("ANSI_SQL", "amount * 3"), ("OSSIE_SQL_2026", "amount * 2")), 44, id="ossie-before-ansi"),
+    pytest.param(_pick(("ANSI_SQL", "amount * 3"), ("OSSIE_SQL_2026", "amount * 2")), 66, id="ansi-before-ossie"),
     pytest.param(_pick(("SNOWFLAKE", "amount * 2"), ("BIGQUERY", "amount * 5")), 44, id="document-order"),
     pytest.param(_pick(("OSSIE_SQL_2026", "amount * 2"), sql="amount * 1"), 22, id="top-level-sql-first"),
     pytest.param(_pick(("BIGQUERY", "amount * 5"), ("DUCKDB", "amount*6")), 132, id="target-native"),
@@ -879,8 +878,8 @@ async def test_an_expression_without_a_runnable_form_is_translated_in_memory(
 @pytest.mark.parametrize("kind", STORAGES)
 @pytest.mark.parametrize(("pick", "expected"), [
     pytest.param(_pick(("ANSI_SQL", "SUM(amount)")), 22, id="ansi-only"),
-    pytest.param(_pick(("ANSI_SQL", "SUM(amount) * 3"), ("OSSIE_SQL_2026", "SUM(amount) * 2")), 44,
-                 id="ossie-before-ansi"),
+    pytest.param(_pick(("ANSI_SQL", "SUM(amount) * 3"), ("OSSIE_SQL_2026", "SUM(amount) * 2")), 66,
+                 id="ansi-before-ossie"),
     pytest.param(_pick(("SNOWFLAKE", "SUM(amount) * 2"), ("BIGQUERY", "SUM(amount) * 5")), 44, id="document-order"),
     pytest.param(_pick(("OSSIE_SQL_2026", "SUM(amount) * 2"), sql="SUM(amount)"), 22, id="top-level-sql-first"),
     pytest.param(_pick(("BIGQUERY", "SUM(amount) * 5"), ("DUCKDB", "SUM(amount)*6")), 132, id="target-native"),

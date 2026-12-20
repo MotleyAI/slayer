@@ -104,7 +104,7 @@ async def test_a_duplicated_dimension_row_counts_once_per_group(backend: str) ->
 
 async def test_a_filter_across_a_duplicated_row_counts_once(backend: str) -> None:
     async with engine(backend, DUP_C1) as eng:
-        resp = await run(eng, metrics=[REVENUE], filter=[EAST_FILTER])
+        resp = await run(eng, metrics=[REVENUE], filters=[EAST_FILTER])
     assert [float(r[REVENUE]) for r in resp.data] == [350.0]
 
 
@@ -138,7 +138,7 @@ async def test_a_computed_dimension_counts_each_distinct_value_once(backend: str
 
 async def test_a_filter_and_a_dimension_on_one_dataset_bind_the_same_row(backend: str) -> None:
     async with engine(backend, SPLIT_C1) as eng:
-        resp = await run(eng, **REGION_REVENUE, filter=["customers.tier = 'gold'"])
+        resp = await run(eng, **REGION_REVENUE, filters=["customers.tier = 'gold'"])
     got = region_revenue(resp)
     assert (got["EAST"], got["WEST"]) == (300.0, 300.0)
     assert not joins_customers_inline(resp)
@@ -283,7 +283,7 @@ async def test_a_trusted_hop_reads_the_input_as_before(backend: str, mode: Optio
 ])
 async def test_a_predicate_mixing_home_and_target_counts_once(backend: str, predicate: str, expected: float) -> None:
     async with engine(backend, DUP_C1) as eng:
-        resp = await run(eng, metrics=[REVENUE], filter=[predicate])
+        resp = await run(eng, metrics=[REVENUE], filters=[predicate])
     assert [float(r[REVENUE]) for r in resp.data] == [expected]
     assert not joins_customers_inline(resp)
 
@@ -298,7 +298,7 @@ async def test_a_mixed_predicate_on_split_rows_counts_once(backend: str, dimensi
     predicate = "customers.tier = 'gold' OR orders.status = 'open'" if dimensions else (
         "customers.region = 'WEST' OR orders.status = 'open'")
     async with engine(backend, SPLIT_C1) as eng:
-        resp = await run(eng, dimensions=dimensions, metrics=[REVENUE], filter=[predicate])
+        resp = await run(eng, dimensions=dimensions, metrics=[REVENUE], filters=[predicate])
     assert {r.get(REGION): float(r[REVENUE]) for r in resp.data} == expected
 
 
@@ -314,9 +314,9 @@ async def test_a_dimension_mixing_home_and_target_counts_once(backend: str, mode
 
 
 def two_branch_datasets() -> list[SlayerDataset]:
-    managers = SlayerDataset(name="managers", sql_table="managers", data_source=DS,
-                             fields=[DatasetField(name="manager_id", datatype=DataType.STRING, primary_key=True),
-                                     DatasetField(name="name", datatype=DataType.STRING)])
+    managers = SlayerDataset(name="managers", source="managers", data_source=DS,
+                             fields=[DatasetField(name="manager_id", datatype=DataType.STRING),
+                                     DatasetField(name="name", datatype=DataType.STRING)], primary_key=['manager_id'])
     to_managers = DatasetRelationship(to="managers", from_columns=["manager_id"], to_columns=["manager_id"],
                                       cardinality=RelationshipCardinality.MANY_TO_ONE)
     orders = orders_dataset(relationships=[to_customers(), to_managers])
@@ -359,7 +359,7 @@ async def test_an_inner_hop_beyond_the_untrusted_hop_drops_unmatched_orders(back
 async def test_a_null_keeping_filter_keeps_an_unmatched_order(backend: str, predicate: str) -> None:
     # C3 is missing: O4 (300) meets no customer and its NULL region passes the filter.
     async with engine(backend, [c for c in CLEAN if c[0] != "C3"]) as eng:
-        resp = await run(eng, metrics=[REVENUE], filter=[predicate])
+        resp = await run(eng, metrics=[REVENUE], filters=[predicate])
     assert [float(r[REVENUE]) for r in resp.data] == [300.0]
 
 
@@ -378,13 +378,13 @@ async def test_a_null_keeping_dimension_reads_an_unmatched_order_as_null_input(b
 async def test_a_null_keeping_filter_on_differing_rows_counts_once(backend: str, predicate: str) -> None:
     # C1 is both gold and silver; both rows pass: each order counts once.
     async with engine(backend, [*CLEAN, ("C1", "EAST", "M1", "silver", 1.0)]) as eng:
-        resp = await run(eng, metrics=[REVENUE], filter=[predicate])
+        resp = await run(eng, metrics=[REVENUE], filters=[predicate])
     assert [float(r[REVENUE]) for r in resp.data] == [650.0]
 
 
 async def test_an_arithmetic_filter_on_the_target_filters_inside_the_projection(backend: str) -> None:
     async with engine(backend, DUP_C1) as eng:
-        resp = await run(eng, metrics=[REVENUE], filter=["customers.weight * 2 + 1 > 2"])
+        resp = await run(eng, metrics=[REVENUE], filters=["customers.weight * 2 + 1 > 2"])
     assert [float(r[REVENUE]) for r in resp.data] == [650.0]
     assert "__slayer_p" not in sql_of(resp)
 
@@ -398,7 +398,7 @@ async def test_a_target_column_named_like_an_internal_alias_reads_its_own_value(
     async with seeded_exec_engine(dialect=backend, seed=lambda p: seed_backend(backend, p, [customers, DATED_ORDERS]),
                                   datasets=datasets) as (eng, _):
         resp = await run(eng, dimensions=["customers._slayer_p"], metrics=[REVENUE],
-                         filter=["customers.region IS NULL OR customers._slayer_p = 'x'"])
+                         filters=["customers.region IS NULL OR customers._slayer_p = 'x'"])
     assert {r["customers._slayer_p"]: float(r[REVENUE]) for r in resp.data} == {"x": 600.0}
 
 
@@ -422,14 +422,14 @@ async def test_an_input_reading_two_target_columns_reads_one_row(backend: str) -
     seed = [("C1", "EAST", "M1", "gold", 3.0), ("C1", "WEST", "M1", "gold", 1.0), *CLEAN[1:]]
     metric = "sum(orders.amount * CASE WHEN customers.region = 'WEST' THEN customers.weight ELSE 0 END)"
     async with engine(backend, seed) as eng:
-        resp = await run(eng, metrics=[{"metric": metric, "alias": "m"}], filter=["orders.customer_id = 'C1'"])
+        resp = await run(eng, metrics=[{"metric": metric, "alias": "m"}], filters=["orders.customer_id = 'C1'"])
     assert [float(r["m"]) for r in resp.data] in ([0.0], [300.0])
 
 
 async def test_a_null_keeping_filter_drops_a_matched_order_whose_rows_all_fail(backend: str) -> None:
     # C2 is silver: O3 meets a customer the filter rejects, so its NULL-row reading never applies.
     async with engine(backend, CLEAN) as eng:
-        resp = await run(eng, metrics=[REVENUE], filter=["customers.tier IS NULL OR customers.tier = 'gold'"])
+        resp = await run(eng, metrics=[REVENUE], filters=["customers.tier IS NULL OR customers.tier = 'gold'"])
     assert [float(r[REVENUE]) for r in resp.data] == [600.0]
 
 
@@ -568,7 +568,7 @@ async def test_the_spine_instant_is_trusted(backend: str) -> None:
 
 async def test_a_keyless_home_counts_each_row_once(backend: str) -> None:
     keyless = orders_dataset()
-    keyless = keyless.model_copy(update={"fields": [f.model_copy(update={"primary_key": False}) for f in keyless.fields]})
+    keyless = keyless.model_copy(update={"primary_key": []})
     async with engine(backend, DUP_C1, seed_datasets(orders=keyless)) as eng:
         resp = await run(eng, **REGION_REVENUE)
     got = region_revenue(resp)
@@ -581,23 +581,23 @@ def trusted_to_one(*, edge: OrientedRelationship, target_dataset: SlayerDataset)
 
 
 def _tagged_parent() -> SlayerDataset:
-    return SlayerDataset(name="posts", sql_table="posts", data_source=DS, fields=[
-        DatasetField(name="post_id", datatype=DataType.STRING, primary_key=True),
-        DatasetField(name="tags", datatype=DataType.ARRAY, element_type=DataType.STRING)])
+    return SlayerDataset(name="posts", source="posts", data_source=DS, fields=[
+        DatasetField(name="post_id", datatype=DataType.STRING),
+        DatasetField(name="tags", datatype=DataType.ARRAY, element_type=DataType.STRING)], primary_key=['post_id'])
 
 
 def test_a_list_childs_hop_to_its_parent_is_trusted_by_construction() -> None:
     parent = _tagged_parent()
-    child = list_child(parent=parent, field=parent.fields[1])
+    child = list_child(parent=parent, field=parent.fields[1], datasets_by_name={})
     walker = importlib.import_module("slayer.core.relationship_walker")
-    back = walker._lateral_edge(parent=parent, field="tags", forward=False)
+    back = walker._lateral_edge(parent=parent, field="tags", forward=False, child=child.name)
     assert back.source_dataset == child.name
     assert trusted_to_one(edge=back, target_dataset=parent)
 
 
 def test_a_list_position_alone_is_not_a_constructed_key() -> None:
     parent = _tagged_parent()
-    child = list_child(parent=parent, field=parent.fields[1])
+    child = list_child(parent=parent, field=parent.fields[1], datasets_by_name={})
     edge = OrientedRelationship(source_dataset="orders", to=child.name, column_pairs=[("line_no", LIST_POSITION)],
                                 join_type=JoinType.LEFT, cardinality=RelationshipCardinality.MANY_TO_ONE, name=None,
                                 declaring_dataset="orders")

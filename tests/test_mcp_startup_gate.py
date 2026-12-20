@@ -21,9 +21,7 @@ from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.live_schema import ingestion as ingestion_module
 from slayer.live_schema.ingestion import StartupIngestSummary
 from slayer.mcp.server import StartupPreparation, create_mcp_server
-from slayer.memories.help_seed import seed_help_memories
 from slayer.storage.yaml_storage import YAMLStorage
-from tests._checked_setup import checked_setup
 from tests._mcp_gated_server import ORDERS_ROWS, tiny_orders_datasource
 from tests._mcp_stdio_rpc import StdioRpc, server_env, tool_text
 
@@ -49,10 +47,9 @@ class Gated:
 
 @pytest.fixture(scope="module")
 def seeded_template(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """A store holding only the help memories, seeded once per module."""
+    """An empty store, made once per module."""
     store = tmp_path_factory.mktemp("seeded") / "store"
-    with checked_setup():
-        run_sync(seed_help_memories(storage=YAMLStorage(base_dir=str(store))))
+    store.mkdir()
     return store
 
 

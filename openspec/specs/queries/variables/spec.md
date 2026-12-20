@@ -39,9 +39,13 @@ Governs `{var}` placeholder substitution across query and model surfaces: which 
 - **WHEN** a filter is `regexp_like(code, '^[a-z]{1,2}[0-9]{2,}$')`, `status = '{1, 2, 3}'` or `status = '{}'`, with or without variables
 - **THEN** the braces stay in the literal and no variable is looked up
 
-### Requirement: Saved measure formulas substitute on the models whose SQL surfaces substitute
+### Requirement: Each saved metric binds on its own wherever its dataset is read
 
-A saved `DatasetMetric.expression` SHALL bind `{var}` placeholders as literal values, by the same rules as query formula surfaces, on exactly the models whose Mode-A surfaces substitute (the query's direct source model and each stage's own source model), using that model's effective variables. Its placeholders SHALL be reported by model variable inspection as required unless the model defaults them. A saved measure reached through a join or a cross-model reference SHALL NOT substitute, and a placeholder in it SHALL raise the unresolved-placeholder error.
+A saved `DatasetMetric.expression` SHALL bind `{var}` placeholders as literal values, by the same rules as query formula surfaces, on every dataset a statement reads: its population, a dataset reached through a relationship (forward or reverse), each stage's source dataset, a spliced stage's source, and a query-backed dataset. It SHALL bind under that dataset's own defaults overridden by the query's variable layers. Another dataset's defaults SHALL NOT reach it. A query extension's metric SHALL bind under the query's variable layers, as the query's own formula surfaces do.
+
+Each metric SHALL bind on its own. A metric whose placeholders all have values SHALL bind whatever the dataset's other metrics, fields, SQL or filters need. A metric with a placeholder that has no value SHALL fail with the undefined-variable error naming the variable when, and only when, the statement reads that metric: in any position, or through another metric that reads it. A metric the statement does not read SHALL NOT refuse the query, on its population or on any other dataset. The variables a query-backed dataset's splice is compared on SHALL include a saved metric's variables only when the splice reads that metric. Model variable inspection SHALL report a metric's placeholders as required unless the dataset defaults them.
+
+Scenario data: `orders` has the saved metrics `big_orders = count(*) FILTER (WHERE amount >= {floor})` and `tagged = count(*) FILTER (WHERE status = '{st}')`, and the default `floor: 25` and none for `st`; `orders` has a relationship to `customers`.
 
 #### Scenario: Saved measure on the source model
 
@@ -51,7 +55,52 @@ A saved `DatasetMetric.expression` SHALL bind `{var}` placeholders as literal va
 #### Scenario: Saved measure through a join
 
 - **WHEN** model `customers`, joined from `orders`, has saved measure `spend_scaled` with formula `sum(spend) * {k}` and a query on `orders` requests `customers.spend_scaled` with `variables={"k": 10}`
-- **THEN** the query fails with the unresolved-placeholder error naming `{k}`
+- **THEN** it returns ten times the total spend, by executed values on SQLite and DuckDB
+
+#### Scenario: A metric read through a relationship takes the query's value and its dataset's default
+
+- **WHEN** a query on `customers` requests `customers.orders.big_orders` with `variables={"floor": 100}`, and then with no `variables`
+- **THEN** the first counts the orders with an amount of at least 100 and the second those of at least 25, as a query on `orders` requesting `orders.big_orders` returns them, on SQLite and DuckDB, though `tagged` has no value for `st`
+
+#### Scenario: A metric reached forward through a relationship
+
+- **WHEN** `customers` has the saved metrics `rich = count(*) FILTER (WHERE spend >= {s})` with the default `s: 1000` and `by_tier = count(*) FILTER (WHERE tier = '{t}')` with no default for `t`, and a query on `orders` requests `orders.customers.rich`
+- **THEN** it returns the count of customers with a spend of at least 1000
+
+#### Scenario: The metric in a filter and in an order
+
+- **WHEN** a query on `customers` groups by `customers.id`, filters on `customers.orders.big_orders > 0` and orders by `customers.orders.big_orders` descending, with no `variables`
+- **THEN** it keeps the customers with an order of at least 25, ordered by that count, with no unresolved-placeholder error
+
+#### Scenario: An unread metric never refuses the query
+
+- **WHEN** a query on `orders` requests `count(orders.*)`, and a query on `customers` requests `count(customers.orders.*)`, with no value for `st`
+- **THEN** both execute and return their counts
+
+#### Scenario: A read metric with a missing value is refused
+
+- **WHEN** a query on `orders` requests `orders.tagged`, and a query on `customers` requests `customers.orders.tagged`, with no value for `st`
+- **THEN** each fails with the undefined-variable error naming `st`, and neither compares the placeholder as text
+
+#### Scenario: A metric read through another metric
+
+- **WHEN** `orders` also has the saved metric `tagged_share = tagged / count(*)`, and a query on `customers` requests `customers.orders.tagged_share` with no value for `st`, and then with `variables={"st": "ok"}`
+- **THEN** the first fails with the undefined-variable error naming `st`, and the second returns the share of `ok` orders
+
+#### Scenario: A field's missing variable never blocks a metric
+
+- **WHEN** `orders` also has the field `scaled` with `sql` `amount * {k}` and no default for `k`, and a query on `customers` requests `customers.orders.big_orders` with `variables={"floor": 100}`
+- **THEN** it returns the count of orders with an amount of at least 100
+
+#### Scenario: A query-backed dataset's own metric
+
+- **WHEN** the query-backed dataset `qb` reads `orders` by region with the output `amt = sum(orders.amount)`, has the saved metric `scaled = sum(amt) * {k}` and the default `k: 2`, and a query on `qb` requests `qb.scaled` with no `variables`, and then with `variables={"k": 3}`
+- **THEN** they return twice and three times the total amount
+
+#### Scenario: A metric a splice does not read never makes it conflict
+
+- **WHEN** one statement reads a query-backed dataset whose stage reads `orders` but not `tagged`, from two contexts that give `st` different values
+- **THEN** it executes, with no conflicting-values error
 
 #### Scenario: Inspection lists saved-measure variables
 
@@ -127,7 +176,7 @@ On every formula surface, an undefined variable SHALL raise the same error as in
 
 ### Requirement: Saving a query-backed model requires every variable
 
-Saving a query-backed model SHALL render it exactly as execution with no runtime variables would. A placeholder on any substituted surface with no value from the model's variables, a stage's variables or a source model's defaults SHALL refuse the save with the undefined-variable error naming the variable. A model that is not query-backed SHALL save regardless of undefaulted placeholders.
+Saving a query-backed model SHALL render it exactly as execution with no runtime variables would. A placeholder that the rendered stages read, on any substituted surface, with no value from the model's variables, a stage's variables or a source model's defaults, SHALL refuse the save with the undefined-variable error naming the variable. A saved metric of a source model that the stages do not read SHALL NOT refuse the save. A model that is not query-backed SHALL save regardless of undefaulted placeholders.
 
 #### Scenario: Undefaulted variable refuses the save
 
@@ -138,6 +187,11 @@ Saving a query-backed model SHALL render it exactly as execution with no runtime
 
 - **WHEN** the same model is saved with `variables={"k": 10}`
 - **THEN** the save succeeds and its backing SQL equals the SQL execution renders with `k=10`
+
+#### Scenario: An unread source metric does not block the save
+
+- **WHEN** a query-backed model is saved from a query on `orders` that requests `sum(orders.amount)` by region, and `orders` has the saved metric `tagged` reading `{st}` with no default
+- **THEN** the save succeeds, and the column types of the saved model are inspected without an error
 
 #### Scenario: Plain model with a saved-measure placeholder
 
@@ -206,7 +260,7 @@ A `{var}` placeholder in a model's Mode-A text — `DatasetField.sql`, `DatasetF
 - in a bare literal position it takes a number or a boolean, a numeric string reading as its number;
 - forming the whole parenthesised list of `IN` it takes a list value.
 
-A placeholder in any other position — an identifier, a quoted identifier, a function or type name, a comment, part of an `IN` list — and a string value bound into a bare literal position SHALL be rejected with the error stating that variables supply literal values. No variable value, whether supplied by a query, a stage or a model default, SHALL change the structure of the Mode-A text it is bound into. A `{? … ?}` optional block SHALL keep its template meaning: it is kept or dropped as a whole by the presence of its variables, and the placeholders it keeps then bind as literals. The position check needs the datasource's dialect: it SHALL run when a model is saved, so a model whose Mode-A text holds a placeholder in a non-literal position is refused at save, and again when a query binds the model.
+A placeholder in any other position — an identifier, a quoted identifier, a function or type name, a comment, part of an `IN` list — and a string value bound into a bare literal position SHALL be rejected with the error stating that variables supply literal values. No variable value, whether supplied by a query, a stage or a model default, SHALL change the structure of the Mode-A text it is bound into. A `{? … ?}` optional block SHALL keep its template meaning: it is kept or dropped as a whole by the presence of its variables, and the placeholders it keeps then bind as literals. In Mode-A text, a placeholder SHALL be a brace pair holding exactly a variable name (letters, digits and underscores, not starting with a digit); `{{` and `}}` SHALL be literal braces; any other brace text — such as `'{"a": 1}'`, `'{a,b}'`, `'{1,2,3}'`, `'{}'`, a DuckDB struct `{'a': 1}` or `'{bad-name}'` — SHALL be literal SQL, passed to the database verbatim, with or without variables in play. Model inspection, the save-time position check and binding SHALL classify brace text by this one rule. The position check needs the datasource's dialect: it SHALL run when a model is saved, so a model whose Mode-A text holds a placeholder in a non-literal position is refused at save, and again when a query binds the model.
 
 #### Scenario: A hostile value is refused
 - **WHEN** a stored model has the column `scaled` with `sql` `amount * {k}` and the filter `amount >= {floor}`, and a query passes `k = "(SELECT count(*) FROM users)"`, or `floor = "0 AND EXISTS (SELECT 1 FROM users WHERE id = 1)"`
@@ -227,3 +281,57 @@ A placeholder in any other position — an identifier, a quoted identifier, a fu
 #### Scenario: Cube imports still execute
 - **WHEN** the committed Cube import fixtures with `FILTER_PARAMS` pushdown blocks are imported and queried with and without their variables
 - **THEN** they return the values they returned before
+
+#### Scenario: Brace text that is no placeholder is literal SQL
+- **WHEN** a model's `sql`, a model filter and a column `sql` hold `'{"a": 1}'`, `'{a,b}'`, `'{1,2,3}'` and `'{}'` (and, on DuckDB, `{'a': 1}`), and the model is queried with no variables and again with an unrelated variable
+- **THEN** each query executes with that text passed to the database verbatim, and inspection reports no variable for it
+
+#### Scenario: A malformed name is literal SQL
+- **WHEN** a model filter is `code = '{bad-name}'`, and a query passes `variables={"bad-name": "x"}`
+- **THEN** the query keeps only the rows whose code is the text `{bad-name}`
+
+#### Scenario: Doubled braces are literal braces
+- **WHEN** a model's `sql` is `SELECT id, '{{tag}}' AS t FROM orders`, queried with no variables
+- **THEN** `t` is the text `{tag}`
+
+### Requirement: A Mode-A placeholder with no value is refused when read
+
+A placeholder in a model's Mode-A text that gets no value from the query's variables, a stage's variables or the model's own defaults SHALL be refused with the undefined-variable error, naming the variable and the model's text and pointing at `{{` / `}}` for literal braces, and no SQL SHALL run. This SHALL hold on every execution, with or without other variables in play. It SHALL be refused exactly when the query reads that text: a model's `sql` and `filters` whenever the query reads the model's rows — as its population, through a relationship, a semi-join, a list parent or a stage's source; a column's `sql` or `filter` whenever the query reads that column, directly or through the definition of a column that reads it. A model or a column the query does not read SHALL NOT refuse it. Every surface that runs queries SHALL give this refusal; `POST /query` SHALL answer it with HTTP 400. Saving a model that is not query-backed SHALL still succeed regardless of undefaulted placeholders.
+
+Scenario data: `customers(customer_id, region)` with the filter `region = '{region}'` and no default for `region`, and `orders` with a relationship to `customers`.
+
+#### Scenario: The population's filter has no value
+- **WHEN** a query on `customers` measures `count(customers.*)` with no variables, and again with `variables={"other": 1}`
+- **THEN** each fails with the undefined-variable error naming `region`, and no SQL runs
+
+#### Scenario: A bare placeholder and model SQL have no value
+- **WHEN** `customers` has the filter `region = {region}` instead, or the `sql` `SELECT * FROM customers WHERE region = '{region}'`, and a query on it gives no `region`
+- **THEN** it fails with the undefined-variable error naming `region`, not a database error
+
+#### Scenario: A related model that is read has no value
+- **WHEN** a query on `orders` has the dimension `orders.customers.region`, or filters on `orders.customers.region`, with no `region`; or a query on `customers` measures `returns.total_returns` where `returns` has the filter `amount > {m}` and no default for `m`
+- **THEN** each fails with the undefined-variable error naming the variable, and no SQL runs
+
+#### Scenario: A related model that is not read
+- **WHEN** a query on `orders` measures `sum(orders.amount)` with no `region`
+- **THEN** it executes, as if `customers` had no placeholder
+
+#### Scenario: A column that is not read
+- **WHEN** `orders` has the column `scaled` with `sql` `amount * {k}`, the column `scaled_plus` with `sql` `scaled + 1`, and no default for `k`, and a query on `orders`, and another on `customers` through the relationship, reads neither column with no `k`
+- **THEN** each executes
+
+#### Scenario: A column that is read
+- **WHEN** the same queries read `scaled`, or read only `scaled_plus`, with no `k`
+- **THEN** each fails with the undefined-variable error naming `k`, and no SQL runs
+
+#### Scenario: A stage supplies the value
+- **WHEN** a named stage on `orders` reads `orders.customers.region` with `variables={"region": "EU"}`, and a second named stage reads it with no `region`
+- **THEN** a query reading only the first stage executes with `region = 'EU'`, and one reading the second fails with the undefined-variable error naming `region`
+
+#### Scenario: Every surface refuses
+- **WHEN** `POST /query` is sent `{"population": "customers", "metrics": ["count(customers.*)"]}` and `{"population": "orders", "dimensions": ["orders.customers.region"], "metrics": ["count(orders.*)"]}`
+- **THEN** each answers HTTP 400 with the undefined-variable error naming `region`, and MCP's query tool returns the same error
+
+#### Scenario: A model with an undefaulted placeholder still saves
+- **WHEN** `customers` is saved with the filter `region = '{region}'` and no default, and a model is saved with the `sql` `SELECT * FROM customers WHERE region = '{region}'` and no default
+- **THEN** each save succeeds

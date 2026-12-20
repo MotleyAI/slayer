@@ -155,7 +155,7 @@ async def test_a_windowed_transform_in_a_filter_reads_its_metric_value(backend: 
     expr = _expr("lag", W)
     async with _engine(backend) as eng:
         as_metric = await _run(eng, STATUS_SIGNUP_MONTH, metrics=[*SUPPLIERS, _m(expr)])
-        filtered = await _run(eng, STATUS_SIGNUP_MONTH, metrics=SUPPLIERS, filter=[f"{expr} = 1"])
+        filtered = await _run(eng, STATUS_SIGNUP_MONTH, metrics=SUPPLIERS, filters=[f"{expr} = 1"])
     values = _cells(as_metric, STATUS_SIGNUP_KEYS)
     assert values == dict(zip(CELLS, EXPECTED["lag"]))
     assert set(_cells(filtered, STATUS_SIGNUP_KEYS, "c")) == {k for k, v in values.items() if v == 1.0}

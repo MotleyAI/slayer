@@ -1,0 +1,23 @@
+version: 32
+name: raw_orders
+sql_table: orders
+query_variables: {}
+data_source: casts
+fields:
+- name: order_id
+  datatype: String
+  primary_key: true
+  unique: false
+  hidden: false
+- name: amount
+  datatype: Integer
+  primary_key: false
+  unique: false
+  hidden: false
+metrics: []
+aggregations: []
+relationships: []
+enforced_keys: []
+filters: []
+hidden: false
+access_tags: []

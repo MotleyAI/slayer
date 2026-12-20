@@ -129,12 +129,12 @@ def _staff_relationship() -> DatasetRelationship:
 
 def _pay(name: str, **extra) -> SlayerDataset:
     columns = [
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        DatasetField(name="id", datatype=DataType.INTEGER),
         DatasetField(name="staff_id", datatype=DataType.INTEGER),
         DatasetField(name="gross", datatype=DataType.FLOAT),
         *extra.pop("fields", []),
     ]
-    return SlayerDataset(name=name, sql_table="pay_runs", data_source=DS, fields=columns, relationships=[_staff_relationship()], **extra)
+    return SlayerDataset(name=name, source="pay_runs", data_source=DS, fields=columns, primary_key=['id'], relationships=[_staff_relationship()], **extra)
 
 
 def table_datasets() -> list[SlayerDataset]:
@@ -144,37 +144,37 @@ def table_datasets() -> list[SlayerDataset]:
     hr_total = DatasetMetric(name="hr_salary_total", expression="sum(hr.salary)")
     return [
         SlayerDataset(
-            name="pub", sql_table="pub_items", data_source=DS, description="public catalogue items",
-            fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name="label", datatype=DataType.STRING)],
+            name="pub", source="pub_items", data_source=DS, description="public catalogue items",
+            fields=[DatasetField(name="id", datatype=DataType.INTEGER), DatasetField(name="label", datatype=DataType.STRING)], primary_key=['id'],
         ),
         SlayerDataset(
-            name="hr", sql_table="hr_staff", data_source=DS, access_tags=["hr"], description="payroll staff roster",
+            name="hr", source="hr_staff", data_source=DS, access_tags=["hr"], description="payroll staff roster",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="dept", datatype=DataType.STRING),
                 DatasetField(name="salary", datatype=DataType.FLOAT),
                 DatasetField(name="hired_at", datatype=DataType.DATE),
-            ],
+            ], primary_key=['id'],
         ),
         SlayerDataset(
-            name="fin", sql_table="fin_ledger", data_source=DS, access_tags=["fin"], description="finance ledger entries",
+            name="fin", source="fin_ledger", data_source=DS, access_tags=["fin"], description="finance ledger entries",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="staff_id", datatype=DataType.INTEGER),
                 DatasetField(name="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             relationships=[_staff_relationship()],
         ),
         SlayerDataset(
-            name="pub_link", sql_table="pub_items", data_source=DS,
-            fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name="label", datatype=DataType.STRING)],
+            name="pub_link", source="pub_items", data_source=DS,
+            fields=[DatasetField(name="id", datatype=DataType.INTEGER), DatasetField(name="label", datatype=DataType.STRING)], primary_key=['id'],
             relationships=[DatasetRelationship(
                 to="hr", name=PRUNED_EDGE, from_columns=["id"], to_columns=["id"], cardinality=RelationshipCardinality.ONE_TO_ONE,
             )],
         ),
         SlayerDataset(
-            name="dangling", sql_table="pub_items", data_source=DS,
-            fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
+            name="dangling", source="pub_items", data_source=DS,
+            fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'],
             relationships=[DatasetRelationship(to="ghost", from_columns=["id"], to_columns=["id"])],
         ),
         _pay("pay", fields=[hr_dept], metrics=[hr_total], filters=["hr.dept IS NOT NULL"]),

@@ -159,14 +159,14 @@ async def _rewriting_store(kind: str, base: Path) -> StorageBackend:
     _regions(kind, base, data=regions_v10())
     await storage.save_dataset(SlayerDataset(name="by_region", data_source=DS, source_queries=[
         SlayerQuery.model_validate({"population": "regions", "dimensions": ["name"],
-                                    "metrics": [{"metric": "count(*)", "alias": "title"}], "filter": ["title > 1"]})]))
+                                    "metrics": [{"metric": "count(*)", "alias": "title"}], "filters": ["title > 1"]})]))
     _written_before_qualified(kind, base, dataset_file(kind, base, "by_region"))
     return make_storage(kind, base)
 
 
 async def _stage_filter(storage: StorageBackend) -> Any:
     found = await storage.get_dataset("by_region", data_source=DS)
-    return query_stages(found.source_queries)[0].filter if found is not None and found.source_queries else None
+    return query_stages(found.source_queries)[0].filters if found is not None and found.source_queries else None
 
 
 @pytest.mark.parametrize("kind", STORAGES)

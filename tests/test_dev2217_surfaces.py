@@ -68,8 +68,8 @@ async def test_unknown_conformance_on_the_engine(tmp_path: Path) -> None:
     storage = await prepare_store(tmp_path)
     async with owned_query_engine(storage=storage) as engine:
         with pytest.raises(ValueError, match="slayer") as raised:
-            await engine.execute({"no_such_part": 1}, conformance="ossie")
-    assert "ossie-l3" in str(raised.value)
+            await engine.execute({"no_such_part": 1}, conformance="strict")
+    assert "'ossie'" in str(raised.value)
     assert not issubclass(type(raised.value), ossie_query_error())
 
 
@@ -79,14 +79,14 @@ async def test_embedded_client_async(tmp_path: Path) -> None:
         await client.query(PARTIAL, conformance=STRICT)
     _assert_partial(raised.value)
     response = await client.query(ADMITTED, conformance=STRICT)
-    assert response.columns == ["region", "total_revenue"]
+    assert response.columns == ["customers.region", "orders.total_revenue"]
     with pytest.raises(ossie_query_error()):
         await client.sql(LIMITED, conformance=STRICT)
     assert await client.sql(ADMITTED, conformance=STRICT)
     with pytest.raises(ossie_query_error()):
         await client.explain(LIMITED, conformance=STRICT)
-    with pytest.raises(ValueError, match="ossie-l3"):
-        await client.query(ADMITTED, conformance="ossie")
+    with pytest.raises(ValueError, match="'ossie'"):
+        await client.query(ADMITTED, conformance="strict")
 
 
 def test_embedded_client_sync(tmp_path: Path) -> None:
@@ -94,14 +94,14 @@ def test_embedded_client_sync(tmp_path: Path) -> None:
     with pytest.raises(ossie_query_error()) as raised:
         client.query_sync(PARTIAL, conformance=STRICT)
     _assert_partial(raised.value)
-    assert client.query_sync(ADMITTED, conformance=STRICT).columns == ["region", "total_revenue"]
+    assert client.query_sync(ADMITTED, conformance=STRICT).columns == ["customers.region", "orders.total_revenue"]
     with pytest.raises(ossie_query_error()):
         client.sql_sync(LIMITED, conformance=STRICT)
     assert client.sql_sync(ADMITTED, conformance=STRICT)
     with pytest.raises(ossie_query_error()):
         client.explain_sync(LIMITED, conformance=STRICT)
     frame = pd.DataFrame(client.query_sync(ADMITTED, conformance=STRICT).data)
-    assert frame.columns.tolist() == ["region", "total_revenue"]
+    assert frame.columns.tolist() == ["customers.region", "orders.total_revenue"]
 
 
 CLIENT_METHODS = ["query", "sql", "explain"]
@@ -113,8 +113,8 @@ async def test_unknown_conformance_on_the_embedded_client(tmp_path: Path, method
     client = SlayerClient(storage=await prepare_store(tmp_path))
     run = getattr(client, method)
     with pytest.raises(ValueError, match="slayer") as raised:
-        await run(UNREADABLE, conformance="ossie")
-    assert "ossie-l3" in str(raised.value)
+        await run(UNREADABLE, conformance="strict")
+    assert "'ossie'" in str(raised.value)
 
 
 @pytest.mark.parametrize("method", CLIENT_METHODS)
@@ -122,8 +122,8 @@ def test_unknown_conformance_on_the_embedded_sync_client(tmp_path: Path, method:
     client = SlayerClient(storage=asyncio.run(prepare_store(tmp_path)))
     run = getattr(client, f"{method}_sync")
     with pytest.raises(ValueError, match="slayer") as raised:
-        run(UNREADABLE, conformance="ossie")
-    assert "ossie-l3" in str(raised.value)
+        run(UNREADABLE, conformance="strict")
+    assert "'ossie'" in str(raised.value)
 
 
 # --------------------------------------------------------------------------- #
@@ -157,8 +157,8 @@ def test_rest_takes_the_conformance_in_the_url(rest: TestClient) -> None:
     """REST takes the conformance in the URL; the body is read as the query alone."""
     response = rest.post("/query", params={"conformance": STRICT}, json={"metrics": ["orders.total_revenue"]})
     assert response.status_code == 200, response.text
-    assert response.json()["data"] == [{"total_revenue": 650}]
-    assert response.json()["columns"] == ["total_revenue"]
+    assert response.json()["data"] == [{"orders.total_revenue": 650}]
+    assert response.json()["columns"] == ["orders.total_revenue"]
     limited = rest.post("/query", params={"conformance": STRICT}, json=LIMITED)
     assert limited.status_code == 400
     assert limited.json()["detail"]["code"] == "E_INVALID_QUERY"
@@ -181,14 +181,14 @@ def test_rest_strict_reads_execution_flags_as_validated(rest: TestClient) -> Non
     response = rest.post("/query", params={"conformance": STRICT},
                          json={"metrics": ["orders.total_revenue"], "dry_run": "false", "explain": "false"})
     assert response.status_code == 200, response.text
-    assert response.json()["data"] == [{"total_revenue": 650}]
+    assert response.json()["data"] == [{"orders.total_revenue": 650}]
     assert response.json().get("sql") is None
 
 
 def test_rest_unknown_conformance(rest: TestClient) -> None:
-    response = rest.post("/query", params={"conformance": "ossie"}, json=ADMITTED)
+    response = rest.post("/query", params={"conformance": "strict"}, json=ADMITTED)
     assert 400 <= response.status_code < 500
-    assert "ossie-l3" in response.text
+    assert "'ossie'" in response.text
     assert "slayer" in response.text
 
 
@@ -208,7 +208,7 @@ def test_remote_client_sync(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     with pytest.raises(ossie_query_error()) as raised:
         client.query_sync(PARTIAL, conformance=STRICT)
     _assert_partial(raised.value)
-    assert client.query_sync(ADMITTED, conformance=STRICT).columns == ["region", "total_revenue"]
+    assert client.query_sync(ADMITTED, conformance=STRICT).columns == ["customers.region", "orders.total_revenue"]
     with pytest.raises(ossie_query_error()):
         client.sql_sync(LIMITED, conformance=STRICT)
     with pytest.raises(ossie_query_error()):
@@ -228,7 +228,7 @@ async def test_remote_client_sends_the_query_as_set(tmp_path: Path, monkeypatch:
         await client.query(query, conformance=STRICT)
     assert raised.value.code == "E_INVALID_QUERY"
     typed = await client.query(SlayerQuery.model_validate({"metrics": ["orders.total_revenue"]}), conformance=STRICT)
-    assert typed.data == [{"total_revenue": 650}]
+    assert typed.data == [{"orders.total_revenue": 650}]
 
 
 async def test_remote_client_async(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -240,7 +240,7 @@ async def test_remote_client_async(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     with pytest.raises(ossie_query_error()) as partial:
         await client.query(PARTIAL, conformance=STRICT)
     _assert_partial(partial.value)
-    assert (await client.query(ADMITTED, conformance=STRICT)).columns == ["region", "total_revenue"]
+    assert (await client.query(ADMITTED, conformance=STRICT)).columns == ["customers.region", "orders.total_revenue"]
     with pytest.raises(ossie_query_error()):
         await client.sql(LIMITED, conformance=STRICT)
     assert await client.sql(ADMITTED, conformance=STRICT)
@@ -255,9 +255,9 @@ async def test_unknown_conformance_on_the_remote_client(tmp_path: Path, monkeypa
     client = SlayerClient(url="http://testserver")
     run, run_sync = getattr(client, method), getattr(client, f"{method}_sync")
     with pytest.raises(Exception) as raised:  # noqa: PT011 — refused locally or by the server; never judged
-        await run(UNREADABLE, conformance="ossie")
+        await run(UNREADABLE, conformance="strict")
     with pytest.raises(Exception) as raised_sync:  # noqa: PT011
-        await asyncio.to_thread(run_sync, UNREADABLE, conformance="ossie")
+        await asyncio.to_thread(run_sync, UNREADABLE, conformance="strict")
     for exc in (raised.value, raised_sync.value):
         assert not issubclass(type(exc), (TypeError, ossie_query_error()))
 
@@ -327,9 +327,9 @@ async def test_mcp_reaches_the_same_binding(tmp_path: Path) -> None:
         await _mcp_text(server, query=PARTIAL, conformance=STRICT)
     out = json.loads(await _mcp_text(server, query=ADMITTED, conformance=STRICT, format="json"))
     data = out["data"] if isinstance(out, dict) else out
-    assert [list(row) for row in data] == [["region", "total_revenue"]] * len(data)
+    assert [list(row) for row in data] == [["customers.region", "orders.total_revenue"]] * len(data)
     with pytest.raises(ToolError):
-        await _mcp_text(server, query=ADMITTED, conformance="ossie")
+        await _mcp_text(server, query=ADMITTED, conformance="strict")
 
 
 # --------------------------------------------------------------------------- #
@@ -362,9 +362,9 @@ def test_output_names_through_the_cli(tmp_path: Path) -> None:
     result = _cli(tmp_path, ADMITTED, "--conformance", STRICT, "--format", "json")
     assert result.returncode == 0, result.stderr
     data = json.loads(result.stdout)
-    assert [list(row) for row in data] == [["region", "total_revenue"]] * len(data)
+    assert [list(row) for row in data] == [["customers.region", "orders.total_revenue"]] * len(data)
     table = _cli(tmp_path / "table", ADMITTED, "--conformance", STRICT)
-    assert table.stdout.splitlines()[0] == "region | total_revenue"
+    assert table.stdout.splitlines()[0] == "customers.region | orders.total_revenue"
 
 
 def test_cli_default_conformance_keeps_native_keys(tmp_path: Path) -> None:
@@ -374,15 +374,15 @@ def test_cli_default_conformance_keeps_native_keys(tmp_path: Path) -> None:
 
 
 def test_cli_refuses_an_unknown_conformance(tmp_path: Path) -> None:
-    result = _cli(tmp_path, ADMITTED, "--conformance", "ossie")
+    result = _cli(tmp_path, ADMITTED, "--conformance", "strict")
     assert result.returncode == 2
-    assert "ossie-l3" in result.stderr
+    assert "ossie" in result.stderr
 
 
 def test_rest_names_the_conformances_before_judging_the_body(rest: TestClient) -> None:
-    response = rest.post("/query", params={"conformance": "ossie"}, json={"metrics": 123})
+    response = rest.post("/query", params={"conformance": "strict"}, json={"metrics": 123})
     assert response.status_code == 400
-    assert "ossie-l3" in response.text
+    assert "'ossie'" in response.text
     assert "slayer" in response.text
 
 

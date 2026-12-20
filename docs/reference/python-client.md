@@ -61,7 +61,7 @@ Pass `client_factory=` to run every database access through your own client — 
 
 Each also takes `variables=` — runtime values for `{placeholders}`, overriding saved defaults.
 
-`query`, `sql` and `explain` (and their sync twins) take `conformance="ossie-l3"` to run the strict [Ossie Layer 3 binding](../interfaces/ossie-layer-3.md); a refusal raises `OssieQueryError`, in remote mode too.
+`query`, `sql` and `explain` (and their sync twins) take `conformance="ossie"` to run the strict [Ossie Layer 3 binding](../interfaces/ossie-layer-3.md), and `result_binding="sql"` beside it for the SQL result binding; a refusal raises `OssieQueryError`, in remote mode too.
 
 ```python
 # Multi-stage DAG
@@ -79,11 +79,33 @@ client.query_sync("rev_by_status", variables={"status": "refunded"})
 client.query_sync({
     "population": "orders",
     "dimensions": ["orders.status", "orders.order_total"],
-    "filter": ["orders.order_total > 100"],
+    "filters": ["orders.order_total > 100"],
     "limit": 100,
     "distinct_dimension_values": False,
 })
 ```
+
+`ossie-l3` is a deprecated spelling of `conformance="ossie"`, read with a `deprecated_input` warning.
+
+### SLayer SQL
+
+`execute_slayer_sql(text, variables=None, *, parameters=None, dry_run=False, explain=False, data_source=None,
+conformance="slayer")` runs a [SLayer SQL](../interfaces/slayer-sql.md) statement, and `execute_slayer_sql_sync` is its
+twin. A client over a storage calls the engine; a client over a URL posts the statement to `POST /sql`, writing each
+`date`, `time`, `datetime` and `Decimal` parameter as its typed value (a `time` with a zone offset is refused), so both
+return the same response.
+
+```python
+import datetime
+
+client.execute_slayer_sql_sync(
+    "SELECT status, count(*) AS n FROM orders WHERE ordered_at >= $1 GROUP BY status ORDER BY status",
+    parameters=[datetime.date(2024, 1, 1)],
+)
+```
+
+Over a URL a SLayer error the server answers is raised again as its class (`MeasureTypeError`,
+`SlayerSqlSyntaxError`, …) with its attributes, for `query` too; an unknown class name raises a `SlayerError`.
 
 ### Other Methods
 
@@ -95,7 +117,7 @@ datasets = client.list_datasets()
 dataset = client.get_dataset("orders")
 
 # Create a dataset
-client.create_dataset({"name": "orders", "sql_table": "public.orders", ...})
+client.create_dataset({"name": "orders", "source": "public.orders", "primary_key": ["id"], ...})
 
 # List datasources
 datasources = client.list_datasources()
@@ -114,7 +136,10 @@ text = await client.get_semantic_model("sales", data_source="mydb")  # the store
 
 # From an Ossie document (YAML/JSON text or a dict; name defaults to its own), or by moving standalone datasets in
 await client.create_semantic_model(data_source="mydb", content=open("sales.yaml").read())
-await client.create_semantic_model(data_source="mydb", name="sales", datasets=["orders", "customers"])
+await client.create_semantic_model(data_source="mydb", name="sales", datasets=["orders", "customers"], layout="flat")
+await client.edit_semantic_model("sales", data_source="mydb", layout="split",
+                                 metrics=[{"name": "aov", "expression": "SUM(orders.amount) / COUNT(orders.id)",
+                                           "label": "Average order value", "desired_direction": "higher_is_better"}])
 
 await client.replace_semantic_model("sales", data_source="mydb", content=new_text)
 await client.delete_semantic_model("sales", data_source="mydb")  # deletes its datasets too; False when absent
@@ -139,7 +164,7 @@ A refused document raises a `ValueError` listing every problem. `create_ontology
 
 ### Inspect
 
-`inspect` / `inspect_sync` is a point lookup: the rendered detail for **exactly one** entity by `reference` + required `entity_type`. No fusion / ranking / bundled memories — use `search` for an entity *in context*. Same arguments as the MCP `inspect` tool and `POST /inspect`; returns the rendered string. `reference` also accepts a **list** — a homogeneous-kind batch (one `entity_type` for every id), returning one block per id in input order with per-id error isolation. `reference=None` (or `[]`) is the **collection** view — lists the whole kind (`dataset` grouped by datasource, or `datasource`); other kinds raise. Subsumes `datasets_summary` / `list_datasources`.
+`inspect` / `inspect_sync` is a point lookup: the rendered detail for **exactly one** entity by `reference` + required `entity_type`. No fusion / ranking / bundled memories — use `search` for an entity *in context*. Same arguments as the MCP `inspect` tool and `POST /inspect`; returns the rendered string. `reference` also accepts a **list** — a homogeneous-kind batch (one `entity_type` for every id), returning one block per id in input order with per-id error isolation. `reference=None` (or `[]`) is the **collection** view — lists the whole kind (`dataset` grouped by datasource, `datasource`, or `help`: every help topic with its description); other kinds raise. Subsumes `datasets_summary` / `list_datasources`.
 
 ```python
 # Compact default: schema skeleton for a dataset (field / metric / aggregation
@@ -161,10 +186,13 @@ print(client.inspect_sync(
     entity_type="field", compact=False,
 ))
 
+# A help topic, always in full; reference=None lists every topic.
+print(client.inspect_sync(reference="help:intro", entity_type="help"))
+
 # async form:  await client.inspect(reference="jaffle_shop.orders", entity_type="dataset")
 ```
 
-`entity_type` is required (`datasource` / `dataset` / `field` / `metric` / `aggregation` / `memory`) and asserts the resolved kind. The dataset-only `num_rows` / `show_sql` / `sections` apply for `entity_type="dataset"`; `descriptions_max_chars` applies to every kind. `format="json"` returns a JSON string instead of Markdown.
+`entity_type` is required (`datasource` / `dataset` / `field` / `metric` / `aggregation` / `memory` / `semantic_model` / `ontology` / `ontology_mapping` / `help`) and asserts the resolved kind. The dataset-only `num_rows` / `show_sql` / `sections` apply for `entity_type="dataset"`; `descriptions_max_chars` applies to every kind. `format="json"` returns a JSON string instead of Markdown.
 
 ### Memories + Semantic Search
 
@@ -221,13 +249,15 @@ async def search(
     question: Optional[str] = None,
     datasource: Optional[str] = None,
     max_results: int = 10,
-    cypher_filter: Optional[str] = None,
+    cypher_filter: Optional[str] = None,  # deprecated until 3.0: use kinds
+    compact: bool = True,
+    kinds: Optional[List[str]] = None,
 ) -> SearchResponse: ...
 ```
 
-`cypher_filter` accepts full openCypher when the `advanced_search` extra is installed (LadybugDB property graph with `Memory` / `Datasource` / `Dataset` / `DatasetField` / `Metric` / `Aggregation` nodes and `MENTIONS` / `CONTAINS` / `RELATIONSHIPS` edges; mutation clauses rejected). Without the extra, only the naive form `MATCH (n:Label1:Label2…) RETURN n.id AS id` is accepted as a label/kind filter — anything richer raises with an install hint.
+`kinds` keeps only hits of the listed kinds (`datasource`, `dataset`, `field`, `metric`, `aggregation`, `semantic_model`, `memory`, `help`); unset, it is every kind except `help`, so `kinds=["help"]` searches the help topics. `cypher_filter` is deprecated until 3.0 in favour of `kinds`; it still applies, with a warning. See [Search](../concepts/search.md#kinds-filter).
 
-`SearchResponse` carries a single flat ranked list. Each `SearchHit` has `kind` (`"memory"` / `"datasource"` / `"dataset"` / `"field"` / `"metric"` / `"aggregation"`), `id`, `score`, `text`, `matched_entities`, and `query` (the attached `SlayerQuery` for query-bearing memories, else `None`). Unresolved input tokens land in `SearchResponse.warnings` instead of raising. Field hits include the structured `sampled_values` snapshot (top 50 by frequency, JSON-encoded; overflow fields are marked `50+ distinct` in the text snapshot); stale field profiles are refreshed lazily inside `search()`.
+`SearchResponse` carries a single flat ranked list. Each `SearchHit` has `kind` (`"memory"` / `"datasource"` / `"dataset"` / `"field"` / `"metric"` / `"aggregation"` / `"semantic_model"` / `"help"`), `id`, `score`, `text`, `matched_entities`, and `query` (the attached `SlayerQuery` for query-bearing memories, else `None`). Unresolved input tokens land in `SearchResponse.warnings` instead of raising. Field hits include the structured `sampled_values` snapshot (top 50 by frequency, JSON-encoded; overflow fields are marked `50+ distinct` in the text snapshot); stale field profiles are refreshed lazily inside `search()`.
 
 ## Direct Engine Access
 

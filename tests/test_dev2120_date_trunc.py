@@ -58,7 +58,7 @@ class TestParse:
 
 class TestPositions:
     async def test_row_value_filter(self, engine: SlayerQueryEngine) -> None:
-        trunc = lib_ids(await engine.execute(lib_query(filter=["date_trunc('month', lib.ts) = '2025-03'"])))
+        trunc = lib_ids(await engine.execute(lib_query(filters=["date_trunc('month', lib.ts) = '2025-03'"])))
         assert trunc == {1, 2, 7, 10}
 
     async def test_time_dimension(self, engine: SlayerQueryEngine) -> None:
@@ -80,7 +80,7 @@ class TestPositions:
 
     async def test_arithmetic(self, engine: SlayerQueryEngine) -> None:
         values = lib_values(await engine.execute(lib_query("date_diff('day', date_trunc('month', lib.ts), lib.ts)",
-                                                           filter=["lib.id IN (1, 2)"])))
+                                                           filters=["lib.id IN (1, 2)"])))
         assert {k: int(v) for k, v in values.items()} == {1: 4, 2: 30}
 
     async def test_same_sql_as_the_explicit_time_dimension(self) -> None:

@@ -19,7 +19,7 @@ from slayer.storage.yaml_storage import YAMLStorage
 from tests._dev2243_fixtures import dataset, document_text, field, metric
 from tests._ossie_gate_fixtures import QUERY_DS, Placement, Table
 from tests._slayer_sql_fixtures import (
-    COLUMN_ERROR, CONFORMANCES, MODULE_LOOP, OSSIE_L2, RELATION_ERROR, UNSUPPORTED_ERROR, Backend, assert_rows, refused, run,
+    COLUMN_ERROR, CONFORMANCES, MODULE_LOOP, OSSIE, RELATION_ERROR, UNSUPPORTED_ERROR, Backend, assert_rows, refused, run,
     scott_engine, scott_fixtures,
 )
 
@@ -69,8 +69,8 @@ async def two_datasources(backend: Backend, tmp_path: Path) -> AsyncGenerator[Sl
         assert here is not None
         await engine.storage.save_datasource(DatasourceConfig.model_validate({**here.model_dump(), "name": "other"}))
         await engine.storage.save_dataset(SlayerDataset(
-            name="dept", data_source="other", sql_table=Placement(engine=backend).source("scott", "dept"),
-            fields=[DatasetField(name="deptno", datatype=DataType.INTEGER, primary_key=True)]), _validate=False)
+            name="dept", data_source="other", source=Placement(engine=backend).source("scott", "dept"),
+            fields=[DatasetField(name="deptno", datatype=DataType.INTEGER)], primary_key=['deptno']), _validate=False)
         yield engine
 
 
@@ -104,8 +104,8 @@ async def test_data_source_chooses_among_several_models(two_datasources: SlayerQ
 
 
 def _standalone(name: str, *, data_source: str, backend: str) -> SlayerDataset:
-    return SlayerDataset(name=name, data_source=data_source, sql_table=Placement(engine=backend).source("scott", "dept"),
-                         fields=[DatasetField(name="deptno", datatype=DataType.INTEGER, primary_key=True)])
+    return SlayerDataset(name=name, data_source=data_source, source=Placement(engine=backend).source("scott", "dept"),
+                         fields=[DatasetField(name="deptno", datatype=DataType.INTEGER)], primary_key=['deptno'])
 
 
 @pytest.mark.parametrize("name", ["dept", "Dept"], ids=["lower", "mixed case"])
@@ -270,7 +270,7 @@ async def test_a_qualified_column(scott: SlayerQueryEngine, backend: str, text: 
 
 @MODULE_LOOP
 async def test_an_alias_hides_the_relation_name(scott: SlayerQueryEngine) -> None:
-    refusal = await refused(scott, "SELECT emp.deptno FROM scott_model.emp e", COLUMN_ERROR, conformance=OSSIE_L2)
+    refusal = await refused(scott, "SELECT emp.deptno FROM scott_model.emp e", COLUMN_ERROR, conformance=OSSIE)
     assert refusal.name in ("emp", "emp.deptno")
 
 
@@ -562,9 +562,9 @@ async def test_the_time_spine_as_the_relation(scott: SlayerQueryEngine, backend:
 
 
 def _orders(data_source: str) -> SlayerDataset:
-    return SlayerDataset(name="orders", sql_table="orders_t", data_source=data_source, fields=[
-        DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
-        DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT)])
+    return SlayerDataset(name="orders", source="orders_t", data_source=data_source, fields=[
+        DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
+        DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT)], primary_key=['id'])
 
 
 @pytest.mark.parametrize(("priority", "chosen"), [(["db_b", "db_a"], "db_b"), (["db_a", "db_b"], "db_a")])
@@ -584,9 +584,9 @@ async def test_a_query_backed_dataset_reads_declared_spellings_in_its_own_dataso
     storage = YAMLStorage(base_dir=str(tmp_path))
     for name, status in (("db_a", "Status"), ("db_b", "status")):
         await storage.save_datasource(DatasourceConfig(name=name, type="sqlite", database=":memory:"))
-        await storage.save_dataset(SlayerDataset(name="orders", sql_table="orders_t", data_source=name, fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name=status, expression="status", datatype=DataType.STRING)]))
+        await storage.save_dataset(SlayerDataset(name="orders", source="orders_t", data_source=name, fields=[
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
+            DatasetField(name=status, expression="status", datatype=DataType.STRING)], primary_key=['id']))
     await storage.save_dataset(SlayerDataset(name="by_status", data_source="db_b", source_queries=[
         SlayerQuery.model_validate({"population": "orders", "dimensions": ["orders.STATUS"]})]), _validate=False)
     catalog = StorageCatalog(storage)

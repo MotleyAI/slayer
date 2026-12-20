@@ -31,8 +31,8 @@ def _dataset_document(base: Path, *, data_source: str, name: str) -> Path:
 
 def _dataset(tag: str) -> SlayerDataset:
     return SlayerDataset(
-        name="m", sql_table="m", data_source="ds", access_tags=[tag],
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
+        name="m", source="m", data_source="ds", access_tags=[tag],
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'],
     )
 
 

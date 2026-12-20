@@ -21,7 +21,7 @@ The server `instructions` SHALL be at most 2048 characters, SHALL lead their que
 
 #### Scenario: Instructions within budget and pointing at help
 - **WHEN** a client initializes a session
-- **THEN** the instructions are at most 2048 characters and contain an `inspect` call whose references are `memory:help.*` topics
+- **THEN** the instructions are at most 2048 characters and contain an `inspect` call with `entity_type='help'` whose references are `help:<topic>` ids
 
 #### Scenario: Instructions give the fan-out reason
 - **WHEN** a client initializes a session
@@ -57,7 +57,7 @@ The `query` tool description SHALL open with `ONE QUESTION = ONE QUERY. Build th
 Each piece of query-language guidance SHALL appear in exactly one place across the `query` tool description and every description in its input schema (field- and definition-level), namely the field where an agent writes that value:
 - `metrics`: aggregation call form; `agg(x) FILTER (WHERE c)` aggregating only the rows where `c` holds; arithmetic combining aggregates over different models, with a cross-model ratio example rooted at customers; `partition_by=` with keys spelled like the query's dimensions (dotted paths), a share-of-group example and `partition_by=[]` for the grand total; `window=` with compact durations (`'90d'`, `'3m'`); nested aggregation; one line per transform (`cumsum`, `change` / `change_pct`, `time_shift`, `lag` / `lead`, `rank` / `dense_rank` with required direction, `ntile`, `consecutive_periods`); a joined model's aggregate is computed over that model's own rows and split per group by association across dimensions it cannot be attributed to, its total repeated on every group instead with `partition_by=[]`; aggregates over several child models in one query (orders and returns from customers) are each computed over their own rows; a child row without a parent counts in the NULL row of a parent dimension when that row exists and in an ungrouped total, and is never added again; an aggregate over a model no join path reaches from the population is computed over that model's own rows and repeated on every row, per bucket when a `time_spine` time dimension attributes it through that model's own axis, with an `unrelated_dataset` warning.
 - `dimensions`: group by naturally readable labels: a name, never an id alone unless ids are asked for, and the id and the name when a name may repeat.
-- `filter`: routing to row / aggregate / post-aggregation filtering; the SQL operators, including `IS [NOT] TRUE` / `IS [NOT] FALSE`, `IS [NOT] DISTINCT FROM` and `CAST`; the list functions `contains`, `contains_any` and `contains_all`; transforms in filters (top N per group via a rank); the anti-join (a joined model's key `is null`); the time-point forms.
+- `filters`: routing to row / aggregate / post-aggregation filtering; the SQL operators, including `IS [NOT] TRUE` / `IS [NOT] FALSE`, `IS [NOT] DISTINCT FROM` and `CAST`; the list functions `contains`, `contains_any` and `contains_all`; transforms in filters (top N per group via a rank); the anti-join (a joined model's key `is null`); the time-point forms.
 - `variables` (a query object's): a placeholder binds a literal value only — its text inside quotes (`'{s}'`), a number, numeric string or boolean in a bare slot, a list as the whole right-hand side of `IN` or as a list-function argument (an empty list only as a list-function argument) — and a placeholder in a name position is an error.
 - `order`: sorting by any aggregate or transform, displayed or not, with `limit` for top N; returning only the columns the question asks for, never adding the sort value to the measures.
 - `time_dimensions`: buckets without rows are absent; a time dimension on `time_spine.timestamp` with a lower `date_range` bound returns every bucket, empty ones included, and lines several models up on one time axis.
@@ -75,7 +75,7 @@ Fields that reuse another field's syntax (a refinement's clauses, a measure's `e
 
 #### Scenario: New grammar guidance has one owner
 - **WHEN** the same texts are collected
-- **THEN** the `FILTER (WHERE` marker occurs only in `metrics`, the `IS DISTINCT FROM` and `contains_any` markers only in `filter`, the whole-`IN` list-binding marker only in a query object's `variables`, and the per-query-expression marker only in `population`
+- **THEN** the `FILTER (WHERE` marker occurs only in `metrics`, the `IS DISTINCT FROM` and `contains_any` markers only in `filters`, the whole-`IN` list-binding marker only in a query object's `variables`, and the per-query-expression marker only in `population`
 
 #### Scenario: No inline-extension-column advice remains
 - **WHEN** the same texts are collected
@@ -237,36 +237,6 @@ Every query idiom given as an example in the tool or schema descriptions SHALL e
 #### Scenario: An empty list variable binds only as a list-function argument
 - **WHEN** a filter is `items.status in ({statuses})` with `statuses` set to `[]`, and another is `contains_all(items.tags, {wanted})` with `wanted` set to `[]`
 - **THEN** the first fails with an error naming `statuses` as an empty list, and the second keeps every row whose `tags` is not NULL
-
-### Requirement: Help topics hold the long-form reference and are reachable
-The server SHALL seed the help topics `help.intro`, `help.datasets`, `help.workflow`, `help.aggregations`, `help.transforms`, `help.time`, `help.relationships` and `help.queries`. Each topic SHALL be self-contained and carry a one-line description stating when to read it. Every `memory:help.<topic>` reference in the tool descriptions, input schemas or instructions SHALL name a seeded topic. Seeding a store that holds earlier bodies under these ids SHALL replace them with the current bodies, and re-seeding SHALL keep them.
-
-#### Scenario: Every help reference resolves
-- **WHEN** all `memory:help.<topic>` references are collected from the tool descriptions, input schemas and instructions
-- **THEN** each names a topic present after seeding
-
-#### Scenario: A previously retired topic id is reused
-- **WHEN** a store holding stale bodies under `help.aggregations`, `help.transforms`, `help.time`, `help.relationships` and `help.queries` is seeded, then seeded again
-- **THEN** each id holds the current body after the first seed and still holds it after the second
-
-### Requirement: Help topics are returned in full by inspect
-Inspecting a memory whose id starts with `help.` SHALL return its full body whatever the `compact` setting, on every inspect surface (MCP tool, REST endpoint, CLI, Python client), in markdown and json, for a single reference and in a batch. An explicit `descriptions_max_chars` SHALL still truncate. Memories whose id does not start with `help.` SHALL keep the compact preview behaviour.
-
-#### Scenario: Default inspect of a help topic returns its body
-- **WHEN** `inspect` is called with `reference="memory:help.intro"`, `entity_type="memory"` and no `compact`
-- **THEN** the full topic body is returned, not only its one-line description
-
-#### Scenario: Host help topics are included
-- **WHEN** a host-namespaced topic such as `help.motley.x` is inspected with `compact=True`
-- **THEN** its full body is returned
-
-#### Scenario: Other memories stay compact
-- **WHEN** a user memory is inspected with the default `compact`
-- **THEN** only its one-line description is returned
-
-#### Scenario: Explicit truncation still applies
-- **WHEN** a help topic is inspected with `descriptions_max_chars` set
-- **THEN** the body is truncated to that length
 
 ### Requirement: Optional always-load marking of the query tool
 The server SHALL offer an option, off by default, that marks the `query` tool with the `anthropic/alwaysLoad` meta flag so Claude Code keeps it loaded instead of deferring it behind tool search. The option SHALL be settable for both the standalone MCP server and the MCP server embedded in the REST app, by command-line flag and by the `SLAYER_MCP_ALWAYS_LOAD_QUERY` environment variable. No other tool SHALL carry the flag.
@@ -437,7 +407,8 @@ priority list, and derived state (cached field samples, embeddings, search index
   does not count.
 
 The tools, their titles and hints (R = read-only, D = destructive, I = idempotent, O = open-world; `-` = false)
-SHALL be exactly:
+SHALL be exactly the following; on a server started with read-only storage (`cli/read-only-storage`) they SHALL be
+exactly the rows marked R:
 
 | Tool | Title | R | D | I | O |
 |------|-------|---|---|---|---|
@@ -476,6 +447,10 @@ A tool registered without a title or without its four hints SHALL fail the serve
 - **WHEN** a client lists the tools
 - **THEN** the set of tool names equals the table's, and each tool's title and four hints equal its row, none of them null
 
+#### Scenario: A read-only server lists the read-only rows
+- **WHEN** a client lists the tools of a server started with read-only storage
+- **THEN** the set of tool names equals the table's rows marked R, and each tool's title and four hints equal its row
+
 #### Scenario: A tool without metadata cannot be registered
 - **WHEN** the server registers a tool without a title or without its hints
 - **THEN** building the server fails
@@ -502,3 +477,36 @@ schema.
 #### Scenario: Output schemas
 - **WHEN** a client lists the tools
 - **THEN** every tool's output schema is an object whose only property is the required string `result`
+
+### Requirement: An undeclared tool argument is refused
+A call to any tool with an argument the tool does not declare SHALL be refused with a typed error naming the argument and the tool, before the tool runs, after every pre-2.0 argument name has converted (`compatibility/ossie-vocabulary` › Surfaces follow the vocabulary). No tool SHALL run with part of its arguments dropped.
+
+#### Scenario: An unknown argument is refused
+- **WHEN** a raw `tools/call` request for `create_dataset` carries `primaryKey: [id]` beside valid arguments
+- **THEN** the call is refused with an error naming `primaryKey` and `create_dataset`, and no dataset is stored
+
+#### Scenario: Every tool refuses
+- **WHEN** each registered tool is called with its required arguments and the extra argument `no_such_argument`
+- **THEN** each call is refused naming `no_such_argument`
+
+#### Scenario: A converted old argument is not refused
+- **WHEN** `edit_dataset` is called with `model_name` and `columns`
+- **THEN** it runs as with `dataset_name` and `fields`
+
+### Requirement: Every help reference names a catalog topic
+Every help reference in the tool descriptions, the input schemas, the server instructions and the help topic bodies SHALL be written as `help:<topic>` with `entity_type` `help`, and SHALL name a topic of the built-in help catalog. None of them SHALL use the spelling `memory:help.<topic>`.
+
+#### Scenario: Every help reference resolves
+- **WHEN** all `help:<topic>` references are collected from the tool descriptions, input schemas, instructions and help topic bodies
+- **THEN** each names a topic of the built-in catalog
+
+#### Scenario: The old spelling is gone from the surface
+- **WHEN** the tool descriptions, input schemas, instructions and help topic bodies are searched for `memory:help.`
+- **THEN** nothing is found
+
+### Requirement: The search tool describes kinds and help
+The `search` tool description SHALL state, within the description budget, that help topics are searched only when `kinds` includes `help`, and SHALL give the `inspect` call that lists the help topics. The `kinds` parameter description SHALL list the valid kinds.
+
+#### Scenario: The description points at kinds and the listing
+- **WHEN** the `search` tool description and its input schema are read
+- **THEN** the description names `kinds`, `help` and an `inspect` call with `entity_type='help'`, the `kinds` description lists the eight kinds, and the description is at most 2048 characters

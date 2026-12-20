@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, List, Literal, Self, Sequence, Tuple
 from pydantic import BaseModel
 from typing_extensions import deprecated
 
+from slayer.core import value_codec  # a module reference: value_codec imports this module
 from slayer.core.enums import StrEnum, TimeGranularity
 
 if TYPE_CHECKING:
@@ -23,10 +24,6 @@ class SlayerError(ValueError):
     slayer failure is caught by ``except ValueError`` / REST-400 call sites and by
     tests that pin a mode/typing refusal as a ``ValueError`` — the per-error
     ``(SlayerError, ValueError)`` classes remain valid (redundant but harmless)."""
-
-
-class ReservedQueryVariableError(SlayerError):
-    """A saved dataset's query variable starts with the reserved ``__slayer_`` prefix."""
 
 
 class AmbiguousDatasetError(SlayerError):
@@ -90,12 +87,37 @@ class EntityResolutionError(SlayerError):
     """An entity ref can't resolve to canonical ``<datasource>.<dataset>[.<leaf>]`` form; distinct from ``AmbiguousDatasetError`` (the dataset leg of bare-name resolution)."""
 
 
+class MemoryLinkError(SlayerError):
+    """A memory text's link does not resolve, resolves ambiguously, or names an unknown anchor."""
+
+    def __init__(self, link: str, reason: str) -> None:
+        self.link = link
+        super().__init__(f"memory link '{link}': {reason}")
+
+
+class DocumentIndexError(SlayerError):
+    """A dataset's document index names a field the dataset lacks, or has no id to use."""
+
+    def __init__(self, dataset: str, reason: str) -> None:
+        self.dataset = dataset
+        super().__init__(f"dataset '{dataset}' document index: {reason}")
+
+
 class DatasetNotFoundError(SlayerError):
     """A query names a dataset that does not exist in storage; ``context`` names where it was named."""
 
     def __init__(self, name: str, *, context: str | None = None) -> None:
         self.name = name
         super().__init__(f"{context}: dataset '{name}' not found" if context else f"Dataset '{name}' not found")
+
+
+class SemanticModelNotFoundError(SlayerError):
+    """A semantic model does not exist in its datasource."""
+
+    def __init__(self, name: str, *, data_source: str) -> None:
+        self.name = name
+        self.data_source = data_source
+        super().__init__(f"Semantic model {name!r} not found in datasource {data_source!r}")
 
 
 class MemoryNotFoundError(SlayerError):
@@ -329,6 +351,27 @@ class ReadOnlyConnectionError(SlayerError):
         ))
 
 
+class ReadOnlyStorageError(Exception):
+    """A write to a store opened read-only; not a ``ValueError``, so no validation handler reports it."""
+
+    def __init__(self, store: str) -> None:
+        self.store = store
+        super().__init__(f"The store {store} is opened read-only (--read-only-storage); it refuses every write.")
+
+
+class ReadOnlyOpenError(SlayerError):
+    """A store that cannot be opened read-only: absent, or needing an open-time upgrade."""
+
+    def __init__(self, *, store: str, reason: str) -> None:
+        self.store = store
+        super().__init__(f"Cannot open the store {store} read-only: {reason}.")
+
+
+def upgrade_needed(*, store: str, what: str) -> ReadOnlyOpenError:
+    """The refusal of a store needing an open-time upgrade."""
+    return ReadOnlyOpenError(store=store, reason=f"{what}; run `slayer storage upgrade` on it first")
+
+
 class ExplainUnsupportedError(SlayerError):
     """An EXPLAIN its dialect, or the client serving it, cannot run."""
 
@@ -421,9 +464,11 @@ class QueryTypeError(SlayerError):
 
 
 class OssieErrorCode(StrEnum):
-    """Ossie Layer 3's error codes (``wide_table_semantics.md`` §8), in precedence order."""
+    """Ossie Layer 3's error codes (``wide_table_semantics.md`` §8), in precedence order, then the JSON result
+    binding's."""
 
     E_INVALID_QUERY = "E_INVALID_QUERY"
+    E_DEFERRED_MULTIPLE_FILTERS = "E_DEFERRED_MULTIPLE_FILTERS"
     E_EMPTY_AGGREGATION_QUERY = "E_EMPTY_AGGREGATION_QUERY"
     E_NAME_NOT_FOUND = "E_NAME_NOT_FOUND"
     E_METRIC_IN_DIMENSIONS = "E_METRIC_IN_DIMENSIONS"
@@ -431,7 +476,6 @@ class OssieErrorCode(StrEnum):
     E_AGGREGATE_IN_WHERE = "E_AGGREGATE_IN_WHERE"
     E_WINDOW_IN_WHERE = "E_WINDOW_IN_WHERE"
     E_CROSS_DATASET_FILTER = "E_CROSS_DATASET_FILTER"
-    E_NAME_COLLISION = "E_NAME_COLLISION"
     E_UNAGGREGATED_FINER_GRAIN_REFERENCE = "E_UNAGGREGATED_FINER_GRAIN_REFERENCE"
     E_DEFERRED_WINDOWED_METRIC = "E_DEFERRED_WINDOWED_METRIC"
     E_AMBIGUOUS_MEASURE_GRAIN = "E_AMBIGUOUS_MEASURE_GRAIN"
@@ -440,6 +484,9 @@ class OssieErrorCode(StrEnum):
     E_NO_ANCHOR = "E_NO_ANCHOR"
     E_UNSUPPORTED_FILTER_PATH = "E_UNSUPPORTED_FILTER_PATH"
     E_AMBIGUOUS_PATH = "E_AMBIGUOUS_PATH"
+    E_UNSUPPORTED_QUERY = "E_UNSUPPORTED_QUERY"
+    #: The JSON result binding's error, raised only after every §8 row.
+    E_NAME_COLLISION = "E_NAME_COLLISION"
 
 
 class OssieQueryError(SlayerError):
@@ -483,18 +530,40 @@ class OssieQueryError(SlayerError):
 
 
 class UnknownConformanceError(SlayerError):
-    """A conformance the door does not take: ``slayer`` or its ``other`` one."""
+    """A conformance the door does not take; ``statement`` marks a SLayer SQL door, which notes that Layer 3 is no
+    SQL."""
 
-    def __init__(self, value: Any, other: str = "ossie-l3") -> None:
+    def __init__(self, value: Any, *, statement: bool = False) -> None:
         self.value = value
-        self.other = other
-        layer3 = other == "ossie-l2" and str(value).strip().lower() == "ossie-l3"
-        note = (" Ossie Layer 3 has no SQL binding: the REST API, MCP, the Python client and the CLI take "
-                "conformance 'ossie-l3'.") if layer3 else ""
-        super().__init__(f"Unknown conformance {value!r}: use 'slayer' (the default) or {other!r}.{note}")
+        self.statement = statement
+        layer3 = statement and str(value).strip().lower() == "ossie-l3"
+        note = (" Ossie Layer 3 has no SQL query representation: the REST API, MCP, the Python client and the CLI "
+                "take it as a native query under conformance 'ossie'.") if layer3 else ""
+        super().__init__(f"Unknown conformance {value!r}: use 'slayer' (the default) or 'ossie'.{note}")
 
     def __reduce__(self):
-        return type(self), (self.value, self.other)
+        return _rebuild_query_type_error, (type(self), self.args, self.__dict__)
+
+
+class ResultBindingError(SlayerError):
+    """A result binding the run does not take: one other than ``json`` and ``sql``, or one under ``slayer``."""
+
+    def __init__(self, value: Any, *, misplaced: bool = False) -> None:
+        self.value = value
+        self.misplaced = misplaced
+        if misplaced:
+            message = (f"result_binding {value!r} applies only under conformance 'ossie'; drop it, or run the "
+                       "query with conformance 'ossie'.")
+        else:
+            message = f"Unknown result binding {value!r}: use 'json' (the default) or 'sql'."
+        super().__init__(message)
+
+    def __reduce__(self):
+        return _rebuild_result_binding_error, (self.value, self.misplaced)
+
+
+def _rebuild_result_binding_error(value: Any, misplaced: bool) -> ResultBindingError:
+    return ResultBindingError(value, misplaced=misplaced)
 
 
 def _rebuild_query_type_error(cls: "type[SlayerError]", args: tuple, state: dict) -> SlayerError:
@@ -635,6 +704,39 @@ class UnsupportedServerFunctionError(QueryTypeError):
     """A library function the connected database cannot yet run with its portable meaning."""
 
 
+class ArrayAggUnsupportedError(UnsupportedServerFunctionError):
+    """``ARRAY_AGG`` on a database whose lists cannot hold its value (a NULL element, a NULL list)."""
+
+    def __init__(self, *, database: str, argument: str | None = None, native_lists: bool = True) -> None:
+        self.database, self.native_lists = database, native_lists
+        value = argument or "x"
+        suggestion = (f"collect({value}) is the list aggregate that runs on {database}: its distinct non-NULL values, "
+                      f"sorted.") if native_lists else (
+            f"{database} has no native lists, so collect({value}) does not run there either; run it on a database "
+            f"with list fields (Postgres, DuckDB, Trino, Presto or Snowflake).")
+        super().__init__(
+            summary=f"ARRAY_AGG is not supported on {database}: it cannot hold SQL's ARRAY_AGG value (NULL elements, "
+                    f"NULL over no rows).",
+            suggestion=suggestion,
+        )
+
+    def with_argument(self, argument: str | None) -> "ArrayAggUnsupportedError":
+        """This refusal offering ``collect`` over ``argument``."""
+        return ArrayAggUnsupportedError(database=self.database, argument=argument, native_lists=self.native_lists)
+
+
+class ArrayAggOrderError(SlayerError):
+    """A DISTINCT ``ARRAY_AGG`` ordered by a key other than its argument."""
+
+    def __init__(self, *, expression: str) -> None:
+        self.expression = expression
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__,
+            summary=f"{expression}: a DISTINCT ARRAY_AGG orders only by its argument.",
+            suggestion="Write ARRAY_AGG(DISTINCT x ORDER BY x), or drop DISTINCT to order by another key.",
+        ))
+
+
 class TimeOfDayValueError(SlayerError):
     """A result cell of a time-of-day column holding a value that is no time of day."""
 
@@ -645,6 +747,32 @@ class TimeOfDayValueError(SlayerError):
             f"{type(self).__name__}: column {column!r} is a time of day (Time), but the database returned "
             f"{value!r}, which is not one (00:00:00 to 23:59:59.999999). Fix the stored value, or type the field "
             f"String."
+        )
+
+
+class ResultCellError(SlayerError):
+    """A result cell the driver returned as text that does not read as its column's type."""
+
+    def __init__(self, *, column: str, value: str, type_name: str, database: str) -> None:
+        self.column = column
+        self.value = value
+        super().__init__(
+            f"{type(self).__name__}: column {column!r} is {type_name} on {database}, but the driver returned "
+            f"{value!r}, which does not read as one."
+        )
+
+
+class WireDecimalRangeError(SlayerError):
+    """A ``Decimal`` result cell too wide for a wire's fixed decimal type, or not finite (``integer_digits`` None)."""
+
+    def __init__(self, *, column: str, value: str, wire: str, integer_digits: int | None) -> None:
+        self.column = column
+        self.value = value
+        reason = ("is not a finite number" if integer_digits is None
+                  else f"has more than {integer_digits} integer digits")
+        super().__init__(
+            f"{type(self).__name__}: column {column!r} holds {value}, which {reason} and does not fit {wire}. "
+            f"Read it over another surface, or cast it to text."
         )
 
 
@@ -780,15 +908,44 @@ def _rebuild_field_text(where: str, value: Any) -> FieldTextError:
 
 
 class DefaultTimeDimensionTypeError(SlayerError):
-    """A dataset's declared ``default_time_dimension`` names a field of a non-temporal type."""
+    """A dataset's declared ``default_time_dimension`` names a field that is no axis candidate."""
 
-    def __init__(self, *, dataset: str, field: str, field_type: str) -> None:
+    def __init__(self, *, dataset: str, field: str, field_type: str, reason: str | None = None) -> None:
         self.dataset = dataset
         self.field = field
+        self.field_type = field_type
+        self.reason = reason
         super().__init__(
-            f"Dataset {dataset!r}: default_time_dimension {field!r} has type {field_type}; "
-            f"it must name a date or time field."
+            f"Dataset {dataset!r}: default_time_dimension {field!r} "
+            + (reason or f"has type {field_type}; it must name a date or time field.")
         )
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return _rebuild_default_time_dimension_error, (self.dataset, self.field, self.field_type, self.reason)
+
+
+def _rebuild_default_time_dimension_error(dataset: str, field: str, field_type: str,
+                                          reason: str | None) -> DefaultTimeDimensionTypeError:
+    return DefaultTimeDimensionTypeError(dataset=dataset, field=field, field_type=field_type, reason=reason)
+
+
+class AIContextError(SlayerError):
+    """An entity's ``ai_context`` is neither a string nor ``{instructions, synonyms, examples}``."""
+
+    def __init__(self, *, owner: str, detail: str) -> None:
+        self.owner = owner
+        self.detail = detail
+        super().__init__(
+            f"{owner}: ai_context must be a string or an object with instructions (a string), synonyms and examples "
+            f"(lists of strings); {detail}"
+        )
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return _rebuild_ai_context_error, (self.owner, self.detail)
+
+
+def _rebuild_ai_context_error(owner: str, detail: str) -> AIContextError:
+    return AIContextError(owner=owner, detail=detail)
 
 
 class EnforcedKeyError(SlayerError):
@@ -1173,10 +1330,7 @@ class UnresolvedPlaceholderError(SlayerError):
             cls_name=type(self).__name__,
             summary=f"{{{name}}} looks like a variable placeholder, but no value was substituted into it.",
             location=repr(expression),
-            suggestion=(
-                f"supply {name!r} through `variables` (a saved metric reached through a relationship "
-                "is not substituted); write `{{` / `}}` for literal braces."
-            ),
+            suggestion=f"supply {name!r} through `variables`; write `{{{{` / `}}}}` for literal braces.",
         ))
 
 
@@ -1746,6 +1900,52 @@ class RelationshipKeyError(SlayerError, ValueError):
         ))
 
 
+class DatasetKeyError(SlayerError, ValueError):
+    """A dataset key (``key``: ``primary_key`` or ``unique_keys[i]``) that does not name its fields once each."""
+
+    def __init__(self, *, dataset: str, key: str, members: list[str], reason: str,
+                 suggestion: str = "list each member once, by the name of a field the dataset declares") -> None:
+        self.dataset = dataset
+        self.key = key
+        self.members = members
+        self.reason = reason
+        self.suggestion = suggestion
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__,
+            summary=f"dataset {dataset!r}: key {key} {members!r} is refused: {reason}",
+            suggestion=suggestion,
+        ))
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return _rebuild_dataset_key_error, (self.dataset, self.key, self.members, self.reason, self.suggestion)
+
+
+def _rebuild_dataset_key_error(dataset: str, key: str, members: list[str], reason: str,
+                               suggestion: str | None = None) -> DatasetKeyError:
+    if suggestion is None:
+        return DatasetKeyError(dataset=dataset, key=key, members=members, reason=reason)
+    return DatasetKeyError(dataset=dataset, key=key, members=members, reason=reason, suggestion=suggestion)
+
+
+class GivenEntryError(SlayerError, ValueError):
+    """A dataset given to a dataset surface whose ``SLAYER`` entry cannot be read as a document load reads it."""
+
+    def __init__(self, *, dataset: str, reason: str) -> None:
+        self.dataset = dataset
+        self.reason = reason
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__, summary=f"dataset {dataset!r}: its SLAYER entry {reason}",
+            suggestion="pass the entity as exported, or drop its SLAYER entry and give its settings as keys",
+        ))
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return _rebuild_given_entry_error, (self.dataset, self.reason)
+
+
+def _rebuild_given_entry_error(dataset: str, reason: str) -> GivenEntryError:
+    return GivenEntryError(dataset=dataset, reason=reason)
+
+
 class LegacyDunderAliasError(SlayerError, ValueError):
     """A ``__``-delimited Mode-A relationship qualifier that is no longer accepted (``.`` is now the only chain separator) — the legacy split-alias spelling."""
 
@@ -1799,7 +1999,7 @@ class UndeterminedDatasourceError(SlayerError):
 
 
 class StoredDocumentLoadError(SlayerError, ValueError):
-    """One stored dataset or memory could not be loaded; the original failure is ``__cause__``. ``datasets``: what a
+    """One stored dataset, memory or ontology could not be loaded; the original failure is ``__cause__``. ``datasets``: what a
     ``semantic_model``'s document lists, empty when unreadable; ``holder``: a ``relationship``'s dataset."""
 
     def __init__(self, *, kind: str, name: str, data_source: str | None, cause: BaseException,
@@ -1816,8 +2016,8 @@ class StoredDocumentLoadError(SlayerError, ValueError):
 
     @property
     def document(self) -> str:
-        """``<data_source>.<name>`` for a dataset, ``memory:<id>`` for a memory."""
-        return f"{self.data_source}.{self.name}" if self.data_source is not None else f"memory:{self.name}"
+        """``<data_source>.<name>`` for a dataset, ``<kind>:<name>`` for a memory or an ontology."""
+        return f"{self.data_source}.{self.name}" if self.data_source is not None else f"{self.kind}:{self.name}"
 
     def __reduce__(self):
         return _rebuild_query_type_error, (type(self), self.args, self.__dict__)
@@ -1942,6 +2142,61 @@ class UnevaluableEntityError(SlayerError):
         self.entity = entity
         self.reason = reason
         super().__init__(_format_error_message(cls_name=type(self).__name__, summary=f"{entity} {reason}."))
+
+
+class DatasetSourceError(SlayerError, ValueError):
+    """A dataset ``source`` string that is neither a name nor a query."""
+
+    def __init__(self, *, source: str, dataset: str | None = None) -> None:
+        self.source = source
+        self.dataset = dataset
+        owner = f"Dataset {dataset!r}: its source" if dataset else "The source"
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__,
+            summary=f"{owner} {source!r} is neither a table name nor a query.",
+            suggestion=f"Write it as a query: SELECT * FROM {source}",
+        ))
+
+    def named(self, dataset: str) -> DatasetSourceError:
+        """This error naming ``dataset``."""
+        return DatasetSourceError(source=self.source, dataset=dataset)
+
+    def __reduce__(self):
+        return _rebuild_query_type_error, (type(self), self.args, self.__dict__)
+
+
+class MeasureCatalogError(SlayerError):
+    """The engine's description of a measure relation could not be read."""
+
+    def __init__(self, *, data_source: str, graph: str, cause: str) -> None:
+        self.data_source = data_source
+        self.graph = graph
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__,
+            summary=f"Datasource {data_source!r} could not describe the measures of graph {graph!r}: {cause}",
+            suggestion="Check that the graph exists and the datasource can reach it.",
+        ))
+
+    def __reduce__(self):
+        return _rebuild_query_type_error, (type(self), self.args, self.__dict__)
+
+
+class MeasureReadError(SlayerError, ValueError):
+    """A read of a source measure outside ``AGG`` (Ossie Metric Scoping rule 9)."""
+
+    def __init__(self, *, entity: str, measure: str, construct: str | None = None) -> None:
+        self.entity = entity
+        self.measure = measure
+        how = f"through {construct}" if construct else "outside AGG"
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__,
+            summary=f"{entity} reads the source measure {measure!r} {how}; a measure is read only as "
+                    f"AGG(source.{measure}).",
+            suggestion=f"Read it in a dataset metric as AGG(source.{measure}).",
+        ))
+
+    def __reduce__(self):
+        return _rebuild_query_type_error, (type(self), self.args, self.__dict__)
 
 
 def _listed(reasons: Sequence[str]) -> str:
@@ -2192,6 +2447,36 @@ if TYPE_CHECKING:
 
 
 from slayer.core import deprecation, vocabulary  # noqa: E402  # ALLOW(import-not-top): circular — vocabulary imports errors
+
+
+def encode_error(error: BaseException) -> dict[str, Any]:
+    """REST's body for a SLayer error: its message, class name and public attributes, never its cause."""
+    attributes = {k: value_codec.json_value(v) for k, v in vars(error).items()
+                  if not k.startswith("_") and not isinstance(v, BaseException)}
+    return {"detail": str(error), "error": type(error).__name__, "attributes": attributes}
+
+
+def _error_classes(cls: type[SlayerError]) -> list[type[SlayerError]]:
+    found = [cls]
+    for sub in cls.__subclasses__():
+        found += _error_classes(sub)
+    return found
+
+
+def decode_error(body: dict[str, Any]) -> SlayerError:
+    """The SLayer error ``body`` names (``encode_error``'s form), without re-running its constructor; a
+    ``SlayerError`` when SLayer has no class of that name."""
+    name, detail = body.get("error"), str(body.get("detail", ""))
+    cls = next((c for c in _error_classes(SlayerError) if isinstance(name, str) and c.__name__ == name
+                and not name.startswith("_") and c.__module__.startswith("slayer.")), SlayerError)
+    if cls is SlayerError:
+        return SlayerError(detail)
+    error = cls.__new__(cls)
+    Exception.__init__(error, detail)
+    attributes = body.get("attributes")
+    if isinstance(attributes, dict):
+        error.__dict__.update({k: v for k, v in attributes.items() if isinstance(k, str) and not k.startswith("_")})
+    return error
 
 
 _RETIRED_CLASSES = frozenset({"CanonicalAliasShadowsFieldError", "CanonicalAliasShadowsColumnError"})

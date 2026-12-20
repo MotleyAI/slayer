@@ -38,11 +38,11 @@ async def _seed(storage: YAMLStorage) -> None:
     )
     await storage.save_dataset(SlayerDataset(
         name="orders",
-        sql_table="orders",
+        source="orders",
         data_source="mydb",
         description="One row per placed order.",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(
                 name="amount", expression="amount", datatype=DataType.FLOAT,
                 description="Order total in USD.",
@@ -51,7 +51,7 @@ async def _seed(storage: YAMLStorage) -> None:
                 name="customer_id", expression="customer_id", datatype=DataType.INTEGER,
                 description="FK to customers.",
             ),
-        ],
+        ], primary_key=['id'],
         metrics=[DatasetMetric(name="aov", expression="sum(amount) / count(*)")],
         aggregations=[Aggregation(name="big", expression="MAX({col})")],
     ))

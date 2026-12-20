@@ -21,7 +21,7 @@ from fastapi.testclient import TestClient
 from slayer.api.server import create_app
 from slayer.core.models import SlayerDataset
 from slayer.mcp.server import create_mcp_server
-from slayer.memories.help_seed import HELP_TOPICS, seed_help_memories
+from slayer.memories.help_seed import HELP_TOPICS
 from slayer.storage.base import StorageBackend
 from tests._cli_inprocess import CliResult, run_cli_in_process
 from tests._deprecated_input_helpers import deprecated_in, mcp_payload, recorded
@@ -41,6 +41,12 @@ RETIRED_WORDS = re.compile(r"\b(measures?|formulas?)\b", re.IGNORECASE)
 RETIRED_IDENTIFIERS = re.compile(
     r"\b(source_model|target_model|model_name|models_summary|create_model|edit_model|delete_model|validate_models"
     r"|recommend_root_model|ingest_datasource_models|help\.models|help\.joins)\b"
+)
+# Pre-Ossie dataset keys: ``sql_table``, the stashed ``osi_*`` meta entries and the per-field key flags.
+RETIRED_DATASET_KEYS = re.compile(
+    r"\b(sql_table|osi_ai_context|osi_nonportable_extensions|osi_unique_keys)\b"
+    r"|\b(primary_key|unique)\b\W{0,3}:\s*true\b",
+    re.IGNORECASE,
 )
 
 
@@ -76,11 +82,13 @@ class TestMcpTools:
             text = f"{tool.description}\n{json.dumps(tool.input_schema)}"
             assert not RETIRED_WORDS.findall(text), (tool.name, RETIRED_WORDS.findall(text))
             assert not RETIRED_IDENTIFIERS.findall(text), (tool.name, RETIRED_IDENTIFIERS.findall(text))
+            assert not RETIRED_DATASET_KEYS.search(text), (tool.name, RETIRED_DATASET_KEYS.search(text))
 
     @pytest.mark.parametrize("topic", HELP_TOPICS, ids=lambda t: t.id)
     def test_help_topics_use_the_new_words(self, topic: Any) -> None:
         assert not RETIRED_WORDS.findall(topic.learning), RETIRED_WORDS.findall(topic.learning)
         assert not RETIRED_IDENTIFIERS.findall(topic.learning), RETIRED_IDENTIFIERS.findall(topic.learning)
+        assert not RETIRED_DATASET_KEYS.search(topic.learning), RETIRED_DATASET_KEYS.search(topic.learning)
         assert not RETIRED_WORDS.findall(topic.description)
 
 
@@ -182,12 +190,11 @@ class TestMcpInspect:
         assert expected in converted
         assert reported(converted.replace(expected, ""), old=old, new=new), converted
 
-    @pytest.mark.parametrize(("old", "new"), [("memory:help.joins", "memory:help.relationships"),
-                                              ("memory:help.models", "memory:help.datasets")])
+    @pytest.mark.parametrize(("old", "new"), [("memory:help.joins", "help:relationships"),
+                                              ("memory:help.models", "help:datasets")])
     async def test_an_old_help_reference_resolves(self, tmp_path: Path, old: str, new: str) -> None:
         storage = await seeded(tmp_path)
-        await seed_help_memories(storage)
-        expected = await mcp_text(storage, "inspect", entity_type="memory", reference=new, compact=False)
+        expected = await mcp_text(storage, "inspect", entity_type="help", reference=new, compact=False)
         with recorded():
             converted = await mcp_text(storage, "inspect", entity_type="memory", reference=old, compact=False)
         assert expected in converted

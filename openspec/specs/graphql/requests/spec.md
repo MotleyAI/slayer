@@ -62,7 +62,7 @@ Each selected dataset root field SHALL run as exactly one query in the query lan
 
 #### Scenario: Same rows as REST
 - **WHEN** a client asks `shop { orders(where: {status: {eq: "paid"}}, orderBy: [{revenue: DESC}], limit: 5) { customers { region } revenue } }`
-- **THEN** the `orders` list equals, object for row and value for value, the `data` of `POST /query` with `{"population": "orders", "dimensions": ["customers.region"], "metrics": ["revenue"], "filter": ["status = 'paid'"], "order": [{"field": "revenue", "direction": "desc"}, {"field": "customers.region", "direction": "asc"}], "limit": 5}` pinned to `shop`
+- **THEN** the `orders` list equals, object for row and value for value, the `data` of `POST /query` with `{"population": "orders", "dimensions": ["customers.region"], "metrics": ["revenue"], "filters": ["status = 'paid'"], "order": [{"field": "revenue", "direction": "desc"}, {"field": "customers.region", "direction": "asc"}], "limit": 5}` pinned to `shop`
 
 #### Scenario: One object per group
 - **WHEN** a client selects `shop { orders { status } }` and five orders have three statuses
@@ -505,7 +505,7 @@ Before the document is parsed, a request body larger than the maximum request si
 - **THEN** each answer is HTTP 405 with one `METHOD_NOT_ALLOWED` error, and `Allow` is `GET, POST` with the flag and `POST` without it
 
 ### Requirement: The translator never reads a member by an alias
-Every `order` key of a root field's query, a client's `orderBy` entry and a tie-breaker alike, SHALL be the qualified text of the member it orders by, as the query language's writer writes it; a column alias SHALL be only a result key, and every query variable the translator adds SHALL start with `__slayer_`. A dataset member of any name SHALL therefore be selected, filtered and ordered as `POST /query` selects, filters and orders it, whatever other members are selected beside it. With the content capture, `slayer.graphql.root_field.query` SHALL carry these keys and aliases.
+Every `order` key of a root field's query, a client's `orderBy` entry and a tie-breaker alike, SHALL be the qualified text of the member it orders by, as the query language's writer writes it; a column alias SHALL be only a result key, and every query variable the translator adds SHALL start with `__slayer_` and SHALL differ from every query variable of the datasets the schema is built from and from every variable the client passes. A dataset member of any name SHALL therefore be selected, filtered and ordered as `POST /query` selects, filters and orders it, whatever other members are selected beside it. With the content capture, `slayer.graphql.root_field.query` SHALL carry these keys and aliases.
 
 #### Scenario: A field named like an old alias
 - **WHEN** dataset `t` has the fields `id` and `_d1` with the rows (1, 30), (2, 20) and (3, 10), and a client selects `ds { t(orderBy: [{id: DESC}]) { _d1 id } }`, then the same with `id: ASC`
@@ -518,6 +518,10 @@ Every `order` key of a root field's query, a client's `orderBy` entry and a tie-
 #### Scenario: A tie-breaker named like a field
 - **WHEN** dataset `t` has the fields `id` and `_d1` with the rows (3, 10), (2, 10) and (1, 30), and a client selects `ds { t(orderBy: [{_d1: ASC}]) { _d1 id } }`
 - **THEN** the ids come back as 2, 3, 1, and `extensions` holds no warning
+
+#### Scenario: A dataset variable named like a translator variable
+- **WHEN** dataset `orders` has the filter `status <> '{__slayer_w0}'` with the default `cancelled` for `__slayer_w0`, and a client selects `ds { orders(where: {amount: {gt: 5}}) { id } }`
+- **THEN** the answer equals the answer of `POST /query` for the filter `amount > 5` with no variables passed, and the query's variables hold `5` under a name other than `__slayer_w0`
 
 ### Requirement: A where is bounded
 Before any query runs, a request SHALL be refused with `INVALID_QUERY`, naming the dataset root field's response path and the limit, when one `in`, `notIn`, or list `eq` or `ne` operand of that root field's `where` holds more elements than the maximum list size, or when the `where` holds more conditions than the maximum. A condition SHALL be one operator on one member. Each element of an `in` or `notIn` list on a `Date`, `DateTime`, `DateTimeTz` or `LocalTime` field, or on a granularity of one, SHALL count as one condition, because each is written to the filter as a value of its own. Both SHALL be counted per dataset root field, on the variables as GraphQL coerces them, so a `where` passed as a variable is counted as one written in the document. The defaults SHALL be 1,000 list elements and 100 conditions, set by `SLAYER_GRAPHQL_MAX_LIST_VALUES` and `SLAYER_GRAPHQL_MAX_WHERE_CONDITIONS`. Each SHALL be a positive integer no larger than 2,147,483,647, and an invalid value SHALL fail the server at startup with a message naming the variable.
@@ -556,3 +560,169 @@ While a GraphQL request's body is decoded, its document parsed and validated, it
 #### Scenario: Request steps run off the event loop
 - **WHEN** a request that selects one dataset root field and `__schema` is answered
 - **THEN** its document was parsed, validated and translated, its rows were shaped and its response was encoded on a thread other than the event loop's
+
+### Requirement: Aggregation arguments are part of the call
+A function field selected with arguments SHALL mean, for each field selected under it, the aggregation of that field with those arguments, and the root field SHALL get the answer `POST /query` gives the same call. An argument that is left out, or is `null`, SHALL send no argument, so the dataset's default applies. A `Float` argument SHALL be bound as a query variable whose name starts with `__slayer_`, in a number slot and never inside quotes, as "Filters bind every value as a variable" binds an operand, and SHALL NOT be written into the query text. A field argument SHALL be written as a reference to that field of the dataset, qualified by the relationship path the `aggregate` field is nested in. The arguments SHALL be read when the root field is translated, on the variables as GraphQL coerces them, before any query runs. A call SHALL be one member of the query, written as its qualified text with its bound arguments wherever the query names it, as "The translator never reads a member by an alias" says of every member. Calls of one function of one field with equal arguments, in the selection, in `where` and in `orderBy`, SHALL be one metric of the query. Two selections of one function field with different arguments SHALL each return their own value: a value SHALL be found by the function and its arguments, not by the function's name alone. An unknown argument, a missing non-null argument, a value of the wrong GraphQL type and a field that is not a value of its enum SHALL be refused at validation with `INVALID_QUERY`, and no query SHALL run. A value that only the engine can refuse, such as a percentile `p` outside `[0, 1]`, SHALL fail that root field with `BAD_QUERY` and the text of `POST /query`. An error or a warning SHALL name a bound argument by the GraphQL path of its argument, as it names a filter operand.
+
+Scenario data: the parameter scenario data of `graphql/schema`, with the rows `orders(id, status, amount, quantity)`: `(1, paid, 10, 1)`, `(2, paid, 20, 3)`, `(3, open, 30, 2)`, `(4, paid, 40, 1)`, `(5, open, 150, 5)` and `(6, paid, 200, 2)`.
+
+#### Scenario: Defaults, both arguments and one argument
+- **WHEN** a client selects `orders { aggregate { a: trimmed_mean { amount } b: trimmed_mean(low: 15, high: 100) { amount } c: trimmed_mean(high: 100) { amount } } }`
+- **THEN** `a`, `b` and `c` hold `75.0`, `30.0` and `25.0`, the values `POST /query` gives `trimmed_mean(orders.amount)`, `trimmed_mean(orders.amount, low=15, high=100)` and `trimmed_mean(orders.amount, high=100)`
+
+#### Scenario: One argument set covers every field
+- **WHEN** a client selects `orders { aggregate { trimmed_mean(high: 100) { amount quantity } } }`
+- **THEN** the query has the metrics `trimmed_mean(orders.amount, high=...)` and `trimmed_mean(orders.quantity, high=...)` with the same bound value
+
+#### Scenario: A required argument
+- **WHEN** a client selects `orders { aggregate { share_above(threshold: 40) { amount } } }`, and then `orders { aggregate { share_above { amount } } }`
+- **THEN** the first holds `0.5`, the value of `POST /query` for `share_above(orders.amount, threshold=40)`, and the second is refused at validation with `INVALID_QUERY` and runs no query
+
+#### Scenario: A built-in with an argument
+- **WHEN** a client selects `orders { aggregate { percentile { amount } median: percentile(p: 0.5) { amount } percentile_disc(p: 0.5) { amount } } }`
+- **THEN** the values are `175.0`, `35.0` and `30.0`, as `POST /query` gives `percentile(orders.amount)`, `percentile(orders.amount, p=0.5)` and `percentile_disc(orders.amount, p=0.5)`
+
+#### Scenario: A field argument
+- **WHEN** a client selects `orders { aggregate { weighted_avg(weight: quantity) { amount } per_unit { amount } by_id: per_unit(by: id) { amount } } }`
+- **THEN** the query has the metrics `weighted_avg(orders.amount, weight=orders.quantity)`, `per_unit(orders.amount)` and `per_unit(orders.amount, by=orders.id)`, and the values equal those of `POST /query`
+
+#### Scenario: A field argument through a relationship
+- **WHEN** a client selects `customers { region orders { aggregate { weighted_avg(weight: quantity) { amount } } } }`
+- **THEN** the query has the metric `weighted_avg(customers.orders.amount, weight=customers.orders.quantity)`, and the values equal those of `POST /query`
+
+#### Scenario: Two argument sets grouped by a dimension
+- **WHEN** a client selects `orders { status aggregate { all: trimmed_mean { amount } mid: trimmed_mean(low: 15, high: 100) { amount } } }`
+- **THEN** the `open` object holds `all: 90.0` and `mid: 30.0`, and the `paid` object holds `all: 67.5` and `mid: 30.0`
+
+#### Scenario: An argument as a GraphQL variable
+- **WHEN** a client sends `query ($hi: Float) { shop { orders { aggregate { trimmed_mean(high: $hi) { amount } } } } }` with `{"hi": 100}`, and again with no `hi`
+- **THEN** the first holds `25.0` and the second holds `75.0`, the default
+
+#### Scenario: An argument is bound in a number slot
+- **WHEN** a client selects `orders { aggregate { share_above(threshold: 40) { amount } } }`
+- **THEN** the query's metric is `share_above(orders.amount, threshold={__slayer_w0})`, with the variable outside quotes, and the query's variables hold `40` under that name
+
+#### Scenario: A value only the engine refuses
+- **WHEN** a client selects `orders { aggregate { percentile(p: 1.5) { amount } } }` next to another root field
+- **THEN** `orders` is `null` with a `BAD_QUERY` error at its path that carries the text of `POST /query`, which says that `p` must be in `[0, 1]`, and the other root field keeps its data
+
+#### Scenario: An unknown argument and a wrong type
+- **WHEN** a client selects `trimmed_mean(top: 5) { amount }`, and then `trimmed_mean(high: "abc") { amount }`
+- **THEN** each request is refused at validation with `INVALID_QUERY`, and no query runs
+
+### Requirement: Aggregation parameters in where and orderBy
+In `where` and `orderBy`, a parameter key of a function's input object SHALL give that parameter's value for every field key of the same object, with the meaning that the argument has in the selection. An input object that names no parameter key SHALL use the dataset's defaults. A parameter key SHALL NOT be a leaf: an `orderBy` entry SHALL name exactly one leaf, not counting parameter keys, and an entry with parameter keys and no leaf SHALL be refused as an entry that names no leaf. A function's `where` object with parameter keys and no field key SHALL add no condition, as an empty object does. A parameter key SHALL NOT count as a condition of "A where is bounded", which counts one condition per operator on a member. A condition or an order item SHALL be the same call as an equal call in the selection, so the engine computes it once.
+
+#### Scenario: A filter with a parameter
+- **WHEN** a client selects `orders(where: {aggregate: {share_above: {threshold: 40, amount: {gt: 0.3}}}}) { status }`
+- **THEN** the root field gets the rows `POST /query` gives the filter `share_above(orders.amount, threshold=40) > 0.3`, with `40` and `0.3` bound as variables
+
+#### Scenario: An order with a parameter
+- **WHEN** a client selects `orders(orderBy: [{aggregate: {trimmed_mean: {high: 100, amount: DESC}}}]) { status }`
+- **THEN** the query's `order` names the qualified text `trimmed_mean(orders.amount, high={__slayer_w0})` descending, followed by the tie-breakers of "Order and paging", and the list is `open`, then `paid`
+
+#### Scenario: Defaults without a parameter key
+- **WHEN** a client selects `orders(where: {aggregate: {trimmed_mean: {amount: {gt: 50}}}}) { status }`
+- **THEN** the root field gets the rows `POST /query` gives the filter `trimmed_mean(orders.amount) > 50`
+
+#### Scenario: A required parameter key
+- **WHEN** a client sends `where: {aggregate: {share_above: {amount: {gt: 0.3}}}}`
+- **THEN** the request is refused at validation with `INVALID_QUERY`, because `threshold` is non-null
+
+#### Scenario: The same call in the selection and the filter
+- **WHEN** a client selects `orders(where: {aggregate: {share_above: {threshold: 40, amount: {gt: 0.3}}}}) { status aggregate { share_above(threshold: 40) { amount } } }`
+- **THEN** the query has one metric for `share_above(orders.amount, threshold=...)`, and its filter names the same call
+
+#### Scenario: Parameter keys and no leaf in orderBy
+- **WHEN** a client sends `orderBy: [{aggregate: {trimmed_mean: {high: 100}}}]`
+- **THEN** the request is refused at validation with `INVALID_QUERY`, naming the root field's response path, as an entry that names no leaf
+
+#### Scenario: Two field keys share the parameter
+- **WHEN** a client sends `where: {aggregate: {trimmed_mean: {high: 100, amount: {gt: 20}, quantity: {lt: 3}}}}`
+- **THEN** the filter is the conjunction of `trimmed_mean(orders.amount, high=...) > 20` and `trimmed_mean(orders.quantity, high=...) < 3`, with one bound value for `high`
+
+#### Scenario: Parameter keys are not conditions
+- **WHEN** the condition maximum is 100, and a client sends `or: [...]` with 100 entries of `{aggregate: {trimmed_mean: {high: 100, amount: {gt: n}}}}`
+- **THEN** the request runs, because it holds 100 conditions
+
+### Requirement: A root field passes query variables
+The fields of a root field's `variables` argument SHALL be the `variables` of that root field's query, by name, and the root field SHALL get the answer `POST /query` gives the same body with those variables. A field that is left out, or is `null`, SHALL send no value, so the dataset's default applies. A value SHALL keep the JSON type the client sent: text, a number, a boolean or a list of those. The `variables` argument SHALL be read with the root field's other arguments, on the variables as GraphQL coerces them, before the root field is translated. A value of a field whose lists hold, counted through every level of nesting, more elements than the maximum list size of "A where is bounded" SHALL be refused with `INVALID_QUERY`, naming the root field's response path and the limit, before any query runs; a flat list of exactly the maximum SHALL be accepted. The query SHALL carry the client's variables together with the `__slayer_` variables that the translator binds. Each root field of a request SHALL carry its own variables, so two root fields can give one variable two values. A missing non-null field SHALL be refused at validation with `INVALID_QUERY`. A value that the engine refuses SHALL fail that root field with `BAD_QUERY` and the text of `POST /query`.
+
+Scenario data: the variable scenario data of `graphql/schema`, with the rows above.
+
+#### Scenario: A default and a replaced default
+- **WHEN** a client selects `orders(variables: {max_amount: 1000, wanted: "paid"}) { big_orders }`, and then the same with `floor: 100`
+- **THEN** the values are `4` and `2`, as `POST /query` gives `orders.big_orders` with the same `variables`
+
+#### Scenario: Several variables and several metrics
+- **WHEN** a client selects `orders(variables: {floor: 100, max_amount: 100, wanted: "paid"}) { big_orders band_orders status_revenue }`
+- **THEN** the values are `2`, `4` and `270.0`, and the query's `variables` hold `floor`, `max_amount` and `wanted` with those values
+
+#### Scenario: A required variable is missing
+- **WHEN** a client selects `orders { status }`, and then `orders { status status_revenue }`, giving no `wanted`
+- **THEN** the first runs, because no metric it reads needs `wanted`, and the second root field is `null` with a `BAD_QUERY` error at its path that carries the undefined-variable text of `POST /query` for the same body
+
+#### Scenario: A metric with a variable in where and orderBy
+- **WHEN** a client selects `orders(variables: {floor: 100, max_amount: 1000, wanted: "paid"}, where: {big_orders: {gt: 0}}, orderBy: [{big_orders: DESC}]) { status big_orders }`
+- **THEN** the root field gets the rows `POST /query` gives the filter `orders.big_orders > 0` and that order with the same `variables`
+
+#### Scenario: Two root fields with two values
+- **WHEN** a client selects `paid: orders(variables: {max_amount: 1000, wanted: "paid"}) { status_revenue } open: orders(variables: {max_amount: 1000, wanted: "open"}) { status_revenue }`
+- **THEN** `paid` holds `270.0` and `open` holds `180.0`, each from its own query
+
+#### Scenario: A value the engine refuses
+- **WHEN** a client selects `orders(variables: {floor: "abc", max_amount: 1000, wanted: "paid"}) { big_orders }`
+- **THEN** the root field is `null` with a `BAD_QUERY` error at its path that carries the text of `POST /query` for the same body
+
+#### Scenario: Variables beside filter operands
+- **WHEN** a client selects `orders(variables: {floor: 100, max_amount: 1000, wanted: "paid"}, where: {status: {eq: "paid"}}) { big_orders }`
+- **THEN** the query's `variables` hold `floor`, `max_amount`, `wanted` and one `__slayer_` variable with the value `paid`
+
+#### Scenario: A list variable
+- **WHEN** `orders` has the saved metric `picked = count(*) FILTER (WHERE id IN {ids})` with the default `ids: [1]`, and a client selects `orders(variables: {ids: [1, 2, 3], max_amount: 1000, wanted: "paid"}) { picked }`, and then the same with a list of 1,001 ids
+- **THEN** the first holds `3`, as `POST /query` gives the same `variables`, and the second is refused with `INVALID_QUERY` naming `shop.orders` and the list maximum, and no query runs
+
+#### Scenario: Nested lists count together
+- **WHEN** the list maximum is 1,000, and a client sends `ids` as one list that holds one list of 1,001 ids, and then as two lists of 600 ids each
+- **THEN** each request is refused with `INVALID_QUERY` naming `shop.orders` and the list maximum, and no query runs
+
+#### Scenario: A list at the maximum
+- **WHEN** the list maximum is 1,000, and a client sends `ids` as a flat list of 1,000 ids
+- **THEN** the request is not refused for its size
+
+### Requirement: A related dataset's variables get the answer of POST /query
+A value that a root field's `variables` argument gives for a query variable in the SQL or a filter of a dataset read through a relationship SHALL reach that dataset, and a variable with a default SHALL take its default when the root field gives no value, as `POST /query` applies both. GraphQL SHALL add no check of its own on the variables of a dataset read through a relationship. A root field that reads such a dataset, or a field of it whose SQL or filter uses the variable, with no value for a variable that has no default SHALL get the answer of `POST /query` for the same body: the root field is `null` with a `BAD_QUERY` error at its path that carries the undefined-variable text of `POST /query`, and no query runs. A root field that does not read that dataset, or reads it but not the field that uses the variable, SHALL run. A value that the `variables` argument gives for a query variable of a saved metric read through a relationship SHALL reach that metric, and the metric's dataset's default SHALL apply when the root field gives no value, as `POST /query` binds both; a root field that reads such a metric with no value for a variable that has no default SHALL get the undefined-variable answer of `POST /query`.
+
+Scenario data: the variable scenario data of `graphql/schema`, with the `region` filter on `customers`.
+
+#### Scenario: The variable is given
+- **WHEN** a client selects `orders(variables: {max_amount: 1000, wanted: "paid", region: "EU"}) { customers { region } big_orders }`
+- **THEN** the root field gets the rows `POST /query` gives the same query with `region` set to `EU`
+
+#### Scenario: The variable has a default
+- **WHEN** `region` has the default `EU`, and a client selects `orders(variables: {max_amount: 1000, wanted: "paid"}) { customers { region } big_orders }`
+- **THEN** the root field gets the rows `POST /query` gives the same query with no `region`, which are the rows of `region` set to `EU`
+
+#### Scenario: The variable is missing
+- **WHEN** `region` has no default, and a client selects `orders(variables: {max_amount: 1000, wanted: "paid"}) { customers { region } big_orders }`
+- **THEN** the root field is `null` with a `BAD_QUERY` error at its path that carries the undefined-variable text `POST /query` gives the same body, naming `region`
+
+#### Scenario: The related dataset is not read
+- **WHEN** a client selects `orders(variables: {max_amount: 1000, wanted: "paid"}) { status big_orders }`
+- **THEN** the request runs, and its query carries no `region`
+
+#### Scenario: A metric with a variable through a relationship
+- **WHEN** a client selects `customers(variables: {region: "EU"}) { region orders { big_orders } }`, then the same with `floor: 100`, then `customers(variables: {region: "EU"}) { region orders { status_revenue } }` with no `wanted`
+- **THEN** the first two get the rows `POST /query` gives `customers.orders.big_orders` by region with the default `floor` of `25` and with `floor` set to `100`, though `wanted` and `max_amount` have no value, and the third root field is `null` with a `BAD_QUERY` error at its path that carries the undefined-variable text of `POST /query` naming `wanted`
+
+#### Scenario: Aggregating a related dataset needs none of its metric variables
+- **WHEN** a client selects `customers(variables: {region: "EU"}) { region orders { aggregate { count sum { amount } } } }`
+- **THEN** the request runs, and the root field gets the rows `POST /query` gives `count(customers.orders.*)` and `sum(customers.orders.amount)` by region with `region` set to `EU`
+
+#### Scenario: A metric without a variable through a relationship
+- **WHEN** a client selects `customers(variables: {region: "EU"}) { region orders { revenue } }`
+- **THEN** the request runs, as it does when `orders` has no query variable
+
+#### Scenario: A related field that uses a variable
+- **WHEN** `customers` has no `region` filter and the field `tagged` with SQL `region || '{tag}'` and no default for `tag`, and a client selects `orders(variables: {max_amount: 1000, wanted: "paid"}) { customers { region } big_orders }`, and then the same with `customers { tagged }`
+- **THEN** the first runs and gets the rows of `POST /query` for the same body, and the second is `null` with a `BAD_QUERY` error at its path naming `tag`

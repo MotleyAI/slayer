@@ -79,6 +79,7 @@ nav = [
   { "Agent context" = [
     { "Memories" = "concepts/memories.md" },
     { "Search" = "concepts/search.md" },
+    { "Search Configuration" = "configuration/search.md" },
   ]},
   { "Operate" = [
     { "Row-Level Security" = "concepts/row-level-security.md" },
@@ -88,6 +89,7 @@ nav = [
     { "Upgrading to 2.0" = "upgrading/2.0.md" },
     { "Upgrading to the Ossie Stored Format" = "upgrading/stored-format.md" },
     { "Upgrading the SQL interfaces" = "upgrading/sql-interfaces.md" },
+    { "Upgrading help topics and search" = "upgrading/help-and-search.md" },
   ]},
   { "Tutorials" = [
     { "Make it dynamic" = "examples/01_dynamic/dynamic.md" },
@@ -154,6 +156,7 @@ nav = [
     { "Ossie Layer 3" = "interfaces/ossie-layer-3.md" },
     { "SLayer SQL" = "interfaces/slayer-sql.md" },
     { "Ossie compliance" = "interfaces/ossie-compliance.md" },
+    { "Engine compliance" = "interfaces/engine-compliance.md" },
   ]},
   { "Contributing" = "development.md" },
 ]

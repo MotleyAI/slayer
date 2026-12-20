@@ -130,7 +130,7 @@ async def _reingest_duckdb(tmp_path: Path, stored_dataset: SlayerDataset) -> Sla
 
 
 async def test_reingest_retypes_an_instant_column_and_nothing_else(tmp_path: Path) -> None:
-    before = SlayerDataset(name="events", sql_table="events", data_source="test", fields=[
+    before = SlayerDataset(name="events", source="events", data_source="test", fields=[
         DatasetField(name="id", datatype=DataType.INTEGER), _authored("inst"), _authored("wall")])
     after = await _reingest_duckdb(tmp_path, before)
     got = {f.name: f for f in after.fields}
@@ -166,7 +166,7 @@ MYSQL = DatasourceConfig(name=DS, type="mysql", host="localhost", database="db")
 NO_ZONE_QUERY = SlayerQuery.model_validate({
     "population": "events", "metrics": [{"metric": "count(events.*)", "alias": "n"}],
     "time_dimensions": [{"field": "events.created_at", "granularity": "month"}],
-    "filter": ["events.created_at >= '2025-01-01 00:00:00'", "events.created_at < now()"],
+    "filters": ["events.created_at >= '2025-01-01 00:00:00'", "events.created_at < now()"],
 })
 # The SQL of ``NO_ZONE_QUERY`` over ``created_at`` typed DateTime with db_type TIMESTAMP, before the upgrade existed.
 NO_ZONE_SQL = (
@@ -191,7 +191,7 @@ async def _v30_store(tmp_path: Path, *, backend: str, datasource: DatasourceConf
 
 
 def test_the_dataset_version_is_bumped() -> None:
-    assert CURRENT_VERSIONS["SlayerModel"] == 34
+    assert CURRENT_VERSIONS["SlayerModel"] == 36
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -241,11 +241,11 @@ async def test_upgrade_waits_for_the_datasource_type(tmp_path: Path) -> None:
 # Zones round-trip through storage and the Ossie export
 # --------------------------------------------------------------------------- #
 def _zoned_orders(data_source: str) -> SlayerDataset:
-    return SlayerDataset(name="orders", sql_table="orders", data_source=data_source, fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+    return SlayerDataset(name="orders", source="orders", data_source=data_source, fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER),
         DatasetField.model_validate({"name": "ordered_at", "datatype": "DateTime", "time_zone": "Asia/Tokyo"}),
         DatasetField.model_validate({"name": "local_slot", "datatype": "DateTime", "time_zone": "civil"}),
-    ])
+    ], primary_key=['id'])
 
 
 def _zones(model: SlayerDataset) -> dict[str, Any]:
@@ -303,9 +303,9 @@ async def test_datetimetz_range_filter_matches_datetime_without_a_zone(tmp_path:
     ds = DatasourceConfig(name="test", type="duckdb", database=db)
 
     def ev(name: str, datatype: DataType) -> SlayerDataset:
-        return SlayerDataset(name=name, sql_table="ev", data_source="test", fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name="ts", datatype=datatype)])
+        return SlayerDataset(name=name, source="ev", data_source="test", fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER),
+            DatasetField(name="ts", datatype=datatype)], primary_key=['id'])
 
     async with owned_query_engine(storage=YAMLStorage(base_dir=str(tmp_path / "store")), datasources=[ds]) as engine:
         await engine.save_dataset(ev("naive", DT))

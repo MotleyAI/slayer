@@ -201,7 +201,7 @@ Every `derived_by` entry SHALL be evaluated exactly as the requirements above re
 - **THEN** those members are not readable for `not_mapped`, `several_datasets` and `identifier_mismatch`
 
 ### Requirement: Rule readings are reported and never refuse a save
-Saving, replacing or editing an ontology SHALL succeed whatever its rules read as, and SHALL return, through every surface that reports save warnings, one `not_evaluated` finding per `derived_by` entry that is not evaluated, naming the ontology, the concept or relationship, the entry and its reason. Saving, replacing or editing a mapping SHALL return the same for the mapping-level reasons of the members rules read or queries could read. `validate_datasets` SHALL list both.
+Saving, replacing or editing an ontology that the save-time checks accept (`ontologies/ontology-documents` › Ontologies are checked when saved) SHALL succeed whatever its rules read as, and SHALL return, through every surface that reports save warnings, one `not_evaluated` finding per `derived_by` entry that is not evaluated, naming the ontology, the concept or relationship, the entry and its reason. Saving, replacing or editing a mapping SHALL return the same for the mapping-level reasons of the members rules read or queries could read. `validate_datasets` SHALL list both.
 
 #### Scenario: An ontology with a recursive rule saves
 - **WHEN** an ontology holding `ancestor_of` is saved
@@ -257,14 +257,14 @@ The rewrite SHALL read the mappings as the caller sees them (`ontologies/ontolog
 - **THEN** it answers
 
 ### Requirement: Stored queries, refinement and conformances
-A saved query or query-backed dataset holding a concept query SHALL be stored as written, validated when saved as any stored query is, and rewritten each time it is read. A refinement SHALL NOT take `ontology`; its clauses SHALL merge into the saved query's final stage and be read under that stage's ontology. Under `conformance="ossie-l3"` a query carrying `ontology` SHALL fail with `E_INVALID_QUERY`, as every key outside Ossie's query shape does. A SLayer SQL statement SHALL carry the field as the trailing setting `ontology` (`lang/extensions`).
+A saved query or query-backed dataset holding a concept query SHALL be stored as written, validated when saved as any stored query is, and rewritten each time it is read. A refinement SHALL NOT take `ontology`; its clauses SHALL merge into the saved query's final stage and be read under that stage's ontology. Under `conformance="ossie"` a query carrying `ontology` SHALL fail with `E_INVALID_QUERY`, as every key outside Ossie's query shape does. A SLayer SQL statement SHALL carry the field as the trailing setting `ontology` (`lang/extensions`).
 
 #### Scenario: A stored concept query
 - **WHEN** a query-backed dataset `delays` is saved from `{"ontology": "Flights", "dimensions": [{"field": "Airport.code", "alias": "code"}, {"field": "Airport.average_departure_delay", "alias": "d"}]}`, exported, and read as a population with metric `max(delays.d)`
 - **THEN** the export holds the query as written, and the read returns the largest average
 
 #### Scenario: A refinement of a saved concept query
-- **WHEN** that saved query runs by name with the refinement `{"filter": "Airport.city.name = 'Atlanta'"}`
+- **WHEN** that saved query runs by name with the refinement `{"filters": "Airport.city.name = 'Atlanta'"}`
 - **THEN** it returns Atlanta's airports only
 
 #### Scenario: A refinement cannot set the ontology
@@ -272,7 +272,7 @@ A saved query or query-backed dataset holding a concept query SHALL be stored as
 - **THEN** it fails with the typed error naming the key
 
 #### Scenario: Layer 3 refuses the field
-- **WHEN** `{"ontology": "Flights", "metrics": ["Flight.id"]}` runs under `ossie-l3`
+- **WHEN** `{"ontology": "Flights", "metrics": ["Flight.id"]}` runs under `ossie`
 - **THEN** it fails with `E_INVALID_QUERY`
 
 #### Scenario: A statement and back

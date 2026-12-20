@@ -55,7 +55,7 @@ def _cases() -> dict:
         ),
         "filter/case_predicate": _q(
             dimensions=["orders.region"],
-            filter=["CASE WHEN sum(orders.amount) >= 10000 THEN 1 ELSE 0 END == 1"],
+            filters=["CASE WHEN sum(orders.amount) >= 10000 THEN 1 ELSE 0 END == 1"],
             metrics=[{"metric": "sum(orders.amount)", "alias": "rev"}],
         ),
     }

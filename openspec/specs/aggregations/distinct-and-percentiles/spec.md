@@ -94,7 +94,7 @@ no rows, or rows whose values are all NULL, it SHALL be NULL.
 
 ### Requirement: Percentiles are exact on every Tier-1 database
 `percentile`, `median` and `percentile_disc` SHALL return the exact value their definition gives on every Tier-1
-database — SQLite, DuckDB, Postgres, MySQL, ClickHouse, SQL Server, Trino, Snowflake and BigQuery — on groups of any
+database — SQLite, DuckDB, Postgres, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto, Snowflake and BigQuery — on groups of any
 size, and NULL over no rows or all-NULL rows; where a database has no exact translation of one for an input type, the
 aggregation SHALL be refused with a typed error naming the aggregation and the database, never answered approximately.
 
@@ -114,12 +114,17 @@ aggregation SHALL be refused with a typed error naming the aggregation and the d
 - **WHEN** `percentile_disc` runs over a text and a date column on each Tier-1 database
 - **THEN** every database returns the same observed values
 
+#### Scenario: DECIMAL input on DuckDB
+- **WHEN** `percentile(x, 0.47)`, `percentile(x, 0.61)` and `median(x)` run on DuckDB over a DECIMAL(10,1) column holding 10.0, 20.0, 30.0, 40.0, 55.5 and 71.3, and `median(y)` over a DECIMAL(10,1) column holding 1.0 and 2.1, aggregated and windowed
+- **THEN** the values are 33.5, 40.775, 35.0 and 1.55, the exact interpolated values
+
 ### Requirement: Ordered-set and DISTINCT spellings
 In Mode B, `WITHIN GROUP (ORDER BY x)` (with an optional `ASC`) SHALL follow only `PERCENTILE_CONT(p)` and
 `PERCENTILE_DISC(p)`; any other function before it, a `DESC`, or a fraction that is not exactly one argument SHALL be
 rejected with an error naming the two accepted forms. A leading `DISTINCT` SHALL be accepted only in `count`, `sum`,
 `avg`, `min`, `max` and `array_agg` over one operand other than `*`; any other `DISTINCT` SHALL be rejected with an
-error listing the accepted forms. A DISTINCT or ordered-set aggregate written with `OVER (…)` SHALL be rejected with a
+error listing the accepted forms. An `ORDER BY` inside a call's parentheses SHALL be accepted only in `array_agg`
+(`aggregations/array-agg` › ARRAY_AGG orders as written). A DISTINCT or ordered-set aggregate written with `OVER (…)` SHALL be rejected with a
 typed error, except `COUNT(DISTINCT …)`, `MIN` / `MAX(DISTINCT …)` (which are `MIN` / `MAX`) and
 `PERCENTILE_CONT`, which run under `OVER` where the database windows them (`queries/window-functions`).
 
@@ -132,8 +137,8 @@ typed error, except `COUNT(DISTINCT …)`, `MIN` / `MAX(DISTINCT …)` (which ar
 - **THEN** each is rejected with the error listing the accepted DISTINCT forms
 
 #### Scenario: DISTINCT inside a window
-- **WHEN** a measure is `SUM(DISTINCT amount) OVER (PARTITION BY region)`
-- **THEN** it is rejected with a typed error
+- **WHEN** a measure is `SUM(DISTINCT amount) OVER (PARTITION BY region)` or `ARRAY_AGG(DISTINCT status) OVER (PARTITION BY region)`
+- **THEN** each is rejected with a typed error
 
 ### Requirement: Default aggregations and types of the new built-ins
 A field that declares no `allowed_aggregations` SHALL admit `sum_distinct`, `avg_distinct`, `percentile_disc` and

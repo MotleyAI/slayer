@@ -33,6 +33,7 @@ from slayer.storage.yaml_storage import YAMLStorage
 
 from slayer.core.errors import DatasetFieldCycleError
 from slayer.engine.field_dependency import _filter_dependencies
+from slayer.sql.dialects import dialect_for_ds_type
 from slayer.sql.field_expansion import expand_field_definition_parts_sync
 
 from tests._engine_helpers import _norm
@@ -104,16 +105,16 @@ async def _tsales_engine(rows: list[tuple]) -> SlayerQueryEngine:
 
 def _tsales_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="tsales", sql_table="tsales", data_source="test",
+        name="tsales", source="tsales", data_source="test",
         default_time_dimension="ts",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="product", datatype=DataType.STRING),
             DatasetField(name="amount", datatype=DataType.FLOAT),
             DatasetField(name="ts", datatype=DataType.DATETIME),
             DatasetField(name="q_amount", datatype=DataType.FLOAT, expression="amount",
                    filter="product = 'Q'"),
-        ])
+        ], primary_key=['id'])
 
 
 # --------------------------------------------------------------------------- #
@@ -161,7 +162,7 @@ class TestSingleColumnUnchanged:
                 population="tsales", dimensions=[QueryDimension(field="tsales.amt")],
                 metrics=[_metric("count(tsales.id)")]),
             "filter": SlayerQuery(
-                population="tsales", metrics=[_metric("count(tsales.id)")], filter=["tsales.amt > 0"]),
+                population="tsales", metrics=[_metric("count(tsales.id)")], filters=["tsales.amt > 0"]),
             "last": SlayerQuery(population="tsales", metrics=[_metric("last(tsales.amt)")]),
         }[position]
         sql = await gen(query, datasets=[model])
@@ -223,7 +224,7 @@ class TestFilteredColumnPositions:
         expected = sum(r[4] for r in _SALES_ROWS
                        if r[3] == "Q" and r[4] is not None and r[4] > 10)
         resp = await exec_backend.execute(
-            sales_q(metrics=[_metric("sum(sales.amount)")], filter=["sales.q_amount > 10"]))
+            sales_q(metrics=[_metric("sum(sales.amount)")], filters=["sales.q_amount > 10"]))
         assert float(resp.data[0]["m"]) == pytest.approx(expected)
 
     async def test_order_reads_masked_value(self, exec_backend) -> None:
@@ -347,38 +348,38 @@ class TestCycleAndPathValidation:
         # A filtered physical field and a filtered derived field both save —
         # the wrapped value's reference to its own physical column is not a cycle.
         await _save_validated(SlayerDataset(
-            name="fcyc", sql_table="sales", data_source="test",
+            name="fcyc", source="sales", data_source="test",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="product", datatype=DataType.STRING),
                 DatasetField(name="amount", datatype=DataType.FLOAT, filter="product = 'Q'"),
                 DatasetField(name="der", datatype=DataType.FLOAT, expression="fcyc.amount",
                        filter="product = 'Q'"),
-            ]))
+            ], primary_key=['id']))
 
     async def test_filter_naming_another_derived_is_a_legal_edge(self) -> None:
         # der2's filter names der1 (another derived field): a dependency EDGE,
         # not a cycle — the dataset saves.
         await _save_validated(SlayerDataset(
-            name="fedge", sql_table="sales", data_source="test",
+            name="fedge", source="sales", data_source="test",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="product", datatype=DataType.STRING),
                 DatasetField(name="amount", datatype=DataType.FLOAT),
                 DatasetField(name="der1", datatype=DataType.FLOAT, expression="amount"),
                 DatasetField(name="der2", datatype=DataType.FLOAT, expression="amount",
                        filter="fedge.der1 > 0"),
-            ]))
+            ], primary_key=['id']))
 
     async def test_filter_naming_own_column_is_a_cycle(self) -> None:
         model = SlayerDataset(
-            name="floop", sql_table="sales", data_source="test",
+            name="floop", source="sales", data_source="test",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="amount", datatype=DataType.FLOAT),
                 DatasetField(name="loop", datatype=DataType.FLOAT, expression="amount",
                        filter="floop.loop > 0"),
-            ])
+            ], primary_key=['id'])
         with pytest.raises(ValueError, match="(?i)circular|cycle"):
             await _save_validated(model)
 
@@ -387,23 +388,23 @@ class TestCycleAndPathValidation:
         # is a bare physical one (``val`` → ``val``), not the recursive masked
         # value — so it is not a cycle (contrast the DERIVED ``loop`` above).
         await _save_validated(SlayerDataset(
-            name="fself", sql_table="sales", data_source="test",
+            name="fself", source="sales", data_source="test",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="val", datatype=DataType.FLOAT, expression="val",
                        filter="val > 0"),
-            ]))
+            ], primary_key=['id']))
 
     async def test_query_over_self_filtered_physical_column_reads_physical(self) -> None:
         # Companion to the save test above: a query over the same field must also
         # expand — its filter's self-reference reads the physical column, so exactly
         # one CASE WHEN and no DatasetFieldCycleError (CR: physical-read exemption).
         model = SlayerDataset(
-            name="fself", sql_table="fself", data_source="test",
+            name="fself", source="fself", data_source="test",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="val", datatype=DataType.FLOAT, expression="val", filter="val > 0"),
-            ])
+            ], primary_key=['id'])
         sql = await gen(
             SlayerQuery(population="fself", metrics=[_metric("sum(fself.val)")]),
             datasets=[model])
@@ -416,11 +417,11 @@ class TestCycleAndPathValidation:
         # expansion's own cycle-safety still fires on a genuine cross-field cycle
         # (x.filter→y, y.sql→x), defence-in-depth below elaboration (Codex leak).
         model = SlayerDataset(
-            name="cyc", sql_table="cyc", data_source="test",
+            name="cyc", source="cyc", data_source="test",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="x", datatype=DataType.FLOAT, expression="x", filter="cyc.y > 0"),
-                DatasetField(name="y", datatype=DataType.FLOAT, expression="cyc.x")])
+                DatasetField(name="y", datatype=DataType.FLOAT, expression="cyc.x")], primary_key=['id'])
         x_col = model.get_field("x")
         assert x_col is not None
         with pytest.raises(DatasetFieldCycleError):
@@ -431,27 +432,27 @@ class TestCycleAndPathValidation:
     async def test_mutual_filter_reference_is_a_cycle(self) -> None:
         # der_a's filter names der_b and vice versa → a 2-node cycle.
         model = SlayerDataset(
-            name="fmutual", sql_table="sales", data_source="test",
+            name="fmutual", source="sales", data_source="test",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="amount", datatype=DataType.FLOAT),
                 DatasetField(name="der_a", datatype=DataType.FLOAT, expression="amount",
                        filter="fmutual.der_b > 0"),
                 DatasetField(name="der_b", datatype=DataType.FLOAT, expression="amount",
                        filter="fmutual.der_a > 0"),
-            ])
+            ], primary_key=['id'])
         with pytest.raises(ValueError, match="(?i)circular|cycle"):
             await _save_validated(model)
 
     async def test_broken_filter_path_fails_at_save(self) -> None:
         model = SlayerDataset(
-            name="fbad", sql_table="sales", data_source="test",
+            name="fbad", source="sales", data_source="test",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="amount", datatype=DataType.FLOAT),
                 DatasetField(name="bad", datatype=DataType.FLOAT, expression="amount",
                        filter="ghost.col = 1"),
-            ])
+            ], primary_key=['id'])
         with pytest.raises(ValueError) as ei:
             await _save_validated(model)
         assert "ghost" in str(ei.value).lower()
@@ -460,15 +461,15 @@ class TestCycleAndPathValidation:
         # A reverse-direction relationship declared on the peer is invisible when the peer
         # failed to load; the filter is unproven, not broken — skip, never raise (CR).
         host = SlayerDataset(
-            name="host", data_source="test", sql_table="host",
+            name="host", data_source="test", source="host",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="masked", datatype=DataType.FLOAT, expression="id",
-                       filter="peer.flag = 1")])
+                       filter="peer.flag = 1")], primary_key=['id'])
         col = host.get_field("masked")
         assert col is not None
         deps = _filter_dependencies(
-            field=col, host=host, reachable={"host": host},
+            field=col, host=host, reachable={"host": host}, dialect=dialect_for_ds_type(None),
             known_but_unloaded=frozenset({"peer"}))
         assert deps == []  # skipped — no spurious ValueError
 
@@ -476,16 +477,17 @@ class TestCycleAndPathValidation:
         # The same reference with the token NOT known to the datasource is a broken
         # path and still fails, naming the token (the ghost case is preserved).
         host = SlayerDataset(
-            name="host", data_source="test", sql_table="host",
+            name="host", data_source="test", source="host",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="masked", datatype=DataType.FLOAT, expression="id",
-                       filter="peer.flag = 1")])
+                       filter="peer.flag = 1")], primary_key=['id'])
         col = host.get_field("masked")
         assert col is not None
         reachable = {"host": host}
         none_known: frozenset[str] = frozenset()
+        dialect = dialect_for_ds_type(None)
         with pytest.raises(ValueError, match="does not"):
             _filter_dependencies(
-                field=col, host=host, reachable=reachable,
+                field=col, host=host, reachable=reachable, dialect=dialect,
                 known_but_unloaded=none_known)

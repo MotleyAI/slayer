@@ -287,9 +287,9 @@ class TestNamedEdgeTypedByModelName:
 class TestMixedSpellingsJoinOnce:
     async def test_filter_and_dimension_share_one_join(self, engine) -> None:
         mixed = orders_q(dimensions=["customers.hr.rname"], metrics=["sum(orders.amount)"],
-                         filter=["customers.regions.rname = 'North'"])
+                         filters=["customers.regions.rname = 'North'"])
         canon = orders_q(dimensions=["customers.hr.rname"], metrics=["sum(orders.amount)"],
-                         filter=["customers.hr.rname = 'North'"])
+                         filters=["customers.hr.rname = 'North'"])
         sql = await _dry(engine, mixed)
         assert table_count(sql, "regions") == 1
         assert sql == await _dry(engine, canon)
@@ -307,10 +307,10 @@ class TestMixedSpellingsJoinOnce:
     async def test_aggregate_filter_interns_to_the_selected_slot(self, engine) -> None:
         mixed = orders_q(dimensions=["customers.hr.rname"],
                          metrics=["max(customers.hr.pop)"],
-                         filter=["max(customers.regions.pop) > 150"])
+                         filters=["max(customers.regions.pop) > 150"])
         canon = orders_q(dimensions=["customers.hr.rname"],
                          metrics=["max(customers.hr.pop)"],
-                         filter=["max(customers.hr.pop) > 150"])
+                         filters=["max(customers.hr.pop) > 150"])
         assert await _dry(engine, mixed) == await _dry(engine, canon)
         resp = await engine.execute(mixed)
         assert by_key(resp, RNAME, "customers.hr.pop_max") == {"South": 200.0}

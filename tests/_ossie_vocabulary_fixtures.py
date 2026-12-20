@@ -48,23 +48,33 @@ def _type_value(value: str, spelling: Spelling) -> str:
 
 
 def _fields(spec: list[tuple[str, str]], *, spelling: Spelling, pk: str = "id") -> list[dict[str, Any]]:
+    """Fields of ``spec``; the old spelling flags ``pk`` on its field (the new one keys the dataset: ``_table``)."""
     key = _type_key(spelling)
-    return [{"name": n, key: _type_value(t, spelling), **({"primary_key": True} if n == pk else {})} for n, t in spec]
+    flag = spelling == "old"
+    return [{"name": n, key: _type_value(t, spelling), **({"primary_key": True} if flag and n == pk else {})}
+            for n, t in spec]
+
+
+def _table(table: str, *, spelling: Spelling, pk: str | None = "id") -> dict[str, Any]:
+    """A dataset's table and primary key ``pk`` in ``spelling``: ``sql_table`` (its fields flag the key) or Ossie's."""
+    if spelling == "old":
+        return {"sql_table": table}
+    return {"source": table, **({"primary_key": [pk]} if pk else {})}
 
 
 def orders_doc(spelling: Spelling) -> dict[str, Any]:
     """``orders`` with a metric, a custom aggregation and a relationship to ``customers``."""
     if spelling == "old":
         return {
-            "name": "orders", "sql_table": "orders", "data_source": "test", "default_time_dimension": "created_at",
-            "columns": _fields(_ORDER_FIELDS, spelling="old"),
+            "name": "orders", **_table("orders", spelling="old"), "data_source": "test",
+            "default_time_dimension": "created_at", "columns": _fields(_ORDER_FIELDS, spelling="old"),
             "measures": [{"name": "revenue", "formula": "sum(amount)", "type": "DOUBLE"}],
             "aggregations": [{"name": "doubled", "formula": "SUM({value}) * 2"}],
             "joins": [{"target_model": "customers", "join_pairs": [["customer_id", "id"]]}],
         }
     return {
-        "name": "orders", "sql_table": "orders", "data_source": "test", "default_time_dimension": "created_at",
-        "fields": _fields(_ORDER_FIELDS, spelling="new"),
+        "name": "orders", **_table("orders", spelling="new"), "data_source": "test",
+        "default_time_dimension": "created_at", "fields": _fields(_ORDER_FIELDS, spelling="new"),
         "metrics": [{"name": "revenue", "expression": "sum(amount)", "datatype": "Float"}],
         "aggregations": [{"name": "doubled", "expression": "SUM({value}) * 2"}],
         "relationships": [{"to": "customers", "from_columns": ["customer_id"], "to_columns": ["id"]}],
@@ -73,7 +83,7 @@ def orders_doc(spelling: Spelling) -> dict[str, Any]:
 
 def customers_doc(spelling: Spelling) -> dict[str, Any]:
     key = "columns" if spelling == "old" else "fields"
-    return {"name": "customers", "sql_table": "customers", "data_source": "test",
+    return {"name": "customers", **_table("customers", spelling=spelling), "data_source": "test",
             key: _fields(_CUSTOMER_FIELDS, spelling=spelling)}
 
 
@@ -85,7 +95,7 @@ GOLDEN_QUERIES: dict[str, tuple[Any, Any]] = {
             "dimensions": ["customers.name", {"expression": "upper(status)", "name": "status_uc"}],
             "time_dimensions": [{"dimension": "created_at", "granularity": "month"}],
             "measures": ["sum(amount)", {"formula": "avg(amount)", "name": "avg_amount"}, "count(*)"],
-            "filters": ["amount > 5"],
+            "filter": ["amount > 5"],
             "order": [{"column": "customers.name"}],
         },
         {
@@ -93,7 +103,7 @@ GOLDEN_QUERIES: dict[str, tuple[Any, Any]] = {
             "dimensions": ["customers.name", {"field": "upper(orders.status)", "alias": "status_uc"}],
             "time_dimensions": [{"field": "orders.created_at", "granularity": "month"}],
             "metrics": ["sum(orders.amount)", {"metric": "avg(orders.amount)", "alias": "avg_amount"}, "count(orders.*)"],
-            "filter": ["orders.amount > 5"],
+            "filters": ["orders.amount > 5"],
             "order": [{"field": "customers.name"}],
         },
     ),
@@ -107,8 +117,8 @@ GOLDEN_QUERIES: dict[str, tuple[Any, Any]] = {
         {"population": "orders", "dimensions": ["orders.status"], "metrics": ["orders.revenue", "doubled(orders.amount)"]},
     ),
     "root_less": (
-        {"dimensions": ["customers.name"], "measures": ["sum(orders.amount)"], "filters": ["orders.status = 'ok'"]},
-        {"dimensions": ["customers.name"], "metrics": ["sum(orders.amount)"], "filter": ["orders.status = 'ok'"]},
+        {"dimensions": ["customers.name"], "measures": ["sum(orders.amount)"], "filter": ["orders.status = 'ok'"]},
+        {"dimensions": ["customers.name"], "metrics": ["sum(orders.amount)"], "filters": ["orders.status = 'ok'"]},
     ),
     "inverse": (
         {"source_model": "customers", "dimensions": ["name"], "measures": ["sum(orders.amount)", "count(*)"]},
@@ -129,14 +139,14 @@ GOLDEN_QUERIES: dict[str, tuple[Any, Any]] = {
     "multi_stage": (
         [
             {"name": "per_customer", "source_model": "orders", "dimensions": ["customer_id"],
-             "measures": [{"formula": "sum(amount)", "name": "revenue_total"}], "filters": ["amount > 5"]},
+             "measures": [{"formula": "sum(amount)", "name": "revenue_total"}], "filter": ["amount > 5"]},
             {"source_model": "per_customer",
              "measures": [{"formula": "avg(revenue_total)", "name": "avg_revenue"}, "count(*)"],
              "order": [{"column": "avg_revenue", "direction": "desc"}]},
         ],
         [
             {"name": "per_customer", "population": "orders", "dimensions": ["orders.customer_id"],
-             "metrics": [{"metric": "sum(orders.amount)", "alias": "revenue_total"}], "filter": ["orders.amount > 5"]},
+             "metrics": [{"metric": "sum(orders.amount)", "alias": "revenue_total"}], "filters": ["orders.amount > 5"]},
             {"population": "per_customer",
              "metrics": [{"metric": "avg(per_customer.revenue_total)", "alias": "avg_revenue"}, "count(per_customer.*)"],
              "order": [{"field": "avg_revenue", "direction": "desc"}]},
@@ -151,13 +161,13 @@ MONTHLY_REVENUE: dict[Spelling, dict[str, Any]] = {
         "source_model": "orders",
         "time_dimensions": [{"dimension": "ordered_at", "granularity": "month"}],
         "measures": [{"formula": "sum(amount)", "name": "revenue"}],
-        "filters": ["status = 'paid'"],
+        "filter": ["status = 'paid'"],
     },
     "new": {
         "population": "orders",
         "time_dimensions": [{"field": "orders.ordered_at", "granularity": "month"}],
         "metrics": [{"metric": "sum(orders.amount)", "alias": "revenue"}],
-        "filter": ["orders.status = 'paid'"],
+        "filters": ["orders.status = 'paid'"],
     },
 }
 #: Refinements of ``monthly_revenue``: name -> (pre-2.0 spelling, Ossie spelling).
@@ -166,7 +176,7 @@ REFINEMENTS: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
         {"measures": [{"formula": "sum(amount)", "name": "revenue"}]},
         {"metrics": [{"metric": "sum(orders.amount)", "alias": "revenue"}]},
     ),
-    "added_filter": ({"filters": ["region = 'US'"]}, {"filter": ["orders.region = 'US'"]}),
+    "added_filter": ({"filter": ["region = 'US'"]}, {"filters": ["orders.region = 'US'"]}),
 }
 
 
@@ -175,8 +185,10 @@ def refine_orders_doc(spelling: Spelling) -> dict[str, Any]:
     tkey = _type_key(spelling)
     spec = [("id", "INT"), ("customer_id", "TEXT"), ("region", "TEXT"), ("status", "TEXT"),
             ("amount", "DOUBLE"), ("ordered_at", "DATE")]
-    return {"name": "orders", "data_source": "test", "sql_table": "orders", "default_time_dimension": "ordered_at",
-            key: [{"name": n, tkey: _type_value(t, spelling), **({"primary_key": True} if n == "id" else {})}
+    return {"name": "orders", "data_source": "test", **_table("orders", spelling=spelling),
+            "default_time_dimension": "ordered_at",
+            key: [{"name": n, tkey: _type_value(t, spelling), **({"primary_key": True} if spelling == "old" and n == "id"
+                                                                   else {})}
                   for n, t in spec]}
 
 
@@ -232,12 +244,12 @@ def shop_orders(spelling: Spelling = "new", **extra: Any) -> dict[str, Any]:
     """The ``shop`` orders dataset with a metric and a relationship to ``customers``."""
     fields = _fields(_SHOP_ORDER_FIELDS, spelling=spelling, pk="order_id")
     if spelling == "old":
-        return {"name": "orders", "sql_table": "orders", "data_source": DS, "columns": fields,
+        return {"name": "orders", **_table("orders", spelling="old"), "data_source": DS, "columns": fields,
                 "measures": [{"name": "revenue", "formula": "sum(amount)", "type": "DOUBLE"}],
                 "joins": [{"target_model": "customers", "join_pairs": [["customer_id", "id"]],
                            "cardinality": "many_to_one"}],
                 **extra}
-    return {"name": "orders", "sql_table": "orders", "data_source": DS, "fields": fields,
+    return {"name": "orders", **_table("orders", spelling="new", pk="order_id"), "data_source": DS, "fields": fields,
             "metrics": [{"name": "revenue", "expression": "sum(amount)", "datatype": "Float"}],
             "relationships": [{"to": "customers", "from_columns": ["customer_id"], "to_columns": ["id"],
                                "cardinality": "many_to_one"}],
@@ -246,7 +258,7 @@ def shop_orders(spelling: Spelling = "new", **extra: Any) -> dict[str, Any]:
 
 def shop_customers(spelling: Spelling = "new", **extra: Any) -> dict[str, Any]:
     key = "columns" if spelling == "old" else "fields"
-    return {"name": "customers", "sql_table": "customers", "data_source": DS,
+    return {"name": "customers", **_table("customers", spelling=spelling), "data_source": DS,
             key: _fields(_SHOP_CUSTOMER_FIELDS, spelling=spelling), **extra}
 
 

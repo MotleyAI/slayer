@@ -15,8 +15,10 @@ from slayer.core.enums import DataType, RelationshipCardinality
 from slayer.core.keys import SCALAR_SPECS
 from slayer.core.models import DatasetField, DatasetMetric, DatasetRelationship, SlayerDataset
 from slayer.core.syntax import call_spans
+from slayer.database.client import SlayerSQLClient
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._dev2217_fixtures import DS, fixture_engine, rows, sql_engine, strict, strict_error
+from tests._ossie_gate import corpus_root
 
 SQL = """
 CREATE TABLE customers (customer_id VARCHAR PRIMARY KEY, region VARCHAR);
@@ -36,11 +38,11 @@ def _field(name: str, datatype: DataType, **extra: object) -> DatasetField:
 
 
 DATASETS = [
-    SlayerDataset(name="customers", sql_table="customers", data_source=DS, fields=[
+    SlayerDataset(name="customers", source="customers", data_source=DS, fields=[
         _field("customer_id", DataType.STRING, primary_key=True), _field("region", DataType.STRING),
     ]),
     SlayerDataset(
-        name="orders", sql_table="orders", data_source=DS,
+        name="orders", source="orders", data_source=DS,
         fields=[
             _field("order_id", DataType.STRING, primary_key=True), _field("customer_id", DataType.STRING),
             _field("status", DataType.STRING), _field("amount", DataType.INTEGER), _field("order_date", DataType.DATE),
@@ -186,7 +188,7 @@ async def engine(tmp_path: Path) -> AsyncGenerator[SlayerQueryEngine]:
 
 
 def _query(filter_text: str) -> dict[str, object]:
-    return {"metrics": ["orders.total_revenue"], "filter": filter_text}
+    return {"metrics": ["orders.total_revenue"], "filters": [filter_text]}
 
 
 @pytest.mark.parametrize("filter_text", sorted(ADMITTED))
@@ -236,8 +238,8 @@ async def test_a_filter_without_fields_reaches_unconnected_metrics(tmp_path: Pat
     """A filter without fields reaches unconnected metrics."""
     async with fixture_engine(tmp_path, "retail") as engine:
         response = await strict(engine, {"metrics": ["orders.total_revenue", "tickets.ticket_count"],
-                                         "filter": "FALSE"})
-    assert response.data == [{"total_revenue": None, "ticket_count": 0}]
+                                         "filters": ["FALSE"]})
+    assert response.data == [{"orders.total_revenue": None, "tickets.ticket_count": 0}]
 
 
 async def test_a_whole_in_list_variable_binds_as_native_binding_does(engine: SlayerQueryEngine) -> None:
@@ -261,3 +263,36 @@ async def test_an_aggregate_is_judged_by_its_written_spelling(engine: SlayerQuer
                                                                code: str) -> None:
     """An Ossie aggregate in a filter is row 6; a SLayer spelling of one is no Ossie expression (row 1)."""
     await strict_error(engine, _query(filter_text), code)
+
+
+#: ``invalid.txt``'s "no token or rule" line → the construct in a filter over ``orders``.
+GRAMMAR_REFUSALS = {
+    "x::int": "orders.amount::int > 100",
+    "?": "orders.amount = ?",
+    ":start_date": "orders.order_date > :start_date",
+    "@start_date": "orders.order_date > @start_date",
+    "ARRAY[1, 2]": "orders.amount IN (ARRAY[1, 2])",
+    "x[1]": "orders.tags[1] = 'x'",
+    "{'a': 1}": "orders.payload = {'a': 1}",
+    "x LIKE 'a!%' ESCAPE '!'": "orders.status LIKE 'c!%' ESCAPE '!'",
+    "*": "* = 1",
+    "t.*": "orders.* = 1",
+    "SELECT a FROM t": "SELECT a FROM t",
+}
+
+
+def test_every_grammar_refusal_has_a_filter() -> None:
+    text = (corpus_root() / "compliance" / "expressions" / "invalid.txt").read_text(encoding="utf-8")
+    section = text.split("# Constructs the grammar has no token or rule for\n", 1)[1].split("\n#", 1)[0]
+    assert [line for line in section.splitlines() if line.strip()] == list(GRAMMAR_REFUSALS)[:-1]
+
+
+@pytest.mark.parametrize("filter_text", list(GRAMMAR_REFUSALS.values()), ids=list(GRAMMAR_REFUSALS))
+async def test_each_grammar_refusal_holds_before_sql_runs(engine: SlayerQueryEngine, monkeypatch: pytest.MonkeyPatch,
+                                                          filter_text: str) -> None:
+    """Spec scenario: Each refusal holds in an ossie filter."""
+    executed: list[str] = []
+    real = SlayerSQLClient.execute
+    monkeypatch.setattr(SlayerSQLClient, "execute", lambda self, sql, *a, **kw: executed.append(sql) or real(self, sql, *a, **kw))
+    await strict_error(engine, _query(filter_text), "E_INVALID_QUERY")
+    assert executed == []

@@ -14,6 +14,8 @@ from sqlglot.dialects.dialect import Dialect
 from sqlglot.errors import SqlglotError
 from sqlglot.tokenizer_core import Token, TokenType
 
+from slayer.core.names import text_words
+from slayer.core.minting import mint
 from slayer.core.enums import BUILTIN_AGGREGATION_PARAM_ORDER, RANKED_AGGREGATIONS
 from slayer.core.errors import AggregationArgumentError, SlayerError
 from slayer.core.models import (
@@ -137,6 +139,7 @@ class SqlTemplate(BaseModel):
     _root: Expression
     _names: dict[str, str]
     _literals: dict[str, LiteralParts]
+    _order: tuple[str, ...]
 
     def __init__(self, *, text: str, dialect: str) -> None:
         # Not model_post_init: pydantic would wrap SqlTemplateError in a ValidationError.
@@ -144,18 +147,22 @@ class SqlTemplate(BaseModel):
         tokens = _tokenize(text=self.text, dialect=self.dialect)
         _reject_other_literal_kinds(tokens=tokens, text=self.text)
         taken = self.text.lower()  # a sentinel may occur nowhere, not even inside a literal
-        fresh = (s for s in (f"__slayer_ph{i}__" for i in count()) if s not in taken)
+        words = text_words(self.text)
+        fresh = (s for s in (mint(f"ph{i}__", taken=words) for i in count()) if s.lower() not in taken)
         names: dict[str, str] = {}
         literals: dict[str, LiteralParts] = {}
         spans: list[tuple[int, int, str]] = []
+        found: list[tuple[int, list[str]]] = []
         for start, end, name in _placeholders(tokens):
             spans.append((start, end, sentinel := next(fresh)))
             names[sentinel] = name
+            found.append((start, [name]))
         for token, parts in _quoted_placeholders(tokens):
             sentinel = next(fresh)
             # Quoted, so typed literals (``DATE '{d}'``) still parse.
             spans.append((token.start, token.end, f"'{sentinel}'"))
             literals[sentinel] = parts
+            found.append((token.start, _part_names(parts)))
         sql = self.text
         for start, end, sentinel in sorted(spans, reverse=True):
             sql = sql[:start] + sentinel + sql[end + 1 :]
@@ -168,6 +175,7 @@ class SqlTemplate(BaseModel):
         self._root = root
         self._names = names
         self._literals = literals
+        self._order = tuple(dict.fromkeys(n for _start, part in sorted(found, key=lambda f: f[0]) for n in part))
 
     def _check_positions(self, *, root: Expression, names: dict[str, str]) -> None:
         seen: set[str] = set()
@@ -202,7 +210,12 @@ class SqlTemplate(BaseModel):
 
     @property
     def placeholder_names(self) -> frozenset[str]:
-        return frozenset(self._names.values()) | self.quoted_placeholder_names
+        return frozenset(self._order)
+
+    @property
+    def ordered_placeholder_names(self) -> tuple[str, ...]:
+        """Every placeholder, quoted ones included, in the order each first appears."""
+        return self._order
 
     def render(self, bindings: Mapping[str, Expression]) -> Expression:
         """A fresh AST with each placeholder replaced by a copy of its binding; a string literal splices its bindings' literal values."""

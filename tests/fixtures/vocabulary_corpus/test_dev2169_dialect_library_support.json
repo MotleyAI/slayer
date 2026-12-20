@@ -36,7 +36,7 @@
     "dimensions": [
      "id"
     ],
-    "filter": [
+    "filters": [
      "num_txt > 100"
     ]
    }
@@ -88,7 +88,7 @@
     "dimensions": [
      "id"
     ],
-    "filter": [
+    "filters": [
      "contractors.skills.value = 'sql'"
     ]
    }
@@ -111,7 +111,7 @@
     "dimensions": [
      "id"
     ],
-    "filter": [
+    "filters": [
      "contains(skills, 'go')"
     ]
    }

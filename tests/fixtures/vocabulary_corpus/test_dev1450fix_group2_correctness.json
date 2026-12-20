@@ -27,7 +27,7 @@
       "metric": "count(*)"
      }
     ],
-    "filter": [
+    "filters": [
      "customers.region IS NOT NULL"
     ]
    }

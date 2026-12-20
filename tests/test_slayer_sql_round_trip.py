@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 import pytest_asyncio
-from hypothesis import HealthCheck, assume, given, settings
+from hypothesis import HealthCheck, assume, example, given, settings
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
@@ -47,7 +47,7 @@ FILTERS = ["emp.job = 'CLERK' and emp.sal > 1000", ["emp.job = 'CLERK'", "emp.sa
 @pytest.mark.parametrize("shape", range(len(FILTERS)), ids=["one string", "a list", "a reordered list"])
 async def test_filter_shape_and_order(scott: SlayerQueryEngine, shape: int) -> None:
     query = {"population": "emp", "dimensions": ["emp.deptno"], "metrics": [{"metric": "sum(emp.sal)", "alias": "s"}],
-             "filter": FILTERS[shape]}
+             "filters": FILTERS[shape]}
     assert await round_trip_problem(scott, query) is None
 
 
@@ -104,7 +104,7 @@ SHAPES: dict[str, Any] = {
     "every setting": {
         "name": "q", "population": "orders",
         "time_dimensions": [{"field": "orders.created_at", "granularity": "month", "date_range": ["2024-02", "2024-04"]}],
-        "metrics": [{"metric": "count(orders.*)", "alias": "n", "label": "N"}], "filter": ["orders.amount > {m}"],
+        "metrics": [{"metric": "count(orders.*)", "alias": "n", "label": "N"}], "filters": ["orders.amount > {m}"],
         "variables": {"m": 10}, "time_zone": "Europe/Berlin", "whole_periods_only": True,
         "main_time_dimension": "orders.created_at", "to_many_handling": "error",
         "order": [{"field": "n", "nulls": "first"}], "limit": 3, "offset": 1},
@@ -112,9 +112,9 @@ SHAPES: dict[str, Any] = {
                                      "distinct_dimension_values": False},
     "a literal metric": {"population": "orders", "metrics": [{"metric": "1", "alias": "one"}]},
     "a placeholder IN list": {"population": "orders", "dimensions": ["orders.status"],
-                              "filter": ["orders.id IN (1, {b}, {c})"], "variables": {"b": 2, "c": 5}},
+                              "filters": ["orders.id IN (1, {b}, {c})"], "variables": {"b": 2, "c": 5}},
     "a placeholder unit": {"population": "orders", "metrics": ["count(orders.*)"],
-                           "filter": ["date_diff('{u}', orders.created_at, orders.created_at) > -1"],
+                           "filters": ["date_diff('{u}', orders.created_at, orders.created_at) > -1"],
                            "variables": {"u": "day"}},
     "a placeholder interval count": {"population": "orders", "metrics": ["count(orders.*)"], "time_dimensions": [
         {"field": "orders.created_at + INTERVAL '{days}' DAY", "granularity": "month"}], "variables": {"days": 30}},
@@ -125,7 +125,7 @@ SHAPES: dict[str, Any] = {
                                     "metrics": ["sum(orders.amount)"]},
                                    {"population": "a", "metrics": ["max(a.amount_sum_avg)"]}],
     "an escaped brace in a string": {"population": "orders", "metrics": ["count(orders.*)"],
-                                     "filter": ["orders.status = '{{x}}'"]},
+                                     "filters": ["orders.status = '{{x}}'"]},
     "a dimension-only partitioned transform": {
         "population": "orders",
         "dimensions": [{"field": "rank(sum(orders.amount, partition_by=orders.status), direction='desc')",
@@ -149,7 +149,7 @@ async def test_a_shape_round_trips(shop: SlayerQueryEngine, name: str) -> None:
 # --------------------------------------------------------------------------- #
 #: The query fields the strategy below sets; every field but ``version``.
 GENERATED_FIELDS = {"name", "population", "population_inferred", "extensions", "metrics", "dimensions",
-                    "time_dimensions", "main_time_dimension", "filter", "variables", "order", "limit", "offset",
+                    "time_dimensions", "main_time_dimension", "filters", "variables", "order", "limit", "offset",
                     "whole_periods_only", "distinct_dimension_values", "to_many_handling", "time_zone"}
 DIMENSIONS = ["orders.status", "customers.region", "orders.orders_to_customers.tier",
               "iif(orders.amount > 50, 'big', 'small')",
@@ -212,7 +212,7 @@ def queries(draw: st.DrawFn) -> dict[str, Any]:
     filters = draw(st.lists(st.sampled_from(FILTERS_POOL + (["sum(orders.amount) > 0"] if metrics else [])),
                             max_size=3, unique=True))
     if filters:
-        query["filter"] = " and ".join(filters) if draw(st.booleans()) else filters
+        query["filters"] = " and ".join(filters) if draw(st.booleans()) else filters
     if any("{m}" in f for f in filters):
         query["variables"] = {"m": draw(st.sampled_from([5, 20.5]))}
     keys = [e["alias"] if isinstance(e, dict) and e.get("alias") else (e["field"] if isinstance(e, dict) else e)
@@ -264,6 +264,17 @@ GENERATED = settings(max_examples=150, deadline=None, derandomize=DERANDOMIZE,
 
 @MODULE_LOOP
 @GENERATED
+@example(query={
+    "dimensions": ["orders.status", {"field": "customers.region", "alias": "status"}],
+    "time_dimensions": [{"field": "orders.created_at", "granularity": "day"}],
+    "metrics": ["cumsum(sum(orders.amount))", "max(customers.tier)"]})
+@example(query={
+    "dimensions": [{"field": "iif(sum(orders.amount, partition_by=orders.status) > 100, 'h', 'l')"}],
+    "time_dimensions": [{"field": "orders.created_at", "granularity": "day", "date_range": ["2024-02"]}],
+    "metrics": [{"metric": "revenue_per_customer"}],
+    "extensions": [{"dataset": "orders", "relationships": [{"name": "buyer", "to": "customers",
+                                                            "from_columns": ["customer_id"], "to_columns": ["id"],
+                                                            "join_type": "inner"}]}]})
 @given(query=st.one_of(queries(), stage_lists()))
 async def test_a_generated_query_round_trips(shop: SlayerQueryEngine, query: Any) -> None:
     assume(await _valid(shop, query))

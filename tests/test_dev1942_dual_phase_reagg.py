@@ -134,7 +134,7 @@ class TestDualPhaseExecution:
         resp = await engine.execute(monthly_q(
             dimensions=["monthly.region"],
             metrics=[QueryMetric(metric=HANDWRITTEN_MIN, alias="b")],
-            filter=[f"{REAGG_STANDALONE} > 5"],
+            filters=[f"{REAGG_STANDALONE} > 5"],
             time_dimensions=month_td("monthly")))
         assert {r["monthly.region"] for r in resp.data} == {"North"}
         assert _region_month(resp, "b") == pytest.approx(
@@ -225,7 +225,7 @@ class TestPopulationRestriction:
         resp = await engine.execute(cust_q(
             dimensions=["customers.tier"],
             metrics=[QueryMetric(metric=POP_MIXED, alias="m")],
-            filter=[_OK]))
+            filters=[_OK]))
         got = _by_tier(resp, "m")
         assert got == pytest.approx(POP_MIXED_BY_TIER)
         assert got["gold"] != pytest.approx(27550.0)  # never the fan-multiplied total
@@ -236,7 +236,7 @@ class TestPopulationRestriction:
         sql = await gen(cust_q(
             dimensions=["customers.tier"],
             metrics=[QueryMetric(metric=POP_MIXED, alias="m")],
-            filter=[_OK]), dialect="duckdb")
+            filters=[_OK]), dialect="duckdb")
         # Every producer carries the population semi-join; none joins orders.
         for name in _cm_ctes(sql):
             assert "EXISTS" in _extract_cte_body(sql, re.escape(name)), name
@@ -248,7 +248,7 @@ class TestPopulationRestriction:
             dimensions=["customers.tier"],
             metrics=[QueryMetric(metric=POP_AVG, alias="a"),
                       QueryMetric(metric=POP_MIXED, alias="m")],
-            filter=[_OK]))
+            filters=[_OK]))
         assert _by_tier(resp, "a") == pytest.approx(POP_AVG_BY_TIER)
         assert _by_tier(resp, "m") == pytest.approx(POP_MIXED_BY_TIER)
         named = {i.metric for i in pushed_filter_infos(resp) if i.metric is not None}
@@ -257,7 +257,7 @@ class TestPopulationRestriction:
             dimensions=["customers.tier"],
             metrics=[QueryMetric(metric=POP_AVG, alias="a"),
                       QueryMetric(metric=POP_MIXED, alias="m")],
-            filter=[_OK]), dialect="duckdb")
+            filters=[_OK]), dialect="duckdb")
         # The avg's producer carries its stage prefix (its name folds, so its aggregation's word may not).
         assert len([c for c in _cm_ctes(sql) if c.startswith("_cm_customers__")]) == 1  # avg producer, once
 
@@ -268,7 +268,7 @@ class TestPopulationRestriction:
         resp = await engine.execute(cust_q(
             dimensions=["customers.tier"],
             metrics=[QueryMetric(metric=POP_MIN, alias="mn")],
-            filter=[_OR_MIX]))
+            filters=[_OR_MIX]))
         assert _by_tier(resp, "mn") == pytest.approx(POP_MIN_OR_MIX_BY_TIER)
         pushed = pushed_filter_infos(resp)
         assert {i.metric for i in pushed if i.metric is not None} == {"mn"}
@@ -282,7 +282,7 @@ class TestPopulationRestriction:
         sql = await gen(cust_q(
             dimensions=["customers.tier"],
             metrics=[QueryMetric(metric=POP_MIN, alias="mn")],
-            filter=[_OR_MIX]), dialect="duckdb")
+            filters=[_OR_MIX]), dialect="duckdb")
         ctes = _cm_ctes(sql)
         assert len(ctes) == 2, ctes
         for name in ctes:

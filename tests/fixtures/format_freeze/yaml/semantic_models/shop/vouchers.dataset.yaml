@@ -1,0 +1,11 @@
+version: 0.3.0.dev0
+dataset:
+  name: vouchers
+  source: vouchers
+  primary_key:
+  - voucher_id
+  fields:
+  - name: voucher_id
+    expression:
+      sql: voucher_id
+    datatype: String

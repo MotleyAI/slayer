@@ -475,9 +475,9 @@ async def test_a_policy_under_a_self_join_reads_no_unadmitted_row(backend: Backe
 
 async def test_a_dataset_filter_applies_to_every_alias(backend: Backend, tmp_path: Path) -> None:
     clerks = SlayerDataset.model_validate({
-        "name": "clerk", "sql_table": Placement(engine=backend).source("scott", "emp"), "data_source": QUERY_DS, "filters": ["job = 'CLERK'"],
-        "fields": [{"name": "empno", "datatype": "Integer", "primary_key": True},
-                   {"name": "mgr", "datatype": "Integer"}, {"name": "sal", "datatype": "Decimal"}],
+        "name": "clerk", "source": Placement(engine=backend).source("scott", "emp"), "data_source": QUERY_DS, "filters": ["job = 'CLERK'"],
+        "fields": [{"name": "empno", "datatype": "Integer"},
+                   {"name": "mgr", "datatype": "Integer"}, {"name": "sal", "datatype": "Decimal"}], "primary_key": ['empno'],
         "metrics": [{"name": "n", "expression": "count(*)"}]})
     async with scott_engine(backend, tmp_path, datasets=[clerks]) as engine:
         population = joined("clerk", "a", join("cross", "clerk", "b"))

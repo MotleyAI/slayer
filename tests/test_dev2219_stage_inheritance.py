@@ -112,7 +112,7 @@ class TestPassThrough:
             await engine.execute(stages)
 
     async def test_a_filter_only_key_is_not_a_pass_through(self, engine) -> None:
-        stage = q(name="s", population="orders", dimensions=["orders.status"], filter=["orders.customer_id > 0"],
+        stage = q(name="s", population="orders", dimensions=["orders.status"], filters=["orders.customer_id > 0"],
                   metrics=[m("sum(orders.amount)", "revenue")])
         stages = [stage, over("s", dimensions=["customers.region"])]
         with pytest.raises(UnrelatedDatasetError):
@@ -183,11 +183,11 @@ class TestFilters:
     @pytest.mark.parametrize("dialect", DIALECTS)
     async def test_filters_do_not_remove_an_inherited_edge(self, dialect: str) -> None:
         datasets = with_datasets(orders(filters=["customer_id IS NOT NULL"]), customers(filters=["tier <> 'bronze'"]))
-        stage = per_customer(filter=["orders.amount > 6"])
+        stage = per_customer(filters=["orders.amount > 6"])
         async with shop(dialect, datasets) as engine:
             through_stage = await engine.execute([stage, over("per_customer", dimensions=["customers.tier"])])
             direct = await engine.execute(over("orders", dimensions=["customers.tier"], metric="sum(orders.amount)",
-                                               filter=["orders.amount > 6"]))
+                                               filters=["orders.amount > 6"]))
         expected = by(direct, key="customers.tier", value="total")
         assert expected == {"gold": 30.0, "silver": 45.0, None: 40.0}
         assert by(through_stage, key="customers.tier", value="total") == expected

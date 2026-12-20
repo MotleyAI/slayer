@@ -52,14 +52,14 @@ class TestInlineUnchanged:
         """Scenario: provably safe filter paths keep the inline form."""
         att = _attach(_plan(q(
             dimensions=["customers.tier"], metrics=[CM],
-            filter=["customers.regions.name = 'North'"],
+            filters=["customers.regions.name = 'North'"],
         )), "customers")
         assert list(att.producer_plan.semi_join_filters) == []
 
     def test_root_local_stays_inline(self):
         att = _attach(_plan(q(
             dimensions=["customers.tier"], metrics=[CM],
-            filter=["customers.tier = 'gold'"],
+            filters=["customers.tier = 'gold'"],
         )), "customers")
         assert list(att.producer_plan.semi_join_filters) == []
 
@@ -70,7 +70,7 @@ class TestSemiJoinPushdown:
         the stored forward edge is inverted, oriented root→orders."""
         att = _attach(_plan(q(
             dimensions=["customers.tier"], metrics=[CM],
-            filter=["orders.channel = 'app'"],
+            filters=["orders.channel = 'app'"],
         )), "customers")
         (sj,) = att.producer_plan.semi_join_filters
         assert [h.to for h in sj.hops] == ["orders"]
@@ -83,7 +83,7 @@ class TestSemiJoinPushdown:
         forward declaration — which dataset stores it is storage trivia
         (mirror parity)."""
         query = q(dimensions=["customers.tier"], metrics=[CM],
-                  filter=["orders.channel = 'app'"])
+                  filters=["orders.channel = 'app'"])
         att = _attach(_plan(
             query, datasets=dev1840_datasets(declare_reverse=True),
         ), "customers")
@@ -99,7 +99,7 @@ class TestSemiJoinPushdown:
         correlation path."""
         att = _attach(_plan(
             q(dimensions=["customers.tier"], metrics=[CM],
-              filter=["customers.plans.level = 'basic'"]),
+              filters=["customers.plans.level = 'basic'"]),
             datasets=dev1840_datasets(strong_plans=False),
         ), "customers")
         (sj,) = att.producer_plan.semi_join_filters
@@ -110,7 +110,7 @@ class TestSemiJoinPushdown:
         """One branch, no root-local refs: the whole OR moves into the EXISTS."""
         att = _attach(_plan(q(
             dimensions=["customers.tier"], metrics=[CM],
-            filter=["orders.status = 'ok' OR orders.channel = 'app'"],
+            filters=["orders.status = 'ok' OR orders.channel = 'app'"],
         )), "customers")
         (sj,) = att.producer_plan.semi_join_filters
         assert len(sj.conjuncts) == 1
@@ -118,7 +118,7 @@ class TestSemiJoinPushdown:
     def test_pure_cross_path_negation_pushes(self):
         att = _attach(_plan(q(
             dimensions=["customers.tier"], metrics=[CM],
-            filter=["NOT (orders.channel = 'app')"],
+            filters=["NOT (orders.channel = 'app')"],
         )), "customers")
         (sj,) = att.producer_plan.semi_join_filters
         assert [h.to for h in sj.hops] == ["orders"]
@@ -128,7 +128,7 @@ class TestSemiJoinPushdown:
         reference) with cross-path refs."""
         att = _attach(_plan(q(
             dimensions=["customers.tier"], metrics=[CM],
-            filter=["customers.spend > orders.amount"],
+            filters=["customers.spend > orders.amount"],
         )), "customers")
         (sj,) = att.producer_plan.semi_join_filters
         assert [h.to for h in sj.hops] == ["orders"]
@@ -141,7 +141,7 @@ class TestExpandedDependencies:
         it must not inline."""
         att = _attach(_plan(q(
             dimensions=["orders.status"], metrics=[CM],
-            filter=["orders.cust_tier = 'gold'"], to_many_handling="broadcast",
+            filters=["orders.cust_tier = 'gold'"], to_many_handling="broadcast",
         )), "customers")
         sjs = list(att.producer_plan.semi_join_filters)
         assert len(sjs) == 1
@@ -153,7 +153,7 @@ class TestExpandedDependencies:
         inlines and fans; it must classify by its expanded dependencies."""
         att = _attach(_plan(
             q(dimensions=["customers.tier"], metrics=[CM],
-              filter=["customers.last_status = 'ok'"]),
+              filters=["customers.last_status = 'ok'"]),
             datasets=dev1840_datasets(declare_reverse=True),
         ), "customers")
         (sj,) = att.producer_plan.semi_join_filters
@@ -168,7 +168,7 @@ class TestBooleanTotalPushdown:
     def test_mixed_disjunction_pushes(self):
         att = _attach(_plan(q(
             dimensions=["customers.tier"], metrics=[CM],
-            filter=["customers.tier = 'gold' OR orders.channel = 'app'"],
+            filters=["customers.tier = 'gold' OR orders.channel = 'app'"],
         )), "customers")
         (sj,) = att.producer_plan.semi_join_filters
         assert any("channel" in (t or "") for t in sj.filter_texts)
@@ -176,14 +176,14 @@ class TestBooleanTotalPushdown:
     def test_mixed_negation_pushes(self):
         att = _attach(_plan(q(
             dimensions=["customers.tier"], metrics=[CM],
-            filter=["NOT (customers.tier = 'gold' AND orders.channel = 'app')"],
+            filters=["NOT (customers.tier = 'gold' AND orders.channel = 'app')"],
         )), "customers")
         assert att.producer_plan.semi_join_filters
 
     def test_cross_branch_disjunction_pushes(self):
         att = _attach(_plan(
             q(dimensions=["customers.tier"], metrics=[CM],
-              filter=["orders.channel = 'app' OR customers.plans.level = 'basic'"]),
+              filters=["orders.channel = 'app' OR customers.plans.level = 'basic'"]),
             datasets=dev1840_datasets(strong_plans=False),
         ), "customers")
         assert att.producer_plan.semi_join_filters
@@ -192,7 +192,7 @@ class TestBooleanTotalPushdown:
         """Cross-path refs spanning two relationship branches in ONE conjunct -> product."""
         att = _attach(_plan(
             q(dimensions=["customers.tier"], metrics=[CM],
-              filter=["orders.channel = customers.plans.level"]),
+              filters=["orders.channel = customers.plans.level"]),
             datasets=dev1840_datasets(strong_plans=False),
         ), "customers")
         assert att.producer_plan.semi_join_filters
@@ -203,7 +203,7 @@ class TestExcludedConjuncts:
         """Scenario: ambiguous hops fail closed — two unnamed edges
         tickets→agents make the metric's hop an error, retiring the silent
         first-match. Divergence class (d)."""
-        query = tq(metrics=[SM], filter=["tickets.effort > 2"])
+        query = tq(metrics=[SM], filters=["tickets.effort > 2"])
         models = ambiguity_datasets()
         with pytest.raises(UnresolvableDimensionRelationshipError) as ei:
             _plan(query, datasets=models)
@@ -215,7 +215,7 @@ class TestExcludedConjuncts:
         """Scenario: ambiguous correlation hop fails closed — the metric's
         path is clean (tickets→reviews) but the filter crosses the ambiguous
         pair; drop+warn is retired. Divergence class (d)."""
-        query = tq(metrics=[RV], filter=["agents.name = 'Ann'"])
+        query = tq(metrics=[RV], filters=["agents.name = 'Ann'"])
         models = ambiguity_datasets()
         with pytest.raises(UnresolvableDimensionRelationshipError) as ei:
             _plan(query, datasets=models)

@@ -9,6 +9,8 @@ from typing import List, Optional, Tuple
 from slayer.core.enums import UNIT_MONTHS, UNIT_SECONDS, DataType, TimeGranularity
 from slayer.core.granularity import Granularity, granularity_parts, nests_into, resolve_granularity
 from slayer.core.keys import (
+    display_token,
+    KeyPath,
     AggregateKey, ArithmeticKey, AttachedKey, FieldKey, FieldSqlKey, LiteralKey, TimeTruncKey, TransformKey, ValueKey, source_anchor_path,
     is_attached_source, split_top_level_and,
     field_leaf, walk_value_keys,
@@ -59,7 +61,7 @@ def _reads_spine(key: ValueKey, spine: FieldKey) -> bool:
     """``spine`` occurs in ``key`` other than as a transform's axis (the query's active bucket)."""
     if key == spine:
         return True
-    children = [key.input, *key.partition_keys] if isinstance(key, TransformKey) else key.children()
+    children = [*key.operands, *key.partition_keys] if isinstance(key, TransformKey) else key.children()
     return any(_reads_spine(c, spine) for c in children)
 
 
@@ -204,7 +206,7 @@ def check_off_spine_order_keys(
     prebound: PreboundQuery, *, host: Optional[SlayerDataset], bundle: ResolvedSourceBundle,
 ) -> None:
     """Outside a spine population no bucket of the spine is projected, so no order key may read it."""
-    def reads_spine(path: Tuple[str, ...]) -> bool:
+    def reads_spine(path: KeyPath) -> bool:
         if host is None:
             return bool({TIME_SPINE_DATASET, SPINE_TOKEN} & set(path))
         return reaches_spine(root=host, path=path, datasets_by_name=bundle.datasets_by_name)
@@ -240,7 +242,7 @@ def check_axis_rebucket(
     col = owner.get_field(leaf) if owner is not None else None
     if col is None or col.granularity is None:
         return
-    name = ".".join((*field.path, leaf))
+    name = ".".join((*map(display_token, field.path), leaf))
     upstream = resolve_granularity(col.granularity, defined=bundle.granularities)
     stage = owner is not None and owner.name in bundle.stage_displays
     zone = col.time_zone if col.time_zone is not None or stage else bundle.datasource_time_zone

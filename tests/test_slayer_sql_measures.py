@@ -17,7 +17,7 @@ from tests._ossie_gate_fixtures import QUERY_DS, Placement, Table
 from tests._slayer_sql_fixtures import Backend
 from tests._slayer_sql_roundtrip import round_trip_problem
 from tests._slayer_sql_fixtures import (
-    COLUMN_ERROR, CONFORMANCES, MEASURE_ERROR, MODULE_LOOP, OSSIE_L2, OSSIE_L2_ERROR, assert_rows, refused,
+    COLUMN_ERROR, CONFORMANCES, MEASURE_ERROR, MODULE_LOOP, OSSIE, OSSIE_L2_ERROR, assert_rows, refused,
     result_rows, run, scott_engine, scott_fixtures,
 )
 
@@ -257,8 +257,8 @@ async def test_a_use_of_a_measure_with_no_meaning_is_refused(scott: SlayerQueryE
 
 
 # --------------------------------------------------------------------------- #
-# FILTER on a measure: its definition filtered under slayer, refused under ossie-l2
-# Spec: lang/conformance › The default conformance accepts every native expression; ossie-l2 accepts Layer 2 only.
+# FILTER on a measure: its definition filtered under slayer, refused under ossie
+# Spec: lang/conformance › The default conformance accepts every native expression; ossie accepts Layer 2 only.
 # --------------------------------------------------------------------------- #
 CLERK_AVG_PAY = [(10, 1300), (20, 950), (30, 950)]
 AVG_PAY = "WITH v AS (SELECT deptno, job, METRIC(AGG(sum_sal) / AGG(emp_count)) AS avg_pay FROM scott_model.emp) "
@@ -288,7 +288,7 @@ async def test_filter_on_a_measure_filters_its_definition(scott: SlayerQueryEngi
 @MODULE_LOOP
 @pytest.mark.parametrize("name", sorted(FILTERED_MEASURES))
 async def test_filter_on_a_measure_is_refused_under_ossie_l2(scott: SlayerQueryEngine, name: str) -> None:
-    refusal = await refused(scott, FILTERED_MEASURES[name][0], OSSIE_L2_ERROR, conformance=OSSIE_L2)
+    refusal = await refused(scott, FILTERED_MEASURES[name][0], OSSIE_L2_ERROR, conformance=OSSIE)
     named = ("filter", "sum_sal") if name == "a bare dataset measure" else ("filter",)  # R1 may name the bare measure
     assert any(n in refusal.construct.lower() for n in named), refusal.construct
     assert refusal.clause == "SELECT"
@@ -328,12 +328,12 @@ X_ORDERS = Table(name="x_orders", columns=(("id", "INT"), ("customer_id", "INT")
 X_CUSTOMERS = Table(name="x_customers", columns=(("customer_id", "INT"), ("region", "TEXT")),
                     rows=((1, "N"), (2, "S")))
 CROSS = [
-    SlayerDataset(name="x_customers", sql_table="x_customers", data_source=QUERY_DS, fields=[
-        DatasetField(name="customer_id", datatype=DataType.INTEGER, primary_key=True),
-        DatasetField(name="region", datatype=DataType.STRING)]),
-    SlayerDataset(name="x_orders", sql_table="x_orders", data_source=QUERY_DS, fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-        DatasetField(name="customer_id", datatype=DataType.INTEGER)],
+    SlayerDataset(name="x_customers", source="x_customers", data_source=QUERY_DS, fields=[
+        DatasetField(name="customer_id", datatype=DataType.INTEGER),
+        DatasetField(name="region", datatype=DataType.STRING)], primary_key=['customer_id']),
+    SlayerDataset(name="x_orders", source="x_orders", data_source=QUERY_DS, fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER),
+        DatasetField(name="customer_id", datatype=DataType.INTEGER)], primary_key=['id'],
         metrics=[DatasetMetric(name="regions", expression="count(DISTINCT x_customers.region)")],
         relationships=[DatasetRelationship(to="x_customers", from_columns=["customer_id"],
                                            to_columns=["customer_id"])]),
@@ -355,13 +355,13 @@ def _xemp_datasets(backend: str) -> list[SlayerDataset]:
     """``xemp`` over scott's ``emp``, whose metric ``max_dname`` reads ``xdept`` over scott's ``dept``."""
     place = Placement(engine=backend)
     return [
-        SlayerDataset(name="xdept", sql_table=place.source("scott", "dept"), data_source=QUERY_DS, fields=[
-            DatasetField(name="deptno", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name="dname", datatype=DataType.STRING)]),
-        SlayerDataset(name="xemp", sql_table=place.source("scott", "emp"), data_source=QUERY_DS, fields=[
-            DatasetField(name="empno", datatype=DataType.INTEGER, primary_key=True),
+        SlayerDataset(name="xdept", source=place.source("scott", "dept"), data_source=QUERY_DS, fields=[
+            DatasetField(name="deptno", datatype=DataType.INTEGER),
+            DatasetField(name="dname", datatype=DataType.STRING)], primary_key=['deptno']),
+        SlayerDataset(name="xemp", source=place.source("scott", "emp"), data_source=QUERY_DS, fields=[
+            DatasetField(name="empno", datatype=DataType.INTEGER),
             DatasetField(name="job", datatype=DataType.STRING), DatasetField(name="sal", datatype=DataType.DECIMAL),
-            DatasetField(name="deptno", datatype=DataType.INTEGER)],
+            DatasetField(name="deptno", datatype=DataType.INTEGER)], primary_key=['empno'],
             metrics=[DatasetMetric(name="max_dname", expression="max(xdept.dname)")],
             relationships=[DatasetRelationship(to="xdept", from_columns=["deptno"], to_columns=["deptno"])]),
     ]

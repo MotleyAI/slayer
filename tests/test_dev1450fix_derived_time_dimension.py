@@ -49,10 +49,10 @@ from slayer.storage.yaml_storage import YAMLStorage
 def _orders_dataset() -> SlayerDataset:
     return SlayerDataset(
         name="orders",
-        sql_table="orders",
+        source="orders",
         data_source="prod",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="created_at", datatype=DataType.DATETIME),
             DatasetField(name="shipped_at", datatype=DataType.DATETIME),
@@ -65,7 +65,7 @@ def _orders_dataset() -> SlayerDataset:
                 datatype=DataType.DATETIME,
                 label="Effective date",
             ),
-        ],
+        ], primary_key=['id'],
         relationships=[
             DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"]),
         ],
@@ -75,10 +75,10 @@ def _orders_dataset() -> SlayerDataset:
 def _customers_dataset() -> SlayerDataset:
     return SlayerDataset(
         name="customers",
-        sql_table="customers",
+        source="customers",
         data_source="prod",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="region", datatype=DataType.STRING),
             DatasetField(name="revenue", datatype=DataType.FLOAT),
             DatasetField(name="signed_up_at", datatype=DataType.DATETIME),
@@ -89,7 +89,7 @@ def _customers_dataset() -> SlayerDataset:
                 expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="datetime(signed_up_at, '+1 month')")]),
                 datatype=DataType.DATETIME,
             ),
-        ],
+        ], primary_key=['id'],
     )
 
 

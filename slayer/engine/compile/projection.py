@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Dict, List, Optional
+from typing import AbstractSet, Dict, List, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -11,6 +11,7 @@ from slayer.core.format import NumberFormat
 from slayer.engine.key_metadata import SlotTyping
 from slayer.engine.elaborate_env import check_duplicate_metric_name
 from slayer.core.keys import (
+    display_token,
     AggregateKey,
     ArithmeticKey,
     ArrayLiteralKey,
@@ -86,6 +87,11 @@ class ValueRegistry:
         for name in names:
             if name:
                 self._taken_names.add(name)
+
+    @property
+    def taken_names(self) -> AbstractSet[str]:
+        """Every alias name the registry holds."""
+        return self._taken_names
 
     def _unique_hidden_name(self, declared_name: str) -> str:
         """``declared_name`` suffixed ``_2``/``_3``/… if taken — structural hidden names collide by construction (``cumsum(a)+cumsum(b)`` both ``_cumsum_inner``)."""
@@ -408,11 +414,11 @@ class ProjectionPlanner:
 def _canonical_name(key: ValueKey) -> str:  # NOSONAR(S3776) — sequential isinstance dispatch over the closed ValueKey union; each branch is the per-type canonical-name contract. Extracting per-type helpers would scatter the contract.
     """Best-effort canonical name for a hidden slot (``sum(revenue)`` → ``revenue_sum``, ``customers.regions.name`` → ``customers__regions__name``)."""
     if isinstance(key, FieldKey):
-        return "__".join(key.path + (key.leaf,))
+        return "__".join((*map(display_token, key.path), key.leaf))
     if isinstance(key, AttachedKey):
         return f"{REGROUP_LEAF_PREFIX}{key.attach}"
     if isinstance(key, FieldSqlKey):
-        prefix = "__".join(key.path) + "__" if key.path else ""
+        prefix = "__".join(map(display_token, key.path)) + "__" if key.path else ""
         return f"{prefix}{key.field_name}"
     if isinstance(key, TimeTruncKey):
         # Granularity lives in the SQL DATE_TRUNC, not the alias.

@@ -48,16 +48,16 @@ def _physical_pairs(*, edge: OrientedRelationship, source: SlayerDataset, target
 
 def _orders(*fields: DatasetField, pairs: list[list[str]], target: str = "customers") -> SlayerDataset:
     return SlayerDataset(
-        name="orders", data_source="test", sql_table="orders",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), *fields],
+        name="orders", data_source="test", source="orders",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER), *fields], primary_key=['id'],
         relationships=[DatasetRelationship(to=target, from_columns=[p[0] for p in pairs], to_columns=[p[1] for p in pairs])],
     )
 
 
 def _customers(*fields: DatasetField) -> SlayerDataset:
     return SlayerDataset(
-        name="customers", data_source="test", sql_table="customers",
-        fields=list(fields) or [DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
+        name="customers", data_source="test", source="customers",
+        fields=list(fields) or [DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=["id"],
     )
 
 
@@ -133,27 +133,18 @@ class TestSourceSideAtConstruction:
         with pytest.raises(ValueError, match="relationship orders → customers key 'customer_id'"):
             _orders(fk, pairs=[["customer_id", "id"]])
 
-    def test_dotted_key_entry_rejected(self):
-        with pytest.raises(ValueError, match=r"must not contain '\.'"):
-            DatasetRelationship(to="customers", from_columns=["customers.id"], to_columns=["id"])
-
-    @pytest.mark.parametrize("pair", [
-        ["cust:id", "id"], ["customer_id", "c:id"],
-        ["__slayer_k", "id"], ["customer_id", "__slayer_k"],
-    ])
-    def test_other_column_name_rules_apply(self, pair):
-        with pytest.raises(ValueError, match="must not"):
-            DatasetRelationship(to="customers", from_columns=[pair[0]], to_columns=[pair[1]])
-
-    def test_dotted_target_entry_rejected(self):
-        with pytest.raises(ValueError, match=r"must not contain '\.'"):
-            DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["c.id"])
+    @pytest.mark.parametrize("pair", [["customers.id", "id"], ["customer_id", "c.id"],
+                                      ["cust:id", "id"], ["customer_id", "c:id"],
+                                      ["__slayer_k", "id"], ["customer_id", "__slayer_k"]])
+    def test_a_key_entry_names_a_field_of_any_name(self, pair):
+        rel = DatasetRelationship(to="customers", from_columns=[pair[0]], to_columns=[pair[1]])
+        assert rel.column_pairs == [(pair[0], pair[1])]
 
     def test_model_validate_path_rejects_too(self):
         with pytest.raises(ValueError, match="key 'customer_id'"):
             SlayerDataset.model_validate({
-                "name": "orders", "data_source": "test", "sql_table": "orders",
-                "fields": [{"name": "id", "datatype": "Integer", "primary_key": True}],
+                "name": "orders", "data_source": "test", "source": "orders",
+                "fields": [{"name": "id", "datatype": "Integer"}], "primary_key": ['id'],
                 "relationships": [{"to": "customers",
                            "from_columns": ["customer_id"], "to_columns": ["id"]}],
             })
@@ -190,7 +181,7 @@ class TestTargetSide:
             storage = SQLiteStorage(db_path=os.path.join(d, "store.db"))
             await storage.save_datasource(DatasourceConfig(name="test", type="sqlite"))
             await storage.save_dataset(_customers(
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="code", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="UPPER(code_raw)")]))))
             engine = SlayerQueryEngine(storage=storage)
             orders = _orders(DatasetField(name="customer_code"), pairs=[["customer_code", "code"]])
@@ -254,7 +245,7 @@ class TestPhysicalJoinPairs:
             storage = YAMLStorage(base_dir=d)
             await storage.save_datasource(DatasourceConfig(name="test", type="sqlite"))
             await storage.save_dataset(_customers(
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="name")), _validate=False)
             await storage.save_dataset(_orders(
                 DatasetField(name="customer_id"), DatasetField(name="amount", datatype=DataType.FLOAT),
@@ -269,8 +260,8 @@ class TestPhysicalJoinPairs:
 
 def _parties(*key: DatasetField) -> SlayerDataset:
     return SlayerDataset(
-        name="parties", data_source="test", sql_table="parties",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), *key],
+        name="parties", data_source="test", source="parties",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER), *key], primary_key=['id'],
         relationships=[DatasetRelationship(to="entities", from_columns=[key[0].name], to_columns=["code"])],
     )
 
@@ -304,14 +295,14 @@ class TestDriftAndRefinement:
     def test_dropped_local_key_drops_its_join(self, key):
         """A dropped local key (PK or not) takes its relationship with it."""
         orders = SlayerDataset(
-            name="orders", data_source="test", sql_table="orders",
-            fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                     DatasetField(name="cust_id", datatype=DataType.INTEGER)],
+            name="orders", data_source="test", source="orders",
+            fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                     DatasetField(name="cust_id", datatype=DataType.INTEGER)], primary_key=['id'],
             relationships=[DatasetRelationship(to="customers", from_columns=[key], to_columns=["id"])],
         )
         customers = SlayerDataset(
-            name="customers", data_source="test", sql_table="customers",
-            fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
+            name="customers", data_source="test", source="customers",
+            fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'],
         )
         live = LiveTable(columns={c: DataType.INTEGER for c in ("id", "cust_id") if c != key})
         diffs = {m.name: diff_sql_table_dataset(
@@ -331,7 +322,7 @@ class TestDriftAndRefinement:
                 conn.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, qty INTEGER)")
                 conn.executemany("INSERT INTO items VALUES (?, ?)", [(1, 10), (2, 20)])
             doc = {
-                "name": "items", "sql_table": "items", "data_source": "live",
+                "name": "items", "source": "items", "data_source": "live",
                 "fields": [{"name": "quantity", "expression": '"qty"', "datatype": "Float"}],
             }
             ds = DatasourceConfig(name="live", type="sqlite", database=db_path)
@@ -350,7 +341,7 @@ class TestDriftAndRefinement:
             src_cols=["customer_id"], tgt_cols=["id"]) is None
 
     def test_detection_profiles_a_computed_target_key(self):
-        target = _customers(DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        target = _customers(DatasetField(name="id", datatype=DataType.INTEGER),
                             DatasetField(name="code", expression="UPPER(code_raw)"))
         orders = _orders(DatasetField(name="customer_code"), pairs=[["customer_code", "code"]])
         assert _detection_skip_reason(

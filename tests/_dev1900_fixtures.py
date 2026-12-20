@@ -65,12 +65,12 @@ _REGION_EVENTS_ROWS = [(1, 1, 50.0), (2, 1, 50.0), (3, 2, 30.0)]
 
 def region_events_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="region_events", data_source="test", sql_table="region_events",
+        name="region_events", data_source="test", source="region_events",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="region_id", datatype=DataType.INTEGER),
             DatasetField(name="value", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 

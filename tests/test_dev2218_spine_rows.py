@@ -196,7 +196,7 @@ class TestPopulation:
 class TestPopulationFilters:
     @MODULE_LOOP
     async def test_a_filter_on_a_finer_dataset_keeps_p(self, engine) -> None:
-        resp = await engine.execute(_per_group(filter=["orders.amount > 60"]))
+        resp = await engine.execute(_per_group(filters=["orders.amount > 60"]))
         assert by_bucket(resp, ["o", "r"], by=["region"]) == {
             ("N", "2025-01"): (100.0, None), ("N", "2025-02"): (70.0, 20.0), ("N", "2025-03"): (None, None),
         }
@@ -215,7 +215,7 @@ class TestPopulationFilters:
 
     @MODULE_LOOP
     async def test_a_filter_on_p_restricts_each_contributing_measure(self, engine) -> None:
-        resp = await engine.execute(_per_group(filter=["customers.region = 'N'"]))
+        resp = await engine.execute(_per_group(filters=["customers.region = 'N'"]))
         assert by_bucket(resp, ["o", "r"], by=["region"]) == {k: v for k, v in PER_GROUP_ROWS.items() if k[0] == "N"}
 
 
@@ -410,7 +410,7 @@ async def test_a_filtered_out_anchor_row_never_frames_a_coarse_measures_tuple() 
     async with spine_engine("duckdb", datasets=spine_datasets(signed_up_at=True), tables=tables) as eng:
         resp = await eng.execute(spine_query(metrics=[m("sum(orders.amount, partition_by=[])", "o")],
                                              date_range=FEB_MAR, dimensions=["customers.region"],
-                                             filter=["customers.id = 1"]))
+                                             filters=["customers.id = 1"]))
     assert resp.data == []
 
 
@@ -481,8 +481,8 @@ class TestSpineStages:
         assert _totals(saved) == _totals(direct) == {"N": (170.0, 3.0), "S": (50.0, 3.0)}
 
     async def test_a_saved_spine_pin_answers_a_product_split_as_direct_execution_does(self) -> None:
-        weather = SlayerDataset(name="weather", sql_table="weather", data_source=DS,
-                                fields=[DatasetField(name="city", datatype=DataType.STRING, primary_key=True)])
+        weather = SlayerDataset(name="weather", source="weather", data_source=DS,
+                                fields=[DatasetField(name="city", datatype=DataType.STRING)], primary_key=['city'])
         query = SlayerQuery.model_validate({
             "name": "pinned", "population": "time_spine", "population_inferred": True,
             "dimensions": ["customers.region", "weather.city"],

@@ -46,13 +46,12 @@ def _dataset(expression: str, *, name: str = "orders", data_source: str = _DS,
            agg: str = "custom_agg", sql: str | None = None) -> SlayerDataset:
     return SlayerDataset(
         name=name,
-        sql_table=None if sql else "orders",
-        sql=sql,
+        source=sql or "orders",
         data_source=data_source,
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         aggregations=[Aggregation(name=agg, expression=expression)],
     )
 
@@ -252,10 +251,10 @@ _WEIGHTED = Aggregation(name="percentile", expression="SUM({value} * {weight}) /
 
 def _customers(*aggs: Aggregation) -> SlayerDataset:
     return SlayerDataset(
-        name="customers", sql_table="customers", data_source=_DS, aggregations=list(aggs),
-        fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+        name="customers", source="customers", data_source=_DS, aggregations=list(aggs),
+        fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-                DatasetField(name="weight", expression="weight", datatype=DataType.FLOAT)],
+                DatasetField(name="weight", expression="weight", datatype=DataType.FLOAT)], primary_key=['id'],
     )
 
 
@@ -389,7 +388,7 @@ class TestMcp:
     async def test_create_model_rejects_broken_formula(self, mcp: tuple[Any, SlayerQueryEngine, StorageBackend]) -> None:
         server, _engine, store = mcp
         out = await _call(server=server, name="create_dataset", arguments={
-            "name": "orders", "sql_table": "orders", "data_source": _DS, "fields": _FIELDS,
+            "name": "orders", "source": "orders", "data_source": _DS, "fields": _FIELDS,
             "aggregations": [{"name": "custom_agg", "expression": _BROKEN}],
         })
         assert "Error" in out
@@ -400,7 +399,7 @@ class TestMcp:
     async def test_create_model_with_aggregation_is_queryable(self, mcp: tuple[Any, SlayerQueryEngine, StorageBackend]) -> None:
         server, engine, store = mcp
         out = await _call(server=server, name="create_dataset", arguments={
-            "name": "orders", "sql_table": "orders", "data_source": _DS, "fields": _FIELDS,
+            "name": "orders", "source": "orders", "data_source": _DS, "fields": _FIELDS,
             "aggregations": [{"name": "sum_sq", "expression": "SUM({value} * {value})"}],
         })
         assert "created" in out, out

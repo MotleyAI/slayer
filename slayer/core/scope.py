@@ -25,6 +25,7 @@ from slayer.core.enums import DataType, JoinType, RelationshipCardinality
 from slayer.core.errors import AmbiguousReferenceError, UnknownReferenceError
 from slayer.core.format import NumberFormat
 from slayer.core.granularity import CustomGranularity, GranularitySpec
+from slayer.core.ossie_content import Dimension
 from slayer.core.models import DatasetField, DatasetMetric, DatasetRelationship, RelationshipOrigin, SlayerDataset
 from slayer.core.names import match_name
 from slayer.core.relationship_walker import OrientedRelationship
@@ -89,6 +90,8 @@ class StageField(BaseModel):
     # Set only for a field an upstream stage bucketed (a ``TimeTruncKey`` slot);
     # ``None`` means "not truncated", so any granularity re-binds.
     granularity: CustomGranularity | GranularitySpec | None = None
+    #: The source field's Ossie ``dimension``, when the output is exactly one field.
+    dimension: Optional[Dimension] = None
     label: Optional[str] = None
     format: Optional[NumberFormat] = None
     hidden: bool = False
@@ -422,3 +425,23 @@ def record_stale_spelling(
         stage = _stale_stage.get()
         location = f"{stage}.{position}" if stage else position
     sink[StaleSpelling(location=location, original=original, normalized=normalized, rule_id=rule_id)] = None
+
+
+_metric_reads: ContextVar[Optional[List[DatasetMetric]]] = ContextVar("slayer_metric_reads", default=None)
+
+
+@contextmanager
+def collect_metric_reads() -> Generator[List[DatasetMetric], None, None]:
+    """Collect every saved metric binding reads in the block (the innermost block only)."""
+    sink: List[DatasetMetric] = []
+    token = _metric_reads.set(sink)
+    try:
+        yield sink
+    finally:
+        _metric_reads.reset(token)
+
+
+def record_metric_read(metric: DatasetMetric) -> None:
+    sink = _metric_reads.get()
+    if sink is not None:
+        sink.append(metric)

@@ -13,6 +13,8 @@ from typing import Any, Literal, NoReturn, Optional
 import pytest
 from pydantic import BaseModel, ConfigDict
 
+from slayer.sql.dialects import dialect_for_ds_type
+
 VENDORED = Path(__file__).parent / "fixtures" / "ossie_corpus"
 CORPUS_ENV = "SLAYER_OSSIE_CORPUS"
 #: Comma-separated server engines a run requires; unset runs every server engine available.
@@ -20,19 +22,24 @@ ENGINES_ENV = "SLAYER_GATE_ENGINES"
 
 
 def corpus_root() -> Path:
-    """``$SLAYER_OSSIE_CORPUS`` when set, else the vendored snapshot."""
-    return Path(os.environ.get(CORPUS_ENV) or VENDORED)
+    """``$SLAYER_OSSIE_CORPUS`` when set, else the vendored snapshot; always absolute."""
+    return Path(os.environ.get(CORPUS_ENV) or VENDORED).resolve()
 
 
 IN_PROCESS = ("sqlite", "duckdb")
-SERVER = ("postgres", "mysql", "clickhouse", "tsql", "trino", "snowflake", "bigquery")
+SERVER = ("postgres", "mysql", "mariadb", "clickhouse", "tsql", "trino", "presto", "snowflake", "bigquery")
 TIER1 = (*IN_PROCESS, *SERVER)
 #: The compliance page's name for each engine.
 DISPLAY = {"sqlite": "SQLite", "duckdb": "DuckDB", "postgres": "PostgreSQL", "mysql": "MySQL",
-           "clickhouse": "ClickHouse", "tsql": "SQL Server", "trino": "Trino", "snowflake": "Snowflake",
-           "bigquery": "BigQuery"}
+           "mariadb": "MariaDB", "clickhouse": "ClickHouse", "tsql": "SQL Server", "trino": "Trino",
+           "presto": "Presto", "snowflake": "Snowflake", "bigquery": "BigQuery"}
 #: Engines whose boolean results arrive as 1 / 0.
-INT_BOOLEANS = frozenset({"sqlite", "mysql", "tsql"})
+INT_BOOLEANS = frozenset({"sqlite", "mysql", "mariadb", "tsql"})
+
+
+def sqlglot_name(engine: str) -> str:
+    """The sqlglot dialect ``engine`` reads and writes (``mariadb`` → ``mysql``)."""
+    return dialect_for_ds_type(engine).sqlglot_name
 
 
 def required_servers() -> tuple[str, ...]:
@@ -59,10 +66,14 @@ def unavailable(engine: str, reason: str) -> NoReturn:
 # Cell states
 # --------------------------------------------------------------------------- #
 State = Literal["pass", "refused", "gap"]
+#: A wide-table case's checks: under strict, under the default conformance, and compiled on every dialect.
+Check = Literal["strict", "default", "compile"]
 
 
 class Declared(BaseModel):
-    """A cell state on ``engines`` (every Tier-1 engine when None); refused and gap carry their error class."""
+    """A cell state on ``engines`` (every Tier-1 engine when None); refused and gap carry their error class. A
+    wide-table gap's ``default_error`` and ``compile_error`` are those checks' errors, None where they pass; a passing
+    wide-table case's ``default_refusal`` is the typed error its default-conformance run raises."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -70,6 +81,9 @@ class Declared(BaseModel):
     engines: Optional[frozenset[str]] = None
     error: Optional[type[BaseException]] = None
     issue: Optional[str] = None
+    default_error: Optional[type[BaseException]] = None
+    compile_error: Optional[type[BaseException]] = None
+    default_refusal: Optional[type[BaseException]] = None
 
 
 PASS = Declared()
@@ -83,8 +97,16 @@ def refused(error: type[BaseException], *engines: str) -> Declared:
     return Declared(state="refused", error=error, engines=frozenset(engines) or None)
 
 
-def gap(issue: str, error: type[BaseException], *engines: str) -> Declared:
-    return Declared(state="gap", issue=issue, error=error, engines=frozenset(engines) or None)
+def refused_by_default(error: type[BaseException], *engines: str) -> Declared:
+    """A wide-table case passing under strict whose default-conformance run is refused with ``error``."""
+    return Declared(default_refusal=error, engines=frozenset(engines) or None)
+
+
+def gap(issue: str, error: type[BaseException], *engines: str, default: Optional[type[BaseException]] = None,
+        compile: Optional[type[BaseException]] = None) -> Declared:
+    """A gap failing with ``error``; for a wide-table case, ``default`` and ``compile`` are its other checks' errors."""
+    return Declared(state="gap", issue=issue, error=error, engines=frozenset(engines) or None, default_error=default,
+                    compile_error=compile)
 
 
 def expand(item: str, declarations: Sequence[Declared]) -> dict[str, Declared]:
@@ -118,19 +140,25 @@ def declaration_problems(declared: Mapping[str, Sequence[Declared]], discovered:
                 problems.append(f"{item}: gap names no issue")
             if state.state != "gap" and state.issue:
                 problems.append(f"{item}: only a gap names an issue")
+            if state.state != "gap" and (state.default_error or state.compile_error):
+                problems.append(f"{item}: only a gap names a per-check error")
+            if state.default_refusal is not None and state.state != "pass":
+                problems.append(f"{item}: only a passing case is refused by default")
     return problems
 
 
-def cell_marks(declared: Declared) -> tuple[Any, ...]:
-    """A gap is a strict expected failure raising its error class."""
-    if declared.state == "gap":
-        return (pytest.mark.xfail(strict=True, raises=declared.error, reason=declared.issue or ""),)
+def cell_marks(declared: Declared, check: Check = "strict") -> tuple[Any, ...]:
+    """A gap is a strict expected failure of ``check`` raising that check's error class; a check it names no error
+    for passes."""
+    error = {"strict": declared.error, "default": declared.default_error, "compile": declared.compile_error}[check]
+    if declared.state == "gap" and error is not None:
+        return (pytest.mark.xfail(strict=True, raises=error, reason=declared.issue or ""),)
     return ()
 
 
-def mark_cell(request: pytest.FixtureRequest, declared: Declared) -> None:
-    """Mark the running test with its cell's state (the engine is a fixture parameter)."""
-    for mark in cell_marks(declared):
+def mark_cell(request: pytest.FixtureRequest, declared: Declared, check: Check = "strict") -> None:
+    """Mark the running test with its cell's state for ``check`` (the engine is a fixture parameter)."""
+    for mark in cell_marks(declared, check):
         request.applymarker(mark)
 
 

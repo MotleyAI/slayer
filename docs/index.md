@@ -37,7 +37,7 @@ Given the demo's `orders` [dataset](concepts/datasets.md), with an `order_total`
     "granularity": "month",
     "date_range": "last 12 months"
   }],
-  "filter": ["orders.status = 'completed'", "change(sum(orders.order_total)) > 0"],
+  "filters": ["orders.status = 'completed'", "change(sum(orders.order_total)) > 0"],
   "order": [{"field": "orders.order_total_sum", "direction": "desc"}]
 }
 ```
@@ -59,7 +59,7 @@ One query, and SLayer handles:
 - **Cross-dataset metrics** — Query metrics from [joined datasets](examples/05_joined_metrics/joined_metrics.md) with dot syntax: `"avg(stores.tax_rate)"`. Relationships are auto-resolved by walking the dataset graph ([tutorial](examples/05_relationships/relationships.md)).
 - **[Multistage queries](examples/06_multistage_queries/multistage_queries.md)** — Use one query as the source for another, or save any query as a permanent dataset.
 - **Runtime dataset editing** — Add metrics, dimensions, and relationships through any interface. No rebuild, no restart.
-- **[Memories + semantic search](concepts/search.md)** — Persist free-form learnings tagged with canonical entities (`<datasource>.<dataset>.<field>`) and retrieve them alongside dataset / field discovery hits via a single `search` call. Three retrieval channels (BM25 over memory tags + Tantivy full-text + optional dense embeddings) are RRF-fused into one flat ranked list. Optional graph pre-filter via `cypher_filter` ([memories concept](concepts/memories.md)).
+- **[Memories + semantic search](concepts/search.md)** — Persist free-form learnings tagged with canonical entities (`<datasource>.<dataset>.<field>`) and retrieve them alongside dataset / field discovery hits via a single `search` call. Three retrieval channels (BM25 over memory tags + Tantivy full-text + optional dense embeddings) are RRF-fused into one flat ranked list. Optional `kinds` filter keeps only some kinds of hit ([memories concept](concepts/memories.md)).
 - **Broad database support** — Integration-tested against Postgres, MySQL, ClickHouse, DuckDB, and SQLite. Others via sqlglot.
 
 ## Get started

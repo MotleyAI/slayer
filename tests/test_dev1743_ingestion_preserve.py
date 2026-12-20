@@ -92,7 +92,7 @@ class TestFreshIngestPreservesDunder:
             f"fresh ingest must preserve the __ name; got {names}"
         )
         model = next(m for m in models if m.name == "stg_jaffle_shop__orders")
-        assert model.sql_table == "stg_jaffle_shop__orders"
+        assert model.source_table() == "stg_jaffle_shop__orders"
 
     def test_dunder_view_preserved(self, workspace: Path) -> None:
         ds = _sqlite_ds(
@@ -200,9 +200,9 @@ class TestReingestMatching:
         await storage.save_datasource(ds)
         # Seed the old-world legacy dataset whose sql_table is the OTHER live object.
         await storage.save_dataset(SlayerDataset(
-            name="a_b", data_source="ds", sql_table="a__b",
-            fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                     DatasetField(name="x", datatype=DataType.STRING)],
+            name="a_b", data_source="ds", source="a__b",
+            fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                     DatasetField(name="x", datatype=DataType.STRING)], primary_key=['id'],
         ))
         await _with_client(ingest_datasource_idempotent, datasource=ds, storage=storage)
         await _with_client(ingest_datasource_idempotent, datasource=ds, storage=storage)
@@ -211,7 +211,7 @@ class TestReingestMatching:
         assert a__b is not None, "the live a__b table must keep its own dataset"
         assert a_b is not None, "the live a_b table must keep its own dataset"
         # Distinct live objects → distinct datasets; a__b is not collapsed away.
-        assert a__b.sql_table == "a__b"
+        assert a__b.source_table() == "a__b"
 
     @pytest.mark.asyncio
     async def test_stored_sanitized_name_wins_no_duplicate(
@@ -227,9 +227,9 @@ class TestReingestMatching:
         await storage.save_datasource(ds)
         # Seed the old-world sanitized dataset pointing at the real object.
         await storage.save_dataset(SlayerDataset(
-            name="a_b", data_source="ds", sql_table="a__b",
-            fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                     DatasetField(name="x", datatype=DataType.STRING)],
+            name="a_b", data_source="ds", source="a__b",
+            fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                     DatasetField(name="x", datatype=DataType.STRING)], primary_key=['id'],
         ))
         await _with_client(ingest_datasource_idempotent, datasource=ds, storage=storage)
         assert await storage.get_dataset("a_b", data_source="ds") is not None

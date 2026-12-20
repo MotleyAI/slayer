@@ -22,7 +22,7 @@
      "id",
      "tagged"
     ],
-    "filter": [
+    "filters": [
      "id = 1"
     ],
     "variables": {

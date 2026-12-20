@@ -27,13 +27,13 @@ from tests._engine_helpers import make_seeded_sqlite_engine
 
 def _datasets() -> list[SlayerDataset]:
     policy = SlayerDataset(
-        name="policy", sql_table="policy", data_source="test",
+        name="policy", source="policy", data_source="test",
         fields=[
-            DatasetField(name="policy_identifier", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="policy_identifier", datatype=DataType.INTEGER),
             DatasetField(name="policy_number", datatype=DataType.STRING),
             DatasetField(name="created_at", datatype=DataType.DATETIME),
             DatasetField(name="party_a", datatype=DataType.INTEGER),
-        ],
+        ], primary_key=['policy_identifier'],
         relationships=[
             DatasetRelationship(to="policy_amount",
                       from_columns=["policy_identifier"], to_columns=["policy_identifier"],
@@ -42,13 +42,13 @@ def _datasets() -> list[SlayerDataset]:
         ],
     )
     policy_amount = SlayerDataset(
-        name="policy_amount", sql_table="policy_amount", data_source="test",
+        name="policy_amount", source="policy_amount", data_source="test",
         fields=[
-            DatasetField(name="pa_id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="pa_id", datatype=DataType.INTEGER),
             DatasetField(name="policy_identifier", datatype=DataType.INTEGER),
             DatasetField(name="policy_amount", datatype=DataType.FLOAT),
             DatasetField(name="party_b", datatype=DataType.INTEGER),
-        ],
+        ], primary_key=['pa_id'],
         relationships=[
             # No declared reverse edge — the policy_amount → policy
             # hop is the INVERTED policy → policy_amount edge, provably to-one
@@ -58,11 +58,11 @@ def _datasets() -> list[SlayerDataset]:
         ],
     )
     party = SlayerDataset(
-        name="party", sql_table="party", data_source="test",
+        name="party", source="party", data_source="test",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="code", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
     return [policy, policy_amount, party]
 
@@ -146,7 +146,7 @@ class TestSiblingFilterBindsTheHostInstance:
                 population="policy",
                 dimensions=[QueryDimension(field="policy.policy_number")],
                 metrics=[CM],
-                filter=[condition],
+                filters=[condition],
             )
 
         for condition in ("party.code = 'X'", "policy.party.code = 'X'"):

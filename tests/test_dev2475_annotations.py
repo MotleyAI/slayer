@@ -92,8 +92,8 @@ async def test_a_relationship_to_a_subtypes_dataset_lines_up(tmp_path: Path) -> 
     """Spec scenario: A relationship to a subtype's dataset lines up."""
     storage = await flights_store("yaml", tmp_path, mapping=False,
                                   model=flights_model(relationships=[FLIGHT_AIRCRAFT]))
-    await storage.save_ontology_text(name=FLIGHTS, text=edited(ONTOLOGY, lambda d: d["ontology"].append(
-        {"concept": "JetAircraft", "type": "EntityType", "extends": ["Aircraft"]})))
+    await storage.save_ontology_text(name=FLIGHTS, text=edited(ONTOLOGY, lambda d: d["concepts"].append(
+        {"name": "JetAircraft", "type": "EntityType", "extends": ["Aircraft"]})))
     await storage.save_ontology_mapping_text(data_source=FLIGHTS_DS, name=FLIGHTS_MAPPING, warnings_out=[],
                                              text=edited(MAPPING, lambda d: concept_mapping(d, "Aircraft").update(
                                                  concept="JetAircraft")))
@@ -128,18 +128,6 @@ async def test_departure_delay_verbalization(tmp_path: Path) -> None:
     assert found["verbalization"] == "Flight `FLIGHT.id` has departure Delay `FLIGHT.dep_delay`"
 
 
-async def test_a_repeated_placeholder_is_filled_each_time(tmp_path: Path) -> None:
-    def repeat(document: dict[str, Any]) -> None:
-        [delay] = [r for r in component(document, "Flight")["relationships"] if r["name"] == "departure_delay"]
-        delay["verbalizes"] = ["{Flight} has departure- {Delay}; {Flight} left late"]
-
-    storage = await flights_store("yaml", tmp_path)
-    await storage.save_ontology_text(name=FLIGHTS, text=edited(ONTOLOGY, repeat), warnings_out=[])
-    found = annotation(await field_annotations(storage, "FLIGHT.dep_delay"), relationship="Flight.departure_delay")
-    assert found["verbalization"] == ("Flight `FLIGHT.id` has departure Delay `FLIGHT.dep_delay`; "
-                                      "Flight `FLIGHT.id` left late")
-
-
 async def test_a_range_and_an_enumeration(tmp_path: Path) -> None:
     """Spec scenario: A range and an enumeration."""
     storage = await flights_store("yaml", tmp_path)
@@ -158,7 +146,7 @@ async def test_a_two_sided_range_from_two_entries(tmp_path: Path) -> None:
 
 async def test_constraints_are_inherited(tmp_path: Path) -> None:
     def precise(document: dict[str, Any]) -> None:
-        document["ontology"].append({"concept": "PreciseLatitude", "type": "ValueType", "extends": ["DegreesLatitude"],
+        document["concepts"].append({"name": "PreciseLatitude", "type": "ValueType", "extends": ["DegreesLatitude"],
                                      "requires": ["PreciseLatitude != 0"]})
 
     def mapped_precise(document: dict[str, Any]) -> None:
@@ -203,7 +191,7 @@ async def test_an_enumeration_of_time_literals_is_not_checked(tmp_path: Path) ->
 
 async def test_a_qualified_relationship_through_extends(tmp_path: Path) -> None:
     def hub(document: dict[str, Any]) -> None:
-        document["ontology"].append({"concept": "Hub", "type": "EntityType", "extends": ["Airport"]})
+        document["concepts"].append({"name": "Hub", "type": "EntityType", "extends": ["Airport"]})
 
     def mapped_hub(document: dict[str, Any]) -> None:
         document["concept_mappings"].append({"concept": "Hub", "link_mappings": [{
@@ -271,7 +259,8 @@ def delays_mapping(*, semantic_model: str = FLIGHTS_MODEL) -> str:
 
 async def test_two_mappings_annotate_one_field(tmp_path: Path) -> None:
     storage = await flights_store("yaml", tmp_path)
-    await storage.save_ontology_mapping_text(data_source=FLIGHTS_DS, name=DELAYS_MAPPING, text=delays_mapping())
+    await storage.save_ontology_mapping_text(data_source=FLIGHTS_DS, name=DELAYS_MAPPING,
+                                             text=delays_mapping(semantic_model=FLIGHTS_DS))
     annotations = [a for a in await field_annotations(storage, "FLIGHT.dep_delay")
                    if a["relationship"] == "Flight.departure_delay"]
     assert sorted(a["mapping"] for a in annotations) == [DELAYS_MAPPING, FLIGHTS_MAPPING]
@@ -306,7 +295,7 @@ async def test_an_unresolved_mapping_annotates_nothing(tmp_path: Path) -> None:
             if any(f["name"] == "dep_delay" for f in fields):
                 entity["fields"] = [f for f in fields if f["name"] != "dep_delay"]
                 path.write_text(yaml.safe_dump(stored, sort_keys=False), encoding="utf-8")
-    flight_only = edited(delays_mapping(), lambda d: concept_mapping(d, "Flight").pop("link_mappings"))
+    flight_only = edited(delays_mapping(semantic_model=FLIGHTS_DS), lambda d: concept_mapping(d, "Flight").pop("link_mappings"))
     await storage.save_ontology_mapping_text(data_source=FLIGHTS_DS, name=DELAYS_MAPPING, text=flight_only)
     assert await field_annotations(storage, "FLIGHT.arr_delay") == []
     assert (await dataset_payload(storage, "AIRCRAFT")).get("own_concepts") in (None, [])

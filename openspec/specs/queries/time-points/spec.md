@@ -353,7 +353,7 @@ With `whole_periods_only`, for each column carrying time dimensions (model or st
 
 ### Requirement: Time bounds render on every Tier-1 dialect
 
-The SQL emitted for time-point comparisons, `date_range` bounds and `date_trunc` buckets in expressions SHALL render on every Tier-1 dialect (SQLite, DuckDB, Postgres, MySQL, ClickHouse, BigQuery, Snowflake, T-SQL) as valid SQL that compares against the resolved bounds.
+The SQL emitted for time-point comparisons, `date_range` bounds and `date_trunc` buckets in expressions SHALL render on every Tier-1 dialect (SQLite, DuckDB, Postgres, MySQL, MariaDB, ClickHouse, BigQuery, Snowflake, T-SQL, Trino, Presto) as valid SQL that compares against the resolved bounds.
 
 #### Scenario: Emission per dialect
 
@@ -362,7 +362,7 @@ The SQL emitted for time-point comparisons, `date_range` bounds and `date_trunc`
 
 ### Requirement: SLAYER_NOW pins the default clock
 
-An engine built without an explicit clock SHALL read the environment variable `SLAYER_NOW` once, when it is built, and use it as its clock: a naive ISO-8601 datetime pins "now" to that wall-clock reading, a date-only value pins midnight of that day, and an unset, empty or whitespace-only value leaves the host's local wall clock in place. An explicit clock SHALL take precedence over `SLAYER_NOW`. A timezone-aware value or an unparseable value SHALL be rejected when the engine is built, with an error naming `SLAYER_NOW` and the offending value. This holds for every surface that builds an engine — MCP server, REST server, CLI commands, Flight SQL and Postgres facades, Python client. The `slayer` CLI SHALL validate `SLAYER_NOW` before running any command, and the MCP and REST server factories SHALL validate it before seeding help memories or ingesting, so an invalid value causes no side effects. The pin covers every use of "now": relative tokens, and the `whole_periods_only` and time-spine default upper bounds.
+An engine built without an explicit clock SHALL read the environment variable `SLAYER_NOW` once, when it is built, and use it as its clock: a naive ISO-8601 datetime pins "now" to that wall-clock reading, a date-only value pins midnight of that day, and an unset, empty or whitespace-only value leaves the host's local wall clock in place. An explicit clock SHALL take precedence over `SLAYER_NOW`. A timezone-aware value or an unparseable value SHALL be rejected when the engine is built, with an error naming `SLAYER_NOW` and the offending value. This holds for every surface that builds an engine — MCP server, REST server, CLI commands, Flight SQL and Postgres facades, Python client. The `slayer` CLI SHALL validate `SLAYER_NOW` before running any command, and the MCP and REST server factories SHALL validate it before ingesting, so an invalid value causes no side effects. The pin covers every use of "now": relative tokens, and the `whole_periods_only` and time-spine default upper bounds.
 
 #### Scenario: A pinned datetime drives relative tokens
 
@@ -412,7 +412,7 @@ An engine built without an explicit clock SHALL read the environment variable `S
 #### Scenario: Server factories fail before side effects
 
 - **WHEN** `SLAYER_NOW` is invalid and the MCP server or the REST app is created with startup ingestion requested
-- **THEN** creation fails with the `SLAYER_NOW` error, and neither help-memory seeding nor ingestion has run
+- **THEN** creation fails with the `SLAYER_NOW` error, ingestion has not run and the store is unchanged
 
 #### Scenario: The CLI fails before running a command
 
@@ -447,3 +447,22 @@ A query, and a save of a model or query, in which a date-only literal is compare
 
 - **WHEN** a model is saved with the measure `count(*) FILTER (WHERE created_at = '2024-04-10')`
 - **THEN** the save result carries the warning once
+
+### Requirement: Presto reads instants at millisecond precision
+Presto holds a timestamp at millisecond precision. On Presto, a time point, a `TIMESTAMP` literal, or a cast to a timestamp of a string literal, whose fraction has a non-zero digit past the millisecond SHALL be refused at plan time with a typed error naming the value and Presto, rather than reach the server, which would truncate it. An instant SLayer writes itself — the query's "now" and the bounds it derives from it — SHALL be written at millisecond precision there. The seconds since the epoch of a timestamp SHALL keep its milliseconds.
+
+#### Scenario: A sub-millisecond time point is refused on Presto
+- **WHEN** a query on Presto filters `created_at >= '2024-01-15 10:00:00.000500'`, or has the dimension `TIMESTAMP '2024-01-15 10:00:00.123456'`
+- **THEN** it fails at plan time with a typed error naming the value and Presto, on execution and dry run alike
+
+#### Scenario: A millisecond time point runs on Presto
+- **WHEN** a query on Presto filters `created_at >= '2024-01-15 10:00:00.250'` over rows created at 10:00:00.000 and 10:00:00.500
+- **THEN** it keeps the 10:00:00.500 row only
+
+#### Scenario: A relative filter runs on Presto
+- **WHEN** a query on Presto filters `created_at` to the last 7 days
+- **THEN** it runs, the bounds it renders hold at most three fractional digits, and it keeps the rows the same filter keeps on Trino
+
+#### Scenario: The epoch keeps milliseconds on Presto
+- **WHEN** `date_part('epoch', ts)` runs on Presto for a row whose `ts` is 2024-01-01 00:00:00.123
+- **THEN** it yields 1704067200.123

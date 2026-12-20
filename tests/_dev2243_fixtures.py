@@ -33,10 +33,10 @@ from slayer.storage.yaml_storage import YAMLStorage
 from tests._dev1737_fixtures import TableSpec, seed_backend
 from tests._dev2277_fixtures import SEED_TABLES
 from tests._engine_helpers import owned_query_engine
+from tests._ossie_gate import corpus_root
 
 DS = "shop"
 STORAGES = ("yaml", "sqlite")
-CORPUS = Path(__file__).parent / "fixtures" / "ossie_corpus"
 
 SALES = """\
 version: 0.3.0.dev0
@@ -188,13 +188,13 @@ def floats(rows: list[dict[str, Any]], key: str) -> list[float | None]:
 
 
 def upstream_validate(paths: list[Path], *, tmp: Path) -> subprocess.CompletedProcess[str]:
-    """Run the vendored upstream ``validate.py`` over ``paths`` from a copy of the corpus under ``tmp``; skip without uv."""
+    """Run upstream's ``validate.py`` over ``paths`` from a copy of the corpus under ``tmp``; skip without uv."""
     uv = shutil.which("uv")
     if uv is None:
         pytest.skip("uv is not on PATH; the upstream Ossie validator runs through `uv run --script`")
     corpus = tmp / "ossie_corpus_copy"
     if not corpus.exists():
         for part in ("validation", "core-spec", "python"):
-            shutil.copytree(CORPUS / part, corpus / part)
+            shutil.copytree(corpus_root() / part, corpus / part)
     return subprocess.run([uv, "run", "--script", str(corpus / "validation" / "validate.py"), *map(str, paths)],
                           capture_output=True, text=True, check=False, timeout=300)

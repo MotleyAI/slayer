@@ -336,28 +336,28 @@ EAST_ONLY = {"operand": [("EAST", 28)], "second-order": [("EAST", 28)],
 async def test_a_field_filter_through_a_dimension_alias_of_an_expression(backend: str, form: str) -> None:
     async with seed_engine(backend) as eng:
         resp = await run(eng, dimensions=_dims(form, {"field": "upper(customers.region)", "alias": "region"}),
-                         metrics=[v(FORMS[form])], filter=["region = 'EAST'"])
+                         metrics=[v(FORMS[form])], filters=["region = 'EAST'"])
     assert table(resp, *resp.columns) == rows(*EAST_ONLY[form])
 
 
 async def test_a_dimension_alias_sharing_a_saved_metrics_name_is_a_field(backend: str, form: str) -> None:
     async with seed_engine(backend) as eng:
         resp = await run(eng, dimensions=_dims(form, {"field": R, "alias": "customer_count"}),
-                         metrics=[v(FORMS[form])], filter=["customer_count = 'EAST'"])
+                         metrics=[v(FORMS[form])], filters=["customer_count = 'EAST'"])
     assert table(resp, *resp.columns) == rows(*EAST_ONLY[form])
 
 
 async def test_a_conjunction_mixing_field_and_aggregate_conjuncts(backend: str, form: str) -> None:
     async with seed_engine(backend) as eng:
         resp = await run(eng, dimensions=_dims(form, R), metrics=[v(FORMS[form])],
-                         filter=["customers.region <> 'NORTH' and count(orders.order_id) > 1"])
+                         filters=["customers.region <> 'NORTH' and count(orders.order_id) > 1"])
     expected = [("EAST", "retail", 28)] if form == "extended" else [("EAST", 28)]
     assert table(resp, *resp.columns) == rows(*expected)
 
 
 async def test_a_variable_bound_per_stage(backend: str, form: str) -> None:
     stage = SlayerQuery.model_validate({"name": "st", "dimensions": _dims(form, R), "metrics": [v(FORMS[form])],
-                                        "filter": ["orders.status = '{s}'"], "variables": {"s": "completed"}})
+                                        "filters": ["orders.status = '{s}'"], "variables": {"s": "completed"}})
     over = SlayerQuery.model_validate({"population": "st", "metrics": [{"metric": "sum(st.v)", "alias": "t"},
                                                                      {"metric": "count(st.*)", "alias": "c"}]})
     async with seed_engine(backend) as eng:
@@ -499,9 +499,9 @@ ACCOUNTS = TableSpec(name="accounts", columns=[("customer_id", "TEXT"), ("tier",
 
 def _two_fact_datasets() -> list[SlayerDataset]:
     to_accounts = DatasetRelationship(to="accounts", from_columns=["customer_id"], to_columns=["customer_id"])
-    accounts = SlayerDataset(name="accounts", sql_table="accounts", data_source=DS, fields=[
-        DatasetField(name="customer_id", datatype=DataType.STRING, primary_key=True),
-        DatasetField(name="tier", datatype=DataType.STRING)])
+    accounts = SlayerDataset(name="accounts", source="accounts", data_source=DS, fields=[
+        DatasetField(name="customer_id", datatype=DataType.STRING),
+        DatasetField(name="tier", datatype=DataType.STRING)], primary_key=['customer_id'])
     return [d.model_copy(update={"relationships": [*d.relationships, to_accounts]}) if d.name in ("orders", "returns")
             else d for d in seed_datasets(extra=(accounts,))]
 
@@ -520,10 +520,10 @@ async def test_a_filter_ambiguous_from_the_provisional_host_reads_from_the_final
     async with seeded_exec_engine(dialect=backend, seed=lambda p: seed_backend(backend, p, home_routing.TABLES),
                                   datasets=home_routing.DATASETS) as (eng, _):
         resp = await run(eng, dimensions=["regions.name"], metrics=["orders.total_revenue"],
-                         filter=["orders.amount > 60"])
+                         filters=["orders.amount > 60"])
         with pytest.raises(UnresolvableDimensionRelationshipError):
             await run(eng, population="regions", dimensions=["regions.name"], metrics=["orders.total_revenue"],
-                      filter=["orders.amount > 60"])
+                      filters=["orders.amount > 60"])
     assert table(resp, "regions.name", "orders.total_revenue") == rows(("North", 100), ("South", 300))
 
 

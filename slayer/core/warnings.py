@@ -366,17 +366,16 @@ class UnloadableDocumentWarning(SlayerWarning):
 
 
 class IgnoredStoredEntityWarning(SlayerWarning):
-    """A stored entity loads inert: ``entity_kind`` ``name`` of ``data_source`` is kept as written but not read."""
+    """A stored dataset document ``name`` of ``data_source`` is kept as written but not read."""
 
     kind: Literal["ignored_stored_entity"] = "ignored_stored_entity"
-    entity_kind: Literal["dataset_document", "dataset", "field", "metric", "relationship"]
+    entity_kind: Literal["dataset_document"] = "dataset_document"
     data_source: str
     name: str
     reason: str
 
     def human_message(self) -> str:
-        what = "dataset document" if self.entity_kind == "dataset_document" else self.entity_kind
-        return _single_line(f"stored {what} {self.name!r} of datasource {self.data_source!r} is ignored: "
+        return _single_line(f"stored dataset document {self.name!r} of datasource {self.data_source!r} is ignored: "
                             f"{self.reason}")
 
 
@@ -385,7 +384,7 @@ class StoredUpgradeNeededWarning(SlayerWarning):
     memory or a datasource."""
 
     kind: Literal["stored_upgrade_needed"] = "stored_upgrade_needed"
-    document_kind: Literal["dataset", "semantic_model", "memory", "datasource"]
+    document_kind: Literal["dataset", "semantic_model", "ontology", "memory", "datasource"]
     data_source: Optional[str] = None
     name: str
 
@@ -525,6 +524,17 @@ class DeprecatedInputWarning(SlayerWarning):
         return f"{self.old} is deprecated and will be removed in SLayer {self.removal}; use {self.new} instead"
 
 
+class IgnoredArgumentWarning(SlayerWarning):
+    """A call's ``argument`` that does not apply to it, ignored; ``reason`` says why."""
+
+    kind: Literal["ignored_argument"] = "ignored_argument"
+    argument: str
+    reason: str
+
+    def human_message(self) -> str:
+        return f"the argument {self.argument!r} was ignored: {self.reason}"
+
+
 class NameCollisionWarning(SlayerWarning):
     """Stored dataset ``dataset`` holds ``names`` in one ``namespace``, differing only in case; each resolves only when
     spelled exactly (or double-quoted)."""
@@ -585,6 +595,19 @@ class BuiltinAggregationCaseWarning(SlayerWarning):
         return (f"dataset {self.dataset!r}: the aggregation {self.aggregation!r} differs from the built-in "
                 f"{self.builtin!r} only in case, so every surface runs the built-in {self.builtin!r} under that name, "
                 f"never this definition; rename it to use it")
+
+
+class RestatedKeyWarning(SlayerWarning):
+    """Dataset ``dataset``'s unique key ``key`` names the same fields as its key ``restates``; both are kept."""
+
+    kind: Literal["restated_key"] = "restated_key"
+    dataset: str
+    key: List[str]
+    restates: List[str]
+
+    def human_message(self) -> str:
+        return (f"dataset {self.dataset!r}: the unique key ({', '.join(self.key)}) names the same fields as its key "
+                f"({', '.join(self.restates)}); drop one")
 
 
 class SpineRelationshipDroppedWarning(SlayerWarning):
@@ -781,9 +804,11 @@ AnySlayerWarning = Annotated[
         WholeListWarning,
         DeprecatedInputWarning,
         DeprecatedSpellingWarning,
+        IgnoredArgumentWarning,
         NameCollisionWarning,
         GraphQLNameWarning,
         BuiltinAggregationCaseWarning,
+        RestatedKeyWarning,
         SpineRelationshipDroppedWarning,
         UnknownStoredKeyWarning,
         DateOnlyMidnightWarning,
@@ -1002,6 +1027,17 @@ class SlayerGraphQLNameWarning(UserWarning):
     """Carrier ``UserWarning`` for a ``GraphQLNameWarning`` payload — one wording on both channels."""
 
     def __init__(self, payload: GraphQLNameWarning) -> None:
+        super().__init__(payload)
+        self.payload = payload
+
+    def __str__(self) -> str:
+        return self.payload.human_message()
+
+
+class SlayerRestatedKeyWarning(UserWarning):
+    """Carrier ``UserWarning`` for a ``RestatedKeyWarning`` payload — one wording on both channels."""
+
+    def __init__(self, payload: RestatedKeyWarning) -> None:
         super().__init__(payload)
         self.payload = payload
 

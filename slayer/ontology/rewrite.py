@@ -11,7 +11,6 @@ from typing import Any
 from pydantic import BaseModel
 
 from slayer.core.errors import ConceptQueryError, ConceptQueryReason
-from slayer.core.models import is_key_set_unique
 from slayer.core.query import SetQuery, SlayerQuery
 from slayer.core.written import Written, WrittenSpellings
 from slayer.core.syntax import (
@@ -179,7 +178,7 @@ class _Rewriter:
                 dimensions.append({"field": value.value, "alias": prefix if prefix.startswith("v") else f"{prefix}{j}"})
                 conditions += [c for c in value.conditions() if c not in conditions]
         self.datasets |= datasets
-        return self.stage(base, {"population": next(iter(datasets)), "dimensions": dimensions, "filter": conditions})
+        return self.stage(base, {"population": next(iter(datasets)), "dimensions": dimensions, "filters": conditions})
 
     # -- concepts --------------------------------------------------------------------------------------------------
     def concept(self, concept: str) -> Node:
@@ -217,9 +216,7 @@ class _Rewriter:
         dataset = self.view.dataset(plain[0]) if plain is not None else None
         if plain is None or dataset is None or any(not leaf.plain for leaf in mapped.leaves):
             return None
-        primary = [f.name for f in dataset.fields if f.primary_key]
-        if not primary or not set(plain[1]) <= set(primary) or not is_key_set_unique(
-                key_fields=plain[1], unique_key_sets=[primary]):
+        if not any(set(key) == set(plain[1]) for key in dataset.key_sets):
             return None
         self.datasets.add(dataset.name)
         return Node(name=dataset.name, keys=plain[1])
@@ -280,7 +277,7 @@ class _Rewriter:
         query: dict[str, Any] = {
             "ontology": self.ontology.name, "population": rule.population,
             "dimensions": [{"field": t, "alias": c} for t, c in zip(texts, columns)],
-            "filter": [canonical_metric_text(c) for c in rule.condition]}
+            "filters": [canonical_metric_text(c) for c in rule.condition]}
         if rule.metric is not None:
             query["metrics"] = [{"metric": canonical_metric_text(rule.metric), "alias": columns[-1]}]
         name = self.names.fresh(base)
@@ -551,9 +548,9 @@ class _Rewriter:
     def clauses(self, data: dict[str, Any], walked: list[_Edge]) -> None:
         """``data``'s filter, order and main time dimension respelled; an order name no concept path reads is kept
         for the engine to resolve."""
-        if data.get("filter") is not None:
-            filters = data["filter"] if isinstance(data["filter"], list) else [data["filter"]]
-            data["filter"] = [self.text(f, walked) for f in filters]
+        if data.get("filters") is not None:
+            filters = data["filters"] if isinstance(data["filters"], list) else [data["filters"]]
+            data["filters"] = [self.text(f, walked) for f in filters]
         if data.get("order"):
             data["order"] = [{k: v for k, v in o.items() if k != "raw_expression"} | {
                 "field": self.text(o["field"], walked, lenient=True)} for o in data["order"]]
@@ -689,8 +686,8 @@ class _Renamer:
         data["population"] = self.name(data.get("population"))
         for key, field in _ITEMS:
             data[key] = [text(i) if isinstance(i, str) else {**i, field: text(i[field])} for i in data.get(key) or []]
-        if data.get("filter") is not None:
-            data["filter"] = [text(f) for f in (data["filter"] if isinstance(data["filter"], list) else [data["filter"]])]
+        if data.get("filters") is not None:
+            data["filters"] = [text(f) for f in (data["filters"] if isinstance(data["filters"], list) else [data["filters"]])]
         data["order"] = [{k: v for k, v in o.items() if k != "raw_expression"} | {"field": text(o["field"])}
                          for o in data.get("order") or []]
         if data.get("main_time_dimension"):

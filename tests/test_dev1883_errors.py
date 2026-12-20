@@ -111,7 +111,7 @@ class TestNonRegression:
             population="orders",
             dimensions=["orders.status"],
             metrics=[{"metric": "count(orders.*)"}],
-            filter=[f"date_trunc('month', orders.created_at) >= '{bound}'"],
+            filters=[f"date_trunc('month', orders.created_at) >= '{bound}'"],
         )
         resp = await exec_engine.execute(query)
         assert {r["orders.status"]: r["orders._count"] for r in resp.data} == expected

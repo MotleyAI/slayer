@@ -681,10 +681,10 @@ def apply_demo_enrichment(dataset: SlayerDataset) -> bool:
 
     Fills only unset fields and merges metrics/aggregations by name, so
     user edits survive and re-runs are no-ops. Skips datasets not backed by
-    ``sql_table``. Returns ``True`` if the dataset was modified.
+    a table. Returns ``True`` if the dataset was modified.
     """
     spec = DEMO_ENRICHMENT.get(dataset.name)
-    if spec is None or dataset.sql_table is None:
+    if spec is None or dataset.source_table() is None:
         return False
 
     changed = False

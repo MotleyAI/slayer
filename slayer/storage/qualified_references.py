@@ -135,7 +135,11 @@ class _Stage:
         written_len = len(hops) - (1 if anchored_here else 0)
         if new is not None and _same_chain(new[1], old_chain) and len(old_chain) == written_len:
             return text
-        explicit = (self.prefix, *canonical_path(old_chain))
+        names = [t for t in canonical_path(old_chain) if isinstance(t, str)]
+        if len(names) != len(old_chain):
+            raise UnqualifiableReferenceError(
+                reference=text, reason=f"reads a path from {self.population!r} that no qualified spelling names")
+        explicit = (self.prefix, *names)
         again = resolve_anchored_path(explicit, reader=self.host, datasets_by_name=self.datasets)
         if again is None or not _same_chain(again[1], old_chain):
             raise UnqualifiableReferenceError(
@@ -158,10 +162,10 @@ def _qualified_stage(stage: _Stage, query: SlayerQuery) -> SlayerQuery:
         data["time_dimensions"] = [_qualified_time_dimension(stage, td) for td in query.time_dimensions]
     if query.metrics:
         data["metrics"] = [_qualified_metric(stage, m) for m in query.metrics]
-    if isinstance(query.filter, str):
-        data["filter"] = stage.text(query.filter, position="filter")[0]
-    elif query.filter:
-        data["filter"] = [stage.text(c, position="filter")[0] for c in query.filter]
+    if isinstance(query.filters, str):
+        data["filters"] = stage.text(query.filters, position="filter")[0]
+    elif query.filters:
+        data["filters"] = [stage.text(c, position="filter")[0] for c in query.filters]
     if query.order:
         data["order"] = [o.model_copy(update={
             "field": stage.text(o.field, position="filter")[0],

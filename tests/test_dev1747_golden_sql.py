@@ -139,7 +139,7 @@ def _cases() -> dict:
                 {"metric": "sum(orders.amount)", "alias": "rev"},
                 {"metric": "sum(customers.spend)", "alias": "cs"},
             ],
-            filter=["customers.regions.name == 'Alpha'"],
+            filters=["customers.regions.name == 'Alpha'"],
         ),
         # Both push into the producer by semi-join now (ids kept
         # stable; "unreachable" is historical — the inverted hop resolves now).
@@ -149,7 +149,7 @@ def _cases() -> dict:
                 {"metric": "sum(orders.amount)", "alias": "rev"},
                 {"metric": "sum(customers.spend)", "alias": "cs"},
             ],
-            filter=["orders.status == 'A'"],
+            filters=["orders.status == 'A'"],
         ),
         "reroot/unreachable_filter": _q(
             dimensions=["customers.regions.name"],
@@ -157,7 +157,7 @@ def _cases() -> dict:
                 {"metric": "sum(orders.amount)", "alias": "rev"},
                 {"metric": "sum(customers.spend)", "alias": "cs"},
             ],
-            filter=["order_tags.name == 'rush'"],
+            filters=["order_tags.name == 'rush'"],
         ),
         # --- D8: both assembled WITH chains ---
         "chain/local_multi_step": _q(

@@ -22,7 +22,11 @@ concurrency:
 
 jobs:
   # Full basedpyright check against the committed ratchet baseline; parallel, as it needs ~3 GB.
+  # Push guard (also on lint and bigquery-gate): always on a PR; on a push only for an unrecorded tree, or when tiers
+  # failed.
   type-check:
+    needs: tiers
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || needs.tiers.outputs.recorded != 'true') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -36,6 +40,8 @@ jobs:
         run: poetry run basedpyright
 
   lint:
+    needs: tiers
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || needs.tiers.outputs.recorded != 'true') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -64,7 +70,8 @@ jobs:
 
   # Which test tier this run needs (rules: .github/workflows/README.md): none when this tree already passed the full
   # tier or another label was added, else full (full-ci label, first push, after a failure, after the PR's own archive,
-  # push to main, large fast set) or fast.
+  # push to main of an unrecorded tree, large fast set), light (a PR changing only docs, openspec/ or the version) or
+  # fast.
   tiers:
     runs-on: ubuntu-latest
     permissions:
@@ -73,10 +80,12 @@ jobs:
     outputs:
       full: ${{ steps.tiers.outputs.full }}
       fast: ${{ steps.tiers.outputs.fast }}
+      light: ${{ steps.tiers.outputs.light }}
       fast-unit: ${{ steps.tiers.outputs.fast-unit }}
       fast-integration: ${{ steps.tiers.outputs.fast-integration }}
       py314: ${{ steps.tiers.outputs.py314 }}
       recorded: ${{ steps.tiers.outputs.recorded }}
+      record-light: ${{ steps.tiers.outputs.record-light }}
       key: ${{ steps.tiers.outputs.key }}
       key-py314: ${{ steps.tiers.outputs.key-py314 }}
     steps:
@@ -115,9 +124,10 @@ jobs:
       python-version: "3.14"
 
   # The test modules this PR adds or changes, whole; the tests reaching changed source wait for the next full tier.
+  # In the light tier: the readers of what the PR changes.
   fast-tier:
     needs: tiers
-    if: needs.tiers.outputs.fast == 'true'
+    if: needs.tiers.outputs.fast == 'true' || needs.tiers.outputs.light == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -202,12 +212,16 @@ jobs:
           exit "$rc"
 
   # Marks this tree as having passed the full tier, so later runs of it (this PR's archive push, the push to main)
-  # skip. Only a complete pass from this repository's branches records.
+  # skip the tiers and the push-guarded jobs. Only a complete pass from this repository's branches records: a full
+  # pass, or a light pass over a recorded base tree.
   record-tested-tree:
-    needs: [tiers, full-tier, full-tier-py314]
+    needs: [tiers, full-tier, full-tier-py314, fast-tier]
     if: >-
-      !cancelled() && needs.tiers.result == 'success' && needs.full-tier.result == 'success'
-      && (needs.full-tier-py314.result == 'success' || needs.full-tier-py314.result == 'skipped')
+      !cancelled() && needs.tiers.result == 'success'
+      && ((needs.full-tier.result == 'success'
+      && (needs.full-tier-py314.result == 'success' || needs.full-tier-py314.result == 'skipped'))
+      || (needs.tiers.outputs.light == 'true' && needs.tiers.outputs.record-light == 'true'
+      && needs.fast-tier.result == 'success'))
       && needs.tiers.outputs.key != ''
       && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
@@ -236,18 +250,20 @@ jobs:
         with:
           key: ${{ needs.tiers.outputs.key-py314 }}
 
-  # The required check on main: passes only when this tree passed the full tier, recorded or in this run. It always
-  # runs, since GitHub counts a skipped required check as passed.
+  # The required check on main: passes only when this tree passed the full tier, recorded or in this run, or the light
+  # tier in this run. It always runs, since GitHub counts a skipped required check as passed.
   tree-tested:
-    needs: [tiers, full-tier, full-tier-py314]
+    needs: [tiers, fast-tier, full-tier, full-tier-py314]
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - name: Require a full-tier pass of this tree
+      - name: Require a full-tier or light-tier pass of this tree
         env:
           RECORDED: ${{ needs.tiers.outputs.recorded }}
           FULL: ${{ needs.full-tier.result }}
           PY314: ${{ needs.full-tier-py314.result }}
+          LIGHT: ${{ needs.tiers.outputs.light }}
+          FAST: ${{ needs.fast-tier.result }}
         run: |
           if [ "$RECORDED" = "true" ]; then
             echo "This tree already passed the full tier."
@@ -257,34 +273,20 @@ jobs:
             echo "The full tier passed in this run."
             exit 0
           fi
+          if [ "$LIGHT" = "true" ] && [ "$FAST" = "success" ]; then
+            echo "The light tier passed in this run."
+            exit 0
+          fi
           echo "::error::This tree has no full-tier pass. Add the full-ci label to the pull request to run it."
           exit 1
 
-  # The lock pins a sqlglot that parses AGG(...) as a generic call; the newest parses it as exp.Agg.
-  sqlglot-latest:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: ./.github/actions/poetry-env
-        with:
-          python-version: "3.11"
-
-      - name: Upgrade sqlglot to the newest allowed
-        env:
-          POETRY_INSTALLER_ONLY_BINARY: ":all:"
-        run: |
-          poetry run pip install --upgrade --only-binary :all: "sqlglot[c]"
-          poetry run python -c "import sqlglot; print('sqlglot', sqlglot.__version__)"
-
-      - name: Run the AGG-shape and validity tests
-        run: >-
-          poetry run pytest tests/test_dev2394_agg_shapes.py tests/test_dev2394_validity.py
-          -m "not integration" --timeout=120 -n logical
-
+  # The newest sqlglot's AGG(...) shape is tested in nightly.yml (sqlglot-latest).
   # The Docker examples' verify.py checks run in examples.yml.
 
+  # On a push, only for an unrecorded tree (the push guard); skipping it skips bigquery-example.
   bigquery-gate:
+    needs: tiers
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || needs.tiers.outputs.recorded != 'true') }}
     permissions:
       contents: read
       actions: read

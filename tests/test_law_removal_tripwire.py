@@ -77,11 +77,23 @@ PINNED: dict[tuple[str, str], str] = {
     ("slayer/engine/population/home_reading.py", "it used to read it along"): "3.0",
     # SLayer SQL's `expr TO MEASURE AS name`, read as `METRIC(expr) AS name`.
     ("slayer/lang/lower.py", "TO MEASURE AS"): "3.0",
+    # The conformance spellings `ossie-l3` and `ossie-l2`, read as `ossie`.
+    ("slayer/core/ossie_conformance.py", "conformance"): "3.0",
     # The string schema methods, and an unquoted dotted schema spelling read the old way.
     ("slayer/database/client.py", "list_schema_locations()"): "3.0",
     ("slayer/sql/dialects/schema_names.py", "quote a schema name holding a dot"): "3.0",
     # The retired shadowing error, under both names.
     ("slayer/core/errors.py", "never raised"): "3.0",
+    # `slayer serve`'s MCP SSE transport.
+    ("slayer/api/server.py", "SSE"): "3.0",
+    # `cypher_filter`, replaced by `kinds`.
+    ("slayer/search/service.py", "cypher_filter"): "3.0",
+    ("slayer/cli.py", "--cypher-filter"): "3.0",
+    # The help seeding entry points, replaced by the help catalog.
+    ("slayer/memories/help_seed.py", "seed_help_memories"): "3.0",
+    ("slayer/memories/help_seed.py", "with_bundled_help"): "3.0",
+    # The seeded help-row ids, hidden and unwritable until help.* is an ordinary memory id.
+    ("slayer/memories/help_rows.py", "is reserved until 3.0"): "3.0",
 }
 
 
@@ -201,6 +213,10 @@ def _named_at(version: str, monkeypatch: pytest.MonkeyPatch) -> set[tuple[str, s
 
 def test_at_the_next_major_the_tripwire_names_every_pinned_site(monkeypatch: pytest.MonkeyPatch) -> None:
     assert _named_at(f"{_major(_package_version()) + 1}.0.0", monkeypatch) == set(PINNED)
+
+
+def test_at_3_0_the_tripwire_names_the_sse_transport(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert ("slayer/api/server.py", "SSE") in _named_at("3.0.0", monkeypatch)
 
 
 def test_only_the_helper_emits_future_warnings() -> None:

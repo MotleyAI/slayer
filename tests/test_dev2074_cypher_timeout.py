@@ -31,9 +31,9 @@ _EDGES = {0: [1], 1: [2, 0], 2: [0, 1]}
 def _dataset(i: int) -> SlayerDataset:
     targets = _EDGES[i]
     return SlayerDataset(
-        name=f"m{i}", sql_table=f"m{i}", data_source="shop",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                 *(DatasetField(name=f"f{j}", datatype=DataType.INTEGER) for j in range(len(targets)))],
+        name=f"m{i}", source=f"m{i}", data_source="shop",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                 *(DatasetField(name=f"f{j}", datatype=DataType.INTEGER) for j in range(len(targets)))], primary_key=['id'],
         relationships=[DatasetRelationship(to=f"m{t}", from_columns=[f"f{j}"], to_columns=["id"], name=f"e{i}_{j}")
                for j, t in enumerate(targets)],
     )

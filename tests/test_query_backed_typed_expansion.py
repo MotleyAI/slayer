@@ -37,10 +37,10 @@ from slayer.storage.yaml_storage import YAMLStorage
 def _orders_dataset() -> SlayerDataset:
     return SlayerDataset(
         name="orders",
-        sql_table="orders_t",
+        source="orders_t",
         data_source="ds",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
             DatasetField(name="region", expression="region", datatype=DataType.STRING),
             DatasetField(
@@ -52,7 +52,7 @@ def _orders_dataset() -> SlayerDataset:
             ),
             DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
             DatasetField(name="customer_id", expression="customer_id", datatype=DataType.INTEGER),
-        ],
+        ], primary_key=['id'],
         default_time_dimension="created_at",
     )
 
@@ -60,14 +60,14 @@ def _orders_dataset() -> SlayerDataset:
 def _customers_dataset() -> SlayerDataset:
     return SlayerDataset(
         name="customers",
-        sql_table="customers_t",
+        source="customers_t",
         data_source="ds",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="name", expression="name", datatype=DataType.STRING),
             DatasetField(name="region", expression="region", datatype=DataType.STRING),
             DatasetField(name="signup_at", expression="signup_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -616,13 +616,13 @@ class TestGetResultColumnTypesTypedPipeline:
         )
         await storage.save_dataset(SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="prod",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="status", datatype=DataType.STRING),
                 DatasetField(name="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         ))
         await storage.save_dataset(SlayerDataset(
             name="qb_for_types_live",
@@ -762,7 +762,7 @@ class TestSavePath:
                 "population": "orders",
                 "metrics": [{"metric": "sum(orders.amount)"}],
                 "dimensions": ["orders.status"],
-                "filter": ["orders.amount > {threshold}"],
+                "filters": ["orders.amount > {threshold}"],
             })],
         )
         engine, tmp = await _engine()
@@ -794,7 +794,7 @@ class TestSavePath:
                     "population": "orders",
                     "metrics": [{"metric": "sum(orders.amount)"}],
                     "dimensions": ["orders.status"],
-                    "filter": ["orders.amount > {threshold}"],
+                    "filters": ["orders.amount > {threshold}"],
                 }),
                 SlayerQuery(
                     population="filtered",

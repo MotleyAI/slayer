@@ -9,6 +9,7 @@ import pytest
 
 from tests._dev2000_emission_fixtures import TIER1, parse, raw_sides, render, zoned_query
 from tests._dev2000_fixtures import BACKENDS, NY, local, m, q, tz_engine
+from tests._ossie_gate import sqlglot_name
 
 LOW, HIGH = "2024-12-30 00:00:00", "2025-02-03 00:00:00"
 JAN_FILTER = ["{f} >= '2025-01-01'", "{f} < '2025-02-01'"]
@@ -52,7 +53,7 @@ async def test_widened_bounds_keep_the_exact_result(backend: str, name: str, sha
 async def test_naive_pre_filter_literal_is_naive(dialect: str) -> None:
     sql = await render(dialect, zoned_query(**_shapes("ordered_at")["comparison"]))
     tree = parse(sql, dialect)
-    others = [o.sql(dialect=dialect) for _s, o in raw_sides(tree, "ordered_at")]
+    others = [o.sql(dialect=sqlglot_name(dialect)) for _s, o in raw_sides(tree, "ordered_at")]
     widened = [t for t in others if LOW[:10] in t or HIGH[:10] in t]
     assert len(widened) == 2, sql
     assert not any(_ZONED_LITERAL.search(t) for t in widened), widened
@@ -62,7 +63,7 @@ async def test_naive_pre_filter_literal_is_naive(dialect: str) -> None:
 async def test_instant_pre_filter_literal_is_a_utc_instant(dialect: str) -> None:
     sql = await render(dialect, zoned_query(**_shapes("paid_at")["comparison"]))
     tree = parse(sql, dialect)
-    others = [o.sql(dialect=dialect) for _s, o in raw_sides(tree, "paid_at")]
+    others = [o.sql(dialect=sqlglot_name(dialect)) for _s, o in raw_sides(tree, "paid_at")]
     widened = [t for t in others if LOW[:10] in t or HIGH[:10] in t]
     assert len(widened) == 2, sql
     assert all(_ZONED_LITERAL.search(t) for t in widened), widened
@@ -90,7 +91,7 @@ async def test_not_on_frame_bounds_executes(backend: str) -> None:
     async with tz_engine(backend) as engine:
         resp = await engine.execute(q(
             time_zone=NY, time_dimensions=[{"field": "orders.ordered_at", "granularity": "month"}],
-            metrics=[m("sum(orders.amount, window='7d')", "w")], filter=_jan("ordered_at"),
+            metrics=[m("sum(orders.amount, window='7d')", "w")], filters=_jan("ordered_at"),
         ))
     assert resp.sql is not None
     assert LOW[:10] not in resp.sql, resp.sql
@@ -101,5 +102,5 @@ async def test_not_on_frame_bounds_executes(backend: str) -> None:
 async def test_a_bound_at_the_calendar_end_keeps_the_exact_filter(backend: str) -> None:
     async with tz_engine(backend) as engine:
         resp = await engine.execute(q(time_zone=NY, dimensions=["orders.id"],
-                                      filter=["orders.ordered_at >= '2025-01-01'", "orders.ordered_at < '9999-12-31'"]))
+                                      filters=["orders.ordered_at >= '2025-01-01'", "orders.ordered_at < '9999-12-31'"]))
     assert {int(r["orders.id"]) for r in resp.data} == {i for i in range(1, 5) if local(i, NY).year >= 2025}, resp.sql

@@ -39,8 +39,8 @@ def _doc(*, orders_fields: list[dict[str, Any]] | None = None, orders_metrics: l
                          metrics=metrics)
 
 
-#: ``(id, name, document)``: a document holding one entity whose name SLayer cannot reference yet.
-INERT = [
+#: ``(id, name, document)``: a document holding one entity of a name SLayer reads only quoted.
+LIVE = [
     ("dotted-field", "amount.usd", _doc(orders_fields=[field("amount.usd", "amount * 1.1", datatype="Float")])),
     ("non-identifier-dataset-metric", "revenue %", _doc(orders_metrics=[metric("revenue %", "SUM(amount)")])),
     ("dataset-with-colon", "a:b", _doc(extra_datasets=[dataset("a:b", source="customers",
@@ -48,6 +48,15 @@ INERT = [
     ("dotted-relationship", "orders.to.customers", _doc(relationships=[relationship(
         "orders.to.customers", src="orders", to="customers", from_columns=["customer_id"],
         to_columns=["customer_id"])])),
+]
+#: ``(id, name, document)``: a document holding one entity whose name starts with the internal prefix.
+PREFIXED = [
+    ("reserved-field", "__slayer_x", _doc(orders_fields=[field("__slayer_x", "amount * 1.1", datatype="Float")])),
+    ("reserved-dataset-metric", "__slayer_m", _doc(orders_metrics=[metric("__slayer_m", "SUM(amount)")])),
+    ("reserved-dataset", "__slayer_ds", _doc(extra_datasets=[dataset("__slayer_ds", source="customers",
+                                                                     fields=[field("customer_id")])])),
+    ("reserved-relationship", "__slayer_r", _doc(relationships=[relationship(
+        "__slayer_r", src="orders", to="customers", from_columns=["customer_id"], to_columns=["customer_id"])])),
 ]
 
 
@@ -71,45 +80,72 @@ async def _total(engine: Any) -> float:
 @pytest.mark.parametrize("kind", STORAGES)
 async def test_a_dotted_field_name_round_trips(kind: str) -> None:
     """Spec scenario: A dotted field name round-trips."""
-    text = INERT[0][2]
+    text = LIVE[0][2]
     with recorded() as record:
         async with document_engine(kind=kind, documents=(text,)) as engine:
             loaded, errs = await engine.storage.load_datasets(data_source=DS)
             assert errs == []
             assert {d.name for d in loaded} >= {"orders", "customers"}
             assert await _total(engine) == TOTAL
+            dotted_total = await engine.execute({"population": "orders",
+                                                 "metrics": [{"metric": 'sum(orders."amount.usd")', "alias": "v"}]})
             exported = (await export_osi(engine=engine, datasource=DS)).document
-    assert any("amount.usd" in m for m in messages(record))
+    assert float(dotted_total.data[0]["v"]) == pytest.approx(TOTAL * 1.1)
+    assert not any("amount.usd" in m for m in messages(record))
     [orders] = [d for d in exported["datasets"] if d["name"] == "orders"]
     [dotted] = [f for f in orders["fields"] if f["name"] == "amount.usd"]
     assert dotted["expression"] == {"sql": "amount * 1.1"}
 
 
 @pytest.mark.parametrize("kind", STORAGES)
-@pytest.mark.parametrize(("name", "text"), [(n, t) for _, n, t in INERT], ids=[i for i, _, _ in INERT])
-async def test_a_name_slayer_cannot_reference_loads_inert(kind: str, name: str, text: str) -> None:
+@pytest.mark.parametrize(("name", "text"), [(n, t) for _, n, t in LIVE], ids=[i for i, _, _ in LIVE])
+async def test_a_name_slayer_reads_quoted_loads_live(kind: str, name: str, text: str) -> None:
+    with recorded() as record:
+        async with document_engine(kind=kind, documents=(text,)) as engine:
+            _, errs = await engine.storage.load_datasets(data_source=DS)
+            assert errs == []
+            assert await _total(engine) == TOTAL
+    assert not any(name in m for m in messages(record))
+
+
+#: Text of the warning an entity loaded inert carries.
+INERT_WARNING = "cannot reference this name"
+
+
+@pytest.mark.parametrize("kind", STORAGES)
+@pytest.mark.parametrize(("name", "text"), [(n, t) for _, n, t in PREFIXED], ids=[i for i, _, _ in PREFIXED])
+async def test_a_reserved_prefix_name_loads_inert(kind: str, name: str, text: str) -> None:
+    """Spec scenario (title kept): such a name loads live, with no warning, and is listed, searched and exported."""
     with recorded() as record:
         async with document_engine(kind=kind, documents=(text,)) as engine:
             storage = engine.storage
             _, errs = await storage.load_datasets(data_source=DS)
             assert errs == []
             assert await _total(engine) == TOTAL
-            assert name in await mcp_text(storage, "datasets_summary", datasource_name=DS, compact=False)
+            summary = await mcp_text(storage, "datasets_summary", datasource_name=DS, compact=False)
+            inspected = await mcp_text(storage, "inspect", reference=f"{DS}.orders", entity_type="dataset")
             hits = await SearchService(storage=storage).search(question=name, max_results=50)
-            assert not [h.id for h in hits.results if name in h.id]
-    assert any(name in m for m in messages(record))
+            exported = (await export_osi(engine=engine, datasource=DS)).document
+    assert not any(name in m for m in messages(record))
+    assert name in summary
+    assert INERT_WARNING not in summary
+    assert INERT_WARNING not in inspected
+    if name != "__slayer_r":  # search has no relationship hits
+        assert [h.id for h in hits.results if name in h.id]
+    assert _declares(yaml.safe_dump(exported), name)
 
 
 @pytest.mark.parametrize("kind", STORAGES)
-async def test_an_inert_field_shows_its_warning_on_inspect(kind: str) -> None:
-    async with document_engine(kind=kind, documents=(INERT[0][2],)) as engine:
-        inspected = await mcp_text(engine.storage, "inspect", reference=f"{DS}.orders", entity_type="dataset")
-    assert "amount.usd" in inspected
+async def test_a_prefixed_field_is_queried(kind: str) -> None:
+    async with document_engine(kind=kind, documents=(PREFIXED[0][2],)) as engine:
+        resp = await engine.execute({"population": "orders",
+                                     "metrics": [{"metric": "sum(orders.__slayer_x)", "alias": "v"}]})
+    assert float(resp.data[0]["v"]) == pytest.approx(TOTAL * 1.1)
 
 
 @pytest.mark.parametrize("kind", STORAGES)
-@pytest.mark.parametrize(("name", "text"), [(n, t) for _, n, t in INERT], ids=[i for i, _, _ in INERT])
-async def test_an_inert_names_text_survives_an_unrelated_edit_and_export(kind: str, name: str, text: str) -> None:
+@pytest.mark.parametrize(("name", "text"), [(n, t) for _, n, t in PREFIXED], ids=[i for i, _, _ in PREFIXED])
+async def test_a_prefixed_names_text_survives_an_unrelated_edit_and_export(kind: str, name: str, text: str) -> None:
     async with document_engine(kind=kind, documents=(text,)) as engine:
         storage = engine.storage
         orders = await storage.get_dataset("orders", data_source=DS)
@@ -124,44 +160,38 @@ async def test_an_inert_names_text_survives_an_unrelated_edit_and_export(kind: s
 
 
 # --------------------------------------------------------------------------- #
-# Authoring such a name is refused
+# Authoring such a name succeeds
 # --------------------------------------------------------------------------- #
-async def _refused(coro_factory: Any, *, name: str) -> None:
-    with pytest.raises(Exception) as info:  # noqa: PT011 — the typed error is new; its text must name the entity
-        await coro_factory()
-    assert name in str(info.value)
+@pytest.mark.parametrize("kind", STORAGES)
+async def test_authoring_a_reserved_prefix_name_is_refused(kind: str) -> None:
+    """Spec scenario (title kept): a dataset tool adds a field, a metric and a relationship of the prefix."""
+    async with document_engine(kind=kind, documents=(SALES,)) as engine:
+        storage = engine.storage
+        reply = await mcp_text(
+            storage, "edit_dataset", dataset_name="orders", data_source=DS,
+            fields=[{"name": "__slayer_x", "expression": "amount", "datatype": "Float"}],
+            metrics=[{"name": "__slayer_m", "expression": "SUM(amount)"}],
+            relationships=[{"name": "__slayer_r", "to": "customers", "from_columns": ["customer_id"],
+                            "to_columns": ["customer_id"]}])
+        stored = await storage.get_semantic_model_text("sales", data_source=DS)
+    assert stored is not None, reply
+    for name in ("__slayer_x", "__slayer_m", "__slayer_r"):
+        assert _declares(stored, name), (name, reply)
 
 
 @pytest.mark.parametrize("kind", STORAGES)
-async def test_authoring_a_field_slayer_cannot_reference_is_refused(kind: str) -> None:
+async def test_a_storage_save_adds_a_field_and_a_metric_of_the_prefix(kind: str) -> None:
     async with document_engine(kind=kind, documents=(SALES,)) as engine:
         storage = engine.storage
-        before = await storage.get_semantic_model_text("sales", data_source=DS)
-
-        async def add() -> None:
-            orders = await storage.get_dataset("orders", data_source=DS)
-            assert orders is not None
-            await storage.save_dataset(orders.model_copy(update={
-                "fields": [*orders.fields, DatasetField(name="amount.usd", expression="amount")]}))
-
-        await _refused(add, name="amount.usd")
-        assert await storage.get_semantic_model_text("sales", data_source=DS) == before
-
-
-@pytest.mark.parametrize("kind", STORAGES)
-async def test_authoring_a_dataset_metric_slayer_cannot_reference_is_refused(kind: str) -> None:
-    async with document_engine(kind=kind, documents=(SALES,)) as engine:
-        storage = engine.storage
-        before = await storage.get_semantic_model_text("sales", data_source=DS)
-
-        async def add() -> None:
-            orders = await storage.get_dataset("orders", data_source=DS)
-            assert orders is not None
-            await storage.save_dataset(orders.model_copy(update={
-                "metrics": [*orders.metrics, DatasetMetric(name="revenue %", expression="SUM(amount)")]}))
-
-        await _refused(add, name="revenue %")
-        assert await storage.get_semantic_model_text("sales", data_source=DS) == before
+        orders = await storage.get_dataset("orders", data_source=DS)
+        assert orders is not None
+        await storage.save_dataset(orders.model_copy(update={
+            "fields": [*orders.fields, DatasetField(name="__slayer_x", expression="amount")],
+            "metrics": [*orders.metrics, DatasetMetric(name="__slayer_m", expression="SUM(amount)")]}))
+        stored = await storage.get_semantic_model_text("sales", data_source=DS)
+    assert stored is not None
+    assert _declares(stored, "__slayer_x")
+    assert _declares(stored, "__slayer_m")
 
 
 @pytest.mark.parametrize("kind", STORAGES)
@@ -174,29 +204,26 @@ async def test_a_model_metric_slayer_references_quoted_stays_live(kind: str) -> 
 
 
 @pytest.mark.parametrize("kind", STORAGES)
-async def test_authoring_a_dataset_slayer_cannot_reference_is_refused(kind: str, tmp_path: Path) -> None:
+async def test_a_dataset_of_the_prefix_is_saved(kind: str, tmp_path: Path) -> None:
     storage = make_storage(kind, tmp_path)
     await storage.save_datasource(DatasourceConfig(name=DS, type="duckdb", database=str(tmp_path / "absent.duckdb")))
-    await _refused(lambda: storage.save_dataset(table_dataset("a:b", sql_table="customers")), name="a:b")
-    assert await storage.list_datasets(data_source=DS) == []
+    await storage.save_dataset(table_dataset("__slayer_ds", sql_table="customers"))
+    assert await storage.list_datasets(data_source=DS) == ["__slayer_ds"]
+    assert stored_dataset(kind, tmp_path, "__slayer_ds")["name"] == "__slayer_ds"
 
 
 @pytest.mark.parametrize("kind", STORAGES)
-async def test_an_edit_of_a_dataset_carrying_an_inert_field_keeps_refusing_new_ones(kind: str) -> None:
-    async with document_engine(kind=kind, documents=(INERT[0][2],)) as engine:
+async def test_an_edit_of_a_dataset_carrying_a_prefixed_field_adds_another(kind: str) -> None:
+    async with document_engine(kind=kind, documents=(PREFIXED[0][2],)) as engine:
         storage = engine.storage
-
-        async def add() -> None:
-            orders = await storage.get_dataset("orders", data_source=DS)
-            assert orders is not None
-            await storage.save_dataset(orders.model_copy(update={
-                "fields": [*orders.fields, DatasetField(name="tax.usd", expression="amount")]}))
-
-        await _refused(add, name="tax.usd")
+        orders = await storage.get_dataset("orders", data_source=DS)
+        assert orders is not None
+        await storage.save_dataset(orders.model_copy(update={
+            "fields": [*orders.fields, DatasetField(name="__slayer_y", expression="amount")]}))
         stored = await storage.get_semantic_model_text("sales", data_source=DS)
-        assert stored is not None
-        assert _declares(stored, "amount.usd")
-        assert not _declares(stored, "tax.usd")
+    assert stored is not None
+    assert _declares(stored, "__slayer_x")
+    assert _declares(stored, "__slayer_y")
 
 
 # --------------------------------------------------------------------------- #

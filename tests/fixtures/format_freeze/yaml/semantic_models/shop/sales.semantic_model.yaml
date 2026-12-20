@@ -52,6 +52,10 @@ datasets:
     ai_context:
       synonyms:
       - area
+  - name: product
+    expression:
+      sql: product
+    datatype: String
   - name: period
     expression:
       sql: period
@@ -64,6 +68,8 @@ datasets:
     datatype: Date
     dimension:
       is_time: false
+    extended_metadata:
+      default_time_granularity: month
   - name: shipped_on
     expression:
       sql: shipped_on
@@ -76,6 +82,17 @@ datasets:
         expression: amount
       - dialect: BIGQUERY
         expression: SAFE_CAST(amount AS NUMERIC)
+    display_name: Amount
+    extended_metadata:
+      group_labels:
+      - Revenue
+      default_aggregation: sum
+  - name: quarter_amount
+    datatype: Float
+    expression:
+      nonportable_dialects:
+      - dialect: OSSIE_SQL_2026
+        expression: amount / 4
   - name: at_time
     expression:
       sql: at_time
@@ -95,11 +112,34 @@ datasets:
     expression:
       sql: SUM(amount)
     ai_context: Gross revenue.
+    display_name: Total
+    extended_metadata:
+      group_labels:
+      - Revenue
+      desired_direction: higher_is_better
     nonportable_extensions:
     - vendor_name: DBT
       data:
         meta:
           owner: finance
+  - name: internal_total
+    expression:
+      sql: SUM(amount)
+    extended_metadata:
+      hidden: true
+- name: eu_customers
+  source:
+    kind: table
+    identifier:
+    - main
+    - eu.customers
+  primary_key:
+  - code
+  fields:
+  - name: code
+    expression:
+      sql: code
+    datatype: String
 - name: customers
   source: SELECT code, segment FROM customers
   primary_key:
@@ -112,6 +152,36 @@ datasets:
   - name: segment
     expression:
       sql: segment
+    datatype: String
+- name: lines
+  source: main.lines
+  primary_key:
+  - line_id
+  fields:
+  - name: line_id
+    expression:
+      sql: line_id
+    datatype: String
+  - name: note
+    expression:
+      sql: note
+    datatype: String
+  - name: order_id
+    expression:
+      sql: order_id
+    datatype: String
+  - name: product
+    expression:
+      sql: product
+    datatype: String
+- name: products
+  source: main.products
+  primary_key:
+  - product
+  fields:
+  - name: product
+    expression:
+      sql: product
     datatype: String
 relationships:
 - name: orders_to_customers
@@ -127,6 +197,30 @@ relationships:
     data:
       tests:
       - relationships
+- name: orders_to_lines
+  from: orders
+  to: lines
+  from_columns:
+  - order_id
+  to_columns:
+  - order_id
+  cardinality: OneToMany
+- name: lines_to_products
+  from: lines
+  to: products
+  from_columns:
+  - product
+  to_columns:
+  - product
+  cardinality: ManyToOne
+- name: customers_to_eu
+  from: customers
+  to: eu_customers
+  from_columns:
+  - code
+  to_columns:
+  - code
+  cardinality: OneToOne
 metrics:
 - name: revenue_per_customer
   expression:
@@ -134,3 +228,6 @@ metrics:
   ai_context:
     synonyms:
     - ARPU
+  display_name: Revenue per customer
+  extended_metadata:
+    hidden: true

@@ -5,11 +5,13 @@ from __future__ import annotations
 from typing import Any
 
 from pydantic import (
-    BaseModel, ConfigDict, ModelWrapValidatorHandler, PrivateAttr, ValidationError, model_validator,
+    BaseModel, ConfigDict, ModelWrapValidatorHandler, PrivateAttr, ValidationError, field_validator, model_validator,
 )
 
 from slayer import usage_reporting
+from slayer.core.enums import Conformance
 from slayer.core.errors import SlayerError, UnknownKeyError
+from slayer.core.format import read_parameters
 from slayer.core.query import (
     DatasetExtension,
     PopulationSpec,
@@ -24,6 +26,7 @@ from slayer.core.query import (
 )
 from slayer.core.warnings import DeprecatedInputWarning, ResponseTruncationWarning
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
+from slayer.engine.slayer_sql import observing
 
 
 class QueryRequest(BaseModel):
@@ -43,7 +46,7 @@ class QueryRequest(BaseModel):
     # A string entry is the ``date_trunc('<unit>', expr)`` form, coerced downstream by
     # ``SlayerQuery``.
     time_dimensions: list[str | dict[str, Any]] | None = None
-    filter: str | list[str] | None = None
+    filters: str | list[str] | None = None
     order: list[dict[str, Any]] | None = None
     limit: int | None = None
     offset: int | None = None
@@ -105,6 +108,25 @@ class QueryListRequest(BaseModel):
     explain: bool | None = None
 
 
+class SqlRequest(BaseModel):
+    """Body of ``POST /sql``: a SLayer SQL statement and how to run it; any other key is refused."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    sql: str
+    #: Its positional values in their JSON form (``read_parameters``).
+    parameters: list[Any] | None = None
+    variables: dict[str, Any] | None = None
+    data_source: str | None = None
+    dry_run: bool = False
+    explain: bool = False
+
+    @field_validator("parameters", mode="before")
+    @classmethod
+    def _typed_parameters(cls, value: Any) -> Any:
+        return value if value is None else read_parameters(value)
+
+
 RUN_BY_NAME_FIELDS = frozenset({"name", "variables", "dry_run", "explain", "refine"})
 
 
@@ -150,9 +172,10 @@ def cap_leaf(query: SlayerQuery | SetQuery | dict[str, Any], *, rows: int) -> tu
 
 def cap_rows(result: SlayerResponse, *, rows: int, hint: str) -> None:
     """Keep the first ``rows`` rows of a capped query's result, announcing a cut with a truncation warning."""
-    if len(result.data) <= rows:
+    if result.row_count <= rows:
         return
     result.data = result.data[:rows]
+    result.rows = result.rows[:rows]
     result.warnings = [*result.warnings, ResponseTruncationWarning(returned_rows=rows, hint=hint)]
 
 
@@ -237,3 +260,18 @@ async def _execute(
     )
     usage_reporting.observe_executed(result)
     return QueryRun(query=query, result=result, dry_run=dry_run, explain=explain, deprecations=deprecations)
+
+
+async def run_statement(
+    *, engine: SlayerQueryEngine, text: str, variables: dict[str, Any] | None, parameters: list[Any] | None,
+    data_source: str | None, dry_run: bool, explain: bool, conformance: Conformance | str, row_cap: int | None = None,
+) -> SlayerResponse:
+    """Run SLayer SQL statement ``text`` through the engine, its native queries observed for usage reporting."""
+    if dry_run:
+        usage_reporting.mark_dry_run()
+    with observing(usage_reporting.observe_query):
+        result = await engine.execute_slayer_sql(text, variables=variables, parameters=parameters, dry_run=dry_run,
+                                                 explain=explain, data_source=data_source, conformance=conformance,
+                                                 row_cap=row_cap)
+    usage_reporting.observe_executed(result)
+    return result

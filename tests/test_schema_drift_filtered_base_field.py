@@ -13,9 +13,9 @@ from slayer.live_schema.schema_drift import (
 
 def _orders(fields: list[dict[str, Any]], metrics: list[dict[str, Any]]) -> SlayerDataset:
     return SlayerDataset.model_validate({
-        "name": "orders", "sql_table": "orders", "data_source": "warehouse",
-        "fields": [{"name": "id", "datatype": "Integer", "primary_key": True},
-                   {"name": "status", "datatype": "String"}, *fields],
+        "name": "orders", "source": "orders", "data_source": "warehouse",
+        "fields": [{"name": "id", "datatype": "Integer"},
+                   {"name": "status", "datatype": "String"}, *fields], "primary_key": ['id'],
         "metrics": metrics,
     })
 

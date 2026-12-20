@@ -48,15 +48,15 @@ _ORDERS = [
 def _orders_dataset() -> SlayerDataset:
     return SlayerDataset(
         name="orders",
-        sql_table="orders",
+        source="orders",
         data_source="wm",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
             DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT),
             DatasetField(name="region", expression="region", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -97,14 +97,14 @@ _COMPOSITE_ORDERS = [
 def _composite_orders_dataset() -> SlayerDataset:
     return SlayerDataset(
         name="orders_c",
-        sql_table="orders_c",
+        source="orders_c",
         data_source="wm",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
             DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -480,15 +480,15 @@ _MID_BUCKET_END_FILTER = "orders.created_at >= '2024-01-01' and orders.created_a
 def _fb_orders_dataset() -> SlayerDataset:
     return SlayerDataset(
         name="orders",
-        sql_table="orders",
+        source="orders",
         data_source="fb",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
             DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -552,7 +552,7 @@ class TestFrameBoundEquivalenceValues:
                 field="orders.created_at",
                 granularity=TimeGranularity.MONTH,
                 date_range=date_range,
-            )], "metrics": [{"metric": "sum(orders.revenue, window='90d')", "alias": "rev_90d"}], "filter": filters})
+            )], "metrics": [{"metric": "sum(orders.revenue, window='90d')", "alias": "rev_90d"}], "filters": filters})
         return _by_month(await engine.execute(query=query), "rev_90d")
 
     async def test_date_range_and_explicit_filter_agree(
@@ -627,7 +627,7 @@ class TestFrameBoundEquivalenceValues:
                 metrics=[{
                     "metric": "time_shift(sum(orders.revenue), -1, 'month')", "alias": "prev",
                 }],
-                filter=filters,
+                filters=filters,
             )
             return _by_month(await frame_bound_engine.execute(query=query), "prev")
 

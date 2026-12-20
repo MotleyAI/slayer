@@ -61,7 +61,7 @@ slayer_data/
   priority.yaml            # datasource priority list (optional)
   memories/                # agent memories, one <id>.md file each (optional)
     1.md
-    help.intro.md
+    kb.policy.42.md
   embeddings.db            # SQLite sidecar for embedding rows
 ```
 
@@ -72,12 +72,28 @@ document holds `version` and one `dataset`. See [Semantic Models](../concepts/se
 A store written by 2.0 also holds `models/<data_source>/<name>.yaml` standalone datasets; they read as datasets of
 their datasource model until [`slayer storage upgrade`](#upgrading-stored-documents) moves them into the layout.
 
+**Flat and split models:** a model is *flat* when its model document holds every dataset inline, and *split* when its
+`datasets` reference dataset documents. A model SLayer creates is split: the datasource model, and a model created
+from a list of datasets. A model stored from text you give (saved, created from content, or imported) keeps the layout
+the text is written in, and every model keeps its layout; a dataset added to a model follows it (inline in a flat model,
+a new dataset document in a split one). Switch a model with `layout`, `flat` or `split`, when creating or editing it:
+
+```python
+storage.edit_semantic_model("sales", data_source="my_postgres", layout="flat")
+```
+
+The same `layout` is on the MCP `create_semantic_model` / `edit_semantic_model` tools, REST `POST /semantic-models`,
+`PUT` and `PATCH /semantic-models/{data_source}/{name}`, `slayer semantic-models create|edit --layout`, and the client. `flat`
+moves every dataset inline and deletes the dataset documents it referenced; `split` gives each dataset its own dataset
+document, referenced in the same place. The switch changes no Ossie-defined key and leaves the rest of the model
+document's text as written.
+
 **File names:** a new document is `<stem>.semantic_model.yaml` or `<stem>.dataset.yaml`, where `<stem>` is the name
 when it holds only ASCII letters, digits, `_` and `-`, and otherwise its percent-encoding. A stem over 120 bytes, a
 Windows device name, or one equal (ignoring case) to an existing file gets a hash suffix. A dataset document's file
 name is recorded, percent-encoded once more, as its `iri`, so names differing only in case never share a file.
 
-**Serialised writes:** every write to a datasource's documents holds one lock (`.locks/<data_source>.lock`). A write
+**Serialised writes:** every write to a datasource's documents holds one lock (`semantic_models/<data_source>/.write.lock`). A write
 that changes several files records a journal (`.journal.json` in the folder) first; a load reads a pending journal
 as if it had completed, and the next write completes it. A hand edit is picked up on the next query.
 
@@ -87,7 +103,7 @@ as if it had completed, and the next write completes it. A hand edit is picked u
 
 **Embeddings sidecar:** Embedding rows used by the optional dense-search channel live in a SQLite file at `<base_dir>/embeddings.db`, **not** in `embeddings.yaml`. Embeddings are derived artifacts (regeneratable by `slayer ingest` / `--ingest-on-startup`), not user-authored config, so the diffable-in-git property that drives the YAML choice for datasets doesn't apply. A legacy `embeddings.yaml` or `counters.yaml` is silently renamed to `<name>.yaml.legacy` on first open and ignored thereafter; re-run `slayer ingest` to repopulate `embeddings.db`. The schema is identical to the `SQLiteStorage` embedding table — both backends delegate to a shared `SidecarEmbeddingStore` helper.
 
-**Memory id allocation:** The next int-shaped memory id is derived by scanning the `memories/` directory of per-id `.md` files — `max(int-shaped id) + 1` — rather than a separate counter file. Non-int ids (e.g. `help.intro`, `kb.policy.42`) are ignored by the allocator. Ids of deleted memories may be reused by future saves; cascade-on-delete in `delete_memory` already removes the matching embedding row.
+**Memory id allocation:** The next int-shaped memory id is derived by scanning the `memories/` directory of per-id `.md` files — `max(int-shaped id) + 1` — rather than a separate counter file. Non-int ids (e.g. `kb.policy.42`) are ignored by the allocator. Ids of deleted memories may be reused by future saves; cascade-on-delete in `delete_memory` already removes the matching embedding row.
 
 ### SQLiteStorage
 

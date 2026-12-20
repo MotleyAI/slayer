@@ -123,9 +123,9 @@ def test_clickhouse_build_date_trunc_week_sunday_shift() -> None:
 async def test_clickhouse_orders_by_the_projection_not_its_dotted_alias() -> None:
     """ClickHouse resolves the dotted alias ``orders.created_at`` to the source column, not the bucket."""
     model = SlayerDataset(
-        name="orders", sql_table="orders", data_source="test",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                 DatasetField(name="created_at", datatype=DataType.DATETIME)],
+        name="orders", source="orders", data_source="test",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                 DatasetField(name="created_at", datatype=DataType.DATETIME)], primary_key=['id'],
     )
     query = SlayerQuery(
         population="orders",
@@ -150,7 +150,7 @@ def test_clickhouse_windowed_projection_keeps_its_alias() -> None:
 def test_clickhouse_refuses_a_time_of_day_cast() -> None:
     """No zoned time-of-day type: the cast would read NULL."""
     dialect = ClickhouseDialect()
-    with pytest.raises(ValueError, match="cannot be expressed on clickhouse"):
+    with pytest.raises(ValueError, match="cannot be expressed on ClickHouse"):
         cast_target("TIME WITH TIME ZONE", dialect=dialect)
 
 
@@ -167,25 +167,25 @@ def _parsed(sql: str) -> Expression:
 ])
 def test_clickhouse_rounds_a_number_literal_tie_away_from_zero(value: str, digits: int, sql: str) -> None:
     """A number literal is exact; read as a Float64, ``round`` would break its tie to even."""
-    rounded = ClickhouseDialect().build_round(_parsed(value), exp.Literal.number(digits))
+    rounded = ClickhouseDialect().build_round(_parsed(value), exp.Literal.number(digits), floating=False)
     assert rounded is not None
     assert rounded.sql(dialect="clickhouse") == sql
 
 
 @pytest.mark.parametrize("digits", ["-1", "orders.d"])
 def test_clickhouse_keeps_its_own_round_otherwise(digits: str) -> None:
-    assert ClickhouseDialect().build_round(_parsed("2.5"), _parsed(digits)) is None
+    assert ClickhouseDialect().build_round(_parsed("2.5"), _parsed(digits), floating=False) is None
 
 
 @pytest.mark.parametrize(("value", "digits"), [("1", 37), ("1", 38), ("123.5", 35)])
 def test_clickhouse_keeps_its_own_round_past_decimal128(value: str, digits: int) -> None:
     """The guard digit needs ``integer digits + digits + 1`` ≤ 38: past it the Decimal128 read is NULL."""
-    assert ClickhouseDialect().build_round(_parsed(value), exp.Literal.number(digits)) is None
+    assert ClickhouseDialect().build_round(_parsed(value), exp.Literal.number(digits), floating=False) is None
 
 
 @pytest.mark.parametrize(("value", "digits"), [("1", 36), ("0.5", 37), ("123.5", 34)])
 def test_clickhouse_rounds_exactly_up_to_decimal128(value: str, digits: int) -> None:
-    assert ClickhouseDialect().build_round(_parsed(value), exp.Literal.number(digits)) is not None
+    assert ClickhouseDialect().build_round(_parsed(value), exp.Literal.number(digits), floating=False) is not None
 
 
 def test_clickhouse_number_cast_to_boolean_is_a_bool() -> None:

@@ -46,7 +46,7 @@
     "metrics": [
      "avg(total)"
     ],
-    "filter": [
+    "filters": [
      "total > 100"
     ]
    }

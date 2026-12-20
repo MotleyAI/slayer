@@ -660,7 +660,7 @@ class TestB11JoinOrdering:
                 population="orders_x",
                 dimensions=[QueryDimension(field="orders_x.status")],
                 metrics=[QueryMetric(metric="sum(orders_x.amount)")],
-                filter=["customers_v2.status == 'active'"],
+                filters=["customers_v2.status == 'active'"],
             ),
             dialect="postgres",
         )
@@ -677,7 +677,7 @@ class TestB11JoinOrdering:
                 population="orders_x",
                 dimensions=[QueryDimension(field="orders_x.status")],
                 metrics=[QueryMetric(metric="sum(orders_x.amount)")],
-                filter=["customers_v2.deep_pop > 0"],
+                filters=["customers_v2.deep_pop > 0"],
             ),
             dialect="postgres",
         )
@@ -719,7 +719,7 @@ class TestB11JoinOrdering:
                 QueryDimension(field="customers_v2.deep_pop"),
             ],
             metrics=[QueryMetric(metric="sum(orders_x.amount)")],
-            filter=["customers_v2.status != 'x'"],
+            filters=["customers_v2.status != 'x'"],
         )
         first = await _gen(query, dialect="postgres")
         second = await _gen(query, dialect="postgres")
@@ -732,7 +732,7 @@ class TestB11JoinOrdering:
                 population="orders_x",
                 dimensions=[QueryDimension(field="customers_v2.deep_pop")],
                 metrics=[QueryMetric(metric="sum(orders_x.amount)")],
-                filter=["customers_v2.status != 'x'"],
+                filters=["customers_v2.status != 'x'"],
             ),
             dialect="postgres",
         )
@@ -794,7 +794,7 @@ class TestB11JoinOrdering:
             population="orders_x",
             dimensions=[QueryDimension(field="customers_v2.status")],
             metrics=[QueryMetric(metric="sum(customers_v2.lifetime_value)")],
-            filter=["customers_v2.status != 'x'"],
+            filters=["customers_v2.status != 'x'"],
         )
         sql = await _gen(query, dialect="postgres")
         assert registered, "the host FROM was never built: the hook observed nothing"

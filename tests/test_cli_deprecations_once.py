@@ -34,20 +34,20 @@ ROOT_ON_B = {"population": "b", "metrics": [{"metric": "sum(b.total)", "alias": 
 
 LEGACY_QUERY = json.dumps({
     "source_model": "orders", "dimensions": ["orders.status"], "measures": [CM],
-    "filters": ["orders.status == 'paid'"], "to_many_handling": "broadcast",
+    "filter": ["orders.status == 'paid'"], "to_many_handling": "broadcast",
 })
 #: Substrings that together pick out one deprecation's line, whatever its wording or prefix.
 QUERY_DEPRECATIONS = {
     "source_model": ("source_model", "population", "3.0"),
     "measures": ("measures", "metrics", "3.0"),
-    "filters": ("filters", "3.0"),
+    "filter": ("filter", "filters", "3.0"),
     "broadcast": ("broadcast", "3.0"),
     "==": ("`==`", "3.0"),
 }
 MEMORY_QUERY = json.dumps({"source_model": "orders", "measures": ["count(orders.*)"]})
 SEARCH_QUESTION = "orders amount paid revenue customers email"
 MODEL_LABEL = ("Model", "Dataset", "3.0")
-RENAMED_MEMORY = ("memory:help.joins", "memory:help.relationships", "3.0")
+RENAMED_MEMORY = ("memory:help.joins", "help:relationships", "3.0")
 
 
 def count(text: str, needles: tuple[str, ...]) -> int:

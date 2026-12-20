@@ -49,7 +49,7 @@
       "metric": "count(*)"
      }
     ],
-    "filter": [
+    "filters": [
      "region = '{r}'"
     ],
     "variables": {
@@ -77,7 +77,7 @@
       "metric": "count(*)"
      }
     ],
-    "filter": [
+    "filters": [
      "region = '{r}'"
     ]
    }
@@ -105,7 +105,7 @@
       "metric": "count(*)"
      }
     ],
-    "filter": [
+    "filters": [
      "region = '{r}'"
     ],
     "variables": {
@@ -133,7 +133,7 @@
       "metric": "sum(amount)"
      }
     ],
-    "filter": [
+    "filters": [
      "region = '{r}'"
     ]
    }
@@ -158,7 +158,7 @@
       "metric": "sum(amount)"
      }
     ],
-    "filter": [
+    "filters": [
      "region = '{r}'"
     ]
    }
@@ -183,7 +183,7 @@
       "metric": "sum(amount)"
      }
     ],
-    "filter": [
+    "filters": [
      "region = '{r}'"
     ]
    }
@@ -233,7 +233,7 @@
       "metric": "sum(amount)"
      }
     ],
-    "filter": [
+    "filters": [
      "region = '{r}'"
     ]
    }
@@ -283,7 +283,7 @@
       "metric": "sum(amount)"
      }
     ],
-    "filter": [
+    "filters": [
      "amount > {threshold}"
     ]
    }
@@ -585,7 +585,7 @@
       "metric": "sum(amount)"
      }
     ],
-    "filter": [
+    "filters": [
      "amount > {threshold}"
     ]
    }
@@ -610,7 +610,7 @@
       "metric": "sum(amount)"
      }
     ],
-    "filter": [
+    "filters": [
      "region = '{r}'"
     ]
    }
@@ -641,7 +641,7 @@
     "dimensions": [
      "region"
     ],
-    "filter": [
+    "filters": [
      "region = '{r}'"
     ]
    }
@@ -766,7 +766,7 @@
     "dimensions": [
      "region"
     ],
-    "filter": [
+    "filters": [
      "amount > {threshold}"
     ]
    }

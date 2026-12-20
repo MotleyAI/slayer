@@ -18,7 +18,7 @@ from slayer.core.deprecation import deprecated_input
 from slayer.core.direction import normalize_direction
 from slayer.core.enums import BUILTIN_AGGREGATION_PARAM_ORDER, BUILTIN_AGGREGATIONS, normalize_aggregation_name
 from slayer.core.errors import AmbiguousReferenceError, NameCollisionError
-from slayer.core.names import match_name, quoted_name, spelled_name
+from slayer.core.names import match_name, qualified_reference, quoted_name, spelled_name
 from slayer.core.query import (
     BarePosition, BareReading, QueryDimension, QueryMetric, QueryRefinement, SlayerQuery, TimeDimension,
     broadcast_already_warned, declared_aliases, field_ref_of, pre_qualified_reading,
@@ -27,7 +27,7 @@ from slayer.core.models import SlayerDataset
 from slayer.core.syntax import (
     AggCall, DottedRef, Literal, NamedArg, Ref, ScalarCall, StarSource, TransformCall, WindowCall, _BaseNode, drop_root_hop,
     dotted_quoting, keyword_spelling, map_refs, parse_expr, parse_template, quote_blind_metric_text, reference_spans,
-    root_relative, walk_parsed, walk_references,
+    rebased_ref, root_relative, walk_parsed, walk_references,
 )
 from slayer.core.time_spine import TIME_SPINE_DATASET, TIME_SPINE_FIELD, is_spine_spelling
 from slayer.core.warnings import DeprecatedInputWarning
@@ -360,30 +360,30 @@ class _Converter(BaseModel):
         except ValueError:
             return value  # an unparseable text is reported where it binds
 
-    def entries(self, data: Dict[str, Any], source: Any) -> None:
-        """``data`` with the converted entries of ``source`` (a query or refinement) in place of its own."""
-        dims = getattr(source, "dimensions", None)
+    def entries(self, data: Dict[str, Any], source: SlayerQuery | QueryRefinement) -> None:
+        """``data`` with the converted entries of ``source`` in place of its own."""
+        dims = source.dimensions
         if dims:
             data["dimensions"] = [self._dimension(d, own=self.own.get(("dimension", i))) for i, d in enumerate(dims)]
-        tds = getattr(source, "time_dimensions", None)
+        tds = source.time_dimensions
         if tds:
             data["time_dimensions"] = [self._time_dimension(td, own=self.own.get(("time_dimension", i)))
                                        for i, td in enumerate(tds)]
-        metrics = getattr(source, "metrics", None)
+        metrics = source.metrics
         if metrics:
             data["metrics"] = [self._metric(m, own=self.own.get(("metric", i))) for i, m in enumerate(metrics)]
-        flt = getattr(source, "filter", None)
+        flt = source.filters
         if isinstance(flt, str):
-            data["filter"] = self.text(flt)
+            data["filters"] = self.text(flt)
         elif flt:
-            data["filter"] = [self.text(c) for c in flt]
-        order = getattr(source, "order", None)
+            data["filters"] = [self.text(c) for c in flt]
+        order = source.order
         if order:
             data["order"] = [o.model_copy(update={
                 "field": self.text(o.field),
                 **({"raw_expression": self.text(o.raw_expression)} if o.raw_expression else {}),
             }) for o in order]
-        main = getattr(source, "main_time_dimension", None)
+        main = source.main_time_dimension
         if main:
             data["main_time_dimension"] = self.text(main, position="entry")
 
@@ -604,7 +604,7 @@ def _output_names(dataset: SlayerDataset, *, datasets: Mapping[str, SlayerDatase
         return None
 
 
-def _dotted_heads(sources: Sequence[Any]) -> List[Tuple[str, bool]]:
+def _dotted_heads(sources: Sequence[SlayerQuery | QueryRefinement]) -> List[Tuple[str, bool]]:
     """``(first segment, quoted)`` of every dotted reference in the entries of ``sources`` (queries, refinements)."""
     out: List[Tuple[str, bool]] = []
     for text in (t for source in sources for t in _entry_texts(source)):
@@ -616,15 +616,14 @@ def _dotted_heads(sources: Sequence[Any]) -> List[Tuple[str, bool]]:
     return out
 
 
-def _entry_texts(source: Any) -> List[str]:
-    texts = [d.field for d in getattr(source, "dimensions", None) or []]
-    texts += [td.field for td in getattr(source, "time_dimensions", None) or []]
-    texts += [m.metric for m in getattr(source, "metrics", None) or []]
-    flt = getattr(source, "filter", None)
-    texts += [flt] if isinstance(flt, str) else list(flt or [])
-    for o in getattr(source, "order", None) or []:
+def _entry_texts(source: SlayerQuery | QueryRefinement) -> List[str]:
+    texts = [d.field for d in source.dimensions or []]
+    texts += [td.field for td in source.time_dimensions or []]
+    texts += [m.metric for m in source.metrics or []]
+    texts += source.filter_conditions
+    for o in source.order or []:
         texts += [o.field, *([o.raw_expression] if o.raw_expression else [])]
-    main = getattr(source, "main_time_dimension", None)
+    main = source.main_time_dimension
     return [*texts, *([main] if main else [])]
 
 
@@ -819,13 +818,7 @@ def _old_metric_field_name(text: str, *, root: Optional[str], aliases: Sequence[
     head = _old_common_prefix(paths)
 
     def rebased(ref: Ref | DottedRef) -> Any:
-        if not isinstance(ref, DottedRef):
-            return ref
-        rest = ref.parts[len(head):]
-        if rest == ("*",):
-            return StarSource()
-        return Ref(name=rest[0], evaluated=ref.evaluated) if len(rest) == 1 else DottedRef(
-            parts=rest, evaluated=ref.evaluated)
+        return rebased_ref(ref, ref.parts[len(head):]) if isinstance(ref, DottedRef) else ref
 
     name = _old_expression_alias(_old_over_leaf(map_refs(parsed, rebased) if head else parsed))
     return _old_flat((*head, *name.split(".")), root=root)
@@ -888,7 +881,45 @@ def entry_renames(
             old = f"{old}__{td.granularity}"
         if old != new:
             out.setdefault(old, new)
+    return {**_pre_quoting_renames(current_names), **out}
+
+
+def _pre_quoting_renames(names: Sequence[str]) -> Dict[str, str]:
+    """Each of ``names`` that SLayer emitted otherwise before quoted names: old name → name, the first one kept."""
+    out: Dict[str, str] = {}
+    for new in names:
+        if (old := pre_quoting_name(new)) != new:
+            out.setdefault(old, new)
     return out
+
+
+def _entry_references(query: SlayerQuery) -> List[Optional[str]]:
+    """Each unaliased reference entry's reference (dimensions, time dimensions, metrics; ``None``: other), aligned
+    with ``stage_entry_names``."""
+    dims = [d.ref.full_name if d.ref is not None and not d.is_computed else None for d in query.dimensions or []]
+    tds = [td.field_ref.full_name if td.alias is None and td.field_ref is not None else None
+           for td in query.time_dimensions or []]
+    metrics = [ref.full_name if m.alias is None and (ref := field_ref_of(m.metric)) is not None else None
+               for m in query.metrics or []]
+    return [*dims, *tds, *metrics]
+
+
+def entry_references(
+    stored: SlayerQuery, *, current: Optional[SlayerQuery] = None, among: Sequence[Any] = (),
+    datasets: Optional[Mapping[str, SlayerDataset]] = None,
+) -> Dict[str, str]:
+    """Each reference entry's pre-quoting field name → the reference reading that entry, read from ``current``."""
+    read = current or stored
+    names = read_stage_names(read, among=among, datasets=datasets or {}, data_source=None).entries
+    return {old: ref for new, ref in zip(names, _entry_references(read))
+            if ref is not None and (old := pre_quoting_name(new)) != new}
+
+
+def pre_quoting_name(name: str) -> str:
+    """The name SLayer emitted for ``name`` before quoted names: each run of characters a regular identifier cannot
+    hold as ``_``, a leading digit guarded with ``e_``."""
+    old = _OLD_NON_IDENT_RE.sub("_", name)
+    return f"e_{old}" if old[:1].isdigit() else old
 
 
 class StageRenames(BaseModel):
@@ -898,16 +929,23 @@ class StageRenames(BaseModel):
 
     renames: Dict[str, str]
     current: frozenset[str]
+    #: Old names of reference entries → the reference reading the entry, in the stage's own texts.
+    references: Dict[str, str] = {}
 
 
-def _renamed_to(name: str, *, renames: StageRenames, quoted: bool) -> Optional[str]:
-    """The current name of the old name ``name`` reaches (matched as an identifier), unless it reads a current name."""
+def _old_reached(name: str, *, renames: StageRenames, quoted: bool) -> Optional[str]:
+    """The old name ``name`` reaches (matched as an identifier), unless it reads a current name."""
     if _is_alias(name, declared=renames.current, quoted=quoted):
         return None
     try:
-        old = match_name(name=name, declared=renames.renames, quoted=quoted)
+        return match_name(name=name, declared=renames.renames, quoted=quoted)
     except AmbiguousReferenceError:
         return None
+
+
+def _renamed_to(name: str, *, renames: StageRenames, quoted: bool) -> Optional[str]:
+    """The current name of the old name ``name`` reaches, unless it reads a current name."""
+    old = _old_reached(name, renames=renames, quoted=quoted)
     return renames.renames[old] if old is not None else None
 
 
@@ -915,10 +953,13 @@ def _renamed_reference(node: Any, *, written: str, own: StageRenames, stages: Ma
                        note: Callable[[str, str], None]) -> Optional[str]:
     """``written`` (the reference ``node``) renamed when it names an old name and nothing by its current meaning."""
     if isinstance(node, Ref):
-        new = _renamed_to(node.name, renames=own, quoted=node.quoted)
-        if new is not None:
-            note(node.name, new)
-        return new
+        old = _old_reached(node.name, renames=own, quoted=node.quoted)
+        if old is None:
+            return None
+        new = own.renames[old]
+        written_new = own.references.get(old) or (quoted_name(new) if node.quoted else spelled_name(new))
+        note(node.name, written_new)
+        return written_new
     if not (isinstance(node, DottedRef) and len(node.parts) == 2):
         return None
     try:
@@ -933,9 +974,9 @@ def _renamed_reference(node: Any, *, written: str, own: StageRenames, stages: Ma
     new = _renamed_to(leaf, renames=stage, quoted=quoted)
     if new is None:
         return None
-    note(f"{node.parts[0]}.{leaf}", f"{node.parts[0]}.{new}")
+    note(f"{node.parts[0]}.{leaf}", qualified_reference(node.parts[0], new))
     written_leaf = quoted_name(leaf) if quoted else leaf
-    return f"{written[:len(written) - len(written_leaf)]}{quoted_name(new) if quoted else new}"
+    return f"{written[:len(written) - len(written_leaf)]}{quoted_name(new) if quoted else spelled_name(new)}"
 
 
 def renamed_text(text: str, *, own: StageRenames, stages: Mapping[str, StageRenames], note: Callable[[str, str], None]) -> str:
@@ -966,7 +1007,8 @@ def stage_renames(
     read = current or stored
     names = read_stage_names(read, among=among, datasets=datasets or {}, data_source=None).outputs
     return StageRenames(renames=entry_renames(stored, current=current, among=among, datasets=datasets),
-                        current=frozenset([*names, *declared_aliases(read), *known]))
+                        current=frozenset([*names, *declared_aliases(read), *known]),
+                        references=entry_references(stored, current=current, among=among, datasets=datasets))
 
 
 _NO_RENAMES = StageRenames(renames={}, current=frozenset())
@@ -1012,10 +1054,10 @@ def _rewritten(
         update["time_dimensions"] = [td.model_copy(update={"field": text(td.field)}) for td in query.time_dimensions]
     if query.metrics:
         update["metrics"] = [m.model_copy(update={"metric": text(m.metric)}) for m in query.metrics]
-    if isinstance(query.filter, str):
-        update["filter"] = text(query.filter)
-    elif query.filter:
-        update["filter"] = [text(c) for c in query.filter]
+    if isinstance(query.filters, str):
+        update["filters"] = text(query.filters)
+    elif query.filters:
+        update["filters"] = [text(c) for c in query.filters]
     if query.order:
         update["order"] = [o.model_copy(update={
             "field": text(o.field), **({"raw_expression": text(o.raw_expression)} if o.raw_expression else {}),

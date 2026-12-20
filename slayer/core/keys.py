@@ -6,6 +6,7 @@ the same slot. Keys carry only what's needed to decide "are these the same slot?
 
 from __future__ import annotations
 
+import functools
 import re
 from datetime import date, datetime, time
 from decimal import Decimal
@@ -60,6 +61,7 @@ from slayer.core.enums import (
 )
 from slayer.core.format import NumberFormat
 from slayer.core.granularity import CustomGranularity, Granularity, bucket_type
+from slayer.core.minting import mint
 from slayer.core.spine_names import TIME_SPINE_DATASET
 from slayer.core.time_points import parse_temporal_value
 
@@ -68,27 +70,74 @@ from slayer.core.time_points import parse_temporal_value
 # prefix; a source dataset may not declare a real field with it during regroup.
 REGROUP_LEAF_PREFIX = "__regroup__"
 
-#: A path's first hop naming an aggregation's frame dataset: reached by no join from the reading dataset (reserved).
-ANCHOR_TOKEN_PREFIX = "__slayer_anchor__"
+HopKind = Literal["anchor", "spine", "product", "correlation"]
 
 
-def anchor_token(name: str) -> str:
+class Hop(BaseModel, frozen=True):
+    """A generated path hop to dataset ``target``; never equal to a declared name.
+
+    ``anchor``: an aggregation's frame, reached by no join; ``spine``: the time spine while a declared name shadows
+    its own; ``product``: an unrelated dataset while a relationship shares its spelling; ``correlation``: the one-row
+    relation a semi join's hops correlate through (a join alias only)."""
+
+    kind: HopKind
+    target: str
+
+    def __repr__(self) -> str:
+        return f"Hop({self.kind}:{self.target})"
+
+
+#: A path element: a declared name, or a generated hop.
+PathToken = Union[str, Hop]
+KeyPath = Tuple[PathToken, ...]
+
+
+def token_order(token: PathToken) -> Tuple[int, str, str]:
+    """A total order over path tokens: names first, then hops."""
+    return (0, token, "") if not isinstance(token, Hop) else (1, token.kind, token.target)
+
+
+def path_order(path: Sequence[PathToken]) -> Tuple[Tuple[int, str, str], ...]:
+    """A total order over paths, token by token."""
+    return tuple(map(token_order, path))
+
+_PRODUCT_DISPLAY = mint("product__", taken=())
+_CORRELATION_DISPLAY = mint("spine", taken=())
+
+
+@functools.lru_cache(maxsize=4096)
+def anchor_token(name: str) -> Hop:
     """The anchor hop to dataset ``name``."""
-    return ANCHOR_TOKEN_PREFIX + name
+    return Hop(kind="anchor", target=name)
 
 
-def token_anchor(token: str) -> Optional[str]:
+def token_anchor(token: PathToken) -> Optional[str]:
     """The dataset an anchor hop ``token`` names, else ``None``."""
-    return token[len(ANCHOR_TOKEN_PREFIX):] if token.startswith(ANCHOR_TOKEN_PREFIX) else None
+    return token.target if isinstance(token, Hop) and token.kind == "anchor" else None
 
 
-#: A virtual spine hop's token while a declared name shadows its own (reserved: never a declared name).
-SPINE_TOKEN = "__slayer_spine__"
+#: The spine hop while a declared name shadows ``time_spine``.
+SPINE_TOKEN = Hop(kind="spine", target=TIME_SPINE_DATASET)
+#: The path of a semi join's correlation relation.
+CORRELATION_PATH = (Hop(kind="correlation", target=""),)
 
 
-def display_token(token: str) -> str:
-    """A path token as a reference spells it: an anchor hop by its dataset, the spine hop ``time_spine``."""
-    return TIME_SPINE_DATASET if token == SPINE_TOKEN else token_anchor(token) or token
+def hop_spelling(hop: Hop) -> str:
+    """A hop's stable text, which identifiers derived from a key's text read (never a name, never parsed back)."""
+    if hop.kind == "spine":
+        return mint("spine__", taken=())
+    if hop.kind == "correlation":
+        return _CORRELATION_DISPLAY
+    return mint(f"{hop.kind}__{hop.target}", taken=())
+
+
+def display_token(token: PathToken) -> str:
+    """A path token as a reference spells it: a name as written, an anchor or spine hop by its dataset."""
+    if not isinstance(token, Hop):
+        return token
+    if token.kind == "correlation":
+        return _CORRELATION_DISPLAY
+    return _PRODUCT_DISPLAY + token.target if token.kind == "product" else token.target
 
 
 class ScalarSpec(BaseModel, frozen=True):
@@ -403,10 +452,10 @@ class FieldKey(_LeafKey, frozen=True):
     field name. Local and cross-dataset refs share this shape (P3).
     """
 
-    path: Tuple[str, ...] = ()
+    path: KeyPath = ()
     leaf: str
     #: A query reference anchored off its reading dataset: the anchor's name and canonical route (Principle 1).
-    anchor: Optional[Tuple[str, ...]] = None
+    anchor: Optional[KeyPath] = None
 
     @property
     def phase(self) -> Phase:
@@ -420,10 +469,10 @@ class FieldSqlKey(_LeafKey, frozen=True):
     carries identity. ``path`` works like ``FieldKey.path``.
     """
 
-    path: Tuple[str, ...] = ()
+    path: KeyPath = ()
     dataset: str
     field_name: str
-    anchor: Optional[Tuple[str, ...]] = None
+    anchor: Optional[KeyPath] = None
 
     @property
     def phase(self) -> Phase:
@@ -481,7 +530,7 @@ def field_leaf(col: FieldKey | FieldSqlKey) -> str:
     return getattr(col, "leaf", None) or getattr(col, "field_name")
 
 
-def field_path(col: FieldKey | FieldSqlKey) -> Tuple[str, ...]:
+def field_path(col: FieldKey | FieldSqlKey) -> KeyPath:
     """Relationship path of a ``TimeTruncKey.source`` regardless of kind."""
     return col.path
 
@@ -493,7 +542,7 @@ class StarKey(_LeafKey, frozen=True):
     (``count(customers.*)`` → ``path=("customers",)``), mirroring ``FieldKey.path``.
     """
 
-    path: Tuple[str, ...] = ()
+    path: KeyPath = ()
 
     @property
     def phase(self) -> Phase:
@@ -617,9 +666,14 @@ class AggregateKey(_FrozenKey, frozen=True):
     locus: Literal["target", "host"] = "target"
     # None = grain inherited from context; Grain.EMPTY = explicitly scalar.
     partition_keys: Optional["Grain"] = None
-    # The ``FILTER (WHERE …)`` condition; a built-in lowers it as an input mask, any other aggregation as its
-    # producer's row restriction.
+    # The ``FILTER (WHERE …)`` condition; a built-in lowers it as an input mask (``ARRAY_AGG`` keeps it: it excludes
+    # rows, never values), any other aggregation as its producer's row restriction.
     filter: Optional["ValueKey"] = None
+    # ``ARRAY_AGG``'s ``DISTINCT`` and in-call ``ORDER BY`` keys, each with its direction and NULL placement.
+    distinct: bool = False
+    order: Tuple["ValueKey", ...] = ()
+    descending: Tuple[bool, ...] = ()
+    nulls_first: Tuple[bool, ...] = ()
     # The built-in aggregation's semantics (its owner declares no expression for ``agg``); not part of identity.
     builtin: bool = Field(default=True, repr=False)
     # ``partition_keys`` is the query grain the aggregate has by default, not one the query wrote; not part of identity.
@@ -661,6 +715,7 @@ class AggregateKey(_FrozenKey, frozen=True):
             embedded.extend(self.partition_keys)
         if self.filter is not None:
             embedded.append(self.filter)
+        embedded.extend(self.order)
         return tuple(embedded)
 
     def map_children(
@@ -676,6 +731,7 @@ class AggregateKey(_FrozenKey, frozen=True):
                 else Grain.of(m(p) for p in self.partition_keys)
             ),
             "filter": None if self.filter is None else m(self.filter),
+            "order": tuple(m(o) for o in self.order),
         }
         return self.model_copy(update=update) if m.changed else self
 
@@ -689,6 +745,10 @@ class AggregateKey(_FrozenKey, frozen=True):
             self.locus,
             self.partition_keys,
             self.filter,
+            self.distinct,
+            self.order,
+            self.descending,
+            self.nulls_first,
         ))
 
     def __eq__(self, other: object) -> bool:
@@ -702,7 +762,30 @@ class AggregateKey(_FrozenKey, frozen=True):
             and self.locus == other.locus
             and self.partition_keys == other.partition_keys
             and self.filter == other.filter
+            and (self.distinct, self.order, self.descending, self.nulls_first)
+            == (other.distinct, other.order, other.descending, other.nulls_first)
         )
+
+
+#: The aggregation name of a ``SourceMeasureKey``: the engine's own ``AGG``.
+SOURCE_MEASURE_AGG = "agg"
+
+
+class SourceMeasureKey(AggregateKey, frozen=True):
+    """The engine's ``AGG`` of a measure of its dataset's source (Ossie Metric Scoping rule 9): evaluated by the
+    engine in the query's context, never re-aggregated nor split into a per-row pick; ``source`` is its measure
+    reader."""
+
+    agg: str = SOURCE_MEASURE_AGG
+
+    def __hash__(self) -> int:
+        return hash(("SourceMeasureKey", self.source, self.locus, self.partition_keys, self.filter))
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, AggregateKey):
+            return NotImplemented
+        return (isinstance(other, SourceMeasureKey) and self.source == other.source and self.locus == other.locus
+                and self.partition_keys == other.partition_keys and self.filter == other.filter)
 
 
 # Rerooting is type-preserving — a FieldKey in, a FieldKey out.
@@ -727,7 +810,7 @@ def _map_path_ref(ref, *, map_path):
 
 
 def reroot_aggregate_key(
-    key: "AggregateKey", *, target_path: Tuple[str, ...],
+    key: "AggregateKey", *, target_path: KeyPath,
 ) -> "AggregateKey":
     """Re-anchor a cross-dataset ``AggregateKey`` into its target's local scope.
 
@@ -740,12 +823,15 @@ def reroot_aggregate_key(
 class TransformKey(_FrozenKey, frozen=True):
     """Identity for a transform slot (window / temporal operator over a value).
 
-    ``input`` is the operated-on value. ``partition_keys`` is order-independent;
+    ``input`` is the operated-on value (a rank's first sort key), ``order`` a rank's later sort keys and
+    ``descending`` one flag per sort key (both empty off the rank family). ``partition_keys`` is order-independent;
     ``time_key`` is the sort dimension for time-ordered transforms.
     """
 
     op: str
     input: "ValueKey"
+    order: Tuple["ValueKey", ...] = ()
+    descending: Tuple[bool, ...] = ()
     args: Tuple[Scalar, ...] = ()
     # A ``time_shift`` unit resolves to its datasource definition when custom.
     kwargs: Tuple[Tuple[str, Scalar | CustomGranularity], ...] = ()
@@ -761,9 +847,14 @@ class TransformKey(_FrozenKey, frozen=True):
     def phase(self) -> Phase:
         return Phase.POST
 
+    @property
+    def operands(self) -> Tuple["ValueKey", ...]:
+        """Every value the transform reads in its cells: the input, then a rank's later sort keys."""
+        return (self.input, *self.order)
+
     def children(self) -> Tuple["ValueKey", ...]:
         # args/kwargs are scalar-only, never children.
-        embedded = [self.input, *self.partition_keys]
+        embedded = [*self.operands, *self.partition_keys]
         if self.time_key is not None:
             embedded.append(self.time_key)
         return tuple(embedded)
@@ -774,6 +865,7 @@ class TransformKey(_FrozenKey, frozen=True):
         m = _ChildMapper(fn)
         update = {
             "input": m(self.input),
+            "order": tuple(m(o) for o in self.order),
             "partition_keys": Grain.of(m(p) for p in self.partition_keys),
             "time_key": None if self.time_key is None else m(self.time_key),
         }
@@ -784,6 +876,8 @@ class TransformKey(_FrozenKey, frozen=True):
             "TransformKey",
             self.op,
             self.input,
+            self.order,
+            self.descending,
             _typed_args(self.args),
             _typed_kwargs(self.kwargs),
             self.partition_keys,
@@ -796,6 +890,8 @@ class TransformKey(_FrozenKey, frozen=True):
         return (
             self.op == other.op
             and self.input == other.input
+            and self.order == other.order
+            and self.descending == other.descending
             and _typed_args(self.args) == _typed_args(other.args)
             and _typed_kwargs(self.kwargs) == _typed_kwargs(other.kwargs)
             and self.partition_keys == other.partition_keys
@@ -900,7 +996,7 @@ class WindowKey(_FrozenKey, frozen=True):
     descending: Tuple[bool, ...] = ()
     nulls_first: Tuple[bool, ...] = ()
     frame: Optional[WindowFrameSpec] = None
-    anchor: Tuple[str, ...] = ()
+    anchor: KeyPath = ()
 
     @property
     def phase(self) -> Phase:
@@ -948,7 +1044,7 @@ def reads_query_window(key: "ValueKey") -> bool:
 
 def transform_operands(key: "TransformKey | WindowKey") -> Tuple["ValueKey", ...]:
     """The values a transform reads in its cells: a transform's input, a window's arguments, filter and keys."""
-    return (key.input,) if isinstance(key, TransformKey) else key.children()
+    return key.operands if isinstance(key, TransformKey) else key.children()
 
 
 def cell_read_keys(key: object) -> Tuple["ValueKey", ...]:
@@ -1295,6 +1391,16 @@ Grain.EMPTY = Grain(keys=frozenset())
 VALUE_KEY_TYPES: Tuple[type, ...] = get_args(ValueKey)
 # Key fields spelled only when set, so a key without one keeps its historical spelling.
 OPTIONAL_KEY_FIELDS = frozenset({"filter", "anchor"})
+#: Key fields spelled only when not their default, for the same reason: ``ARRAY_AGG``'s.
+DEFAULTED_KEY_FIELDS: Mapping[str, Any] = MappingProxyType({"distinct": False, "order": (), "descending": (),
+                                                            "nulls_first": ()})
+
+
+def spelled_key_field(name: str, value: Any) -> bool:
+    """Whether key field ``name`` holding ``value`` is part of a key's spelling."""
+    if name in OPTIONAL_KEY_FIELDS and value is None:
+        return False
+    return not (name in DEFAULTED_KEY_FIELDS and DEFAULTED_KEY_FIELDS[name] == value)
 #: Key fields outside identity (never spelled into a name).
 NON_IDENTITY_KEY_FIELDS = frozenset({"builtin", "grain_defaulted"})
 
@@ -1439,12 +1545,23 @@ def transform_operand_grain(
 ) -> Grain:
     """A transform input's operand grain (Axioms 11.1, 11.5), recursive.
     Without an aggregate over rows, row leaves sit at the query grain."""
-    if any(isinstance(k, AggregateKey) and not is_reaggregation_key(k) for k in walk_value_keys(input)):
-        return _operand_grain(input, query_grain=query_grain, active_bucket=active_bucket, leaf_grain=None)
-    grain = _operand_grain(input, query_grain=query_grain, active_bucket=active_bucket, leaf_grain=query_grain)
+    return operands_grain((input,), query_grain=query_grain, active_bucket=active_bucket)
+
+
+def operands_grain(
+    operands: Sequence[ValueKey], *, query_grain: Grain, active_bucket: Optional[ValueKey],
+) -> Grain:
+    """The operand grain of values read together (a rank's sort keys): the union over each, judged as one input."""
+    keys = [k for o in operands for k in walk_value_keys(o)]
+    over_rows = any(isinstance(k, AggregateKey) and not is_reaggregation_key(k) for k in keys)
+    grain = Grain.EMPTY
+    for o in operands:
+        grain = grain | _operand_grain(o, query_grain=query_grain, active_bucket=active_bucket,
+                                       leaf_grain=None if over_rows else query_grain)
+    if over_rows:
+        return grain
     # Literal-only: nothing grained, so the query-grain identity (Axiom 11.1).
-    grained = any(isinstance(k, (TransformKey, FieldKey, FieldSqlKey, TimeTruncKey)) or is_transform(k)
-                  for k in walk_value_keys(input))
+    grained = any(isinstance(k, (TransformKey, FieldKey, FieldSqlKey, TimeTruncKey)) or is_transform(k) for k in keys)
     return query_grain if grain.is_empty and not grained else grain
 
 
@@ -1461,7 +1578,7 @@ def window_operand_grain(key: "WindowKey", *, query_grain: Grain, active_bucket:
 def _transform_grain(key: "TransformKey | WindowKey", *, query_grain: Grain, active_bucket: Optional[ValueKey]) -> Grain:
     """A transform's operand grain: its input's, or a measure-level window's operands'."""
     if isinstance(key, TransformKey):
-        return transform_operand_grain(key.input, query_grain=query_grain, active_bucket=active_bucket)
+        return operands_grain(key.operands, query_grain=query_grain, active_bucket=active_bucket)
     return window_operand_grain(key, query_grain=query_grain, active_bucket=active_bucket)
 
 
@@ -1480,7 +1597,7 @@ def _operand_grain(
             return grain | {active_bucket}
         return grain
     if isinstance(k, TransformKey):
-        return transform_operand_grain(k.input, query_grain=query_grain, active_bucket=active_bucket)
+        return operands_grain(k.operands, query_grain=query_grain, active_bucket=active_bucket)
     if isinstance(k, WindowKey) and is_transform(k):
         return window_operand_grain(k, query_grain=query_grain, active_bucket=active_bucket)
     if is_row_leaf(k):
@@ -1514,7 +1631,7 @@ def attached_parameter_grain(
 
 
 def reroot_value_key(
-    key: _RerootableT, *, target_path: Tuple[str, ...],
+    key: _RerootableT, *, target_path: KeyPath,
 ) -> _RerootableT:
     """Re-anchor every embedded reference from the query root into ``target_path``'s
     local scope (STRIP direction), inverse of :func:`prepend_value_key`.
@@ -1527,7 +1644,7 @@ def reroot_value_key(
     if not target_path:
         return key
 
-    def _strip(path: Tuple[str, ...]) -> Tuple[str, ...]:
+    def _strip(path: KeyPath) -> KeyPath:
         path = tuple(path)
         if path[: len(target_path)] == target_path:
             return path[len(target_path):]
@@ -1537,7 +1654,7 @@ def reroot_value_key(
 
 
 def prepend_value_key(
-    key: _RerootableT, *, host_path: Tuple[str, ...],
+    key: _RerootableT, *, host_path: KeyPath,
 ) -> _RerootableT:
     """Prefix every embedded relationship ``path`` with ``host_path`` (PREPEND direction),
     re-anchoring a target-local bound tree into the host's coordinate system.
@@ -1549,18 +1666,18 @@ def prepend_value_key(
     if not host_path:
         return key
 
-    def _prepend(path: Tuple[str, ...]) -> Tuple[str, ...]:
+    def _prepend(path: KeyPath) -> KeyPath:
         return host_path + tuple(path)
 
     return _map_value_key(key, map_path=_prepend)
 
 
-def is_framed_path(path: Tuple[str, ...]) -> bool:
+def is_framed_path(path: KeyPath) -> bool:
     """``path`` starts with an anchor hop."""
     return bool(path) and token_anchor(path[0]) is not None
 
 
-def _framed_leaves(key: _RerootableT, *, token: str) -> _RerootableT:
+def _framed_leaves(key: _RerootableT, *, token: Hop) -> _RerootableT:
     """``key``'s row leaves prefixed with ``token`` (an already-framed one kept); attached values are opaque."""
     if not isinstance(key, _FrozenKey) or isinstance(key, (AggregateKey, TransformKey, AttachedKey)) or is_transform(key):
         return key
@@ -1572,7 +1689,7 @@ def _framed_leaves(key: _RerootableT, *, token: str) -> _RerootableT:
     return cast(_RerootableT, mapped)
 
 
-def _unframed_leaves(key: _RerootableT, *, token: str) -> _RerootableT:
+def _unframed_leaves(key: _RerootableT, *, token: Hop) -> _RerootableT:
     """Inverse of :func:`_framed_leaves`."""
     if not isinstance(key, _FrozenKey) or isinstance(key, (AggregateKey, TransformKey, AttachedKey)) or is_transform(key):
         return key
@@ -1600,6 +1717,7 @@ def unframed_aggregate(key: AggregateKey, *, frame: str) -> AggregateKey:
         "args": key.args if is_ranked_over_cells(key) else tuple(_unframed_leaves(a, token=token) for a in key.args),
         "kwargs": tuple((k, _unframed_leaves(v, token=token)) for k, v in key.kwargs),
         "filter": None if key.filter is None else _unframed_leaves(key.filter, token=token),
+        "order": tuple(_unframed_leaves(o, token=token) for o in key.order),
     })
 
 
@@ -1621,6 +1739,7 @@ def interior_unanchored(key: AggregateKey) -> AggregateKey:
         "args": key.args if is_ranked_over_cells(key) else tuple(unanchored_leaves(a) for a in key.args),
         "kwargs": tuple((k, unanchored_leaves(v)) for k, v in key.kwargs),
         "filter": None if key.filter is None else unanchored_leaves(key.filter),
+        "order": tuple(unanchored_leaves(o) for o in key.order),
     })
 
 
@@ -1633,11 +1752,12 @@ def framed_aggregate(key: AggregateKey, *, frame: str) -> AggregateKey:
         "args": key.args if is_ranked_over_cells(key) else tuple(_framed_leaves(a, token=token) for a in key.args),
         "kwargs": tuple((k, _framed_leaves(v, token=token)) for k, v in key.kwargs),
         "filter": None if key.filter is None else _framed_leaves(key.filter, token=token),
+        "order": tuple(_framed_leaves(o, token=token) for o in key.order),
     })
 
 
 def compose_frame(
-    key: _RerootableT, *, frame: str, host_path: Callable[[], Tuple[str, ...]],
+    key: _RerootableT, *, frame: str, host_path: Callable[[], KeyPath],
 ) -> _RerootableT:
     """A value bound on dataset ``frame`` read by another dataset: every aggregation's interior framed at ``frame``,
     every other reference prefixed with ``host_path()`` (the reader's route to ``frame``, asked only when needed)."""
@@ -1659,6 +1779,7 @@ def compose_frame(
     if isinstance(key, TransformKey):
         return cast(_RerootableT, key.model_copy(update={
             "input": compose_frame(key.input, frame=frame, host_path=host_path),
+            "order": tuple(compose_frame(o, frame=frame, host_path=host_path) for o in key.order),
             "partition_keys": Grain.of(_composed_grain(p, frame=frame, host_path=host_path) for p in key.partition_keys),
             "time_key": None if key.time_key is None else _composed_grain(key.time_key, frame=frame, host_path=host_path),
         }))
@@ -1670,7 +1791,7 @@ def compose_frame(
     return cast(_RerootableT, mapped)
 
 
-def _compose_nested(key: _RerootableT, *, frame: str, host_path: Callable[[], Tuple[str, ...]]) -> _RerootableT:
+def _compose_nested(key: _RerootableT, *, frame: str, host_path: Callable[[], KeyPath]) -> _RerootableT:
     """Inside a framed interior: a nested attached value is composed in turn; row leaves are already framed."""
     if not isinstance(key, _FrozenKey) or isinstance(key, (FieldKey, FieldSqlKey, StarKey)):
         return key
@@ -1679,7 +1800,7 @@ def _compose_nested(key: _RerootableT, *, frame: str, host_path: Callable[[], Tu
     return cast(_RerootableT, key.map_children(lambda c: _compose_nested(c, frame=frame, host_path=host_path)))
 
 
-def _composed_grain(key: _RerootableT, *, frame: str, host_path: Callable[[], Tuple[str, ...]]) -> _RerootableT:
+def _composed_grain(key: _RerootableT, *, frame: str, host_path: Callable[[], KeyPath]) -> _RerootableT:
     """A grain reference bound on ``frame``, read through the reader's route to it, keeping its anchored spelling."""
     def leaf(k: ValueKey) -> ValueKey:
         if isinstance(k, (FieldKey, FieldSqlKey)):
@@ -1739,8 +1860,8 @@ def join_conditional_branch_types(
     """Result type of a conditional whose branches are ``a`` / ``b``.
 
     ``None`` marks a NULL-literal branch, absorbed by the other. Identical types
-    pass through; a numeric mix widens to ``DOUBLE``, a DATE/TIMESTAMP mix to
-    ``TIMESTAMP``; any other mix is a plan-time error (matching what Postgres rejects).
+    pass through; ``Integer`` and ``Decimal`` widen to ``Decimal``, any number beside a ``Float`` to ``Float``, a
+    DATE/TIMESTAMP mix to ``TIMESTAMP``; any other mix is a plan-time error (matching what Postgres rejects).
     """
     if a is None:
         return b
@@ -1750,7 +1871,7 @@ def join_conditional_branch_types(
     if joined is None:
         raise ValueError(
             f"CASE/iif branches have incompatible types {a.value} and {b.value}: "
-            f"branches must share a type (numeric types widen to DOUBLE). Cast one "
+            f"branches must share a type (numeric types widen to Decimal or Float). Cast one "
             f"branch so both match."
         )
     return joined
@@ -1761,7 +1882,7 @@ def _joined_known_types(a: DataType, b: DataType) -> Optional[DataType]:
     if a == b:
         return a
     if a in _NUMERIC_TYPES and b in _NUMERIC_TYPES:
-        return DataType.FLOAT
+        return DataType.FLOAT if DataType.FLOAT in (a, b) else DataType.DECIMAL
     if {a, b} <= _NUMERIC_TYPES | {DataType.BOOLEAN}:
         # A boolean beside a number is its integer.
         return b if a is DataType.BOOLEAN else a
@@ -2105,6 +2226,55 @@ def numeric_boolean_positions(key: object, *, field_type: FieldTypeFn) -> Frozen
     return frozenset()
 
 
+def float_operand_positions(key: object, *, field_type: FieldTypeFn) -> FrozenSet[int]:
+    """Child positions of ``key`` holding a ``Decimal`` that an operation typed ``Float`` reads: an arithmetic's
+    operand, a conditional's returned argument, or a number function's argument."""
+    if isinstance(key, ArithmeticKey) and key.op in _ARITHMETIC_OPS:
+        children: Sequence[object] = key.operands
+        positions: Iterable[int] = range(len(children))
+    elif isinstance(key, ScalarCallKey) and (key.name in CONDITIONAL_SCALARS or key.name in NUMERIC_ARG_SCALARS):
+        children = key.args
+        positions = value_arg_positions(key.name, len(children)) if key.name in CONDITIONAL_SCALARS else range(
+            len(children))
+    else:
+        return frozenset()
+    if value_type(key, field_type=field_type) is not DataType.FLOAT:
+        return frozenset()
+    return frozenset(i for i in positions if value_type(children[i], field_type=field_type) is DataType.DECIMAL)
+
+
+def decimal_widened_positions(key: object, *, field_type: FieldTypeFn) -> FrozenSet[int]:
+    """Argument positions of a ``greatest`` / ``least`` typed ``Decimal`` holding an ``Integer``, which it compares
+    as a decimal."""
+    if not (isinstance(key, ScalarCallKey) and key.name in _TEXT_AS_NUMBER_SCALARS
+            and value_type(key, field_type=field_type) is DataType.DECIMAL):
+        return frozenset()
+    return frozenset(i for i, a in enumerate(key.args) if value_type(a, field_type=field_type) is DataType.INTEGER)
+
+
+def decimal_literal_positions(key: object, *, field_type: FieldTypeFn) -> FrozenSet[int]:
+    """Child positions of ``key`` holding a fractional literal that takes part in a ``Decimal`` operation: an
+    arithmetic, conditional or number function typed ``Decimal``, or a comparison with a ``Decimal`` operand."""
+    if isinstance(key, ScalarCallKey) and (key.name in CONDITIONAL_SCALARS or key.name in NUMERIC_ARG_SCALARS):
+        if value_type(key, field_type=field_type) is not DataType.DECIMAL:
+            return frozenset()
+        return frozenset(i for i, a in enumerate(key.args)
+                         if isinstance(a, LiteralKey) and literal_type(a.value) is DataType.DECIMAL)
+    if not isinstance(key, ArithmeticKey):
+        return frozenset()
+    literals = frozenset(i for i, o in enumerate(key.operands)
+                         if isinstance(o, LiteralKey) and literal_type(o.value) is DataType.DECIMAL)
+    if not literals:
+        return frozenset()
+    if key.op in _INT_OPS:
+        return literals if value_type(key, field_type=field_type) is DataType.DECIMAL else frozenset()
+    if key.op.lower() in _TEMPORAL_PAIR_OPS and any(
+            value_type(o, field_type=field_type) is DataType.DECIMAL
+            for i, o in enumerate(key.operands) if i not in literals):
+        return literals
+    return frozenset()
+
+
 _TEMPORAL_PAIR_OPS = frozenset({"==", "=", "!=", "<>", "<", "<=", ">", ">=", "is distinct from", "is not distinct from"})
 
 
@@ -2171,7 +2341,8 @@ def _boolean_int_expression(key: object, *, field_type: FieldTypeFn) -> bool:
 
 def aggregation_source_type(source: object, *, field_type: FieldTypeFn) -> Optional[DataType]:
     """The type an aggregation reads from ``source``: BOOLEAN when boolean-valued, INT when built from booleans and
-    integer literals, ARRAY for an element set, a field's, cast's or conditional's type, else ``None``."""
+    integer literals, ARRAY for an element set, a field's, cast's or conditional's type, DECIMAL for any value typed
+    so, else ``None``."""
     if isinstance(source, ListSetKey):
         return DataType.ARRAY
     if boolean_valued(source, field_type=field_type):
@@ -2181,7 +2352,7 @@ def aggregation_source_type(source: object, *, field_type: FieldTypeFn) -> Optio
     if isinstance(source, (*FIELD_TYPED_KINDS, CastKey)) or (
             isinstance(source, ScalarCallKey) and source.name in CONDITIONAL_SCALARS):
         return value_type(source, field_type=field_type)
-    return None
+    return DataType.DECIMAL if value_type(source, field_type=field_type) is DataType.DECIMAL else None
 
 
 # The element type of a list-typed field leaf (``None`` when the leaf is not a list or unknown).
@@ -2200,17 +2371,30 @@ def _returned_args(key: ScalarCallKey) -> List[object]:
 
 # Value-returning conditionals: every argument they may return shares one type.
 CONDITIONAL_SCALARS = frozenset({"iif", "coalesce", "ifnull", "greatest", "least"})
+# Conditionals reading a TEXT argument beside a number as a number.
+_TEXT_AS_NUMBER_SCALARS = frozenset({"greatest", "least"})
+
+
+def _branch_type(arg: object, read: Optional[DataType], *, numbers: bool) -> Optional[DataType]:
+    """``arg``'s type in a conditional's fold (TEXT read as a ``Float`` when ``numbers``), ``None`` when absorbed."""
+    if numbers and read is DataType.STRING:
+        return None if isinstance(arg, LiteralKey) else DataType.FLOAT
+    return None if read is None or read.is_opaque else read
 
 
 def _fold_branch_types(
     key: ScalarCallKey, *, field_type: FieldTypeFn, aggregate_type: Optional[AggregateTypeFn] = None,
 ) -> Tuple[Optional[DataType], Optional[Tuple[DataType, DataType]]]:
     """``(joined type, None)`` over a conditional's returned arguments, else ``(None, the first pair that cannot
-    join)``; an untyped or UNKNOWN argument is absorbed."""
+    join)``; an untyped or UNKNOWN argument is absorbed. In ``greatest`` / ``least`` TEXT beside a number reads as a
+    ``Float`` (a TEXT literal as the number it holds)."""
+    args = _returned_args(key)
+    typed = [value_type(a, field_type=field_type, aggregate_type=aggregate_type) for a in args]
+    numbers = key.name in _TEXT_AS_NUMBER_SCALARS and any(t in _NUMERIC_TYPES for t in typed)
     joined: Optional[DataType] = None
-    for arg in _returned_args(key):
-        t = value_type(arg, field_type=field_type, aggregate_type=aggregate_type)
-        if t is None or t.is_opaque:
+    for arg, read in zip(args, typed):
+        t = _branch_type(arg, read, numbers=numbers)
+        if t is None:
             continue
         if joined is not None:
             shared = _joined_known_types(joined, t)
@@ -2274,7 +2458,7 @@ def literal_type(value: object) -> Optional[DataType]:
     if isinstance(value, bool):
         return DataType.BOOLEAN
     if isinstance(value, Decimal):
-        return DataType.INTEGER if value == value.to_integral_value() else DataType.FLOAT
+        return DataType.INTEGER if value == value.to_integral_value() else DataType.DECIMAL
     if isinstance(value, str):
         return DataType.STRING
     if isinstance(value, datetime):
@@ -2434,20 +2618,58 @@ def _int_scalar_type(
     key: ScalarCallKey, *, field_type: FieldTypeFn, aggregate_type: Optional[AggregateTypeFn],
 ) -> Optional[DataType]:
     """``abs`` / ``round`` / … from its operands' resolved types: ``mod`` as ``%``; otherwise a DECIMAL first operand
-    keeps DECIMAL, integers (or booleans) stay INT unless ``round`` takes digits, any other number is DOUBLE;
-    all-NULL is ``None``, but ``zeroifnull(NULL)`` is 0."""
+    keeps DECIMAL (DOUBLE under non-literal digits), integers (or booleans) stay INT unless ``round`` takes digits,
+    any other number is DOUBLE; all-NULL is ``None``, but ``zeroifnull(NULL)`` is 0."""
     types = [value_type(a, field_type=field_type, aggregate_type=aggregate_type)
              for a in key.args if not _is_null_arg(a)]
     if not types:
         return DataType.INTEGER if key.name == "zeroifnull" else None
     if key.name == "mod":
         return _arithmetic_result_type("%", types)
-    if types[0] is DataType.DECIMAL:
+    if rounded_quotient_digits(key, field_type=field_type, aggregate_type=aggregate_type) is not None:
         return DataType.DECIMAL
     digits = key.name in DIGITS_SCALARS and len(key.args) > 1
+    if types[0] is DataType.DECIMAL:
+        return DataType.FLOAT if digits and literal_digits(list(key.args)[-1]) is None else DataType.DECIMAL
     if not digits and all(t in (DataType.INTEGER, DataType.BOOLEAN) for t in types):
         return DataType.INTEGER
     return DataType.FLOAT
+
+
+#: The most fractional digits a rounded quotient is computed in decimal to.
+MAX_DECIMAL_QUOTIENT_DIGITS = 9
+
+
+def int_literal(arg: object) -> Optional[int]:
+    """The value of a whole-number literal, a negated one included; ``None`` otherwise."""
+    if isinstance(arg, ArithmeticKey) and arg.op == "-" and len(arg.operands) == 1:
+        inner = int_literal(arg.operands[0])
+        return None if inner is None else -inner
+    return int(Decimal(str(_literal_value(arg)))) if _is_int_literal(arg) else None
+
+
+def literal_digits(arg: object) -> Optional[int]:
+    """``round`` / ``trunc`` digits written as an integer literal, or as one cast to an integer type; else ``None``."""
+    if isinstance(arg, CastKey) and arg.data_type is DataType.INTEGER:
+        return int_literal(arg.source)
+    return int_literal(arg)
+
+
+def rounded_quotient_digits(
+    key: object, *, field_type: FieldTypeFn, aggregate_type: Optional[AggregateTypeFn] = None,
+) -> Optional[int]:
+    """``n`` of ``round|trunc(a / b, n)`` over ``Integer`` / ``Decimal`` operands with a ``Decimal`` among them and a
+    literal ``n`` no greater than nine, which is computed in decimal; ``None`` for any other key."""
+    if not (isinstance(key, ScalarCallKey) and key.name in DIGITS_SCALARS and len(key.args) == 2):
+        return None
+    quotient, digits = key.args
+    n = int_literal(digits)
+    if n is None or n > MAX_DECIMAL_QUOTIENT_DIGITS or not (
+            isinstance(quotient, ArithmeticKey) and quotient.op == "/" and len(quotient.operands) == 2):
+        return None
+    types = [value_type(o, field_type=field_type, aggregate_type=aggregate_type) for o in quotient.operands]
+    exact = all(t in (DataType.INTEGER, DataType.DECIMAL) for t in types) and DataType.DECIMAL in types
+    return n if exact else None
 
 
 def _scalar_value_type(
@@ -2556,6 +2778,11 @@ def without_present_rows(key: "AggregateKey", presence: str) -> Tuple["Aggregate
     elif kept:
         rest = ArithmeticKey(op="and", operands=tuple(kept))
     return key.model_copy(update={"filter": rest}), True
+
+
+def filters_rows(key: AggregateKey) -> bool:
+    """A built-in whose ``FILTER`` excludes rows, never values: ``ARRAY_AGG`` keeps a NULL input as an element."""
+    return key.builtin and key.agg == "array_agg"
 
 
 def restricts_own_rows(key: ValueKey) -> TypeGuard[AggregateKey]:
@@ -2803,14 +3030,14 @@ def parameter_row_leaves(value) -> List[ValueKey]:
     return source_row_leaves(cast(ValueKey, value))
 
 
-def source_leaf_paths(source: ValueKey) -> List[Tuple[str, ...]]:
+def source_leaf_paths(source: ValueKey) -> List[KeyPath]:
     """Relationship paths of the row-level field/star leaves of an aggregation source.
 
     Attached constituents — nested aggregates and grained transforms — are opaque
     (they contribute their grain, not a source leaf); a literal-only source yields
     no leaf; an attached value lives where its grain members do. The one accessor every "where does this source
     live" site reads (D1)."""
-    out: List[Tuple[str, ...]] = []
+    out: List[KeyPath] = []
 
     def _walk(k: ValueKey) -> None:
         if isinstance(k, (AggregateKey, TransformKey)) or is_transform(k):
@@ -2825,7 +3052,7 @@ def source_leaf_paths(source: ValueKey) -> List[Tuple[str, ...]]:
     return out
 
 
-def source_anchor_path(source: ValueKey) -> Tuple[str, ...]:
+def source_anchor_path(source: ValueKey) -> KeyPath:
     """Where an aggregation source lives: the longest common prefix of its
     row-level leaves' paths. A bare field/star yields its own path; a
     literal-only or fully-attached source yields ``()`` (the root)."""
@@ -2882,6 +3109,7 @@ class _NestedGrains(BaseModel):
             return node.map_children(operand)
         return node.model_copy(update={
             "input": operand(node.input),
+            "order": tuple(operand(o) for o in node.order),
             "time_key": None if node.time_key is None else operand(node.time_key),
             "partition_keys": self._keys(node.partition_keys),
         })
@@ -2896,6 +3124,7 @@ class _NestedGrains(BaseModel):
             "kwargs": tuple((k, _input(v)) for k, v in node.kwargs),
             # A FILTER condition is row-level, not an input: an aggregate there is refused by type.
             "filter": None if node.filter is None else self.visit(node.filter, pinned=pinned),
+            "order": tuple(self.visit(o, pinned=pinned) for o in node.order),
             "partition_keys": self._keys(node.partition_keys),
         })
         if not pinned or is_ranked_over_cells(node) or rebuilt.partition_keys is not None:
@@ -3043,13 +3272,15 @@ def map_child_edges(key: ValueKey, fn: Callable[["ValueKey", EdgeRole], "ValueKe
             "partition_keys": None if key.partition_keys is None else Grain.of(
                 coordinates(c) for c in key.partition_keys),
             "filter": None if key.filter is None else inputs(key.filter),
+            "order": tuple(inputs(o) for o in key.order),
         }
         return key.model_copy(update=update) if inputs.changed or coordinates.changed else key
     if isinstance(key, TransformKey):
         operand, coordinates = _ChildMapper(lambda c: fn(c, EdgeRole.OPERAND)), _ChildMapper(
             lambda c: fn(c, EdgeRole.COORDINATE))
         update = {
-            "input": operand(key.input), "partition_keys": Grain.of(coordinates(c) for c in key.partition_keys),
+            "input": operand(key.input), "order": tuple(operand(o) for o in key.order),
+            "partition_keys": Grain.of(coordinates(c) for c in key.partition_keys),
             "time_key": None if key.time_key is None else coordinates(key.time_key),
         }
         return key.model_copy(update=update) if operand.changed or coordinates.changed else key

@@ -74,10 +74,10 @@ def _duckdb_env_storage(tmp_path_factory):
 
     orders_model = SlayerDataset(
         name="orders",
-        sql_table="orders",
+        source="orders",
         data_source="testduckdb",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
@@ -85,18 +85,18 @@ def _duckdb_env_storage(tmp_path_factory):
 
             DatasetField(name="total", expression="amount", datatype=DataType.FLOAT),
             DatasetField(name="avg_amount", expression="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
     customers_model = SlayerDataset(
         name="customers",
-        sql_table="customers",
+        source="customers",
         data_source="testduckdb",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="name", expression="name", datatype=DataType.STRING),
             DatasetField(name="region", expression="region", datatype=DataType.STRING),
 
-        ],
+        ], primary_key=['id'],
     )
     run_sync(storage.save_dataset(orders_model))
     run_sync(storage.save_dataset(customers_model))
@@ -164,7 +164,7 @@ class TestDuckDBQueries:
         query = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["orders.status == 'completed'"],
+            "filters": ["orders.status == 'completed'"],
         })
         result = await duckdb_env.execute(query=query)
         assert result.data[0]["orders._count"] == 3
@@ -173,7 +173,7 @@ class TestDuckDBQueries:
         query = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["orders.amount > 100"],
+            "filters": ["orders.amount > 100"],
         })
         result = await duckdb_env.execute(query=query)
         assert result.data[0]["orders._count"] == 3  # 200, 150, 300
@@ -238,7 +238,7 @@ class TestDuckDBQueries:
         query = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["orders.status == 'completed' or orders.status == 'pending'"],
+            "filters": ["orders.status == 'completed' or orders.status == 'pending'"],
         })
         result = await duckdb_env.execute(query=query)
         assert result.data[0]["orders._count"] == 5  # 3 completed + 2 pending
@@ -439,8 +439,8 @@ class TestDuckDBIngestion:
         orders = next(m for m in models if m.name == "orders")
 
         # Datasets with relationships use sql_table + explicit relationships (no baked sql)
-        assert orders.sql_table is not None
-        assert orders.sql is None
+        assert orders.source_table() is not None
+        assert orders.source_query() is None
         assert len(orders.relationships) > 0
         join_targets = [j.to for j in orders.relationships]
         assert "customers" in join_targets
@@ -452,8 +452,8 @@ class TestDuckDBIngestion:
         regions = next(m for m in models if m.name == "regions")
 
         # Regions references nothing, should keep sql_table
-        assert regions.sql_table is not None
-        assert regions.sql is None
+        assert regions.source_table() is not None
+        assert regions.source_query() is None
 
     def test_orders_has_no_named_measures_after_ingest(self, duckdb_ingest_env: tuple[list[SlayerDataset], DatasourceConfig]) -> None:
         """After ingestion, dataset.metrics (expression list) is empty in v2.
@@ -643,7 +643,7 @@ class TestDuckDBStatAggregations:
         await duckdb_env.save_dataset(
             SlayerDataset(
                 name=existing.name,
-                sql_table=existing.sql_table,
+                source=existing.source_table(),
                 data_source=existing.data_source,
                 fields=cols,
             )
@@ -716,10 +716,10 @@ async def planets_duckdb_env(tmp_path):
     await storage.save_dataset(
         SlayerDataset(
             name="planets",
-            sql_table="planets",
+            source="planets",
             data_source="planets_duckdb",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="name", expression="name", datatype=DataType.STRING),
                 DatasetField(name="mass", expression="mass", datatype=DataType.FLOAT),
                 DatasetField(
@@ -727,7 +727,7 @@ async def planets_duckdb_env(tmp_path):
                     expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="DUCKDB", expression="row_number() over (order by mass desc)")]),
                     datatype=DataType.FLOAT,
                 ),
-            ],
+            ], primary_key=['id'],
         )
     )
     return SlayerQueryEngine(storage=storage)
@@ -740,7 +740,7 @@ async def test_filter_on_windowed_column_duckdb(planets_duckdb_env):
     query = SlayerQuery(
         population="planets",
         dimensions=["planets.name"],
-        filter=["planets.rn <= 3"],
+        filters=["planets.rn <= 3"],
     )
     result = await engine.execute(query)
     assert {r["planets.name"] for r in result.data} == {"Jupiter", "Saturn", "Neptune"}
@@ -773,21 +773,21 @@ async def duckdb_derived_chain_env(tmp_path):
         SlayerDataset(
             name="b_tbl",
             data_source="ds",
-            sql_table="b_tbl",
+            source="b_tbl",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="foo_raw", expression="foo_raw", datatype=DataType.FLOAT),
                 DatasetField(name="foo_normalized", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="DUCKDB", expression="foo_raw / 100.0")]), datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
     )
     await storage.save_dataset(
         SlayerDataset(
             name="a_tbl",
             data_source="ds",
-            sql_table="a_tbl",
+            source="a_tbl",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="bar", expression="bar", datatype=DataType.FLOAT),
                 DatasetField(name="b_id", expression="b_id", datatype=DataType.FLOAT),
                 DatasetField(
@@ -795,7 +795,7 @@ async def duckdb_derived_chain_env(tmp_path):
                     expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="DUCKDB", expression="a_tbl.bar / b_tbl.foo_normalized")]),
                     datatype=DataType.FLOAT,
                 ),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="b_tbl", from_columns=["b_id"], to_columns=["id"])],
         )
     )
@@ -863,31 +863,31 @@ def _dev1531_duckdb_storage(tmp_path_factory):
         name="testduckdb", type="duckdb", database=str(db_path),
     )))
     run_sync(storage.save_dataset(SlayerDataset(
-        name="regions", sql_table="regions", data_source="testduckdb",
+        name="regions", source="regions", data_source="testduckdb",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="payment_amount", expression="payment_amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )))
     run_sync(storage.save_dataset(SlayerDataset(
-        name="customers", sql_table="customers", data_source="testduckdb",
+        name="customers", source="customers", data_source="testduckdb",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="region_id", expression="region_id", datatype=DataType.INTEGER),
             DatasetField(name="balance", expression="balance", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
     )))
     run_sync(storage.save_dataset(SlayerDataset(
-        name="orders", sql_table="orders", data_source="testduckdb",
+        name="orders", source="orders", data_source="testduckdb",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", expression="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
             DatasetField(name="region_payment", expression="customers.regions.payment_amount", datatype=DataType.FLOAT),
             DatasetField(name="cust_balance", expression="customers.balance", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
     )))
     return storage
@@ -946,7 +946,7 @@ class TestDev1531CrossJoinFirstLast:
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="last(orders.region_payment, orders.created_at)")],
-            filter=["last(orders.region_payment, orders.created_at) > 15"],
+            filters=["last(orders.region_payment, orders.created_at) > 15"],
         )
         result = await dev1531_env.execute(query=query)
         assert result.row_count == 1
@@ -957,7 +957,7 @@ class TestDev1531CrossJoinFirstLast:
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="last(orders.region_payment, orders.created_at)")],
-            filter=["last(orders.region_payment, orders.created_at) > 25"],
+            filters=["last(orders.region_payment, orders.created_at) > 25"],
         )
         result = await dev1531_env.execute(query=query)
         assert result.row_count == 0
@@ -1006,22 +1006,22 @@ def _dev1709_duckdb_storage(tmp_path_factory):
         name="dev1709duckdb", type="duckdb", database=str(db_path),
     )))
     run_sync(storage.save_dataset(SlayerDataset(
-        name="line_items", sql_table="line_items", data_source="dev1709duckdb",
+        name="line_items", source="line_items", data_source="dev1709duckdb",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="order_id", expression="order_id", datatype=DataType.INTEGER),
             DatasetField(name="qty", expression="qty", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )))
     run_sync(storage.save_dataset(SlayerDataset(
-        name="orders", sql_table="orders", data_source="dev1709duckdb",
+        name="orders", source="orders", data_source="dev1709duckdb",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
             DatasetField(name="li_qty", expression="line_items.qty", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="line_items", from_columns=["id"], to_columns=["order_id"])],
     )))
     return storage
@@ -1114,7 +1114,7 @@ class TestDev1709SiblingProtection:
                 QueryMetric(metric="sum(orders.amount)"),
                 QueryMetric(metric="sum(line_items.qty)", alias="li_qty_sum"),
             ],
-            filter=["orders.status = 'paid'"],
+            filters=["orders.status = 'paid'"],
         )
         result = await dev1709_env.execute(query=query)
         row = result.data[0]
@@ -1156,20 +1156,20 @@ def _f1f4_duckdb_storage(tmp_path_factory):
         name="f1f4duckdb", type="duckdb", database=str(db_path),
     )))
     run_sync(storage.save_dataset(SlayerDataset(
-        name="customers", sql_table="customers", data_source="f1f4duckdb",
+        name="customers", source="customers", data_source="f1f4duckdb",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="balance", expression="balance", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )))
     run_sync(storage.save_dataset(SlayerDataset(
-        name="orders", sql_table="orders", data_source="f1f4duckdb",
+        name="orders", source="orders", data_source="f1f4duckdb",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", expression="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
     )))
     return storage
@@ -1189,7 +1189,7 @@ class TestF1F4SemanticValues:
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="sum(customers.balance)")],
-            filter=["orders.status = 'paid'"],
+            filters=["orders.status = 'paid'"],
         )
         result = await f1f4_env.execute(query=query)
         assert float(result.data[0]["customers.balance_sum"]) == pytest.approx(100.0)
@@ -1199,7 +1199,7 @@ class TestF1F4SemanticValues:
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="sum(customers.balance)")],
-            filter=["orders.status = 'unpaid'"],
+            filters=["orders.status = 'unpaid'"],
         )
         result = await f1f4_env.execute(query=query)
         assert float(result.data[0]["customers.balance_sum"]) == pytest.approx(200.0)
@@ -1210,7 +1210,7 @@ class TestF1F4SemanticValues:
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="sum(customers.balance)")],
-            filter=["orders.status = 'nonexistent'"],
+            filters=["orders.status = 'nonexistent'"],
         )
         result = await f1f4_env.execute(query=query)
         assert result.row_count == 1, result.data
@@ -1289,33 +1289,33 @@ def _dev1728_duckdb_storage(tmp_path_factory):
         name="testduckdb", type="duckdb", database=str(db_path),
     )))
     run_sync(storage.save_dataset(SlayerDataset(
-        name="regions", sql_table="regions", data_source="testduckdb",
+        name="regions", source="regions", data_source="testduckdb",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="population", expression="population", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )))
     run_sync(storage.save_dataset(SlayerDataset(
-        name="customers", sql_table="customers", data_source="testduckdb",
+        name="customers", source="customers", data_source="testduckdb",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="region_id", expression="region_id", datatype=DataType.INTEGER),
             DatasetField(name="lifetime_value", expression="lifetime_value", datatype=DataType.FLOAT),
             DatasetField(name="signup_at", expression="signup_at", datatype=DataType.DATETIME),
             DatasetField(name="ltv_x2", expression="lifetime_value * 2", datatype=DataType.FLOAT),
             DatasetField(name="deep_pop", expression="regions.population", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
         default_time_dimension="signup_at",
     )))
     run_sync(storage.save_dataset(SlayerDataset(
-        name="orders", sql_table="orders", data_source="testduckdb",
+        name="orders", source="orders", data_source="testduckdb",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", expression="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
         default_time_dimension="created_at",
     )))
@@ -1404,16 +1404,14 @@ class TestDev1728DerivedSharedGrain:
 
 
 # ---------------------------------------------------------------------------
-# Greatest/least NULL-ignoring witness (GREATEST-native backend).
+# Greatest/least NULL witness (an engine whose native GREATEST skips NULLs).
 # ---------------------------------------------------------------------------
 
 
 @pytest.fixture(scope="module")
-def _dev1753_storage(tmp_path_factory):
-    """A DuckDB with a nullable ``disc`` column: DuckDB's ``GREATEST``/``LEAST``
-    IGNORE NULLs (the ratified Postgres-side of the divergence), the
-    counterpart to SQLite's propagating ``MAX(a,b)``."""
-    tmp_path = tmp_path_factory.mktemp("dev1753")
+def _nullable_disc_storage(tmp_path_factory):
+    """A DuckDB with a nullable ``disc`` column; DuckDB's native ``GREATEST`` / ``LEAST`` skip NULLs."""
+    tmp_path = tmp_path_factory.mktemp("nullable_disc")
     db_path = tmp_path / "nulls.duckdb"
     conn = duckdb.connect(str(db_path))
     conn.execute(
@@ -1430,23 +1428,22 @@ def _dev1753_storage(tmp_path_factory):
         name="testduckdb", type="duckdb", database=str(db_path),
     )))
     run_sync(storage.save_dataset(SlayerDataset(
-        name="orders", sql_table="orders", data_source="testduckdb",
+        name="orders", source="orders", data_source="testduckdb",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             DatasetField(name="disc", expression="disc", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )))
     return storage
 
 
 @pytest.fixture
-def dev1753_env(_dev1753_storage) -> SlayerQueryEngine:
-    return SlayerQueryEngine(storage=_dev1753_storage)
+def nullable_disc_env(_nullable_disc_storage) -> SlayerQueryEngine:
+    return SlayerQueryEngine(storage=_nullable_disc_storage)
 
 
-@pytest.mark.integration
-class TestDev1753GreatestLeastIgnoreNulls:
+class TestGreatestLeastNullSemantics:
     async def _values(self, engine, expression):
         result = await engine.execute(query=SlayerQuery(
             population="orders",
@@ -1455,27 +1452,22 @@ class TestDev1753GreatestLeastIgnoreNulls:
         ))
         return {int(r["orders.id"]): r["g"] for r in result.data}
 
-    async def test_greatest_ignores_null(self, dev1753_env) -> None:
-        got = await self._values(dev1753_env, "greatest(max(orders.amount), max(orders.disc))")
-        # id 1/3: the non-null operand wins; id 4: both NULL -> NULL.
-        assert got[1] == pytest.approx(10.0)
+    async def test_greatest_is_null_on_a_null_argument(self, nullable_disc_env) -> None:
+        got = await self._values(nullable_disc_env, "greatest(max(orders.amount), max(orders.disc))")
         assert got[2] == pytest.approx(20.0)
-        assert got[3] == pytest.approx(30.0)
-        assert got[4] is None
+        assert [got[i] for i in (1, 3, 4)] == [None, None, None]
 
-    async def test_least_ignores_null(self, dev1753_env) -> None:
-        got = await self._values(dev1753_env, "least(max(orders.amount), max(orders.disc))")
-        assert got[1] == pytest.approx(10.0)
+    async def test_least_is_null_on_a_null_argument(self, nullable_disc_env) -> None:
+        got = await self._values(nullable_disc_env, "least(max(orders.amount), max(orders.disc))")
         assert got[2] == pytest.approx(5.0)
-        assert got[3] == pytest.approx(30.0)
-        assert got[4] is None
+        assert [got[i] for i in (1, 3, 4)] == [None, None, None]
 
-    async def test_trunc_executes(self, dev1753_env) -> None:
+    async def test_trunc_executes(self, nullable_disc_env) -> None:
         """DuckDB ``TRUNC`` toward zero on a live server."""
-        result = await dev1753_env.execute(query=SlayerQuery(
+        result = await nullable_disc_env.execute(query=SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="count(orders.*)", alias="n")],
-            filter=["trunc(orders.amount) == 10"],
+            filters=["trunc(orders.amount) == 10"],
         ))
         assert result.data[0]["n"] == 1
         assert "TRUNC(" in (result.sql or ""), result.sql

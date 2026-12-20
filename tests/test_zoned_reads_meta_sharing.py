@@ -20,7 +20,7 @@ N_COLUMNS = 10
 @pytest.fixture
 def dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="events", sql_table="events", data_source="ds",
+        name="events", source="events", data_source="ds",
         fields=[DatasetField(name=f"c{i}", datatype=DataType.DATETIME) for i in range(N_COLUMNS)],
     )
 

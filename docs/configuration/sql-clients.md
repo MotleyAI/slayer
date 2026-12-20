@@ -31,6 +31,8 @@ A client implements `slayer.database.client.SqlClient`. Every method is `async` 
 | `aclose()` | `None` | Release resources bound to the current event loop; the client stays usable. |
 | `close()` | `None` | Release everything; idempotent. |
 
+A client may also implement `describe_measure_relation(relation)` (the `MeasureCatalogClient` protocol): the columns of a measure relation (a BigQuery `GRAPH_EXPAND` source) as the engine's catalog describes them, as `MeasureRelationColumn(name, datatype, is_measure)`. SLayer calls it only for such a source; a client without it, or one that raises, fails that query with `MeasureCatalogError`, and a save skips the check.
+
 A client's type probe is `get_result_column_types(sql)`; SLayer no longer calls the 1.6.0 `get_column_types(sql)`.
 
 A client serves `explain(statements)` itself; a `DelegatingSqlClient` subclass that overrides `execute` but not `explain` has its EXPLAIN served by the wrapped client.
@@ -100,6 +102,7 @@ engine = SlayerQueryEngine(storage=YAMLStorage(base_dir="./slayer_data"), client
 
 The wrapped client's own work (its catalog queries) never routes through
 your overrides. Metadata still needs the database credentials: without them, queries keep working
+(bar those reading a measure relation, whose catalog read `describe_measure_relation` the gateway must then serve)
 but schema-drift checks refuse, session-policy queries are refused, and ingestion, legacy dataset
 upgrades and the MCP `describe_datasource` tool fail.
 
@@ -108,6 +111,10 @@ upgrades and the MCP `describe_datasource` tool fail.
 To run with no direct database credentials at all, implement every member of the contract against
 your gateway (extend nothing, or extend `DelegatingSqlClient` and override everything). SLayer then
 opens no connection of its own for that datasource.
+
+On BigQuery, a gateway whose `execute` runs a statement itself, in either form, must run each statement reading
+`GRAPH_EXPAND` with cached results disabled (`use_query_cache=False`): `execute` receives only the SQL text, and a
+cached result can miss a change to the graph.
 
 ## Passing the factory
 

@@ -85,12 +85,12 @@ def _cases() -> dict:
         ),
         "lift/filter_partitioned": q(
             dimensions=["orders.region", "orders.city"],
-            filter=["sum(orders.amount, partition_by=orders.region) > 50"],
+            filters=["sum(orders.amount, partition_by=orders.region) > 50"],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")],
         ),
         "lift/filter_conjunct_split": q(
             dimensions=["orders.region", "orders.city"],
-            filter=["sum(orders.amount, partition_by=orders.region) > 50 and orders.city != 'CityB'"],
+            filters=["sum(orders.amount, partition_by=orders.region) > 50 and orders.city != 'CityB'"],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")],
         ),
         "lift/coexist_row_combined": q(
@@ -187,7 +187,7 @@ def _cases() -> dict:
         ),
         "lift/filter_mixed_grain_or": q(
             dimensions=["orders.region", "orders.city"],
-            filter=["sum(orders.amount, partition_by=orders.region) > 50 or orders.status == 'ok'"],
+            filters=["sum(orders.amount, partition_by=orders.region) > 50 or orders.status == 'ok'"],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")],
         ),
         "lift/nested_attach": q(

@@ -29,8 +29,8 @@ from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.storage.sqlite_conn import transaction
 
 from tests._engine_helpers import _engine_generate, seeded_exec_engine
-
-TIER1 = ["postgres", "sqlite", "duckdb", "mysql", "clickhouse", "tsql", "snowflake", "bigquery"]
+from tests._ossie_gate import TIER1 as TIER1  # re-exported: the one Tier-1 list
+from tests._ossie_gate import sqlglot_name
 OUTER_ALIAS = "_outer"
 
 ORDERS_ROWS = [
@@ -47,16 +47,16 @@ CUMSUM_BY_MONTH = {"2024-01": 30.0, "2024-02": 100.0, "2024-03": 210.0, "2024-04
 
 def orders_dataset(*, filters: Optional[list[str]] = None) -> SlayerDataset:
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source="test",
+        name="orders", source="orders", data_source="test",
         default_time_dimension="created_at", filters=filters or [],
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
             DatasetField(name="region", expression="region", datatype=DataType.STRING),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             DatasetField(name="qty", expression="qty", datatype=DataType.FLOAT),
             DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -81,7 +81,7 @@ MODE_A_OR = "status = 'a' OR status = 'b'"
 
 def where_having_query() -> SlayerQuery:
     """Same-phase WHERE / HAVING conjuncts, two of them ORs."""
-    return q(dimensions=["orders.region"], metrics=["sum(orders.amount)"], filter=[
+    return q(dimensions=["orders.region"], metrics=["sum(orders.amount)"], filters=[
         "orders.amount > 15",
         "orders.region == 'US' or orders.region == 'EU'",
         "sum(orders.amount) > 55 or count(orders.amount) > 2",
@@ -136,7 +136,7 @@ def month_key(value) -> str:
 # Statement-shape helpers.
 # --------------------------------------------------------------------------- #
 def parse(sql: str, dialect: str) -> exp.Select:
-    tree = sqlglot.parse_one(sql, dialect=dialect)
+    tree = sqlglot.parse_one(sql, dialect=sqlglot_name(dialect))
     assert isinstance(tree, exp.Select), sql
     return tree
 
@@ -187,7 +187,7 @@ def post_filter_where(sql: str, dialect: str = "postgres") -> str:
     assert from_name(final) == names[-1], sql
     where = where_of(final)
     assert where is not None, f"no post-phase WHERE on the chain's final select:\n{sql}"
-    return where.sql(dialect=dialect)
+    return where.sql(dialect=sqlglot_name(dialect))
 
 
 def outer_order(sql: str, dialect: str) -> list[tuple[str, str, bool]]:

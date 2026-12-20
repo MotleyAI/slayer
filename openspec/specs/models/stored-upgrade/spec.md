@@ -906,7 +906,7 @@ Loading a stored document that the upgrade would change SHALL emit one structure
 
 ### Requirement: slayer storage upgrade persists the current format
 
-`slayer storage upgrade` SHALL bring every stored document that needs it to the current format, through the same upgrade a load applies. The documents are datasets, semantic-model documents, saved queries, memories and datasources, optionally limited by `--data-source`. Each changed document SHALL be written with its upgraded content and without the semantic checks of a client save, so a legacy document that loads (for instance one holding a cycle or a fanning reference) is upgraded rather than refused. A document SHALL be written only if its stored form is unchanged since the upgrade read it. Otherwise it SHALL be reported as a conflict and left as it is. Documents SHALL be written in no particular order, and no document SHALL be held back because another was refused, conflicted or unreadable. `--dry-run` SHALL print, per document, the difference the upgrade would make and SHALL write no document; opening the store still performs its one-time layout moves.
+`slayer storage upgrade` SHALL bring every stored document that needs it to the current format, through the same upgrade a load applies. The documents are datasets, semantic-model documents, ontology documents, saved queries, memories and datasources, optionally limited by `--data-source`. Each changed document SHALL be written with its upgraded content and without the semantic checks of a client save, so a legacy document that loads (for instance one holding a cycle or a fanning reference) is upgraded rather than refused. A document SHALL be written only if its stored form is unchanged since the upgrade read it. Otherwise it SHALL be reported as a conflict and left as it is. Documents SHALL be written in no particular order, and no document SHALL be held back because another was refused, conflicted or unreadable. `--dry-run` SHALL print, per document, the difference the upgrade would make and SHALL write no document; opening the store still performs its one-time layout moves.
 
 A document the upgrade cannot complete SHALL be reported with its identity and the reason, and SHALL be left untouched, while every other document is upgraded. The command SHALL then exit 1. Such documents include:
 - one that fails to load, including a memory file that is not UTF-8 text;
@@ -950,6 +950,10 @@ A document the upgrade cannot complete SHALL be reported with its identity and t
 #### Scenario: A refused dependent holds its datasource's rename
 - **WHEN** a datasource defines the granularity `left`, one dependent dataset upgrades and another conflicts
 - **THEN** the datasource is not held back: it is stored with `left_granularity` and `renamed_from: left`, which keeps the rename for the conflicted dataset; the command exits 1, the conflicted dataset still loads with `left_granularity`, and a later run that can complete it leaves one consistent store
+
+#### Scenario: A concurrent edit of an old-shape ontology is not overwritten
+- **WHEN** an ontology stored in the shape before Ossie 0.3.0 is changed after the upgrade read it and before it would write it
+- **THEN** the upgrade reports a conflict for it, leaves the newer text in place and exits 1
 
 ### Requirement: Documents SLayer does not own upgrade without a store
 
@@ -1022,7 +1026,7 @@ On load, a stored dataset below schema version 31 whose datasource is BigQuery S
 - **THEN** the field stays `DateTime`
 
 ### Requirement: Standalone datasets stored by 2.0 upgrade into the stored format
-A load SHALL read each 2.0 standalone dataset (YAML `models/<data_source>/<name>.yaml`, SQLite `models` rows) through the existing upgrade, and present it as a dataset of its datasource model (`models/stored-format`), with the upgrade warning of "A load warns when a document needs upgrading" and without writing. `slayer storage upgrade` SHALL, per datasource, write each such dataset as a dataset document and write the datasource model listing them, then delete the legacy files or rows. A 2.0 document already named like its datasource SHALL become the datasource model and gain, at the end of its `datasets`, one reference entry per dataset it adopts; its existing entries SHALL keep their positions. On the way, a dataset's `meta` entries `osi_ai_context`, `osi_nonportable_extensions`, `osi_is_time` and `osi_unique_keys` SHALL become its core `ai_context`, `nonportable_extensions`, `dimension.is_time` and `unique_keys`, and its `sql_table` SHALL become a `source` spelled per `models/table-names`. The upgrade of a datasource SHALL run under the datasource's write serialisation and SHALL compare every participating legacy file or row and model document with what it read; on any difference it SHALL leave the datasource's legacy form intact and report a conflict. An interrupted upgrade SHALL converge when run again. A dataset the upgrade refuses SHALL stay in its legacy form while the other datasets of its datasource are upgraded. A save of a legacy standalone dataset SHALL store it in the final form and remove its legacy file or row. A store holding both forms SHALL read correctly. Backends that do not implement the semantic-model hooks, and the public entry point of "Documents SLayer does not own upgrade without a store", SHALL keep the 2.0 dataset form.
+A load SHALL read each 2.0 standalone dataset (YAML `models/<data_source>/<name>.yaml`, SQLite `models` rows) through the existing upgrade, and present it as a dataset of its datasource model (`models/stored-format`), with the upgrade warning of "A load warns when a document needs upgrading" and without writing. `slayer storage upgrade` SHALL, per datasource, write each such dataset as a dataset document and write the datasource model listing them, then delete the legacy files or rows. A 2.0 document already named like its datasource SHALL become the datasource model and gain, at the end of its `datasets`, one entry per dataset it adopts, inline when the document is flat and a reference when it is split; its existing entries SHALL keep their positions. On the way, a dataset's `meta` entries `osi_ai_context`, `osi_nonportable_extensions`, `osi_is_time` and `osi_unique_keys` SHALL become its core `ai_context`, `nonportable_extensions`, `dimension.is_time` and `unique_keys`, and its `sql_table` SHALL become a `source` spelled per `models/table-names`. The upgrade of a datasource SHALL run under the datasource's write serialisation and SHALL compare every participating legacy file or row and model document with what it read; on any difference it SHALL leave the datasource's legacy form intact and report a conflict. An interrupted upgrade SHALL converge when run again. A dataset the upgrade refuses SHALL stay in its legacy form while the other datasets of its datasource are upgraded. A save of a legacy standalone dataset SHALL store it in the final form and remove its legacy file or row. A store holding both forms SHALL read correctly. Backends that do not implement the semantic-model hooks, and the public entry point of "Documents SLayer does not own upgrade without a store", SHALL keep the 2.0 dataset form.
 
 #### Scenario: A 2.0 store upgrades
 - **WHEN** `slayer storage upgrade` runs on a 2.0 YAML store whose datasource `shop` holds standalone datasets `orders` (`sql_table: public.Orders` on Postgres, a composite primary key, `meta.osi_ai_context`) and `customers`, with a many-to-one relationship between them
@@ -1038,14 +1042,14 @@ A load SHALL read each 2.0 standalone dataset (YAML `models/<data_source>/<name>
 
 #### Scenario: A same-named document is adopted
 - **WHEN** a 2.0 store holds the document `shop` in `semantic_models/shop/` and standalone dataset `returns` of datasource `shop`
-- **THEN** the upgrade appends the entry `{name: returns, iri: returns.dataset.yaml}` to `datasets` of document `shop` and changes nothing else of its text
+- **THEN** the upgrade appends the dataset `returns` inline to `datasets` of the flat document `shop` and changes nothing else of its text
 
 #### Scenario: A concurrent edit is not overwritten
 - **WHEN** a legacy standalone dataset is changed after the upgrade read it and before the upgrade wrote its datasource
 - **THEN** the datasource's legacy form is intact, the upgrade reports a conflict and exits 1, and a later run upgrades it
 
 ### Requirement: Stored documents in an earlier form SLayer wrote upgrade
-A stored semantic-model document, dataset document or `SLAYER` payload in an earlier form SLayer wrote that changes how its Ossie core content reads SHALL load: it SHALL be upgraded in memory on every load, the load SHALL warn per "A load warns when a document needs upgrading", and `slayer storage upgrade` SHALL store it in the current form, each part the upgrade does not change kept as written. An ordinary save SHALL store the current form of only the entities it edits. The forms SHALL be exactly these, each read as its requirement specifies: an expression's `dialects` key ("Stored dialects keys are renamed") and a version 1–3 relationship entry ("Released relationship entries upgrade to the core cardinality"). Because Ossie's own `version` did not change with these forms, a form SHALL be recognised by its content. A `SLAYER` payload's structural version steps (the version-1 vocabulary, a version-1 or -2 field `sql`, a version-3 payload without `source_kind`) SHALL stay governed by its version (`models/stored-format` › Each Ossie construct is stored as Ossie defines it) and read silently; the two listed forms warn wherever they appear, inside an older payload included. Any other key Ossie does not define SHALL refuse the document per `models/semantic-model-documents` › Only Ossie's current document shape is accepted natively.
+A stored semantic-model document, dataset document, ontology document or `SLAYER` payload in an earlier form SLayer wrote that changes how its Ossie core content reads SHALL load: it SHALL be upgraded in memory on every load, the load SHALL warn per "A load warns when a document needs upgrading", and `slayer storage upgrade` SHALL store it in the current form, each part the upgrade does not change kept as written. An ordinary save SHALL store the current form of only the entities it edits. The forms SHALL be exactly these, each read as its requirement specifies: an expression's `dialects` key ("Stored dialects keys are renamed"), a version 1–3 relationship entry ("Released relationship entries upgrade to the core cardinality") and an ontology document in the shape before Ossie 0.3.0 (`ontologies/ontology-documents` › The ontology shape before Ossie 0.3.0 is refused as input and upgraded when stored). Because Ossie's own `version` did not change with these forms, a form SHALL be recognised by its content. A `SLAYER` payload's structural version steps (the version-1 vocabulary, a version-1 or -2 field `sql`, a version-3 payload without `source_kind`) SHALL stay governed by its version (`models/stored-format` › Each Ossie construct is stored as Ossie defines it) and read silently; the listed forms warn wherever they appear, inside an older payload included. A document's `ARRAY_AGG(DISTINCT x)` is no content-recognised form: it SHALL upgrade by its datasource's stored version, per "Stored ARRAY_AGG(DISTINCT) keeps collect's meaning". Any other key Ossie does not define SHALL refuse the document per `models/semantic-model-documents` › Only Ossie's current document shape is accepted natively.
 
 #### Scenario: Only listed forms upgrade
 - **WHEN** a stored document holds a field expression with the key `dialects` and another stored document holds a model document key `dataset_refs`
@@ -1054,6 +1058,10 @@ A stored semantic-model document, dataset document or `SLAYER` payload in an ear
 #### Scenario: The upgrade keeps the rest of the text
 - **WHEN** `slayer storage upgrade` runs on a store whose split model's dataset document holds a field with `dialects`
 - **THEN** that dataset document holds `nonportable_dialects` and every other byte of every stored file is unchanged
+
+#### Scenario: A stored old-shape ontology upgrades
+- **WHEN** `slayer storage upgrade` runs on a store holding ontology `Flights` in the shape before Ossie 0.3.0, written with comments and quoted names
+- **THEN** its stored text holds `concepts` and each concept's `name`, every other byte is unchanged, and the next load warns nothing
 
 ### Requirement: Stored dialects keys are renamed
 On load, an expression stored with the key `dialects` SHALL be read with `nonportable_dialects`, entries unchanged, without a `FutureWarning`: in a stored dataset, in a stored semantic-model document's core content, and in a `SLAYER` payload. A semantic-model document is included although the key is Ossie core content, because released SLayer versions wrote it. The rename SHALL count as a change the upgrade makes, so the load warns per "A load warns when a document needs upgrading" and `slayer storage upgrade` stores the new key. A stored expression carrying both keys SHALL make its document unloadable, naming both.
@@ -1086,7 +1094,7 @@ A relationship `SLAYER` entry written before this change SHALL be matched agains
 
 #### Scenario: A released one-to-one entry
 - **WHEN** a document stored by 2.1 holds `orders_to_invoices` (`from: orders`, `to: invoices`) with a `SLAYER` entry declaring it `one_to_one` on `orders`
-- **THEN** it loads as a one-to-one relationship of `orders` with no load warning about the entry, one upgrade warning names the document, and under `ossie-l3` `invoices` reaches `orders` as well as `orders` reaches `invoices`
+- **THEN** it loads as a one-to-one relationship of `orders` with no load warning about the entry, one upgrade warning names the document, and under `ossie` `invoices` reaches `orders` as well as `orders` reaches `invoices`
 
 #### Scenario: A released flipped one-to-many entry
 - **WHEN** a document stored by 2.1 holds a relationship `from: orders`, `to: customers` whose `SLAYER` entry declares it `one_to_many` on `customers`
@@ -1103,3 +1111,95 @@ A relationship `SLAYER` entry written before this change SHALL be matched agains
 #### Scenario: An unrelated save keeps the stored text
 - **WHEN** `edit_dataset` changes the description of another dataset of the document holding the released one-to-one entry
 - **THEN** the saved text differs from the original only in that description
+
+### Requirement: A stored query's filter upgrades to filters
+On load, a stored query written before this version — a saved query, every stage of a stored multi-stage query, a query in a dataset's `source_queries` and a query in a memory — whose row filters are spelled `filter` SHALL read them as `filters`, the conditions and their shape unchanged, with no deprecation warning, and SHALL be persisted with `filters` as every other migrated document of its kind is. A stored document written in this version SHALL save back byte for byte.
+
+#### Scenario: A saved query written with filter loads
+- **WHEN** a store holds a saved query written before this version with `filter: ["status = 'paid'"]`, and a query-backed dataset whose `source_queries` stage has `filter: "amount > 0"`
+- **THEN** both load with `filters` holding the same conditions in the same shape, no `FutureWarning` is emitted, and their queries return the rows they returned before
+
+#### Scenario: A current stored query round-trips
+- **WHEN** a saved query written in this version with `filters: ["status = 'paid'"]` is loaded and saved unchanged
+- **THEN** its stored text is unchanged
+
+### Requirement: Labels a datasource stored before this release keep displaying
+A datasource whose config was stored before this release (config `version` below 5) SHALL have each field of its stored documents that carries a `label` and no `display_name` read with that `label` copied into `display_name`, the `label` kept; a load SHALL NOT write it. `slayer storage upgrade`, and the first write to the datasource's documents after this release (an import included), SHALL persist the copy for every document of the datasource and set its config `version` to 5, in one write under `models/stored-format` › Writes to a datasource's documents are serialised and recoverable. The copy SHALL run once per datasource: a datasource whose config is at version 5 SHALL read every `label` as Ossie's categorization only (`models/semantic-model-documents` › Datasets decompose into native datasets exposing exactly their declared fields). A 1.x or 2.0 standalone dataset upgraded into the stored format SHALL store its label as `display_name` only.
+
+#### Scenario: A 2.3 document keeps its display labels
+- **WHEN** a store written by 2.3 holds datasource `shop`, whose document `sales` declares field `amount` with `label: Sales Amount` and no `display_name`, and it is opened
+- **THEN** `amount` displays as `Sales Amount`, and the stored text of `sales` is unchanged
+
+#### Scenario: Persisting the copy
+- **WHEN** `slayer storage upgrade` runs on that store, and the store is opened again
+- **THEN** field `amount` carries both `label: Sales Amount` and `display_name: Sales Amount`, the config of `shop` is at version 5, no upgrade warning is emitted, and a second `slayer storage upgrade` changes nothing
+
+#### Scenario: A document imported later is not copied
+- **WHEN** after the upgrade a document whose field `qty` carries only `label: Inventory` is imported into `shop`
+- **THEN** `qty` has no display label, and its stored text is unchanged
+
+#### Scenario: The first write after the release persists the copy
+- **WHEN** a document is imported into the not yet upgraded datasource `shop`
+- **THEN** `sales` is stored with `amount`'s `display_name` copied, the imported document is stored as written, and the config of `shop` is at version 5
+
+#### Scenario: A released standalone dataset
+- **WHEN** a 2.0 standalone dataset with column label `Order Total` is upgraded into the stored format
+- **THEN** its stored field carries `display_name: Order Total` and no `label`
+
+### Requirement: Every released store upgrades into a quiet store that a save leaves unchanged
+A committed store written by each of SLayer 0.10.2, 1.8.2, 1.10.0, 2.0.0, 2.1.0, 2.2.0 and 2.3.0 itself, in YAML and in SQLite, SHALL be upgraded whole by `slayer storage upgrade`. The 2.1.0, 2.2.0 and 2.3.0 stores SHALL each hold an ontology and a mapping document, the releases that store them. For each store:
+- the upgrade SHALL exit 0, except that the 2.1.0 store exits 1 reporting only its document holding `::`, which stays unloadable per "Stored documents in an earlier form SLayer wrote upgrade";
+- a load afterwards SHALL emit no upgrade warning, and every mapping SHALL resolve;
+- saving every dataset, model, ontology and mapping unchanged SHALL leave every stored file and row byte-identical, SLayer's own files included;
+- a second upgrade SHALL change no byte;
+- every resolved model, ontology and mapping document SHALL pass upstream's validator;
+- every query recorded from the release SHALL return the release's rows.
+
+#### Scenario: A released store upgrades and stays put
+- **WHEN** `slayer storage upgrade` runs on the committed 2.3.0 store, the store is reloaded, and every entity is saved unchanged
+- **THEN** the upgrade exits 0, the reload warns nothing, the ontology and its mapping resolve, every file and row is byte-identical to the upgraded store, and every recorded query returns 2.3.0's rows
+
+#### Scenario: The 2.1.0 store reports only its tightened document
+- **WHEN** `slayer storage upgrade` runs on the committed 2.1.0 store
+- **THEN** it exits 1 reporting only the document holding `amount::int`, every other document is upgraded, and the reload warns nothing
+
+### Requirement: Stored ARRAY_AGG(DISTINCT) keeps collect's meaning
+
+Every `ARRAY_AGG(DISTINCT x)` (the callee and `DISTINCT` in any letter case) in text stored before `ARRAY_AGG` took SQL's meaning SHALL keep the meaning it had: `collect(x)`. This SHALL hold at every nesting depth and in every place stored Mode B text lives:
+- a stored dataset's fields, metrics and filters, and the stages of its `source_queries`;
+- a saved query, all its stages included;
+- a memory's queries.
+
+A custom aggregation's formula is SQL the database runs as written; it SHALL NOT be rewritten.
+
+These SHALL be upgraded by their own version (the `SlayerModel`, `SlayerQuery` and `Memory` versions this change introduces), rewriting the text in place to `collect(x)`.
+
+A stored semantic-model or dataset document SHALL be upgraded when its datasource was stored at a datasource version below the one this change introduces:
+- Text an entity's `SLAYER` entry already holds SHALL be rewritten in place to `collect(x)`.
+- An Ossie core expression holding it — a field's or a metric's `sql`, an `OSSIE_SQL_2026` entry or an `ANSI_SQL` entry, on a dataset field, a dataset metric or a model-scoped metric — SHALL keep its text byte for byte. SLayer's reading SHALL be held instead in that entity's `SLAYER` entry, as SLayer's own definition fingerprinted against the core expression, so a later change to the core text by another tool drops it.
+
+The upgrade SHALL apply in memory on every load and warn per "A load warns when a document needs upgrading". `slayer storage upgrade`, and the first write to the datasource's documents (an import included), SHALL persist it for every document of the datasource and stamp the datasource's version, in one write under `models/stored-format` › Writes to a datasource's documents are serialised and recoverable; no other write, a datasource config save included, SHALL stamp that version. After it, a reload SHALL warn nothing, and saving every entity unchanged SHALL store every file byte for byte as before. Fresh input SHALL keep SQL's meaning: a query, a save, variable-bound text, and every `slayer import-osi` import or re-import, which carries no earlier override.
+
+#### Scenario: A stored dataset metric keeps its value
+- **WHEN** a DuckDB dataset stored by 2.3.0 has the metric `statuses` with expression `array_agg(distinct status)` over the statuses `paid`, `paid`, NULL and `open`
+- **THEN** a query reading it returns `['open', 'paid']`, loading it warns naming the dataset, and after `slayer storage upgrade` its stored expression is `collect(status)`
+
+#### Scenario: A nested stage and a memory keep their values
+- **WHEN** a saved query stored by 2.3.0 has a second stage measuring `ARRAY_AGG(DISTINCT status)`, and a memory stored by 2.3.0 holds the same query
+- **THEN** both return `['open', 'paid']` before and after `slayer storage upgrade`, which stores each with `collect(status)`
+
+#### Scenario: A stored document keeps its core text
+- **WHEN** a DuckDB datasource stored by 2.3.0 holds a document whose dataset metric `statuses` and model-scoped metric `all_statuses` have the portable `sql` `ARRAY_AGG(DISTINCT status)` and `ARRAY_AGG(DISTINCT orders.status)`
+- **THEN** both return `['open', 'paid']` before and after `slayer storage upgrade`; afterwards each core `sql` is unchanged byte for byte, each entity's `SLAYER` entry holds `collect`, and a reload emits no upgrade warning
+
+#### Scenario: A quiet, byte-stable upgraded store
+- **WHEN** a store upgraded by `slayer storage upgrade` is loaded and every entity is saved unchanged
+- **THEN** no upgrade warning is emitted and every stored file is byte for byte as before
+
+#### Scenario: A re-import takes SQL's meaning
+- **WHEN** the same document is imported again with `slayer import-osi` after the upgrade
+- **THEN** `statuses` returns a list holding `'open'`, `'paid'` and one NULL, and the document holds no `collect` override
+
+#### Scenario: A core text edited elsewhere drops the override
+- **WHEN** after the upgrade another tool changes the core `sql` of `statuses` to `ARRAY_AGG(DISTINCT region)`
+- **THEN** a query reading `statuses` takes SQL's meaning of the new text

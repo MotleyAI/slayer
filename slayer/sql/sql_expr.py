@@ -36,7 +36,7 @@ from sqlglot import exp
 
 from slayer.core.enums import DataType
 from slayer.sql.dialects import get_dialect
-from slayer.sql.dialects.base import cast_target, cast_type_of
+from slayer.sql.dialects.base import SqlDialect, cast_target, cast_type_of
 from slayer.sql.dialects.sqlite import rewrite_sqlite_json_extract
 from slayer.sql.render.parse import rewrite_log_aliases
 from slayer.sql.window_detect import has_window_function as _has_window_function
@@ -50,17 +50,17 @@ __all__ = [
 def _parse_inner(text: str, *, dialect: Optional[str]) -> exp.Expression:
     """Parse ``text`` as a scalar expression / predicate.
 
-    Wraps as ``SELECT (<text>) AS _`` before parsing so dialect-specific
+    Wraps as ``SELECT (<text>)`` before parsing so dialect-specific
     keyword conflicts (notably ``REPLACE`` on SQLite / MySQL, which
     sqlglot otherwise falls back to a ``Command`` node) resolve to
     function calls. The wrapper paren is stripped on extraction.
 
     Mirrors the precedent in ``slayer/sql/generator.py`` which uses
-    ``SELECT 1 WHERE ...`` for predicate parsing; the ``SELECT (...) AS _``
+    ``SELECT 1 WHERE ...`` for predicate parsing; the ``SELECT (...)``
     form handles both predicates and expressions uniformly.
     """
     try:
-        select = sqlglot.parse_one(f"SELECT ({text}) AS __slayer_inner__", dialect=dialect)
+        select = sqlglot.parse_one(f"SELECT ({text})", dialect=dialect)
     except Exception as e:
         raise ValueError(f"Invalid Mode-A SQL expression {text!r}: {e}")
     expressions = select.args.get("expressions") or []
@@ -117,14 +117,14 @@ def has_window_function(text: str) -> bool:
     return _has_window_function(text)
 
 
-def build_cast_type(type_text: str, *, dialect: str) -> exp.DataType:
+def build_cast_type(type_text: str, *, dialect: SqlDialect) -> exp.DataType:
     """The author's cast type as ``dialect``'s ``DataType``; ``ValueError`` when it cannot express it."""
-    return cast_target(type_text, dialect=get_dialect(dialect))
+    return cast_target(type_text, dialect=dialect)
 
 
-def cast_slayer_type(type_text: str, *, dialect: str) -> tuple[DataType, Optional[DataType]]:
+def cast_slayer_type(type_text: str, *, dialect: SqlDialect) -> tuple[DataType, Optional[DataType]]:
     """SLayer's type of a cast to ``type_text`` on ``dialect``, with its elements' for an array."""
-    return cast_type_of(type_text, dialect=get_dialect(dialect))
+    return cast_type_of(type_text, dialect=dialect)
 
 
 def native_json_type(db_type: str, *, dialect: str) -> Optional[str]:

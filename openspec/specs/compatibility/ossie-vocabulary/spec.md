@@ -7,11 +7,15 @@ SLayer's names in Ossie's vocabulary (dataset, field, metric, relationship, expr
 
 ### Requirement: Datasets are written in Ossie's vocabulary
 
-A dataset SHALL hold its fields under `fields`, its metrics under `metrics` and its relationships under `relationships`. A field and a metric SHALL carry their type under `datatype`, a field, a metric and a custom aggregation their definition under `expression`, and a relationship its target dataset under `to` and its keys under `from_columns` and `to_columns`. A dataset's `filters`, `aggregations`, `sql`, `sql_table` and `source_queries` SHALL keep their names; a field's `sql` is a deprecated spelling of its `expression` (`models/field-expressions` › A field's sql converts to its expression).
+A dataset SHALL hold its fields under `fields`, its metrics under `metrics` and its relationships under `relationships`. A field and a metric SHALL carry their type under `datatype`, a field, a metric and a custom aggregation their definition under `expression`, and a relationship its target dataset under `to` and its keys under `from_columns` and `to_columns`. A table-backed or SQL-backed dataset SHALL carry its table or query under `source`, its primary key under the dataset's `primary_key` (a list of field names) and its unique keys under the dataset's `unique_keys` (a list of such lists); a dataset, a field, a metric and a relationship SHALL carry Ossie's `ai_context` and other vendors' `nonportable_extensions` under those names. A dataset SHALL carry exactly one of `source` and `source_queries`. A dataset's `filters`, `aggregations`, `source_queries` and `meta` SHALL keep their names; a dataset's `sql_table` and `sql`, a field's `primary_key` and `unique`, and the `osi_ai_context`, `osi_nonportable_extensions` and `osi_unique_keys` entries of `meta` are deprecated spellings ("Pre-Ossie dataset keys convert with a deprecation"); a field's `sql` is a deprecated spelling of its `expression` (`models/field-expressions` › A field's sql converts to its expression).
 
 #### Scenario: A dataset is dumped
 - **WHEN** a dataset with a field, a metric, a custom aggregation and a relationship is serialized
 - **THEN** it carries `fields`, `metrics`, `relationships`, `datatype`, `expression` (on the field and on the metric), `to`, `from_columns` and `to_columns`, and none of `columns`, `measures`, `joins`, `type`, `formula`, `target_model`, `join_pairs` or a field-level `sql`
+
+#### Scenario: A dataset is dumped with Ossie's keys
+- **WHEN** a table-backed dataset with a two-field primary key, a one-field and a two-field unique key, `ai_context` on itself and on a field, and a `SNOWFLAKE` entry in a metric's `nonportable_extensions` is serialized by `model_dump`, REST `GET /datasets/{name}`, CLI `datasets show` and `inspect` in JSON
+- **THEN** each carries `source`, the dataset's `primary_key` and `unique_keys`, `ai_context` and `nonportable_extensions`, and none of `sql_table`, a dataset-level `sql`, a field-level `primary_key` or `unique`, or an `osi_*` key in any `meta`
 
 #### Scenario: Kept keys are unchanged
 - **WHEN** a dataset with row filters is serialized
@@ -19,14 +23,14 @@ A dataset SHALL hold its fields under `fields`, its metrics under `metrics` and 
 
 ### Requirement: Queries are written in Ossie's vocabulary
 
-A query SHALL name its population `population`, its metrics `metrics` and its row filters `filter`. A query's metric entry SHALL be a string or carry `metric` and an optional `alias`, a dimension entry SHALL be a string or carry `field` and an optional `alias`, a time dimension SHALL name what it reads `field` and its result `alias`, an order item SHALL name what it sorts by `field`, and a query extension SHALL name its target `dataset` and carry `metrics` and `relationships`. This SHALL hold for a query, every stage of a multi-stage query, a nested query, a refinement and a REST query request.
+A query SHALL name its population `population`, its metrics `metrics` and its row filters `filters`. A query's metric entry SHALL be a string or carry `metric` and an optional `alias`, a dimension entry SHALL be a string or carry `field` and an optional `alias`, a time dimension SHALL name what it reads `field` and its result `alias`, an order item SHALL name what it sorts by `field`, and a query extension SHALL name its target `dataset` and carry `metrics` and `relationships`. This SHALL hold for a query, every stage of a multi-stage query, a nested query, a refinement and a REST query request.
 
 #### Scenario: A query is dumped
 - **WHEN** a two-stage query with a population, an aliased metric entry, an aliased dimension entry, a filter, an aliased time dimension, an order item and an extension is serialized
-- **THEN** every stage carries `population`, `metrics` with `metric` and `alias`, `dimensions` with `field` and `alias`, `filter`, the time dimension's `field` and `alias`, the order item's `field` as text, and the extension's `dataset`, `metrics` and `relationships`, and none of `source_model`, `measures`, `filters`, `formula`, `expression`, `name`, `model`, `dimension`, `column`, `source_name` or `joins` outside a dataset metric definition
+- **THEN** every stage carries `population`, `metrics` with `metric` and `alias`, `dimensions` with `field` and `alias`, `filters`, the time dimension's `field` and `alias`, the order item's `field` as text, and the extension's `dataset`, `metrics` and `relationships`, and none of `source_model`, `measures`, `filter`, `formula`, `expression`, `name`, `model`, `dimension`, `column`, `source_name` or `joins` outside a dataset metric definition
 
 #### Scenario: A refinement uses the new keys
-- **WHEN** a saved query is run by name with a refinement carrying `metrics` entries with `metric` and `alias`, and `filter`
+- **WHEN** a saved query is run by name with a refinement carrying `metrics` entries with `metric` and `alias`, and `filters`
 - **THEN** the refinement is applied as before this change
 
 ### Requirement: The rename changes no result
@@ -71,7 +75,7 @@ A document is stored when it carries a `version` key or is nested in a stored do
 
 #### Scenario: A memory's query migrates
 - **WHEN** a stored memory holds a query with `filters`, a metric entry `{"formula": …, "name": …}` and a dimension entry `{"name": …, "model": …}`
-- **THEN** the query loads with `filter`, a metric entry `{"metric": …, "alias": …}` and a dimension entry `{"field": …}`, and no `FutureWarning` is emitted
+- **THEN** the query loads with `filters`, a metric entry `{"metric": …, "alias": …}` and a dimension entry `{"field": …}`, and no `FutureWarning` is emitted
 
 #### Scenario: Stored embedding kinds are renamed in place
 - **WHEN** a YAML and a SQLite store whose embeddings hold rows of kinds `model`, `column` and `measure` are opened, closed and opened again
@@ -185,7 +189,7 @@ A storage backend subclass that overrides the pre-2.0 method names SHALL keep wo
 
 ### Requirement: Surfaces follow the vocabulary
 
-The MCP server SHALL register the tools `datasets_summary`, `create_dataset`, `edit_dataset`, `delete_dataset`, `validate_datasets`, `recommend_population` and `ingest_datasource`, and SHALL NOT register their pre-2.0 names. Inside every tool, a pre-2.0 argument name (`model_name`, `model`, `columns`, `measures`, `joins`, `source_model`), a pre-2.0 `inspect` kind or section, and a pre-2.0 help reference (`memory:help.models`, `memory:help.joins`) SHALL convert with a `deprecated_input` warning. The REST API SHALL serve its dataset routes under `/datasets`, and the CLI SHALL offer `datasets`, `validate-datasets`, `recommend-population`, `ingest` and the flags `--dataset`, `--datasets` and `--include-hidden-datasets`. Until 3.0 each pre-2.0 REST route, CLI command and CLI flag SHALL behave as its replacement and report a deprecation: the route with a `Deprecation` response header, plus a `deprecated_input` warning wherever its response carries warnings; the command or flag with one `Deprecated: …` line on stderr. Help topics, tool descriptions and messages SHALL use the new words.
+The MCP server SHALL register the tools `datasets_summary`, `create_dataset`, `edit_dataset`, `delete_dataset`, `validate_datasets`, `recommend_population` and `ingest_datasource`, and SHALL NOT register their pre-2.0 names. Inside every tool, a pre-2.0 argument name (`model_name`, `model`, `columns`, `measures`, `joins`, `source_model`), a pre-2.0 `inspect` kind or section, and a pre-2.0 help reference (`memory:help.models`, `memory:help.joins`) SHALL convert with a `deprecated_input` warning; the help references SHALL convert to `help:datasets` and `help:relationships`. The REST API SHALL serve its dataset routes under `/datasets`, and the CLI SHALL offer `datasets`, `validate-datasets`, `recommend-population`, `ingest` and the flags `--dataset`, `--datasets` and `--include-hidden-datasets`. Until 3.0 each pre-2.0 REST route, CLI command and CLI flag SHALL behave as its replacement and report a deprecation: the route with a `Deprecation` response header, plus a `deprecated_input` warning wherever its response carries warnings; the command or flag with one `Deprecated: …` line on stderr. Help topics, tool descriptions and messages SHALL use the new words.
 
 #### Scenario: Only the new tools are listed
 - **WHEN** the MCP tool list is read
@@ -201,11 +205,11 @@ The MCP server SHALL register the tools `datasets_summary`, `create_dataset`, `e
 
 #### Scenario: An old help reference resolves
 - **WHEN** `inspect` is called with the reference `memory:help.joins`
-- **THEN** it returns the topic `memory:help.relationships`, with a `deprecated_input` warning
+- **THEN** it returns the topic `help:relationships`, with a `deprecated_input` warning
 
 #### Scenario: Retired help topics leave a warm store
-- **WHEN** a store seeded before the rename, holding `help.models` and `help.joins`, is opened and reseeded
-- **THEN** neither topic nor its embeddings remain, and a search returns `help.datasets` and `help.relationships` in their place
+- **WHEN** a store seeded before the rename, holding the memory rows `help.models` and `help.joins`, is opened by a server, and `slayer storage upgrade` then runs over it
+- **THEN** the server lists and returns neither row and serves `help:datasets` and `help:relationships`, and after the upgrade neither row nor its embedding remains
 
 #### Scenario: An old REST route still answers
 - **WHEN** `GET /models` is requested
@@ -217,15 +221,15 @@ The MCP server SHALL register the tools `datasets_summary`, `create_dataset`, `e
 
 ### Requirement: Search speaks the vocabulary
 
-Search results SHALL report the kinds `dataset`, `field` and `metric`, and the search graph SHALL label its nodes `Dataset`, `Field`, `Metric` and `DatasetField` where it labelled them `Model`, `Column`, `Measure` and `ModelColumn`. Until 3.0 a kind filter or a Cypher filter that names a pre-2.0 kind or label SHALL be read as its replacement, with a `deprecated_input` warning.
+Search results SHALL report the kinds `dataset`, `field` and `metric`, and the search graph SHALL label its nodes `Dataset`, `Field`, `Metric` and `DatasetField` where it labelled them `Model`, `Column`, `Measure` and `ModelColumn`. Until 3.0 a kind filter (`kinds`) or a Cypher filter that names a pre-2.0 kind or label SHALL be read as its replacement, with a `deprecated_input` warning.
 
 #### Scenario: Results carry the new kinds
 - **WHEN** a search matches a dataset, one of its fields and one of its metrics
 - **THEN** the hits' kinds are `dataset`, `field` and `metric`
 
 #### Scenario: An old kind filter converts
-- **WHEN** a search is restricted to the kind `column`
-- **THEN** it returns what a search restricted to `field` returns, with a `deprecated_input` warning
+- **WHEN** a search is restricted to the kind `column`, with `kinds=["column"]` and with a Cypher filter naming the label `Column`
+- **THEN** each returns what a search restricted to `field` returns, with a `deprecated_input` warning
 
 #### Scenario: An old label in Cypher converts
 - **WHEN** a search carries a Cypher filter naming the label `ModelColumn`
@@ -260,8 +264,8 @@ The `SLAYER` vendor payload of an exported Ossie document SHALL be written at pa
 A query's metric entry SHALL be a string or an object with `metric` (a saved metric's reference or an aggregate expression) and optional `alias`, `label`, `description`, `datatype` and `meta`. A dimension entry SHALL be a string or an object with `field` (a field reference or a row-level expression) and optional `alias` and `label`. An entry object with any other key SHALL be refused with a typed error naming the key. A dimension entry that is a bare reference with no `alias` or `label` SHALL be serialized as its string. An entry's result key SHALL be its `alias` when given, and otherwise the key the same entry received before this change.
 
 #### Scenario: An Ossie query runs as written
-- **WHEN** the query `{"dimensions": ["customers.region", {"field": "status", "alias": "s"}], "metrics": ["revenue", {"metric": "count(*)", "alias": "n"}], "filter": "status = 'paid'"}` is run with `population: "orders"` added
-- **THEN** it returns the rows, values and result keys of the same query written in the pre-2.0 spelling
+- **WHEN** the query `{"dimensions": ["customers.region", {"field": "status", "alias": "s"}], "metrics": ["revenue", {"metric": "count(*)", "alias": "n"}], "filters": ["status = 'paid'"]}` is run with `population: "orders"` added
+- **THEN** it returns the rows, values and result keys of the same query written in the pre-2.0 spelling, with no deprecation warning
 
 #### Scenario: An alias names a reference's column
 - **WHEN** a dimension entry is `{"field": "customers.region", "alias": "r"}`
@@ -325,23 +329,23 @@ A relationship SHALL carry its keys as `from_columns` and `to_columns`: lists of
 
 ### Requirement: A query filter is a string or a list
 
-A query's and a refinement's `filter` SHALL be one condition string or a list of condition strings, all of which must hold. Omitted, `null` and `[]` SHALL all mean no filter and SHALL be omitted when the query is serialized. A filter SHALL otherwise be serialized in the shape it was written. A refinement's conditions SHALL be appended to the saved query's, skipping any the saved query already has; when a refinement adds a condition, the merged filter SHALL be a list.
+A query's and a refinement's `filters` SHALL be one condition string or a list of condition strings, all of which must hold. Omitted, `null` and `[]` SHALL all mean no filter and SHALL be omitted when the query is serialized. A filter SHALL otherwise be serialized in the shape it was written. A refinement's conditions SHALL be appended to the saved query's, skipping any the saved query already has; when a refinement adds a condition, the merged filter SHALL be a list.
 
 #### Scenario: A string filter runs and dumps as written
-- **WHEN** a query with `filter: "status = 'paid'"` is run and serialized
-- **THEN** it returns the rows of the list form `["status = 'paid'"]`, and it serializes with `filter` as that string
+- **WHEN** a query with `filters: "status = 'paid'"` is run and serialized
+- **THEN** it returns the rows of the list form `["status = 'paid'"]`, and it serializes with `filters` as that string
 
 #### Scenario: An empty filter means none
-- **WHEN** queries are run with `filter` omitted, `null` and `[]`
-- **THEN** all three return the same rows, and none serializes a `filter` key
+- **WHEN** queries are run with `filters` omitted, `null` and `[]`
+- **THEN** all three return the same rows, and none serializes a `filters` key
 
 #### Scenario: A refinement appends to a string filter
-- **WHEN** a saved query with `filter: "a > 1"` is run by name with a refinement whose `filter` is `"b < 2"`
-- **THEN** the run applies both conditions, and the merged query's `filter` is `["a > 1", "b < 2"]`
+- **WHEN** a saved query with `filters: "a > 1"` is run by name with a refinement whose `filters` is `"b < 2"`
+- **THEN** the run applies both conditions, and the merged query's `filters` is `["a > 1", "b < 2"]`
 
 #### Scenario: A refinement adding nothing keeps the saved filter
-- **WHEN** a saved query with `filter: "a > 1"` is run by name with a refinement whose `filter` is `"a > 1"`
-- **THEN** the merged query's `filter` is the string `"a > 1"`
+- **WHEN** a saved query with `filters: "a > 1"` is run by name with a refinement whose `filters` is `"a > 1"`
+- **THEN** the merged query's `filters` is the string `"a > 1"`
 
 ### Requirement: Datasets refuse unknown keys
 
@@ -356,8 +360,8 @@ A fresh dataset carrying a key that SLayer does not read, on the dataset or on a
 - **THEN** building it or the dataset is refused with a typed error naming the stray key
 
 #### Scenario: An Ossie key SLayer does not read yet is refused
-- **WHEN** a fresh dataset carries `ai_context`
-- **THEN** it is refused with a typed error naming `ai_context`
+- **WHEN** a fresh dataset carries `custom_extensions`, a key of an earlier Ossie version
+- **THEN** it is refused with a typed error naming `custom_extensions`
 
 #### Scenario: A stored unknown key is dropped with one warning
 - **WHEN** a store holding a current-version dataset with an unknown key at its root and another on one of its relationships is opened and queried
@@ -365,15 +369,15 @@ A fresh dataset carrying a key that SLayer does not read, on the dataset or on a
 
 ### Requirement: Datatype values are Ossie's names
 
-A `datatype` or list element type SHALL be one of `String`, `Integer`, `Decimal`, `Float`, `Boolean`, `Date`, `Time`, `DateTime`, `DateTimeTz`, `Opaque` and `Array` (a list), matched by exact case, and SHALL be stored, dumped, exported and displayed as written. `Decimal` and `Float` SHALL behave in queries as the double type, `DateTime` and `DateTimeTz` as the timestamp type (without a time zone, `queries/time-zones`), `Time` as the time of day (`queries/time-of-day`) and `Opaque` as the opaque type. A pre-2.0 value SHALL convert: `TEXT`, `INT`, `BOOLEAN`, `DATE`, `UNKNOWN` and `ARRAY` (and their lowercase legacy spellings) to `String`, `Integer`, `Boolean`, `Date`, `Opaque` and `Array`; `DOUBLE` and `number` to `Decimal` when the field's database type is exact numeric, else `Float`; `TIMESTAMP` and lowercase `time` to `DateTimeTz` when the field's database type carries a time zone, else `DateTime`. Ingestion and drift SHALL assign the finer value from the database type by the same rule, SHALL also assign `DateTimeTz` to BigQuery `TIMESTAMP`, ClickHouse `DateTime(tz)` / `DateTime64(p, tz)` and MySQL `TIMESTAMP` columns, which hold instants, and SHALL assign `Time` to a time-of-day column without a time zone. A re-ingest SHALL re-type a stored `DateTime` field whose live column holds instants to `DateTimeTz`, SHALL re-type a stored field whose live column is a time of day to `Time`, and SHALL leave every other stored type as it is. The Ossie importer SHALL keep an Ossie datatype as written.
+A `datatype` or list element type SHALL be one of `String`, `Integer`, `Decimal`, `Float`, `Boolean`, `Date`, `Time`, `DateTime`, `DateTimeTz`, `Opaque` and `Array` (a list), matched by exact case, and SHALL be stored, dumped, exported and displayed as written. `Decimal` SHALL behave in queries as the exact decimal type (`queries/exact-decimals`), `Float` as the double type, `DateTime` and `DateTimeTz` as the timestamp type (without a time zone, `queries/time-zones`), `Time` as the time of day (`queries/time-of-day`) and `Opaque` as the opaque type. A pre-2.0 value SHALL convert: `TEXT`, `INT`, `BOOLEAN`, `DATE`, `UNKNOWN` and `ARRAY` (and their lowercase legacy spellings) to `String`, `Integer`, `Boolean`, `Date`, `Opaque` and `Array`; `DOUBLE` and `number` to `Decimal` when the field's database type is exact numeric, else `Float`; `TIMESTAMP` and lowercase `time` to `DateTimeTz` when the field's database type carries a time zone, else `DateTime`. Ingestion and drift SHALL assign the finer value from the database type by the same rule, SHALL also assign `DateTimeTz` to BigQuery `TIMESTAMP`, ClickHouse `DateTime(tz)` / `DateTime64(p, tz)` and MySQL `TIMESTAMP` columns, which hold instants, and SHALL assign `Time` to a time-of-day column without a time zone. A re-ingest SHALL re-type a stored `DateTime` field whose live column holds instants to `DateTimeTz`, SHALL re-type a stored field whose live column is a time of day to `Time`, and SHALL leave every other stored type as it is. The Ossie importer SHALL keep an Ossie datatype as written.
 
 #### Scenario: Ossie's types are kept as written
 - **WHEN** a dataset with fields typed `Decimal`, `DateTimeTz` and `Time` is saved, loaded, dumped and exported to Ossie
 - **THEN** each field still carries its type as written
 
 #### Scenario: Behaviour follows the old kind
-- **WHEN** a query aggregates a `Decimal` field and filters a `DateTimeTz` field by a date range
-- **THEN** the results equal those of the same dataset typed `DOUBLE` and `TIMESTAMP` before this change
+- **WHEN** a query filters a `DateTimeTz` field by a date range
+- **THEN** the results equal those of the same dataset typed `TIMESTAMP` before this change
 
 #### Scenario: A pre-2.0 type converts by database type
 - **WHEN** a fresh dataset has a field typed `DOUBLE` with database type `NUMERIC(18, 2)`, a field typed `TIMESTAMP` with database type `TIMESTAMPTZ`, a field typed `DOUBLE` with no database type and a metric typed `TIMESTAMP`
@@ -482,3 +486,97 @@ A dataset, a datasource, and every field, metric, relationship, aggregation, agg
 #### Scenario: Assigning a deprecated sql after construction stays as written
 - **WHEN** a built field is assigned `sql = "amount"`
 - **THEN** the field holds `sql` as written, as before this change
+
+### Requirement: The singular filter converts with a deprecation
+
+Fresh input whose query or refinement spells its row filters `filter` (a query, every stage of a multi-stage query, a nested query, a refinement, a REST query request and an MCP request) SHALL be converted to `filters`, with exactly one `FutureWarning` and one structured `deprecated_input` warning per input document, however often the spelling recurs, each naming `filter`, `filters` and SLayer 3.0; the converted input SHALL behave, and be stored, exactly as written with `filters`. Input supplying both `filter` and `filters` in one object SHALL be refused with a typed error naming both and saying to keep only `filters`. Until 3.0 the Python query's and refinement's `filter` constructor keyword and attribute SHALL read and write `filters`, each emitting one `FutureWarning` naming `filters` and SLayer 3.0, and SHALL be declared deprecated to type checkers. A stored query's `filter` SHALL convert silently (`models/stored-upgrade`).
+
+#### Scenario: A singular filter converts
+- **WHEN** a query is submitted with `filter: ["status = 'paid'"]` and another with `filters: ["status = 'paid'"]`
+- **THEN** both return the same rows, the first with one `FutureWarning` and one `deprecated_input` warning naming `filter` and `filters`, the second with none
+
+#### Scenario: Every stage counts once
+- **WHEN** a two-stage query whose stages each spell `filter`, run by name with a refinement spelling `filter`, is submitted once
+- **THEN** exactly one `FutureWarning` and one `deprecated_input` warning are emitted
+
+#### Scenario: Both spellings are refused
+- **WHEN** a query has both `filter` and `filters`
+- **THEN** it is refused with a typed error naming `filters` and `filter`
+
+#### Scenario: The Python attribute delegates
+- **WHEN** code builds a query with `filter="a > 1"`, reads `.filter` and assigns `.filter = ["b < 2"]`
+- **THEN** `.filters` reads `"a > 1"` and then `["b < 2"]`, each use emits one `FutureWarning`, and the dump carries `filters` and no `filter`
+
+### Requirement: Pre-Ossie dataset keys convert with a deprecation
+Fresh dataset input carrying one of these spellings SHALL be converted to its Ossie key, with the one `FutureWarning` and one structured `deprecated_input` warning per spelling per input document that "Pre-2.0 spellings in fresh input convert with a deprecation" specifies, each naming SLayer 3.0, on the Python model, the REST routes, the CLI and the MCP tools:
+- a dataset's `sql_table` as the `source` naming the same table: each part SLayer's table-name rule reads exactly is quoted, so Ossie's identifier rule reads the same name;
+- a dataset's `sql` as the `source` holding that query; a `sql` text Ossie's rule would read as a table name SHALL convert to `SELECT * FROM <text>`, so the dataset stays SQL-backed with the same rows;
+- a field's `primary_key: true` as membership of the dataset's `primary_key`, the members in field order;
+- a field's `unique: true` as a one-field entry of the dataset's `unique_keys`;
+- `meta["osi_ai_context"]`, `meta["osi_nonportable_extensions"]` and `meta["osi_unique_keys"]`, on a dataset and, for the first two, on a field, a metric and a relationship, as `ai_context`, `nonportable_extensions` and `unique_keys`; every other `meta` entry stays in `meta`.
+
+The converted dataset SHALL behave, be stored and be printed exactly as one written with the Ossie keys. An old spelling together with its Ossie key in one dataset SHALL be refused as "An old and a new spelling together are refused" specifies: `sql_table` or `sql` with `source`, a field flag with the dataset-level key it converts to, a `meta` entry with the key it converts to. A stored document carrying these spellings SHALL convert silently. Each conversion SHALL be tagged for removal in 3.0 (`compatibility/removal-tripwire`).
+
+Until 3.0 the Python attributes `SlayerDataset.sql_table`, `SlayerDataset.sql`, `DatasetField.primary_key` and `DatasetField.unique` SHALL stay readable and assignable, `assign` included, each use reporting one deprecation: a read returns what the Ossie keys say (the table as SLayer's table-name rule spells it, the query, whether the field is a member of the primary key, whether the field alone is a unique key), and an assignment changes the Ossie key. They SHALL NOT appear in any serialized dataset.
+
+#### Scenario: sql_table converts on every surface
+- **WHEN** a dataset with `sql_table: public.orders` is created through `SlayerDataset(...)`, `POST /datasets`, `slayer datasets create` and the MCP `create_dataset` tool
+- **THEN** each stores the dataset with `source: public.orders`, and each reports one `deprecated_input` warning naming `sql_table` and `source`
+
+#### Scenario: An exactly-read table name is quoted
+- **WHEN** a dataset with `sql_table: Sales.Orders` is saved on a Postgres datasource
+- **THEN** its `source` is `"Sales"."Orders"` and it reads the table it read before
+
+#### Scenario: sql converts and stays a query
+- **WHEN** one dataset is created with `sql: SELECT id FROM orders WHERE amount > 0` and another with `sql: orders`
+- **THEN** the first has that text as its `source`, the second has `source: SELECT * FROM orders`, both are SQL-backed, and each creation reports one `deprecated_input` warning naming `sql`
+
+#### Scenario: Field flags convert to dataset keys
+- **WHEN** a fresh dataset has fields `order_id` and `line_no` with `primary_key: true` and a field `email` with `unique: true`
+- **THEN** it has `primary_key: [order_id, line_no]` and `unique_keys: [[email]]`, its serialized fields carry neither flag, and exactly one `deprecated_input` warning names `primary_key` and one names `unique`
+
+#### Scenario: Stashed Ossie metadata converts
+- **WHEN** a fresh dataset carries `meta: {owner: finance, osi_ai_context: {synonyms: [sales]}, osi_unique_keys: [[a, b]]}`
+- **THEN** it has `ai_context: {synonyms: [sales]}`, `unique_keys: [[a, b]]` and `meta: {owner: finance}`, with one `deprecated_input` warning per converted entry
+
+#### Scenario: Both spellings are refused
+- **WHEN** a dataset has both `sql_table` and `source`, or a field with `primary_key: true` beside a dataset-level `primary_key`
+- **THEN** each is refused with a typed error naming both spellings
+
+#### Scenario: The Python attributes keep working
+- **WHEN** Python code reads `dataset.sql_table` of a dataset with `source: public.orders`, reads `field.primary_key` of a primary-key member, and runs `dataset.assign(sql_table="public.items")`
+- **THEN** the reads return `public.orders` and `True`, the dataset's `source` becomes `public.items`, each use emits one `FutureWarning`, and `dataset.model_dump()` holds no `sql_table`
+
+#### Scenario: A released store converts silently
+- **WHEN** a store written by 2.3, whose datasets carry `sql_table` and field flags, is opened and queried
+- **THEN** no deprecation is reported and each dataset reads the table and keys it did
+
+### Requirement: Dataset tools take Ossie's keys
+The MCP tools `create_dataset` and `edit_dataset` SHALL take `source`, `primary_key`, `unique_keys`, `ai_context` and `nonportable_extensions` as declared arguments, and `create_dataset` SHALL take `meta`. `sql_table` and `sql` SHALL NOT be declared arguments; given, they SHALL convert as "Pre-Ossie dataset keys convert with a deprecation" specifies. On `edit_dataset`, `primary_key` and `unique_keys` SHALL replace the dataset's current value, an empty list clearing it, and `source` SHALL switch the dataset to that table or query as `sql_table` and `sql` did.
+
+#### Scenario: create_dataset takes the Ossie keys
+- **WHEN** `create_dataset` is called with `source: public.orders`, `primary_key: [order_id, line_no]`, `unique_keys: [[email]]`, `ai_context` and `meta`
+- **THEN** the stored dataset holds each of them
+
+#### Scenario: edit_dataset replaces a key
+- **WHEN** `edit_dataset` is called with `unique_keys: [[first_name, last_name]]` on a dataset whose unique keys are `[[email]]`, and again with `primary_key: []`
+- **THEN** the dataset's unique keys are `[[first_name, last_name]]`, it has no primary key, and the reply names both changes
+
+#### Scenario: An old tool argument converts
+- **WHEN** `create_dataset` is called with `sql_table: public.orders`
+- **THEN** the dataset is created with `source: public.orders` and the reply carries one `deprecated_input` warning naming `sql_table`
+
+### Requirement: A dataset surface reads a SLAYER entry it is given
+A fresh dataset whose `nonportable_extensions` hold a `SLAYER` entry SHALL be read as a semantic-model document's dataset is (`models/semantic-model-documents` › SLAYER entries are read on every load): the entry's settings become the dataset's own keys, and the dataset's `nonportable_extensions` hold only the other vendors' entries. A setting given both in the entry and as a key of the same input with a different value SHALL be refused with a typed error naming the setting. An entry that does not verify against the dataset's content SHALL be refused with a typed error, never skipped.
+
+#### Scenario: An exported dataset is created as it was
+- **WHEN** a dataset with a row filter, `hidden: true` and a `SNOWFLAKE` extension is exported, and the exported dataset entity is passed unchanged to `POST /datasets`
+- **THEN** the created dataset has the row filter and `hidden: true` as its own keys, and its `nonportable_extensions` hold the `SNOWFLAKE` entry only
+
+#### Scenario: A conflicting setting is refused
+- **WHEN** that entity is passed with `hidden: false` beside the `SLAYER` entry
+- **THEN** it is refused with a typed error naming `hidden`
+
+#### Scenario: An entry that does not verify is refused
+- **WHEN** that entity's field expression is edited by hand, so the entry's fingerprint no longer matches, and it is passed to `slayer datasets create`
+- **THEN** it is refused with a typed error naming the `SLAYER` entry, and nothing is stored

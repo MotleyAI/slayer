@@ -1,0 +1,33 @@
+version: 32
+name: orders
+sql_table: orders
+query_variables: {}
+data_source: agg
+fields:
+- name: order_id
+  datatype: String
+  primary_key: true
+  unique: false
+  hidden: false
+- name: amount
+  datatype: Integer
+  primary_key: false
+  unique: false
+  hidden: false
+- name: status
+  datatype: String
+  primary_key: false
+  unique: false
+  hidden: false
+metrics:
+- expression: metric(amount)
+  name: double_revenue
+aggregations:
+- name: metric
+  expression: SUM({value}) * 2
+  params: []
+relationships: []
+enforced_keys: []
+filters: []
+hidden: false
+access_tags: []

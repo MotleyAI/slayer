@@ -7,7 +7,6 @@ from __future__ import annotations
 import re
 
 import pytest
-from pydantic import ValidationError
 from pytest_postgresql import factories
 
 from slayer.core.enums import DataType, RelationshipCardinality
@@ -98,18 +97,18 @@ def assert_sales_cells(resp) -> None:
 def keyed_sales_datasets() -> list[SlayerDataset]:
     """``sales`` with a primary key and a nullable standalone unique ``source_ref``."""
     sales = SlayerDataset(
-        name="sales", data_source="test", sql_table="sales",
+        name="sales", data_source="test", source="sales",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name="source_ref", datatype=DataType.STRING, unique=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
+            DatasetField(name="source_ref", datatype=DataType.STRING),
             DatasetField(name="tag_id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.INTEGER),
             DatasetField(name="weight", datatype=DataType.INTEGER),
-        ],
+        ], primary_key=['id'], unique_keys=[['source_ref']],
         relationships=[DatasetRelationship(to="tags", from_columns=["tag_id"], to_columns=["tag_id"])],
     )
     tags = SlayerDataset(
-        name="tags", data_source="test", sql_table="tags",
+        name="tags", data_source="test", source="tags",
         fields=[DatasetField(name="tag_id", datatype=DataType.INTEGER), DatasetField(name="label", datatype=DataType.STRING)],
     )
     return [sales, tags]
@@ -189,7 +188,7 @@ class TestRowIdentity:
             assert ds is not None
             models = await engine.ingest(ds)
             sales = next(model for model in models if model.name == "sales")
-            assert next(col for col in sales.fields if col.name == "source_ref").unique
+            assert ["source_ref"] in sales.unique_keys
             sales.relationships = [DatasetRelationship(to="tags", from_columns=["tag_id"], to_columns=["tag_id"])]
             for model in models:
                 await engine.storage.save_dataset(model, _validate=False)
@@ -209,7 +208,7 @@ class TestRowIdentity:
         async with ossie_engine(dialect) as engine:
             resp = await engine.execute(query(
                 population="customers", dimensions=["orders.status"], metrics=[metric("sum(customers.spend)", "sp")],
-                filter=["orders.amount >= 50"], **mode))
+                filters=["orders.amount >= 50"], **mode))
         assert cells(resp, "status", "sp") == FILTERED_SPEND_BY_STATUS
 
     @pytest.mark.parametrize("mode", MODES)
@@ -230,9 +229,8 @@ class TestRowIdentity:
                 population="orders", dimensions=["orders.status"], metrics=[metric("sum(customers.spend)", "sp")]))
         assert cells(resp, "status", "sp") == SPEND_BY_STATUS
 
-    def test_no_model_column_can_take_the_row_identity_name(self) -> None:
-        with pytest.raises(ValidationError):
-            DatasetField(name=ROW_IDENTITY_FIELD, datatype=DataType.INTEGER)
+    def test_a_model_column_may_take_the_row_identity_name(self) -> None:
+        assert DatasetField(name=ROW_IDENTITY_FIELD, datatype=DataType.INTEGER).name == ROW_IDENTITY_FIELD
 
     async def test_postgres_executes(self, request) -> None:
         async with ossie_engine("postgres", request=request, duplicate=True) as engine:
