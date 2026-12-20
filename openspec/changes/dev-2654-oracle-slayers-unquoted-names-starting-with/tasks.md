@@ -22,7 +22,10 @@
   a related `customers` field compiled as a semi-join; (c) a two-stage query whose second stage reads the first
   (`__slayer_stage_<name>`); (d) a `first` / `last` aggregation compiled as a ranked subquery. For each, assert the
   SQL contains the minted names the scenario names (so the shape is the one intended) and `unreadable_unquoted(sql)`
-  is empty. Verify each fails on the base.
+  is empty. Verify each fails on the base. Match `__slayer_` names by prefix, not exact spelling: `mint` may append
+  `_<n>`. Build models and queries with the current inputs (`source`, `filters`, dataset-level `primary_key`), not
+  the deprecated `sql_table` / `filter` / field `primary_key`. `tests/_dev2101_fixtures.emit` emits a query's SQL
+  for a dialect with no database.
 - [ ] 1.6 Non-query statement (spec "A statement run besides the query quotes its minted names"): the type probe over a
   sample (`slayer/sql/type_probe.py`, alias `_types`) rendered for Oracle has `unreadable_unquoted(sql) == []`.
   Verify it fails on the base.

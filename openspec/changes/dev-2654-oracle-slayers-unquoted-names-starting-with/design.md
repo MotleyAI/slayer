@@ -11,9 +11,14 @@ See proposal.md › Why. Current state:
   quoted, verbatim, on every render path: on Oracle `order` renders `"order"`.
 - `slayer/sql/dialects/oracle.py` already holds Oracle's plain-identifier rule, `_PLAIN_IDENTIFIER =
   [^\W\d_][\w$#]*`, used by `apply_session_overrides`.
-- Minted `_`-names live in 40+ sites (generator, `database/client.py`, `importers/column_types.py`,
-  `sql/type_probe.py`, `engine/unknown_types.py`, `engine/query_engine.py`, …); many render with a plain
-  `tree.sql(dialect="oracle")`, outside `_finish_statement`.
+- Every `__slayer_`-prefixed name now comes from one minting door, `slayer/core/minting.py`'s `mint` (system P16:
+  `__slayer_<base>`, else `__slayer_<base>_<n>`). The structural aliases are still constants at many sites
+  (`_outer`, `_stage_inner`, `_cm_*`, `_wm_*`, `_ranked_*`, `_val_<i>`, `_base`, `_types`, …, across the generator,
+  `database/client.py`, `importers/column_types.py`, `sql/type_probe.py`, `engine/unknown_types.py`, …). Many
+  statements render with a plain `tree.sql(dialect="oracle")`, outside `_finish_statement`.
+- Probed on main after the 2026-12-20 merge: a `first` aggregation's Oracle SQL still holds `_outer`, `_base`,
+  `_cm_orders__amount_first`, `_ranked_key`, `_ranked_rn`, `_ranked_src`, `_val_0`, `_val_1` unquoted; a grouped
+  query ordered by a rank holds `_outer`. The query-window columns (`__slayer_w_*`) are already read quoted.
 - Probed live on sqlglot 30.17: wrapping the Oracle dialect class's `can_quote` to also answer "quote" for a name not
   fully matching `_PLAIN_IDENTIFIER` renders `_x`, `_outer` and `WITH _cm … _cm.a` as `"_x"`, `"_outer"`, `"_cm"`;
   `b`, `x$y`, `ünï`, `"Abc"` are unchanged; Postgres and Snowflake output is unchanged. `$x` / `#x` do not parse from
@@ -22,7 +27,9 @@ See proposal.md › Why. Current state:
 Applicable principles: `python.sql` P1 (AST end to end, rendered once — untouched), P2 (dialect quirks live only in
 `dialects/` — the declaration and the installer both sit there), P3 (one naming authority — no minted name changes),
 P8 (one reserved-keyword set — not extended: legality is not a keyword), P9 (fail closed — the installer raises when
-sqlglot lacks the hook it wraps); system P4 (SQL built as AST — untouched). No harness (arc42 / `.c4`) edits.
+sqlglot lacks the hook it wraps); system P4 (SQL built as AST — untouched), P16 (internal names are minted, never
+reserved — untouched: no minted name or minting rule changes; quoting is emission only). No harness (arc42 / `.c4`)
+edits.
 
 ## Goals / Non-Goals
 
@@ -31,7 +38,7 @@ sqlglot lacks the hook it wraps); system P4 (SQL built as AST — untouched). No
   sqlglot decides quoting.
 
 **Non-Goals:**
-- Renaming minted names, or any dialect-specific naming in `slayer/sql/naming.py`.
+- Renaming minted names, or any dialect-specific naming in `slayer/sql/naming.py` or `slayer/core/minting.py`.
 - An identifier-legality check in the scope-closure validator.
 - Modelling pre-12.2 Oracle or any other dialect's legality rule (no other dialect is known to need one).
 
@@ -74,6 +81,10 @@ sqlglot lacks the hook it wraps); system P4 (SQL built as AST — untouched). No
     unreadable unquoted name impossible at the writing point.
 11. **Change id** (default). `openspec` refuses an id ending in `-`, so the branch's trailing `_` is dropped:
     `dev-2654-oracle-slayers-unquoted-names-starting-with`.
+12. **Not a change to the minting door's prefix** (default). Main's `mint` now spells every `__slayer_` name in one
+    place, but a prefix with no leading `_` would cover only those names. It would leave the structural aliases
+    (`_outer`, `_ranked_*`, `_val_<i>`, `_types`, …) and user-written names (Decision 3) unreadable, and it would
+    change every dialect's SQL, against "Other dialects are unchanged". Decision 1 stands.
 
 ## Risks / Trade-offs
 
