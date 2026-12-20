@@ -1247,7 +1247,7 @@ class TestOracleStatementTimeout:
         try:
             sid = _session_sid(client)
             started = time.monotonic()
-            with pytest.raises(SlayerError) as info:
+            with pytest.raises(StatementTimedOut) as info:
                 client.execute_sync(_SLOW_SQL, timeout_seconds=1)
             elapsed = time.monotonic() - started
             _assert_timed_out(info.value, ds=ds)
@@ -1264,7 +1264,7 @@ class TestOracleStatementTimeout:
         client = SlayerSQLClient(datasource=ds)
         try:
             started = time.monotonic()
-            with pytest.raises(SlayerError) as info:
+            with pytest.raises(StatementTimedOut) as info:
                 await client.execute(sql=_SLOW_SQL, timeout_seconds=1)
             elapsed = time.monotonic() - started
             _assert_timed_out(info.value, ds=ds)
@@ -1282,7 +1282,7 @@ class TestOracleStatementTimeout:
         try:
             sid = _session_sid(client)
             started = time.monotonic()
-            with pytest.raises(SlayerError) as info:
+            with pytest.raises(StatementTimedOut) as info:
                 client.execute_sync(_SLOW_SQL, timeout_seconds=1)
             elapsed = time.monotonic() - started
             _assert_timed_out(info.value, ds=ds)
