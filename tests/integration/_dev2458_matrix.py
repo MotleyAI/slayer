@@ -19,6 +19,7 @@ from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
 from slayer.core.query import QueryMetric, SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from slayer.storage.base import StorageBackend
+from tests._dev1737_fixtures import SPARK_TABLE
 from tests._engine_helpers import owned_query_engine
 
 Row = tuple[Any, ...]
@@ -64,8 +65,9 @@ _TYPES: dict[str, tuple[str, str, str, str]] = {
     "snowflake": ("NUMBER(38,0)", "VARCHAR", "NUMBER(10,2)", "DATE"),
     "clickhouse": ("Nullable(Int32)", "Nullable(String)", "Nullable(Decimal(10,2))", "Nullable(Date)"),
     "duckdb": ("INTEGER", "VARCHAR", "DECIMAL(10,2)", "DATE"),
+    "spark": ("INT", "STRING", "DECIMAL(10,2)", "DATE"),
 }
-_SUFFIX = {"clickhouse": " ENGINE = MergeTree ORDER BY id"}
+_SUFFIX = {"clickhouse": " ENGINE = MergeTree ORDER BY id", "spark": SPARK_TABLE}
 
 #: The ClickHouse group past the 8192-row reservoir of ``quantile``.
 BIG_ROWS = 10_000
@@ -132,7 +134,7 @@ def _literal(value: Any, *, kind: str, dialect: str) -> str:
     if kind == "text":
         return "'" + str(value).replace("'", "''") + "'"
     if kind == "date":
-        return f"DATE '{value}'" if dialect in ("trino", "presto", "bigquery") else f"'{value}'"
+        return f"DATE '{value}'" if dialect in ("trino", "presto", "bigquery", "spark") else f"'{value}'"
     if kind == "decimal" and dialect == "bigquery":
         return f"NUMERIC '{value}'"
     return str(value)

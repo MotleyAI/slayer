@@ -1,5 +1,5 @@
 """The one door for code scheduled for removal: a call to ``warn_deprecated``, ``raise_moved``, ``deprecated_input``,
-``deprecated_spelling`` or ``scheduled_notice`` is the tag.
+``deprecated_spelling``, ``deprecated_stored_upgrade`` or ``scheduled_notice`` is the tag.
 
 ``tests/test_law_removal_tripwire.py`` scans for these calls and fails once the package's
 major version reaches a call's ``removal``.
@@ -9,12 +9,13 @@ from __future__ import annotations
 
 import contextlib
 import dis
+import functools
 import os
 import sys
 import warnings
 from collections.abc import Generator, Iterable
 from contextvars import ContextVar
-from typing import NoReturn
+from typing import Any, NoReturn
 
 import pydantic
 
@@ -64,6 +65,28 @@ class DeprecatedSpellingFutureWarning(DeprecationFutureWarning):
 
     def __init__(self, payload: payloads.DeprecatedSpellingWarning) -> None:
         super().__init__(payload)
+
+
+@functools.cache
+def stored_upgrade_deprecation() -> type[payloads.SlayerStoredUpgradeNeededWarning]:
+    """``StoredUpgradeFutureWarning``, the carrier of a pre-2.0 stored document's upgrade warning: still that warning,
+    and a ``FutureWarning``. Built at first use, as ``payloads`` is still initialising when this module loads."""
+    return type("StoredUpgradeFutureWarning", (payloads.SlayerStoredUpgradeNeededWarning, DeprecationFutureWarning),
+                {"__module__": __name__, "__doc__": "Carrier for a pre-2.0 ``StoredUpgradeNeededWarning``."})
+
+
+def __getattr__(name: str) -> Any:
+    """The lazily built ``StoredUpgradeFutureWarning`` (so a pickled one resolves)."""
+    if name == "StoredUpgradeFutureWarning":
+        return stored_upgrade_deprecation()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def deprecated_stored_upgrade(payload: payloads.StoredUpgradeNeededWarning, *, removal: str) -> None:
+    """Emit ``payload`` as a deprecated upgrade path, dropped in ``removal`` (as in ``warn_deprecated``): one
+    ``FutureWarning`` at the first line outside SLayer."""
+    carrier = stored_upgrade_deprecation()
+    warnings.warn(carrier(payload.model_copy(update={"removal": removal})), stacklevel=outside_stacklevel())
 
 
 def _deprecation_payloads() -> tuple[type[payloads.SlayerWarning], ...]:
@@ -148,6 +171,14 @@ def deprecations_on_one_line() -> Generator[None]:
             yield
     finally:
         _shown.reset(token)
+
+
+@contextlib.contextmanager
+def deprecations_ignored() -> Generator[None]:
+    """Within the block, emit no ``FutureWarning``: for a command that rewrites the deprecated forms it reads."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", FutureWarning)
+        yield
 
 
 def unshown(items: Iterable[str | payloads.SlayerWarning]) -> list[str]:

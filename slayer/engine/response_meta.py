@@ -137,6 +137,12 @@ def returned_column_types(
             for slot, _column, rk in _projected_columns(root_planned=root_planned)}
 
 
+def list_columns(*, root_planned: PlannedQuery) -> Dict[str, Optional[DataType]]:
+    """The result keys whose planned type is a list, each with its element type."""
+    return {rk: slot.element_type for slot, _column, rk in _projected_columns(root_planned=root_planned)
+            if slot.type is DataType.ARRAY}
+
+
 def time_of_day_columns(*, root_planned: PlannedQuery) -> List[str]:
     """The result keys whose planned type is a time of day, or a list of them."""
     return [rk for slot, _column, rk in _projected_columns(root_planned=root_planned)

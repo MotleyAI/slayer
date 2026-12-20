@@ -424,8 +424,10 @@ def _insert_mentions_edges(
             )
 
 
-#: A catalog's graph is small; LadybugDB's defaults reserve terabytes of address space per graph.
-GRAPH_DB_LIMITS = {"max_db_size": 256 << 20, "buffer_pool_size": 64 << 20}
+#: Per-graph caps, far above a catalog's graph: LadybugDB's defaults reserve 8 TB of address space per graph (about 15
+#: fit in one process).
+GRAPH_MAX_DB_BYTES = 256 << 20
+GRAPH_BUFFER_POOL_BYTES = 64 << 20
 
 
 async def build_graph(storage: StorageBackend, *, failures: DocumentLoadFailures | None = None) -> tuple[Any, Any]:
@@ -435,8 +437,8 @@ async def build_graph(storage: StorageBackend, *, failures: DocumentLoadFailures
     Memory canonical IDs are stored in ``memory:<id>`` form.
     """
     mod = _import_graph_module()
-    # A path-less Database() is an ephemeral in-memory instance; nothing is written to disk.
-    db = mod.Database(**GRAPH_DB_LIMITS)
+    # No path: an ephemeral in-memory instance, no files written.
+    db = mod.Database(max_db_size=GRAPH_MAX_DB_BYTES, buffer_pool_size=GRAPH_BUFFER_POOL_BYTES)
     conn = mod.Connection(db)
     _create_schema(conn)
 

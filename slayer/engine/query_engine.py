@@ -216,6 +216,7 @@ from slayer.engine.response_meta import (
     ResponseAttributes,
     ResultColumn,
     build_response_metadata,
+    list_columns,
     result_column_types,
     returned_column_types,
     time_of_day_cells,
@@ -1152,6 +1153,8 @@ class _Prepared(BaseModel):
     time_columns: List[str] = PydanticField(default_factory=list)
     #: Each result column's planned datatype.
     column_types: Dict[str, DataType] = PydanticField(default_factory=dict)
+    #: The result columns planned as a list, each with its element type.
+    list_columns: Dict[str, Optional[DataType]] = PydanticField(default_factory=dict)
     # The persisted datasets the statement reads (drift-attribution scope).
     touched: Set[str]
     # The elements of those datasets it reads (drift attribution).
@@ -1982,6 +1985,8 @@ class SlayerQueryEngine:
             root_planned=root_planned, bundle=root_planned.stage_bundle or rendered.bundle,
             statement=statement,
         )
+        lists = list_columns(root_planned=root_planned)
+        statement = get_dialect(dialect).result_statement(statement, lists=lists)
         tables = [QueryCache._normalize_table_expr(t, dialect) for t in physical_tables(statement)]
         sql = built.model_copy(update={"statement": statement}).render(policy_scoped=self.policy is not None)
         logger.debug("Generated SQL:\n%s", sql)
@@ -1996,6 +2001,7 @@ class SlayerQueryEngine:
             expected_columns=list(expected_columns),
             time_columns=time_of_day_columns(root_planned=root_planned),
             column_types=result_column_types(root_planned=root_planned),
+            list_columns=lists,
             touched=rendered.reads,
             reads=rendered.element_reads,
             dataset=rendered.dataset,
@@ -2604,6 +2610,7 @@ class SlayerQueryEngine:
         dialect = get_dialect(prepared.dialect)
         # Pass canonical aliases so length-fitted keys are restored.
         rows = dialect.decode_result_keys(result.rows, aliases=prepared.expected_columns)
+        rows = dialect.list_cells(rows, columns=prepared.list_columns)
         decimals = [c for c, t in prepared.column_types.items() if t is DataType.DECIMAL]
         rows = dialect.decimal_cells(time_of_day_cells(rows, columns=prepared.time_columns), columns=decimals)
         return result.model_copy(update={"rows": rows})

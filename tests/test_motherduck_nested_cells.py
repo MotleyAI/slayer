@@ -16,10 +16,12 @@ import pytest
 from slayer.core.errors import UnreadableResultValueError
 from slayer.database import engine_factory
 from slayer.database.client import SlayerSQLClient
+from slayer.sql import dialects
 from slayer.sql.dialects._motherduck_cells import (
     ENUM_ARRAY_OID, FLOAT_ARRAY_OID, FLOAT_OID, MAP_ARRAY_OID, MAP_OID, NESTED_LIST_OID, STRUCT_ARRAY_OID, STRUCT_OID,
     UNION_ARRAY_OID, UNION_OID, cell_reader, nested_reader, parse_type, read_value,
 )
+from slayer.sql.dialects.base import SqlDialect as SqlDialectBase
 from slayer.sql.dialects.motherduck import MotherDuckDialect
 from tests import _motherduck_fake as fake
 
@@ -209,3 +211,10 @@ def test_a_flat_result_reads_no_types(server: fake.FakeServer) -> None:
     finally:
         client.close()
     assert not [s for s in server.texts() if s.startswith("DESCRIBE")]
+
+
+@pytest.mark.parametrize("dialect", [*dialects._ALL_DIALECTS, *dialects._DS_TYPE_ONLY_DIALECTS],
+                         ids=lambda d: type(d).__name__)
+def test_every_dialect_takes_the_result_column_types(dialect: SqlDialectBase) -> None:
+    """The client passes the types the result-types statement read to every dialect's ``result_readers``."""
+    assert isinstance(dialect.result_readers([], column_types=("INTEGER",)), dict)

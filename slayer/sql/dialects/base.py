@@ -214,7 +214,7 @@ LIBRARY_FUNCTIONS = frozenset({
 REGEX_LIBRARY = frozenset({"regexp_like", "regexp_extract", "regexp_replace", "regexp_count"})
 #: Every library function plus ``TRY_CAST``: what a dialect translating the whole library declares.
 PORTABLE_LIBRARY = LIBRARY_FUNCTIONS | {"try_cast"}
-#: What Redshift, Databricks, Spark and Oracle translate: LIKE / ILIKE, trimming, replacing, finding, extrema.
+#: What Redshift and Oracle translate: LIKE / ILIKE, trimming, replacing, finding, extrema.
 TIER2_LIBRARY = frozenset({
     "like", "ilike", "trim", "ltrim", "rtrim", "replace", "instr", "strpos", "greatest", "least",
 })
@@ -510,8 +510,10 @@ def cast_target(type_text: str, *, dialect: "SqlDialect") -> exp.DataType:
     readings = [r for r in (_read_type(type_text, readers=(reader,)) for reader in (sqlglot_name, "postgres")) if r]
     built = next((r for r in readings if _keeps_author_parts(parts, r) and dialect.cast_type_supported(r)),
                  readings[0] if readings else None)
+    if built is not None:
+        built = dialect.author_cast_type(built, parts=parts)
     if (built is None or built.this == exp.DataType.Type.USERDEFINED or not dialect.cast_type_supported(built)
-            or not _keeps_author_parts(parts, built) or not _renders_losslessly(built, dialect=dialect)):
+            or not _keeps_author_parts(parts, built) or not dialect.cast_type_renders(built)):
         raise ValueError(f"CAST to {type_text} cannot be expressed on {dialect.database_name}.")
     if not parts.sizes and built.this in DECIMAL_CAST_TYPES:
         built.set("expressions", [])  # a reader's default precision is not the author's
@@ -1248,9 +1250,16 @@ class SqlDialect(BaseModel):
             return t in self.unsigned_cast_types
         return t not in VENDOR_ONLY_CAST_TYPES or t in self.vendor_cast_types
 
+    def author_cast_type(self, built: exp.DataType, *, parts: CastTypeParts) -> exp.DataType:  # NOSONAR(S1172) — hook parameter read by dialect overrides
+        """The type an author's cast to ``parts`` means, ``built`` as this dialect reads it; default: ``built``."""
+        return built
+
+    def cast_type_renders(self, data_type: exp.DataType) -> bool:
+        """Whether a CAST to ``data_type`` renders here keeping what the author wrote."""
+        return _renders_losslessly(data_type, dialect=self)
+
     #: Type names holding an instant, kept as ``db_type`` and ingested as ``DateTimeTz`` (BigQuery ``TIMESTAMP``).
     zoned_timestamp_db_types: ClassVar[frozenset[str]] = frozenset()
-
     def is_zoned_db_type(self, db_type: Optional[str]) -> bool:
         """Whether a column of ``db_type`` holds a zoned instant on this dialect."""
         return bool(db_type) and db_type.split("(")[0].strip().upper() in self.zoned_timestamp_db_types
@@ -1370,8 +1379,8 @@ class SqlDialect(BaseModel):
     #: Whether ``ROUND`` / ``TRUNC`` of a decimal keep the input's scale rather than taking the digit count's.
     round_keeps_scale: ClassVar[bool] = False
 
-    def quotient_dividend_type(self, scale: int) -> exp.DataType:
-        """The decimal a rounded quotient's dividend is carried in."""
+    def quotient_dividend_type(self, scale: int, *, dividend: Expression) -> exp.DataType:  # NOSONAR(S1172) — hook signature
+        """The decimal a rounded quotient's ``dividend`` is carried in."""
         return self.decimal_type(FIXED_DECIMAL_PRECISION, scale)
 
     def build_decimal_quotient(
@@ -1379,7 +1388,8 @@ class SqlDialect(BaseModel):
     ) -> Expression:
         """``round|trunc(dividend / divisor, digits)`` in decimal: the dividend carried to ``digits + 10`` fractional
         digits, a native division, the rounding, and a cast to scale ``digits`` where ``ROUND`` keeps its input's."""
-        wide = self.build_cast(dividend, self.quotient_dividend_type(max(digits, 0) + QUOTIENT_GUARD_DIGITS))
+        wide = self.build_cast(dividend, self.quotient_dividend_type(max(digits, 0) + QUOTIENT_GUARD_DIGITS,
+                                                                     dividend=dividend))
         quotient = exp.Div(this=wide, expression=exp.Nullif(this=divisor, expression=lit(0)))
         if truncate:
             rounded = self.build_trunc(quotient, lit(digits), integer=False)
@@ -1432,6 +1442,17 @@ class SqlDialect(BaseModel):
 
     def decimal_cells(self, rows: list[dict[str, Any]], *, columns: Sequence[str]) -> list[dict[str, Any]]:  # NOSONAR(S1172) — hook signature
         """``rows`` with each cell of the ``Decimal`` ``columns`` as a decimal value; default: the driver's own."""
+        return rows
+
+    def result_statement(self, statement: Expr, *, lists: Mapping[str, Optional[DataType]]) -> Expr:  # NOSONAR(S1172) — hook signature
+        """The statement executed for ``statement``, whose outer columns ``lists`` names are lists (with their element
+        types); default: itself, the driver returning lists as they are."""
+        return statement
+
+    def list_cells(
+        self, rows: list[dict[str, Any]], *, columns: Mapping[str, Optional[DataType]],  # NOSONAR(S1172) — hook signature
+    ) -> list[dict[str, Any]]:
+        """``rows`` with each cell of the list ``columns`` (by element type) as a list; default: the driver's own."""
         return rows
 
     def build_fixed_decimal_cast(self, value: Expression) -> Expression:
@@ -1497,19 +1518,28 @@ class SqlDialect(BaseModel):
         ``integer``: ``value`` is certainly an integer."""
         return self.rewrite_target_ast(exp.Trunc(this=value.copy(), decimals=digits.copy()))
 
-    def rounded_trunc(self, value: Expression, digits: Expression, *, integer: bool) -> Expression:
-        """``trunc(value, digits)`` from ``ROUND``: a rounding away from zero steps one unit back toward it. An
-        integer takes exact remainder arithmetic instead: ``ROUND`` and ``ABS`` overflow at its type's limits."""
+    def build_sign(self, value: Expression) -> Expression:
+        """``value``'s sign, -1, 0 or 1, in a type that keeps a decimal product exact."""
+        return exp.Sign(this=value.copy())
+
+    def rounded_trunc(self, value: Expression, digits: Expression, *, integer: bool, exact: bool = False) -> Expression:
+        """``trunc(value, digits)`` from ``ROUND`` (``exact``: from :meth:`exact_tie_round`): a rounding away from
+        zero steps one unit back toward it. An integer takes exact remainder arithmetic instead: ``ROUND`` and ``ABS``
+        overflow at its type's limits."""
         if integer:
             return self.integer_trunc(value, digits)
-        rounded = exp.Round(this=value.copy(), decimals=digits.copy())
+
+        def round_to(v: Expression, d: Expression) -> Expression:
+            return self.exact_tie_round(v, d) if exact else exp.Round(this=v.copy(), decimals=d.copy())
+
+        rounded = round_to(value, digits)
         known = literal_int(digits)
         # An exact literal within DECIMAL's 38 digits; past them the unit is 0 or infinite and ROUND alone answers.
         unit = (exp.Literal.number(format(Decimal(1).scaleb(-known), "f")) if known is not None and -37 <= known <= 38
                 else exp.Pow(this=lit(10), expression=exp.Neg(this=operand_copy(digits))))
-        back = exp.Sub(this=rounded.copy(), expression=exp.Mul(this=exp.Sign(this=value.copy()), expression=unit))
+        back = exp.Sub(this=rounded.copy(), expression=exp.Mul(this=self.build_sign(value), expression=unit))
         away = exp.GT(this=exp.Abs(this=rounded.copy()), expression=exp.Abs(this=value.copy()))
-        return case((away, exp.Round(this=back, decimals=digits.copy())), default=rounded)
+        return case((away, round_to(back, digits)), default=rounded)
 
     #: The widest integer type, and the most places ``10^places`` it holds: a wider power exceeds every integer.
     _WIDEST_INTEGER: ClassVar[tuple[str, int]] = ("BIGINT", 18)
@@ -3001,6 +3031,15 @@ class SqlDialect(BaseModel):
     def credentials_rejected(self, exc: BaseException) -> bool:  # NOSONAR(S1172) — no-op hook default
         """Hook: whether ``exc`` is the server refusing the datasource's credentials."""
         return False
+
+    def statement_timed_out(self, exc: BaseException) -> bool:  # NOSONAR(S1172) — no-op hook default
+        """Hook: whether ``exc`` is the server stopping a statement at its statement timeout."""
+        return False
+
+    @property
+    def reports_statement_timeouts(self) -> bool:
+        """Whether ``statement_timed_out`` recognises the server stopping a statement."""
+        return type(self).statement_timed_out is not SqlDialect.statement_timed_out
 
     def build_engine(
         self,
