@@ -4,27 +4,36 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING, Any, ClassVar
+from datetime import datetime
+from typing import TYPE_CHECKING, Any, ClassVar, Optional
+from zoneinfo import ZoneInfo
 
 import sqlalchemy as sa
 from pydantic import Field
 from sqlalchemy.engine.url import URL, make_url
 from sqlglot import exp
-from sqlglot.expressions.core import Expression
+from sqlglot.expressions.core import Expr, Expression
 from sqlglot.expressions.datatypes import DType
 
-from slayer.core.errors import UnsupportedDriverError
+from slayer.core.errors import IdentifierCollisionError, UnsupportedDriverError
 from slayer.sql import connection_policy
+from slayer.sql.dialects._ordered_set_split import Columns, NodeColumns, ranked_percentiles, split_selects
+from slayer.sql.dialects._peer_windows import peer_windows
 from slayer.sql.dialects.base import (
     SET_TRANSACTION_READ_ONLY,
     PORTABLE_LIBRARY,
+    StatAgg2Name,
     TextFn,
     TrimFn,
     anon,
     as_text,
+    ascii_lower,
+    at_time_zone,
     case,
+    iso_text,
     lit,
     text_try_cast,
+    zone_name,
     IdentifierFolding,
     NativeFn,
     ReadOnlyEngineArgs,
@@ -35,7 +44,7 @@ from slayer.sql.dialects.base import (
 )
 from slayer.sql.dialects.connection import refusal, require, unverified_tls, url_flag, url_option
 from slayer.sql.dialects.drivers import refuse_unsupported_driver
-from slayer.core.enums import DatePart
+from slayer.core.enums import DataType, DatePart, TimeGranularity
 from slayer.core.json_path import JsonPath
 from slayer.core.regex_pattern import RegexPattern, RegexReplacement
 from slayer.sql.dialects.patterns import PYTHON, REDSHIFT_PCRE, RegexFlavour, emit_regex, emit_replacement
@@ -49,6 +58,7 @@ from slayer.sql.dialects.sqlite import (
 )
 from slayer.sql.dialects.reflection import (
     CatalogConnection,
+    NameEquality,
     ObjectListing,
     ResultColumnType,
     SchemaLocation,
@@ -75,6 +85,13 @@ _CONNECT_LIMIT_ARGUMENT = {_REDSHIFT_CONNECTOR: "timeout", _PSYCOPG2: "connect_t
 _READ_ONLY_SETTING = "default_transaction_read_only"
 _READ_ONLY_OPTION = f"-c {_READ_ONLY_SETTING}=on"
 _READ_ONLY_STATEMENT = f"SET {_READ_ONLY_SETTING} TO on"
+_CASE_SENSITIVE = "enable_case_sensitive_identifier"
+_VARCHAR_MAX_BYTES = 65535
+_NUMBERS = frozenset({DataType.INTEGER, DataType.FLOAT, DataType.DECIMAL})
+#: Marks a covariance node computed from centred deviations, holding its aggregate's name.
+_CENTRED = "slayer_centred_covariance"
+#: Months per unit: an interval with a month part is unsupported, and ``DATEADD(year)`` lands Feb 29 on Mar 1.
+_MONTHS = {TimeGranularity.MONTH: 1, TimeGranularity.QUARTER: 3, TimeGranularity.YEAR: 12}
 
 
 def _weakened_tls(url: URL) -> str | None:
@@ -97,6 +114,13 @@ def _run(dbapi_connection: Any, sql: str) -> None:
         cursor.close()
 
 
+def _integer_quotients(tree: Expression) -> Expression:
+    """Each integer quotient as ``/``, which truncates integers: Redshift has no ``DIV``."""
+    for node in list(tree.find_all(exp.IntDiv)):
+        node.replace(exp.Div(this=node.this, expression=node.expression, typed=True))
+    return tree
+
+
 def _compute_node_log(node: Expression) -> Expression:
     """``LOG(b, x)`` as compute nodes run it: ``LOG(x)`` for base 10, else ``LN(x) / LN(b)``."""
     if not isinstance(node, exp.Log) or node.args.get("expression") is None:
@@ -105,6 +129,53 @@ def _compute_node_log(node: Expression) -> Expression:
     if isinstance(base, exp.Literal) and not base.is_string and float(base.this) == 10:
         return anon("LOG", value)
     return exp.Div(this=anon("LN", value), expression=anon("LN", base))
+
+
+def _double(value: Expr) -> Expression:
+    return exp.Cast(this=value.copy(), to=exp.DataType.build("DOUBLE PRECISION"))
+
+
+def _centred_covariance(node: Expr) -> NodeColumns | None:
+    """A covariance or correlation from deviations off each group's means: Redshift's ``VAR_SAMP`` sums squares, so
+    the variance decomposition loses every digit at large magnitudes."""
+    agg = node.meta.get(_CENTRED)
+    if agg is None:
+        return None
+    x, y = node.expressions
+
+    def paired(value: Expr, other: Expr) -> Expression:
+        return case((exp.Not(this=exp.Is(this=other.copy(), expression=exp.Null())), _double(value)))
+
+    def columns(partition: Sequence[Expr]) -> Columns:
+        def deviation(value: Expression) -> Expression:
+            mean = exp.Window(this=exp.Avg(this=value.copy()), partition_by=[p.copy() for p in partition] or None)
+            return exp.Sub(this=value, expression=mean)
+
+        def pick(reads: list[exp.Column]) -> Expr:
+            dx, dy = reads
+            products = exp.Sum(this=exp.Mul(this=dx.copy(), expression=dy.copy()))
+            if agg == "corr":
+                spread = exp.Mul(this=exp.Sum(this=exp.Mul(this=dx.copy(), expression=dx.copy())),
+                                 expression=exp.Sum(this=exp.Mul(this=dy.copy(), expression=dy.copy())))
+                return exp.Div(this=products, expression=exp.Nullif(this=exp.Sqrt(this=spread), expression=lit(0)))
+            count: Expression = exp.Count(this=exp.Mul(this=dx.copy(), expression=dy.copy()))
+            if agg == "covar_samp":
+                count = exp.Sub(this=count, expression=lit(1))
+            return exp.Div(this=products, expression=exp.Nullif(this=count, expression=lit(0)))
+
+        return [deviation(paired(x, y)), deviation(paired(y, x))], pick
+
+    return columns
+
+
+def _split_aggregate(node: Expr) -> NodeColumns | None:
+    """The aggregates Redshift computes through a window subquery: both percentiles (it has no exact
+    ``PERCENTILE_DISC``, and ``PERCENTILE_CONT`` runs beside no ``DISTINCT`` aggregate), a covariance."""
+    builder = ranked_percentiles(node) if isinstance(node, exp.WithinGroup) else None
+    if builder is not None:
+        p, ordered = node.this.this, node.expression.expressions[0]
+        return lambda partition: builder(p, ordered.this, partition, descending=bool(ordered.args.get("desc")))
+    return _centred_covariance(node)
 
 
 class RedshiftDialect(SqlDialect):
@@ -134,6 +205,9 @@ class RedshiftDialect(SqlDialect):
     log2_native: bool = False
     max_identifier_bytes: int | None = 127
     approx_count_distinct_native: bool = True
+    # ``AVG`` over integers truncates; ``FLOAT`` would render as the single-precision ``REAL``.
+    integer_avg: bool = True
+    avg_input_type: str = "DOUBLE"
     read_only_transaction_sql: ClassVar[str | None] = SET_TRANSACTION_READ_ONLY
     url_scheme: str | None = _SCHEME
     install_extra: str | None = "redshift"
@@ -147,9 +221,40 @@ class RedshiftDialect(SqlDialect):
     def describe_cursor_column(self, description_row: Sequence[Any]) -> ResultColumnType | None:
         return describe_pg_cursor_column(description_row)
 
+    def reflect_name_equality(
+        self, *, connection: CatalogConnection | None, inspector: Any,  # NOSONAR(S1172) — hook signature
+    ) -> NameEquality:
+        """ASCII case-insensitive with ``enable_case_sensitive_identifier`` off (quoted names fold); else exact."""
+        rows = fetch(connection, exp.select(call("CURRENT_SETTING", lit(_CASE_SENSITIVE))), dialect=self.sqlglot_name)
+        if not rows or str(rows[0][0]).strip().lower() != "off":
+            return NameEquality()
+        return NameEquality.uniform("ascii")
+
     def build_null_safe_eq(self, left: Expression, right: Expression) -> Expression:
         """Redshift (Postgres 8.0.2 fork) has no ``IS NOT DISTINCT FROM`` — emit the expanded two-valued form."""
         return self._expanded_null_safe_eq(left, right)
+
+    def decode_result_keys(
+        self, rows: list[dict[str, Any]], *, aliases: Sequence[str] = (),
+    ) -> list[dict[str, Any]]:
+        """A key Redshift lower-cased read back as its alias: quoted aliases fold with
+        ``enable_case_sensitive_identifier`` off."""
+        emitted = {self.emit_alias(a): a for a in aliases}
+        folded: dict[str, list[str]] = {}
+        for name, alias in emitted.items():
+            folded.setdefault(ascii_lower(name), []).append(alias)
+
+        def decoded(key: str) -> str:
+            if key in emitted:
+                return emitted[key]
+            owners = folded.get(ascii_lower(key), [])
+            if len(owners) > 1:
+                raise IdentifierCollisionError(first=owners[0], second=owners[1], emitted=key,
+                                               dialect=self.sqlglot_name, limit=self.max_identifier_bytes,
+                                               namespace="result key")
+            return owners[0] if owners else key
+
+        return [self._rekey_row(row=row, mapping={}, fallback=decoded) for row in rows]
 
     def reflect_schema_objects(
         self, *, connection: CatalogConnection | None, inspector: Any, location: SchemaLocation | None,
@@ -190,6 +295,21 @@ class RedshiftDialect(SqlDialect):
     def build_try_cast(self, value: Expression, to: exp.DataType) -> Expression:
         return text_try_cast(value, to)
 
+    def build_decimal_cast(
+        self, value: Expression, to: exp.DataType, *, precision: int, scale: int, source: Optional[DataType],
+        try_: bool,
+    ) -> Expression:
+        """A number's ``TRY_CAST`` reads the number: through text, an overflow fails instead of yielding NULL."""
+        if not try_ or source not in _NUMBERS:
+            return super().build_decimal_cast(value, to, precision=precision, scale=scale, source=source, try_=try_)
+        rounded = self.round_half_away(value, scale) if source is DataType.FLOAT else value
+        return exp.TryCast(this=rounded, to=to)
+
+    def build_varchar_cast(self, value: Expression, length: int) -> Expression:
+        """The first ``length`` characters, in a ``VARCHAR`` sized for them: its length counts bytes."""
+        first = self.char_substring(as_text(value), lit(1), lit(length))
+        return self.build_cast(first, exp.DataType.build(f"VARCHAR({min(4 * length, _VARCHAR_MAX_BYTES)})"))
+
     def trim_spaces(self, fn: TrimFn, s: Expression) -> Expression:
         """The bare form strips every whitespace character."""
         return anon("BTRIM" if fn == "trim" else fn.upper(), s, lit(" "))
@@ -216,6 +336,33 @@ class RedshiftDialect(SqlDialect):
 
     def rewrite_target_ast(self, tree: Expression) -> Expression:
         return tree.transform(_compute_node_log)
+
+    def rewrite_statement(self, statement: Expression) -> Expression:
+        split = split_selects(statement.copy(), columns=_split_aggregate)
+        return _integer_quotients(peer_windows(split, database=self.database_name))
+
+    def build_covar_2arg(self, agg_name: StatAgg2Name, col_expr: Expression, other_expr: Expression) -> Expression:
+        node = anon(agg_name.upper(), col_expr.copy(), other_expr.copy())
+        node.meta[_CENTRED] = agg_name
+        return node
+
+    def build_date_add(
+        self, *, expr: Expression, count: Expression, unit: TimeGranularity, operand: DataType,
+    ) -> Expression:
+        if unit not in _MONTHS:
+            return super().build_date_add(expr=expr, count=count, unit=unit, operand=operand)
+        months = exp.Mul(this=exp.Paren(this=count.copy()), expression=lit(_MONTHS[unit]))
+        moved = anon("DATEADD", exp.var("month"), months, expr.copy())
+        return exp.Cast(this=moved, to=exp.DataType.build("DATE")) if operand is DataType.DATE else moved
+
+    def convert_zone(self, value: Expression, *, source: Optional[ZoneInfo], target: ZoneInfo) -> Expression:
+        """``CONVERT_TIMEZONE(S, Q, v)``; an instant: ``v AT TIME ZONE Q`` (no ``CONVERT_TIMEZONE`` takes one)."""
+        if source is None:
+            return at_time_zone(value, source=None, target=target)
+        return exp.ConvertTimezone(source_tz=zone_name(source), target_tz=zone_name(target), timestamp=value)
+
+    def instant_literal(self, value: datetime) -> Optional[Expression]:
+        return exp.Cast(this=lit(f"{iso_text(value)}+00:00"), to=exp.DataType.build("TIMESTAMPTZ"))
 
     def build_split_part(self, value: Expression, delimiter: Expression, index: int) -> Expression:
         """A negative ``index`` counts fields of the reversed value, which ``SPLIT_PART`` does not."""
