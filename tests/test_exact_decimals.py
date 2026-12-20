@@ -136,7 +136,7 @@ class TestNeverAFloat:
         assert resp.sql is not None
         tree = sqlglot.parse_one(resp.sql, dialect="duckdb")
         assert [c for c in tree.find_all(exp.Cast) if c.this.find(exp.Column)] == [], resp.sql
-        (expected,) = duckdb.sql("SELECT SUM(x) FROM (VALUES (0.1::DOUBLE), (0.2), (0.3)) t(x)").fetchone() or (None,)
+        [(expected,)] = duckdb.sql("SELECT SUM(x) FROM (VALUES (0.1::DOUBLE), (0.2), (0.3)) t(x)").fetchall()
         assert one_row(resp)["v"] == expected
 
 
