@@ -34,7 +34,7 @@ from slayer.storage.sqlite_conn import transaction
 
 from tests._dev1737_fixtures import SPARK_TABLE, sql_literal
 from tests._engine_helpers import _engine_generate, seeded_exec_engine
-from tests._ossie_gate import TIER1 as TIER1  # re-exported: the one Tier-1 list
+from tests._ossie_gate import TIER1_DIALECTS as TIER1_DIALECTS  # re-exported: the one Tier-1 dialect list
 
 #: Tier-1 dialects whose emission every SQL form must survive.
 EXEC_BACKENDS = ["sqlite", "duckdb"]

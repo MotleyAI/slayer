@@ -34,7 +34,7 @@ from slayer.storage.sqlite_conn import transaction
 from tests._dev1737_fixtures import SERVER_TYPES, SPARK_TABLE, TableSpec, as_temporal, seed_backend
 from tests._dev2101_fixtures import emit
 from tests._engine_helpers import seeded_exec_engine
-from tests._ossie_gate import TIER1 as TIER1  # re-exported: the one Tier-1 list
+from tests._ossie_gate import TIER1_DIALECTS as TIER1_DIALECTS  # re-exported: the one Tier-1 dialect list
 from tests._slayer_sql_harvest import harvesting_now
 
 EXEC_BACKENDS = ("sqlite", "duckdb")
@@ -842,7 +842,7 @@ async def lib_engine(backend: str, *, datasets: Optional[list[SlayerDataset]] = 
 _SERVER_DECIMAL = {
     "postgres": "NUMERIC(10,3)", "mysql": "DECIMAL(10,3)", "clickhouse": "Nullable(Decimal(10,3))",
     "tsql": "DECIMAL(10,3)", "trino": "DECIMAL(10,3)", "presto": "DECIMAL(10,3)", "snowflake": "NUMBER(10,3)",
-    "bigquery": "NUMERIC",
+    "bigquery": "NUMERIC", "duckdb": "DECIMAL(10,3)",
     "spark": "DECIMAL(10,3)",
 }
 SERVER_LIB_TYPES: dict[str, dict[str, str]] = {
@@ -1166,6 +1166,7 @@ _SERVER_LIST_TYPES: dict[str, dict[str, str]] = {
     "spark": {"INT": "INT", "TEXT": "STRING", "TEXT[]": "ARRAY<STRING>", "INT[]": "ARRAY<INT>"},
     # Untyped ARRAY: the element type is inferred at ingest.
     "snowflake": {"INT": "NUMBER(38,0)", "TEXT": "TEXT", "TEXT[]": "ARRAY", "INT[]": "ARRAY"},
+    "duckdb": {"INT": "INTEGER", "TEXT": "VARCHAR", "TEXT[]": "VARCHAR[]", "INT[]": "INTEGER[]"},
 }
 
 

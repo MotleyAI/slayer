@@ -50,7 +50,7 @@ from slayer.sql.reserved_keywords import (
 )
 
 from tests._engine_helpers import _engine_generate
-from tests._ossie_gate import TIER1, sqlglot_name
+from tests._ossie_gate import TIER1_DIALECTS, sqlglot_name
 from tests._reserved_alias_probe import keyword_universe, unquoted_alias_failures
 
 
@@ -86,7 +86,7 @@ def _assert_parses(sql: str, dialect: str = "postgres") -> None:
 
 
 # Dialects whose byte-level emission we assert.
-_EMIT_DIALECTS = TIER1
+_EMIT_DIALECTS = TIER1_DIALECTS
 
 
 def _q(name: str, dialect: str) -> str:

@@ -460,6 +460,7 @@ SERVER_TYPES: dict[str, dict[str, str]] = {
         "INT": "INT64", "DOUBLE": "FLOAT64", "TEXT": "STRING", "BOOLEAN": "BOOL",
         "DATE": "DATE", "TIMESTAMP": "DATETIME",
     },
+    "duckdb": _DUCKDB_TYPE,
     "spark": {
         "INT": "INT", "DOUBLE": "DOUBLE", "TEXT": "STRING", "BOOLEAN": "BOOLEAN",
         "DATE": "DATE", "TIMESTAMP": "TIMESTAMP_NTZ",

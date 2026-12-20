@@ -12,7 +12,7 @@ from typing import Any
 
 import yaml
 
-from tests._ossie_gate import CORPUS_ENV, corpus_root
+from tests._ossie_gate import CORPUS_ENV, SERVER, corpus_root
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = ROOT / ".github" / "workflows" / "ossie-compliance.yml"
@@ -75,6 +75,22 @@ def test_every_run_requires_the_in_process_job() -> None:
     script = " ".join(step.get("run", "") for step in job["steps"])
     assert '[[ "$IN_PROCESS" == "success" ]]' in script
     assert '[[ "$SERVER" == "success" ]]' in script
+
+
+def test_the_server_matrix_is_every_server_engine() -> None:
+    assert _workflow()["jobs"]["server"]["strategy"]["matrix"]["engine"] == list(SERVER)
+    assert "motherduck" in SERVER
+
+
+def test_the_motherduck_job_gets_its_secret_and_settings() -> None:
+    steps = _workflow()["jobs"]["server"]["steps"]
+    [setup] = [step for step in steps if step.get("uses") == "./.github/actions/engine-setup"]
+    assert setup["with"]["motherduck-token"] == "${{ secrets.SLAYER_MOTHERDUCK_TOKEN }}"
+    [gate] = [step for step in steps if "pytest" in step.get("run", "")]
+    env = {k: str(v) for k, v in gate["env"].items()}
+    assert "secrets.SLAYER_MOTHERDUCK_TOKEN" in env["SLAYER_MOTHERDUCK_TOKEN"]
+    assert "vars.SLAYER_MOTHERDUCK_REGION" in env["SLAYER_MOTHERDUCK_REGION"]
+    assert "vars.SLAYER_MOTHERDUCK_DATABASE" in env["SLAYER_MOTHERDUCK_DATABASE"]
 
 
 def test_the_server_job_runs_the_gate_module() -> None:

@@ -37,7 +37,7 @@ from tests._dev2120_fixtures import contractors_dataset, contractors_statements
 from tests._dev2137_fixtures import assignments_dataset, assignments_statements, metric
 from tests._dev2212_fixtures import q, rows, seed_datasets, seed_tables, table
 from tests._engine_helpers import _engine_generate, seeded_exec_engine
-from tests._ossie_gate import TIER1
+from tests._ossie_gate import TIER1_DIALECTS
 from tests._pg_helpers import client_datasource, pg_query_engine
 from tests.test_dev2243_relationship_shapes import _K_TABLES, _k_customers, _k_orders
 from tests.test_dev2537_semi_join_attachments import ABOVE_REGION_AVG, REGION
@@ -139,7 +139,7 @@ LIST_SHAPES: dict[str, Shape] = {
         outer="assignments", first_level=("contractors",), keys=("n",)),
 }
 MEMBERSHIP_SHAPES = ("first-level", "absence")
-DEFAULT_DIALECTS = tuple(d for d in TIER1 if d != "mariadb")
+DEFAULT_DIALECTS = tuple(d for d in TIER1_DIALECTS if d != "mariadb")
 
 _IN_SEMI_JOIN: ContextVar[bool] = ContextVar("_IN_SEMI_JOIN", default=False)
 

@@ -496,7 +496,9 @@ class SparkFamilyDialect(SqlDialect):
         missing = anon("ARRAY_EXCEPT", non_null_elements(other), values)
         return exp.EQ(this=anon("ARRAY_SIZE", missing), expression=lit(0))
 
-    def result_readers(self, description: Sequence[Any]) -> dict[int, Callable[[Any], Any]]:
+    def result_readers(
+        self, description: Sequence[Any], *, column_types: Sequence[str] = (),  # NOSONAR(S1172) — unread here
+    ) -> dict[int, Callable[[Any], Any]]:
         """The Thrift server returns an ``ARRAY`` cell as its JSON text."""
         return {i: _json_list for i, d in enumerate(description) if d[1] == "ARRAY"}
 

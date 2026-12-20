@@ -16,7 +16,7 @@ from slayer.core.models import DatasetField
 from slayer.sql.dialects import dialect_for_ds_type
 from tests._dev2000_fixtures import PinnedClock, instant
 from tests._dev2120_fixtures import patch_profile
-from tests._ossie_gate import TIER1
+from tests._ossie_gate import TIER1_DIALECTS
 from tests._engine_helpers import _engine_generate
 from tests._time_of_day_fixtures import NY, d, emit, m, q, shifts_dataset
 
@@ -41,7 +41,7 @@ TIER2_CASTS = ("redshift", "oracle")
 TIER2_NO_CAST = ("databricks",)
 TIER2 = (*TIER2_CASTS, *TIER2_NO_CAST)
 #: Every database that holds a time of day.
-HOLDERS = (*TIER1, "spark")
+HOLDERS = (*TIER1_DIALECTS, "spark")
 NEW_YEAR = "2025-01-01 03:30:00"  # 22:30 the day before in New York
 
 
@@ -84,7 +84,7 @@ class TestHolders:
         assert zoned == plain
 
 
-@pytest.mark.parametrize("dialect", [x for x in TIER1 if x != "presto"])  # Presto holds milliseconds
+@pytest.mark.parametrize("dialect", [x for x in TIER1_DIALECTS if x != "presto"])  # Presto holds milliseconds
 async def test_the_literal_keeps_its_microseconds(dialect: str) -> None:
     sql = await emit(q(dimensions=[d("TIME '10:30:00.123456'")]), dialect=dialect)
     assert "10:30:00.123456" in sql, sql

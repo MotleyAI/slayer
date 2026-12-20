@@ -8,14 +8,14 @@ The extra each type needs is listed under [Datasources](configuration/datasource
 
 Live-instance integration tests must not regress. Where Docker images exist,
 the suites spin up the engine via `testcontainers`; the cloud-only engines
-(BigQuery, Snowflake) skip cleanly when credentials aren't available and run
+(BigQuery, Snowflake, MotherDuck) skip cleanly when credentials aren't available and run
 against the live service in CI when they are.
 
 | Engine | Live test | Docker example |
 |---|---|---|
 | **SQLite** | `tests/integration/test_integration.py` (in-process) | `examples/embedded/` |
 | **Postgres** | `tests/integration/test_integration_postgres.py` (pytest-postgresql, spawned temp instance) | `examples/postgres/` |
-| **DuckDB** | `tests/integration/test_integration_duckdb.py` (in-process) | `examples/embedded/` (DuckDB mode) |
+| **DuckDB** | `tests/test_duckdb_family.py` (in-process) | `examples/embedded/` (DuckDB mode) |
 | **MySQL** | `tests/integration/test_integration_mysql.py` (`testcontainers[mysql]`) | `examples/mysql/` |
 | **MariaDB** | `tests/integration/test_integration_mariadb.py` (the MySQL suite on MariaDB 10.6 and 11.8, `testcontainers[mysql]`) | — |
 | **ClickHouse** | `tests/integration/test_integration_clickhouse.py` (`testcontainers[clickhouse]`) | `examples/clickhouse/` |
@@ -24,6 +24,7 @@ against the live service in CI when they are.
 | **Presto** | `tests/integration/test_integration_presto.py` (`testcontainers`, `memory` and file-metastore `hive` catalogs; nightly on `main`) | — |
 | **Snowflake** | `tests/integration/test_integration_snowflake.py` (skips without `~/.snowflake/connections.toml`; profile name overridable via `$SLAYER_SNOWFLAKE_CONNECTION`) | `examples/snowflake/` (no Docker) |
 | **BigQuery** | `tests/integration/test_integration_bigquery.py` (live ingestion against a temp dataset in the billing project; skips without `GCP_PROJECT_ID` + ADC) plus `examples/bigquery/verify.py` driven by CI against `bigquery-public-data.thelook_ecommerce` (gated on `GCP_PROJECT_ID` / `GCP_SA_KEY_B64` repo secrets) | `examples/bigquery/` (no Docker — managed service) |
+| **MotherDuck** | `tests/integration/test_integration_motherduck.py` (DuckDB's suite over the Postgres endpoint, in a database of the run's own; skips without `SLAYER_MOTHERDUCK_TOKEN`, `SLAYER_MOTHERDUCK_REGION` and `SLAYER_MOTHERDUCK_DATABASE`) | — (managed service) |
 
 A filter whose predicate can hold on a null-extended related row (`customers.tier = 'gold'
 or orders.status = 'ok'`) renders its semi-join from a one-row derived table
@@ -53,15 +54,10 @@ On ClickHouse, an element filter on a list reached through a relationship, like 
 
 ## Tier 2 — code-covered
 
-Code-covered; Oracle and MotherDuck also have a connection smoke test, and Spark runs the live suite every Tier-1 database runs (see [Spark caveats](#spark-caveats)).
+Code-covered; Oracle also has a connection smoke test, and Spark runs the live suite every Tier-1 database runs (see [Spark caveats](#spark-caveats)).
 
-Redshift, Athena (its own type, generating Presto's SQL), Databricks, Spark, Oracle, MotherDuck. Every one
+Redshift, Athena (its own type, generating Presto's SQL), Databricks, Spark, Oracle. Every one
 but Redshift connects from typed fields with an install extra; see [Datasources](configuration/datasources.md#tier-2-with-an-install-extra).
-
-MotherDuck (type `motherduck`) connects to MotherDuck's Postgres endpoint and generates DuckDB's SQL, so it supports
-what DuckDB supports: what this page says every Tier-2 database refuses does not describe it, and its column on the
-tables below is DuckDB's. It is Tier 2 because that SQL is tested on DuckDB 1.x while the endpoint runs DuckDB 2. The
-endpoint enforces no statement timeout, so SLayer cancels an over-time statement itself.
 
 Athena translates the portable library as Presto does; Spark translates the whole library, and Databricks generates Spark's SQL (tested by emission only) without `current_time()`; Redshift and Oracle translate only `LIKE` / `ILIKE`, `trim` / `ltrim` / `rtrim`, `replace`, `strpos` / `instr`, `greatest` and `least` (see [below](#portable-library-support)), and on Oracle an empty string is NULL, so these functions read `''` as NULL there.
 
@@ -478,6 +474,19 @@ plus `$GCP_PROJECT_ID` for billing). The `bigquery://` driver requires the
   with cached results disabled. See [engine compliance](interfaces/engine-compliance.md).
 - **No native EXPLAIN.** BigQuery has no SQL-level `EXPLAIN`, so `engine.execute(..., explain=True)` raises
   `ExplainUnsupportedError` (a `ValueError`); use `dry_run=True` to see the SQL.
+
+### MotherDuck caveats
+
+MotherDuck (type `motherduck`) connects to MotherDuck's Postgres endpoint and generates DuckDB's SQL, so it behaves as
+DuckDB wherever this page names DuckDB, and its column on the tables on this page is DuckDB's. The differences:
+
+- **Statement timeout.** The endpoint enforces none, so SLayer cancels an over-time statement itself.
+- **Read-only transactions.** Each statement runs in a transaction that begins `READ ONLY` (see
+  [Read-only connections](#read-only-connections)).
+- **Nested values.** The endpoint sends a `STRUCT`, `MAP` or nested list as text, so a result holding one costs a
+  second request, a `DESCRIBE` of the statement reading its column types, and returns the value DuckDB returns. A
+  `UNION` value, whose text does not say its member, and a nested value holding an `INTERVAL`, `BLOB`, `BIT`, `JSON`
+  or time-zoned value fail with `UnreadableResultValueError`.
 
 ## Window functions
 
