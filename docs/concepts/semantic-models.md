@@ -4,51 +4,53 @@ A semantic model is a group of datasets kept in one document. It also holds the 
 datasets, and metrics that span several of them. The document is in [Ossie](https://github.com/apache/ossie) format,
 an open standard for semantic models.
 
-Your agent never names a semantic model in a query. It reads the model's datasets as usual, and the model's metrics by
-bare name, such as `revenue_per_buyer`. You get metrics that span datasets, and one file you can share with any Ossie
-tool.
+Semantic models are not themselves referenced in queries. The model's datasets work as usual, and the model's metrics
+can be called by bare name, such as `revenue_per_buyer`. You get metrics that span datasets, and one file you can
+share with any Ossie tool.
 
-Every dataset is in a semantic model. If you never make one, SLayer keeps your datasets in the datasource model, named
-after the datasource.
+By default, if you don't organize your datasets into models, SLayer creates a model named after the datasource
+and stores the datasets there.
 
-```yaml
-version: "0.3.0.dev0"
-name: sales
-description: Orders and the customers who place them.
-datasets:
-  - name: sales
-    source: orders
-    primary_key: [id]
-    fields:
-      - {name: id, expression: {sql: id}}
-      - {name: customer_id, expression: {sql: customer_id}}
-      - {name: status, expression: {sql: status}, datatype: String}
-      - {name: order_total, expression: {sql: order_total}, datatype: Decimal}
+!!! example "What it looks like"
+
+    ```yaml
+    version: "0.3.0.dev0"
+    name: sales
+    description: Orders and the customers who place them.
+    datasets:
+      - name: sales
+        source: orders
+        primary_key: [id]
+        fields:
+          - {name: id, expression: {sql: id}}
+          - {name: customer_id, expression: {sql: customer_id}}
+          - {name: status, expression: {sql: status}, datatype: String}
+          - {name: order_total, expression: {sql: order_total}, datatype: Decimal}
+        metrics:
+          - {name: revenue, expression: {sql: SUM(order_total)}}
+      - name: buyers
+        source: customers
+        primary_key: [id]
+        fields:
+          - {name: id, expression: {sql: id}}
+          - {name: name, expression: {sql: name}}
+    relationships:
+      - {name: sales_buyers, from: sales, to: buyers, from_columns: [customer_id], to_columns: [id]}
     metrics:
-      - {name: revenue, expression: {sql: SUM(order_total)}}
-  - name: buyers
-    source: customers
-    primary_key: [id]
-    fields:
-      - {name: id, expression: {sql: id}}
-      - {name: name, expression: {sql: name}}
-relationships:
-  - {name: sales_buyers, from: sales, to: buyers, from_columns: [customer_id], to_columns: [id]}
-metrics:
-  - name: revenue_per_buyer
-    expression: {sql: AGG(sales.revenue) / COUNT(DISTINCT buyers.id)}
-```
+      - name: revenue_per_buyer
+        expression: {sql: AGG(sales.revenue) / COUNT(DISTINCT buyers.id)}
+    ```
 
-With this model saved, your agent asks for the metric by name, through the MCP `query` tool:
+    With this model saved, your agent asks for the metric by name, through the MCP `query` tool:
 
-<!-- doc-check: needs-setup -->
-```json
-{"metrics": ["revenue_per_buyer"]}
-```
+    <!-- doc-check: needs-setup -->
+    ```json
+    {"metrics": ["revenue_per_buyer"]}
+    ```
 
-| revenue_per_buyer |
-|-------------------|
-| 1698.26 |
+    | revenue_per_buyer |
+    |-------------------|
+    | 1698.26 |
 
 ## The parts of a semantic model
 

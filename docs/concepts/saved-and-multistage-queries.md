@@ -9,26 +9,28 @@ time.
 Your agent sends a query list through the MCP `query` tool, like a single [query](queries.md), and gets rows back.
 You save the queries it should reuse, and it runs them by name.
 
-```json
-[
-  {
-    "name": "per_customer",
-    "population": "orders",
-    "dimensions": ["orders.customer_id"],
-    "metrics": [{"metric": "sum(orders.order_total)", "alias": "revenue"}]
-  },
-  {
-    "population": "per_customer",
-    "metrics": [{"metric": "avg(per_customer.revenue)", "alias": "avg_revenue"}]
-  }
-]
-```
+!!! example "What it looks like"
 
-| avg_revenue |
-|-------------|
-| 1698.26 |
+    ```json
+    [
+      {
+        "name": "per_customer",
+        "population": "orders",
+        "dimensions": ["orders.customer_id"],
+        "metrics": [{"metric": "sum(orders.order_total)", "alias": "revenue"}]
+      },
+      {
+        "population": "per_customer",
+        "metrics": [{"metric": "avg(per_customer.revenue)", "alias": "avg_revenue"}]
+      }
+    ]
+    ```
 
-The first query returns one row per customer, with that customer's revenue. The second averages those rows.
+    | avg_revenue |
+    |-------------|
+    | 1698.26 |
+
+    The first query returns one row per customer, with that customer's revenue. The second averages those rows.
 
 ## The parts
 

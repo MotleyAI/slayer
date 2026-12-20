@@ -1,26 +1,28 @@
 # Expressions
 
-An expression says how to compute a number, such as `sum(orders.order_total)`. It can add up a column, divide one
-total by another, or compare a month with the month before. SLayer turns it into SQL that runs in your database.
+An expression says how to compute a number, such as `sum(orders.order_total)`. For instance, it can add up a column,
+divide one total by another, or compare a month with the month before. SLayer turns it into SQL that runs in your database.
 
-Your agent writes expressions in a query's `metrics` and in filters on metrics. You write them in a dataset's saved
-metrics, so the agent can reuse them by name. Each expression gives one value for each row of the result.
+Expressions can be used in a query's `metrics` and in filters on metrics. They can also be saved into a dataset's
+metrics, and then reused by name.
 
-```json
-{
-  "dimensions": ["orders.status"],
-  "metrics": [
-    {"metric": "sum(orders.order_total)", "alias": "revenue"},
-    {"metric": "round(revenue / count(orders.*), 2)", "alias": "avg_order"}
-  ]
-}
-```
+!!! example "What it looks like"
 
-| orders.status | revenue | avg_order |
-|---------------|---------|-----------|
-| cancelled | 92078.95 | 11.09 |
-| completed | 2725433.72 | 11.0 |
-| refunded | 212185.13 | 11.08 |
+    ```json
+    {
+      "dimensions": ["orders.status"],
+      "metrics": [
+        {"metric": "sum(orders.order_total)", "alias": "revenue"},
+        {"metric": "round(revenue / count(orders.*), 2)", "alias": "avg_order"}
+      ]
+    }
+    ```
+
+    | orders.status | revenue | avg_order |
+    |---------------|---------|-----------|
+    | cancelled | 92078.95 | 11.09 |
+    | completed | 2725433.72 | 11.0 |
+    | refunded | 212185.13 | 11.08 |
 
 ## The parts of an expression
 

@@ -15,28 +15,27 @@ You write them once. Your agent then gets three things:
   tool, and gets rows back.
 - **Checks.** `validate_datasets` reports where your datasets or your data break the ontology's rules.
 
-!!! note "Needs the Shop ontology"
-    The examples on this page run on the bundled demo once you store the `Shop` ontology and its mapping. Both files
-    are in [Store an ontology and a mapping](#store-an-ontology-and-a-mapping).
-
-This query counts orders and sums their totals by store:
-
-```json
-{
-  "ontology": "Shop",
-  "dimensions": ["Order.sold_at.name"],
-  "metrics": ["count(Order.*)", "sum(Order.total)"]
-}
-```
-
-| Order.sold_at.name | Order._count | Order.total_sum |
-|--------------------|--------------|-----------------|
-| Brooklyn | 132830 | 1454657.90 |
-| Chicago | 13348 | 149107.18 |
-| Philadelphia | 118138 | 1303962.44 |
-| San Francisco | 10849 | 121970.28 |
-
 Ontologies and mappings are [Ossie](https://github.com/apache/ossie) Layer 4 documents, written in YAML or JSON.
+
+!!! example "What it looks like"
+    To test it on demo data, see [Store an ontology and a mapping](#store-an-ontology-and-a-mapping).
+
+    This query counts orders and sums their totals by store:
+
+    ```json
+    {
+      "ontology": "Shop",
+      "dimensions": ["Order.sold_at.name"],
+      "metrics": ["count(Order.*)", "sum(Order.total)"]
+    }
+    ```
+
+    | Order.sold_at.name | Order._count | Order.total_sum |
+    |--------------------|--------------|-----------------|
+    | Brooklyn | 132830 | 1454657.90 |
+    | Chicago | 13348 | 149107.18 |
+    | Philadelphia | 118138 | 1303962.44 |
+    | San Francisco | 10849 | 121970.28 |
 
 ## The parts
 

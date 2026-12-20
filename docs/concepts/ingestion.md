@@ -1,59 +1,60 @@
 # Ingestion
 
-Ingestion reads your database and writes a first draft of your datasets. You get one dataset per table, with its
+SLayer can automatically draft datasets from your database schema. You get one dataset per table, with its
 columns as fields and its foreign keys as relationships.
 
-The draft is a starting point, not a finished model. It has no metrics, and it knows nothing about what your data
-means. Edit it: add the metrics, descriptions and relationships that only you know. Your agent reads those
-descriptions to pick the right dataset and field.
+The draft is often useful as a starting point. It has no metrics, and it knows nothing about what your data
+means. Edit it: add the metrics, descriptions and relationships for agents to see and use.
 
-Your agent runs ingestion through the MCP tool `ingest_datasource`. You run it with `slayer ingest`, with
-`POST /ingest`, or each time the server starts. Your agent can query the new datasets at once.
+Ingestion can be run through the MCP tool `ingest_datasource`, via CLI with `slayer ingest`, with
+`POST /ingest`, or automatically on server startup. The ingested datasets can be queried immediately.
 
-Run it again whenever the database changes. It adds what is new and keeps your edits.
+Ingestion is safe and idempotent. It adds what is new and keeps your edits.
 
-```bash
-slayer ingest --datasource jaffle_shop
-```
+!!! example "How it works"
 
-The first run on the demo database prints:
+    ```bash
+    slayer ingest --datasource jaffle_shop
+    ```
 
-```text
-Created: customers (2 fields)
-Created: orders (9 fields)
-Created: stores (5 fields)
-...
-```
+    The first run on the demo database prints:
 
-This is the `orders` dataset it writes, with some fields left out:
+    ```text
+    Created: customers (2 fields)
+    Created: orders (9 fields)
+    Created: stores (5 fields)
+    ...
+    ```
 
-```yaml
-name: orders
-data_source: jaffle_shop
-sql_table: orders
-fields:
-  - {name: id, datatype: String, primary_key: true}
-  - {name: customer_id, datatype: String}
-  - {name: store_id, datatype: String}
-  - {name: ordered_at, datatype: Date}
-  - {name: order_total, datatype: Decimal}
-  - {name: status, datatype: String}
-relationships:
-  - {to: customers, from_columns: [customer_id], to_columns: [id], cardinality: many_to_one}
-  - {to: stores, from_columns: [store_id], to_columns: [id], cardinality: many_to_one}
-```
+    This is the `orders` dataset it writes, with some fields left out:
 
-You can query it right away:
+    ```yaml
+    name: orders
+    data_source: jaffle_shop
+    sql_table: orders
+    fields:
+      - {name: id, datatype: String, primary_key: true}
+      - {name: customer_id, datatype: String}
+      - {name: store_id, datatype: String}
+      - {name: ordered_at, datatype: Date}
+      - {name: order_total, datatype: Decimal}
+      - {name: status, datatype: String}
+    relationships:
+      - {to: customers, from_columns: [customer_id], to_columns: [id], cardinality: many_to_one}
+      - {to: stores, from_columns: [store_id], to_columns: [id], cardinality: many_to_one}
+    ```
 
-```json
-{"dimensions": ["customers.name"], "metrics": ["sum(orders.order_total)"], "limit": 3}
-```
+    You can query it right away:
 
-| customers.name | orders.order_total_sum |
-|----------------|------------------------|
-| Aaron Ellis | 472.52 |
-| Aaron Gardner | 2111.33 |
-| Aaron Haynes | 33.31 |
+    ```json
+    {"dimensions": ["customers.name"], "metrics": ["sum(orders.order_total)"], "limit": 3}
+    ```
+
+    | customers.name | orders.order_total_sum |
+    |----------------|------------------------|
+    | Aaron Ellis | 472.52 |
+    | Aaron Gardner | 2111.33 |
+    | Aaron Haynes | 33.31 |
 
 ## What ingestion writes
 

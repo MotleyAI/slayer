@@ -1,28 +1,31 @@
 # Datasets
 
-A dataset tells SLayer about one table. It lists the columns you can query, the metrics worth saving, and how the
-table joins to other tables.
+A dataset in SLayer is a queryable table. It consists of columns, metrics on top of these columns, and how the
+dataset can be joined to other datasets.
 
-You write datasets, and your agent queries them. Queries read datasets, never tables. Once your orders table is a
-dataset, your agent can ask for revenue by customer name, and SLayer knows which columns to sum and which tables to
-join.
+You write datasets, and your agent queries them. Queries are made to datasets, not to raw tables in your DB.
 
-```yaml
-name: sales
-data_source: jaffle_shop
-sql_table: orders
-fields:
-  - {name: id, primary_key: true}
-  - {name: status}
-  - {name: order_total, datatype: Decimal}
-  - {name: customer_id}
-metrics:
-  - {name: revenue, expression: "sum(order_total)"}
-relationships:
-  - {to: customers, from_columns: [customer_id], to_columns: [id]}
-```
+!!! example "What it looks like"
+    Once you have a `sales` dataset, your agent can ask for revenue by customer,
+    and SLayer knows which columns to sum and which tables to join.
 
-With this dataset, a [query](queries.md) can ask for `sales.revenue` by `customers.name`.
+
+    ```yaml
+    name: sales
+    data_source: jaffle_shop
+    sql_table: orders
+    fields:
+      - {name: id, primary_key: true}
+      - {name: status}
+      - {name: order_total, datatype: Decimal}
+      - {name: customer_id}
+    metrics:
+      - {name: revenue, expression: "sum(order_total)"}
+    relationships:
+      - {to: customers, from_columns: [customer_id], to_columns: [id]}
+    ```
+
+    With this dataset, a [query](queries.md) can ask for `sales.revenue` by `customers.name`.
 
 ## The parts of a dataset
 

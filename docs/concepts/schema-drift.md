@@ -1,31 +1,33 @@
 # Schema drift
 
 Schema drift is a change in your database that your datasets do not know about. A column is dropped or renamed, a
-table goes away, or a column changes type. The datasets still name the old columns, so queries that read them fail.
+table goes away, or a column changes type. The datasets still reference the old columns, so queries that read them fail.
 
 Your agent checks for drift with the MCP tool `validate_datasets`, and you check with `slayer validate-datasets`.
 You get a report: the fields, metrics and datasets that no longer match the database, and what to remove. From the
 CLI you can then apply the fix.
 
-Say someone renames the `cost` column of the demo's `supplies` table to `unit_cost`:
+!!! example "How it works"
 
-```bash
-slayer validate-datasets --dataset supplies
-```
+    Say someone renames the `cost` column of the demo's `supplies` table to `unit_cost`:
 
-```text
-EDIT DATASET: supplies (datasource: jaffle_shop)
-  drop fields: cost
-  drop metrics: total_supply_cost, avg_unit_cost
-    - field:cost: Live column 'cost' not found
-    - metric:total_supply_cost: Expression 'sum(cost)' references dropped field supplies.'cost'
-    - metric:avg_unit_cost: Expression 'avg(cost)' references dropped field supplies.'cost'
+    ```bash
+    slayer validate-datasets --dataset supplies
+    ```
 
-Relationship safety
-  [jaffle_shop] supplies → products: Relationship supplies → products is provably to-one; the reverse hop products → supplies fans out.
-```
+    ```text
+    EDIT DATASET: supplies (datasource: jaffle_shop)
+      drop fields: cost
+      drop metrics: total_supply_cost, avg_unit_cost
+        - field:cost: Live column 'cost' not found
+        - metric:total_supply_cost: Expression 'sum(cost)' references dropped field supplies.'cost'
+        - metric:avg_unit_cost: Expression 'avg(cost)' references dropped field supplies.'cost'
 
-The two metrics are on the list because they read `cost`. The check only reads. Nothing changes until you apply it.
+    Relationship safety
+      [jaffle_shop] supplies → products: Relationship supplies → products is provably to-one; the reverse hop products → supplies fans out.
+    ```
+
+    The two metrics are on the list because they read `cost`. The check only reads. Nothing changes until you apply it.
 
 ## The parts
 

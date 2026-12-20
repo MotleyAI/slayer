@@ -3,24 +3,34 @@
 Search finds the datasets, fields, metrics and memories that match a question or a list of names. It tells an agent
 what to query before it writes the query.
 
-Your agent calls the MCP `search` tool with a question, such as "revenue per order". It gets back a ranked list of
+Your agent typically calls the MCP `search` tool with a question, such as "revenue per order". It gets back a ranked list of
 hits, each with its kind, its name and a one-line description. The agent reads the hits it needs with `inspect`, then
 writes its [query](queries.md).
 
 Apps call `POST /search` or the Python client, and you can run `slayer search` from the CLI. They all take the same
 arguments and return the same hits.
 
-```json
-{"question": "revenue per order", "max_results": 3}
-```
+!!! example "What it looks like"
 
-| kind | id | description |
-|------|----|-------------|
-| memory | `help.datasets` | Read before creating or editing a dataset: fields, saved metrics, … |
-| metric | `jaffle_shop.orders.avg_order_value` | Revenue per order, in dollars. |
-| memory | `help.aggregations` | Read when a metric needs an aggregation beyond sum/count, … |
+    <!--
+    for review: this example is bad; it shows 2 internal help memories that are not relevant.
+    I understand this is taken from a real run; if so, we need to debug it.
+    tbh I thought we removed help.* memories as a class, and moved them to inspect instead
+    TODO: ask Egor about it
+    !!! DO NOT PUBLISH THIS VERSION !!!
+    -->
 
-The `help.*` hits are SLayer's built-in help. It is saved as [memories](memories.md), so it shows up in search too.
+    ```json
+    {"question": "revenue per order", "max_results": 3}
+    ```
+
+    | kind | id | description |
+    |------|----|-------------|
+    | memory | `help.datasets` | Read before creating or editing a dataset: fields, saved metrics, … |
+    | metric | `jaffle_shop.orders.avg_order_value` | Revenue per order, in dollars. |
+    | memory | `help.aggregations` | Read when a metric needs an aggregation beyond sum/count, … |
+
+    The `help.*` hits are SLayer's built-in help. It is saved as [memories](memories.md), so it shows up in search too.
 
 ## What search finds
 

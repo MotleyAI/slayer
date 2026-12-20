@@ -1,27 +1,29 @@
 # Filters
 
-A filter is a condition, such as `orders.status = 'completed'`. It chooses which rows a query counts, or which
-result rows it keeps.
+A filter is a condition, such as `orders.status = 'completed'`. It can filter out either the input rows (field filter)
+or the result rows (metric filter).
 
-Your agent puts filters in a query's `filters`. It gets the same columns back, computed over fewer rows. A filter
-that must apply to every query belongs on the [dataset](datasets.md#dataset-filters) instead.
+Your agent puts filters in a query's `filters`. The columns in the result are not affected. A filter
+that is added to a [dataset](datasets.md#dataset-filters) is forced on every query.
 
-```json
-{
-  "dimensions": ["stores.name"],
-  "metrics": ["count(orders.*)"],
-  "filters": "orders.status = 'completed'"
-}
-```
+!!! example "What it looks like"
 
-| stores.name | orders._count |
-|-------------|---------------|
-| Brooklyn | 119582 |
-| Chicago | 12058 |
-| Philadelphia | 106319 |
-| San Francisco | 9757 |
+    ```json
+    {
+      "dimensions": ["stores.name"],
+      "metrics": ["count(orders.*)"],
+      "filters": "orders.status = 'completed'"
+    }
+    ```
 
-Without the filter, Brooklyn has 132830 orders.
+    | stores.name | orders._count |
+    |-------------|---------------|
+    | Brooklyn | 119582 |
+    | Chicago | 12058 |
+    | Philadelphia | 106319 |
+    | San Francisco | 9757 |
+
+    Without the filter, Brooklyn has 132830 orders.
 
 ## The parts of a filter
 

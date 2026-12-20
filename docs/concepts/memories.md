@@ -1,33 +1,34 @@
 # Memories
 
-A memory is a note about your data, such as "order_total includes tax". It is linked to the datasets, fields or
-metrics it is about. SLayer keeps it, so the next session finds it.
+A memory is a free-form note about your data, such as "order_total includes tax". It can be linked to datasets, fields or
+metrics.
 
-Your agent saves a memory with the MCP `save_memory` tool when it learns something the datasets do not say. In later
-sessions, [`search`](search.md) returns the memories linked to the fields the agent is about to use, and `inspect` on
-a dataset lists them. You can save, read and delete memories too, from the CLI or the REST API.
+Memories are useful for storing any context that doesn't fit in datasets. They can be added by you or by agents, if allowed.
+Memories are surfaced via [`search`](search.md), and `inspect` shows memories linked to the requested entity.
 
-Your agent saves a note about `orders.order_total`:
+!!! example "What it looks like"
 
-```json
-{
-  "learning": "order_total includes tax. Subtract tax_paid for net revenue.",
-  "linked_entities": ["orders.order_total"]
-}
-```
+    Your agent saves a note about `orders.order_total`:
 
-A later search for that field returns the note next to the field itself:
+    ```json
+    {
+      "learning": "order_total includes tax. Subtract tax_paid for net revenue.",
+      "linked_entities": ["orders.order_total"]
+    }
+    ```
 
-```text
-$ slayer search --entity orders.order_total --max-results 2
-Resolved input entities: jaffle_shop.orders.order_total
+    A later search for that field returns the note next to the field itself:
 
-Results (2):
-  M 1 (score=0.0164)
-    order_total includes tax. Subtract tax_paid for net revenue.
-  [field] jaffle_shop.orders.order_total (score=0.0164)
-    Final order amount including tax, in dollars.
-```
+    ```text
+    $ slayer search --entity orders.order_total --max-results 2
+    Resolved input entities: jaffle_shop.orders.order_total
+
+    Results (2):
+      M 1 (score=0.0164)
+        order_total includes tax. Subtract tax_paid for net revenue.
+      [field] jaffle_shop.orders.order_total (score=0.0164)
+        Final order amount including tax, in dollars.
+    ```
 
 ## The parts of a memory
 
