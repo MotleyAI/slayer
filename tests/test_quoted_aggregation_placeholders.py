@@ -241,7 +241,9 @@ class TestTypedLiteral:
         agg = _agg(_DATED.replace("{kind}", kind), name="dated", d="'2024-01-02'")
         check_aggregation_definition(where="w", agg=agg, dialect=sqlglot_name(dialect))
         sql = await _dry("dated(orders.amount)", agg=agg, dialect=dialect)
-        literals = [lit.this for lit in _then_literal(sql, dialect=dialect).find_all(exp.Literal)]
+        # Oracle spells a typed literal TO_DATE / TO_TIMESTAMP with its format: that format is not the placeholder.
+        literals = [lit.this for lit in _then_literal(sql, dialect=dialect).find_all(exp.Literal)
+                    if lit.arg_key != "format"]
         assert literals == ["2024-01-02"], sql
 
     @pytest.mark.parametrize("dialect", TIER1)
