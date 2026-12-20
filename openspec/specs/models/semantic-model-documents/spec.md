@@ -609,6 +609,10 @@ Every `OSSIE_SQL_2026` text SLayer writes — a field or metric expression saved
 - **WHEN** `edit_semantic_model` adds the metric `recent` with expression `SUM(orders.amount) FILTER (WHERE orders.ordered_at > CURRENT_DATE - INTERVAL '30 days')`
 - **THEN** the document text holds `DATEADD(day, -30, CURRENT_DATE)` in that position and the document passes the native validity check
 
+#### Scenario: A scaled or parenthesised INTERVAL is stored as DATEADD
+- **WHEN** a dataset tool saves the fields `due2` with expression `order_date + INTERVAL '1 day' * 2`, `due3` with `order_date + 2 * INTERVAL '1 day'` and `next` with `order_date + (INTERVAL '1 day')`
+- **THEN** the stored expressions are `DATEADD(day, 2, order_date)`, `DATEADD(day, 2, order_date)` and `DATEADD(day, 1, order_date)`, a later save without edits stores them unchanged, each returns the same values as before the change, and an export emits them as their portable `sql` and passes the native validity check
+
 ### Requirement: Trust, enforced keys and an unset cardinality round-trip
 A relationship's `trusted` flag and a dataset's `enforced_keys` SHALL be written to the entity's SLAYER entry and restored on load. A relationship whose cardinality is unset SHALL NOT be written as an Ossie relationship: it SHALL be written to its dataset's SLAYER entry ("Relationships Ossie cannot express live in the dataset's SLAYER entry") and restored with no cardinality. An export SHALL write such a relationship with the cardinality its keys prove (`importers/osi-export` › Relationships), so it imports back with that cardinality. An Ossie relationship without a SLAYER entry SHALL load untrusted with the cardinality its `cardinality` key declares, `many_to_one` when absent, and a dataset without one with no enforced keys.
 
