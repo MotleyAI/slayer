@@ -57,7 +57,6 @@ BILLED_GATES = {
     ("integration-snowflake.yml", "snowflake-gate"),
     ("integration-athena.yml", "athena-gate"),
     ("integration-databricks.yml", "databricks-gate"),
-    ("integration-motherduck.yml", "motherduck-gate"),
 }
 HEAD_REPO_GUARD = "github.event.pull_request.head.repo.full_name == github.repository"
 STATUS_FUNCTIONS = ("always()", "cancelled()", "failure()", "success()")
@@ -659,7 +658,7 @@ def test_a_db_workflow_skips_a_tree_it_recorded(name: str) -> None:
 
 @pytest.mark.parametrize(
     "name",
-    ["integration-athena.yml", "integration-databricks.yml", "integration-motherduck.yml"],
+    ["integration-athena.yml", "integration-databricks.yml"],
 )
 def test_the_billed_workflows_keep_the_expensive_job_gate_only(name: str) -> None:
     workflow = load(name)
@@ -828,7 +827,8 @@ def test_snowflake_runs_nightly_in_the_ossie_nightly_slot_and_on_demand() -> Non
 
 MOTHERDUCK = "integration-motherduck.yml"
 MOTHERDUCK_TOKEN = "${{ secrets.SLAYER_MOTHERDUCK_TOKEN }}"
-MOTHERDUCK_SKIP = "steps.gate.outputs.skip != 'true'"
+MOTHERDUCK_JOB = "motherduck-integration"
+ENGINE_SETUP = ROOT / ".github" / "actions" / "engine-setup" / "action.yml"
 
 
 def test_motherduck_runs_nightly_and_by_hand_only() -> None:
@@ -842,25 +842,31 @@ def test_motherduck_runs_nightly_and_by_hand_only() -> None:
     assert MOTHERDUCK not in pr_workflows()
 
 
-def test_motherduck_is_gated_as_a_billed_workflow() -> None:
-    jobs = load(MOTHERDUCK)["jobs"]
-    assert jobs["motherduck-gate"]["with"] == {"workflow": MOTHERDUCK, "jobs": "motherduck-integration"}
-    suite = jobs["motherduck-integration"]
-    assert "motherduck-gate" in needs(suite)
-    assert "needs.motherduck-gate.outputs.run == 'true'" in bare(str(suite["if"]))
+def test_motherduck_has_no_billing_gate() -> None:
+    workflow = load(MOTHERDUCK)
+    assert not callers(workflow, GATE_WORKFLOW)
+    suite = workflow["jobs"][MOTHERDUCK_JOB]
+    assert "needs" not in suite
+    assert "if" not in suite
 
 
-def test_motherduck_skips_without_its_token_and_fails_on_a_missing_setting_with_it() -> None:
-    steps = load(MOTHERDUCK)["jobs"]["motherduck-integration"]["steps"]
-    [gate] = [step for step in steps if step.get("id") == "gate"]
-    assert gate["env"] == {"SLAYER_MOTHERDUCK_TOKEN": MOTHERDUCK_TOKEN}
-    assert "skip=true" in gate["run"]
-    assert "skip=false" in gate["run"]
+def _fails_without(script: str, *, env: dict[str, str]) -> bool:
+    return subprocess.run(["bash", "-euo", "pipefail", "-c", script], env={"PATH": os.environ["PATH"], **env},
+                          capture_output=True, check=False, timeout=30).returncode != 0
+
+
+def test_motherduck_fails_without_its_token() -> None:
+    steps = load(MOTHERDUCK)["jobs"][MOTHERDUCK_JOB]["steps"]
+    assert all("if" not in step for step in steps)
+    assert not [step for step in steps if step.get("id") == "gate"]
+    [check] = [step for step in steps if step.get("env", {}).get("SLAYER_MOTHERDUCK_TOKEN") and "pytest" not in
+               step.get("run", "")]
+    assert check["env"]["SLAYER_MOTHERDUCK_TOKEN"] == MOTHERDUCK_TOKEN
+    assert _fails_without(check["run"], env={"SLAYER_MOTHERDUCK_TOKEN": ""})
+    assert not _fails_without(check["run"], env={"SLAYER_MOTHERDUCK_TOKEN": "t"})
     [install] = [step for step in steps if step.get("uses") == POETRY_ENV]
-    assert install["if"] == MOTHERDUCK_SKIP
     assert install["with"]["install-args"] == "-E postgres"
     [suite] = [step for step in steps if "pytest" in step.get("run", "")]
-    assert suite["if"] == MOTHERDUCK_SKIP
     assert suite["env"] == {
         "SLAYER_MOTHERDUCK_TOKEN": MOTHERDUCK_TOKEN,
         "SLAYER_MOTHERDUCK_REGION": "${{ vars.SLAYER_MOTHERDUCK_REGION }}",
@@ -869,6 +875,30 @@ def test_motherduck_skips_without_its_token_and_fails_on_a_missing_setting_with_
     }
     assert "tests/integration/test_integration_motherduck.py" in suite["run"]
     assert "-m integration" in suite["run"]
+
+
+def test_no_pull_request_workflow_reads_the_motherduck_token() -> None:
+    """Spec scenario: MotherDuck runs on the schedule only."""
+    assert [name for name in pr_workflows() if "SLAYER_MOTHERDUCK_TOKEN" in (WORKFLOWS / name).read_text()] == []
+
+
+def _engine_setup() -> dict[str, Any]:
+    return yaml.safe_load(ENGINE_SETUP.read_text(encoding="utf-8"))
+
+
+def test_engine_setup_takes_motherduck() -> None:
+    inputs = _engine_setup()["inputs"]
+    assert "motherduck" in inputs["engine"]["description"]
+    assert inputs["motherduck-token"]["default"] == ""
+
+
+def test_engine_setup_fails_on_motherduck_without_its_token(tmp_path: Path) -> None:
+    [check] = [step for step in _engine_setup()["runs"]["steps"]
+               if step.get("if") == "inputs.engine == 'motherduck'" and "run" in step]
+    assert set(check["env"].values()) == {"${{ inputs.motherduck-token }}"}
+    github_env = {"GITHUB_ENV": str(tmp_path / "env")}
+    assert _fails_without(check["run"], env={**github_env, **dict.fromkeys(check["env"], "")})
+    assert not _fails_without(check["run"], env={**github_env, **dict.fromkeys(check["env"], "t")})
 
 
 # --- pytest distribution -------------------------------------------------------------------------------------------
@@ -1012,6 +1042,65 @@ def test_sqlglot_latest_runs_the_agg_shape_and_validity_tests_outside_the_nightl
 def test_sqlglot_latest_watches_every_reader_of_the_agg_shape() -> None:
     assert sorted(gate_paths("sqlglot-latest")) == sorted(SQLGLOT_LATEST_PATHS)
     assert all((ROOT / path).is_file() for path in SQLGLOT_LATEST_PATHS)
+
+
+# --- Spark ---------------------------------------------------------------------------------------------------------
+
+SPARK = "integration-spark.yml"
+SPARK_SUITE = "tests/integration/test_integration_spark.py"
+SPARK_IMAGES = ["apache/spark:3.5.10", "apache/spark:4.3.0"]
+
+
+def spark_job() -> dict[str, Any]:
+    [job] = load(SPARK)["jobs"].values()
+    return job
+
+
+def spark_suite_env(job: dict[str, Any], combo: dict[str, Any]) -> dict[str, str]:
+    """The environment one matrix job's suite step runs under."""
+    workflow = load(SPARK)
+    contexts = job_contexts(workflow, job, combo)
+    env = {**workflow.get("env", {}), **job.get("env", {}), **step_running(job, SPARK_SUITE).get("env", {})}
+    return {name: render(str(value), contexts, strict=False) for name, value in env.items()}
+
+
+def test_spark_runs_nightly_and_by_hand_only() -> None:
+    """Spec: database/execution › Not on pull requests."""
+    on = triggers(load(SPARK))
+    assert set(on) == {"schedule", "workflow_dispatch"}
+    assert SPARK not in pr_workflows()
+
+
+def test_spark_runs_one_job_per_server_version() -> None:
+    """Spec: database/execution › Both versions run."""
+    job = spark_job()
+    matrix = job["strategy"]["matrix"]
+    assert "include" not in matrix, matrix  # combos would not see it
+    assert "exclude" not in matrix, matrix
+    images = [spark_suite_env(job, combo)["SLAYER_SPARK_IMAGE"] for combo in combos(job)]
+    assert images == [combo["image"] for combo in combos(job)]
+    assert sorted(images) == SPARK_IMAGES
+    assert len(combos(job)) == len(SPARK_IMAGES)
+
+
+def test_spark_fails_on_environment_skips() -> None:
+    """Spec: database/execution › A missing environment fails the run."""
+    job = spark_job()
+    for combo in combos(job):
+        assert spark_suite_env(job, combo).get("SLAYER_REQUIRE_LIVE_ENV") == "1"
+    source = (ROOT / SPARK_SUITE).read_text()
+    assert "skip_unavailable(" in source
+    assert "importorskip" not in source
+    assert not re.search(r"pytest\.skip\(\s*f?[\"']Docker", source)
+
+
+def test_spark_checks_the_driver_before_the_suite() -> None:
+    """Spec: database/execution › A missing environment fails the run."""
+    steps = spark_job()["steps"]
+    check = step_running(spark_job(), "impala.dbapi")
+    assert "python -c" in check["run"]
+    assert "import" in check["run"]
+    assert steps.index(check) < steps.index(step_running(spark_job(), SPARK_SUITE))
 
 
 # --- per-job records: lint, type-check, the nightly groups, the outside-input and billed workflows -----------------

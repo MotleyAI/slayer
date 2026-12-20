@@ -20,7 +20,7 @@ from slayer.sql.generator import SQLGenerator
 from tests._dev2101_fixtures import (
     CUSTOM_PAID,
     EXEC_BACKENDS,
-    TIER1,
+    TIER1_DIALECTS,
     by_key,
     check_filtered_custom_aggregations,
     customers_dataset,
@@ -341,7 +341,7 @@ class TestTyping:
 
 
 class TestEmission:
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     @pytest.mark.parametrize("formula", ["rows(orders.amount)", "per_order(orders.amount)", "wsum(orders.price)"])
     async def test_emits(self, dialect: str, formula: str) -> None:
         await emit(q(dimensions=["orders.region"], metrics=[m(f"{formula} FILTER (WHERE {PAID})")]), dialect=dialect)

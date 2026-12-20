@@ -186,7 +186,6 @@ def test_a_nested_in_memory_checkout_fails_at_once() -> None:
 # ---------------------------------------------------------------------------
 
 
-
 def _exclusive(pool: Pool) -> bool:
     """Whether ``pool`` hands each connection to one caller at a time."""
     return isinstance(pool, QueuePool | NullPool | AssertionPool)
@@ -201,6 +200,8 @@ def _config(ds_type: str, directory: Path) -> DatasourceConfig:
         return DatasourceConfig(
             name="d", type=ds_type, connection_string="bigquery://proj/dset", oauth_credentials_json=json.dumps(grant),
         )
+    if ds_type == "motherduck":
+        return DatasourceConfig(name="d", type=ds_type, region="us-east-1", password="p", database="d")  # NOSONAR(S2068) — placeholder token
     if ds_type == "presto":
         return DatasourceConfig(name="d", type=ds_type, host="pool.invalid", port=1234, username="u", catalog="memory",
                                 schema_name="d")

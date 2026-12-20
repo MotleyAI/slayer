@@ -1004,7 +1004,7 @@ def check_dataset_filters(
     running on ``dialect`` (any form when ``None``)."""
     if not dataset.filters:
         return
-    if any(holds_window(f) for f in dataset.filters):
+    if any(holds_window(f, dialect=dialect.sqlglot_name if dialect else None) for f in dataset.filters):
         # A window reads every row of the dataset the filters define.
         raise DatasetFilterCycleError([dataset.name, dataset.name])
     datasets = {**reachable, dataset.name: dataset}

@@ -14,7 +14,7 @@ from slayer.engine.plan import plan_query
 from slayer.sql.dialects import dialect_for_ds_type
 from slayer.sql.generator import SQLGenerator
 from tests._dev2210_fixtures import bundle, table_datasets
-from tests._ossie_gate import TIER1, sqlglot_name
+from tests._ossie_gate import TIER1_DIALECTS, sqlglot_name
 from tests._trusted import trusting_all
 
 SHAPES: dict[str, dict[str, Any]] = {
@@ -66,13 +66,13 @@ def _exists(tree: Expr, literal: str) -> list[exp.Exists]:
     return [e for e in tree.find_all(exp.Exists) if _mentions(e, literal)]
 
 
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 @pytest.mark.parametrize("shape", list(SHAPES))
 def test_renders_valid_sql(shape, dialect):
     _tree(shape, dialect)
 
 
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 class TestShapes:
     def test_filtered_root_is_a_derived_table(self, dialect):
         tree = _tree("filtered-root", dialect)
