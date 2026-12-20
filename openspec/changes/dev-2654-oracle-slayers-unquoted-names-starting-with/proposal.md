@@ -13,7 +13,8 @@ one.
 
 ## What Changes
 
-- An identifier SLayer emits for a database that cannot read it unquoted is emitted quoted, exactly as written, at
+- An identifier SLayer emits for a database that declares the names it reads unquoted (Oracle) and cannot read it
+  unquoted is emitted quoted, exactly as written, at
   every occurrence and on every render path (the query statement, probes, validation and introspection statements).
 - Oracle declares the names it reads unquoted (a letter of any script, then letters, digits, `_`, `$`, `#`); every
   other name is quoted on Oracle: leading `_`, `$`, `#`, a digit, or any other non-letter.

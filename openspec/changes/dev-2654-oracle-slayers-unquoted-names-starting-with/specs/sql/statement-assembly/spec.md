@@ -2,15 +2,15 @@
 
 ### Requirement: An emitted identifier is one the database reads
 
-Every identifier in SQL that SLayer emits for a database — a column, a qualifier, a table, derived-table or CTE alias,
-or a CTE name, whether SLayer minted it or a user wrote it — SHALL be one that database reads. A name the database
-cannot read unquoted SHALL be emitted quoted, exactly as written, at every occurrence in the statement, so its
+Every identifier in SQL that SLayer emits for a database that declares the names it reads unquoted — a column, a
+qualifier, a table, derived-table or CTE alias, or a CTE name, whether SLayer minted it or a user wrote it — SHALL be
+one that database reads. A name that database cannot read unquoted SHALL be emitted quoted, exactly as written, at every occurrence in the statement, so its
 definition and every read of it name the same object. This holds on every render path: the query statement and
 every statement SLayer runs besides it (type probes, validation wraps, column-type probes, row and distinct counts).
 
-On Oracle, a name is read unquoted only when it starts with a letter of any script and continues with letters,
-digits, `_`, `$` or `#`; every other name SHALL be quoted. A name a database reads unquoted SHALL be emitted as it is
-today, and no dialect's emitted SQL SHALL change other than by quoting a name that database cannot read unquoted.
+Oracle declares its rule: a name is read unquoted only when it starts with a letter of any script and continues with
+letters, digits, `_`, `$` or `#`; every other name SHALL be quoted on Oracle. A database that declares no rule keeps
+sqlglot's quoting. A name a database reads unquoted SHALL be emitted as it is today, and no dialect's emitted SQL SHALL change other than by quoting a name that database cannot read unquoted.
 
 #### Scenario: A grouped query ordered by a window runs on Oracle
 

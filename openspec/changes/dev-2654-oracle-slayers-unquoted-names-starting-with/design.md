@@ -85,6 +85,24 @@ edits.
     place, but a prefix with no leading `_` would cover only those names. It would leave the structural aliases
     (`_outer`, `_ranked_*`, `_val_<i>`, `_types`, …) and user-written names (Decision 3) unreadable, and it would
     change every dialect's SQL, against "Other dialects are unchanged". Decision 1 stands.
+13. Rejected (codex, 2026-12-20, user): "a name defined quoted (`"foo"`) and read unquoted resolves to another object;
+    quote every case-sensitive spelling". This plan does not touch a name Oracle reads unquoted; that mismatch is a
+    separate class, refused in tests by the scope validator, which folds names per dialect (`scope_check.py`).
+14. **The requirement binds only databases that declare an unquoted-name rule** (codex, user). Only Oracle declares
+    one; a database that declares none keeps sqlglot's quoting. Approved spec wording, verbatim (user, approved
+    wording): "Every identifier in SQL that SLayer emits for a database that declares the names it reads unquoted — a
+    column, a qualifier, a table, derived-table or CTE alias, or a CTE name, whether SLayer minted it or a user wrote
+    it — SHALL be one that database reads. A name that database cannot read unquoted SHALL be emitted quoted, …" and
+    "Oracle declares its rule: a name is read unquoted only when it starts with a letter of any script and continues
+    with letters, digits, `_`, `$` or `#`; every other name SHALL be quoted on Oracle. A database that declares no rule
+    keeps sqlglot's quoting. A name a database reads unquoted SHALL be emitted as it is today, and no dialect's emitted
+    SQL SHALL change other than by quoting a name that database cannot read unquoted."
+15. Rejected (codex, 2026-12-20, user): "test every non-query statement path end to end". As Decision 7: each is an AST
+    rendered through the one sqlglot quoting decision; no f-string-built statement holding a minted name exists in
+    `slayer/`.
+16. **Scope binding after folding is already covered** (codex, user). The autouse `_enable_scope_validation` fixture runs
+    the scope validator (with `normalize_identifiers`) on every emitted statement, so the 1.5 shape tests check it on
+    the final Oracle SQL; tasks 1.5 notes the reliance.
 
 ## Risks / Trade-offs
 
