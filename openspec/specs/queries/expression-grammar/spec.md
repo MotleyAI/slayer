@@ -421,6 +421,10 @@ Under `conformance="ossie"`, a filter using a construct the vendored `compliance
 - **WHEN** a dataset tool saves a field with expression `amount::int`
 - **THEN** the stored portable expression is `CAST(amount AS int)` and the document passes the native validity check
 
+#### Scenario: A :: cast to a multi-word or array type is written as CAST
+- **WHEN** a dataset tool saves the fields `zoned` with expression `ts::TIMESTAMP WITH TIME ZONE` and `ids` with `codes::INT[]`
+- **THEN** the stored portable expressions are `CAST(ts AS TIMESTAMP WITH TIME ZONE)` and `CAST(codes AS INT[])`, and a later save without edits stores them unchanged
+
 ### Requirement: Comparisons do not chain
 
 A comparison (`=`, `<>`, `!=`, `<`, `<=`, `>`, `>=`), an `IS` test, an `IN` test, a `BETWEEN` test or a `LIKE` / `ILIKE` test SHALL NOT take another of these as an unparenthesised operand, in every Mode-B position and under every conformance: such an expression SHALL fail at parse time with an error stating that chained comparisons are not supported and how to write them. A parenthesised comparison SHALL be an ordinary boolean operand, and comparisons joined by `AND` / `OR` or passed as separate arguments SHALL NOT count as chained.

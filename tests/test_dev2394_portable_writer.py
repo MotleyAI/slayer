@@ -1,7 +1,8 @@
 """Portable SQL SLayer writes is valid ``OSSIE_SQL_2026``: ``INTERVAL`` arithmetic is written as ``DATEADD``.
 
 Spec: models/semantic-model-documents › Portable SQL SLayer writes is valid OSSIE_SQL_2026;
-importers/osi-export › Exported portable SQL is valid OSSIE_SQL_2026.
+importers/osi-export › Exported portable SQL is valid OSSIE_SQL_2026;
+queries/expression-grammar › Ossie's grammar refusals hold under the strict conformances.
 """
 
 from __future__ import annotations
@@ -29,6 +30,22 @@ ORDERS_DOC = document_text(datasets=[dataset("orders", primary_key=["order_id"],
 DUE_QUERY = {"population": "orders", "dimensions": ["orders.order_id", "orders.due"]}
 #: ``amount`` of the orders after 2026-01-11.
 RECENT_TOTAL = 250.0
+#: Each scaled or parenthesised interval field: its expression, its stored spelling and its values.
+SCALED = {
+    "due2": ("ordered_at + INTERVAL '1 day' * 2", "DATEADD(day, 2, ordered_at)",
+             {"O1": "2026-01-07", "O2": "2026-01-22", "O3": "2026-02-03"}),
+    "due3": ("ordered_at + 2 * INTERVAL '1 day'", "DATEADD(day, 2, ordered_at)",
+             {"O1": "2026-01-07", "O2": "2026-01-22", "O3": "2026-02-03"}),
+    "next": ("ordered_at + (INTERVAL '1 day')", "DATEADD(day, 1, ordered_at)",
+             {"O1": "2026-01-06", "O2": "2026-01-21", "O3": "2026-02-02"}),
+}
+SCALED_QUERY = {"population": "orders", "dimensions": ["orders.order_id", *(f"orders.{n}" for n in SCALED)]}
+#: Each ``::`` cast field to a multi-word or array type: its expression and its stored spelling.
+WIDE_CASTS = {
+    "zoned": ("ts::TIMESTAMP WITH TIME ZONE", "CAST(ts AS TIMESTAMP WITH TIME ZONE)"),
+    "ids": ("codes::INT[]", "CAST(codes AS INT[])"),
+}
+CAST_COLUMNS = [DatasetField(name="ts", datatype=DataType.DATETIME), DatasetField(name="codes", datatype=DataType.OPAQUE)]
 
 
 def standalone_orders(*, fields: list[DatasetField] | None = None,
@@ -149,6 +166,100 @@ async def test_a_model_scoped_metric_with_interval_keeps_its_values() -> None:
             "expression": "SUM(orders.amount) FILTER (WHERE orders.ordered_at > DATE '2026-01-01' + INTERVAL '10 days')"}])
         resp = await engine.execute({"metrics": ["recent"]})
     assert [float(r["recent"]) for r in resp.data] == [RECENT_TOTAL]
+
+
+def scaled_values(rows: list[dict[str, Any]]) -> dict[str, dict[str, str]]:
+    return {name: dates(rows, key="orders.order_id", value=f"orders.{name}") for name in SCALED}
+
+
+@pytest.mark.parametrize("kind", STORAGES)
+async def test_a_scaled_or_parenthesised_interval_is_stored_as_dateadd(kind: str) -> None:
+    """Spec scenario: A scaled or parenthesised INTERVAL is stored as DATEADD."""
+    async with dated_engine(kind=kind, documents=(ORDERS_DOC,)) as engine:
+        reply = await mcp_reply(engine.storage, "edit_dataset", dataset_name="orders", data_source=DS, fields=[
+            {"name": name, "expression": written, "datatype": "DATE"} for name, (written, _, _) in SCALED.items()])
+        first = await stored_text(engine)
+        orders = await engine.storage.get_dataset("orders", data_source=DS)
+        assert orders is not None
+        await engine.save_dataset(orders)
+        second = await stored_text(engine)
+        resp = await engine.execute(SCALED_QUERY)
+        exported = await export_osi(engine=engine, datasource=DS)
+    assert "Error" not in reply, reply
+    assert {name: doc_field(first, name)["expression"] for name in SCALED} == {
+        name: {"sql": stored} for name, (_, stored, _) in SCALED.items()}
+    assert second == first
+    assert validity_errors(yaml.safe_load(first)) == []
+    assert scaled_values(resp.data) == {name: values for name, (_, _, values) in SCALED.items()}
+    assert {name: doc_field(exported.text, name)["expression"] for name in SCALED} == {
+        name: {"sql": stored} for name, (_, stored, _) in SCALED.items()}
+    assert validity_errors(exported.document) == []
+
+
+async def test_a_saved_standalone_scaled_interval_field_is_stored_as_dateadd() -> None:
+    async with dated_engine() as engine:
+        await engine.save_dataset(standalone_orders(fields=[
+            DatasetField(name=name, expression=written, datatype=DataType.DATE)
+            for name, (written, _, _) in SCALED.items()]))
+        first = await engine.storage.get_dataset("orders", data_source=DS)
+        assert first is not None
+        await engine.save_dataset(first)
+        second = await engine.storage.get_dataset("orders", data_source=DS)
+        resp = await engine.execute(SCALED_QUERY)
+    stored = {name: s for name, (_, s, _) in SCALED.items()}
+    assert {name: expression_of(first, name) for name in SCALED} == stored
+    assert {name: expression_of(second, name) for name in SCALED} == stored
+    assert scaled_values(resp.data) == {name: values for name, (_, _, values) in SCALED.items()}
+
+
+async def test_a_scaled_or_parenthesised_interval_field_exports_as_dateadd(tmp_path: Path) -> None:
+    legacy = standalone_orders(fields=[DatasetField(name=name, expression=written, datatype=DataType.DATE)
+                                       for name, (written, _, _) in SCALED.items()])
+    async with dated_engine(base=tmp_path) as engine:
+        await getattr(engine.storage, "_save_dataset_impl")(legacy)
+        before = await engine.execute(SCALED_QUERY)
+        exported = await export_osi(engine=engine, datasource=DS)
+    assert {name: doc_field(exported.text, name)["expression"] for name in SCALED} == {
+        name: {"sql": stored} for name, (_, stored, _) in SCALED.items()}
+    assert validity_errors(exported.document) == []
+    assert scaled_values(before.data) == {name: values for name, (_, _, values) in SCALED.items()}
+
+
+async def test_a_cast_to_a_multi_word_or_array_type_is_written_as_cast() -> None:
+    """Spec scenario: A :: cast to a multi-word or array type is written as CAST."""
+    async with dated_engine() as engine:
+        await engine.save_dataset(standalone_orders(fields=[*CAST_COLUMNS, *(
+            DatasetField(name=name, expression=written) for name, (written, _) in WIDE_CASTS.items())]))
+        first = await engine.storage.get_dataset("orders", data_source=DS)
+        assert first is not None
+        await engine.save_dataset(first)
+        second = await engine.storage.get_dataset("orders", data_source=DS)
+    stored = {name: s for name, (_, s) in WIDE_CASTS.items()}
+    assert {name: expression_of(first, name) for name in WIDE_CASTS} == stored
+    assert {name: expression_of(second, name) for name in WIDE_CASTS} == stored
+
+
+@pytest.mark.parametrize("kind", STORAGES)
+async def test_a_multi_word_cast_saved_into_a_document_is_portable_sql(kind: str) -> None:
+    async with dated_engine(kind=kind, documents=(ORDERS_DOC,)) as engine:
+        reply = await mcp_reply(engine.storage, "edit_dataset", dataset_name="orders", data_source=DS, fields=[
+            {"name": "zoned", "expression": "ordered_at::TIMESTAMP WITH TIME ZONE", "datatype": "DateTimeTz"}])
+        first = await stored_text(engine)
+        orders = await engine.storage.get_dataset("orders", data_source=DS)
+        assert orders is not None
+        await engine.save_dataset(orders)
+        second = await stored_text(engine)
+        resp = await engine.execute({"population": "orders", "dimensions": ["orders.order_id", "orders.zoned"]})
+        exported = await export_osi(engine=engine, datasource=DS)
+    zoned = {"sql": "CAST(ordered_at AS TIMESTAMP WITH TIME ZONE)"}
+    assert "Error" not in reply, reply
+    assert doc_field(first, "zoned")["expression"] == zoned
+    assert second == first
+    assert validity_errors(yaml.safe_load(first)) == []
+    assert dates(resp.data, key="orders.order_id", value="orders.zoned") == {
+        "O1": "2026-01-05", "O2": "2026-01-20", "O3": "2026-02-01"}
+    assert doc_field(exported.text, "zoned")["expression"] == zoned
+    assert validity_errors(exported.document) == []
 
 
 async def test_queries_keep_accepting_interval() -> None:
