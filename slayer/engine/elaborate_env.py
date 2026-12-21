@@ -2581,10 +2581,11 @@ def check_partition_rows_keyed(*, label: str, pk: ValueKey, dataset: Optional[st
 
 def check_partition_key_resolves(
     *, label: str, pk: ValueKey, is_query_dim: bool, ambiguous: bool,
-    maps_to_bucket: bool, lenient: bool, available_dims: Sequence[str],
+    maps_to_bucket: bool, lenient: bool, available_dims: Sequence[str], inner_level: bool = False,
 ) -> None:
-    """Every rank-family partition_by field resolves to a query dim/td; a lenient key declares a finer producer grain."""
-    if is_query_dim:
+    """Every rank-family partition_by field resolves to a query dim/td; a lenient key declares a finer producer grain,
+    and a re-aggregation operand's (``inner_level``) any time bucket too."""
+    if is_query_dim or (inner_level and not ambiguous and isinstance(pk, TimeTruncKey)):
         return
     if ambiguous:
         raise PartitionKeyError(

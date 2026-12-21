@@ -1253,6 +1253,46 @@ def list_set_key(source: "ValueKey") -> "ListSetKey":
     return source if isinstance(source, ListSetKey) else ListSetKey(source=source)
 
 
+class RelativeGrainKey(_FrozenKey, frozen=True):
+    """An unresolved relative partition, the whole ``partition_by=`` of its call: the context grain with ``keys``
+    added (``plus``) or removed (``except``) (semantics Axiom 5)."""
+
+    op: str
+    keys: Tuple["ValueKey", ...] = ()
+
+    @property
+    def phase(self) -> Phase:
+        return max((k.phase for k in self.keys), default=Phase.ROW)
+
+    def children(self) -> Tuple["ValueKey", ...]:
+        return self.keys
+
+    def map_children(self, fn: Callable[["ValueKey"], "ValueKey"]) -> "RelativeGrainKey":
+        m = _ChildMapper(fn)
+        keys = tuple(m(k) for k in self.keys)
+        return self.model_copy(update={"keys": keys}) if m.changed else self
+
+
+class FillMemberKey(_FrozenKey, frozen=True):
+    """A filled grain member ``fill(member, values)``: ``member``'s cells are the distinct non-NULL values of
+    ``values`` (semantics Axiom 15)."""
+
+    member: "ValueKey"
+    values: "ValueKey"
+
+    @property
+    def phase(self) -> Phase:
+        return self.member.phase
+
+    def children(self) -> Tuple["ValueKey", ...]:
+        return (self.member, self.values)
+
+    def map_children(self, fn: Callable[["ValueKey"], "ValueKey"]) -> "FillMemberKey":
+        m = _ChildMapper(fn)
+        member, values = m(self.member), m(self.values)
+        return self.model_copy(update={"member": member, "values": values}) if m.changed else self
+
+
 ValueKey = Union[
     FieldKey,
     FieldSqlKey,
@@ -1271,6 +1311,8 @@ ValueKey = Union[
     ListSetKey,
     WindowKey,
     AttachedKey,
+    RelativeGrainKey,
+    FillMemberKey,
 ]
 
 
@@ -1380,6 +1422,8 @@ InKey.model_rebuild()
 CastKey.model_rebuild()
 ListSetKey.model_rebuild()
 WindowKey.model_rebuild()
+RelativeGrainKey.model_rebuild()
+FillMemberKey.model_rebuild()
 TimeTruncKey.model_rebuild()
 AttachedKey.model_rebuild()
 # AggregateKey.source forward-references the expression composites.
@@ -1437,6 +1481,8 @@ KIND_POLICY: dict[type, KindPolicy] = {
     ListSetKey: KindPolicy(slot_composite=True, materialised_order=True),
     WindowKey: KindPolicy(slottable=True, materialised_order=True),
     AttachedKey: KindPolicy(slottable=True),
+    RelativeGrainKey: KindPolicy(),
+    FillMemberKey: KindPolicy(),
 }
 SLOT_COMPOSITE_KINDS: Tuple[type, ...] = tuple(k for k, p in KIND_POLICY.items() if p.slot_composite)
 

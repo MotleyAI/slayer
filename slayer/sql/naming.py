@@ -27,6 +27,8 @@ from slayer.core.enums import (
 from slayer.core.errors import IdentifierCollisionError
 from slayer.core.granularity import CustomGranularity
 from slayer.core.keys import (
+    FillMemberKey,
+    RelativeGrainKey,
     PathToken,
     KeyPath,
     VALUE_KEY_TYPES,
@@ -92,7 +94,7 @@ from slayer.core.syntax import (
 )
 from slayer.core.relationship_walker import walk_terminal
 from slayer.core.syntax import Literal as SyntaxLiteral
-from slayer.core.syntax import RankSortKeys, is_sort_item, order_by_items
+from slayer.core.syntax import FillKey, RankSortKeys, RelativeGrain, is_sort_item, order_by_items
 from slayer.sql._identifier_fit import fit_identifier
 from slayer.sql.dialects import SQLGLOT_NAMES, SqlDialect, get_dialect
 from slayer.sql.dialects.base import LIST_POSITION
@@ -798,6 +800,10 @@ def key_tree(key: ValueKey) -> NameNode:  # NOSONAR(S3776) — explicit dispatch
         return key_tree(key.source)
     if isinstance(key, WindowKey):
         return _window_tree(key)
+    if isinstance(key, RelativeGrainKey):
+        return NameExpression(parts=(key.op, *map(key_tree, key.keys)))
+    if isinstance(key, FillMemberKey):
+        return NameExpression(parts=("fill", key_tree(key.member), key_tree(key.values)))
     raise TypeError(f"The namer has no rule for key kind {type(key).__name__}")
 
 
@@ -1005,6 +1011,10 @@ def parsed_tree(  # NOSONAR(S3776) — explicit dispatch over every parsed kind,
         return _parsed_window(parsed, agg_params=agg_params)
     if isinstance(parsed, AggOf):
         return NameExpression(parts=("agg", sub(parsed.argument)))
+    if isinstance(parsed, RelativeGrain):
+        return NameExpression(parts=(parsed.op, *map(sub, parsed.keys)))
+    if isinstance(parsed, FillKey):
+        return NameExpression(parts=("fill", sub(parsed.key), sub(parsed.values)))
     if isinstance(parsed, Filtered):
         return NameExpression(parts=(sub(parsed.operand), "filter", sub(parsed.condition)))
     if isinstance(parsed, InSubquery):
