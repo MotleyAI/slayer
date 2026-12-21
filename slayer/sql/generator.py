@@ -288,6 +288,15 @@ class AggRenderSpec(BaseModel):
     argument: Optional[str] = None
 
 
+def _derived_fill(fill: PlannedFill, *, fills: Sequence[PlannedFill], slot_of: Callable[[str], ValueSlot]) -> bool:
+    """``fill``'s member is a coarser bucket of another filled member's column: derived from it, never crossed."""
+    member = slot_of(fill.column).key
+    return isinstance(member, TimeTruncKey) and any(
+        isinstance(other, TimeTruncKey) and other != member and other.source == member.source
+        and nests_into(other.granularity, member.granularity)
+        for other in (slot_of(f.column).key for f in fills if f is not fill))
+
+
 def _is_spine_bucket(key: Any, *, spine: SpineFactor) -> bool:
     """A bucket of the spine field, as a spine stage's host reads it."""
     return isinstance(key, TimeTruncKey) and isinstance(key.source, FieldKey) \
@@ -4719,9 +4728,9 @@ class SQLGenerator:
             union = self._spine_crossed(union=union, tuple_names=[key_names[sid] for sid in tuple_sids],
                                         buckets=[(key_names[sid], slots_by_id[sid].key) for sid in spine_sids])
         if planned_query.row_supply.fills:
-            order = [*tuple_sids, *spine_sids] if spine_sids else dims
             union = self._fill_crossed(
-                union=union, columns=[key_names[sid] for sid in order], fills=planned_query.row_supply.fills,
+                union=union, columns=[key_names[sid] for sid in (*tuple_sids, *spine_sids)],
+                fills=planned_query.row_supply.fills,
                 slot_of=lambda column: slots_by_id[names[column]], key_names=key_names, names=names,
                 bundle=bundle, hoisted=hoisted)
         series_ctes = [e.name for e in self._gen_spine_ctes[series_mark:]]
@@ -4888,7 +4897,7 @@ class SQLGenerator:
         filled: Dict[str, Expression] = {}
         sources: List[Expression] = []
         slots = {key_names[sid]: slot_of(name) for name, sid in names.items() if sid in key_names}
-        for i, fill in enumerate(fills):
+        for i, fill in enumerate(f for f in fills if not _derived_fill(f, fills=fills, slot_of=slot_of)):
             ctes, body = self._render_producer_split(producer=fill.cells, bundle=fill.cells.stage_bundle or bundle)
             hoisted.extend(ctes)
             alias = f"_fill{i}"
@@ -5705,10 +5714,12 @@ class SQLGenerator:
             )
         join_on_parts = [
             _key_equality(
-                self._join_key(field=src_col, dataset=prev_dataset, alias=current_alias, bundle=bundle, context=context,
-                               path=path[:-1]),
-                self._join_key(field=tgt_col, dataset=next_dataset, alias=next_alias, bundle=bundle, context=context,
-                               path=path),
+                self._spine_side(self._join_key(field=src_col, dataset=prev_dataset, alias=current_alias, bundle=bundle,
+                                                context=context, path=path[:-1]), dataset=prev_dataset, field=src_col,
+                                 other=next_dataset),
+                self._spine_side(self._join_key(field=tgt_col, dataset=next_dataset, alias=next_alias, bundle=bundle,
+                                                context=context, path=path), dataset=next_dataset, field=tgt_col,
+                                 other=prev_dataset),
             )
             for src_col, tgt_col in relationship_key_fields(
                 edge=edge, source=prev_dataset, target=next_dataset,
@@ -5724,6 +5735,19 @@ class SQLGenerator:
         # Root-relative join type: LEFT keeps the querying root whole in the traversal
         # direction, INNER is symmetric; RIGHT is never emitted.
         return join_expr, on_expr, edge.join_type.value.upper()
+
+    def _spine_side(self, key: Expression, *, dataset: SlayerDataset, field: DatasetField,
+                    other: SlayerDataset) -> Expression:
+        """A dataset's key on its hop to the spine, as the series bucket containing it (one row per bucket)."""
+        if is_spine(dataset) or not is_spine(other) or not self._gen_spines:
+            return key
+        granularity = self._gen_spines[-1].granularity
+        if granularity == TimeGranularity.DAY and field.datatype is DataType.DATE:
+            return key
+        # Bucketed as the series is: a timestamp.
+        instant = key if field.datatype is DataType.DATETIME else _wrap_cast_for_type(
+            dialect=self._dialect, expr=key, dt=self._dialect.declared_cast_type(DataType.DATETIME))
+        return self._dialect.build_bucket(col_expr=instant, granularity=granularity, operand=DataType.DATETIME)
 
     def _rank_family_window(
         self, *, fn: Expression, metric: Expression, partition_by: Iterable[Expression], descending: bool,

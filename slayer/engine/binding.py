@@ -351,9 +351,11 @@ def bind_dataset_expression(
     ).value_key
 
 
-def check_relative_keys_bind(dataset: SlayerDataset, *, datasets: Sequence[SlayerDataset], dialect: str) -> None:
+def check_relative_keys_bind(dataset: SlayerDataset, *, datasets: Sequence[SlayerDataset], dialect: str,
+                             granularities: Mapping[str, CustomGranularity]) -> None:
     """Every key of a relative ``partition_by=`` in ``dataset``'s metrics binds against it (fail at save time)."""
-    bundle = ResolvedSourceBundle(dialect=dialect, population=dataset, referenced_datasets=list(datasets))
+    bundle = ResolvedSourceBundle(dialect=dialect, population=dataset, referenced_datasets=list(datasets),
+                                  granularities=dict(granularities))
     scope = DatasetScope(population=dataset)
     for metric in dataset.metrics:
         text = portable_text(metric.expression)
@@ -666,13 +668,18 @@ def _bind(
     if isinstance(parsed, Filtered):
         return _bind_filtered_term(parsed, scope=scope, bundle=bundle, in_filter=in_filter, names=names,
                                    metric_ctx=metric_ctx)
+    _refuse_partition_marker(parsed)
+    raise ValueError(
+        f"Unsupported ParsedExpr node: {type(parsed).__name__}"
+    )
+
+
+def _refuse_partition_marker(parsed: ParsedExpr) -> None:
+    """A relative grain or a fill outside a ``partition_by=`` is refused."""
     if isinstance(parsed, RelativeGrain):
         raise misplaced_relative_error(parsed)
     if isinstance(parsed, FillKey):
         raise misplaced_fill_error(parsed)
-    raise ValueError(
-        f"Unsupported ParsedExpr node: {type(parsed).__name__}"
-    )
 
 
 def _bind_cast_node(

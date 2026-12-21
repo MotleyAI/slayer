@@ -74,6 +74,12 @@ class TestInnerAxis:
                                           dimensions=[R]), error=TimeAxisError)
         assert "partition_by" in str(err)
 
+    async def test_inner_buckets_without_a_finest_one_are_refused(self, engine) -> None:
+        buckets = "plus(date_trunc('week', orders.order_date), date_trunc('month', orders.order_date))"
+        err = await refused(engine, query(f"max(cumsum(sum(orders.amount, partition_by={buckets})))",
+                                          time_dimensions=[{"field": OD, "granularity": "year"}]), error=TimeAxisError)
+        assert "week" in str(err)
+
     async def test_an_inner_month_bucket_is_the_axis_of_a_query_without_time_dimensions(self, engine) -> None:
         got = await by_regions(engine, f"max(cumsum(sum(orders.amount, partition_by=plus({MONTH}))))")
         assert got == {"N": 170.0, "S": 50.0}

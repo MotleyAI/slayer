@@ -183,6 +183,13 @@ class TestContextGrain:
             dimensions=[R], time_dimensions=[MONTH_TD],
         )
 
+    async def test_an_except_key_matches_a_filled_member_of_its_context(self, engine) -> None:
+        def outer(member: str) -> str:
+            return (f"max(avg(sum(orders.amount, partition_by=except(orders.customer_id)), "
+                    f"partition_by=plus({member})))")
+        filled = await by_months(engine, outer("fill(orders.customer_id, customers.id)"))
+        assert filled == await by_months(engine, outer("orders.customer_id")) == {"2025-01": 150.0, "2025-02": 70.0}
+
     async def test_a_transform_between_is_transparent(self, engine) -> None:
         await _twins(
             engine,
@@ -237,6 +244,13 @@ async def test_a_saved_relative_metric_with_an_unknown_key_is_refused_at_save_ti
     bad = _orders_with(metrics=[DatasetMetric(name="bad", expression="sum(amount, partition_by=plus(no_such_field))")])
     with pytest.raises(UnknownReferenceError, match="no_such_field"):
         await private.save_dataset(bad)
+
+
+async def test_a_saved_relative_key_may_use_a_datasource_granularity(private) -> None:
+    text = "avg(sum(amount, partition_by=plus(date_trunc('billing_month', order_date))))"
+    await private.save_dataset(_orders_with(metrics=[DatasetMetric(name="m", expression=text)]))
+    stored = await private.storage.get_dataset("orders")
+    assert [m.expression for m in stored.metrics] == [text]
 
 
 async def test_a_saved_relative_metric_is_stored_as_written(private) -> None:
@@ -398,6 +412,14 @@ class TestRankFamily:
         assert got == cells(await ranked("stores.region"), by=self.DIMS)
         if op == "rank":
             assert got == {("N", "Oslo"): 1.0, ("N", "Bergen"): 2.0, ("S", "Milan"): 1.0, ("S", "Rome"): 2.0}
+
+    async def test_partition_by_before_order_by_reads_the_same(self, stores) -> None:
+        def ranked(args: str):
+            return stores.execute(query(f"rank({args})", dimensions=self.DIMS))
+        first = cells(await ranked("partition_by=except(stores.city), order_by=[desc(sum(orders.amount))]"),
+                      by=self.DIMS)
+        assert first == cells(await ranked("order_by=[desc(sum(orders.amount))], partition_by=except(stores.city)"),
+                              by=self.DIMS)
 
     async def test_ntile_takes_a_relative_partition(self, stores) -> None:
         def tiled(partition: str):

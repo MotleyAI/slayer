@@ -14,7 +14,7 @@ import pytest_asyncio
 
 from slayer.core.enums import DataType
 from slayer.core.errors import PartitionKeyError, TimeSpineError, UnknownFunctionError
-from slayer.core.models import Aggregation
+from slayer.core.models import Aggregation, DatasetMetric
 from slayer.core.query import SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine
 
@@ -83,6 +83,17 @@ async def stamped(request: pytest.FixtureRequest) -> AsyncIterator[SlayerQueryEn
     tables = spine_tables(orders_rows=rows, date_type="TIMESTAMP")
     datasets = [*spine_datasets(date_type=DataType.DATETIME), calendar_dataset()]
     async with checked(spine_engine(request.param, tables=tables, datasets=datasets)) as eng:
+        yield eng
+
+
+@SHARED
+async def saved_fill(request: pytest.FixtureRequest) -> AsyncIterator[SlayerQueryEngine]:
+    """The spine seed with ``orders.zero_filled``: the customers fill saved on ``orders``."""
+    orders = orders_dataset()
+    orders.metrics = [DatasetMetric(
+        name="zero_filled", expression="avg(coalesce(sum(amount, partition_by=plus(fill(customer_id, customers.id))), 0))")]
+    datasets = [orders if d.name == "orders" else d for d in seed_datasets()]
+    async with checked(spine_engine(request.param, datasets=datasets)) as eng:
         yield eng
 
 
@@ -165,6 +176,10 @@ class TestFillFromValues:
         resp = await engine.execute([stage, query("sum(monthly.f)", "count(monthly.*)", population="monthly")])
         assert cells(resp, by=[], n=2) == {(): (50 + 70 / 3, 2.0)}
 
+    async def test_a_fill_beneath_a_transform_fills_its_operand(self, engine) -> None:
+        got = await by_months(engine, f"avg(cumsum(count(orders.*, partition_by=plus({FILL_CUSTOMERS}))))")
+        assert got == {"2025-01": 2 / 3, "2025-02": 1.0}
+
     async def test_several_filled_members_cross_all_their_fill_sets(self, engine) -> None:
         both = f"avg(coalesce(sum(orders.amount, partition_by=plus({FILL_CUSTOMERS}, {SPINE_DAY})), 0))"
         assert await by_regions(engine, both, filters=JAN_BOUNDS) == {"N": 100 / 93, "S": 50 / 93}
@@ -176,6 +191,12 @@ class TestFillFromValues:
     async def test_a_coarser_bucket_of_a_filled_column_is_derived_never_crossed(self, engine) -> None:
         days = f"avg(coalesce(sum(orders.amount, partition_by=plus(fill({DAY}, calendar.date))), 0))"
         assert await by_months(engine, days) == {"2025-01": 150 / 31, "2025-02": 70 / 28}
+
+    async def test_a_filled_coarser_bucket_is_derived_from_a_filled_finer_one(self, engine) -> None:
+        both = (f"avg(coalesce(sum(orders.amount, partition_by=plus(fill({DAY}, calendar.date), "
+                f"fill({MONTH}, calendar.date))), 0))")
+        got = await by_regions(engine, both, filters=["calendar.date < '2025-03-01'"])
+        assert got == {"N": 170 / 59, "S": 50 / 59}
 
     async def test_a_filter_on_the_fill_dataset_restricts_the_fill_set(self, engine) -> None:
         got = await by_months(engine, ZERO_FILLED, filters=["customers.region != 'E'"])
@@ -209,6 +230,11 @@ class TestFillFromValues:
         err = await refused(engine, query(bad, time_dimensions=[MONTH_TD]), error=PartitionKeyError)
         assert "population" in str(err)
 
+    async def test_a_fill_no_finer_than_a_filled_consumer_is_refused(self, engine) -> None:
+        bad = f"max(avg(sum(orders.amount, partition_by=[{FILL_CUSTOMERS}]), partition_by=[{FILL_CUSTOMERS}]))"
+        err = await refused(engine, query(bad), error=PartitionKeyError)
+        assert "population" in str(err)
+
     @pytest.mark.parametrize("position", ["measure", "dimension"])
     async def test_a_fill_outside_an_inner_level_is_refused(self, engine, position: str) -> None:
         q = {
@@ -218,6 +244,16 @@ class TestFillFromValues:
         err = await refused(engine, q)
         assert not isinstance(err, UnknownFunctionError)
         assert "population" in str(err)
+
+
+@MODULE_LOOP
+class TestSavedFill:
+    async def test_a_saved_fill_reads_as_written_inline(self, saved_fill) -> None:
+        assert await by_months(saved_fill, "orders.zero_filled") == await by_months(saved_fill, ZERO_FILLED)
+
+    async def test_a_saved_fill_read_from_another_dataset_reads_as_written_inline(self, saved_fill) -> None:
+        saved = await by_regions(saved_fill, "orders.zero_filled", population="customers")
+        assert saved == await by_regions(saved_fill, ZERO_FILLED, population="customers")
 
 
 @MODULE_LOOP
@@ -244,6 +280,18 @@ class TestFilledSpineMember:
         unfilled = f"avg(sum(orders.amount, partition_by=plus({SPINE_DAY})))"
         got = await by_regions(engine, f"avg({FILLED_DAY})", unfilled, filters=JAN_BOUNDS)
         assert got == {"N": (100 / 31, 100.0), "S": (50 / 31, 50.0)}
+
+    @pytest.mark.parametrize("population", [None, "orders"])
+    async def test_a_filled_spine_month_counts_each_months_orders(self, engine, population) -> None:
+        months = "avg(coalesce(count(orders.*, partition_by=plus(date_trunc('month', time_spine.timestamp))), 0))"
+        bounds = ["time_spine.timestamp >= '2025-01-01'", "time_spine.timestamp < '2025-04-01'"]
+        extra = {} if population is None else {"population": population}
+        resp = await engine.execute(query(months, filters=bounds, **extra))
+        assert [r["v0"] for r in resp.data] == [pytest.approx(1.0)]
+
+    async def test_an_except_of_a_spine_field_fills_nothing(self, engine) -> None:
+        got = await by_regions(engine, "avg(sum(orders.amount, partition_by=except(time_spine.timestamp)))")
+        assert got == await by_regions(engine, "avg(sum(orders.amount))")
 
     async def test_a_filled_spine_member_needs_a_lower_bound(self, engine) -> None:
         err = await refused(engine, query(f"avg({FILLED_DAY})", dimensions=[R]), error=TimeSpineError)

@@ -1140,6 +1140,21 @@ class TestRelativePartitionParse:
         assert fill.values == parse_expr("c.d")
         assert _no_call_named(text, "fill")
 
+    def test_partition_by_first_in_a_rank_call(self) -> None:
+        text = "rank(partition_by=except(a), order_by=[desc(sum(x))])"
+        (rel,) = _nodes(text, "RelativeGrain")
+        assert rel.keys == (Ref(name="a"),)
+        assert _no_call_named(text, "except")
+
+    @pytest.mark.parametrize("text", [
+        "sum(x, partition_by=plus((status = 'paid')))",
+        "avg(sum(x, partition_by=plus(fill((status = 'paid'), c.d))))",
+        "avg(sum(x, partition_by=plus(fill(a, (status = 'paid')))))",
+    ])
+    def test_a_comparison_key_survives_rendering(self, text: str) -> None:
+        parsed = parse_expr(text)
+        assert parse_expr(syntax.canonical_metric_text(parsed)) == parsed
+
     @pytest.mark.parametrize("text", ["plus(a)", "coalesce(plus(a), 0)", "sum(x, weight=plus(a))"])
     def test_other_positions_keep_todays_reading(self, text: str) -> None:
         assert not _nodes(text, "RelativeGrain")

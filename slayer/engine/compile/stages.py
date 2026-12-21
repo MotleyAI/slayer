@@ -3787,7 +3787,7 @@ def _synthesize_reaggregation_producer(  # NOSONAR(S3776) — one cohesive secon
     # member, every value of ``V`` (Axiom 15).
     filled_spine = row_supply_rule.filled_spine_buckets(
         union_grain, outer=Grain.of(outer_grain), typing=_supply_typing(context))
-    fills = list(dict.fromkeys(f for c in source_constituents if isinstance(c, AggregateKey) for f in c.fills
+    fills = list(dict.fromkeys(f for c in source_constituents for f in _constituent_fills(c)
                                if f.member in union_grain and f.member not in outer_grain))
     if at_reader:
         drives = reader_rows is not None or not union_grain
@@ -4389,10 +4389,52 @@ def _operand_rows(
     return rows_on
 
 
-def _reads_only_under(key: ValueKey, *, path: KeyPath) -> bool:
-    """Every field ``key`` reads lies on the dataset ``path`` reaches, or beyond it."""
-    leaves = [k for k in walk_value_keys(key) if isinstance(k, (FieldKey, FieldSqlKey))]
-    return bool(leaves) and all(tuple(source_anchor_path(k))[:len(path)] == tuple(path) for k in leaves)
+def _constituent_fills(c: ValueKey) -> Iterator[FillMemberKey]:
+    """The fills of an operand constituent: an aggregate's own, a transform's inner aggregates'."""
+    if isinstance(c, AggregateKey):
+        yield from c.fills
+    elif is_transform(c):
+        for inner in row_supply_rule.inner_constituents(c):
+            yield from _constituent_fills(inner)
+
+
+def _filter_at_home(
+    conjunct: ValueKey, *, home: SlayerDataset, context: _ProducerSynthesisContext,
+) -> Optional[ValueKey]:
+    """``conjunct`` read from ``home`` when every field it reads lies on ``home`` or one ``home`` determines (its
+    to-one hops), else ``None``."""
+    leaves = list(dict.fromkeys(k for k in walk_value_keys(conjunct) if isinstance(k, (FieldKey, FieldSqlKey))))
+    mapping: Dict[ValueKey, ValueKey] = {}
+    for leaf in leaves:
+        at_home = _leaf_at_home(leaf, home=home, context=context)
+        if at_home is None:
+            return None
+        mapping[leaf] = at_home
+    return substitute_value_keys(conjunct, mapping) if mapping else None
+
+
+def _anchored_at(leaf: FieldKey | FieldSqlKey, *, home: SlayerDataset) -> ValueKey:
+    """``leaf`` (a path from ``home``) spelled from ``home`` whatever dataset reads it."""
+    return leaf.model_copy(update={"anchor": (home.name, *leaf.path)})
+
+
+def _leaf_at_home(
+    leaf: FieldKey | FieldSqlKey, *, home: SlayerDataset, context: _ProducerSynthesisContext,
+) -> Optional[ValueKey]:
+    """``leaf`` spelled from ``home``: the rest of its path after its last visit to ``home``, when ``home``
+    determines it."""
+    path = tuple(leaf.path)
+    datasets = {**context.datasets_by_name, home.name: home}
+    for i in range(len(path), -1, -1):
+        reached = walk_key_path(dataset=context.host_dataset, path=path[:i], bundle=context.bundle)
+        if reached is None or reached.name != home.name:
+            continue
+        rest = leaf.model_copy(update={"path": path[i:], "anchor": None})
+        determined = grain_member_attributable(
+            key=rest, target_path=(), root_dataset=home, datasets_by_name=datasets,
+            bundle=_hosted(context.bundle, home), host_dataset=home, host_name=home.name)
+        return _anchored_at(rest, home=home) if determined else None
+    return None
 
 
 def _fill_cells(
@@ -4401,20 +4443,23 @@ def _fill_cells(
 ) -> PlannedQuery:
     """``fill``'s fill set: the distinct non-NULL values of its fill field, bucketed as its member is, over the rows
     of the field's dataset the filters reading that dataset keep (never by association, whatever the mode)."""
-    values: ValueKey = fill.values
-    if isinstance(fill.member, TimeTruncKey):
-        values = TimeTruncKey(source=values, granularity=fill.member.granularity)
-    path = source_anchor_path(fill.values)
-    home = walk_key_path(dataset=context.host_dataset, path=path, bundle=context.bundle)
+    home = walk_key_path(dataset=context.host_dataset, path=source_anchor_path(fill.values), bundle=context.bundle)
     if home is None:
         raise misplaced_fill_key_error(fill)
+    # Read at its own dataset, whatever the route that reached it.
+    # Binding admits only a field as a fill set (``fill_values_error``).
+    field = cast("FieldKey | FieldSqlKey", fill.values)
+    at_home = _anchored_at(field.model_copy(update={"path": ()}), home=home)
+    values: ValueKey = at_home
+    if isinstance(fill.member, TimeTruncKey):
+        values = TimeTruncKey(source=values, granularity=fill.member.granularity)
     unassociating = context.model_copy(update={"prebound": context.prebound.model_copy(
         update={"mode_policy": ModePolicy(mode="error")})})
-    present = bound_filter_from_key(ArithmeticKey(op="is not", operands=(fill.values, LiteralKey(value=None))))
-    own = [bound_filter_from_key(cj) for bf in inherited for cj in split_top_level_and(bf.value_key)
-           if _reads_only_under(cj, path=path)]
+    present = bound_filter_from_key(ArithmeticKey(op="is not", operands=(at_home, LiteralKey(value=None))))
+    own = [bound_filter_from_key(f) for bf in inherited for cj in split_top_level_and(bf.value_key)
+           if (f := _filter_at_home(cj, home=home, context=context)) is not None]
     planned = _plan_operand_cells(
-        row_supply_rule.CellsSpec(home=home.name, keys=(values,), path=path),
+        row_supply_rule.CellsSpec(home=home.name, keys=(values,)),
         name=lambda k: name(fill.member) if k == values else name(k), context=unassociating,
         inherited=[*own, present], producer_registry=producer_registry)
     if planned is None:
