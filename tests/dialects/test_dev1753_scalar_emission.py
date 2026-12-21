@@ -19,8 +19,10 @@ def _same(sql: str) -> dict[str, str]:
 EXPECTED: dict[tuple[str, int], dict[str, str]] = {
     ("ceiling", 1): {**_same("CEIL(a)"), "tsql": "CEILING(a)"},
     ("sign", 1): _same("SIGN(a)"),
-    ("ltrim", 1): {**_same("LTRIM(a)"), "bigquery": "LTRIM(a, ' ')", "trino": "LTRIM(a, ' ')", "presto": "LTRIM(a, ' ')"},
-    ("rtrim", 1): {**_same("RTRIM(a)"), "bigquery": "RTRIM(a, ' ')", "trino": "RTRIM(a, ' ')", "presto": "RTRIM(a, ' ')"},
+    ("ltrim", 1): {**_same("LTRIM(a)"), "bigquery": "LTRIM(a, ' ')", "trino": "LTRIM(a, ' ')", "presto": "LTRIM(a, ' ')",
+                   "redshift": "LTRIM(a, ' ')"},
+    ("rtrim", 1): {**_same("RTRIM(a)"), "bigquery": "RTRIM(a, ' ')", "trino": "RTRIM(a, ' ')", "presto": "RTRIM(a, ' ')",
+                   "redshift": "RTRIM(a, ' ')"},
     # T-SQL SUBSTRING requires a length; DATALENGTH(a) reaches the end, trailing spaces included.
     ("substring", 2): {**_same("SUBSTRING(a, b)"), "postgres": "SUBSTRING(a FROM b)",
                        "redshift": "SUBSTRING(a FROM b)",

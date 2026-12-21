@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
+import decimal
 import math
 from collections.abc import Mapping, Sequence
 from datetime import datetime
+from decimal import Decimal
 from typing import TYPE_CHECKING, Any, ClassVar, Optional
 from zoneinfo import ZoneInfo
 
@@ -46,7 +49,7 @@ from slayer.sql.dialects.connection import refusal, require, unverified_tls, url
 from slayer.sql.dialects.drivers import refuse_unsupported_driver
 from slayer.core.enums import DataType, DatePart, TimeGranularity
 from slayer.core.json_path import JsonPath
-from slayer.core.regex_pattern import RegexPattern, RegexReplacement
+from slayer.core.regex_pattern import RegexPattern, RegexReplacement, parse_regex
 from slayer.sql.dialects.patterns import PYTHON, REDSHIFT_PCRE, RegexFlavour, emit_regex, emit_replacement
 from slayer.sql.dialects.postgres import PG_SYSTEM_SCHEMA_PREFIXES, PG_SYSTEM_SCHEMAS, describe_pg_cursor_column
 from slayer.sql.dialects.schema_names import persisted_schema_location
@@ -86,6 +89,12 @@ _READ_ONLY_SETTING = "default_transaction_read_only"
 _READ_ONLY_OPTION = f"-c {_READ_ONLY_SETTING}=on"
 _READ_ONLY_STATEMENT = f"SET {_READ_ONLY_SETTING} TO on"
 _CASE_SENSITIVE = "enable_case_sensitive_identifier"
+_PLAIN_DECIMAL = r"^[+-]?([0-9]+[.]?[0-9]*|[.][0-9]+)$"
+_EXPONENT_DECIMAL = r"^[+-]?([0-9]+[.]?[0-9]*|[.][0-9]+)[eE][+-]?[0-9]+$"
+#: Zeros an exponent shift pads with at most: past it the value overflows, or rounds to zero, at any precision.
+_SHIFT_PAD_LIMIT = 40
+#: ``DECIMAL`` with no precision is ``DECIMAL(18, 0)``; at most ``DECIMAL(38, s)``.
+_DEFAULT_PRECISION, _MAX_PRECISION = 18, 38
 _VARCHAR_MAX_BYTES = 65535
 _NUMBERS = frozenset({DataType.INTEGER, DataType.FLOAT, DataType.DECIMAL})
 #: Marks a covariance node computed from centred deviations, holding its aggregate's name.
@@ -221,6 +230,11 @@ class RedshiftDialect(SqlDialect):
     def describe_cursor_column(self, description_row: Sequence[Any]) -> ResultColumnType | None:
         return describe_pg_cursor_column(description_row)
 
+    def reading_results(self) -> contextlib.AbstractContextManager[Any]:
+        """Every digit of a ``DECIMAL(38, s)`` kept: ``redshift_connector`` scales its binary numerics in the current
+        decimal context, 28 digits by default."""
+        return decimal.localcontext(prec=_MAX_PRECISION)
+
     def reflect_name_equality(
         self, *, connection: CatalogConnection | None, inspector: Any,  # NOSONAR(S1172) — hook signature
     ) -> NameEquality:
@@ -293,7 +307,76 @@ class RedshiftDialect(SqlDialect):
                     default=exp.Substring(this=joined, start=start))
 
     def build_try_cast(self, value: Expression, to: exp.DataType) -> Expression:
+        if to.this is exp.DataType.Type.DECIMAL:
+            return self._decimal_text_try_cast(as_text(value), to)
         return text_try_cast(value, to)
+
+    @staticmethod
+    def _exponent_plain(text: Expression) -> Expression:
+        """Exponent-form numeric text (``-1.2345E1``) as plain decimal text (``-12.345``); NULL for other text. Each
+        part reads the text once: nested copies would grow the SQL exponentially."""
+        upper = exp.Upper(this=text.copy())
+        mantissa = anon("SPLIT_PART", upper, lit("E"), lit(1))
+        power = exp.TryCast(this=anon("SPLIT_PART", upper, lit("E"), lit(2)), to=exp.DataType.build("INT"))
+        unsigned = anon("LTRIM", mantissa, lit("+-"))
+        whole = anon("SPLIT_PART", unsigned, lit("."), lit(1))
+        digits = exp.DPipe(this=whole, expression=anon("SPLIT_PART", unsigned, lit("."), lit(2)))
+        point = exp.Add(this=anon("LEN", whole), expression=power)
+
+        def zeros(count: Expression) -> Expression:
+            return anon("REPEAT", lit("0"), anon("LEAST", anon("GREATEST", count, lit(0)), lit(_SHIFT_PAD_LIMIT)))
+
+        def length(value: Expression) -> Expression:
+            return anon("LEN", value)
+
+        shifted = case(
+            (exp.LTE(this=point.copy(), expression=lit(0)),
+             exp.DPipe(this=exp.DPipe(this=lit("0."), expression=zeros(exp.Neg(this=exp.Paren(this=point.copy())))),
+                       expression=digits.copy())),
+            (exp.GTE(this=point.copy(), expression=length(digits)),
+             exp.DPipe(this=digits.copy(), expression=zeros(exp.Sub(this=point.copy(), expression=length(digits))))),
+            default=exp.DPipe(this=exp.DPipe(this=anon("LEFT", digits, point), expression=lit(".")),
+                              expression=exp.Substring(this=digits.copy(), start=exp.Add(this=point.copy(),
+                                                                                       expression=lit(1)),
+                                                       length=length(digits))))
+        sign = case((exp.EQ(this=anon("LEFT", mantissa, lit(1)), expression=lit("-")), lit("-")), default=lit(""))
+        return exp.DPipe(this=sign, expression=shifted)
+
+    def _decimal_text_try_cast(self, text: Expression, to: exp.DataType) -> Expression:
+        """Decimal text (an exponent allowed) as ``DECIMAL(p, s)``, rounded half away from zero; NULL for other text
+        or past ``p``. Redshift's own ``TRY_CAST`` raises on non-numeric text and past 38 digits, so only the integer
+        digits and ``s`` fraction digits reach it, and the rounding digit is applied here."""
+        params = [int(e.this.this) for e in to.expressions if isinstance(e.this, exp.Literal)]
+        precision, scale = (params + [_DEFAULT_PRECISION, 0][len(params):])[:2]
+        stripped = exp.Trim(this=text.copy())
+        exponent = self.build_regexp_like(stripped, parse_regex(_EXPONENT_DECIMAL), False)
+        trimmed = case((exponent, self._exponent_plain(stripped)), default=stripped.copy())
+        negative = exp.EQ(this=anon("LEFT", trimmed, lit(1)), expression=lit("-"))
+        # Each part reads the text once: nested copies would grow the SQL exponentially.
+        whole = anon("LTRIM", self.native("SPLIT_PART", anon("LTRIM", trimmed, lit("+-")), lit("."), lit(1)), lit("0"))
+        fraction = self.native("SPLIT_PART", trimmed, lit("."), lit(2))
+        kept = anon("RPAD", fraction, lit(scale), lit("0"))
+        digits = exp.DPipe(this=exp.Coalesce(this=exp.Nullif(this=whole.copy(), expression=lit("")),
+                                             expressions=[lit("0")]),
+                           expression=exp.DPipe(this=lit("."), expression=kept.copy()) if scale else lit(""))
+        sign = case((negative.copy(), lit("-")), default=lit(""))
+        truncated = exp.TryCast(this=exp.DPipe(this=sign, expression=digits), to=to.copy())
+        whole_digits = anon("LEN", whole)
+        rounds_up = exp.GTE(this=exp.Substring(this=fraction.copy(), start=lit(scale + 1), length=lit(1)),
+                            expression=lit("5"))
+        largest = exp.And(
+            this=exp.EQ(this=whole_digits.copy(), expression=lit(precision - scale)),
+            expression=exp.EQ(this=anon("REPLACE", exp.DPipe(this=whole.copy(), expression=kept.copy()), lit("9"),
+                                        lit("")), expression=lit("")))
+        unit = exp.Literal.number(f"{Decimal(1).scaleb(-scale):f}")
+        step = case((negative.copy(), exp.Neg(this=unit.copy())), default=unit)
+        rounded = exp.Cast(this=exp.Add(this=truncated.copy(), expression=step), to=to.copy())
+        plain = self.build_regexp_like(trimmed.copy(), parse_regex(_PLAIN_DECIMAL), False)
+        return case((exp.Not(this=plain), exp.Null()),
+                    (exp.GT(this=whole_digits.copy(), expression=lit(precision - scale)), exp.Null()),
+                    (exp.Not(this=rounds_up), truncated),
+                    (largest, exp.Null()),
+                    default=rounded)
 
     def build_decimal_cast(
         self, value: Expression, to: exp.DataType, *, precision: int, scale: int, source: Optional[DataType],

@@ -5,12 +5,20 @@ results/value-encoding)."""
 from __future__ import annotations
 
 import re
+from decimal import Decimal
 from typing import Any
 
 import pytest
+from redshift_connector.utils.type_utils import numeric_in_binary
+from sqlglot import exp as sqlglot_exp
 
 from slayer.core.enums import DataType
-from slayer.core.errors import ListTypeError, UnsupportedServerFunctionError
+from slayer.core.errors import (
+    IdentifierCollisionError,
+    ListTypeError,
+    UnsupportedServerFunctionError,
+    WindowFunctionError,
+)
 from slayer.core.models import DatasetField, SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.sql.dialects import _ALL_DIALECTS, _DS_TYPE_ONLY_DIALECTS
@@ -50,7 +58,7 @@ def test_redshift_explain_prefix() -> None:
 
 def test_redshift_log_native_flags() -> None:
     d = RedshiftDialect()
-    assert d.should_use_native_log(10) is True
+    assert d.should_use_native_log(10) is False  # compute nodes run neither LOG10 nor the two-argument LOG
     assert d.should_use_native_log(2) is False
 
 
@@ -215,3 +223,114 @@ async def test_the_list_refusal_names_every_list_database() -> None:
     listing = {d.database_name for d in (*_ALL_DIALECTS, *_DS_TYPE_ONLY_DIALECTS) if d.native_lists}
     assert "Redshift" in listing
     assert all(name in message for name in listing), (sorted(listing), message)
+
+
+# ---------------------------------------------------------------------------
+# What Redshift cannot run as written: rewritten exactly
+# ---------------------------------------------------------------------------
+
+
+def _metric(expression: str) -> SlayerQuery:
+    return SlayerQuery.model_validate({"population": "orders", "dimensions": ["orders.id"],
+                                       "metrics": [{"metric": expression, "alias": "v"}]})
+
+
+def _row_window(expression: str) -> SlayerQuery:
+    return SlayerQuery.model_validate({"population": "orders",
+                                       "dimensions": ["orders.id", {"field": expression, "alias": "v"}]})
+
+
+@pytest.mark.parametrize("expression", [
+    "SUM(orders.amount) OVER (ORDER BY orders.created_at)",
+    "SUM(orders.amount) OVER (ORDER BY orders.created_at RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)",
+    "LAST_VALUE(orders.amount) OVER (ORDER BY orders.created_at)",
+    "FIRST_VALUE(orders.amount) OVER (ORDER BY orders.created_at RANGE BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING)",
+])
+async def test_a_peer_frame_reads_its_boundary_row(expression: str) -> None:
+    """Redshift has no RANGE frames: the running value over a ROW_NUMBER, read at each peer group's boundary row."""
+    sql = await emit(_row_window(expression), dialect="redshift")
+    assert "RANGE" not in sql.upper(), sql
+    assert "ROW_NUMBER()" in sql.upper() and "FIRST_VALUE(" in sql.upper(), sql
+
+
+@pytest.mark.parametrize("expression", [
+    "SUM(orders.amount) OVER (ORDER BY orders.created_at RANGE BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)",
+    "SUM(orders.amount) OVER (ORDER BY orders.created_at RANGE BETWEEN CURRENT ROW AND CURRENT ROW)",
+    "SUM(orders.amount) OVER (RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)",
+])
+async def test_a_whole_partition_or_peer_frame_is_one_rows_window(expression: str) -> None:
+    sql = await emit(_row_window(expression), dialect="redshift")
+    assert "RANGE" not in sql.upper() and "ROW_NUMBER()" not in sql.upper(), sql
+
+
+async def test_a_range_offset_is_refused() -> None:
+    with pytest.raises(WindowFunctionError, match="RANGE"):
+        await emit(_row_window("SUM(orders.amount) OVER (ORDER BY orders.amount RANGE BETWEEN 1 PRECEDING AND CURRENT ROW)"),
+                   dialect="redshift")
+
+
+@pytest.mark.parametrize("function", ["LAG", "LEAD"])
+async def test_an_offset_default_reads_the_row_number(function: str) -> None:
+    """Redshift's LAG / LEAD take no default: a missing row is told from a NULL one by its row number."""
+    sql = await emit(_row_window(f"{function}(orders.amount, 1, 0) OVER (ORDER BY orders.id)"), dialect="redshift")
+    calls = re.findall(rf"{function}\(([^()]*)\)", sql, re.IGNORECASE)
+    assert calls and all(c.count(",") == 1 for c in calls), sql
+    assert "ROW_NUMBER()" in sql.upper(), sql
+
+
+@pytest.mark.parametrize("metric", ["percentile_disc(orders.amount, 0.5)", "median(orders.amount)",
+                                    "corr(orders.amount, other=orders.quantity)",
+                                    "covar_samp(orders.amount, other=orders.quantity)"])
+async def test_percentiles_and_covariance_run_over_a_window_subquery(metric: str) -> None:
+    """No exact PERCENTILE_DISC; PERCENTILE_CONT runs beside no DISTINCT aggregate; VAR_SAMP sums squares."""
+    sql = (await emit(_metric(metric), dialect="redshift")).upper()
+    assert not any(f in sql for f in ("PERCENTILE_DISC", "PERCENTILE_CONT", "CORR(", "COVAR_", "VAR_SAMP(")), sql
+    assert " OVER (" in sql, sql
+
+
+async def test_no_integer_division_is_div() -> None:
+    sql = await emit(_metric("max(date_diff('minute', orders.created_at, orders.created_at))"), dialect="redshift")
+    assert "DIV(" not in sql.upper(), sql
+
+
+def test_a_text_try_cast_to_decimal_reaches_redshift_only_as_bounded_digits() -> None:
+    """Redshift's TRY_CAST raises past 38 digits and on other text: the cast reads a rebuilt digit string, and the
+    guard reads the text a bounded number of times."""
+    d = RedshiftDialect()
+    for text in (sqlglot_exp.Literal.string("1e38"), sqlglot_exp.column("code", table="orders")):
+        out = d.build_decimal_cast(text, sqlglot_exp.DataType.build("DECIMAL(38,0)"), precision=38, scale=0,
+                                   source=None, try_=True)
+        casts = [c for c in out.find_all(sqlglot_exp.TryCast) if c.to.this is sqlglot_exp.DataType.Type.DECIMAL]
+        assert casts and all(isinstance(c.this, sqlglot_exp.DPipe) for c in casts), out.sql(dialect="redshift")
+        assert len(out.sql(dialect="redshift")) < 60_000
+
+
+def test_a_number_try_cast_to_decimal_reads_the_number() -> None:
+    """Through text, an overflow fails instead of yielding NULL."""
+    out = RedshiftDialect().build_decimal_cast(sqlglot_exp.column("amount"), sqlglot_exp.DataType.build("DECIMAL(38,0)"),
+                                               precision=38, scale=0, source=DataType.DECIMAL, try_=True)
+    assert isinstance(out, sqlglot_exp.TryCast) and isinstance(out.this, sqlglot_exp.Column)
+
+
+def test_a_varchar_cast_is_sized_in_bytes() -> None:
+    sql = RedshiftDialect().build_varchar_cast(sqlglot_exp.column("name"), 2).sql(dialect="redshift")
+    assert "VARCHAR(8)" in sql, sql
+
+
+def test_results_decode_every_decimal_digit() -> None:
+    """redshift_connector scales binary numerics in the current decimal context (28 digits by default)."""
+    nines = 10 ** 38 - 1
+    raw = nines.to_bytes(16, byteorder="big", signed=True)
+    with RedshiftDialect().reading_results():
+        assert numeric_in_binary(raw, 0, 16, 0) == Decimal(nines)
+
+
+def test_a_lower_cased_result_key_is_its_alias() -> None:
+    """Decision 38: with enable_case_sensitive_identifier off, quoted aliases come back lower-cased."""
+    d = RedshiftDialect()
+    rows = d.decode_result_keys([{"orders_mixed.status": "a", "total_qty": 1}],
+                                aliases=["Orders_Mixed.Status", "Total_Qty"])
+    assert rows == [{"Orders_Mixed.Status": "a", "Total_Qty": 1}]
+    assert d.decode_result_keys([{"Total_Qty": 1}], aliases=["Total_Qty"]) == [{"Total_Qty": 1}]
+    with pytest.raises(IdentifierCollisionError):
+        d.decode_result_keys([{"qty": 1}], aliases=["Qty", "QTY"])

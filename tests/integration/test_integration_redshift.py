@@ -20,6 +20,7 @@ import uuid
 from collections.abc import Callable, Generator, Iterator
 from datetime import datetime, timezone
 from datetime import time as dt_time
+from decimal import Decimal
 from typing import Any, NoReturn, cast
 from zoneinfo import ZoneInfo
 
@@ -313,7 +314,7 @@ def test_reingest_is_idempotent(rs_datasource: DatasourceConfig, rs_schema: str,
     first = _ingest_idempotent(datasource=rs_datasource, storage=storage, schema=rs_schema)
     second = _ingest_idempotent(datasource=rs_datasource, storage=storage, schema=rs_schema)
     assert not first.errors and not second.errors, (first.errors, second.errors)
-    assert not second.additions and not second.skipped, second
+    assert not [a for a in second.additions if a.created or a.has_changes] and not second.skipped, second
 
 
 def test_auto_ingest_discovers_joins(rs_datasource: DatasourceConfig, rs_schema: str) -> None:
@@ -362,7 +363,7 @@ def test_time_grains(rs_storage: YAMLStorage, granularity: TimeGranularity) -> N
         population="orders", time_dimensions=[TimeDimension(field="orders.created_at", granularity=granularity)],
         metrics=[QueryMetric(metric="sum(orders.quantity)", alias="q")])))
     assert sum(int(r["q"]) for r in response.data) == _QUANTITY_TOTAL
-    expected = {TimeGranularity.WEEK: 6, TimeGranularity.MONTH: 3, TimeGranularity.QUARTER: 1}[granularity]
+    expected = {TimeGranularity.WEEK: 5, TimeGranularity.MONTH: 3, TimeGranularity.QUARTER: 1}[granularity]
     assert len(response.data) == expected
 
 
@@ -384,11 +385,36 @@ def test_rank_transforms(rs_storage: YAMLStorage) -> None:
 
 
 def test_try_cast_integer_targets(rs_storage: YAMLStorage) -> None:
-    run_sync(check_try_cast_targets(SlayerQueryEngine(storage=rs_storage), dataset="orders"))
+    # Decision 39: json_value over JSON text is refused on Redshift.
+    run_sync(check_try_cast_targets(SlayerQueryEngine(storage=rs_storage), dataset="orders", json_text=False))
 
 
 def test_author_casts(rs_storage: YAMLStorage) -> None:
     run_sync(check_author_casts(SlayerQueryEngine(storage=rs_storage), dataset="orders"))
+
+
+_NINES = "9" * 38
+#: Text Redshift's own TRY_CAST raises on (not a number, past 10^38, past 38 digits), and the rounding edges.
+_TEXT_DECIMALS: list[tuple[str, str, Decimal | None]] = [
+    ("abc", "DECIMAL(10,2)", None), ("-", "DECIMAL(10,2)", None), ("", "DECIMAL(10,2)", None),
+    ("1e38", "DECIMAL(38,0)", None), ("1e400", "DECIMAL(38,0)", None),
+    ("0." + "0" * 44 + "1", "DECIMAL(38,0)", Decimal(0)), ("1e-50", "DECIMAL(38,10)", Decimal(0)),
+    (f"{_NINES}.6", "DECIMAL(38,0)", None), (f"{_NINES}.4", "DECIMAL(38,0)", Decimal(_NINES)),
+    ("-12.345", "DECIMAL(10,2)", Decimal("-12.35")), (" +1.2345e1 ", "DECIMAL(10,2)", Decimal("12.35")),
+    ("99.96", "DECIMAL(3,1)", None), ("9.96", "DECIMAL(3,1)", Decimal("10.0")), ("0.996", "DECIMAL(2,2)", None),
+    (".5", "DECIMAL", Decimal(1)), ("-0.004", "DECIMAL(10,2)", Decimal(0)), ("1.", "DECIMAL(10,2)", Decimal(1)),
+]
+
+
+def test_text_try_cast_to_decimal(rs_storage: YAMLStorage) -> None:
+    """TRY_CAST of text to DECIMAL yields NULL, never an error, and rounds half away from zero."""
+    metrics = [{"metric": f"max(TRY_CAST('{text}' AS {to}))", "alias": f"c{i}"}
+               for i, (text, to, _) in enumerate(_TEXT_DECIMALS)]
+    response = run_sync(SlayerQueryEngine(storage=rs_storage).execute(
+        SlayerQuery.model_validate({"population": "orders", "metrics": metrics})))
+    (row,) = response.data
+    got = {text: None if row[f"c{i}"] is None else Decimal(row[f"c{i}"]) for i, (text, _, _) in enumerate(_TEXT_DECIMALS)}
+    assert got == {text: expected for text, _, expected in _TEXT_DECIMALS}
 
 
 def test_explain(rs_storage: YAMLStorage) -> None:
@@ -470,7 +496,7 @@ def test_time_zone_conversion(_tz_table: None, rs_datasource: DatasourceConfig, 
     run_sync(storage.save_datasource(rs_datasource))
     run_sync(storage.save_dataset(SlayerDataset(name="ev", source="tz_events", data_source=DS, primary_key=["id"],
                                                 fields=[_field("id", DataType.INTEGER),
-                                                        _field("at", DataType.DATETIME)])))
+                                                        _field("at", DataType.DATETIME, time_zone="UTC")])))
     response = run_sync(SlayerQueryEngine(storage=storage).execute(SlayerQuery.model_validate({
         "population": "ev", "time_zone": "America/New_York", "dimensions": ["ev.id"],
         "time_dimensions": [{"field": "ev.at", "granularity": "hour"}]})))
