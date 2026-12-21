@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Generator
+from operator import methodcaller
 
 import duckdb
 import pytest
@@ -19,8 +20,9 @@ def connection() -> Generator[duckdb.DuckDBPyConnection, None, None]:
 @pytest.mark.parametrize("method", REMOVED)
 def test_a_removed_relation_method_raises(connection: duckdb.DuckDBPyConnection, method: str) -> None:
     relation = connection.sql("SELECT 1")
+    read = methodcaller(method)
     with pytest.raises(AttributeError, match=rf"no longer have {method}\(\)"):
-        getattr(relation, method)()
+        read(relation)
 
 
 def test_cursor_reads_still_work(connection: duckdb.DuckDBPyConnection) -> None:
