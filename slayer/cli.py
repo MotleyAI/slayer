@@ -2325,7 +2325,7 @@ def _check_compile_forms(args: argparse.Namespace) -> None:
         _fail(f"standard input is read once, but {' and '.join(dict.fromkeys(readers))} each name -")
 
 
-_DOCUMENT_SEPARATOR = re.compile(r"^---[ \t]*(?:#.*)?$", re.MULTILINE)
+_DOCUMENT_SEPARATOR = re.compile(r"^---[ \t]*(?:#[^\r\n]*)?\r?$", re.MULTILINE)
 
 
 def _holds_a_document(text: str) -> bool:
@@ -2392,7 +2392,8 @@ async def _compile_store(args, *, storage: YAMLStorage, scratch: str, engine: Sl
         await storage.save_datasource(offline_datasource(name=_COMPILE_DATASOURCE, ds_type=args.dialect))
     else:
         data = _datasource_document(args.datasource)
-        read = await _stored_datasource(data if args.connect else offline_document(data), storage=storage)
+        read = await _stored_datasource(
+            data if args.connect else offline_document(data, name=_COMPILE_DATASOURCE), storage=storage)
         if args.connect:
             require_driver(read)
         else:

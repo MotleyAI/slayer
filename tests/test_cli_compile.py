@@ -414,3 +414,20 @@ def test_a_datasource_document_is_upgraded_as_a_store_upgrades_it(tmp_path: Path
     query = json.dumps({"population": "orders", "dimensions": ["date_trunc('quarter_granularity', orders.placed_at)"],
                         "metrics": ["orders.order_count"]})
     sql_of(compile_cli("--model", str(write_model(tmp_path, SHOP_MODEL)), "--datasource", str(doc), "--json", query))
+
+
+def test_an_old_spelling_of_a_connection_field_is_not_read_offline(tmp_path: Path,
+                                                                   monkeypatch: pytest.MonkeyPatch) -> None:
+    """``user`` is ``username``'s old spelling: offline it is dropped, never resolved from the environment."""
+    monkeypatch.delenv("COMPILE_TEST_UNSET_USER", raising=False)
+    doc = write_datasource(tmp_path, {"type": "postgres", "user": "${COMPILE_TEST_UNSET_USER}"}, form="yaml")
+    assert sql_of(_scott("--datasource", str(doc), "--sql", BY_DEPT)) == sql_of(_scott("--dialect", "postgres",
+                                                                                       "--sql", BY_DEPT))
+
+
+def test_a_piped_stream_with_crlf_line_ends(tmp_path: Path) -> None:
+    stream = (_doc("first", "a", "one.a") + "---\n" + _doc("second", "b", "two.b")).replace("\n", "\r\n")
+    sql = sql_of(compile_cli("--model", "-", "--dialect", "duckdb", "--sql",
+                             "SELECT x.k FROM first.a x JOIN second.b y ON x.k = y.k", stdin=stream))
+    assert "one.a" in sql
+    assert "two.b" in sql

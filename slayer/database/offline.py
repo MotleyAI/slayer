@@ -109,9 +109,11 @@ def compile_targets() -> tuple[str, ...]:
     return tier1_ds_types()
 
 
-def offline_document(document: Mapping[str, Any]) -> dict[str, Any]:
-    """A datasource document's type and SQL settings, without the connection fields an offline compile never reads."""
-    return {k: v for k, v in document.items() if k == "type" or k not in OFFLINE_UNREAD_FIELDS}
+def offline_document(document: Mapping[str, Any], *, name: str) -> dict[str, Any]:
+    """A datasource document's type and SQL settings, its keys read as the model reads them (old spellings included)
+    and nothing resolved, without the connection fields an offline compile never reads."""
+    read = DatasourceConfig.model_validate({**document, "name": name}).model_dump(mode="json", exclude_none=True)
+    return {k: v for k, v in read.items() if k == "type" or k not in OFFLINE_UNREAD_FIELDS}
 
 
 def offline_datasource(*, name: str, ds_type: str, settings: Mapping[str, Any] | None = None) -> DatasourceConfig:
