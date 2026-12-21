@@ -106,3 +106,8 @@ column-type probe yields no types, every other kind raises the forced-filter err
 - **WHEN** a cached query's refresh-key scan or a join-cardinality detection runs under a
   session policy
 - **THEN** the statement sent to the database reads only the tenant's rows
+
+#### Scenario: A list's elements are scoped on Spark
+
+- **WHEN** a query reading a list field's elements, as a dimension, as a positioned element or as the query's first relation, is generated for Spark or Databricks under a join ruleset
+- **THEN** the statement is scoped as it is on every other native-list dialect: the list's expansion is not refused as an uncovered table, and the physical tables the rewrite scopes are the stored tables alone
