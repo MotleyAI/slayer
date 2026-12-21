@@ -11,7 +11,7 @@ from sqlalchemy.engine.url import URL, make_url
 from sqlglot import exp
 from sqlglot.expressions.core import Expression
 
-from slayer.sql.dialects.schema_names import listing_has, persisted_schema_location
+from slayer.sql.dialects.schema_names import listing_has, needs_quotes, persisted_schema_location
 from slayer.sql import connection_policy
 from slayer.sql.dialects.base import (
     SET_TRANSACTION_READ_ONLY,
@@ -180,8 +180,7 @@ class OracleDialect(SqlDialect):
         if location is None:
             return
         name = location.name
-        exact = getattr(name, "quote", None) is True or not _PLAIN_IDENTIFIER.fullmatch(name)
-        schema = exp.to_identifier(str(name), quoted=exact).sql(dialect=self.sqlglot_name)
+        schema = exp.to_identifier(str(name), quoted=needs_quotes(name, dialect=self)).sql(dialect=self.sqlglot_name)
         # sqlglot has no ALTER SESSION node: a Command around the rendered identifier.
         statement = exp.Command(this="ALTER", expression=f"SESSION SET CURRENT_SCHEMA = {schema}")
         try:

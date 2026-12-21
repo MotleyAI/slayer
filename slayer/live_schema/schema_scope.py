@@ -30,6 +30,7 @@ from slayer.sql.dialects.reflection import LiveName, NameEquality, SchemaLocatio
 from slayer.sql.dialects.schema_names import (
     SpelledSchema,
     catalog_name_key,
+    identifier_live_name,
     read_schema_location,
     schema_name_key,
     schema_spelling,
@@ -122,9 +123,9 @@ class SkippedSchema(BaseModel):
     reason: str
 
 
-def table_live_parts(table: exp.Table) -> list[str]:
-    """``table``'s ``[[catalog,] schema,] object`` names in SQLAlchemy's spelling, a quoted part flagged quoted."""
-    return [live_name(p.name, quoted=p.quoted)
+def table_live_parts(table: exp.Table, *, dialect: SqlDialect) -> list[str]:
+    """``table``'s ``[[catalog,] schema,] object`` names in SQLAlchemy's spelling."""
+    return [identifier_live_name(p.name, quoted=p.quoted, dialect=dialect)
             for p in (table.args.get("catalog"), table.args.get("db"), table.this) if isinstance(p, exp.Identifier)]
 
 
@@ -134,7 +135,7 @@ def sql_table_parts(sql_table: str, *, dialect: SqlDialect) -> list[str]:
         table = parse_table(name=sql_table, dialect=dialect)
     except SqlglotError:
         return [sql_table]
-    return table_live_parts(table)
+    return table_live_parts(table, dialect=dialect)
 
 
 def sql_table_location(sql_table: str, *, dialect: SqlDialect) -> TableLocation:

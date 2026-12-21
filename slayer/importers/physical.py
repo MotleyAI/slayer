@@ -15,8 +15,7 @@ from slayer.core.field_expression import DialectEntry, ExpressionObject, unquote
 from slayer.core.models import DatasetField, is_base_field_sql
 from slayer.core.names import name_taken
 from slayer.sql.field_expansion import root_scope_field_ids
-from slayer.sql.dialects import SqlDialect
-from slayer.sql.naming import as_sql_dialect, denoted_name
+from slayer.sql.naming import as_sql_dialect, denoted_live_name, denoted_name
 from slayer.sql.root_scope import respelled_columns
 
 
@@ -43,15 +42,6 @@ def physical_identifier(col: DatasetField, *, dialect: str | None) -> exp.Identi
     return exp.to_identifier(col.physical_name)
 
 
-def live_exact_name(name: str, *, dialect: SqlDialect | None) -> str:
-    """The exact name a live name in SQLAlchemy's spelling denotes (an upper-case Snowflake / Oracle name is
-    reported lowercased, a lower-case one flagged quoted)."""
-    if (dialect is not None and dialect.identifier_folding == "upper" and getattr(name, "quote", None) is not True
-            and name == name.lower()):
-        return name.upper()
-    return str(name)
-
-
 def case_insensitive(dialect: str | None) -> bool:
     """Whether ``dialect`` matches unquoted names case-insensitively without folding them."""
     found = as_sql_dialect(dialect)
@@ -73,7 +63,7 @@ class PhysicalIndex:
             id(c): self._spelling(physical_identifier(c, dialect=dialect))
             for c in self.fields if c.is_base and c.filter is None}
         self._known: dict[str, bool] = dict.fromkeys(
-            (live_exact_name(n, dialect=self._sql_dialect) for n in live), False)
+            (denoted_live_name(n, dialect=self._sql_dialect) for n in live), False)
         for name, unquoted in self._reads.values():
             self._known[name] = self._known.get(name, False) or unquoted
 
