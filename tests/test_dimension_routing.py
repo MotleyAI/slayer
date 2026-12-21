@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import pytest
 
+from slayer.core.keys import PathToken
 from slayer.core.enums import DataType, RelationshipCardinality
 from slayer.core.errors import UnresolvableDimensionRelationshipError
 from slayer.core.relationship_search import HopFilter, addressable_hops
@@ -52,7 +53,7 @@ def _relationship(target: str, pairs: list[list[str]], **kw) -> DatasetRelations
     return DatasetRelationship(to=target, from_columns=[p[0] for p in pairs], to_columns=[p[1] for p in pairs], **kw)
 
 
-def _safe_hops(*, dataset: SlayerDataset, datasets_by_name: dict[str, SlayerDataset]) -> list[tuple[str, str]]:
+def _safe_hops(*, dataset: SlayerDataset, datasets_by_name: dict[str, SlayerDataset]) -> list[tuple[PathToken, str]]:
     return [
         (canonical_token(e), e.to)
         for e in addressable_hops(dataset=dataset, datasets_by_name=datasets_by_name, hop_filter=HopFilter.TO_ONE)

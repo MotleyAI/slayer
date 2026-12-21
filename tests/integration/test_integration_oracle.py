@@ -5,24 +5,33 @@ Skipped when ``testcontainers[oracle]`` or ``oracledb`` is missing, or Docker is
 
 from __future__ import annotations
 
+import tempfile
 import time
 from collections.abc import Iterator
 from typing import Any
 
 import pytest
 import sqlalchemy as sa
+import sqlglot
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.pool import QueuePool
 
 from slayer.core.enums import DataType
 from slayer.core.errors import DatasourceFieldError
 from slayer.core.models import DatasourceConfig
+from slayer.core.query import SlayerQuery
 from slayer.database import engine_factory
 from slayer.database.client import SlayerSQLClient
 from slayer.database.errors import SqlClientError
-from slayer.live_schema.ingestion import IngestionScanReport, ingest_datasource_report_async
+from slayer.engine.query_engine import SlayerQueryEngine
+from slayer.live_schema.ingestion import (
+    IngestionScanReport,
+    ingest_datasource_idempotent,
+    ingest_datasource_report_async,
+)
 from slayer.live_schema.schema_scope import IngestScope, SchemaContext, resolve_ingest_scope, sql_table_location
 from slayer.sql.dialects import get_dialect
+from slayer.storage.yaml_storage import YAMLStorage
 from tests.integration._tier2_smoke import assert_fails_cleanly, ingest_and_aggregate
 
 pytest.importorskip("testcontainers.oracle")
@@ -44,6 +53,7 @@ _SECOND_USER = [
     f"CREATE USER {_READER} IDENTIFIED BY {_READER_PASSWORD}",
     f"GRANT CREATE SESSION TO {_READER}",
     f"GRANT SELECT ON {_USER}.orders TO {_READER}",
+    f"GRANT SELECT ON {_USER}.customers TO {_READER}",
     f'CREATE USER "{_QUOTED_SCHEMA}" IDENTIFIED BY {_READER_PASSWORD}',
     f"CREATE USER {_FOLDED_SCHEMA} IDENTIFIED BY {_READER_PASSWORD}",
 ]
@@ -58,10 +68,15 @@ _IMAGES = {
 _SNAPSHOT_WAIT_SECONDS = 30
 
 _SEED = [
-    "CREATE TABLE orders (id NUMBER(10) PRIMARY KEY, status VARCHAR2(20), amount NUMBER(12,2))",
-    "INSERT INTO orders VALUES (1, 'paid', 100.25)",
-    "INSERT INTO orders VALUES (2, 'paid', 200.50)",
-    "INSERT INTO orders VALUES (3, 'open', 50.00)",
+    "CREATE TABLE customers (id NUMBER(10) PRIMARY KEY, region VARCHAR2(10))",
+    "INSERT INTO customers VALUES (1, 'EU')",
+    "INSERT INTO customers VALUES (2, 'US')",
+    "INSERT INTO customers VALUES (3, 'EU')",
+    "CREATE TABLE orders (id NUMBER(10) PRIMARY KEY, status VARCHAR2(20), amount NUMBER(12,2), "
+    "customer_id NUMBER(10) REFERENCES customers (id), ordered_at DATE)",
+    "INSERT INTO orders VALUES (1, 'paid', 100.25, 1, DATE '2024-01-02')",
+    "INSERT INTO orders VALUES (2, 'paid', 200.50, 2, DATE '2024-01-01')",
+    "INSERT INTO orders VALUES (3, 'open', 50.00, 3, DATE '2024-01-03')",
 ]
 
 
@@ -178,7 +193,7 @@ def _insert(engine: sa.Engine) -> None:
     """A write; rolled back if it gets through, so the next probe sees the seeded rows."""
     with engine.connect() as conn:
         try:
-            conn.exec_driver_sql("INSERT INTO orders VALUES (99, 'x', 1)")
+            conn.exec_driver_sql("INSERT INTO orders (id, status, amount) VALUES (99, 'x', 1)")
         finally:
             conn.rollback()
 
@@ -273,6 +288,13 @@ def test_a_plain_name_is_read_as_oracle_reads_it(oracle: _Server) -> None:
 
 def test_any_other_name_is_taken_as_written(oracle: _Server) -> None:
     assert _values(oracle.reader(schema_name=_QUOTED_SCHEMA), _CURRENT_SCHEMA) == [_QUOTED_SCHEMA]
+
+
+@pytest.mark.parametrize("outer", ["dummy", '"1"'])
+def test_an_outer_column_keeps_its_binding(oracle: _Server, outer: str) -> None:
+    """Spec: sql/statement-assembly › An outer column keeps its binding on Oracle."""
+    statement = f"SELECT (SELECT {outer}) AS r FROM (SELECT 'outer' AS {outer}) t"
+    assert _values(oracle.datasource(), sqlglot.parse_one(statement, dialect="oracle").sql(dialect="oracle")) == ["outer"]
 
 
 def test_the_engine_default_schema_is_the_one_oracle_sets(oracle: _Server) -> None:
@@ -396,3 +418,57 @@ async def test_a_requested_system_schema_is_skipped(oracle: _Server) -> None:
     assert report.datasets == []
     assert [s.token for s in report.skipped_schemas] == ["SYSTEM"]
     assert "never ingested" in report.skipped_schemas[0].reason
+
+
+# ---------------------------------------------------------------------------
+# Shapes whose SQL holds SLayer's minted `_`-leading names
+# ---------------------------------------------------------------------------
+
+
+async def _run_query(ds: DatasourceConfig, query: Any) -> list[dict[str, Any]]:
+    """Ingest ``orders`` and ``customers`` of ``ds``, then run ``query``; its rows."""
+    with tempfile.TemporaryDirectory() as tmp:
+        storage = YAMLStorage(base_dir=tmp)
+        await storage.save_datasource(ds)
+        engine = SlayerQueryEngine(storage=storage)
+        try:
+            await ingest_datasource_idempotent(datasource=ds, storage=storage, client=engine.client_for(ds),
+                                               include_tables=["orders", "customers"])
+            return list((await engine.execute(query=query)).data)
+        finally:
+            await engine.aclose()
+            engine.close()
+
+
+# shape → (query, result columns, expected rows in order)
+_MINTED_SHAPES: dict[str, tuple[Any, tuple[str, ...], list[tuple[Any, ...]]]] = {
+    "window": ({
+        "population": "orders", "dimensions": ["orders.status"],
+        "metrics": [{"metric": "sum(orders.amount)", "alias": "m"}],
+        "order": [{"field": "max(ROW_NUMBER() OVER (ORDER BY orders.amount))", "direction": "desc"}],
+    }, ("orders.status", "m"), [("paid", 300.75), ("open", 50.0)]),
+    "semi_join": ({
+        "population": "orders", "metrics": [{"metric": "count(customers.id)", "alias": "m"}],
+        "filters": ["orders.status = 'paid'", "customers.region = 'EU'"],
+    }, ("m",), [(1,)]),
+    "stages": ([
+        {"name": "s1", "population": "orders", "dimensions": ["orders.status"],
+         "metrics": [{"metric": "sum(orders.amount)", "alias": "total"}]},
+        {"population": "s1", "metrics": [{"metric": "max(s1.total)", "alias": "m"}]},
+    ], ("m",), [(300.75,)]),
+    "first": ({
+        "population": "orders", "dimensions": ["orders.status"],
+        "metrics": [{"metric": "first(orders.amount, orders.ordered_at)", "alias": "m"}],
+        "order": [{"field": "orders.status"}],
+    }, ("orders.status", "m"), [("open", 50.0), ("paid", 200.5)]),
+}
+
+
+@pytest.mark.parametrize("shape", sorted(_MINTED_SHAPES))
+async def test_minted_names_run_on_oracle(oracle: _Server, shape: str) -> None:
+    """Spec: sql/statement-assembly › An emitted identifier is one the database reads."""
+    query, columns, expected = _MINTED_SHAPES[shape]
+    query = [SlayerQuery.model_validate(q) for q in query] if isinstance(query, list) else SlayerQuery.model_validate(query)
+    rows = await _run_query(oracle.datasource(name=f"ora_{shape}"), query)
+    got = [tuple(float(r[c]) if c == "m" else r[c] for c in columns) for r in rows]
+    assert got == [tuple(pytest.approx(v) if isinstance(v, float) else v for v in row) for row in expected]

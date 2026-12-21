@@ -45,7 +45,7 @@ A custom granularity's bucket boundaries SHALL be `origin + k × multiple × bas
 
 #### Scenario: Server dialects agree
 
-- **WHEN** the four scenarios above run on PostgreSQL, MySQL, ClickHouse and SQL Server over DATE- and TIMESTAMP-typed columns
+- **WHEN** the four scenarios above run on PostgreSQL, MySQL, MariaDB, ClickHouse and SQL Server over DATE- and TIMESTAMP-typed columns
 - **THEN** each returns the same buckets as SQLite and DuckDB
 
 ### Requirement: A custom granularity is accepted wherever a built-in one is

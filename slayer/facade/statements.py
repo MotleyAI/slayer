@@ -8,12 +8,12 @@ from collections.abc import Iterator, Mapping
 from sqlglot.dialects.postgres import Postgres
 from sqlglot.tokenizer_core import TokenType
 
-from slayer.core.enums import SqlConformance
+from slayer.core.enums import Conformance
 from slayer.core.errors import (
     SetOperationError, SlayerError, SlayerSqlColumnError, SlayerSqlOptionError, SlayerSqlRelationError, SlayerSqlSyntaxError,
     SlayerSqlValueError, SubqueryCardinalityError, UnknownConformanceError, UnsupportedSlayerSqlError,
 )
-from slayer.core.ossie_conformance import parse_sql_conformance
+from slayer.core.ossie_conformance import ConformanceChoice, parse_sql_conformance
 from slayer.facade.errors import TranslationError
 from slayer.lang import SESSION_SETTINGS, session_option
 
@@ -31,6 +31,7 @@ SQLSTATE_CARDINALITY_VIOLATION = "21000"
 SQLSTATE_INVALID_PARAMETER_VALUE = "22023"
 SQLSTATE_FEATURE_NOT_SUPPORTED = "0A000"
 SQLSTATE_REFUSED = "42000"
+SQLSTATE_DEPRECATED_FEATURE = "01P01"
 
 #: A refusal's SQLSTATE by its class, the most specific first; any other refusal is ``SQLSTATE_REFUSED``.
 _SQLSTATE_BY_CLASS: tuple[tuple[type[BaseException], str], ...] = (
@@ -58,13 +59,21 @@ def refusal_sqlstate(error: BaseException) -> str | None:
     return SQLSTATE_REFUSED if isinstance(error, SlayerError) else None
 
 
-def conformance_value(value: str) -> str:
-    """``value`` as a conformance a connection takes, in any letter case; raises ``UnknownConformanceError`` naming
-    the two values."""
-    return parse_sql_conformance(value.strip().lower()).value
+def conformance_choice(value: str) -> ConformanceChoice:
+    """``value`` as a conformance a connection takes, in any letter case, ``ossie-l2`` read as ``ossie``; raises
+    ``UnknownConformanceError`` naming ``slayer`` and ``ossie``."""
+    return parse_sql_conformance(value)
 
 
-DEFAULT_CONFORMANCE = SqlConformance.SLAYER.value
+def deprecation_text(choice: ConformanceChoice) -> str | None:
+    """What a connection reports of a deprecated conformance spelling; ``None`` when there is none."""
+    if choice.deprecated is None:
+        return None
+    return (f"conformance {choice.deprecated!r} is deprecated and will be removed in SLayer 3.0; use conformance "
+            f"{Conformance.OSSIE.value!r} instead")
+
+
+DEFAULT_CONFORMANCE = Conformance.SLAYER.value
 #: The prefix of a Postgres-wire session setting that defaults a query setting.
 SESSION_PREFIX = "slayer."
 

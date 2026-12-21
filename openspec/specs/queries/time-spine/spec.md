@@ -350,13 +350,13 @@ The spine SHALL render on every Tier-1 dialect as a bucket series generated in S
 
 #### Scenario: Server dialects execute the spine
 
-- **WHEN** the two-fact Jan–Jun query, and a spine query over one day at a datasource granularity `{base: minute, multiple: 15}`, run on PostgreSQL, MySQL, ClickHouse and SQL Server over DATE- and TIMESTAMP-typed axes
+- **WHEN** the two-fact Jan–Jun query, and a spine query over one day at a datasource granularity `{base: minute, multiple: 15}`, run on PostgreSQL, MySQL, MariaDB, ClickHouse and SQL Server over DATE- and TIMESTAMP-typed axes
 - **THEN** each returns the same rows as SQLite and DuckDB
 
 #### Scenario: Large ranges
 
-- **WHEN** a spine query at that 15-minute granularity spans one year on SQLite, DuckDB and PostgreSQL
-- **THEN** it returns 35,040 rows (35,136 in a leap year) without a recursion-limit error
+- **WHEN** a spine query at that 15-minute granularity spans one year on SQLite, DuckDB, PostgreSQL and MariaDB
+- **THEN** it returns 35,040 rows (35,136 in a leap year) without a recursion-limit error, never fewer
 
 #### Scenario: Generated SQL is pinned
 

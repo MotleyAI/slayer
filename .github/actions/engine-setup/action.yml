@@ -1,12 +1,12 @@
 name: Tier-1 engine setup
 description: >-
   The Poetry environment plus what one Tier-1 engine's integration and compliance-gate suites need: the testcontainers
-  extra, the SQL Server ODBC driver, or the Snowflake / BigQuery credentials. Missing credentials fail the step; a
+  extra, the SQL Server ODBC driver, or the Snowflake / BigQuery / MotherDuck credentials. Missing credentials fail the step; a
   caller that may run without them decides whether to call it.
 
 inputs:
   engine:
-    description: postgres, mysql, clickhouse, tsql, trino, snowflake or bigquery.
+    description: postgres, mysql, mariadb, clickhouse, tsql, trino, presto, snowflake, bigquery or motherduck.
     required: true
   python-version:
     description: Python version to set up.
@@ -25,6 +25,9 @@ inputs:
     default: ""
   gcp-sa-key-b64:
     description: The base64 service-account JSON key (bigquery only).
+    default: ""
+  motherduck-token:
+    description: The MotherDuck token (motherduck only).
     default: ""
 
 runs:
@@ -49,12 +52,17 @@ runs:
         install-args: ${{ inputs.install-args }}
 
     - name: Verify the testcontainers extra is importable
-      if: contains(fromJSON('["mysql", "clickhouse", "tsql", "trino"]'), inputs.engine)
+      if: contains(fromJSON('["mysql", "mariadb", "clickhouse", "tsql", "trino"]'), inputs.engine)
       shell: bash
       # A missing extra fails here rather than skipping the suite.
       env:
-        MODULE: ${{ inputs.engine == 'tsql' && 'mssql' || inputs.engine }}
+        MODULE: ${{ (inputs.engine == 'tsql' && 'mssql') || (inputs.engine == 'mariadb' && 'mysql') || inputs.engine }}
       run: poetry run python -c "import importlib, os; importlib.import_module('testcontainers.' + os.environ['MODULE'])"
+
+    - name: Verify testcontainers and PyHive are importable
+      if: inputs.engine == 'presto'
+      shell: bash
+      run: poetry run python -c "import testcontainers.core.container, pyhive.presto"
 
     - name: Verify ODBC Driver 18 is visible to pyodbc
       if: inputs.engine == 'tsql'
@@ -92,3 +100,13 @@ runs:
         (umask 077 && echo "$GCP_SA_KEY_B64" | base64 -d > "$RUNNER_TEMP/sa-key.json")
         echo "GOOGLE_APPLICATION_CREDENTIALS=$RUNNER_TEMP/sa-key.json" >> "$GITHUB_ENV"
         echo "GCP_PROJECT_ID=$GCP_PROJECT_ID" >> "$GITHUB_ENV"
+
+    - name: Check the MotherDuck token
+      if: inputs.engine == 'motherduck'
+      shell: bash
+      env:
+        SLAYER_MOTHERDUCK_TOKEN: ${{ inputs.motherduck-token }}
+      run: |
+        if [[ -z "$SLAYER_MOTHERDUCK_TOKEN" ]]; then
+          echo "::error::The MotherDuck token is unset" && exit 1
+        fi

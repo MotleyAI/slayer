@@ -202,7 +202,7 @@ REST, MCP and SLayer SQL still read a left-out name. You learn about it in three
   | Reason | Meaning |
   | -- | -- |
   | `invalid name` | The name is not a valid GraphQL name, or it starts with `__`. For an aggregation, this can also be a parameter without a default whose name is such a name. |
-  | `reserved name` | GraphQL uses the name itself: a member named `aggregate`, `and`, `or`, `not`, `null`, `true` or `false`, a custom aggregation named `count`, a custom granularity named `value`, a datasource named `_meta`, or a dataset with a query variable that starts with `__slayer_`. |
+  | `reserved name` | GraphQL uses the name itself: a member named `aggregate`, `and`, `or`, `not`, `null`, `true` or `false`, a custom aggregation named `count`, a custom granularity named `value`, or a datasource named `_meta`. |
   | `collision` | Another name of the same type, or another adjusted datasource or dataset name, is the same. A field with the name of an aggregation parameter is also listed with this reason: it is left out of the `where` and `orderBy` inputs of that function only (see [Aggregation arguments](#aggregation-arguments)). |
   | `coinciding type names` | Two datasets, or a dataset and a fixed type, would get the same type name. |
   | `needs a variable` | The dataset's SQL, a filter or a field, or one of its saved metrics (`metric`), needs a variable that has no default and whose name is not a valid GraphQL name or starts with `__`, which a GraphQL request cannot pass. |
@@ -226,8 +226,7 @@ variable whose name is not a valid GraphQL name or starts with `__`, such as a d
 variable has a default, the default applies.
 If it has none and the dataset's SQL, a filter or a field uses it, the dataset is left out. If only saved metrics use
 it, those metrics are left out and the dataset stays; `_meta` and the save warning name each of them. Query them with
-REST and `variables`. A dataset stored with a query variable that starts with `__slayer_`, which
-GraphQL uses for its own filter and argument values, is left out as a reserved name.
+REST and `variables`.
 
 The schema follows the stored models, and you do not have to restart the server. The first schema is built in the
 background when the server starts. After you save, change or delete a dataset, the next request starts a new build
@@ -295,7 +294,7 @@ GraphQL leaves these to `POST /query`:
 - Raw rows (`"distinct_dimension_values": false`). A GraphQL list always holds one object per group.
 - Multi-stage queries, and saved queries run by name.
 - `dry_run` and `explain`.
-- The strict [Ossie Layer 3 binding](../interfaces/ossie-layer-3.md) (`POST /query?conformance=ossie-l3`).
+- The strict [Ossie Layer 3 binding](../interfaces/ossie-layer-3.md) (`POST /query?conformance=ossie`).
 - [Transforms](../concepts/expressions.md#transform-functions) and raw filter text. To use a transform, save it as a
   metric on the dataset.
 

@@ -257,7 +257,7 @@ The rewrite SHALL read the mappings as the caller sees them (`ontologies/ontolog
 - **THEN** it answers
 
 ### Requirement: Stored queries, refinement and conformances
-A saved query or query-backed dataset holding a concept query SHALL be stored as written, validated when saved as any stored query is, and rewritten each time it is read. A refinement SHALL NOT take `ontology`; its clauses SHALL merge into the saved query's final stage and be read under that stage's ontology. Under `conformance="ossie-l3"` a query carrying `ontology` SHALL fail with `E_INVALID_QUERY`, as every key outside Ossie's query shape does. A SLayer SQL statement SHALL carry the field as the trailing setting `ontology` (`lang/extensions`).
+A saved query or query-backed dataset holding a concept query SHALL be stored as written, validated when saved as any stored query is, and rewritten each time it is read. A refinement SHALL NOT take `ontology`; its clauses SHALL merge into the saved query's final stage and be read under that stage's ontology. Under `conformance="ossie"` a query carrying `ontology` SHALL fail with `E_INVALID_QUERY`, as every key outside Ossie's query shape does. A SLayer SQL statement SHALL carry the field as the trailing setting `ontology` (`lang/extensions`).
 
 #### Scenario: A stored concept query
 - **WHEN** a query-backed dataset `delays` is saved from `{"ontology": "Flights", "dimensions": [{"field": "Airport.code", "alias": "code"}, {"field": "Airport.average_departure_delay", "alias": "d"}]}`, exported, and read as a population with metric `max(delays.d)`
@@ -272,7 +272,7 @@ A saved query or query-backed dataset holding a concept query SHALL be stored as
 - **THEN** it fails with the typed error naming the key
 
 #### Scenario: Layer 3 refuses the field
-- **WHEN** `{"ontology": "Flights", "metrics": ["Flight.id"]}` runs under `ossie-l3`
+- **WHEN** `{"ontology": "Flights", "metrics": ["Flight.id"]}` runs under `ossie`
 - **THEN** it fails with `E_INVALID_QUERY`
 
 #### Scenario: A statement and back

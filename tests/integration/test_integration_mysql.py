@@ -3,7 +3,7 @@
 Mirror of test_integration_postgres.py, exercising the MySQL
 dialect's variance-decomposition path for corr/covar_*, the MySQL-specific
 ``VAR_SAMP``/``VAR_POP`` Anonymous overrides, and median/percentile interpolated
-over windows.
+over windows. ``test_integration_mariadb.py`` runs this suite against MariaDB through the ``flavour`` fixture.
 
 Skipped silently when:
 - ``testcontainers[mysql]`` is not installed (importorskip)
@@ -16,17 +16,21 @@ in CI surfaces as a workflow failure, not a silent skip.
 
 import asyncio
 import contextlib
+import json
 import math as _math
 import statistics
 from datetime import date, time, timedelta
 import tempfile
 from collections.abc import Generator, Iterator
 import uuid
-from typing import Any
+from typing import Any, Optional
 
 import pytest
 
 import sqlalchemy as sa
+import sqlglot
+from sqlglot import exp as sqlglot_exp
+from pydantic import BaseModel, ConfigDict
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.engine.url import make_url
 from tests.integration._json_cells import check_json_cells
@@ -64,7 +68,7 @@ from tests.integration import _dev2458_matrix as dev2458
 
 from slayer.async_utils import run_sync
 from slayer.core import errors as core_errors
-from slayer.core.enums import DataType, TimeGranularity
+from slayer.core.enums import DataType, RelationshipCardinality, TimeGranularity
 from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.models import (
     DatasetField,
@@ -85,6 +89,7 @@ from slayer.sql.dialects.reflection import TableLocation
 from slayer.storage.yaml_storage import YAMLStorage
 from tests.integration._dev2015_server import (
     check_all,
+    check_quarter_hour_year,
     server_datasets,
     server_datasets_ts,
     server_statements,
@@ -114,8 +119,10 @@ from tests._dev2120_fixtures import (
     check_native_json,
     lib_dataset,
     lib_query,
+    patch_profile,
     server_table_statements as dev2120_table_statements,
 )
+from tests._dev2015_fixtures import m as spine_metric, spine_query
 from tests._dev2457_fixtures import server_statements as window_statements, window_datasets
 from tests._dev2457_matrix import (
     CASE_IDS as WINDOW_CASE_IDS,
@@ -166,18 +173,83 @@ def _docker_available_or_skip():
 # ---------------------------------------------------------------------------
 
 
-@pytest.fixture(scope="session")
-def mysql_container():
-    """Session-scoped MySQL 8 container. Starts once, tears down at end."""
+class Flavour(BaseModel):
+    """The server the suite runs against."""
+
+    model_config = ConfigDict(frozen=True)
+
+    ds_type: str
+    image: str
+    #: The name a refusal gives the database.
+    database_name: str
+    #: The prefix of the image's environment variables.
+    env_prefix: str
+    #: The set-operation scenario's reported server versions, each with whether ``INTERSECT ALL`` runs natively.
+    set_operation_versions: tuple[tuple[Optional[tuple[int, int, int]], bool], ...]
+    #: Selects ``o`` (``{"a": 1}``), ``jn`` (JSON null) and ``sn`` (SQL NULL) as the server's JSON values.
+    json_cells_sql: str
+    #: Whether those cells arrive typed JSON (MariaDB's JSON is ``LONGTEXT``).
+    json_cells_typed: bool = True
+
+
+MYSQL = Flavour(
+    ds_type="mysql", image="mysql:8.0", database_name="MySQL", env_prefix="MYSQL",
+    set_operation_versions=(((8, 0, 30), False), ((8, 0, 31), True), (None, False)),
+    json_cells_sql="SELECT CAST('{\"a\":1}' AS JSON) AS o, CAST('null' AS JSON) AS jn, CAST(NULL AS JSON) AS sn",
+)
+
+
+def mariadb(image: str) -> Flavour:
+    return Flavour(
+        ds_type="mariadb", image=image, database_name="MariaDB", env_prefix="MARIADB",
+        set_operation_versions=(((10, 4, 34), False), ((10, 5, 0), True), (None, False)),
+        json_cells_sql="SELECT JSON_OBJECT('a', 1) AS o, JSON_EXTRACT('null', '$') AS jn, NULL AS sn",
+        json_cells_typed=False,
+    )
+
+
+#: The per-pull-request MariaDB legs (read-only sessions, timeouts, time of day).
+MARIADB_LEG = mariadb("mariadb:11.4")
+
+
+class Server(BaseModel):
+    """A running container and the flavour it serves."""
+
+    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
+
+    container: Any
+    flavour: Flavour
+
+    def get_container_host_ip(self) -> str:
+        return self.container.get_container_host_ip()
+
+    def get_exposed_port(self, port: int) -> str:
+        return self.container.get_exposed_port(port)
+
+
+def server_container(flavour: Flavour, *, command: Optional[str] = None, skip_tz_tables: bool = False) -> MySqlContainer:
     container = MySqlContainer(
-        "mysql:8.0",
+        flavour.image,
         username="slayer",
         password="slayer",  # NOSONAR(S2068) — testcontainer credentials, not real secrets
         dbname="slayer_root",
         root_password="root",  # NOSONAR(S2068) — testcontainer credentials, not real secrets
     )
-    with container as c:
-        yield c
+    if command is not None:
+        container = container.with_command(command)
+    return container.with_env(f"{flavour.env_prefix}_INITDB_SKIP_TZINFO", "1") if skip_tz_tables else container
+
+
+@pytest.fixture(scope="session")
+def flavour() -> Flavour:
+    return MYSQL
+
+
+@pytest.fixture(scope="session")
+def mysql_container(flavour: Flavour) -> Iterator[Server]:
+    """Session-scoped server of the flavour. Starts once, tears down at end."""
+    with server_container(flavour) as c:
+        yield Server(container=c, flavour=flavour)
 
 
 def _admin_connect(mysql_container, *, dbname: str = "mysql"):
@@ -235,13 +307,13 @@ async def _ingest(ds: DatasourceConfig, **kwargs: Any) -> list[SlayerDataset]:
         sql_client.close()
 
 
-def _ds_config(mysql_container, db_name: str) -> DatasourceConfig:
+def _ds_config(mysql_container: Server, db_name: str) -> DatasourceConfig:
     """Build a slayer DatasourceConfig pointing at the given DB."""
     host = mysql_container.get_container_host_ip()
     port = int(mysql_container.get_exposed_port(3306))
     return DatasourceConfig(
         name="testmysql",
-        type="mysql",
+        type=mysql_container.flavour.ds_type,
         host=host,
         port=port,
         database=db_name,
@@ -1686,6 +1758,16 @@ class TestMySQLTimeSpine:
     async def test_scenarios(self, _mysql_spine_storage) -> None:
         await check_all(SlayerQueryEngine(storage=_mysql_spine_storage), data_source="my", ts_data_source="my_ts")
 
+    async def test_a_quarter_hour_year(self, _mysql_spine_storage) -> None:
+        await check_quarter_hour_year(SlayerQueryEngine(storage=_mysql_spine_storage), data_source="my")
+
+    async def test_a_spine_of_more_than_a_thousand_buckets(self, _mysql_spine_storage) -> None:
+        start = date(2021, 1, 1)
+        resp = await SlayerQueryEngine(storage=_mysql_spine_storage).execute(spine_query(
+            metrics=[spine_metric("count(orders.id)", "n")], granularity="day",
+            date_range=[start.isoformat(), (start + timedelta(days=1499)).isoformat()]), data_source="my")
+        assert len(resp.data) == 1500
+
 
 # ---------------------------------------------------------------------------
 # One logical bucket type; a DATE meeting a TIMESTAMP reads as midnight
@@ -1822,9 +1904,9 @@ def _mysql_dev2120_storage(mysql_container, tmp_path_factory):
 
 @pytest.mark.integration
 class TestMySQLPortableLibrary:
-    async def test_library(self, _mysql_dev2120_storage) -> None:
-        await check_library(SlayerQueryEngine(storage=_mysql_dev2120_storage), gated=REFUSED_FUNCTIONS["mysql"],
-                            refusal="MySQL")
+    async def test_library(self, _mysql_dev2120_storage, flavour: Flavour) -> None:
+        await check_library(SlayerQueryEngine(storage=_mysql_dev2120_storage), gated=REFUSED_FUNCTIONS[flavour.ds_type],
+                            refusal=flavour.database_name)
 
     async def test_native_json_column(self, _mysql_dev2120_storage) -> None:
         await check_native_json(SlayerQueryEngine(storage=_mysql_dev2120_storage))
@@ -1875,8 +1957,11 @@ class TestMySQLWindows:
     async def test_the_matrix(self, mysql_windows: SlayerQueryEngine, case: WindowCase) -> None:
         await check_case(mysql_windows, case)
 
-    async def test_a_placement_the_database_cannot_give_is_refused(self, mysql_windows: SlayerQueryEngine) -> None:
-        await assert_typed_refusal(mysql_windows, "scores", _RANGE_OFFSET.format(nulls=""), r"scores\.score", "MySQL")
+    async def test_a_placement_the_database_cannot_give_is_refused(
+        self, mysql_windows: SlayerQueryEngine, flavour: Flavour,
+    ) -> None:
+        await assert_typed_refusal(mysql_windows, "scores", _RANGE_OFFSET.format(nulls=""), r"scores\.score",
+                                   flavour.database_name)
 
     async def test_a_stated_placement_the_database_can_give_runs(self, mysql_windows: SlayerQueryEngine) -> None:
         got = await window_values(mysql_windows, "scores", _RANGE_OFFSET.format(nulls=" NULLS FIRST"))
@@ -1925,7 +2010,7 @@ _FLAG_TYPES = {
 
 def _aiomysql(ds: DatasourceConfig) -> DatasourceConfig:
     url = make_url(ds.get_connection_string()).set(drivername="mysql+aiomysql")
-    return DatasourceConfig(name=ds.name, type="mysql", connection_string=url.render_as_string(hide_password=False))
+    return DatasourceConfig(name=ds.name, type=ds.type, connection_string=url.render_as_string(hide_password=False))
 
 
 def _refuse(what: str) -> Any:
@@ -2066,17 +2151,10 @@ _TIMEOUT_SET = {"mysql": 7000, "mariadb": 7}
 
 
 @pytest.fixture(scope="session")
-def mariadb_container():
+def mariadb_container() -> Iterator[Server]:
     """Session-scoped MariaDB 11 container."""
-    container = MySqlContainer(
-        "mariadb:11.4",
-        username="slayer",
-        password="slayer",  # NOSONAR(S2068) — testcontainer credentials, not real secrets
-        dbname="slayer_root",
-        root_password="root",  # NOSONAR(S2068) — testcontainer credentials, not real secrets
-    )
-    with container as c:
-        yield c
+    with server_container(MARIADB_LEG) as c:
+        yield Server(container=c, flavour=MARIADB_LEG)
 
 
 @pytest.fixture(params=["mysql", "mariadb"])
@@ -2091,7 +2169,7 @@ def read_only_ds(request: pytest.FixtureRequest):
             cur.execute("INSERT INTO t VALUES (1)")
     finally:
         conn.close()
-    yield _ds_config(container, db_name).model_copy(update={"type": request.param})
+    yield _ds_config(container, db_name)
     _drop_module_db(container, db_name)
 
 
@@ -2151,26 +2229,18 @@ _TZ_SESSION = "--default-time-zone=+05:30"
 _TZ_MARKER = "tz_marker_total"
 
 
-def _tz_container(*, skip_tz_tables: bool) -> MySqlContainer:
-    container = MySqlContainer(
-        "mysql:8.0", username="slayer", password="slayer",  # NOSONAR(S2068) — testcontainer credentials
-        dbname="slayer_root", root_password="root",  # NOSONAR(S2068) — testcontainer credentials
-    ).with_command(_TZ_SESSION)
-    return container.with_env("MYSQL_INITDB_SKIP_TZINFO", "1") if skip_tz_tables else container
+@pytest.fixture(scope="module")
+def mysql_tz_container(flavour: Flavour) -> Iterator[Server]:
+    """A server with time-zone tables and a +05:30 session zone."""
+    with server_container(flavour, command=_TZ_SESSION) as c:
+        yield Server(container=c, flavour=flavour)
 
 
 @pytest.fixture(scope="module")
-def mysql_tz_container():
-    """A MySQL server with time-zone tables and a +05:30 session zone."""
-    with _tz_container(skip_tz_tables=False) as c:
-        yield c
-
-
-@pytest.fixture(scope="module")
-def mysql_no_tz_container():
-    """A MySQL server without time-zone tables."""
-    with _tz_container(skip_tz_tables=True) as c:
-        yield c
+def mysql_no_tz_container(flavour: Flavour) -> Iterator[Server]:
+    """A server without time-zone tables."""
+    with server_container(flavour, command=_TZ_SESSION, skip_tz_tables=True) as c:
+        yield Server(container=c, flavour=flavour)
 
 
 def _seed_tz_db(container) -> str:
@@ -2335,7 +2405,7 @@ def shifts_env(request: pytest.FixtureRequest) -> Iterator[SlayerQueryEngine]:
             cur.execute("INSERT INTO long_shifts VALUES (1, '25:00:00', 'x'), (2, '-01:30:00', 'y')")
     finally:
         conn.close()
-    datasource = _ds_config(container, db_name).model_copy(update={"type": request.param})
+    datasource = _ds_config(container, db_name)
     storage = YAMLStorage(base_dir=tempfile.mkdtemp())
     run_sync(storage.save_datasource(datasource))
     for table in ("shifts", "long_shifts"):
@@ -2539,17 +2609,10 @@ class TestMySQLSystemSchemas:
 
 
 @pytest.fixture(scope="session")
-def mysql_ci_container():
-    """A MySQL 8 server initialised with ``lower_case_table_names=1`` (fixed at initialisation)."""
-    container = MySqlContainer(
-        "mysql:8.0",
-        username="slayer",
-        password="slayer",  # NOSONAR(S2068) — testcontainer credentials, not real secrets
-        dbname="slayer_root",
-        root_password="root",  # NOSONAR(S2068) — testcontainer credentials, not real secrets
-    ).with_command("--lower-case-table-names=1")
-    with container as c:
-        yield c
+def mysql_ci_container(flavour: Flavour) -> Iterator[Server]:
+    """A server initialised with ``lower_case_table_names=1`` (fixed at initialisation)."""
+    with server_container(flavour, command="--lower-case-table-names=1") as c:
+        yield Server(container=c, flavour=flavour)
 
 
 def _shop_orders(sql_table: str, *, name: str = "orders") -> SlayerDataset:
@@ -2671,15 +2734,163 @@ class TestMySQLCaseSensitiveNames:
 
 
 @pytest.mark.integration
-def test_json_column_cells_are_the_servers_json_text(mysql_container) -> None:
+def test_json_column_cells_are_the_servers_json_text(mysql_container: Server) -> None:
     db_name = _create_module_db(mysql_container)
+    ds = _ds_config(mysql_container, db_name)
+    flavour = mysql_container.flavour
     try:
-        check_json_cells(
-            _ds_config(mysql_container, db_name),
-            "SELECT CAST('{\"a\":1}' AS JSON) AS o, CAST('null' AS JSON) AS jn, CAST(NULL AS JSON) AS sn",
-        )
+        if flavour.json_cells_typed:
+            check_json_cells(ds, flavour.json_cells_sql)
+        else:
+            client = SlayerSQLClient(datasource=ds)
+            try:
+                [row] = client.execute_sync(flavour.json_cells_sql).rows
+            finally:
+                client.close()
+            assert [type(row["o"]), json.loads(row["o"]), row["jn"], row["sn"]] == [str, {"a": 1}, "null", None], row
     finally:
         _drop_module_db(mysql_container, db_name)
+
+
+# ---------------------------------------------------------------------------
+# What MariaDB rejects or computes inexactly (spec: sql/statement-assembly › A MariaDB server returns what a MySQL
+# server returns; queries/scalar-functions › MariaDB translates the rest of the library)
+# ---------------------------------------------------------------------------
+
+_PARITY_DDL = [
+    "CREATE TABLE customers (id INTEGER PRIMARY KEY, tier VARCHAR(20))",
+    "CREATE TABLE orders (id INTEGER PRIMARY KEY, region VARCHAR(20), amount DECIMAL(10, 2), customer_id INTEGER, "
+    "status VARCHAR(20))",
+    "INSERT INTO customers VALUES (1, 'gold'), (2, 'silver'), (3, 'silver')",
+    "INSERT INTO orders VALUES (1, 'EU', 10, 2, 'ok'), (2, 'EU', 20, 3, 'bad'), (3, 'EU', 30, 3, 'bad'), "
+    "(4, 'US', NULL, 3, 'bad')",
+    "CREATE TABLE codes (id INTEGER PRIMARY KEY, code VARCHAR(20), payload TEXT)",
+    "INSERT INTO codes VALUES (1, 'ab', '{\"flag\": true}'), (2, '12b', '{\"flag\": false}')",
+]
+
+
+def _parity_datasets() -> list[SlayerDataset]:
+    customers = SlayerDataset(name="customers", source="customers", data_source="testmysql", primary_key=["id"], fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER),
+        DatasetField(name="tier", datatype=DataType.STRING)])
+    orders = SlayerDataset(name="orders", source="orders", data_source="testmysql", primary_key=["id"], fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER),
+        DatasetField(name="region", datatype=DataType.STRING),
+        DatasetField(name="amount", datatype=DataType.FLOAT, db_type="DECIMAL(10,2)"),
+        DatasetField(name="customer_id", datatype=DataType.INTEGER),
+        DatasetField(name="status", datatype=DataType.STRING)],
+        relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"],
+                                           cardinality=RelationshipCardinality.MANY_TO_ONE)])
+    codes = SlayerDataset(name="codes", source="codes", data_source="testmysql", primary_key=["id"], fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER),
+        DatasetField(name="code", datatype=DataType.STRING),
+        DatasetField(name="payload", datatype=DataType.STRING)])
+    return [customers, orders, codes]
+
+
+@pytest.fixture(scope="module")
+def _mysql_parity_storage(mysql_container: Server, tmp_path_factory) -> Iterator[YAMLStorage]:
+    db_name = _create_module_db(mysql_container)
+    try:
+        _run_admin(mysql_container, [f"USE `{db_name}`", *_PARITY_DDL])
+        storage = YAMLStorage(base_dir=str(tmp_path_factory.mktemp("mysql_parity")))
+        run_sync(storage.save_datasource(_ds_config(mysql_container, db_name)))
+        for model in _parity_datasets():
+            run_sync(storage.save_dataset(model))
+        yield storage
+    finally:
+        _drop_module_db(mysql_container, db_name)
+
+
+@pytest.fixture
+def parity(_mysql_parity_storage: YAMLStorage) -> SlayerQueryEngine:
+    return SlayerQueryEngine(storage=_mysql_parity_storage)
+
+
+def _by_id(rows: list[dict[str, Any]], dataset: str, *names: str) -> dict[int, tuple[Any, ...]]:
+    return {int(r[f"{dataset}.id"]): tuple(None if r[n] is None else r[n] for n in names) for r in rows}
+
+
+def _num(value: Any) -> Optional[float]:
+    return None if value is None else float(value)
+
+
+#: ``orders.region`` / ``orders.status`` raw rows, then those of orders after the first, intersected keeping duplicates.
+_INTERSECT_ALL: list[SlayerQuery | dict] = [
+    {"name": "a", "population": "orders", "dimensions": [{"field": "orders.region", "alias": "region"}, {"field": "orders.status", "alias": "status"}],
+     "distinct_dimension_values": False},
+    {"name": "b", "population": "orders", "dimensions": [{"field": "orders.region", "alias": "region"}, {"field": "orders.status", "alias": "status"}],
+     "distinct_dimension_values": False, "filters": ["orders.id > 1"]},
+    {"name": "u", "operation": "intersect", "all": True, "inputs": ["a", "b"]},
+]
+
+
+@pytest.mark.integration
+class TestMySQLServerParity:
+    async def test_an_offset_function_with_a_default(self, parity: SlayerQueryEngine) -> None:
+        resp = await parity.execute(SlayerQuery.model_validate({
+            "population": "orders", "distinct_dimension_values": False, "dimensions": [
+                "orders.id", {"field": "LAG(orders.amount, 1, 0) OVER (ORDER BY orders.id)", "alias": "lag"},
+                {"field": "LEAD(orders.amount, 2, -1) OVER (ORDER BY orders.id)", "alias": "lead"}]}))
+        got = {k: tuple(_num(v) for v in vs) for k, vs in _by_id(resp.data, "orders", "lag", "lead").items()}
+        assert got == {1: (0.0, 30.0), 2: (10.0, None), 3: (20.0, -1.0), 4: (30.0, -1.0)}, resp.sql
+
+    async def test_an_aggregate_ordered_with_its_null_placement(self, parity: SlayerQueryEngine) -> None:
+        resp = await parity.execute(SlayerQuery.model_validate({
+            "population": "orders", "dimensions": ["orders.region"],
+            "metrics": [{"metric": "sum(orders.amount)", "alias": "s"}],
+            "order": [{"field": "sum(orders.amount)", "direction": "asc", "nulls": "last"}]}))
+        assert [(r["orders.region"], _num(r["s"])) for r in resp.data] == [("EU", 60.0), ("US", None)], resp.sql
+
+    async def test_exact_variance_over_an_exact_numeric(self, parity: SlayerQueryEngine) -> None:
+        resp = await parity.execute(SlayerQuery.model_validate({
+            "population": "orders", "metrics": [{"metric": "stddev_pop(orders.amount)", "alias": "sd"},
+                                                {"metric": "var_pop(orders.amount)", "alias": "v"}]}))
+        [row] = resp.data
+        assert float(row["sd"]) == pytest.approx(8.16496580927726, abs=1e-12), resp.sql
+        assert float(row["v"]) == pytest.approx(66.66666666666667, abs=1e-12), resp.sql
+        windowed = await parity.execute(SlayerQuery.model_validate({
+            "population": "orders", "distinct_dimension_values": False, "dimensions": [
+                "orders.id", {"field": "VAR_POP(orders.amount) OVER (PARTITION BY orders.region)", "alias": "w"}]}))
+        got = {k: _num(v) for k, (v,) in _by_id(windowed.data, "orders", "w").items()}
+        assert got[4] is None, windowed.sql
+        assert [got[i] for i in (1, 2, 3)] == pytest.approx([66.66666666666667] * 3, abs=1e-12), windowed.sql
+
+    async def test_a_filter_that_holds_on_a_null_extended_related_row(self, parity: SlayerQueryEngine) -> None:
+        resp = await parity.execute(SlayerQuery.model_validate({
+            "population": "customers", "metrics": [{"metric": "count(customers.*)", "alias": "n"}],
+            "filters": ["customers.tier = 'gold' or orders.status = 'ok'"]}))
+        assert [int(r["n"]) for r in resp.data] == [2], resp.sql
+
+    async def test_set_operations_by_server_version(
+        self, parity: SlayerQueryEngine, flavour: Flavour, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        for version, native in flavour.set_operation_versions:
+            patch_profile(monkeypatch, version=version)
+            resp = await SlayerQueryEngine(storage=parity.storage).execute(_INTERSECT_ALL)
+            rows = sorted((r["region"], r["status"]) for r in resp.data)
+            assert rows == [("EU", "bad"), ("EU", "bad"), ("US", "bad")], (version, resp.sql)
+            tree = sqlglot.parse_one(resp.sql or "", read="mysql")
+            assert any(n.args.get("distinct") is False for n in tree.find_all(sqlglot_exp.Intersect)) is native, (
+                version, resp.sql)
+
+    async def test_the_rest_of_the_library_runs(self, parity: SlayerQueryEngine) -> None:
+        resp = await parity.execute(SlayerQuery.model_validate({
+            "population": "codes", "distinct_dimension_values": False, "filters": ["codes.code ~ 'b'"], "dimensions": [
+                "codes.id", {"field": "regexp_extract(codes.code, '(x)?b', 1)", "alias": "g"},
+                {"field": "TRY_CAST(codes.code AS INT)", "alias": "n"},
+                {"field": "json_value(codes.payload, '$.flag')", "alias": "f"}]}))
+        assert _by_id(resp.data, "codes", "g", "n", "f") == {1: ("", None, "true"), 2: ("", None, "false")}, resp.sql
+
+    @pytest.mark.parametrize(("expr", "expected"), [
+        ("regexp_extract(lib.code, 'x*')", {i: (None if i == 5 else "") for i in range(1, 11)}),
+        ("regexp_extract(lib.s, '(\\w+) (\\w+)', 2)", {i: ("Lovelace" if i == 6 else None) for i in range(1, 11)}),
+        ("regexp_extract(lib.s, '(^b)|(b)', 2)", {i: ("b" if i in (3, 8, 9) else None) for i in range(1, 11)}),
+        ("regexp_extract(lib.s, '(b$)|(b)', 2)", {i: {3: "b", 8: "", 9: "b"}.get(i) for i in range(1, 11)}),
+    ], ids=["zero-length-match", "several-captures", "start-anchor-in-a-later-match", "end-anchor-mid-value"])
+    async def test_regexp_extract_edges(self, _mysql_dev2120_storage, expr: str, expected: dict[int, Any]) -> None:
+        resp = await SlayerQueryEngine(storage=_mysql_dev2120_storage).execute(lib_query(expr))
+        assert {int(r["lib.id"]): r["v"] for r in resp.data} == expected, resp.sql
 
 
 # ---------------------------------------------------------------------------

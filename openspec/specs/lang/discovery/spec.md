@@ -18,7 +18,7 @@ SHALL show only what the caller's storage view holds. A model-scoped metric SHAL
 that is no relation SHALL fail with the typed relation error; of a CTE or subquery, with the typed syntax error.
 
 #### Scenario: A relation with measures and a relationship
-- **WHEN** `DESCRIBE scott_model.emp` runs under `slayer` and under `ossie-l2`
+- **WHEN** `DESCRIBE scott_model.emp` runs under `slayer` and under `ossie`
 - **THEN** each returns `empno` … `deptno` with their types (`deptno INTEGER`, `hiredate DATE`), then `sum_sal DECIMAL MEASURE`, `avg_sal`, `emp_count INTEGER MEASURE`, `comm_count`, `sum_comm`, `avg_comm`, then `emp_to_dept` with `MANY_TO_ONE RELATIONSHIP TO scott_model.dept ON deptno = deptno` and `emp_to_manager`
 
 #### Scenario: A bare name and an unknown one

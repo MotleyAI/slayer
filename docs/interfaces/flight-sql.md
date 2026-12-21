@@ -120,7 +120,8 @@ rewritten.
 ## Conformance
 
 Each call reads its statement under a [conformance](slayer-sql.md#conformances): `slayer` unless the call carries the
-header `x-slayer-conformance: ossie-l2`. Any other value is refused, `ossie-l3` included (Ossie Layer 3 has no SQL
+header `x-slayer-conformance: ossie` (the earlier spelling `ossie-l2` is still read as `ossie`, the server logging its
+deprecation). Any other value is refused, `ossie-l3` included (Ossie Layer 3 has no SQL
 binding). The conformance never changes what the catalog
 lists.
 
@@ -165,7 +166,7 @@ by lowercase hex, an interval as an ISO-8601 duration.
 
 ## Errors
 
-A statement SLayer SQL refuses (a syntax error, an unknown relation or column, a refusal under `ossie-l2`, …) is
+A statement SLayer SQL refuses (a syntax error, an unknown relation or column, a refusal under `ossie`, …) is
 reported as `INVALID_ARGUMENT` with the error's message. A write is refused with a message containing `read-only`. An
 authentication failure is `UNAUTHENTICATED`. A database's own error propagates with its message.
 

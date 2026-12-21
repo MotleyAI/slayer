@@ -23,12 +23,13 @@ from packaging.version import InvalidVersion, Version
 from pydantic import (
     BaseModel, ConfigDict, Discriminator, Field, Tag, TypeAdapter, ValidationError, WrapValidator,
 )
+from pydantic.json_schema import SkipJsonSchema
 from sqlalchemy.exc import DatabaseError
 
 from slayer import __version__, usage_reporting
 from slayer import otel
 from slayer.usage_reporting.payload import USAGE_KEYS
-from slayer.api.query_runner import cap_leaf, cap_rows
+from slayer.api.query_runner import cap_leaf, cap_rows, run_statement
 from slayer.core.enums import Conformance
 from slayer.demo.jaffle_shop import DemoSetupError
 from slayer.core.errors import (
@@ -49,8 +50,11 @@ from slayer.core.models import (
     dropped_keys,
     keys_without,
     checked_ai_context,
+    refuse_document_index_data,
+    refuse_document_index_input,
 )
-from slayer.core.format import encode_json, encode_text
+from slayer.core.format import encode_json, encode_text, read_parameters
+from slayer.core.ossie_conformance import NATIVE_OSSIE, STATEMENT_OSSIE, read_conformance
 from slayer.core.granularity import CustomGranularity
 from slayer.core.relationship_edges import RelationshipEdgeRef, edge_reference, resolve_relationship_refs, without_relationships
 from slayer.core.query import (
@@ -59,8 +63,9 @@ from slayer.core.query import (
 from slayer.core.recommend import render_recommendation_markdown
 from slayer.core import vocabulary
 from slayer.core.vocabulary import DATASET_KEYS, Spellings, converted_document, current_spellings, deprecated_spelling, renamed_arguments
-from slayer.core.warnings import DeprecatedInputWarning, SlayerWarning
-from slayer import async_utils
+from slayer.core.warnings import (
+    DeprecatedInputWarning, IgnoredArgumentWarning, ResponseTruncationWarning, SlayerWarning,
+)
 from slayer.live_schema import ingestion as engine_ingestion
 from slayer.live_schema.ingestion import (
     _empty_ingest_message as _shared_empty_ingest_message,
@@ -80,7 +85,8 @@ from slayer.search.service import handle_edit_refresh
 from slayer.engine.query_engine import ClientFactory, SaveWarningProvider, SlayerQueryEngine, SlayerResponse
 from slayer.engine.response_meta import FieldMetadata, ResponseAttributes
 from slayer.database.client import SqlClient, SqlClientError
-from slayer.memories.help_seed import seed_help_memories, with_bundled_help
+from slayer.help import HelpCatalog, default_catalog
+from slayer.memories.help_rows import without_help_rows
 from slayer.ontology.documents import content_text, document_name
 from slayer.inspect.dataset_render import (  # noqa: F401 — re-exported for backward-compat (tests + other modules import these names from slayer.mcp.server)
     _build_sample_query_args,
@@ -163,7 +169,7 @@ SERVER_DESCRIPTION_READ_ONLY = (
 )
 _INSTRUCTIONS_BODY = """SLayer is a semantic layer for querying databases: describe the data you want (metrics, dimensions, filters) and SLayer writes the SQL, joins included.
 ONE QUESTION = ONE QUERY. Build the whole answer in a single `query` call. Do NOT split it into several queries, do NOT combine or recompute query results yourself (by hand or in Python), and do NOT add stages for what one stage can do. One SLayer query computes all of these together: totals at any coarser grain and shares of them, ranks and top N per group, period-over-period changes, running totals, trailing windows, aggregates of aggregates, and aggregates over several joined datasets. Each aggregate runs over its own dataset's rows, so one query NEVER fans out or double counts. Explore the data first if you need to; then write the one query.
-The query syntax is in the descriptions of the query tool's input fields. Overview: inspect(reference='memory:help.intro', entity_type='memory'). Full reference: inspect(reference=['memory:help.aggregations', 'memory:help.transforms', 'memory:help.time', 'memory:help.relationships', 'memory:help.queries'], entity_type='memory').
+The query syntax is in the descriptions of the query tool's input fields. Overview: inspect(reference='help:intro', entity_type='help'). Full reference: inspect(reference=['help:aggregations', 'help:transforms', 'help:time', 'help:relationships', 'help:queries'], entity_type='help').
 Typical workflow: search(question='...') → inspect the dataset → query."""
 SERVER_INSTRUCTIONS = _INSTRUCTIONS_BODY + """
 To connect a new database: create_datasource → describe_datasource (verify + list tables) → ingest_datasource → datasets_summary."""
@@ -828,30 +834,22 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
     save_warning_providers: Sequence[SaveWarningProvider] = (),
     _seed_help: bool = True,
     read_only_storage: bool = False,
+    help_catalog: HelpCatalog | None = None,
 ):
-    """``read_only_storage`` lists only the read-only tools, names no other in what it tells agents, and reads the
-    bundled help topics."""
+    """``read_only_storage`` lists only the read-only tools and names no other in what it tells agents.
+    ``help_catalog`` (default: the process default) serves the help topics; ``_seed_help`` is ignored."""
+    del _seed_help
     if read_only_storage and (ingest_on_startup or demo_setup is not None):
         raise ValueError("read_only_storage cannot be combined with a startup demo or ingest, which write to the store.")
     instructions = SERVER_INSTRUCTIONS_READ_ONLY if read_only_storage else SERVER_INSTRUCTIONS
     _check_budget(what="MCP server instructions", text=instructions)
     if read_only_storage:
         check_opened_read_only(storage)
-        storage = with_bundled_help(storage)
+    if isinstance(storage, StorageBackend):
+        storage = without_help_rows(storage, catalog=help_catalog or default_catalog())
     # Built first: an invalid SLAYER_NOW must fail before any side effect.
     engine = SlayerQueryEngine(storage=storage, client_factory=client_factory)
     engine.save_warning_providers.extend(save_warning_providers)
-    # Seed conceptual-help memories (idempotent; _seed_help=False when
-    # create_app already seeds). Best-effort — never abort the build on a
-    # seed failure, and skip for metadata-only (non-StorageBackend) builds.
-    if _seed_help and not read_only_storage and isinstance(storage, StorageBackend):
-        try:
-            # Via the modules so tests can monkeypatch both seams.
-            async_utils.run_sync(seed_help_memories(storage=storage))
-        except Exception as exc:  # noqa: BLE001 — seeding must not abort the build
-            logger.warning(
-                "SLayer help-memory seeding skipped: %s", exc, exc_info=True
-            )
 
     raw_storage = storage
 
@@ -896,15 +894,20 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
 
     @tool(title="Query data", hints=reads_db, meta=_ALWAYS_LOAD_META if always_load_query else None)
     async def query(
-        query: Annotated[QueryArgument, Field(
+        query: Annotated[QueryArgument | SkipJsonSchema[None], Field(
             description="A query object, a list of query objects (stages), or a saved query-backed dataset's name.",
-        )],
+        )] = None,
+        sql: Annotated[str | None, Field(description="A SLayer SQL statement instead of `query`: help:sql.")] = None,
         variables: Annotated[dict[str, Any] | None, Field(
             description=(
                 "Values for {placeholder}s in conditions, expressions, date_range bounds and dataset SQL; "
                 "override a stage's own variables, an outer query's variables and the saved dataset's defaults."
             ),
         )] = None,
+        parameters: Annotated[list[Any] | None, Field(
+            description='`sql` only: its $1, $2, … values: JSON scalars or {"type", "value"}.',
+        )] = None,
+        data_source: Annotated[str | None, Field(description="The datasource names resolve in.")] = None,
         refine: Annotated[QueryRefinement | None, Field(
             description="Saved-dataset-name form only: clauses merged into the saved query's final stage.",
         )] = None,
@@ -912,12 +915,13 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         dry_run: Annotated[bool, Field(description="Return the generated SQL without executing it.")] = False,
         explain: Annotated[bool, Field(description="Run the database's EXPLAIN and return the query plan.")] = False,
         format: Annotated[str, Field(description='"markdown" (default), "json" or "csv".')] = "markdown",
-        conformance: Annotated[Literal["slayer", "ossie-l3"], Field(
-            description='"slayer" (default) or "ossie-l3": accept only Ossie Layer 3 queries, refusing others with '
-                        "Ossie's error codes, and name columns by Ossie's result bindings.",
-        )] = "slayer",
+        conformance: Annotated[str, Field(
+            description='"slayer" (default) or "ossie": only Ossie queries (Layer 3 `query`, Layer 2 `sql`), with '
+                        "Ossie's error codes and result names.",
+            json_schema_extra={"enum": [c.value for c in Conformance]},
+        )] = Conformance.SLAYER.value,
         result_binding: Annotated[Literal["json", "sql"] | None, Field(
-            description='Under "ossie-l3" only: "json" (default) names each column by its alias, else its whole '
+            description='`query` under "ossie" only: "json" (default) names each column by its alias, else its whole '
                         'reference; "sql" by its alias, else the final identifier, names possibly repeating.',
         )] = None,
     ) -> str:
@@ -928,56 +932,103 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         - aggregate fields of joined datasets over their own rows, without double counting;
         - nest aggregates (the average of per-city totals) and chain stages.
 
-        The syntax is in the descriptions of the query object's fields: metrics, filters, order, time_dimensions[].date_range, population and dimensions. Full reference: inspect(reference=["memory:help.aggregations", "memory:help.transforms", "memory:help.time", "memory:help.relationships", "memory:help.queries"], entity_type="memory").
+        The syntax is in the descriptions of the query object's fields: metrics, filters, order, time_dimensions[].date_range, population and dimensions. Full reference: inspect(reference=["help:aggregations", "help:transforms", "help:time", "help:relationships", "help:queries"], entity_type="help").
 
-        `query` is a query object, a list of them (stages: all but the last carry a name; later stages use earlier ones as population), or a saved query-backed dataset's name (optionally with `refine`).
+        `query` is a query object, a list of them (stages: all but the last carry a name; later stages use earlier ones as population), or a saved query-backed dataset's name (optionally with `refine`). Or pass a SLayer SQL statement as `sql` instead: help:sql.
 
         First inspect the dataset and search for saved learnings. Then run the final query and check the row count, each aggregate's scope, NULLs and the sort. Without a `limit`, responses stop at 20 rows.
         """
         if dry_run:
             usage_reporting.mark_dry_run()
+        fmt = format.lower().strip()
+        if fmt not in ("json", "csv", "markdown"):
+            raise ValueError(f"Invalid format '{format}'. Must be one of: json, csv, markdown")
+        submitted = None if query is None else _submitted(query)
+        if (submitted is None) == (sql is None):
+            raise ValueError("Pass exactly one of `query` (a query object, a list of them, or a saved query-backed "
+                             "dataset's name) and `sql` (a SLayer SQL statement).")
+        choice = read_conformance(conformance, deprecated=(NATIVE_OSSIE, STATEMENT_OSSIE), statement=sql is not None)
+        notes: list[SlayerWarning] = [*choice.warnings()]
         try:
-            fmt = format.lower().strip()
-            if fmt not in ("json", "csv", "markdown"):
-                raise ValueError(f"Invalid format '{format}'. Must be one of: json, csv, markdown")
-            # Response row cap (spec: mcp/response-row-cap): with no explicit
-            # limit on the root query, push down cap+1 so truncation is
-            # detectable, then slice response-side. A run-by-name string is
-            # opaque (its stored SQL can't take a pushed-down limit) — cap
-            # response-side only.
-            strict = conformance == Conformance.OSSIE_L3.value
-            # A strict query is judged as submitted and takes no limit: its rows are capped response-side.
-            exec_query: Any
-            submitted = _submitted(query)
-            if strict:
-                exec_query, capped, cap_hint = submitted.raw, True, _CAP_HINT
+            if sql is not None:
+                result = await _run_statement(sql=sql, variables=variables, parameters=parameters,
+                                              data_source=data_source, dry_run=dry_run, explain=explain,
+                                              conformance=choice.conformance, refine=refine,
+                                              result_binding=result_binding, notes=notes)
             else:
-                exec_query, capped, cap_hint = _apply_mcp_row_cap(submitted.native())
-            usage_reporting.observe_query(submitted.raw if strict else submitted.parsed)
-            result = await engine.execute(
-                query=exec_query,
-                variables=variables,
-                dry_run=dry_run,
-                explain=explain,
-                refine=refine,
-                conformance=conformance,
-                result_binding=result_binding,
-            )
-            usage_reporting.observe_executed(result)
-            if dry_run:
-                return _format_dry_run(result=result, fmt=fmt)
-            if capped:
-                cap_rows(result, rows=_MCP_ROW_CAP, hint=cap_hint)
-            if explain:
-                output = f"SQL:\n{result.sql}\n\nQuery Plan:\n"
-                output += _format_output(result=result, fmt=fmt)
-                return output
-            output = _format_output(result=result, fmt=fmt)
-            if show_sql and result.sql:
-                output = f"SQL:\n{result.sql}\n\n{output}"
-            return output
+                assert submitted is not None
+                result = await _run_query(submitted, variables=variables, parameters=parameters,
+                                          data_source=data_source, dry_run=dry_run, explain=explain,
+                                          conformance=choice.conformance, refine=refine,
+                                          result_binding=result_binding, notes=notes)
         except _DB_FAILURES as e:
             raise _db_tool_failure(e) from e
+        except SlayerError as e:
+            deprecated = [w for w in notes if isinstance(w, DeprecatedInputWarning)]
+            if not deprecated:
+                raise
+            raise tool_error(f"{e}\n\nWarnings:\n" + "\n".join(f"  - {w.human_message()}" for w in deprecated)) from e
+        if notes:  # the truncation notice stays last
+            cuts = [w for w in result.warnings if isinstance(w, ResponseTruncationWarning)]
+            kept = [w for w in result.warnings if not isinstance(w, ResponseTruncationWarning)]
+            result = result.model_copy(update={"warnings": [*kept, *notes, *cuts]})
+        if dry_run:
+            return _format_dry_run(result=result, fmt=fmt)
+        if explain:
+            output = f"SQL:\n{result.sql}\n\nQuery Plan:\n"
+            output += _format_output(result=result, fmt=fmt)
+            return output
+        output = _format_output(result=result, fmt=fmt)
+        if show_sql and result.sql:
+            output = f"SQL:\n{result.sql}\n\n{output}"
+        return output
+
+    async def _run_statement(*, sql: str, variables: dict[str, Any] | None, parameters: list[Any] | None,
+                             data_source: str | None, dry_run: bool, explain: bool, conformance: Conformance,
+                             refine: Any, result_binding: str | None, notes: list[SlayerWarning]) -> SlayerResponse:
+        """``sql`` run through the engine, its rows capped unless it sets its own limit."""
+        values = None if parameters is None else read_parameters(parameters)
+        if refine is not None:
+            notes.append(IgnoredArgumentWarning(
+                argument="refine", reason="a refinement applies only to a saved query run by name"))
+        if result_binding is not None:
+            notes.append(IgnoredArgumentWarning(
+                argument="result_binding", reason="a result binding applies only to a native query under 'ossie'"))
+        return await run_statement(engine=engine, text=sql, variables=variables, parameters=values,
+                                   data_source=data_source, dry_run=dry_run, explain=explain, conformance=conformance,
+                                   row_cap=_MCP_ROW_CAP)
+
+    async def _run_query(submitted: _SubmittedQuery, *, variables: dict[str, Any] | None, parameters: list[Any] | None,
+                         data_source: str | None, dry_run: bool, explain: bool, conformance: Conformance,
+                         refine: Any, result_binding: str | None, notes: list[SlayerWarning]) -> SlayerResponse:
+        """A native query run through the engine; a query without a limit is capped (``mcp/response-row-cap``)."""
+        strict = conformance is Conformance.OSSIE
+        if parameters is not None:
+            notes.append(IgnoredArgumentWarning(
+                argument="parameters", reason="positional values apply only to a SLayer SQL statement (`sql`)"))
+        if refine is not None and not isinstance(submitted.raw, str):
+            notes.append(IgnoredArgumentWarning(
+                argument="refine", reason="a refinement applies only to a saved query run by name"))
+            refine = None
+        if result_binding is not None and not strict:
+            notes.append(IgnoredArgumentWarning(
+                argument="result_binding", reason="a result binding applies only under conformance 'ossie'"))
+            result_binding = None
+        # A strict query is judged as submitted and takes no limit: its rows are capped response-side. A run-by-name
+        # string is opaque too; any other query without a limit gets cap + 1 pushed down, so a cut is detected.
+        exec_query: Any
+        if strict:
+            exec_query, capped, cap_hint = submitted.raw, True, _CAP_HINT
+        else:
+            exec_query, capped, cap_hint = _apply_mcp_row_cap(submitted.native())
+        usage_reporting.observe_query(submitted.raw if strict else submitted.parsed)
+        result = await engine.execute(query=exec_query, variables=variables, dry_run=dry_run, explain=explain,
+                                      data_source=data_source, refine=refine, conformance=conformance,
+                                      result_binding=result_binding)
+        usage_reporting.observe_executed(result)
+        if capped and not dry_run:
+            cap_rows(result, rows=_MCP_ROW_CAP, hint=cap_hint)
+        return result
 
     # Dataset discovery
 
@@ -1029,8 +1080,8 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
     async def inspect(
         entity_type: Annotated[str, Field(
             description=(
-                "Required: datasource, dataset, field, metric, aggregation, memory, semantic_model, ontology or "
-                "ontology_mapping (<datasource>.<name>). Asserts the "
+                "Required: datasource, dataset, field, metric, aggregation, memory, semantic_model, ontology, "
+                "ontology_mapping (<datasource>.<name>) or help. Asserts the "
                 "resolved kind and disambiguates a name shared by, e.g., a field and an aggregation."
             ),
         )],
@@ -1038,13 +1089,13 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             description=(
                 "One reference, a list of same-kind references (batch), or omitted for the collection. "
                 "Canonical (mydb, mydb.orders, mydb.orders.amount), a bare name, a relationship path "
-                "(orders.customers.region), or memory:<id>."
+                "(orders.customers.region), memory:<id>, or help:<topic>."
             ),
         )] = None,
         compact: Annotated[bool, Field(
             description=(
                 "Default true: the description only for field / metric / aggregation / datasource / "
-                "memory (never shortens a help.* topic), a schema skeleton without "
+                "memory (a help topic is always whole), a schema skeleton without "
                 "database calls for a dataset. False: the full render."
             ),
         )] = True,
@@ -1065,11 +1116,11 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
 
         Before using a field as a filter, projection, group-by or relationship key, inspect it with compact=false and read its Description (the author's intent) and Sample values (stored literal forms; a top-N sample). Build text conditions from these, never from a guessed spelling, and never pick a field by its name alone.
 
-        Collection: omit `reference` with entity_type "dataset" (every dataset, grouped by datasource) or "datasource".
+        Collection: omit `reference` with entity_type "dataset" (every dataset, grouped by datasource), "datasource" or "help" (every help topic).
         Batch: a list of same-kind references returns one block per id in input order (a JSON array in json); a bad id does not sink the batch.
-        Help: reference "memory:help.intro" (entity_type "memory") for the overview; batch several help topics in one call.
+        Help: reference "help:intro" (entity_type "help") for the overview; batch several help topics in one call.
         """
-        return await InspectService(storage=storage, engine=engine).inspect(
+        return await InspectService(storage=storage, engine=engine, help_catalog=help_catalog).inspect(
             reference=reference,
             entity_type=entity_type,
             compact=compact,
@@ -1143,7 +1194,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
 
         Example: create_dataset(name="orders", source="public.orders", data_source="mydb", primary_key=["id"], fields=[{"name": "id", "datatype": "Integer"}, {"name": "amount", "datatype": "Float"}], metrics=[{"name": "aov", "expression": "sum(amount) / count(*)"}])
 
-        A custom aggregation named sum_sq is called like a built-in: sum_sq(field). Authoring guide: inspect(reference="memory:help.datasets", entity_type="memory").
+        A custom aggregation named sum_sq is called like a built-in: sum_sq(field). Authoring guide: inspect(reference="help:datasets", entity_type="help").
         """
         notes: list[SlayerWarning] = []
         given_source = old_source()
@@ -1161,6 +1212,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
                     "Use 'query' alone to create from a query, or provide table details without 'query'."
                 )
             try:
+                refuse_document_index_data({"nonportable_extensions": nonportable_extensions}, dataset=name)
                 # Accept a single SlayerQuery dict or a list of stage dicts.
                 if isinstance(query, list):
                     parsed_query = [query_list_entry(q) for q in query]
@@ -1206,7 +1258,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             semantic_model=semantic_model,
         ), **given_source}
         try:
-            dataset = SlayerDataset.model_validate(data)
+            dataset = refuse_document_index_input(SlayerDataset.model_validate(data))
         except (ValidationError, SlayerError) as exc:
             return f"Invalid dataset '{name}': {exc}"
         existed = (
@@ -2355,7 +2407,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
 
     # Unified Memory surface
 
-    memory_service = MemoryService(storage=storage)
+    memory_service = MemoryService(storage=storage, help_catalog=help_catalog)
 
     def _format_resolution_error(exc: Exception) -> str:
         """Convert a typed resolution / not-found / ambiguous error into
@@ -2368,14 +2420,16 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
 
     @tool(title="Save memory", hints=hints(read_only=False, destructive=True, idempotent=False, open_world=False))
     async def save_memory(
-        learning: Annotated[str, Field(description="The note text; required, non-empty.")],
+        learning: Annotated[str, Field(description=(
+            "The note text; required, non-empty. Markdown links such as [amount](orders.amount), "
+            "[setup](memory:notes#setup) or [time](help:time) link entities and are stored canonical."))],
         linked_entities: Annotated[Any, Field(
             description=(
                 "A list of entity references (resolved to <datasource>.<dataset>[.<leaf>]; memory:<id> "
                 "links another memory), or a query object whose entities are extracted and which is "
-                "stored as an example query."
+                "stored as an example query. May be omitted when the learning links an entity."
             ),
-        )],
+        )] = None,
         id: Annotated[str | None, Field(  # noqa: A002 — MCP arg name
             description=(
                 'Stable memory id such as "kb.policy.42" (no : / ? # or whitespace); an existing id '
@@ -2421,7 +2475,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
 
     # Semantic search. Pass the engine so the search service's post-fusion
     # field-hit hook can auto-refresh stale categorical fields.
-    search_service = SearchService(storage=storage, engine=engine)
+    search_service = SearchService(storage=storage, engine=engine, help_catalog=help_catalog)
 
     @tool(title="Search memories and entities", hints=reads_db)
     async def search(
@@ -2438,14 +2492,11 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         )] = None,
         datasource: Annotated[str | None, Field(description="Restrict every hit to this datasource.")] = None,
         max_results: Annotated[int, Field(description="Maximum hits returned (default 10).")] = 10,
-        cypher_filter: Annotated[str | None, Field(
-            description=(
-                "openCypher MATCH ... RETURN <node>.id AS id pre-filtering hits to the returned ids, e.g. "
-                "MATCH (n:DatasetField) RETURN n.id AS id to spend max_results on fields only. Labels: "
-                "Memory, Datasource, Dataset, DatasetField, Metric, Aggregation; without the "
-                "advanced_search extra only such label filters work."
-            ),
+        kinds: Annotated[list[str] | None, Field(
+            description=("Return only hits of these kinds: datasource, dataset, field, metric, aggregation, "
+                         "semantic_model, memory, help. Default: every kind but help."),
         )] = None,
+        cypher_filter: Annotated[str | None, Field(description="Deprecated: use kinds.")] = None,
         compact: Annotated[bool, Field(
             description="Default true: one-line hits. False returns full renders; avoid it for broad searches.",
         )] = True,
@@ -2454,7 +2505,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
 
         Call it before `query` to surface notes and example queries saved against the entities you plan to use. Discovery, not detail: hits are one-line descriptions; read the ones you need with `inspect`, batching same-kind ids in one call.
 
-        Hits from all channels are fused into one ranked list. With no input it returns the newest memories, with a warning.
+        Hits from all channels are fused into one ranked list; `kinds` keeps only some kinds. Help topics are searched only when `kinds` includes "help"; list them with inspect(entity_type="help"). With no input it returns the newest memories, with a warning.
         """
         try:
             response = await search_service.search(
@@ -2464,6 +2515,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
                 datasource=datasource,
                 max_results=max_results,
                 cypher_filter=cypher_filter,
+                kinds=kinds,
                 compact=compact,
             )
         except (SlayerError, ValueError) as exc:

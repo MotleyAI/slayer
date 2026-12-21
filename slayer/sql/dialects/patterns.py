@@ -48,12 +48,15 @@ class RegexFlavour(BaseModel):
     group_ref: Literal["backslash", "dollar"] = "backslash"
     #: Whether ``&`` in a replacement inserts the whole match (so a literal one is escaped).
     replacement_ampersand: bool = False
+    #: Whether a case-sensitive pattern clears ``i`` inline (``(?s-i)``), so a case-insensitive collation never decides.
+    clears_case: bool = False
 
 
 POSTGRES = RegexFlavour(inline_flags=False)
 RE2 = RegexFlavour()
 JAVA = RegexFlavour(end_anchor="\\z", group_ref="dollar")
 ICU = RegexFlavour(end_anchor="\\z", group_ref="dollar")
+PCRE = RegexFlavour(end_anchor="\\z", clears_case=True)
 POSIX = RegexFlavour(inline_flags=False)
 PYTHON = RegexFlavour(inline_flags=False, end_anchor="\\Z")
 
@@ -129,17 +132,18 @@ def _escaped_bracket(ranges: List[Tuple[str, str]]) -> str:
 
 def emit_regex(
     pattern: RegexPattern, flavour: RegexFlavour, *, case_insensitive: bool = False,
-    capture: Optional[int] = None, wrap: bool = False, anchored: bool = False,
+    capture: Optional[int] = None, wrap: bool = False, spanning: bool = False,
 ) -> str:
     """``pattern`` in ``flavour``'s syntax. ``capture`` keeps only that group capturing (0: none); ``wrap``
-    captures the whole match as group 1; ``anchored`` makes it match the whole string."""
+    captures the whole match as group 1; ``spanning`` matches the whole string around the pattern's first match."""
     body = _Emitter(flavour, capture=capture).alt(pattern.root)
     if wrap:
         body = f"({body})"
-    if anchored:
-        body = f"^(?:{body}){flavour.end_anchor}"
+    if spanning:
+        body = f"^.*?(?:{body}).*{flavour.end_anchor}"
     if flavour.inline_flags:
-        body = ("(?si)" if case_insensitive else "(?s)") + body
+        sensitive = "(?s-i)" if flavour.clears_case else "(?s)"
+        body = ("(?si)" if case_insensitive else sensitive) + body
     return body
 
 
@@ -197,6 +201,6 @@ def like_expression(pattern: Expression, *, brackets: bool = False) -> Expressio
 
 
 __all__ = [
-    "ICU", "JAVA", "POSIX", "POSTGRES", "PYTHON", "RE2", "RegexFlavour", "emit_regex", "emit_replacement",
+    "ICU", "JAVA", "PCRE", "POSIX", "POSTGRES", "PYTHON", "RE2", "RegexFlavour", "emit_regex", "emit_replacement",
     "like_expression", "like_text",
 ]

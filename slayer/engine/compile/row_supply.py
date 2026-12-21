@@ -9,6 +9,8 @@ from pydantic import BaseModel, InstanceOf, ConfigDict
 
 from slayer.core.errors import NoRowSourceError, PopulationErrorReason, PopulationInferenceError
 from slayer.core.keys import (
+    display_token,
+    KeyPath,
     AggregateKey,
     AttachedKey,
     FieldKey,
@@ -53,7 +55,7 @@ class CellsSpec(BaseModel):
 
     home: str
     keys: Tuple[ValueKey, ...]
-    path: Optional[Tuple[str, ...]] = None
+    path: Optional[KeyPath] = None
     witnesses: Tuple[ValueKey, ...] = ()
     #: The anchor's datasets these cells stand for; empty for a home's.
     anchor: Tuple[str, ...] = ()
@@ -97,7 +99,7 @@ class SupplyTyping(BaseModel):
         return constituent_grain(c=c, projected_dim_keys=self.projected_dim_keys,
                                  projected_td_keys=self.projected_td_keys, active_bucket=self.active_bucket)
 
-    def home_path(self, c: AggregateKey) -> Tuple[str, ...]:
+    def home_path(self, c: AggregateKey) -> KeyPath:
         """A constituent's home path; a normalized one (an ungrained parameter at the outer grain) homes as its
         source."""
         found = self.homes.by_key.get(c)
@@ -110,13 +112,13 @@ class SupplyTyping(BaseModel):
         home = walk_key_path(dataset=self.host, path=self.home_path(c), bundle=self.bundle)
         return None if home is None else self.bundle.factor_free(home)
 
-    def read(self, key: ValueKey, *, home: SlayerDataset, path: Optional[Tuple[str, ...]] = None,
+    def read(self, key: ValueKey, *, home: SlayerDataset, path: Optional[KeyPath] = None,
              source: Optional[ValueKey] = None) -> Optional[ValueKey]:
         """``key`` read from ``home`` through the frame ``path`` names (``source``: the aggregation's)."""
         return home_reach(key, home=home, host=self.host, datasets_by_name=self.datasets, path=path,
                           fanning=self.associates, source=source)
 
-    def reads(self, keys: Sequence[ValueKey], *, home: SlayerDataset, path: Optional[Tuple[str, ...]] = None,
+    def reads(self, keys: Sequence[ValueKey], *, home: SlayerDataset, path: Optional[KeyPath] = None,
               source: Optional[ValueKey] = None) -> Tuple[ValueKey, ...]:
         """The ``keys`` ``home`` determines, or associates when the stage associates."""
         bundle = self.bundle if home.name == self.host.name else self.bundle.rerooted(home)
@@ -148,7 +150,7 @@ class SupplyTyping(BaseModel):
         keys'."""
         for r in outside_aggregates(key):
             if isinstance(r, (FieldKey, FieldSqlKey)):
-                item = ".".join((*anchored_spelling(r, reader=self.host), field_leaf(r)))
+                item = ".".join((*map(display_token, anchored_spelling(r, reader=self.host)), field_leaf(r)))
                 if not names_spine(item):
                     yield item
             elif isinstance(r, AggregateKey):
@@ -412,7 +414,7 @@ def _homes(c: ValueKey, *, typing: SupplyTyping) -> Iterator[str]:
         yield from _homes(i, typing=typing)
 
 
-def home_paths(c: ValueKey, *, typing: SupplyTyping) -> Iterator[Tuple[str, ...]]:
+def home_paths(c: ValueKey, *, typing: SupplyTyping) -> Iterator[KeyPath]:
     """The home path of every first-order aggregate ``c`` is computed from."""
     if is_nested_operand(c):
         for i in inner_constituents(c):

@@ -139,9 +139,15 @@ slayer query @concept_query.json
 # Pass runtime variables (always overrides query.variables / dataset.query_variables)
 slayer query monthly_revenue --variables region=US --variables threshold=100
 slayer query @query.json --variables-json '{"region": "US"}'
+
+# A SLayer SQL statement: inline, from a file, or from standard input
+slayer query --sql 'SELECT status, count(*) AS n FROM orders WHERE ordered_at >= $1 GROUP BY status' \
+    --parameters '[{"type": "date", "value": "2024-01-01"}]'
+slayer query --sql @statement.sql
+cat statement.sql | slayer query --sql -
 ```
 
-The positional argument is a JSON query if it starts with `{` or `[`, a file path if it starts with `@`, and otherwise the name of a query-backed dataset whose stored backing query runs.
+The positional argument is a JSON query if it starts with `{` or `[`, a file path if it starts with `@`, and otherwise the name of a query-backed dataset whose stored backing query runs. `--sql` takes a [SLayer SQL](../interfaces/slayer-sql.md) statement instead: give exactly one of the two. A refusal prints as one line, a SLayer error by its class (`Error: MeasureTypeError: …`).
 
 | Flag | Default | Description |
 |------|---------|-------------|
@@ -149,9 +155,12 @@ The positional argument is a JSON query if it starts with `{` or `[`, a file pat
 | `--format` | `table` | Output format: `table` (numbers rendered through each field's or metric's `format`, as in MCP output) or `json` (raw values) |
 | `--dry-run` | | Generate SQL without executing |
 | `--explain` | | Run the database's EXPLAIN on the query |
-| `--conformance` | `slayer` | `ossie-l3` runs the strict [Ossie Layer 3 binding](../interfaces/ossie-layer-3.md); a refusal prints `OssieQueryError: <code>: …` |
-| `--result-binding` | `json` | Under `ossie-l3`: `sql` names columns as the SQL result binding does, names possibly repeating |
-| `--refine` | | Dataset-name form only: JSON (or `@file`) clauses merged into the saved query's final stage |
+| `--conformance` | `slayer` | `ossie` runs a query under the strict [Ossie Layer 3 binding](../interfaces/ossie-layer-3.md), a refusal printing `OssieQueryError: <code>: …`, and a `--sql` statement as Ossie Layer 2 only; `ossie-l3` (a query) and `ossie-l2` (`--sql`) are deprecated spellings of `ossie` |
+| `--result-binding` | `json` | A query under `ossie`: `sql` names columns as the SQL result binding does, names possibly repeating; refused with `--sql` |
+| `--sql` | | A SLayer SQL statement instead of the positional query: its text, `@file`, or `-` for all of standard input (UTF-8) |
+| `--parameters` | | `--sql` only: a JSON array (or `@file` holding one) of the values of its `$1`, `$2`, … (or `?`) placeholders, each a JSON scalar or a typed value `{"type": "date"\|"time"\|"timestamp"\|"timestamptz"\|"decimal", "value": "<text>"}` |
+| `--data-source` | | `--sql` only: the datasource the statement's names resolve in |
+| `--refine` | | Dataset-name form only: JSON (or `@file`) clauses merged into the saved query's final stage; refused with `--sql` |
 | `--variables KEY=VALUE` | | Runtime variable, repeatable. Overrides `query.variables` and `dataset.query_variables`. |
 | `--variables-json '{...}'` | | Runtime variables from a JSON object. Mutually exclusive with `--variables`. |
 
@@ -203,8 +212,7 @@ old rules (`reports_patient_drug`) to the same live object, so it is updated in
 place rather than duplicated (stored name wins).
 
 Objects that cannot be modelled at all — a name containing `.`, `:`, `/` or `\`,
-one using the reserved `__slayer_` prefix, a cross-schema collision on the same
-raw name, or one that fails introspection — are listed under `Skipped` and the
+a cross-schema collision on the same raw name, or one that fails introspection — are listed under `Skipped` and the
 rest of the ingest proceeds. Use `--exclude <name>` to accept a skip permanently.
 
 #### Recognised internals
@@ -556,9 +564,9 @@ references to inspect several entities of the **same kind** in one call:
 the output is one `## <canonical>` block per reference, in input
 order (a JSON array under `--format json`), with per-reference error isolation.
 **Omit the reference entirely** to list the whole **collection** at
-`--type` — supported for `dataset` and `datasource` only. `--type` also takes `semantic_model`, `ontology` (its concept graph) and `ontology_mapping`; datasets and fields show their [ontology concepts](../concepts/ontologies.md). `--type dataset` lists all
+`--type` — supported for `dataset`, `datasource` and `help` only. `--type` also takes `semantic_model`, `ontology` (its concept graph) and `ontology_mapping`; datasets and fields show their [ontology concepts](../concepts/ontologies.md). `--type dataset` lists all
 datasets grouped by datasource (a terse one line per dataset by default; `--no-compact`
-gives the full per-dataset tables); `--type datasource` lists all datasources.
+gives the full per-dataset tables); `--type datasource` lists all datasources; `--type help` lists the [help topics](#conceptual-help).
 
 ```bash
 slayer inspect jaffle_shop.orders --type dataset
@@ -569,13 +577,15 @@ slayer inspect jaffle_shop.orders --type dataset --format json
 slayer inspect jaffle_shop.orders.order_total jaffle_shop.orders.id --type field --no-compact  # batch
 slayer inspect --type dataset       # collection: all datasets, grouped by datasource
 slayer inspect --type datasource    # collection: all datasources
+slayer inspect help:time --type help  # one help topic, in full
+slayer inspect --type help          # collection: every help topic
 ```
 
 | Flag | Required | Description |
 |------|----------|-------------|
-| `reference` | No | Zero or more entity references: canonical id, bare name, relationship path (resolved to the owning dataset), or `memory:<id>`. Two or more → a same-kind batch. **Omit entirely** to list the whole collection at `--type` (`dataset` or `datasource` only). |
-| `--type` | Yes | Entity kind: `datasource`, `dataset`, `field`, `metric`, `aggregation`, `memory`, `semantic_model`, `ontology`, or `ontology_mapping`. Disambiguates same-named entities and asserts the kind. |
-| `--no-compact` | No | Return the full render. The compact default is description-only for field/metric/aggregation/datasource/memory (`compact` never shortens a `help.*` memory; `descriptions_max_chars` still does), and a cheap **schema skeleton** (field/metric/aggregation names + relationship targets, zero DB calls) for `--type dataset`; `--no-compact` on a datasource renders a per-dataset skeleton for each visible dataset. |
+| `reference` | No | Zero or more entity references: canonical id, bare name, relationship path (resolved to the owning dataset), `memory:<id>`, or `help:<topic>` (a bare topic name with `--type help`). Two or more → a same-kind batch. **Omit entirely** to list the whole collection at `--type` (`dataset`, `datasource` or `help` only). |
+| `--type` | Yes | Entity kind: `datasource`, `dataset`, `field`, `metric`, `aggregation`, `memory`, `semantic_model`, `ontology`, `ontology_mapping`, or `help`. Disambiguates same-named entities and asserts the kind. |
+| `--no-compact` | No | Return the full render. The compact default is description-only for field/metric/aggregation/datasource/memory (`compact` never shortens a help topic; `descriptions_max_chars` still does), and a cheap **schema skeleton** (field/metric/aggregation names + relationship targets, zero DB calls) for `--type dataset`; `--no-compact` on a datasource renders a per-dataset skeleton for each visible dataset. |
 | `--format` | No | `markdown` (default) or `json`. |
 | `--num-rows` | No | (dataset only) Sample-data rows. Ignored with a warning for other kinds. |
 | `--show-sql` | No | (dataset only) Include generated SQL. No-op for field/metric/aggregation; warned for datasource/memory. |
@@ -585,7 +595,7 @@ slayer inspect --type datasource    # collection: all datasources
 
 ### `slayer search`
 
-Run semantic search over memories and canonical entities (datasources, datasets, fields, named metrics, custom aggregations). Three retrieval channels run in parallel — BM25 over memory entity tags, Tantivy full-text over memories ∪ entities, and (with the `advanced_search` extra plus a provider API key) dense embeddings — and are RRF-fused into a single ranked list. See [Search](../concepts/search.md).
+Run semantic search over memories and canonical entities (datasources, datasets, fields, named metrics, custom aggregations, semantic models), and over the help topics with `--kind help`. Three retrieval channels run in parallel — BM25 over memory entity tags, Tantivy full-text over memories ∪ entities, and (with the `advanced_search` extra plus a provider API key) dense embeddings — and are RRF-fused into a single ranked list. See [Search](../concepts/search.md).
 
 ```bash
 # Entity-driven
@@ -603,12 +613,14 @@ slayer search --query '{"population": "orders", "metrics": ["sum(orders.order_to
 # Narrow to one datasource
 slayer search --question "lifetime spend" --datasource jaffle_shop
 
-# Graph-narrow with cypher_filter (naive form, always available)
-slayer search --question "Brooklyn POS" --cypher-filter 'MATCH (n:Memory) RETURN n.id AS id'
+# Only memory hits
+slayer search --question "Brooklyn POS" --kind memory
 
-# Graph-narrow with cypher_filter (full openCypher; requires the advanced_search extra)
-slayer search --question "store rev" --cypher-filter \
-  "MATCH (d:Datasource {name: 'jaffle_shop'})-[:CONTAINS]->(m:Dataset)-[:CONTAINS]->(c:DatasetField) RETURN c.id AS id"
+# Only field and named-metric hits
+slayer search --question "store rev" --kind field --kind metric
+
+# Search the help topics
+slayer search --question "running total from the start" --kind help
 
 # JSON output for piping
 slayer search --question "lifetime spend" --format json
@@ -620,8 +632,9 @@ slayer search --question "lifetime spend" --format json
 | `--query JSON_OR_@FILE` | | Inline SLayer query (or `@path.json`). Entities are auto-extracted from `population`, dimensions, metrics, time dims, and `filters`. |
 | `QUESTION` / `--question TEXT` | | Free-text question, positional or as `--question` (not both). Drives Tantivy + embeddings. |
 | `--datasource DS` | | Pre-narrow every channel to ids rooted at the named datasource. Unknown name raises. |
-| `--cypher-filter CYPHER` | | Pre-narrow all three channels via a graph query. Full openCypher with `advanced_search` (LadybugDB property graph with `Memory` / `Datasource` / `Dataset` / `DatasetField` / `Metric` / `Aggregation` nodes and `MENTIONS` / `CONTAINS` / `RELATIONSHIPS` edges). Without the extra, only the naive `MATCH (n:Label1:Label2…) RETURN n.id AS id` form is accepted; anything richer raises with an install hint. |
-| `--max-results N` | `10` | Cap applied after RRF fusion and the `cypher_filter` allowlist. |
+| `--kind KIND` (repeatable) | all but `help` | Keep only hits of this kind: `datasource`, `dataset`, `field`, `metric`, `aggregation`, `semantic_model`, `memory`, `help`. An unknown kind raises. |
+| `--cypher-filter CYPHER` | | Deprecated until 3.0: use `--kind`. Still applied, with one `Deprecated: …` line on stderr. |
+| `--max-results N` | `10` | Cap applied after RRF fusion and the `--kind` filter. |
 | `--format` | `text` | `text` (newline-grouped human output) or `json` (full `SearchResponse`). |
 
 In `text` mode each result row prints only `kind`, `id`, `score`, and a one-line preview of the hit's `text`. The full field snapshot — the top-50 `sampled_values`, JSON-encoded inside the hit's `text` — is returned in full only under `--format json`; fields with more than 50 distinct values surface only that top 50, with no exact total. (The `50+ distinct` overflow marker is a property of `DatasetField.sampled` and shows in `slayer inspect` / MCP `inspect` output, not in search results.) Memory hits with `query is not None` are saved example queries. Unresolved input entities surface as warnings rather than errors.
@@ -662,7 +675,7 @@ slayer memory forget kb.brooklyn-pos
 
 ### `slayer storage`
 
-Storage maintenance. `upgrade` stores every dataset, saved query, memory and datasource that loads in an older format in the current one; loads upgrade them in memory and never write. It prints one line per document (`upgraded`, `current`, `would upgrade`, `not upgraded: <reason>` or `conflict`) and exits 1 when a document is left behind. A document changed in the store while the command runs is a conflict and stays as it is; datasource priority and embeddings are never touched.
+Storage maintenance. `upgrade` stores every dataset, saved query, memory and datasource that loads in an older format in the current one; loads upgrade them in memory and never write. It also deletes the help memory rows (`help.<topic>`) that earlier versions seeded, with their embeddings, and respells memory links `memory:help.<topic>` as `help:<topic>`. It prints one line per document (`upgraded`, `current`, `would upgrade`, `not upgraded: <reason>`, `conflict`, `deleted` or `would delete`) and exits 1 when a document is left behind. A document changed in the store while the command runs is a conflict and stays as it is; datasource priority and other embeddings are never touched.
 
 ```bash
 slayer storage upgrade --dry-run
@@ -711,12 +724,13 @@ slayer otel test     # send one empty OTLP request per signal and one test span;
 
 ## Conceptual help
 
-SLayer's conceptual help ships as a predefined set of **help memories** (`memory:help.intro` … `memory:help.queries`): read one with `inspect` (compact never shortens a `help.*` memory), or find the relevant one with `search`.
+SLayer's conceptual help is a read-only set of **help topics** (`help:intro` … `help:sql`) shipped with the package: read one with `inspect --type help` (compact never shortens a topic), list them all, or search them with `--kind help`.
 
 ```bash
-slayer inspect memory:help.intro --type memory        # overview + judgment calls
-slayer inspect memory:help.datasets --type memory     # authoring datasets, relationships, result keys
-slayer search --question "how do relationships resolve"       # surface the relevant topic
+slayer inspect help:intro --type help         # overview + judgment calls
+slayer inspect datasets --type help           # a bare topic name works too
+slayer inspect --type help                    # every topic with its description
+slayer search --question "how do relationships resolve" --kind help   # surface the relevant topic
 ```
 
-`memory:help.intro` lists the deep-dive topics (`memory:help.datasets`, `memory:help.workflow`, `memory:help.aggregations`, `memory:help.transforms`, `memory:help.time`, `memory:help.relationships`, `memory:help.queries`); the query syntax itself is on the MCP `query` tool's schema fields.
+`help:intro` lists the deep-dive topics (`help:datasets`, `help:workflow`, `help:aggregations`, `help:transforms`, `help:time`, `help:relationships`, `help:queries`, `help:sql`); the query syntax itself is on the MCP `query` tool's schema fields. The spelling `memory:help.<topic>` is deprecated until 3.0 and still resolves, with a deprecation warning.

@@ -8,7 +8,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import sqlglot
 from sqlalchemy.pool import QueuePool
+from sqlglot import exp
 
 from slayer.core import probes
 from slayer.core.errors import DatasourceFieldError
@@ -232,6 +234,13 @@ def test_the_default_schema_is_read_from_the_session() -> None:
     (sent,) = connection.sent
     assert "SYS_CONTEXT" in sent.upper()
     assert "CURRENT_SCHEMA" in sent.upper()
+
+
+def test_the_session_schema_read_is_not_captured_by_a_local_dual() -> None:
+    connection: Any = _SessionConnection("SALES")
+    dialect_for_ds_type("oracle").reflect_default_schema(connection=connection, inspector=_StaleInspector())
+    (table,) = sqlglot.parse_one(connection.sent[0], dialect="oracle").find_all(exp.Table)
+    assert (table.db.upper(), table.name.upper()) == ("SYS", "DUAL")
 
 
 def test_the_schema_is_set_before_sqlalchemy_reads_the_default(monkeypatch: pytest.MonkeyPatch) -> None:

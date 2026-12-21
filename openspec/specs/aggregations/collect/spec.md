@@ -58,7 +58,7 @@ A `collect` result SHALL be usable wherever a list is accepted: as an operand of
 
 ### Requirement: collect runs on every database with native lists
 
-`collect` SHALL return the same lists on Postgres, DuckDB, BigQuery, Snowflake, ClickHouse, Trino and Presto, and SHALL fail at plan time on SQLite, MySQL, MariaDB, SQL Server, Redshift, Databricks, Spark and Oracle.
+`collect` SHALL return the same lists on Postgres, DuckDB, BigQuery, Snowflake, ClickHouse, Trino, Presto and Spark, SHALL render on Databricks, and SHALL fail at plan time on SQLite, MySQL, MariaDB, SQL Server, Redshift and Oracle.
 
 #### Scenario: Mixed NULL inputs on every backend
 - **WHEN** the per-team `collect(city)` query runs on each native-list backend
@@ -67,6 +67,10 @@ A `collect` result SHALL be usable wherever a list is accepted: as an operand of
 #### Scenario: Refused without native lists
 - **WHEN** a query on an Oracle datasource has the measure `collect(team)`
 - **THEN** it fails at plan time naming `collect` and Oracle
+
+#### Scenario: No collected values on Spark
+- **WHEN** on Spark 3.5 and on Spark 4 the per-team `collect(city)` query runs over a team whose every `city` is NULL
+- **THEN** that team's value is what the same query returns on DuckDB, not Spark's own empty list where they differ
 
 ### Requirement: A model's own collect formula is its aggregation
 

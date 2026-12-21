@@ -19,7 +19,7 @@ from tests._dev2120_fixtures import (
     NO_LIST_DATABASES,
     OSSIE_FUNCTIONS,
     REFUSED_FUNCTIONS,
-    TIER1,
+    TIER1_DIALECTS,
     Case,
     _coercion_cases,
     _date_cases,
@@ -63,7 +63,7 @@ from tests._ossie_gate import DISPLAY
 T = TypeVar("T", Case, WindowCase)
 
 #: Emission runs on the server dialects only; every case executes on the in-process ones.
-SERVER_DIALECTS = tuple(d for d in TIER1 if d not in EXEC_BACKENDS)
+SERVER_DIALECTS = tuple(d for d in TIER1_DIALECTS if d not in EXEC_BACKENDS)
 FAMILIES: dict[str, list[Case]] = {
     "string": _string_cases(), "math": _math_cases(), "date": _date_cases(), "like": _like_cases(),
     "regex": _regex_cases(), "json": _json_cases(), "returning": _returning_cases(), "coercion": _coercion_cases(),
@@ -104,8 +104,8 @@ async def _each(cases: Iterable[T], *, dialect: str, check: Callable[..., Awaita
 
 
 def test_every_case_emits_on_every_server_dialect() -> None:
-    assert set(EXEC_BACKENDS) == set(WINDOW_BACKENDS) == set(TIER1) - set(SERVER_DIALECTS) == {"sqlite", "duckdb"}
-    assert len(SERVER_DIALECTS) == len(TIER1) - 2
+    assert set(EXEC_BACKENDS) == set(WINDOW_BACKENDS) == set(TIER1_DIALECTS) - set(SERVER_DIALECTS) == {"sqlite", "duckdb"}
+    assert len(SERVER_DIALECTS) == len(TIER1_DIALECTS) - 2
     for families, everything in ((FAMILIES, library_cases()), (LIST_FAMILIES, LIST_CASES),
                                  (WINDOW_FAMILIES, WINDOW_CASES)):
         batched = [(c.case_id, d) for d in SERVER_DIALECTS for cases in families.values() for c in cases]
@@ -237,7 +237,7 @@ def test_window_case_ids_are_unique() -> None:
 
 
 def test_tier1_holds_the_emission_only_databases() -> None:
-    assert {"snowflake", "bigquery"} <= set(TIER1)
+    assert {"snowflake", "bigquery"} <= set(TIER1_DIALECTS)
 
 
 @pytest.fixture(scope="module", params=WINDOW_BACKENDS)
