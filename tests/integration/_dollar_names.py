@@ -91,6 +91,7 @@ async def check_dollar_table(ds: DatasourceConfig, *, path: str, seed: DollarSee
     assert await count(storage, dataset.name) == FOLDED_ROWS
     assert await drift(storage, ds=ds, dataset=dataset.name) == []
     again = await ingest(ds, storage, schemas=[seed.sales.lower()])
+    assert again.errors == []
     assert [a for a in again.additions if a.created or a.has_changes] == []
     assert again.to_delete == []
     assert (await stored(storage, ds=ds, sql_table=seed.folded)).model_dump() == dataset.model_dump()

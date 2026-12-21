@@ -71,16 +71,20 @@ def needs_quotes(part: str, *, dialect: SqlDialect) -> bool:
     """Whether a live name part needs quotes to read back as itself (reserved words: the generator quotes them)."""
     if not dialect.reads_unquoted(part):
         return True
-    # SQLAlchemy's ``quoted_name``: a name SLayer would otherwise read with the database's folding.
-    return getattr(part, "quote", None) is True and denoted_identifier(
-        exp.Identifier(this=str(part), quoted=False), dialect=dialect) != part
+    # SQLAlchemy's ``quoted_name``: a name the database would fold to another.
+    return getattr(part, "quote", None) is True and _folds(part, dialect=dialect)
+
+
+def _folds(name: str, *, dialect: SqlDialect) -> bool:
+    return dialect.unquoted_identifier(str(name)) != name
 
 
 def identifier_live_name(text: str, *, quoted: bool, dialect: SqlDialect) -> str:
     """A written identifier part in SQLAlchemy's spelling: ``text`` where ``denoted_live`` reads it back as SLayer
-    reads the part, else a ``quoted_name`` of that reading."""
+    reads the part and it is no quoted plain name the database would fold; else a ``quoted_name`` of that reading."""
     reading = denoted_identifier(exp.Identifier(this=text, quoted=quoted), dialect=dialect)
-    return text if denoted_live(text, dialect=dialect) == reading else quoted_name(reading, True)
+    folded_quoted = quoted and dialect.reads_unquoted(text) and _folds(text, dialect=dialect)
+    return text if denoted_live(text, dialect=dialect) == reading and not folded_quoted else quoted_name(reading, True)
 
 
 def spelled_live_name(part: SpelledPart, *, dialect: SqlDialect) -> str:

@@ -140,7 +140,9 @@ def test_a_spelled_part_is_its_text_only_when_that_reads_back(text: str, dialect
     for part in parts:
         reading = _reading(part.text, quoted=part.quoted, dialect=sql_dialect)
         found = spelled_live_name(part, dialect=sql_dialect)
-        if denoted_live(part.text, dialect=sql_dialect) == reading:
+        folded_quoted = part.quoted and sql_dialect.reads_unquoted(part.text) and (
+            sql_dialect.unquoted_identifier(part.text) != part.text)
+        if denoted_live(part.text, dialect=sql_dialect) == reading and not folded_quoted:
             assert (str(found), _quoted(found)) == (part.text, False)
         else:
             assert (str(found), _quoted(found)) == (reading, True)
@@ -290,7 +292,14 @@ def test_snowflake_uses_a_persisted_dollar_schema_unquoted() -> None:
     assert _use_schema("app$data", database="SHOP") == "USE SCHEMA app$data"
 
 
-@pytest.mark.parametrize(("schema_name", "operand"), [("app$data", "app$data"), ("_x", '"_X"'), ('"_X"', '"_X"')])
+@pytest.mark.parametrize(("schema_name", "target"), [('"Sales"', '"Sales"'), ("Sales", "Sales"), ('"SALES"', "SALES")])
+def test_snowflake_uses_a_quoted_mixed_case_schema_exactly(schema_name: str, target: str) -> None:
+    assert _use_schema(schema_name, database="SHOP") == f"USE SCHEMA {target}"
+
+
+@pytest.mark.parametrize(("schema_name", "operand"), [
+    ("app$data", "app$data"), ("_x", '"_X"'), ('"_X"', '"_X"'), ('"Sales"', '"Sales"'), ("Sales", "Sales"),
+    ('"SALES"', "SALES")])
 def test_oracle_sets_a_persisted_schema_as_slayer_reads_it(schema_name: str, operand: str) -> None:
     ds = DatasourceConfig(name="ora", **{**FIELDS["oracle"], "schema_name": schema_name})
     statement = _session_statement(ds, prefix="ALTER SESSION SET CURRENT_SCHEMA")
