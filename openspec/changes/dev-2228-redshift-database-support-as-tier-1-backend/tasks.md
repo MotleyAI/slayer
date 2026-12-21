@@ -120,7 +120,7 @@
   matrix, secrets and wipe; `.github/actions/engine-setup`; `expensive-job-gate.yml` comment; the
   `.github/workflows/README.md` row; `full-tier.yml` / `CLAUDE.md` / `CONTRIBUTING.md` `--ignore` lists where
   applicable. Verify: 1.8 passes.
-- [ ] 7.3 With the user's go-ahead, set repo secrets `REDSHIFT_HOST`, `REDSHIFT_USER`, `REDSHIFT_PASSWORD` from
+- [x] 7.3 With the user's go-ahead, set repo secrets `REDSHIFT_HOST`, `REDSHIFT_USER`, `REDSHIFT_PASSWORD` from
   `~/.redshift/` (`gh secret set … < file`, no value in the transcript). Verify: `gh secret list` shows all three.
 - [ ] 7.4 After the first green CI runs, report the RPU-hours they used against the 50 RPU-hour/month cap.
   Verify: the figures are reported to the user.
