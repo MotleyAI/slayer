@@ -26,6 +26,7 @@ from slayer.storage.yaml_storage import YAMLStorage
 
 from tests._engine_helpers import _engine_generate
 from tests._field_builders import col, pk, to_customers
+from tests._ossie_gate import TIER1_DIALECTS, sqlglot_name
 
 
 # SQL inspection helpers — implementation-agnostic. They walk the rendered
@@ -43,7 +44,7 @@ def _outer_select_columns(sql: str, *, dialect: str = "postgres") -> list[str]:
     is also ``[a, b]`` — sqlglot models the WITH clause as a sibling of
     the top SELECT.
     """
-    parsed = sqlglot.parse_one(sql, dialect=dialect)
+    parsed = sqlglot.parse_one(sql, dialect=sqlglot_name(dialect))
     if not isinstance(parsed, exp.Select):  # pragma: no cover — defensive
         return []
     out: list[str] = []
@@ -64,7 +65,7 @@ def _all_aliases_in_sql(sql: str) -> list[str]:
 
 def _outer_order_by_references(sql: str, *, dialect: str = "postgres") -> list[str]:
     """Return identifier names referenced by the outermost ORDER BY clause."""
-    parsed = sqlglot.parse_one(sql, dialect=dialect)
+    parsed = sqlglot.parse_one(sql, dialect=sqlglot_name(dialect))
     if not isinstance(parsed, exp.Select):  # pragma: no cover
         return []
     order = parsed.args.get("order")
@@ -744,11 +745,8 @@ class TestMultiStageSourceQueries:
 
 
 # Group H — Multi-dialect smoke.
-_TIER1_DIALECTS = ["postgres", "mysql", "sqlite", "clickhouse", "duckdb"]
-
-
 class TestMultiDialectProjectionTrim:
-    @pytest.mark.parametrize("dialect", _TIER1_DIALECTS)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     async def test_repro2_column_count_matches_declaration(
         self, dialect: str, funds_dataset: SlayerDataset,
     ) -> None:

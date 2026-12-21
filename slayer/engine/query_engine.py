@@ -35,7 +35,6 @@ from slayer.core import probes
 from slayer.core.deprecation import outside_stacklevel
 from slayer.core.enums import (
     DEFAULT_AGGREGATIONS_BY_TYPE, RANKED_AGGREGATIONS, Conformance, DataType, RelationshipCardinality, ResultBinding,
-    SqlConformance,
     TimeGranularity,
 )
 from slayer.core.ossie_conformance import parse_conformance, parse_result_binding
@@ -217,6 +216,7 @@ from slayer.engine.response_meta import (
     ResponseAttributes,
     ResultColumn,
     build_response_metadata,
+    list_columns,
     result_column_types,
     returned_column_types,
     time_of_day_cells,
@@ -1153,6 +1153,8 @@ class _Prepared(BaseModel):
     time_columns: List[str] = PydanticField(default_factory=list)
     #: Each result column's planned datatype.
     column_types: Dict[str, DataType] = PydanticField(default_factory=dict)
+    #: The result columns planned as a list, each with its element type.
+    list_columns: Dict[str, Optional[DataType]] = PydanticField(default_factory=dict)
     # The persisted datasets the statement reads (drift-attribution scope).
     touched: Set[str]
     # The elements of those datasets it reads (drift attribution).
@@ -1738,7 +1740,8 @@ class SlayerQueryEngine:
         result_binding: "ResultBinding | str | None" = None,
     ) -> SlayerResponse:
         chosen = parse_conformance(conformance)
-        binding = parse_result_binding(result_binding, conformance=chosen)
+        deprecated = chosen.warnings()  # emitted before the query is read, so a refused query reports it too
+        binding = parse_result_binding(result_binding, conformance=chosen.conformance)
         if binding is not None:
             response = await execute_strict(self, query, variables=variables, dry_run=dry_run, explain=explain,
                                             data_source=data_source, cache=cache, refine=refine, binding=binding,
@@ -1746,6 +1749,8 @@ class SlayerQueryEngine:
         else:
             response = await self._execute_native(query, variables, dry_run=dry_run, explain=explain,
                                                   data_source=data_source, cache=cache, refine=refine)
+        if deprecated:
+            response = response.model_copy(update={"warnings": [*response.warnings, *deprecated]})
         # The one Python-warnings emission: after the response is built (under
         # ``-W error`` this raises) and path-independent (dry_run/explain/execute).
         _emit_python_warnings(response)
@@ -1980,6 +1985,8 @@ class SlayerQueryEngine:
             root_planned=root_planned, bundle=root_planned.stage_bundle or rendered.bundle,
             statement=statement,
         )
+        lists = list_columns(root_planned=root_planned)
+        statement = get_dialect(dialect).result_statement(statement, lists=lists)
         tables = [QueryCache._normalize_table_expr(t, dialect) for t in physical_tables(statement)]
         sql = built.model_copy(update={"statement": statement}).render(policy_scoped=self.policy is not None)
         logger.debug("Generated SQL:\n%s", sql)
@@ -1994,6 +2001,7 @@ class SlayerQueryEngine:
             expected_columns=list(expected_columns),
             time_columns=time_of_day_columns(root_planned=root_planned),
             column_types=result_column_types(root_planned=root_planned),
+            list_columns=lists,
             touched=rendered.reads,
             reads=rendered.element_reads,
             dataset=rendered.dataset,
@@ -2602,6 +2610,7 @@ class SlayerQueryEngine:
         dialect = get_dialect(prepared.dialect)
         # Pass canonical aliases so length-fitted keys are restored.
         rows = dialect.decode_result_keys(result.rows, aliases=prepared.expected_columns)
+        rows = dialect.list_cells(rows, columns=prepared.list_columns)
         decimals = [c for c, t in prepared.column_types.items() if t is DataType.DECIMAL]
         rows = dialect.decimal_cells(time_of_day_cells(rows, columns=prepared.time_columns), columns=decimals)
         return result.model_copy(update={"rows": rows})
@@ -3146,12 +3155,15 @@ class SlayerQueryEngine:
         dry_run: bool = False,
         explain: bool = False,
         data_source: Optional[str] = None,
-        conformance: "SqlConformance | str" = SqlConformance.SLAYER,
+        conformance: "Conformance | str" = Conformance.SLAYER,
+        row_cap: Optional[int] = None,
     ) -> SlayerResponse:
-        """Run SLayer SQL statement ``text`` (``conformance`` ``slayer`` or ``ossie-l2``) as the native query it
-        converts to, ``parameters`` bound to its positional placeholders; result columns follow its select list."""
+        """Run SLayer SQL statement ``text`` (``conformance`` ``slayer`` or ``ossie``) as the native query it
+        converts to, ``parameters`` bound to its positional placeholders; result columns follow its select list.
+        ``row_cap`` bounds the rows of a statement that sets no row limit of its own."""
         return await execute_slayer_sql(self, text, variables=variables, parameters=parameters, dry_run=dry_run,
-                                        explain=explain, data_source=data_source, conformance=conformance)
+                                        explain=explain, data_source=data_source, conformance=conformance,
+                                        row_cap=row_cap)
 
     def execute_slayer_sql_sync(
         self,
@@ -3162,29 +3174,30 @@ class SlayerQueryEngine:
         dry_run: bool = False,
         explain: bool = False,
         data_source: Optional[str] = None,
-        conformance: "SqlConformance | str" = SqlConformance.SLAYER,
+        conformance: "Conformance | str" = Conformance.SLAYER,
+        row_cap: Optional[int] = None,
     ) -> SlayerResponse:
         """Synchronous wrapper for execute_slayer_sql(), run through ``run_sync``."""
         return self.run_sync(self.execute_slayer_sql(
             text, variables=variables, parameters=parameters, dry_run=dry_run, explain=explain,
-            data_source=data_source, conformance=conformance,
+            data_source=data_source, conformance=conformance, row_cap=row_cap,
         ))
 
     async def describe_slayer_sql(
-        self, text: str, *, data_source: Optional[str] = None, conformance: "SqlConformance | str" = SqlConformance.SLAYER,
+        self, text: str, *, data_source: Optional[str] = None, conformance: "Conformance | str" = Conformance.SLAYER,
     ) -> List[OutputColumn]:
         """SLayer SQL statement ``text``'s result columns in order, each with its datatype and whether it is a
         measure column; reads no database."""
         return await describe_slayer_sql(self, text, data_source=data_source, conformance=conformance)
 
     def describe_slayer_sql_sync(
-        self, text: str, *, data_source: Optional[str] = None, conformance: "SqlConformance | str" = SqlConformance.SLAYER,
+        self, text: str, *, data_source: Optional[str] = None, conformance: "Conformance | str" = Conformance.SLAYER,
     ) -> List[OutputColumn]:
         """Synchronous wrapper for describe_slayer_sql(), run through ``run_sync``."""
         return self.run_sync(self.describe_slayer_sql(text, data_source=data_source, conformance=conformance))
 
     async def describe_slayer_sql_parameters(
-        self, text: str, *, data_source: Optional[str] = None, conformance: "SqlConformance | str" = SqlConformance.SLAYER,
+        self, text: str, *, data_source: Optional[str] = None, conformance: "Conformance | str" = Conformance.SLAYER,
     ) -> List[Optional[DataType]]:
         """The datatype of each positional placeholder of statement ``text`` (``None`` where it has none); reads no
         database."""

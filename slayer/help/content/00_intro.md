@@ -23,7 +23,7 @@ aggregates of joined datasets and aggregates of aggregates. The syntax is on the
 4. **Start every reference at its dataset and never write joins yourself.**
    `orders.amount`, `orders.revenue` (a saved metric), `customers.regions.name`: the
    engine routes each to the population. A bare name is an alias of the query, else a
-   model-scoped metric of a semantic model (`help:datasets`).
+   model-scoped metric of a semantic model ([help:datasets](help:datasets)).
 
 ## Deep dives
 
@@ -31,14 +31,15 @@ Read several at once with
 `inspect(reference=["help:<topic>", ...], entity_type="help")`;
 list them all with `inspect(entity_type="help")`:
 
-- `help:aggregations` — every aggregation, empty-input values, `partition_by`,
+- [help:aggregations](help:aggregations) — every aggregation, empty-input values, `partition_by`,
   `window`, nesting.
-- `help:transforms` — every transform, the time axis, ranking.
-- `help:time` — time points, `date_range` and look-back, running totals,
+- [help:transforms](help:transforms) — every transform, the time axis, ranking.
+- [help:time](help:time) — time points, `date_range` and look-back, running totals,
   granularities.
-- `help:relationships` — dotted paths, choosing the root, joined aggregates,
+- [help:relationships](help:relationships) — dotted paths, choosing the root, joined aggregates,
   anti-joins.
-- `help:queries` — query shapes, stages, raw rows, variables, debugging.
-- `help:workflow` — method, filter literals, verifying a result, error decoder.
-- `help:datasets` — authoring datasets: fields, saved metrics, semantic models and
+- [help:queries](help:queries) — query shapes, stages, raw rows, variables, debugging.
+- [help:sql](help:sql) — SLayer SQL statements as `sql`: variables, parameters, conformance.
+- [help:workflow](help:workflow) — method, filter literals, verifying a result, error decoder.
+- [help:datasets](help:datasets) — authoring datasets: fields, saved metrics, semantic models and
   model-scoped metrics, relationships, filters, query-backed datasets.

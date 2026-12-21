@@ -15,6 +15,7 @@ from slayer.api.server import create_app
 from slayer.core.deprecation import DeprecatedInputFutureWarning
 from slayer.core.models import DatasetMetric
 from slayer.core.query import SlayerQuery
+from slayer.core.warnings import SlayerStoredUpgradeNeededWarning
 from slayer.storage.base import resolve_storage
 from tests._deprecated_input_helpers import orders_engine, recorded
 from tests._dev2137_fixtures import list_engine
@@ -84,6 +85,13 @@ async def test_a_deprecated_form_converts_with_its_warning(
     elif case.kind == "deprecated_spelling":
         [w] = futures
         assert "3.0" in str(w.message)
+    elif case.kind == "stored_upgrade":
+        [w] = futures
+        assert isinstance(w.message, SlayerStoredUpgradeNeededWarning)
+        assert w.message.payload.removal == "3.0"
+    elif case.kind == "store_opening":
+        [w] = futures
+        assert "SLayer 3.0" in str(w.message)
     else:
         assert futures == []
     structured = [w for w in observed.warnings if isinstance(w, str) or _get(w, "kind") in DEPRECATIONS]

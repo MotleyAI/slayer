@@ -136,7 +136,7 @@ In Mode B, an order item of a window that omits `NULLS FIRST` and `NULLS LAST` S
 On each Tier-1 database every window function of "A window function is read in every Mode B position" over `SUM`, `COUNT`, `COUNT(*)`, `AVG`, `MIN`, `MAX`, `STDDEV`, `STDDEV_POP`, `STDDEV_SAMP`, `VARIANCE`, `VAR_POP` and `VAR_SAMP`, the ranking functions and the offset functions, with no frame or with one of Ossie's three frame forms, SHALL return the value this capability defines, whether the database has the construct or not. `COUNT(DISTINCT x)`, `MEDIAN` and `PERCENTILE_CONT` under `OVER` SHALL return that value on a database that evaluates them as window functions and SHALL otherwise fail with a typed error naming the function and the database. A frame outside Ossie's three forms SHALL return its value on a database that has it and SHALL otherwise fail with a typed error naming the frame and the database. A window with no `ORDER BY` SHALL treat every row of its partition as a peer of every other; where the database cannot run it, it SHALL fail with a typed error naming the function or frame and the database. No window SHALL reach a database as SQL it rejects.
 
 #### Scenario: The matrix
-- **WHEN** the scenarios "Each ranking function", "Each offset function", "Window aggregations" and "The three listed frames" run on Postgres, MySQL, ClickHouse, SQL Server, Trino, BigQuery and Snowflake
+- **WHEN** the scenarios "Each ranking function", "Each offset function", "Window aggregations" and "The three listed frames" run on Postgres, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto, BigQuery and Snowflake
 - **THEN** each returns the values those scenarios give
 
 #### Scenario: Value functions over RANGE frames on Snowflake
@@ -300,3 +300,19 @@ A row-level window in a query with no reference, or whose only references are to
 #### Scenario: The session policy restricts the rows before the window
 - **WHEN** a session policy restricts `orders` to `region = 'US'` and a raw-row query lists `orders.id` and `ROW_NUMBER() OVER (ORDER BY orders.id)`, and another adds the filter `orders.id > 4`
 - **THEN** the first returns orders `4`, `5` and `6` with `1`, `2` and `3`; the second returns orders `5` and `6` with `1` and `2`
+
+### Requirement: Spark runs the required windows and the windowed median and percentile
+
+On Spark every window function "Every database runs the required windows or refuses with a typed error" requires of a Tier-1 database SHALL return the value this capability defines, on Spark 3.5 and on Spark 4. `MEDIAN` and `PERCENTILE_CONT` under `OVER` SHALL return that value. `COUNT(DISTINCT x)` under `OVER` SHALL fail with a typed error naming the function and Spark, before any SQL is run. Databricks SHALL render the same SQL and the same refusal.
+
+#### Scenario: The matrix on Spark
+- **WHEN** the scenarios "Each ranking function", "Each offset function", "Window aggregations" and "The three listed frames" run on a live Spark 3.5 server and a live Spark 4 server
+- **THEN** each returns the values those scenarios give
+
+#### Scenario: A windowed median
+- **WHEN** on Spark a raw-row query lists `orders.id` and `MEDIAN(orders.amount) OVER ()`
+- **THEN** every order carries `40`
+
+#### Scenario: A windowed distinct count is refused
+- **WHEN** on Spark a raw-row query lists `COUNT(DISTINCT orders.region) OVER ()`
+- **THEN** it fails with a typed error naming the function and Spark, before any SQL is run

@@ -11,7 +11,7 @@
 Plus the two flagged semantic pins — **F1** (1:N crossing aggregates keep
 multiply-per-match) and **F4** (a host-local filter semi-joins into the scalar
 cross-dataset CTE) — as SQL-shape assertions here; their executed-value
-counterparts live in ``tests/integration/test_integration_duckdb.py``. And the
+counterparts live in ``tests/_duckdb_family_suite.py``. And the
 **RLS × isolation-CTE** cells, which exercise the validator's post-RLS
 ``allow_rls_correlation`` allowlist against the session-policy transform.
 
@@ -241,7 +241,7 @@ class TestScopeClosureInvariant:
 
 
 # --------------------------------------------------------------------------- #
-# F1 / F4 semantic pins (SQL-shape). Values pinned in test_integration_duckdb.
+# F1 / F4 semantic pins (SQL-shape). Values pinned in _duckdb_family_suite.
 # --------------------------------------------------------------------------- #
 class TestSemanticPinsSqlShape:
     async def test_f4_scalar_cross_model_agg_semi_joins_host_local_filter(self) -> None:
@@ -266,7 +266,7 @@ class TestSemanticPinsSqlShape:
         # F1: a crossing aggregate keeps multiply-per-match semantics — its
         # isolated CTE sums over the joined rows with NO EXISTS/DISTINCT dedup
         # (the structural basis of the F1 decision). Executed-value behavior is
-        # pinned in test_integration_duckdb.py::TestF1F4SemanticValues.
+        # pinned in _duckdb_family_suite.py::SemanticValueChecks.
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="sum(customers.balance)")],

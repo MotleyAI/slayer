@@ -90,10 +90,10 @@ In every Mode B position — native expressions and queries, a document's `sql` 
 
 ### Requirement: ARRAY_AGG runs where the database can hold its value
 
-`ARRAY_AGG` SHALL return SQL's value per the requirements above on DuckDB, Postgres, Trino, Presto and Snowflake. It SHALL fail at plan time, with a typed error naming `ARRAY_AGG`, the database and `collect(x)` as the list aggregate that runs there, on ClickHouse (whose lists cannot be NULL), on BigQuery (whose lists hold no NULL element and cannot be NULL) and on every database without lists: SQLite, MySQL, MariaDB, SQL Server, Oracle, Redshift, Databricks and Spark.
+`ARRAY_AGG` SHALL return SQL's value per the requirements above on DuckDB, Postgres, Trino, Presto, Snowflake, Spark and Databricks. It SHALL fail at plan time, with a typed error naming `ARRAY_AGG`, the database and `collect(x)` as the list aggregate that runs there, on ClickHouse (whose lists cannot be NULL), on BigQuery (whose lists hold no NULL element and cannot be NULL) and on every database without lists: SQLite, MySQL, MariaDB, SQL Server, Oracle and Redshift.
 
 #### Scenario: Same value on every supporting database
-- **WHEN** a query grouped by `region` measuring `ARRAY_AGG(DISTINCT status ORDER BY status)`, `ARRAY_AGG(status)` and `ARRAY_AGG(status) FILTER (WHERE amount > 45)` runs on DuckDB, Postgres, Trino, Presto and Snowflake
+- **WHEN** a query grouped by `region` measuring `ARRAY_AGG(DISTINCT status ORDER BY status)`, `ARRAY_AGG(status)` and `ARRAY_AGG(status) FILTER (WHERE amount > 45)` runs on DuckDB, Postgres, Trino, Presto, Snowflake, Spark 3.5 and Spark 4
 - **THEN** every database returns for N `['open', 'paid', NULL]`, a four-element list with one NULL, and NULL
 
 #### Scenario: Refused on ClickHouse and BigQuery
@@ -103,6 +103,14 @@ In every Mode B position — native expressions and queries, a document's `sql` 
 #### Scenario: Refused without lists
 - **WHEN** a query on a SQLite datasource measures `ARRAY_AGG(status)`
 - **THEN** it fails at plan time naming `ARRAY_AGG`, SQLite and `collect(status)`
+
+#### Scenario: Spark keeps NULL elements
+- **WHEN** a query filtered to region N measures `ARRAY_AGG(status ORDER BY placed DESC)` and `ARRAY_AGG(DISTINCT status ORDER BY status NULLS FIRST)` on Spark 3.5 and on Spark 4
+- **THEN** both return `['open', NULL, 'paid', 'paid']` and `[NULL, 'open', 'paid']`, although Spark's own `array_agg` drops NULL inputs
+
+#### Scenario: Databricks renders the Spark SQL
+- **WHEN** `ARRAY_AGG(DISTINCT status ORDER BY status)` is rendered for Databricks
+- **THEN** it renders the SQL Spark runs, with no plan-time refusal
 
 ### Requirement: A model's own array_agg is its aggregation
 
@@ -114,10 +122,10 @@ When a model defines an aggregation named `array_agg`, every `array_agg` call ov
 
 ### Requirement: Strict conformance refuses ARRAY_AGG
 
-Under `ossie-l3` (filters) and `ossie-l2` (SLayer SQL statement expressions), every `ARRAY_AGG` form — plain, `DISTINCT`, with `ORDER BY`, with `FILTER` or under `OVER` — SHALL be refused as a function `OSSIE_SQL_2026` does not define. Under the default conformance a document's portable `sql` holding `ARRAY_AGG` SHALL stay valid.
+Under `ossie` (filters) and `ossie` (SLayer SQL statement expressions), every `ARRAY_AGG` form — plain, `DISTINCT`, with `ORDER BY`, with `FILTER` or under `OVER` — SHALL be refused as a function `OSSIE_SQL_2026` does not define. Under the default conformance a document's portable `sql` holding `ARRAY_AGG` SHALL stay valid.
 
 #### Scenario: Refused under strict conformance
-- **WHEN** an `ossie-l3` query's filter, and an `ossie-l2` statement's expression, each hold `ARRAY_AGG(status)`, `ARRAY_AGG(DISTINCT status)` or `ARRAY_AGG(status ORDER BY placed)`
+- **WHEN** an `ossie` query's filter, and an `ossie` statement's expression, each hold `ARRAY_AGG(status)`, `ARRAY_AGG(DISTINCT status)` or `ARRAY_AGG(status ORDER BY placed)`
 - **THEN** each is refused, naming `ARRAY_AGG` as not an `OSSIE_SQL_2026` function
 
 #### Scenario: Valid in a document under the default conformance

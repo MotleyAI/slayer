@@ -17,7 +17,7 @@ from graphql import GraphQLString
 from graphql.language.parser import Parser
 from graphql.validation.rules.executable_definitions import ExecutableDefinitionsRule
 
-import slayer.core.format as value_format
+import slayer.core.value_codec as value_format
 import slayer.graphql.translate as translate
 from slayer.api.server import create_app
 from slayer.engine.query_engine import SlayerQueryEngine

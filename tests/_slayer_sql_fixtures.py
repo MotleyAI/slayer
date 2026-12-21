@@ -29,8 +29,8 @@ Backend = Literal["sqlite", "duckdb"]
 #: Engines live as long as their module, on one loop.
 MODULE_LOOP = pytest.mark.asyncio(loop_scope="module")
 SLAYER = "slayer"
-OSSIE_L2 = "ossie-l2"
-CONFORMANCES = (SLAYER, OSSIE_L2)
+OSSIE = "ossie"
+CONFORMANCES = (SLAYER, OSSIE)
 
 # The typed errors of ``slayer.core.errors`` the front end raises (all subclasses of BASE_ERROR).
 BASE_ERROR = "SlayerSqlError"

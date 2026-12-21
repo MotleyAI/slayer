@@ -387,9 +387,15 @@ class StoredUpgradeNeededWarning(SlayerWarning):
     document_kind: Literal["dataset", "semantic_model", "ontology", "memory", "datasource"]
     data_source: Optional[str] = None
     name: str
+    #: The version dropping this upgrade path, for a pre-2.0 form.
+    removal: Optional[str] = None
 
     def human_message(self) -> str:
         document = f"{self.data_source}.{self.name}" if self.data_source is not None else self.name
+        if self.removal is not None:
+            return (f"stored {self.document_kind.replace('_', ' ')} {document!r} is in a pre-2.0 format, upgraded in "
+                    f"memory on every load; this upgrade path is deprecated and removed in SLayer {self.removal}: "
+                    f"run `slayer storage upgrade` to store it in the current format")
         return (f"stored {self.document_kind.replace('_', ' ')} {document!r} is in an older format, upgraded in memory "
                 f"on every load; "
                 f"run `slayer storage upgrade` to store it in the current format")
@@ -522,6 +528,17 @@ class DeprecatedInputWarning(SlayerWarning):
 
     def human_message(self) -> str:
         return f"{self.old} is deprecated and will be removed in SLayer {self.removal}; use {self.new} instead"
+
+
+class IgnoredArgumentWarning(SlayerWarning):
+    """A call's ``argument`` that does not apply to it, ignored; ``reason`` says why."""
+
+    kind: Literal["ignored_argument"] = "ignored_argument"
+    argument: str
+    reason: str
+
+    def human_message(self) -> str:
+        return f"the argument {self.argument!r} was ignored: {self.reason}"
 
 
 class NameCollisionWarning(SlayerWarning):
@@ -793,6 +810,7 @@ AnySlayerWarning = Annotated[
         WholeListWarning,
         DeprecatedInputWarning,
         DeprecatedSpellingWarning,
+        IgnoredArgumentWarning,
         NameCollisionWarning,
         GraphQLNameWarning,
         BuiltinAggregationCaseWarning,

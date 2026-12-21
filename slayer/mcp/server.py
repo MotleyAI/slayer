@@ -23,12 +23,13 @@ from packaging.version import InvalidVersion, Version
 from pydantic import (
     BaseModel, ConfigDict, Discriminator, Field, Tag, TypeAdapter, ValidationError, WrapValidator,
 )
+from pydantic.json_schema import SkipJsonSchema
 from sqlalchemy.exc import DatabaseError
 
 from slayer import __version__, usage_reporting
 from slayer import otel
 from slayer.usage_reporting.payload import USAGE_KEYS
-from slayer.api.query_runner import cap_leaf, cap_rows
+from slayer.api.query_runner import cap_leaf, cap_rows, run_statement
 from slayer.core.enums import Conformance
 from slayer.demo.jaffle_shop import DemoSetupError
 from slayer.core.errors import (
@@ -49,8 +50,11 @@ from slayer.core.models import (
     dropped_keys,
     keys_without,
     checked_ai_context,
+    refuse_document_index_data,
+    refuse_document_index_input,
 )
-from slayer.core.format import encode_json, encode_text
+from slayer.core.format import encode_json, encode_text, read_parameters
+from slayer.core.ossie_conformance import NATIVE_OSSIE, STATEMENT_OSSIE, read_conformance
 from slayer.core.granularity import CustomGranularity
 from slayer.core.relationship_edges import RelationshipEdgeRef, edge_reference, resolve_relationship_refs, without_relationships
 from slayer.core.query import (
@@ -59,7 +63,9 @@ from slayer.core.query import (
 from slayer.core.recommend import render_recommendation_markdown
 from slayer.core import vocabulary
 from slayer.core.vocabulary import DATASET_KEYS, Spellings, converted_document, current_spellings, deprecated_spelling, renamed_arguments
-from slayer.core.warnings import DeprecatedInputWarning, SlayerWarning
+from slayer.core.warnings import (
+    DeprecatedInputWarning, IgnoredArgumentWarning, ResponseTruncationWarning, SlayerWarning,
+)
 from slayer.live_schema import ingestion as engine_ingestion
 from slayer.live_schema.ingestion import (
     _empty_ingest_message as _shared_empty_ingest_message,
@@ -888,15 +894,20 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
 
     @tool(title="Query data", hints=reads_db, meta=_ALWAYS_LOAD_META if always_load_query else None)
     async def query(
-        query: Annotated[QueryArgument, Field(
+        query: Annotated[QueryArgument | SkipJsonSchema[None], Field(
             description="A query object, a list of query objects (stages), or a saved query-backed dataset's name.",
-        )],
+        )] = None,
+        sql: Annotated[str | None, Field(description="A SLayer SQL statement instead of `query`: help:sql.")] = None,
         variables: Annotated[dict[str, Any] | None, Field(
             description=(
                 "Values for {placeholder}s in conditions, expressions, date_range bounds and dataset SQL; "
                 "override a stage's own variables, an outer query's variables and the saved dataset's defaults."
             ),
         )] = None,
+        parameters: Annotated[list[Any] | None, Field(
+            description='`sql` only: its $1, $2, … values: JSON scalars or {"type", "value"}.',
+        )] = None,
+        data_source: Annotated[str | None, Field(description="The datasource names resolve in.")] = None,
         refine: Annotated[QueryRefinement | None, Field(
             description="Saved-dataset-name form only: clauses merged into the saved query's final stage.",
         )] = None,
@@ -904,12 +915,13 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         dry_run: Annotated[bool, Field(description="Return the generated SQL without executing it.")] = False,
         explain: Annotated[bool, Field(description="Run the database's EXPLAIN and return the query plan.")] = False,
         format: Annotated[str, Field(description='"markdown" (default), "json" or "csv".')] = "markdown",
-        conformance: Annotated[Literal["slayer", "ossie-l3"], Field(
-            description='"slayer" (default) or "ossie-l3": accept only Ossie Layer 3 queries, refusing others with '
-                        "Ossie's error codes, and name columns by Ossie's result bindings.",
-        )] = "slayer",
+        conformance: Annotated[str, Field(
+            description='"slayer" (default) or "ossie": only Ossie queries (Layer 3 `query`, Layer 2 `sql`), with '
+                        "Ossie's error codes and result names.",
+            json_schema_extra={"enum": [c.value for c in Conformance]},
+        )] = Conformance.SLAYER.value,
         result_binding: Annotated[Literal["json", "sql"] | None, Field(
-            description='Under "ossie-l3" only: "json" (default) names each column by its alias, else its whole '
+            description='`query` under "ossie" only: "json" (default) names each column by its alias, else its whole '
                         'reference; "sql" by its alias, else the final identifier, names possibly repeating.',
         )] = None,
     ) -> str:
@@ -922,54 +934,101 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
 
         The syntax is in the descriptions of the query object's fields: metrics, filters, order, time_dimensions[].date_range, population and dimensions. Full reference: inspect(reference=["help:aggregations", "help:transforms", "help:time", "help:relationships", "help:queries"], entity_type="help").
 
-        `query` is a query object, a list of them (stages: all but the last carry a name; later stages use earlier ones as population), or a saved query-backed dataset's name (optionally with `refine`).
+        `query` is a query object, a list of them (stages: all but the last carry a name; later stages use earlier ones as population), or a saved query-backed dataset's name (optionally with `refine`). Or pass a SLayer SQL statement as `sql` instead: help:sql.
 
         First inspect the dataset and search for saved learnings. Then run the final query and check the row count, each aggregate's scope, NULLs and the sort. Without a `limit`, responses stop at 20 rows.
         """
         if dry_run:
             usage_reporting.mark_dry_run()
+        fmt = format.lower().strip()
+        if fmt not in ("json", "csv", "markdown"):
+            raise ValueError(f"Invalid format '{format}'. Must be one of: json, csv, markdown")
+        submitted = None if query is None else _submitted(query)
+        if (submitted is None) == (sql is None):
+            raise ValueError("Pass exactly one of `query` (a query object, a list of them, or a saved query-backed "
+                             "dataset's name) and `sql` (a SLayer SQL statement).")
+        choice = read_conformance(conformance, deprecated=(NATIVE_OSSIE, STATEMENT_OSSIE), statement=sql is not None)
+        notes: list[SlayerWarning] = [*choice.warnings()]
         try:
-            fmt = format.lower().strip()
-            if fmt not in ("json", "csv", "markdown"):
-                raise ValueError(f"Invalid format '{format}'. Must be one of: json, csv, markdown")
-            # Response row cap (spec: mcp/response-row-cap): with no explicit
-            # limit on the root query, push down cap+1 so truncation is
-            # detectable, then slice response-side. A run-by-name string is
-            # opaque (its stored SQL can't take a pushed-down limit) — cap
-            # response-side only.
-            strict = conformance == Conformance.OSSIE_L3.value
-            # A strict query is judged as submitted and takes no limit: its rows are capped response-side.
-            exec_query: Any
-            submitted = _submitted(query)
-            if strict:
-                exec_query, capped, cap_hint = submitted.raw, True, _CAP_HINT
+            if sql is not None:
+                result = await _run_statement(sql=sql, variables=variables, parameters=parameters,
+                                              data_source=data_source, dry_run=dry_run, explain=explain,
+                                              conformance=choice.conformance, refine=refine,
+                                              result_binding=result_binding, notes=notes)
             else:
-                exec_query, capped, cap_hint = _apply_mcp_row_cap(submitted.native())
-            usage_reporting.observe_query(submitted.raw if strict else submitted.parsed)
-            result = await engine.execute(
-                query=exec_query,
-                variables=variables,
-                dry_run=dry_run,
-                explain=explain,
-                refine=refine,
-                conformance=conformance,
-                result_binding=result_binding,
-            )
-            usage_reporting.observe_executed(result)
-            if dry_run:
-                return _format_dry_run(result=result, fmt=fmt)
-            if capped:
-                cap_rows(result, rows=_MCP_ROW_CAP, hint=cap_hint)
-            if explain:
-                output = f"SQL:\n{result.sql}\n\nQuery Plan:\n"
-                output += _format_output(result=result, fmt=fmt)
-                return output
-            output = _format_output(result=result, fmt=fmt)
-            if show_sql and result.sql:
-                output = f"SQL:\n{result.sql}\n\n{output}"
-            return output
+                assert submitted is not None
+                result = await _run_query(submitted, variables=variables, parameters=parameters,
+                                          data_source=data_source, dry_run=dry_run, explain=explain,
+                                          conformance=choice.conformance, refine=refine,
+                                          result_binding=result_binding, notes=notes)
         except _DB_FAILURES as e:
             raise _db_tool_failure(e) from e
+        except SlayerError as e:
+            deprecated = [w for w in notes if isinstance(w, DeprecatedInputWarning)]
+            if not deprecated:
+                raise
+            raise tool_error(f"{e}\n\nWarnings:\n" + "\n".join(f"  - {w.human_message()}" for w in deprecated)) from e
+        if notes:  # the truncation notice stays last
+            cuts = [w for w in result.warnings if isinstance(w, ResponseTruncationWarning)]
+            kept = [w for w in result.warnings if not isinstance(w, ResponseTruncationWarning)]
+            result = result.model_copy(update={"warnings": [*kept, *notes, *cuts]})
+        if dry_run:
+            return _format_dry_run(result=result, fmt=fmt)
+        if explain:
+            output = f"SQL:\n{result.sql}\n\nQuery Plan:\n"
+            output += _format_output(result=result, fmt=fmt)
+            return output
+        output = _format_output(result=result, fmt=fmt)
+        if show_sql and result.sql:
+            output = f"SQL:\n{result.sql}\n\n{output}"
+        return output
+
+    async def _run_statement(*, sql: str, variables: dict[str, Any] | None, parameters: list[Any] | None,
+                             data_source: str | None, dry_run: bool, explain: bool, conformance: Conformance,
+                             refine: Any, result_binding: str | None, notes: list[SlayerWarning]) -> SlayerResponse:
+        """``sql`` run through the engine, its rows capped unless it sets its own limit."""
+        values = None if parameters is None else read_parameters(parameters)
+        if refine is not None:
+            notes.append(IgnoredArgumentWarning(
+                argument="refine", reason="a refinement applies only to a saved query run by name"))
+        if result_binding is not None:
+            notes.append(IgnoredArgumentWarning(
+                argument="result_binding", reason="a result binding applies only to a native query under 'ossie'"))
+        return await run_statement(engine=engine, text=sql, variables=variables, parameters=values,
+                                   data_source=data_source, dry_run=dry_run, explain=explain, conformance=conformance,
+                                   row_cap=_MCP_ROW_CAP)
+
+    async def _run_query(submitted: _SubmittedQuery, *, variables: dict[str, Any] | None, parameters: list[Any] | None,
+                         data_source: str | None, dry_run: bool, explain: bool, conformance: Conformance,
+                         refine: Any, result_binding: str | None, notes: list[SlayerWarning]) -> SlayerResponse:
+        """A native query run through the engine; a query without a limit is capped (``mcp/response-row-cap``)."""
+        strict = conformance is Conformance.OSSIE
+        if parameters is not None:
+            notes.append(IgnoredArgumentWarning(
+                argument="parameters", reason="positional values apply only to a SLayer SQL statement (`sql`)"))
+        if refine is not None and not isinstance(submitted.raw, str):
+            notes.append(IgnoredArgumentWarning(
+                argument="refine", reason="a refinement applies only to a saved query run by name"))
+            refine = None
+        if result_binding is not None and not strict:
+            notes.append(IgnoredArgumentWarning(
+                argument="result_binding", reason="a result binding applies only under conformance 'ossie'"))
+            result_binding = None
+        # A strict query is judged as submitted and takes no limit: its rows are capped response-side. A run-by-name
+        # string is opaque too; any other query without a limit gets cap + 1 pushed down, so a cut is detected.
+        exec_query: Any
+        if strict:
+            exec_query, capped, cap_hint = submitted.raw, True, _CAP_HINT
+        else:
+            exec_query, capped, cap_hint = _apply_mcp_row_cap(submitted.native())
+        usage_reporting.observe_query(submitted.raw if strict else submitted.parsed)
+        result = await engine.execute(query=exec_query, variables=variables, dry_run=dry_run, explain=explain,
+                                      data_source=data_source, refine=refine, conformance=conformance,
+                                      result_binding=result_binding)
+        usage_reporting.observe_executed(result)
+        if capped and not dry_run:
+            cap_rows(result, rows=_MCP_ROW_CAP, hint=cap_hint)
+        return result
 
     # Dataset discovery
 
@@ -1153,6 +1212,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
                     "Use 'query' alone to create from a query, or provide table details without 'query'."
                 )
             try:
+                refuse_document_index_data({"nonportable_extensions": nonportable_extensions}, dataset=name)
                 # Accept a single SlayerQuery dict or a list of stage dicts.
                 if isinstance(query, list):
                     parsed_query = [query_list_entry(q) for q in query]
@@ -1198,7 +1258,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             semantic_model=semantic_model,
         ), **given_source}
         try:
-            dataset = SlayerDataset.model_validate(data)
+            dataset = refuse_document_index_input(SlayerDataset.model_validate(data))
         except (ValidationError, SlayerError) as exc:
             return f"Invalid dataset '{name}': {exc}"
         existed = (
@@ -2360,14 +2420,16 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
 
     @tool(title="Save memory", hints=hints(read_only=False, destructive=True, idempotent=False, open_world=False))
     async def save_memory(
-        learning: Annotated[str, Field(description="The note text; required, non-empty.")],
+        learning: Annotated[str, Field(description=(
+            "The note text; required, non-empty. Markdown links such as [amount](orders.amount), "
+            "[setup](memory:notes#setup) or [time](help:time) link entities and are stored canonical."))],
         linked_entities: Annotated[Any, Field(
             description=(
                 "A list of entity references (resolved to <datasource>.<dataset>[.<leaf>]; memory:<id> "
                 "links another memory), or a query object whose entities are extracted and which is "
-                "stored as an example query."
+                "stored as an example query. May be omitted when the learning links an entity."
             ),
-        )],
+        )] = None,
         id: Annotated[str | None, Field(  # noqa: A002 — MCP arg name
             description=(
                 'Stable memory id such as "kb.policy.42" (no : / ? # or whitespace); an existing id '

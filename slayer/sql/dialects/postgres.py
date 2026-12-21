@@ -408,7 +408,9 @@ class PostgresDialect(SqlDialect):
         read = exp.Cast(this=exact, to=exp.DataType.build("DOUBLE PRECISION"))
         return self._valid_json(value, case((exp.And(this=number, expression=fits), read)), native=native)
 
-    def build_round(self, value: Expression, digits: Expression, *, floating: bool) -> Optional[Expression]:
+    def build_round(
+        self, value: Expression, digits: Expression, *, floating: bool, integer: bool = False,
+    ) -> Optional[Expression]:
         """A DOUBLE takes the exact-tie form: its ``numeric`` cast keeps only 15 digits."""
         return self.exact_tie_round(value, digits) if floating else None
 

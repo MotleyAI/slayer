@@ -10,7 +10,8 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.expressions.core import Expression
 
-from tests._exact_decimal_fixtures import TIER1, d, emit, m, q
+from tests._exact_decimal_fixtures import TIER1_DIALECTS, d, emit, m, q
+from tests._ossie_gate import sqlglot_name
 
 _T = exp.DataType.Type
 _FLOATING = (_T.DOUBLE, _T.FLOAT)
@@ -18,7 +19,7 @@ _DECIMAL = (_T.DECIMAL, _T.BIGDECIMAL)
 
 
 def tree(sql: str, *, dialect: str) -> Expression:
-    parsed = sqlglot.parse_one(sql, dialect=dialect)
+    parsed = sqlglot.parse_one(sql, dialect=sqlglot_name(dialect))
     assert isinstance(parsed, Expression)
     return parsed
 
@@ -35,13 +36,13 @@ def literal_args(call: Expression) -> list[Any]:
     return [a.name for a in call.iter_expressions() if isinstance(a, exp.Literal)]
 
 
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 async def test_a_decimal_sum_has_no_float_cast(dialect: str) -> None:
     sql = await emit(q(metrics=[m("sum(big.amount)")]), dialect=dialect)
     assert float_casts(tree(sql, dialect=dialect)) == [], sql
 
 
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 async def test_a_declared_decimal_casts_to_precision_38_scale_9(dialect: str) -> None:
     sql = await emit(q(metrics=[m("avg(big.small)", "a", datatype="Decimal")]), dialect=dialect)
     parsed = tree(sql, dialect=dialect)
@@ -61,7 +62,7 @@ async def test_a_declared_decimal_casts_to_precision_38_scale_9(dialect: str) ->
         assert rounds, sql
 
 
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 async def test_a_fractional_literal_takes_part_exactly(dialect: str) -> None:
     sql = await emit(q(dimensions=[d("big.small * 1.5")]), dialect=dialect)
     parsed = tree(sql, dialect=dialect)
@@ -72,7 +73,7 @@ async def test_a_fractional_literal_takes_part_exactly(dialect: str) -> None:
         assert [lit for lit in parsed.find_all(exp.Literal) if lit.is_string and lit.name == "1.5"], sql
 
 
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 @pytest.mark.parametrize("function", ["round", "trunc"])
 async def test_the_rounded_quotient_divides_in_decimal(dialect: str, function: str) -> None:
     sql = await emit(q(metrics=[m(f"{function}(sum(big.small) / sum(big.qty), 2)")]), dialect=dialect)
@@ -138,13 +139,13 @@ async def test_a_quotient_digit_count_is_bounded() -> None:
     assert "-131073" in sql, sql
 
 
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 async def test_a_small_fractional_literal_is_written_positionally(dialect: str) -> None:
     sql = await emit(q(metrics=[m("sum(big.qty * 0.0000001)")]), dialect=dialect)
     assert "E-" not in sql.upper(), sql
 
 
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 async def test_a_huge_whole_number_literal_keeps_its_exponent(dialect: str) -> None:
     sql = await emit(q(dimensions=[d("big.ratio * 1E307")]), dialect=dialect)
     assert "0" * 60 not in sql, sql

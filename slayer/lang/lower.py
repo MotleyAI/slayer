@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict
 
 from slayer.core.minting import mint
 from slayer.core.deprecation import deprecated_input
-from slayer.core.enums import DataType, SqlConformance
+from slayer.core.enums import Conformance, DataType
 from slayer.core.errors import (
     GroupingSetError, MeasureTypeError, OssieL2RefusalError, SlayerSqlColumnError, SlayerSqlOptionError,
     SlayerSqlParameterError, SlayerSqlRelationError, UnsupportedSlayerSqlError,
@@ -251,7 +251,7 @@ def _body_problem(body: Any, *, strict: bool) -> None:
     select: SqlSelect = body
     if select.source is None and strict and _reads_a_name(select):
         raise UnsupportedSlayerSqlError(construct="FROM", reason="a statement without FROM reading a dataset under "
-                                                                 "ossie-l2")
+                                                                 "ossie")
     if select.source is not None:
         _source_problem(select.source, strict=strict)
     exprs = [i.expr for i in select.items if i.expr is not None] + [select.where, select.having]
@@ -332,9 +332,9 @@ class Lowering:
     """Lowers one statement; holds the stages it emits, the datasource its relations live in, the guards its scalar
     subqueries need and the deprecations it read."""
 
-    def __init__(self, resolver: CatalogResolver, *, conformance: SqlConformance, data_source: Optional[str]) -> None:
+    def __init__(self, resolver: CatalogResolver, *, conformance: Conformance, data_source: Optional[str]) -> None:
         self.resolver = resolver
-        self.strict = conformance is SqlConformance.OSSIE_L2
+        self.strict = conformance is Conformance.OSSIE
         self.prefer = data_source
         self.data_source: Optional[str] = None
         #: The first dataset the statement reads: a ``SELECT`` of constants without ``FROM`` is pinned to it.
@@ -381,7 +381,7 @@ class Lowering:
 
     # ---- the conformance -------------------------------------------------------
     def reading(self, construct: str, clause: str, reason: str, hint: Optional[str]) -> None:
-        """A form only ``slayer`` reads: refused under ``ossie-l2``."""
+        """A form only ``slayer`` reads: refused under ``ossie``."""
         if self.strict:
             raise OssieL2RefusalError(construct=construct, clause=clause, reason=reason, hint=hint)
 
@@ -395,7 +395,7 @@ class Lowering:
         return seen
 
     def layer1(self, expr: Optional[SqlExpr], clause: str) -> None:
-        """Under ``ossie-l2``, every expression is Ossie Layer 1."""
+        """Under ``ossie``, every expression is Ossie Layer 1."""
         if self.strict and expr is not None:
             problem = read_expression(expr.outer_text)
             if problem is not None:

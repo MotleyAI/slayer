@@ -11,6 +11,7 @@ from importlib.resources import files
 from pydantic import BaseModel, ConfigDict, model_validator
 
 from slayer.core.errors import SlayerError
+from slayer.core.markdown import link_targets, markdown_links, section_anchors, split_anchor
 
 HELP_PREFIX = "help:"
 HELP_KIND = "help"
@@ -38,6 +39,8 @@ _DESCRIPTIONS: dict[str, str] = {
                      "aggregates, broadcast vs associate, anti-joins.",
     "queries": "Read when one query object is not enough: query shapes, stages and their column names, raw rows, "
                "variables, debugging.",
+    "sql": "Read before passing a SLayer SQL statement as `sql`: when to prefer it, {name} variables and $N / ? "
+           "parameters, typed parameter values, conformance, DESCRIBE, the row cap.",
 }
 
 
@@ -92,6 +95,16 @@ class HelpCatalog(BaseModel):
                              f"(e.g. 'motley.x').")
         return self
 
+    @model_validator(mode="after")
+    def _links_resolve(self) -> HelpCatalog:
+        by_id = {t.id: t for t in self.topics}
+        for t in self.topics:
+            for link in markdown_links(t.body):
+                problem = _link_problem(link.value, kind=link.kind, topic=t, topics=by_id)
+                if problem is not None:
+                    raise ValueError(f"help topic '{t.id}' links '{link.destination}': {problem}.")
+        return self
+
     @property
     def ids(self) -> list[str]:
         return [t.id for t in self.topics]
@@ -124,6 +137,33 @@ class HelpCatalog(BaseModel):
     def _rendered(self, t: HelpTopic) -> HelpTopic:
         return t.model_copy(update={"description": render(t.description, self.context),
                                     "body": render(t.body, self.context)})
+
+
+def _link_problem(destination: str, *, kind: str, topic: HelpTopic, topics: Mapping[str, HelpTopic]) -> str | None:
+    """Why the link ``destination`` of ``topic`` does not resolve in ``topics``; ``None`` when it does."""
+    if kind == "external":
+        return None
+    if kind == "anchor":
+        return None if destination[1:] in section_anchors(topic.body) else "the topic has no section of that anchor"
+    target, anchor = split_anchor(destination)
+    if not target.startswith(HELP_PREFIX):
+        return "a help topic links only help topics, its own sections and external pages"
+    linked = topics.get(topic_id(target))
+    if linked is None:
+        return "no help topic of that id"
+    if anchor is not None and anchor not in section_anchors(linked.body):
+        return f"'{linked.reference}' has no section '{anchor}'"
+    return None
+
+
+def help_links(topic: HelpTopic, *, catalog: HelpCatalog) -> list[HelpTopic]:
+    """The topics ``topic`` links, in text order."""
+    out: list[HelpTopic] = []
+    for target in link_targets(topic.body):
+        linked = catalog.get(target) if target.startswith(HELP_PREFIX) else None
+        if linked is not None and linked not in out:
+            out.append(linked)
+    return out
 
 
 def _strip_order(stem: str) -> str:

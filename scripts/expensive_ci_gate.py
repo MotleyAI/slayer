@@ -7,7 +7,7 @@ Run from the repo root (stdlib only, so the gate jobs need no Poetry environment
   had the PR's OpenSpec change archived since. Other events always run.
 - ``... tiers --workflow <file> --python <v> --full-job ... --fast-job ... --py314-job ...``: which of ci.yml's tiers
   run (``full``, ``fast``, ``light``, ``fast-unit``, ``fast-integration``, ``py314``), ``recorded``, ``record-light``,
-  ``key`` and ``key-py314``. The light tier's modules come from ``DOCS_READERS`` and ``VERSION_READERS``.
+  ``key``, ``key-py314``, and ``lint``'s and ``type-check``'s own ``key-<job>`` and ``<job>-recorded``. The light tier's modules come from ``DOCS_READERS`` and ``VERSION_READERS``.
 - ``... key --tier <name> --python <v>``: ``run`` unless the checked-out tree's key is recorded, and the ``key``.
 - ``... deps [--also <path> ...]``: ``run`` if the PR changes dependencies.
 
@@ -40,6 +40,9 @@ RUNS_LOOKBACK = 30
 HTTP_TIMEOUT_S = 30
 
 FULL_TIER = "ci-full"
+LINT_TIER = "ci-lint"
+TYPE_CHECK_TIER = "ci-type-check"
+ONE_X = "origin/1.x"
 PY314 = "3.14"
 FULL_CI_LABEL = "full-ci"
 RECORD_PREFIX = "tested-tree-"
@@ -48,7 +51,7 @@ CONTRACT_TEST = "tests/test_contributing_guide.py"
 INTEGRATION_DIR = "tests/integration/"
 DB_SPECIFIC = frozenset(
     f"tests/integration/test_integration_{db}.py"
-    for db in ("mysql", "clickhouse", "sqlserver", "trino", "oracle", "presto", "spark", "ossie_gate")
+    for db in ("mysql", "mariadb", "clickhouse", "sqlserver", "trino", "oracle", "presto", "spark", "ossie_gate")
 )
 ESCALATION_SHARE = 0.25
 DURATIONS_PATH = "tests/shard_durations.json"
@@ -197,17 +200,48 @@ def decide(
 # --- the tested-tree key -------------------------------------------------------------------------------------------
 
 
-def tree_key(*, commit: str, tier: str, python: str) -> str | None:
-    """sha256 of the tier, the Python version and ``commit``'s top-level tree outside openspec/; None if unreadable."""
+def tree_key(
+    *, commit: str, tier: str, python: str, with_openspec: bool = False, extra: Sequence[str] = (),
+) -> str | None:
+    """sha256 of the tier, the Python version, ``commit``'s top-level tree (outside openspec/ unless
+    ``with_openspec``) and ``extra``; None if unreadable."""
     listing = _git("ls-tree", "--full-tree", commit)
     if listing is None:
         return None
     entries = []
     for line in listing.splitlines():
         meta, name = line.split("\t", 1)
-        if name not in KEY_EXCLUDED:
+        if with_openspec or name not in KEY_EXCLUDED:
             entries.append(f"{meta} {name}")
-    return hashlib.sha256("\n".join([tier, python, *entries]).encode()).hexdigest()
+    return hashlib.sha256("\n".join([tier, python, *entries, *extra]).encode()).hexdigest()
+
+
+def one_x_merge_bases(*revs: str) -> list[str] | None:
+    """Each rev's merge bases with ``origin/1.x``, in order; None if any has none or git fails."""
+    found = []
+    for rev in revs:
+        bases = _git("merge-base", "--all", rev, ONE_X)
+        if not bases or not bases.split():
+            return None
+        found.append(" ".join(sorted(bases.split())))
+    return found
+
+
+def lint_key(*, event_name: str, event: Json, commit: str, python: str) -> str | None:
+    """The ``ci-lint`` key: the whole tree, plus on a PR the forward-merge guard's inputs: the base's and head's merge
+    bases with 1.x and the head's tree."""
+    if event_name != "pull_request":
+        return tree_key(commit=commit, tier=LINT_TIER, python=python, with_openspec=True)
+    pr = event.get("pull_request") or {}
+    base, head = (pr.get("base") or {}).get("sha"), (pr.get("head") or {}).get("sha")
+    if not base or not head:
+        return None
+    _git("fetch", "--no-tags", "origin", f"+refs/heads/1.x:refs/remotes/{ONE_X}")
+    bases = one_x_merge_bases(base, head)
+    head_tree = (_git("rev-parse", f"{head}^{{tree}}") or "").strip()
+    if bases is None or not head_tree:
+        return None
+    return tree_key(commit=commit, tier=LINT_TIER, python=python, with_openspec=True, extra=[*bases, head_tree])
 
 
 def record_name(key: str) -> str:
@@ -693,6 +727,10 @@ def _tiers_command(argv: list[str]) -> int:
         print(f"{tiers.tier.capitalize()} set: {' '.join(tiers.unit)}")
     if tiers.tier == "light":
         print(f"Records the full-tier key after a pass: {str(tiers.record_light).lower()}")
+    key_lint = lint_key(event_name=ctx.event_name, event=ctx.event, commit=head, python=args.python)
+    key_type_check = tree_key(commit=head, tier=TYPE_CHECK_TIER, python=args.python)
+    lint_recorded, type_check_recorded = ctx.is_recorded(key_lint), ctx.is_recorded(key_type_check)
+    print(f"lint recorded: {lint_recorded}; type-check recorded: {type_check_recorded}")
     _write_outputs({
         "full": str(tiers.tier == "full").lower(),
         "fast": str(tiers.tier == "fast").lower(),
@@ -704,6 +742,10 @@ def _tiers_command(argv: list[str]) -> int:
         "record-light": str(tiers.record_light).lower(),
         "key": key or "",
         "key-py314": key_py314 or "",
+        "key-lint": key_lint or "",
+        "lint-recorded": str(lint_recorded is True).lower(),
+        "key-type-check": key_type_check or "",
+        "type-check-recorded": str(type_check_recorded is True).lower(),
     })
     return 0
 

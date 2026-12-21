@@ -11,13 +11,17 @@ workflows it describes.
   light change that passed the light tier in that run. The tree is the commit's content outside `openspec/`, so merge
   topology does not matter, only content.
 - **No work twice on one tree.** A complete pass records the tree's key, and a later run of the same tree skips
-  the tier, whether on the PR or on `main`. On `main`, `lint`, `type-check` and BigQuery skip a recorded tree too
-  ([What a push to `main` runs](#what-a-push-to-main-runs)).
+  the tier, whether on the PR or on `main`. Every job a `pull_request` workflow runs is a deciding job (`changes`,
+  `tiers`, `deps-changed`, a gate, a record job, `tree-tested`) or skips a tree whose own record proves its pass
+  ([Per-job records](#per-job-records)), so a PR push of a tree every job already passed runs only deciding jobs.
+  `tests/test_ci_workflows.py` enforces this for every `pull_request`-triggered workflow.
 
 Exceptions, all accepted:
 
 - **Fork PRs never record.** A fork's `pull_request` run executes the fork's own workflow files, so it could record
   any tree. A merged fork PR's tree runs the full tier, `lint`, `type-check` and BigQuery again on `main`.
+- **Input outside the tree.** A job reading the newest releases or upstream images skips on its record only on a PR
+  ([Per-job records](#per-job-records)); its nightly run catches the drift.
 - **Overlapping runs of one tree** (a PR merged while its own run is still going) both run the full tier.
 - **Records expire after 90 days.** A tree that old runs again.
 - **Deferred coverage during review.** After a green full run, a push that changes source runs only the fast tier,
@@ -32,29 +36,30 @@ Exceptions, all accepted:
 
 | Workflow | Triggers | Jobs | Gating |
 | --- | --- | --- | --- |
-| `ci.yml` | every PR push; a label added to a PR; push to `main` | `lint`, `type-check`, `tiers`, `full-tier` (3.11), `full-tier-py314`, `fast-tier`, `record-tested-tree`, `record-tested-tree-py314`, `tree-tested`, `bigquery-gate`, `bigquery-example` | `tiers` picks none, light, fast or full ([Tier rules](#tier-rules)); `fast-tier` runs the fast or the light tier; 3.14 only on dependency-changing PRs at a full-tier point; `tree-tested` is the [merge gate](#merge-gate); `lint`, `type-check` and `bigquery-gate` behind the [push guard](#what-a-push-to-main-runs); BigQuery behind `expensive-job-gate.yml` |
+| `ci.yml` | every PR push; a label added to a PR; push to `main` | `lint`, `type-check`, `tiers`, `full-tier` (3.11), `full-tier-py314`, `fast-tier`, `record-tested-tree`, `record-tested-tree-py314`, `record-lint`, `record-type-check`, `tree-tested`, `bigquery-gate`, `bigquery-tested-tree`, `bigquery-example`, `record-bigquery` | `tiers` picks none, light, fast or full ([Tier rules](#tier-rules)); `fast-tier` runs the fast or the light tier; 3.14 only on dependency-changing PRs at a full-tier point; `tree-tested` is the [merge gate](#merge-gate); `lint` and `type-check` skip a tree with their own record; `bigquery-gate` behind the [push guard](#what-a-push-to-main-runs); BigQuery behind `expensive-job-gate.yml` and, on a PR, its key (tier `bigquery-example`) |
 | `full-tier.yml` | `workflow_call` (input `python-version`) | `unit-tests` (4 duration-balanced shards), `integration-tests` (in-process engines) | the caller decides |
 | `tested-tree-gate.yml` | `workflow_call` (inputs `tier`, `python-version`) | `gate` | outputs `run` ('false' only on a live record of the key) and `key` |
 | `expensive-job-gate.yml` | `workflow_call` (inputs `workflow`, `jobs`) | `gate` | billed jobs on a PR: run when the PR opened, a job never finished, last failed, or the PR's own change was archived since |
-| `nightly.yml` | nightly; by hand; every PR push | `changes`, the `nightly`-marker groups (`upgrade-corpus`, `hang-watchdog`, `release-gate`, `sqlite-twins`), `sqlglot-latest`, `py314-gate`, `full-tier-py314`, `record-tested-tree-py314` | a group, and `sqlglot-latest` (the AGG-shape tests on the newest sqlglot, unbounded by `pyproject.toml`), runs on PRs only when they touch its paths; the 3.14 full tier nightly and by hand, skipped when `main`'s tree already passed it |
+| `nightly.yml` | nightly; by hand; every PR push | `changes`, the `nightly`-marker groups (`upgrade-corpus`, `hang-watchdog`, `release-gate`, `sqlite-twins`), `sqlglot-latest`, each with `<group>-gate` and `record-<group>`, `py314-gate`, `full-tier-py314`, `record-tested-tree-py314` | a group, and `sqlglot-latest` (the AGG-shape tests on the newest sqlglot, unbounded by `pyproject.toml`), runs on PRs only when they touch its paths and its key (tier `nightly-<group>`) is unrecorded; on schedule and by hand the four groups skip a recorded tree, `sqlglot-latest` always runs; the 3.14 full tier nightly and by hand, skipped when `main`'s tree already passed it |
 | `integration-mysql.yml` | PR and push to `main` (path-gated); by hand | `tested-tree`, `pytest`, `record-tested-tree` | key gate, tier = the file name |
 | `integration-clickhouse.yml` | PR and push to `main` (path-gated); by hand | `tested-tree`, `pytest`, `record-tested-tree` | key gate, tier = the file name |
 | `integration-sqlserver.yml` | PR and push to `main` (path-gated); by hand | `tested-tree`, `pytest`, `record-tested-tree` | key gate, tier = the file name |
 | `integration-trino.yml` | PR and push to `main` (path-gated); by hand | `tested-tree`, `pytest`, `record-tested-tree` | key gate, tier = the file name |
 | `pg-facade-e2e.yml` | PR and push to `main` (path-gated) | `tested-tree`, `metabase-e2e`, `record-tested-tree` | key gate, tier = the file name |
 | `superset-e2e.yml` | PR and push to `main` (path-gated: the wire, `lang`, the SLayer SQL grammar, the BI corpora) | `tested-tree`, `superset-e2e`, `record-tested-tree` | key gate, tier = the file name |
-| `integration-snowflake.yml` | PR and push to `main` (Snowflake paths); nightly; by hand | `snowflake-gate`, `snowflake-integration` | `expensive-job-gate.yml`; its push and nightly runs are deliberate, no key |
+| `integration-snowflake.yml` | PR and push to `main` (Snowflake paths); nightly; by hand | `snowflake-gate`, `tested-tree`, `snowflake-integration`, `record-tested-tree` | `expensive-job-gate.yml`, and on a PR its key (tier = the file name); its push and nightly runs are deliberate and never read the key |
 | `integration-athena.yml` | by hand | `athena-gate`, `athena-integration` | `expensive-job-gate.yml` |
 | `integration-databricks.yml` | by hand | `databricks-gate`, `databricks-integration` | `expensive-job-gate.yml` |
-| `integration-motherduck.yml` | nightly; by hand (also on the branch of a PR that touches the MotherDuck route) | `motherduck-gate`, `motherduck-integration` | `expensive-job-gate.yml`; skips without the `SLAYER_MOTHERDUCK_TOKEN` secret |
+| `integration-motherduck.yml` | nightly; by hand | `motherduck-integration` | none; fails without the `SLAYER_MOTHERDUCK_TOKEN` secret |
+| `integration-mariadb.yml` | nightly; by hand | `pytest` | none |
 | `integration-oracle.yml` | nightly; by hand | `pytest` | none |
 | `integration-presto.yml` | nightly; by hand | `pytest` | none |
-| `integration-spark.yml` | nightly; by hand | `pytest` | none |
-| `examples.yml` | PR (path-gated); nightly; by hand | `verify-example` | none: its nightly run also catches upstream-image drift, which a tree key cannot see |
-| `latest-deps.yml` | PR (dependency paths); nightly; by hand | `deps-changed`, `unit-test-latest-deps` (its 3.11 / shard-1 leg then reruns the grammar tests with pyparsing at its `pyproject.toml` floor) | the gate script's dependency rule (`deps`) |
-| `graphql-core.yml` | PR and push to `main` (path-gated to the GraphQL code, its tests and the dependencies); by hand | `graphql-core` | none: one job runs `tests/gql` and the GraphQL usage tests on the newest graphql-core 3.2, then on the newest 3.3, because the lock installs only one of the two release lines `pyproject.toml` allows |
+| `integration-spark.yml` | nightly; by hand | `pytest` (one job per server version: Spark 3.5 and the newest Spark 4) | none; an unreachable server, Docker or driver fails the run |
+| `examples.yml` | PR (path-gated); nightly; by hand | `tested-tree`, `verify-example`, `record-tested-tree` | key gate on a PR only, tier = the file name: its nightly run also catches upstream-image drift, which a tree key cannot see |
+| `latest-deps.yml` | PR (dependency paths); nightly; by hand | `deps-changed`, `tested-tree`, `unit-test-latest-deps` (its 3.11 / shard-1 leg then reruns the grammar tests with pyparsing at its `pyproject.toml` floor), `record-tested-tree` | the gate script's dependency rule (`deps`), and key gate on a PR only, tier = the file name |
+| `graphql-core.yml` | PR and push to `main` (path-gated to the GraphQL code, its tests and the dependencies); by hand | `tested-tree`, `graphql-core`, `record-tested-tree` | key gate on a PR only, tier = the file name: one job runs `tests/gql` and the GraphQL usage tests on the newest graphql-core 3.2, then on the newest 3.3, because the lock installs only one of the two release lines `pyproject.toml` allows |
 | `slayer-sql-harvest.yml` | nightly; by hand | `harvest` (4 shards) | none: report-only, every unit test's queries round-tripped through SLayer SQL, failures in each shard's JUnit artifact |
-| `ossie-compliance.yml` | nightly; by hand (both on the vendored corpus) | `in-process` (the gate's suites, by name), `server`, `all-engines` | none |
+| `ossie-compliance.yml` | nightly; by hand (both on the vendored corpus) | `in-process` (the gate's suites, by name), `server` (every server engine, MotherDuck included), `all-engines` | none |
 | `ossie-schema-drift.yml` | weekly; by hand | `drift` | none: compares the corpus with upstream's newest release tag; red means re-vendor at it |
 | `usage-reporting-retention.yml` | weekly; by hand | `retention` | none |
 | `notify-docs.yml` | release published; by hand | `notify` | none |
@@ -66,15 +71,36 @@ Exceptions, all accepted:
 Branch protection requires a PR to be up to date, so a merge normally lands the tree that already passed on the PR.
 `ci.yml`'s push run asks `tiers` whether the tree is recorded:
 
-- **Recorded** → only `tiers` and `tree-tested` run.
+- **Recorded** → only `tiers` and `tree-tested` run, and `lint` / `type-check` unless their own records exist.
 - **Unrecorded** → the full tier, `lint`, `type-check` and BigQuery run, as on a PR.
 
 A tree lands unrecorded by a direct push, by a PR merged while out of date (both admin-only, since `enforce_admins` is
 off), or from a fork PR, which never records.
 
-The push guard on `lint`, `type-check` and `bigquery-gate` (`bigquery-example` needs the gate, so it skips with it):
+The push guard on `bigquery-gate` (`bigquery-example` needs the gate, so it skips with it):
 `!cancelled() && (github.event_name == 'pull_request' || needs.tiers.outputs.recorded != 'true')`. It fails open:
 when `tiers` fails, `recorded` is empty and the jobs run.
+
+## Per-job records
+
+A skip is sound only when a record of that job's own pass, keyed on exactly the inputs it reads, backs it. Each job
+below records its key after it passed on a branch of this repository, and skips a tree with a live record:
+
+- **`type-check`**: tier `ci-type-check`, the usual key. **`lint`**: tier `ci-lint`, the whole tree including
+  `openspec/` (`la-arch-check` maps the spec groups), and on a PR also the PR base's and head's merge bases with
+  `origin/1.x`, the forward-merge spec guard's inputs; when those cannot be computed the key is empty and `lint` runs.
+  `tiers` computes both and outputs `key-lint`, `lint-recorded`, `key-type-check` and `type-check-recorded`; a failed
+  lookup is `'false'`. Both skip on a PR as on a push. A tree recorded only as `ci-full` runs them once more.
+- **The nightly groups**: tier `nightly-<group>`, through `tested-tree-gate.yml`, gated only when the group would run.
+- **`examples.yml`, `graphql-core.yml`, `latest-deps.yml`, the Snowflake PR run**: tier = the file name;
+  **BigQuery**: tier `bigquery-example`. The billed jobs check their key beside `expensive-job-gate.yml`.
+- **The outside-input rule.** A job whose result depends on input outside the tree (the newest releases, upstream
+  images: `sqlglot-latest`, `examples.yml`, `graphql-core.yml`, `latest-deps.yml`) skips on its record only on a PR;
+  its scheduled, by-hand and push runs always run. The billed push and nightly runs never read their keys either. Jobs
+  that read only the tree, such as the four `nightly`-marker groups, skip on any trigger.
+- **Conditions.** A gated job checks `needs.<gate>.result == 'success' && needs.<gate>.outputs.run == 'true'` (a
+  skipped gate has empty outputs). A record job requires `!cancelled()`, every needed job's `success` (a matrix's
+  aggregate result, so one failed leg records nothing), a non-empty key and the same-repository guard.
 
 ## Tier rules
 
@@ -138,8 +164,8 @@ never runs Python 3.14. The `fast-tier` job runs it as it runs the fast set. Bot
   check as passed. It is a required check on `main`, set in branch protection (not in the repo), together with
   "Require branches to be up to date": a PR merges only the exact tree that passed, and after `main` moves it must
   merge `main` again, whose run is full while the PR carries `full-ci`.
-- **`lint`**, the other required check, needs `tiers` for the push guard. On a PR the guard is false only when the
-  run is cancelled, so `lint` never skips there.
+- **`lint`**, the other required check, skips only a tree whose `ci-lint` record proves it passed; a skipped
+  required check passes, and the record backs it.
 - **The `full-ci` label** makes every later run of the PR full until it is removed. Add it once review has converged:
   the run it starts gives the final full pass, and `tree-tested` goes green.
 - **Key-gated DB workflows** set `SLAYER_REQUIRE_LIVE_ENV=1`, which turns their suites' environment skips (Docker
@@ -182,8 +208,8 @@ Revisit it only if the root conftest stops importing `slayer` at load time and t
   workflows exactly as GitHub does.
 - **`nightly.yml`'s path gates name files.** Moving or renaming a file one of them watches (e.g. `full-tier.yml`
   for `hang-watchdog`) needs the gate updated.
-- **A skipped required check passes.** A required job must run and fail; never guard one with an `if` that can skip
-  it on a PR.
+- **A skipped required check passes.** A required check may skip only on a tree whose own record proves its pass;
+  never guard one with any other `if` that can skip it on a PR.
 - **Venv caches are saved from `main` only**, and a recorded merge runs no job that saves one. After a lock change,
   PR jobs miss the cache (about 25 s each) until the next scheduled run on `main` saves it; the `-E bigquery` venv
   only when an unrecorded tree runs BigQuery.

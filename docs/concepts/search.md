@@ -238,7 +238,8 @@ full-text channel, and in the embedding channel when one is configured
 (topic vectors are cached per machine, never in the store; see
 [Search configuration](../configuration/search.md#help-embeddings-cache)).
 A help hit has `kind="help"`, `id="help:<topic>"` and the topic's
-one-line `description`; under `compact=False` its `text` is the body.
+one-line `description`; under `compact=False` its `text` is its best
+section's text (see [Sections](#sections)).
 Help topics belong to no datasource, so a `datasource` filter excludes
 them, with a warning when `kinds` names `help`. With `kinds` unset, a
 topic named in `entities` (`entities=["help:time"]`) returns the
@@ -424,12 +425,27 @@ class SearchHit(BaseModel):
     matched_entities: List[str]   # channel-1 overlap (memory hits only;
                                   # stale tags filtered)
     query: Optional[SlayerQuery]  # set on query-bearing memory hits
+    section: Optional[str]        # memory / help hits: best section,
+                                  # "<id>#<anchor>"; None without an anchor
+    heading_trail: List[str]      # headings above and including it
 
 class SearchResponse(BaseModel):
     results: List[SearchHit]
     resolved_input_entities: List[str]   # echo of the resolver output
     warnings: List[str]
 ```
+
+### Sections
+
+Memories and help topics are split into sections at their headings.
+The full-text and embedding channels score each section on its own (its
+heading trail, its text up to the next heading, and a memory's
+description) and rank the memory or help topic by its best section, so a
+long memory is returned once, carrying the section that matched:
+`section` is `memory:<id>#<anchor>` (or `help:<topic>#<anchor>`) and,
+under `compact=False`, `text` is that section's text. A text without
+headings is searched whole. `inspect` reads one section by its
+reference.
 
 ### Lenient input validation
 

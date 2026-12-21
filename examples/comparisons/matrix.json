@@ -3662,8 +3662,8 @@
    "cells": {
     "slayer": {
      "verdict": "yes",
-     "text": "MCP (stdio, Streamable HTTP), REST, GraphQL, CLI and Python; SLayer SQL over the Postgres wire protocol, Flight SQL and Python.",
-     "caveat": "Native queries are schema-validated JSON; MCP, REST and the CLI don't take SLayer SQL yet."
+     "text": "MCP (stdio, Streamable HTTP), REST, GraphQL, CLI and Python; the Postgres wire protocol and Flight SQL.",
+     "caveat": "Every surface but GraphQL takes a schema-validated JSON query or a SLayer SQL statement."
     },
     "malloy": {
      "verdict": "yes",
@@ -4714,7 +4714,7 @@
     "slayer": {
      "verdict": "yes",
      "how": "<code>SELECT customers.regions.name, SUM(amount), AGG(aov) FROM orders GROUP BY ALL</code>",
-     "caveat": "SLayer SQL (Ossie Layer 2), run from Python here (verified); the Postgres-wire SQL API and Flight SQL serve it too, MCP, REST and the CLI not yet."
+     "caveat": "SLayer SQL (Ossie Layer 2) on MCP, REST, the CLI, Python, the Postgres-wire SQL API and Flight SQL; run from Python here (verified)."
     },
     "malloy": {
      "verdict": "no",

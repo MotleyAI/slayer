@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 
 from slayer.core.deprecation import deprecated_input
 from slayer.core.document_text import parse_document_text
+from slayer.core.markdown import markdown_sections, split_anchor
 from slayer.core.errors import (
     AmbiguousDatasetError, EntityResolutionError, OssieDocumentInvalidError, UnreadableDocumentError,
 )
@@ -57,6 +58,8 @@ from slayer.search.render import (
     compact_description_from_learning,
     render_field_text,
     render_datasource_pair,
+    help_section_documents,
+    section_entities,
 )
 from slayer.search.retriever import RetrievalResult, Retriever
 from slayer.search.retrievers import (
@@ -118,15 +121,39 @@ def kinds_in_force(kinds: Sequence[str] | None, *, warnings: list[str]) -> froze
     return frozenset(out)
 
 
-def _help_hit(*, topic: HelpTopic, score: float, compact: bool) -> SearchHit:
-    return SearchHit(kind=HELP_KIND, id=topic.reference, score=score, text="" if compact else topic.body,
-                     description=topic.description)
+class _SectionHit(BaseModel):
+    """What a memory or help hit carries of its best section."""
+
+    section: str | None = None
+    heading_trail: list[str] = Field(default_factory=list)
+    text: str | None = None
+
+
+def _section_hit(text: str, *, reference: str | None) -> _SectionHit:
+    """The section ``reference`` (``<owner>`` or ``<owner>#<anchor>``) of ``text``; nothing for a text without
+    headings or an unknown section."""
+    sections = markdown_sections(text)
+    if reference is None or all(s.anchor is None for s in sections):
+        return _SectionHit()
+    anchor = split_anchor(reference)[1]
+    found = next((s for s in sections if s.anchor == anchor), None)
+    if found is None:
+        return _SectionHit()
+    return _SectionHit(section=reference if anchor is not None else None, heading_trail=found.heading_trail,
+                       text=found.text)
+
+
+def _help_hit(*, topic: HelpTopic, score: float, compact: bool, section: str | None = None) -> SearchHit:
+    best = _section_hit(topic.body, reference=section)
+    text = best.text if best.text is not None else topic.body
+    return SearchHit(kind=HELP_KIND, id=topic.reference, score=score, text="" if compact else text,
+                     description=topic.description, section=best.section, heading_trail=best.heading_trail)
 
 
 def _help_pairs(catalog: HelpCatalog) -> list[RenderedEntity]:
-    """The catalog's topics as corpus documents: description and body searched together."""
-    return [RenderedEntity(canonical_id=t.reference, kind=HELP_KIND, text=f"{t.description}\n\n{t.body}",
-                           description=t.description) for t in catalog.topics]
+    """The catalog's topics as corpus documents, one per section."""
+    return [pair for t in catalog.topics
+            for pair in section_entities(help_section_documents(t), kind=HELP_KIND, description=t.description)]
 
 
 # --- Hit & response models ---
@@ -164,6 +191,10 @@ class SearchHit(BaseModel):
     instructions: str | None = None
     matched_entities: list[str] = Field(default_factory=list)
     query: SlayerQuery | None = None
+    #: A memory or help hit's best section, ``<id>#<anchor>``; ``None`` when that section has no anchor.
+    section: str | None = None
+    #: The headings above and including the hit's best section.
+    heading_trail: list[str] = Field(default_factory=list)
 
 
 # --- Named-entity lookup results ---
@@ -231,16 +262,16 @@ def _dedup(items: list[str]) -> list[str]:
 
 
 def _filter_memories_by_datasource(
-    *, memories: list[Memory], datasource: str | None,
+    *, memories: list[Memory], datasource: str | None, live: set[str],
 ) -> list[Memory]:
-    """Keep memories with an entity rooted at ``datasource``; ``None`` is a no-op."""
+    """Keep memories with a ``live`` entity rooted at ``datasource``; ``None`` is a no-op."""
     if datasource is None:
         return memories
     return [
         m for m in memories
         if any(
-            canonical_id_rooted_at(canonical_id=e, datasource=datasource)
-            for e in m.entities
+            e in live and canonical_id_rooted_at(canonical_id=e, datasource=datasource)
+            for e in m.effective_entities
         )
     ]
 
@@ -273,16 +304,18 @@ def _build_memory_hit(
     canonical_input_entities: list[str],
     valid_canonicals: set | None = None,
     compact: bool = True,
+    section: str | None = None,
 ) -> SearchHit:
-    """Build a memory SearchHit.
+    """Build a memory SearchHit carrying its best ``section``.
 
     ``matched_entities`` uses only live canonicals plus the implicit ``memory:<self_id>`` ref.
     Compact mode falls back to the learning's first paragraph for ``description`` and leaves ``text`` empty.
     """
     if valid_canonicals is not None:
-        live_entities = [e for e in mem.entities if e in valid_canonicals]
+        live_entities = [e for e in mem.effective_entities if e in valid_canonicals]
     else:
-        live_entities = list(mem.entities)
+        live_entities = list(mem.effective_entities)
+    best = _section_hit(mem.learning, reference=section)
     self_ref = f"{_MEMORY_PREFIX}{memory_id}"
     if self_ref not in live_entities:
         live_entities.append(self_ref)
@@ -297,7 +330,7 @@ def _build_memory_hit(
         text = ""
     else:
         description = mem.description
-        text = text_by_id.get(memory_id) or mem.learning
+        text = best.text if best.text is not None else (text_by_id.get(memory_id) or mem.learning)
     return SearchHit(
         kind="memory",
         id=memory_id,
@@ -306,6 +339,8 @@ def _build_memory_hit(
         description=description,
         matched_entities=matched,
         query=mem.query,
+        section=best.section,
+        heading_trail=best.heading_trail,
     )
 
 
@@ -338,6 +373,13 @@ def _resolve_entity_hit(
     return found
 
 
+def _help_key_hit(key: str, *, score: float, kinds: frozenset[str], catalog: HelpCatalog, compact: bool,
+                  section: str | None) -> SearchHit | None:
+    """The help hit of fused key ``key``; ``None`` when ``help`` is not among the ``kinds`` or the topic is gone."""
+    topic = catalog.get(key) if HELP_KIND in kinds else None
+    return _help_hit(topic=topic, score=score, compact=compact, section=section) if topic is not None else None
+
+
 def _build_hit_from_fused_key(
     *,
     key: str,
@@ -352,11 +394,12 @@ def _build_hit_from_fused_key(
     kinds: frozenset[str],
     catalog: HelpCatalog,
     compact: bool = True,
+    section_by_id: dict[str, str] | None = None,
 ) -> SearchHit | None:
     """Build one SearchHit from a fused key, or ``None`` when ``kinds`` or the cypher_filter allowlist exclude it."""
+    section = (section_by_id or {}).get(key)
     if key.startswith(HELP_PREFIX):
-        topic = catalog.get(key) if HELP_KIND in kinds else None
-        return _help_hit(topic=topic, score=score, compact=compact) if topic is not None else None
+        return _help_key_hit(key, score=score, kinds=kinds, catalog=catalog, compact=compact, section=section)
     if candidate_ids is not None and key not in candidate_ids:
         return None
     if key.startswith(_MEMORY_PREFIX):
@@ -372,6 +415,7 @@ def _build_hit_from_fused_key(
             canonical_input_entities=canonical_input_entities,
             valid_canonicals=valid_canonicals,
             compact=compact,
+            section=section,
         )
     resolved = _resolve_entity_hit(
         canonical=key,
@@ -416,6 +460,7 @@ def _fuse_all_hits(
     valid_canonicals: set | None = None,
     candidate_ids: frozenset[str] | None = None,
     compact: bool = True,
+    section_by_id: dict[str, str] | None = None,
 ) -> list[SearchHit]:
     """RRF-fuse ``rankings`` (memories as ``memory:<id>``) into one flat list; equal scores keep the order of
     ``rankings``.
@@ -440,6 +485,7 @@ def _fuse_all_hits(
             kinds=kinds,
             catalog=catalog,
             compact=compact,
+            section_by_id=section_by_id,
         )
         if hit is not None:
             results.append(hit)
@@ -457,6 +503,15 @@ def _merge_text_by_id_in_declaration_order(
         for mem_id, text in result.text_by_id.items():
             if mem_id not in merged and text:
                 merged[mem_id] = text
+    return merged
+
+
+def _merge_sections_in_declaration_order(results: list[RetrievalResult]) -> dict[str, str]:
+    """Merge ``section_by_id``; the first retriever, in declaration order, to give a section wins."""
+    merged: dict[str, str] = {}
+    for result in results:
+        for key, section in result.section_by_id.items():
+            merged.setdefault(key, section)
     return merged
 
 
@@ -817,10 +872,11 @@ class SearchService:
             )
 
         # Datasource filter precedes cypher narrowing so each dropped ref gets the right warning.
+        live = await self._live_canonical_set(datasource=datasource, failures=failures)
         all_memories: list[Memory] = (
             _filter_memories_by_datasource(
                 memories=await self._storage.list_memories(entities=None, failures=failures),
-                datasource=datasource,
+                datasource=datasource, live=live,
             )
         )
         warnings = _dedup(
@@ -833,9 +889,7 @@ class SearchService:
         if candidate_ids is not None:
             all_memories = [m for m in all_memories if f"{_MEMORY_PREFIX}{m.id}" in candidate_ids]
 
-        valid_canonicals = await self._valid_canonical_set(
-            all_memories=all_memories, datasource=datasource, failures=failures,
-        )
+        valid_canonicals = live | _collect_memory_canonicals(all_memories)
         valid_canonicals.update(t.reference for t in catalog.topics)
 
         corpus: Corpus | None = None
@@ -927,6 +981,7 @@ class SearchService:
             valid_canonicals=valid_canonicals,
             candidate_ids=candidate_ids,
             compact=compact,
+            section_by_id=_merge_sections_in_declaration_order(results),
         )
 
         # Named memory refs get stale-query warnings even when the cap dropped their hit.
@@ -1253,9 +1308,10 @@ class SearchService:
             "no entities, query, or question supplied; returning "
             "newest memories by recency."
         )
+        live = await self._live_canonical_set(datasource=datasource, failures=failures)
         recency_memories = _filter_memories_by_datasource(
             memories=await self._storage.list_memories(entities=None, failures=failures),
-            datasource=datasource,
+            datasource=datasource, live=live,
         )
         had_candidates_pre_filter = bool(recency_memories)
         if candidate_ids is not None:
@@ -1277,9 +1333,7 @@ class SearchService:
                 "empty-input recency fallback; no results."
             )
         recency_memories.sort(key=lambda m: m.created_at, reverse=True)
-        valid_canonicals = await self._valid_canonical_set(
-            all_memories=recency_memories, datasource=datasource, failures=failures,
-        )
+        valid_canonicals = live | _collect_memory_canonicals(recency_memories)
         hits: list[SearchHit] = []
         for m in recency_memories:
             if len(hits) >= max_results:
@@ -1307,14 +1361,10 @@ class SearchService:
             warnings=warnings,
         )
 
-    async def _valid_canonical_set(
-        self,
-        *,
-        all_memories: list[Memory],
-        datasource: str | None,
-        failures: DocumentLoadFailures,
-    ) -> set:
-        canonicals: set = set()
+    async def _live_canonical_set(self, *, datasource: str | None, failures: DocumentLoadFailures) -> set[str]:
+        """The canonical ids of the live datasources, datasets and their members, and documents (scoped to
+        ``datasource`` when given)."""
+        canonicals: set[str] = set()
         canonicals.update(
             await self._collect_datasource_canonicals(datasource=datasource)
         )
@@ -1323,7 +1373,6 @@ class SearchService:
                 datasource=datasource, failures=failures,
             )
         )
-        canonicals.update(_collect_memory_canonicals(all_memories))
         canonicals.update(pair.canonical_id for pair in await self._document_pairs(datasource))
         return canonicals
 
@@ -1342,8 +1391,12 @@ class SearchService:
             entity_reference(ds, name) for ds, name in await self._storage._list_all_dataset_identities()
             if datasource is None or ds == datasource
         }
-        for dataset in failures.skip(await self._storage.load_datasets(data_source=datasource)):
+        datasets = failures.skip(await self._storage.load_datasets(data_source=datasource))
+        for ds_name in await self._collect_datasource_canonicals(datasource=datasource):
+            datasets.extend(await self._storage.builtin_datasets(ds_name))
+        for dataset in datasets:
             ds, name = dataset.data_source, dataset.name
+            out.add(entity_reference(ds, name))
             for field in dataset.fields:
                 out.add(entity_reference(ds, name, field.name))
             for metric in dataset.metrics:
