@@ -134,22 +134,22 @@ class TestFillFromValues:
         resp = await engine.execute([stage, main])
         assert cells(resp, by=["region"]) == {"N": 100 / 23, "S": 50 / 23}
 
-    async def test_a_filled_cell_takes_the_empty_value(self, engine) -> None:
+    async def test_a_filled_cell_takes_the_empty_value(self, engine, request: pytest.FixtureRequest) -> None:
         def over(inner: str) -> str:
             return inner.replace("KEYS", f"partition_by=plus({FILL_CUSTOMERS})")
-        got = await by_months(
-            engine,
+        metrics = [
             over("avg(sum(orders.amount, KEYS))"),
             over("avg(count(orders.*, KEYS))"),
             over("avg(count_distinct(orders.id, KEYS))"),
             over("avg(total(orders.amount, KEYS))"),
             over("avg(avg(orders.amount, KEYS))"),
-            over("count(collect(orders.amount, KEYS))"),
-        )
-        assert got == {
-            "2025-01": (75.0, 2 / 3, 2 / 3, 75.0, 75.0, 3.0),
-            "2025-02": (70.0, 1 / 3, 1 / 3, 70.0, 70.0, 3.0),
-        }
+        ]
+        want = {"2025-01": (75.0, 2 / 3, 2 / 3, 75.0, 75.0), "2025-02": (70.0, 1 / 3, 1 / 3, 70.0, 70.0)}
+        # SQLite has no native lists, so no collect().
+        if request.node.callspec.params["engine"] == "duckdb":
+            metrics.append(over("count(collect(orders.amount, KEYS))"))
+            want = {month: (*values, 3.0) for month, values in want.items()}
+        assert await by_months(engine, *metrics) == want
 
     async def test_a_fill_never_adds_a_query_row(self, engine) -> None:
         assert set(await by_regions(engine, ZERO_FILLED)) == {"N", "S"}

@@ -14,7 +14,7 @@
 ## 3. Relative grains
 
 - [x] 3.1 Binding keeps the relative node; one top-down grain-typing pass in `bind_inputs` after the query grain settles and before `default_nested_grains` / `settle_ranked_grains` resolves it against the context grain (design decisions 1, 3, 11, 18, 19, 24); verify 1.1
-- [ ] 3.2 Typed refusals in the checker (`elaborate_env`): listed/nested/empty relative forms, top-level dimension position, row-level windows; verify 1.1
+- [x] 3.2 Typed refusals: listed/nested/empty relative forms and row-level windows where they are bound (`slayer/engine/relative_grains.py`; `binding` may not import the checker), top-level dimension position and misplaced or incomparable fills in the checker (`elaborate_env`); verify 1.1
 - [x] 3.3 Saved metrics: stored verbatim; save-time binding of every relative key against the dataset; verify 1.1's save-time scenario
 
 ## 4. Finer inner buckets and fills
@@ -34,4 +34,4 @@
 - [x] 6.1 Apply the approved arc42 edits (design decision 10) verbatim to `architecture/semantics.arc42.md`; verify `la-arch-check` and `npx -y likec4@1.47.0 validate architecture`
 - [x] 6.2 Docs: `docs/concepts/expressions.md` (partition_by, re-aggregation, rank family, `OVER`), `docs/concepts/time.md` (time spine: filled inner levels and their bounds), help topics `slayer/memories/help_content/03_aggregations.md` and `04_transforms.md`, the `partition_by` wording in `slayer/core/query.py` field descriptions; verify `tests/test_doc_examples.py`
 - [x] 6.3 If any name, spelling or semantics of `plus` / `except` / `fill` changes from the plan, message the DEV-2721 session (`egor-dev-2721-slayer-sql-per-and-nested-75`), which lowers `PER` / `WITH FILL` / `PARTITION BY EXCLUDING` to these forms; verify by the sent message or "no change"
-- [ ] 6.4 Lint (`poetry run ruff check slayer/ tests/`), type check (`poetry run basedpyright`, no new errors vs the baseline) and the local test scope pass
+- [x] 6.4 Lint (`poetry run ruff check slayer/ tests/`), type check (`poetry run basedpyright`, no new errors vs the baseline) and the local test scope pass
