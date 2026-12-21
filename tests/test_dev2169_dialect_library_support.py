@@ -25,7 +25,6 @@ from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.sql.dialects import (
     _ALL_DIALECTS,
     _DS_TYPE_ONLY_DIALECTS,
-    OracleDialect,
     PostgresDialect,
     SqlDialect,
     dialect_for_ds_type,
@@ -44,7 +43,7 @@ from tests._tier2_connect import minimal_fields
 LIBRARY = LIBRARY_FUNCTIONS | {"try_cast"}
 REGEX = frozenset({"regexp_like", "regexp_extract", "regexp_replace"})
 TIER2_SET = frozenset({"like", "ilike", "trim", "ltrim", "rtrim", "replace", "instr", "strpos", "greatest", "least"})
-TIER2 = ("oracle",)
+TIER2: tuple[str, ...] = ()
 #: One grammar: Spark translates the whole library, Databricks all of it but the clock.
 SPARK_FAMILY = ("spark", "databricks")
 PRESTO = ("presto", "athena")
@@ -59,7 +58,7 @@ EXPECTED: dict[str, frozenset[str]] = {
 #: Types that generate another type's SQL: they stay only in the coverage checks.
 SHARED_SQL = ("athena", "motherduck")
 DS_TYPES = (*TIER1_DIALECTS, *TIER2, *(t for t in (*SPARK_FAMILY, *PRESTO) if t not in TIER1_DIALECTS), "motherduck")
-NO_LIST = ("sqlite", "mysql", "mariadb", "tsql", *TIER2)
+NO_LIST = ("sqlite", "mysql", "mariadb", "tsql", "oracle", *TIER2)
 NATIVE_LIST = ("postgres", "duckdb", "clickhouse", "trino", "snowflake", "bigquery", "redshift", *PRESTO, *SPARK_FAMILY)
 ENGINE_TYPES = tuple(t for t in DS_TYPES if t not in SHARED_SQL)
 #: Every coercion position runs here; the Tier-2 dialects run one.
@@ -263,7 +262,7 @@ REFUSED = [(c, t) for t in ENGINE_TYPES for c in cases_on(t) if not supported(t,
 
 
 def test_the_engine_matrix_runs_every_approved_pair() -> None:
-    assert set(ALL_POSITIONS) | {"databricks", "oracle", "presto", *SHARED_SQL} == set(DS_TYPES)
+    assert set(ALL_POSITIONS) | {"databricks", "presto", *SHARED_SQL} == set(DS_TYPES)
     pairs = [(c.case_id, t) for t, cases in TRANSLATED.items() for c in cases] + [(c.case_id, t) for c, t in REFUSED]
     assert sorted(pairs) == sorted((c.case_id, t) for t in ENGINE_TYPES for c in cases_on(t))
     assert len(COERCION_CASES) == 13
@@ -403,7 +402,7 @@ def _args(name: str) -> list[Expression]:
     return [_COL, exp.Literal.number(2), exp.Literal.number(3)][:SCALAR_SPECS[name].min_args]
 
 
-_UNSUPPORTED = [SqlDialect(), OracleDialect()]
+_UNSUPPORTED = [SqlDialect()]
 
 
 @pytest.mark.parametrize("dialect", _UNSUPPORTED, ids=lambda d: type(d).__name__)
@@ -576,7 +575,7 @@ async def test_list_construct_emits(ds_type: str) -> None:
 
 def test_list_refusals_cover_the_approved_pairs() -> None:
     assert len(LIST_CASES) == 12
-    assert {t for t in NO_LIST if t in ALL_LIST_REFUSALS} == {"sqlite", "mysql", "mariadb", "tsql"}
+    assert {t for t in NO_LIST if t in ALL_LIST_REFUSALS} == {"sqlite", "mysql", "mariadb", "tsql", "oracle"}
 
 
 @pytest.mark.parametrize("ds_type", TIER2)

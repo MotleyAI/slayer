@@ -29,6 +29,7 @@ from slayer.core.keys import (
 from slayer.core.refs import key_display
 from slayer.core.regex_pattern import RegexPattern, RegexReplacement
 from slayer.core.errors import TimeZoneError, WindowFunctionError
+from slayer.sql.dialects._conditions import in_condition_position, is_predicate, predicate_number
 from slayer.sql.dialects._windows_zones import WINDOWS_ZONES
 from slayer.sql.dialects.base import (
     AngleFn,
@@ -224,32 +225,9 @@ def _days_since_monday(expr: Expression) -> Expression:
     )
 
 
-def _is_predicate(node: Expr) -> bool:
-    """A predicate node; ``LIKE`` under its ``ESCAPE`` clause is part of that predicate."""
-    if isinstance(node.parent, exp.Escape) and node.arg_key == "this":
-        return False
-    return isinstance(node, (exp.Predicate, exp.Connector, exp.Not, exp.Escape))
-
-
-def _in_condition_position(node: Expr) -> bool:
-    """WHERE / HAVING / JOIN ON / CASE WHEN condition, or an operand of a connective."""
-    child, parent = node, node.parent
-    while isinstance(parent, exp.Paren):
-        child, parent = parent, parent.parent
-    if isinstance(parent, (exp.Where, exp.Having, exp.Connector, exp.Not)):
-        return True
-    if isinstance(parent, exp.Join):
-        return child.arg_key == "on"
-    return isinstance(parent, exp.If) and child.arg_key == "this"
-
-
 def _bit_value(predicate: Expr) -> Expression:
     """``CAST(CASE WHEN p THEN 1 WHEN NOT p THEN 0 END AS BIT)`` — NULL when ``p`` is unknown."""
-    case = exp.Case(ifs=[
-        exp.If(this=predicate, true=exp.Literal.number(1)),
-        exp.If(this=exp.Not(this=exp.Paren(this=predicate.copy())), true=exp.Literal.number(0)),
-    ])
-    return exp.Cast(this=case, to=exp.DataType.build("BIT", dialect="tsql"))
+    return exp.Cast(this=predicate_number(predicate), to=exp.DataType.build("BIT", dialect="tsql"))
 
 
 def _windowed(function: type[exp.PercentileCont] | type[exp.PercentileDisc]) -> PercentileColumns:
@@ -848,9 +826,9 @@ class TsqlDialect(DottedAliasManglingMixin, SqlDialect):
         is a window function only; GROUP BY keys read a column."""
         statement = split_percentile_selects(statement.copy(), columns=_percentile_columns)
         for node in reversed(list(statement.dfs())):
-            if _in_condition_position(node):
+            if in_condition_position(node):
                 continue
-            if _is_predicate(node):
+            if is_predicate(node):
                 node.replace(_bit_value(node.copy()))
             elif isinstance(node, exp.Boolean):  # sqlglot spells it ``(1 = 1)`` under a CAST
                 node.replace(exp.Literal.number(1 if node.this else 0))

@@ -318,6 +318,8 @@ def _datasource(tmp: Path, dialect: str = "duckdb") -> DatasourceConfig:
         return DatasourceConfig(name=DS, type=dialect, connection_name="dry_run")
     if dialect in ("presto", "spark"):
         return DatasourceConfig(name=DS, type=dialect, host="h", username="u")
+    if dialect == "oracle":
+        return DatasourceConfig(name=DS, type=dialect, host="h", username="u", password="p", service_name="s")
     if dialect != "duckdb":
         return DatasourceConfig(name=DS, type=dialect, **minimal_fields(dialect))
     return DatasourceConfig(name=DS, type="duckdb", database=str(tmp / "corpus.duckdb"))

@@ -317,7 +317,7 @@ current time too.
 | `Date`, and `DateTime` marked `civil` | Not converted. |
 
 A query without `time_zone` converts nothing. Every [Tier 1 database](../database-support.md) converts, and so does
-Athena. Databricks and Oracle refuse a query that needs a conversion.
+Athena. Databricks refuses a query that needs a conversion.
 
 ## Worth knowing
 

@@ -37,7 +37,7 @@ CONSTRUCTS: dict[str, str] = {
     "conditional": "coalesce(shifts.ends_at, TIME '23:59:59')",
 }
 #: Tier-2 databases that render a ``TIME`` cast today, and those that refuse it.
-TIER2_CASTS = ("oracle",)
+TIER2_CASTS: tuple[str, ...] = ()
 TIER2_NO_CAST = ("databricks",)
 TIER2 = (*TIER2_CASTS, *TIER2_NO_CAST)
 #: Every database that holds a time of day.

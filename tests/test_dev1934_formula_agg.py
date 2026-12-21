@@ -137,6 +137,7 @@ _CAST = {
     "postgres": "DOUBLEPRECISION", "sqlite": "REAL", "duckdb": "DOUBLE", "mysql": "DOUBLE", "mariadb": "DOUBLE",
     "clickhouse": "Nullable(Float64)", "tsql": "FLOAT", "trino": "DOUBLE", "presto": "DOUBLE", "snowflake": "DOUBLE", "bigquery": "FLOAT64",
     "redshift": "DOUBLEPRECISION",
+    "oracle": "BINARY_DOUBLE",
     "spark": "DOUBLE",
 }
 

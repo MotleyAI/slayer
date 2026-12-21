@@ -1,4 +1,4 @@
-"""Tier-2 connection test helpers: what a driver's ``connect`` receives (nothing is sent), test certificates, CA files."""
+"""Typed-field connection test helpers: what a driver's ``connect`` receives (nothing is sent), test certificates, CA files."""
 
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ FIELDS: dict[str, dict[str, Any]] = {
                      database="dev", username="u", password="p"),
 }
 
-#: The fewest fields each Tier-2 type saves with: no namespace, so generated SQL is what a bare type gives.
+#: The fewest fields each typed-field type saves with: no namespace, so generated SQL is what a bare type gives.
 _MINIMUM: dict[str, tuple[str, ...]] = {
     "databricks": ("host", "http_path", "password"),
     "oracle": ("host", "username", "password", "service_name"),

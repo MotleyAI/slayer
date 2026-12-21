@@ -100,12 +100,22 @@ def _skip_in_autocommit(dialect: SqlDialect, end: Any) -> Any:
     return _end
 
 
+def _skip_without_transaction(dialect: SqlDialect, end: Any) -> Any:
+    def _end(dbapi_connection: Any) -> None:
+        if dialect.transaction_open(dbapi_connection):
+            end(dbapi_connection)
+    return _end
+
+
 def _install(engine: sa.Engine, *, dialect: SqlDialect) -> None:
-    """Install the after-idle ping, and the dialect's own autocommit transaction ends."""
+    """Install the after-idle ping, the dialect's own autocommit transaction ends, and no rollback of a connection
+    that holds no transaction (one round trip saved per statement)."""
+    sa_dialect: Any = engine.dialect
     if dialect.transaction_mode == "dialect_autocommit":
-        sa_dialect: Any = engine.dialect
         sa_dialect.do_rollback = _skip_in_autocommit(dialect, sa_dialect.do_rollback)
         sa_dialect.do_commit = _skip_in_autocommit(dialect, sa_dialect.do_commit)
+    else:
+        sa_dialect.do_rollback = _skip_without_transaction(dialect, sa_dialect.do_rollback)
     if isinstance(engine.pool, StaticPool):
         return
 

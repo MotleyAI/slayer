@@ -168,12 +168,15 @@ timeout cannot be applied and the database is not best-effort, the statement
 SHALL fail with the database's error rather than run unbounded.
 
 A `motherduck` datasource's server accepts a timeout statement and does not
-enforce it. There the client SHALL send no timeout statement and SHALL itself
+enforce it, and an `oracle` datasource's server has no statement timeout a
+session can set. On both the client SHALL send no timeout statement and SHALL itself
 cancel the statement at the server when the timeout elapses. The call SHALL then
 fail with a SLayer client error that names the datasource and the timeout, SHALL
 NOT be retried, and SHALL leave its connection usable for the next statement. A
 cancel the server does not acknowledge within the datasource's connect limit
-SHALL fail the call with the same error and discard the connection. A statement
+SHALL fail the call with the same error and discard the connection; an Oracle
+server before 21c acknowledges no cancel, so there every timed-out statement
+discards its connection. A statement
 that ends before its timeout SHALL NOT be cancelled, and no later statement on
 that connection SHALL be cancelled on its account. A statement whose caller
 stopped waiting SHALL still be cancelled when its timeout elapses.
@@ -328,6 +331,18 @@ stopped waiting SHALL still be cancelled when its timeout elapses.
 #### Scenario: The MotherDuck type probe is timed and guarded
 - **WHEN** the column-type probe runs on a `motherduck` datasource
 - **THEN** it runs inside a read-only transaction under a 60-second client-side timeout
+
+#### Scenario: Oracle timeout is enforced by the client
+- **WHEN** a statement that runs longer than 1 second runs with a 1-second timeout on an `oracle`
+  datasource on 21c and on 23ai, through the synchronous and the asynchronous path
+- **THEN** the server receives no timeout statement, the statement is cancelled at the server after
+  about 1 second, the call fails with a SLayer client error naming the datasource and the 1-second
+  timeout, and the next query on that connection returns its rows
+
+#### Scenario: Oracle 18c discards a timed-out connection
+- **WHEN** the same statement runs with a 1-second timeout on an `oracle` datasource on 18c
+- **THEN** the call fails with the same error within the connect limit of its timeout, that connection
+  serves no further statement, and the next query on that datasource returns its rows
 
 ### Requirement: A skipped timeout is reported
 Whenever a query runs without the statement timeout its caller asked for, the

@@ -1,6 +1,7 @@
 name: Integration - Oracle
 
-# Per-dialect CI for Oracle — the container smoke tests on Oracle 23ai and 21c. Runs nightly on main, and by hand.
+# Per-dialect CI for Oracle: the Tier-1 live suite on Oracle 18c XE, 21c XE and 23ai Free, one job per release.
+# Runs nightly on main, and by hand; never per pull request.
 
 permissions:
   contents: read
@@ -18,6 +19,17 @@ concurrency:
 jobs:
   pytest:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - gvenzl/oracle-xe:18-slim-faststart
+          - gvenzl/oracle-xe:21-slim
+          - gvenzl/oracle-free:23-slim-faststart
+    env:
+      SLAYER_ORACLE_IMAGE: ${{ matrix.image }}
+      # An environment skip (Docker unreachable, the container never ready) fails the job instead.
+      SLAYER_REQUIRE_LIVE_ENV: "1"
     steps:
       - uses: actions/checkout@v4
 
@@ -29,7 +41,7 @@ jobs:
         run: poetry run python -c "import testcontainers.oracle, oracledb"
 
       - name: Run Oracle integration tests
-        timeout-minutes: 30
+        timeout-minutes: 75
         run: |
           poetry run pytest tests/integration/test_integration_oracle.py \
-            -v -m integration --timeout=600
+            -v -m integration --timeout=900

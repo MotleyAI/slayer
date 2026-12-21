@@ -30,6 +30,8 @@ SEQUENCE = {
     "bigquery": r"GENERATE_ARRAY\s*\(",
     # GENERATE_SERIES runs only on the leader node: a recursive CTE.
     "redshift": r"^(?![\s\S]*\bGENERATE_SERIES\b)[\s\S]*\bWITH\s+RECURSIVE\b",
+    # Oracle has no WITH RECURSIVE: a row generator or a recursive CTE without the keyword.
+    "oracle": r"^(?![\s\S]*\bWITH\s+RECURSIVE\b)[\s\S]*(\bCONNECT\s+BY\s+LEVEL\b|\b\w+\s*\(\s*\w+\s*\)\s+AS\s*\(\s*SELECT\b)",
     "spark": r"EXPLODE\s*\(\s*SEQUENCE\s*\(",
 }
 
