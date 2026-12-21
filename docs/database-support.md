@@ -370,15 +370,23 @@ short form.
 
 ### Redshift
 
-- A `SUPER` column that holds only arrays ingests as a list field. Any other `SUPER` column is JSON, which
-  `json_value` and the JSON operators read. Re-ingest checks each `SUPER` column again.
-- `json_value` cannot read JSON stored as text. Store it as `SUPER`.
+- A `SUPER` column that holds only arrays, and NULLs, ingests as a list field, its item type read from the data. Any
+  other `SUPER` column is JSON, which `json_value` and the JSON operators read. Ingestion reads each `SUPER` column
+  with one query.
+- Re-ingest checks each `SUPER` column again. A JSON column whose values are now all arrays becomes a list field. A
+  list field never becomes JSON.
+- `json_value` and the JSON operators cannot read JSON stored as text: the query fails before it runs. Store it as
+  `SUPER`.
 - Redshift folds a `SUPER` key to lower case, so a `json_value` path key with an upper-case letter, such as
   `$.orderId`, fails. A top-level JSON `null` reads as NULL.
-- A list built by `collect` or `array_agg` holds at most 16,000,000 bytes. A larger one fails, and is never cut short.
-- Reading the items of a list computed from a row's columns fails. List functions over it work.
-- Redshift reports primary and foreign keys without enforcing them, so ingestion finds relationships.
-- With `enable_case_sensitive_identifier` off, the default, a query whose result names differ only in case fails.
+- A list that SLayer builds, by `collect`, `array_agg` or a list's distinct items, holds at most 16,000,000 bytes. A
+  larger one fails, and is never cut short. Dates and timestamps in it read back as dates and timestamps.
+- Redshift reads the items only of a stored list. Reading the items of a list computed from a row's columns fails
+  before the query runs, naming Redshift. List functions over it work.
+- Redshift reports primary, unique and foreign keys without enforcing them. Ingestion finds relationships from them,
+  and treats no key as enforced.
+- With `enable_case_sensitive_identifier` off, the default, Redshift lower-cases result names. SLayer returns them as
+  your query wrote them, and fails a query whose result names differ only in case.
 - [Datasources](configuration/datasources.md#typed-field-connections) shows how to connect.
 
 ### Oracle
