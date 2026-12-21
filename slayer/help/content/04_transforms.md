@@ -22,7 +22,9 @@ work in metrics, filters and order, and nest in either order
 ## Time axis
 
 Every transform except the rank family (`rank`, `dense_rank`, `percent_rank`, `ntile`)
-needs a time dimension. With several, set `main_time_dimension`. Time-ordered
+needs a time dimension. With several, set `main_time_dimension`. Over an inner level
+with a finer bucket (`max(change(sum(x, partition_by=plus(date_trunc('day', ...)))))`) it
+steps along that bucket, with or without a time dimension. Time-ordered
 transforms run separately for every combination of the other dimensions: grouped by
 store, `cumsum` gives one running total per store and `change` never compares one
 store with another.

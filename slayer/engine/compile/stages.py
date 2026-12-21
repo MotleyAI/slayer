@@ -95,6 +95,7 @@ from slayer.core.time_bounds import is_frame_bound, strip_frame_bounds
 from slayer.core.window_duration import parse_window_duration
 from slayer.core.scope import DatasetScope, PassThrough, StageField, StageSchema, host_dataset_name
 from slayer.engine.elaborate_env import (
+    misplaced_fill_key_error,
     check_keyless_window_anchor,
     check_reaggregation_in_one_group,
     consumer_roots,
@@ -197,7 +198,6 @@ from slayer.ir.prebound import (
     walk_key_path,
 )
 from slayer.engine.compile import row_supply as row_supply_rule
-from slayer.engine.relative_grains import misplaced_fill_key_error
 from slayer.engine.compile.regroup import (
     AttachTable,
     ProducerRegistry,

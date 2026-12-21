@@ -76,7 +76,7 @@ async def by_regions(engine: SlayerQueryEngine, *metrics: str, **extra: Any) -> 
     return cells(resp, by=["region"], n=len(metrics))
 
 
-async def refused(engine: SlayerQueryEngine, q: SlayerQuery | list[SlayerQuery],
+async def refused(engine: SlayerQueryEngine, q: SlayerQuery | list[SlayerQuery | dict],
                   error: type[BaseException] = QueryTypeError) -> BaseException:
     """The typed error ``q`` fails with before any SQL runs."""
     with pytest.raises(error) as err:

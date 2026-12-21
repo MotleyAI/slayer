@@ -148,16 +148,17 @@ def plan_spine(
 
 def filled_spine_buckets(prebound: PreboundQuery, *, spine: FieldKey) -> List[TimeTruncKey]:
     """The spine buckets partitioning an aggregation inside another: filled inner levels (semantics Axiom 15)."""
-    out: List[TimeTruncKey] = []
-    for root in (dm.bound.value_key for dm in prebound.declared_metrics[prebound.n_dims + prebound.n_time_dimensions:]):
-        for outer in walk_value_keys(root):
-            if not (isinstance(outer, AggregateKey) and is_attached_source(outer.source)):
-                continue
-            for inner in walk_value_keys(outer.source):
-                if isinstance(inner, AggregateKey):
-                    out.extend(k for k in inner.partition_keys or () if isinstance(k, TimeTruncKey)
-                               and k.source == spine and k not in (outer.partition_keys or ()) and k not in out)
-    return out
+    roots = [dm.bound.value_key for dm in prebound.declared_metrics[prebound.n_dims + prebound.n_time_dimensions:]]
+    reaggregations = [k for r in roots for k in walk_value_keys(r)
+                      if isinstance(k, AggregateKey) and is_attached_source(k.source)]
+    found = (b for outer in reaggregations for inner in walk_value_keys(outer.source) if isinstance(inner, AggregateKey)
+             for b in _spine_members(inner, spine=spine, outer=outer))
+    return list(dict.fromkeys(found))
+
+
+def _spine_members(inner: AggregateKey, *, spine: FieldKey, outer: AggregateKey) -> List[TimeTruncKey]:
+    return [k for k in inner.partition_keys or () if isinstance(k, TimeTruncKey) and k.source == spine
+            and k not in (outer.partition_keys or ())]
 
 
 def spine_upper_bound(factor: SpineFactor, *, spine: FieldKey) -> BoundFilter:

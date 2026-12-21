@@ -134,7 +134,9 @@ class TestContextGrain:
             return engine.execute({"metrics": [metric], "time_dimensions": [MONTH_TD]})
         rel = [c for c in (await unaliased(PLUS_CUSTOMER)).columns if c != OD]
         absolute = [c for c in (await unaliased(ABS_CUSTOMER)).columns if c != OD]
-        assert len(rel) == 1 and "plus" in rel[0] and rel != absolute
+        assert len(rel) == 1
+        assert "plus" in rel[0]
+        assert rel != absolute
 
     async def test_except_is_the_query_grain_minus_the_key(self, engine) -> None:
         resp = await engine.execute(query(EXCEPT_DATE, dimensions=[R], time_dimensions=[MONTH_TD]))
@@ -268,7 +270,8 @@ class TestPositions:
         err = await refused(engine, query(f"avg(sum(orders.amount, partition_by={value}))", dimensions=[R]))
         assert not isinstance(err, UnknownFunctionError)
         text = str(err)
-        assert ("plus" in text or "except" in text) and "partition_by" in text, text
+        assert "plus" in text or "except" in text, text
+        assert "partition_by" in text, text
 
     async def test_a_relative_grain_in_top_level_dimension_position_is_refused(self, engine) -> None:
         def dim(field: str):
@@ -332,12 +335,14 @@ class TestWindows:
     async def test_a_relative_form_inside_a_longer_partition_list_is_refused(self, engine) -> None:
         rel = RUNNING.format(a="orders.amount", d=OD).replace(f"except({OD})", f"{R}, except({OD})")
         err = await refused(engine, query(rel, dimensions=[R], time_dimensions=[MONTH_TD]))
-        assert not isinstance(err, UnknownFunctionError) and "except" in str(err)
+        assert not isinstance(err, UnknownFunctionError)
+        assert "except" in str(err)
 
     async def test_a_row_level_window_in_a_query_refuses_a_relative_partition(self, engine) -> None:
         rn = {"field": "ROW_NUMBER() OVER (PARTITION BY except(orders.id) ORDER BY orders.order_date)", "alias": "rn"}
         err = await refused(engine, query("count(orders.*)", dimensions=[rn]))
-        assert not isinstance(err, UnknownFunctionError) and "except" in str(err)
+        assert not isinstance(err, UnknownFunctionError)
+        assert "except" in str(err)
 
 
 async def test_a_dataset_field_with_a_row_level_window_refuses_a_relative_partition(private) -> None:
@@ -408,7 +413,8 @@ class TestRankFamily:
         twin = await refused(stores, ranked("stores.city"))
         rel = await refused(stores, ranked("except(stores.region)"))
         assert type(rel) is type(twin)
-        assert "city" in str(rel) and first_line(rel) == first_line(twin)
+        assert "city" in str(rel)
+        assert first_line(rel) == first_line(twin)
 
     async def test_time_ordered_transforms_keep_refusing_partition_by(self, engine) -> None:
         err = await refused(engine, query("cumsum(sum(orders.amount), partition_by=except(customers.region))",

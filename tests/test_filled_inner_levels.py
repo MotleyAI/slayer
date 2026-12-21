@@ -173,6 +173,10 @@ class TestFillFromValues:
         week = f"avg(coalesce(sum(orders.amount, partition_by=plus(fill(date_trunc('week', {OD}), calendar.date))), 0))"
         assert await by_regions(engine, week, filters=[JAN_ORDERS, JAN_CALENDAR]) == {"N": 20.0, "S": 10.0}
 
+    async def test_a_coarser_bucket_of_a_filled_column_is_derived_never_crossed(self, engine) -> None:
+        days = f"avg(coalesce(sum(orders.amount, partition_by=plus(fill({DAY}, calendar.date))), 0))"
+        assert await by_months(engine, days) == {"2025-01": 150 / 31, "2025-02": 70 / 28}
+
     async def test_a_filter_on_the_fill_dataset_restricts_the_fill_set(self, engine) -> None:
         got = await by_months(engine, ZERO_FILLED, filters=["customers.region != 'E'"])
         assert got == {"2025-01": 75.0, "2025-02": 35.0}
@@ -190,7 +194,8 @@ class TestFillFromValues:
         bad = "avg(sum(orders.amount, partition_by=plus(fill(orders.customer_id, calendar.date))))"
         err = await refused(engine, query(bad, time_dimensions=[MONTH_TD]))
         text = str(err).lower()
-        assert DataType.INTEGER.value.lower() in text and DataType.DATE.value.lower() in text, text
+        assert DataType.INTEGER.value.lower() in text, text
+        assert DataType.DATE.value.lower() in text, text
 
     @pytest.mark.parametrize("position", ["measure", "dimension"])
     async def test_a_fill_outside_an_inner_level_is_refused(self, engine, position: str) -> None:

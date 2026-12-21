@@ -4887,6 +4887,7 @@ class SQLGenerator:
         tuples kept, each value cast to its member's type (semantics Axiom 15); ``union``'s own cells kept too."""
         filled: Dict[str, Expression] = {}
         sources: List[Expression] = []
+        slots = {key_names[sid]: slot_of(name) for name, sid in names.items() if sid in key_names}
         for i, fill in enumerate(fills):
             ctes, body = self._render_producer_split(producer=fill.cells, bundle=fill.cells.stage_bundle or bundle)
             hoisted.extend(ctes)
@@ -4894,9 +4895,17 @@ class SQLGenerator:
             column = key_names[names[fill.column]]
             value = relation_column(body.expressions[0].alias_or_name, relation=alias)
             slot = slot_of(fill.column)
-            # A bucket member reads its values as its own bucket: one spelling of each instant (typed equality).
+            # A bucket member reads its values as its own bucket: one spelling of each instant (typed equality); a
+            # coarser bucket of its column is derived from it, never crossed.
             if isinstance(slot.key, TimeTruncKey):
-                value = self._build_date_trunc(col_expr=value, key=slot.key)
+                member = slot.key
+                for c in columns:
+                    other = slots[c].key
+                    if (c != column and c not in filled and isinstance(other, TimeTruncKey)
+                            and other.source == member.source and nests_into(member.granularity, other.granularity)):
+                        filled[c] = _wrap_cast_for_type(dialect=self._dialect, expr=self._build_date_trunc(
+                            col_expr=value, key=other), dt=self._dialect.declared_cast_type(slots[c].type))
+                value = self._build_date_trunc(col_expr=value, key=member)
             filled[column] = _wrap_cast_for_type(
                 dialect=self._dialect, expr=value, dt=self._dialect.declared_cast_type(slot.type))
             sources.append(exp.Subquery(this=body, alias=exp.TableAlias(this=exp.to_identifier(alias))))
