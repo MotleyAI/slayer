@@ -1,14 +1,14 @@
 ## 1. Base
 
-- [ ] 1.1 Before writing tests, merge DEV-2722's branch (`egor/dev-2722-grain-relative-aggregates-filled-inner-levels`, `git merge -m "Merge branch 'egor/dev-2722-…' …"`, never rebase) and read its OpenSpec change; verify `plus(…)`, `except(…)` and `fill(…)` are spelled and mean what design.md Context says. If they differ, stop and present the plan diff before going on.
-- [ ] 1.2 Merge `origin/main` and re-run `openspec validate dev-2721-slayer-sql-per-and-nested-aggregates-qualify --strict`; verify green.
+- [x] 1.1 Before writing tests, merge DEV-2722's branch (`egor/dev-2722-grain-relative-aggregates-filled-inner-levels`, `git merge -m "Merge branch 'egor/dev-2722-…' …"`, never rebase) and read its OpenSpec change; verify `plus(…)`, `except(…)` and `fill(…)` are spelled and mean what design.md Context says. If they differ, stop and present the plan diff before going on.
+- [x] 1.2 Merge `origin/main` and re-run `openspec validate dev-2721-slayer-sql-per-and-nested-aggregates-qualify --strict`; verify green.
 
 ## 2. Tests (pr-tests stage)
 
-- [ ] 2.1 Write one failing test per scenario of every delta spec (`lang/measures`, `lang/extensions`, `lang/statements`, `lang/conformance`, `lang/query-results`, `lang/relations`, `lang/printer`, `queries/joined-relations`) on the in-process engines; the `customers` list fixture (tags `[a, b]`, `[b, b, NULL]`, `[]`, `NULL`) and the shop model's one-to-many `orders` relationship are added to the SLayer SQL fixtures. Verify each fails for the stated reason.
-- [ ] 2.2 Cover Codex's gaps: grouping sets with windows, `HAVING`, `QUALIFY` and limits; `PER` keys absent from a grouping set; `WITH FILL FROM` with duplicates, NULL-only, empty, ordered and limited sources; `AVG(AGG(…))`, `SUM(metric)`, `METRIC(…)` over nested aggregates and aggregates over CTE-carried measures; `QUALIFY` alias collisions with `DISTINCT`, `ORDER BY` and window predicates; the `unnest` operand saved, stored, loaded and refused at save time.
+- [x] 2.1 Write one failing test per scenario of every delta spec (`lang/measures`, `lang/extensions`, `lang/statements`, `lang/conformance`, `lang/query-results`, `lang/relations`, `lang/printer`, `queries/joined-relations`) on the in-process engines; the `customers` list fixture (tags `[a, b]`, `[b, b, NULL]`, `[]`, `NULL`) and the shop model's one-to-many `orders` relationship are added to the SLayer SQL fixtures. Verify each fails for the stated reason.
+- [x] 2.2 Cover Codex's gaps: grouping sets with windows, `HAVING`, `QUALIFY` and limits; `PER` keys absent from a grouping set; `WITH FILL FROM` with duplicates, NULL-only, empty, ordered and limited sources; `AVG(AGG(…))`, `SUM(metric)`, `METRIC(…)` over nested aggregates and aggregates over CTE-carried measures; `QUALIFY` alias collisions with `DISTINCT`, `ORDER BY` and window predicates; the `unnest` operand saved, stored, loaded and refused at save time.
 - [ ] 2.3 Point the DEV-2572 acceptance at `tests/test_dev2420_metric_name_parity.py` through SLayer SQL, and make the round-trip harvest over it, `TestAggregationScopeExpanded` and `TestSavedMeasureExecution` strict; verify they fail today.
-- [ ] 2.4 Align existing tests that pin the old behaviour (the nested-aggregate "not supported yet" refusal, the HAVING-masked and per-set window ranks, the printer's `HAVING` for window filters) — ask for approval naming each file first.
+- [x] 2.4 Align existing tests that pin the old behaviour (the nested-aggregate "not supported yet" refusal, the HAVING-masked and per-set window ranks, the printer's `HAVING` for window filters) — ask for approval naming each file first.
 
 ## 3. Grammar (`slayer/core/syntax.py`)
 

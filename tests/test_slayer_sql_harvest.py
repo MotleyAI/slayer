@@ -151,3 +151,28 @@ def test_a_teardown_problem_fails_the_session(pytester: pytest.Pytester, monkeyp
 def test_a_run_the_harvest_leaves_alone_passes(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch,
                                                source: str) -> None:
     _run(pytester, monkeypatch, harvest=True, source=source).assert_outcomes(passed=1)
+
+
+STRICT = '''
+import slayer.lang
+from tests._slayer_sql_fixtures import scott_engine
+from tests._slayer_sql_harvest import strict_round_trip
+
+QUERY = {"population": "emp", "dimensions": ["emp.deptno"], "metrics": [{"metric": "count(emp.*)", "alias": "n"}]}
+
+
+async def test_strict(tmp_path, monkeypatch):
+    if STUB:
+        monkeypatch.setattr(slayer.lang, "to_slayer_sql", lambda query: "SELECT nosuch FROM nowhere", raising=False)
+    async with scott_engine("duckdb", tmp_path) as engine:
+        with strict_round_trip(rows=True):
+            assert (await engine.execute(QUERY)).data
+'''
+
+
+@pytest.mark.parametrize(("stub", "passed"), [(False, 1), (True, 0)], ids=["printable", "unprintable"])
+def test_a_strict_round_trip_fails_its_block_without_the_env_var(pytester: pytest.Pytester,
+                                                                 monkeypatch: pytest.MonkeyPatch, stub: bool,
+                                                                 passed: int) -> None:
+    result = _run(pytester, monkeypatch, harvest=False, source=f"STUB = {stub}\n{STRICT}")
+    result.assert_outcomes(passed=passed, failed=1 - passed)
