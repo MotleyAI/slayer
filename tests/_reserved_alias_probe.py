@@ -9,6 +9,7 @@ import sqlalchemy as sa
 from sqlglot.dialects.dialect import Dialect
 
 import slayer.sql.dialects  # noqa: F401  (installs the reserved-keyword patch)
+from slayer.sql.dialects import get_dialect
 
 # SQLite's keyword list (sqlite.org/lang_keywords.html); sqlglot's tokenizers miss several.
 SQLITE_KEYWORDS = """
@@ -107,8 +108,8 @@ def unquoted_alias_failures(
     *, dialect: str, words: set[str], table: str, column: str, fails: Callable[[str], bool], workers: int = 1,
     alias_keyword: str = "AS ",
 ) -> list[str]:
-    """Words ``dialect`` leaves bare that the engine rejects as a table alias or a join alias (``alias_keyword``
-    ``''`` where a table alias takes no ``AS``, as on Oracle)."""
+    """Words ``dialect`` leaves bare (neither reserved nor quoted by its naming rule) that the engine rejects as a
+    table alias or a join alias (``alias_keyword`` ``''`` where a table alias takes no ``AS``, as on Oracle)."""
     quoted = {k.lower() for k in Dialect.get_or_raise(dialect).generator_class.RESERVED_KEYWORDS}
     a = alias_keyword
 
@@ -118,7 +119,8 @@ def unquoted_alias_failures(
             f"ON {_BASE}.{column} = {word}.{column}"
         )
 
-    candidates = sorted(words - quoted)
+    reads_unquoted = get_dialect(dialect).reads_unquoted
+    candidates = sorted(w for w in words - quoted if reads_unquoted(w))
     if workers == 1:
         verdicts = [rejected(w) for w in candidates]
     else:
