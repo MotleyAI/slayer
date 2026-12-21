@@ -39,7 +39,7 @@ None.
 ## Impact
 
 - `slayer/sql/dialects/oracle.py` (most of the change), `slayer/sql/dialects/base.py` hooks it needs, `slayer/sql/reserved_keywords.py`, the result decoding of intervals and exact numbers, Oracle type mapping in ingestion.
-- Tests: `tests/_ossie_gate.py` (`TIER1`), the per-file Tier-1 copies it replaces, the Tier-2 pins Oracle leaves, every shared live-check module (an `oracle` entry, `tests/_exact_decimal_fixtures.py` included), `tests/integration/test_integration_oracle.py`, the Ossie gate provider, fixtures and declarations.
+- Tests: `tests/_ossie_gate.py` (`TIER1` / `TIER1_DIALECTS`), the per-file Tier-1 copies it replaces, the Tier-2 pins Oracle leaves, every shared live-check module (an `oracle` entry, `tests/_exact_decimal_fixtures.py` included), `tests/integration/test_integration_oracle.py`, the Ossie gate provider, fixtures and declarations.
 - CI: `.github/workflows/integration-oracle.yml` (matrix per release, nightly and by hand), `.github/workflows/ossie-compliance.yml`, `.github/actions/engine-setup/action.yml`, `tests/test_ci_workflows.py`, `.github/workflows/README.md`.
 - Docs: `docs/database-support.md`, `docs/configuration/datasources.md`, `docs/getting-started/index.md`, `docs/interfaces/ossie-compliance.md`.
 - Prerequisites landing on `main` first: DEV-2654 (unquoted names starting with `_`) and DEV-2620 (live names holding `$`).

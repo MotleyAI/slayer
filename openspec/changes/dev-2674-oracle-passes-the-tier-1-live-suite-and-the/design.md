@@ -4,7 +4,7 @@ See proposal.md (Why). Today `OracleDialect` (`slayer/sql/dialects/oracle.py`) o
 schema and EXPLAIN hooks and inherits the base class's refusals for everything else: `TIER2_LIBRARY`, no time-of-day
 parts, no zone conversion, no statement timeout, no result typing hooks. The live suite is a smoke test on 21c and
 23ai. Every Tier-1 live check lives in a shared `tests/_*.py` / `tests/integration/_*.py` module keyed by dialect, and
-none has an `oracle` entry. Tier-1 membership in the tests is `tests/_ossie_gate.py` `TIER1`, plus a dozen hard-coded
+none has an `oracle` entry. Tier-1 membership in the tests is `tests/_ossie_gate.py` `TIER1_DIALECTS` (dialects; `TIER1` is the engine list), plus a dozen hard-coded
 copies.
 
 Engine facts below were probed live on `gvenzl/oracle-xe:18-slim`, `gvenzl/oracle-xe:21-slim` and
@@ -36,9 +36,9 @@ change; no new package; every touched spec is an existing capability.
 2. **Version read once per connection** through the server-profile probe, as SQL Server does. (default)
    - Before 21c: `ANY_VALUE` gets the fallback form, `INTERSECT ALL` / `EXCEPT ALL` the emulation,
      `LISTAGG(DISTINCT)` an equivalent if emitted. A `CAST(… DEFAULT NULL ON CONVERSION ERROR)` to a number in a
-     `WHERE` or `JOIN … ON` condition is read through a scalar subquery on `dual`: 18c's server process dies
+     `WHERE` or `JOIN … ON` condition is read through a scalar subquery on `SYS.DUAL`: 18c's server process dies
      evaluating one there (DPY-4011).
-   - Before 23ai: no `BOOLEAN`, `FROM dual` always, no `VALUES`, no `FILTER`, no `GROUP BY` alias, no
+   - Before 23ai: no `BOOLEAN`, no `VALUES`, no `FILTER`, no `GROUP BY` alias, no
      `REGEXP_LIKE` as a value (`CASE` instead).
    - Unknown version (dry run): emit the form every release accepts; where the alternative is a refusal, emit
      and let the server decide (SQL Server / MySQL precedent).
@@ -107,7 +107,9 @@ change; no new package; every touched spec is an existing capability.
    `APPROX_PERCENTILE`, the statistics and `APPROX_COUNT_DISTINCT` are native. A ranking or offset function with no
    `ORDER BY` orders by a constant (ORA-30485 otherwise), as on Snowflake. `COUNT(DISTINCT)`, `MEDIAN` and
    `PERCENTILE_CONT` under `OVER` run with `PARTITION BY` only and are refused with an `ORDER BY` (ORA-30487).
-   `NULLS FIRST` / `NULLS LAST` are native. Null-safe joins keep the expanded form (no `IS NOT DISTINCT FROM`).
+   `NULLS FIRST` / `NULLS LAST` are native. Null-safe equality is `DECODE(l, r, 1, 0) = 1` (no `IS NOT DISTINCT
+   FROM`): before 23ai the expanded `OR` form in a `LEFT JOIN … ON` over grouped CTEs matches no row or fails
+   ORA-01841.
 10. **Statement timeout: the client cancels.** (default) Oracle has no session timeout; Resource Manager needs a DBA
     privilege; `call_timeout` breaks the connection (DPY-4024). `connection.cancel()` from a timer gives ORA-01013
     and keeps the connection on 21c and 23ai. Oracle sets `client_side_timeout` and implements `cancel_statement`
@@ -142,14 +144,14 @@ change; no new package; every touched spec is an existing capability.
     set; requirements that enumerated it in full now say "every Tier-1 database" (date functions, scalar functions,
     zone conversion, percentiles, time bounds — the last had omitted Trino). Capability-specific subset lists stay
     explicit (dotted schemas gain Oracle; list and `collect` refusal lists already name it). Tests: every
-    hard-coded Tier-1 copy imports `tests/_ossie_gate.py` `TIER1`.
-14. **The Ossie gate runs every suite on all three Oracle releases**, against one `oracle` entry in `TIER1` with one
+    hard-coded Tier-1 copy imports `tests/_ossie_gate.py` `TIER1_DIALECTS` (or `TIER1` where it lists engines).
+14. **The Ossie gate runs every suite on all three Oracle releases**, against one `oracle` entry in `TIER1_DIALECTS` with one
     declared state per cell; a release whose result differs from it fails the gate, and the page shows one Oracle
     row naming the three releases. (user, after codex flagged the earlier split: 23ai's native-`BOOLEAN` emission
     changes most boolean-touching SQL, so a "release-dependent rows" subset cannot be drawn cleanly.) Alternatives:
     the SQL Server 2025 precedent of a row subset (rejected for Oracle); each release its own gate database for
     cells, counts and claims (the earlier form of this decision; rejected by the user after merging `main`: main's
-    gate keys compile states, dry runs and page counts on `TIER1` dialect entries, and forbids any wide-table,
+    gate keys compile states, dry runs and page counts on `TIER1_DIALECTS` entries, and forbids any wide-table,
     query-case or exact-aggregates gap on a Tier-1 database, so per-release declarations could only differ on Layer 1
     cells, where the plan gives every pre-21c construct an exact equivalent).
     - Every wide-table, query-case and exact-aggregates cell is declared pass on Oracle (main's "the pinned release
@@ -188,7 +190,7 @@ live on 18c XE and 23ai Free.
     of `NLS_TERRITORY`; `TO_CHAR(d, 'D')` is not. `greatest` / `least` are native: Oracle already returns NULL when
     any argument is NULL, as main's rewritten requirement now demands.
 21. **Fixture seeding before 23ai.** (default) Multi-row `VALUES` fails on 18c (ORA-00903), so the gate fixtures and
-    `_exact_decimal_fixtures` seed Oracle with `INSERT ALL … SELECT 1 FROM dual`.
+    `_exact_decimal_fixtures` seed Oracle with `INSERT ALL … SELECT 1 FROM SYS.DUAL`.
 
 ## Risks / Trade-offs
 
