@@ -52,14 +52,14 @@ Exceptions, all accepted:
 | `integration-databricks.yml` | by hand | `databricks-gate`, `databricks-integration` | `expensive-job-gate.yml` |
 | `integration-motherduck.yml` | nightly; by hand | `motherduck-integration` | none; fails without the `SLAYER_MOTHERDUCK_TOKEN` secret |
 | `integration-mariadb.yml` | nightly; by hand | `pytest` | none |
-| `integration-oracle.yml` | nightly; by hand | `pytest` | none |
+| `integration-oracle.yml` | nightly; by hand | `pytest` (one job per release: 18c, 21c, 23ai) | none |
 | `integration-presto.yml` | nightly; by hand | `pytest` | none |
 | `integration-spark.yml` | nightly; by hand | `pytest` (one job per server version: Spark 3.5 and the newest Spark 4) | none; an unreachable server, Docker or driver fails the run |
 | `examples.yml` | PR (path-gated); nightly; by hand | `tested-tree`, `verify-example`, `record-tested-tree` | key gate on a PR only, tier = the file name: its nightly run also catches upstream-image drift, which a tree key cannot see |
 | `latest-deps.yml` | PR (dependency paths); nightly; by hand | `deps-changed`, `tested-tree`, `unit-test-latest-deps` (its 3.11 / shard-1 leg then reruns the grammar tests with pyparsing at its `pyproject.toml` floor), `record-tested-tree` | the gate script's dependency rule (`deps`), and key gate on a PR only, tier = the file name |
 | `graphql-core.yml` | PR and push to `main` (path-gated to the GraphQL code, its tests and the dependencies); by hand | `tested-tree`, `graphql-core`, `record-tested-tree` | key gate on a PR only, tier = the file name: one job runs `tests/gql` and the GraphQL usage tests on the newest graphql-core 3.2, then on the newest 3.3, because the lock installs only one of the two release lines `pyproject.toml` allows |
 | `slayer-sql-harvest.yml` | nightly; by hand | `harvest` (4 shards) | none: report-only, every unit test's queries round-tripped through SLayer SQL, failures in each shard's JUnit artifact |
-| `ossie-compliance.yml` | nightly; by hand (both on the vendored corpus) | `in-process` (the gate's suites, by name), `server` (every server engine, MotherDuck included), `all-engines` | none |
+| `ossie-compliance.yml` | nightly; by hand (both on the vendored corpus) | `in-process` (the gate's suites, by name), `server` (every server engine, MotherDuck included; Spark once per version), `all-engines` | none |
 | `ossie-schema-drift.yml` | weekly; by hand | `drift` | none: compares the corpus with upstream's newest release tag; red means re-vendor at it |
 | `usage-reporting-retention.yml` | weekly; by hand | `retention` | none |
 | `notify-docs.yml` | release published; by hand | `notify` | none |
@@ -168,8 +168,9 @@ never runs Python 3.14. The `fast-tier` job runs it as it runs the fast set. Bot
   required check passes, and the record backs it.
 - **The `full-ci` label** makes every later run of the PR full until it is removed. Add it once review has converged:
   the run it starts gives the final full pass, and `tree-tested` goes green.
-- **Key-gated DB workflows** set `SLAYER_REQUIRE_LIVE_ENV=1`, which turns their suites' environment skips (Docker
-  unreachable, a service never ready) into failures, so a green job, and the record it makes, means the suite ran.
+- **Key-gated DB workflows**, and the Oracle workflow, set `SLAYER_REQUIRE_LIVE_ENV=1`, which turns their suites'
+  environment skips (Docker unreachable, a service never ready) into failures, so a green job, and the record it makes,
+  means the suite ran.
 
 ## The tested-tree key
 

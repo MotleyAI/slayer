@@ -32,8 +32,11 @@ from tests._ossie_gate_suite import (
 
 #: The datasource type each Tier-1 engine is configured as.
 DS_TYPE = {"tsql": "mssql"}
-#: Where each Tier-1 engine's datasource points; Presto names a catalog and schema, not a database.
-DS_PLACE = {"presto": {"catalog": "memory", "schema_name": "gate", "username": "u"}}
+#: Where each Tier-1 engine's datasource points; Presto names a catalog and schema, Oracle a service, Spark a schema,
+#: not a database.
+DS_PLACE = {"presto": {"catalog": "memory", "schema_name": "gate", "username": "u"},
+            "oracle": {"username": "u", "password": "p", "service_name": "s"},
+            "spark": {"schema_name": "gate", "username": "u"}}
 
 
 def _datasource(name: str, engine: str) -> DatasourceConfig:

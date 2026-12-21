@@ -25,10 +25,10 @@ Where a database lacks a feature, the query fails before it runs. The error name
 | Snowflake | `snowflake` | 1 | `pip install 'motley-slayer[snowflake]'` |
 | BigQuery | `bigquery` | 1 | `pip install 'motley-slayer[bigquery]'` |
 | MotherDuck | `motherduck` | 1 | `pip install 'motley-slayer[postgres]'` |
+| Oracle | `oracle` | 1 | `pip install 'motley-slayer[oracle]'` |
+| Spark | `spark` | 1 | `pip install 'motley-slayer[spark]'` |
 | Athena | `athena` | 2 | `pip install 'motley-slayer[athena]'` |
 | Databricks | `databricks` | 2 | `pip install 'motley-slayer[databricks]'` |
-| Spark | `spark` | 2 | `pip install 'motley-slayer[spark]'` |
-| Oracle | `oracle` | 2 | `pip install 'motley-slayer[oracle]'` |
 | Redshift | `redshift` | 2 | `pip install sqlalchemy-redshift redshift-connector` |
 
 `pip install 'motley-slayer[all]'` installs every extra. [Datasources](configuration/datasources.md#database-drivers)
@@ -50,10 +50,10 @@ Most features work on every database. These do not:
 |---------|----------|--------|
 | [List fields](concepts/filters.md#list-fields), list functions and `collect` | Postgres, DuckDB, BigQuery, Snowflake, ClickHouse, Trino, Presto, Spark, Databricks | SQLite, MySQL, MariaDB, SQL Server, Redshift, Oracle |
 | `array_agg` | Postgres, DuckDB, Snowflake, Trino, Presto, Spark, Databricks | Every other database |
-| `median`, `percentile`, `stddev_*`, `var_*`, `corr`, `covar_*` | Every Tier 1 database, Spark, Databricks | See [Aggregation support](#aggregation-support) |
-| The portable function library | Tier 1, Athena, Spark, Databricks, with a few gaps | Most functions on Redshift and Oracle. See [Portable library support](#portable-library-support) |
-| [Time of day](#time-of-day) | Tier 1, Athena, Spark. ClickHouse needs server 25.6 or later. | Parts of a time and `current_time()` on Redshift, Oracle and Databricks |
-| Windowed `COUNT(DISTINCT …)`, `MEDIAN`, `PERCENTILE_CONT` | DuckDB, Snowflake. Spark and Databricks run the last two. | See [Window functions](#window-functions) |
+| `median`, `percentile`, `stddev_*`, `var_*`, `corr`, `covar_*` | Every Tier 1 database, Databricks | See [Aggregation support](#aggregation-support) |
+| The portable function library | Tier 1, Athena, Databricks, with a few gaps | Most functions on Redshift. See [Portable library support](#portable-library-support) |
+| [Time of day](#time-of-day) | Tier 1, Athena. ClickHouse needs server 25.6 or later. | Parts of a time and `current_time()` on Redshift and Databricks |
+| Windowed `COUNT(DISTINCT …)`, `MEDIAN`, `PERCENTILE_CONT` | DuckDB, Snowflake, Oracle. Spark and Databricks run the last two. | See [Window functions](#window-functions) |
 | A filter on a related dataset that can match a missing row, such as `customers.tier = 'gold' or orders.status = 'ok'` | Postgres, SQLite, DuckDB, MySQL 8.0.14 or later, MariaDB | ClickHouse, BigQuery, older MySQL |
 | A [read-only connection](#read-only-connections) | SQLite, DuckDB, Postgres, MySQL, MariaDB, ClickHouse, Oracle, MotherDuck | Every other database |
 
@@ -89,48 +89,48 @@ before it runs. To run it anyway, give the field its own SQL for that database.
 
 | Function | Postgres | DuckDB | SQLite | MySQL | MariaDB | ClickHouse | SQL Server | Trino | Presto | Snowflake | BigQuery | Redshift | Databricks | Spark | Oracle |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| `acos` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
-| `ascii` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
-| `asin` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
-| `atan` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
-| `atan2` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
-| `cbrt` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
-| `chr` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
-| `concat_ws` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
-| `contains` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
-| `cos` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
-| `current_time` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | — | ✓ | — |
-| `degrees` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
-| `div` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
-| `ends_with` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
+| `acos` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ |
+| `ascii` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ |
+| `asin` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ |
+| `atan` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ |
+| `atan2` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ |
+| `cbrt` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ |
+| `chr` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ |
+| `concat_ws` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ |
+| `contains` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ |
+| `cos` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ |
+| `current_time` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | — | ✓ | ✓ |
+| `degrees` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ |
+| `div` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ |
+| `ends_with` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ |
 | `greatest` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | `ilike` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | `instr` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| `json_value` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
+| `json_value` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ |
 | `least` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| `left` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
+| `left` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ |
 | `like` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| `lpad` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
+| `lpad` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ |
 | `ltrim` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| `pi` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
-| `radians` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
-| `regexp_count` | ✓ | ✓ | ✓ | — | — | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
-| `regexp_extract` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
-| `regexp_like` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
-| `regexp_replace` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
-| `repeat` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
+| `pi` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ |
+| `radians` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ |
+| `regexp_count` | ✓ | ✓ | ✓ | — | — | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ |
+| `regexp_extract` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ |
+| `regexp_like` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ |
+| `regexp_replace` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ |
+| `repeat` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ |
 | `replace` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| `reverse` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
-| `right` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
-| `rpad` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
+| `reverse` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ |
+| `right` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ |
+| `rpad` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ |
 | `rtrim` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| `sin` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
-| `split_part` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
-| `starts_with` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
+| `sin` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ |
+| `split_part` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ |
+| `starts_with` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ |
 | `strpos` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| `tan` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
+| `tan` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ |
 | `trim` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| `try_cast` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
+| `try_cast` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ |
 
 - The regex and JSON operators, such as `~` and `->>`, follow their function's row.
 - Comparing text with a number goes through `try_cast`, so it follows that row.
@@ -141,7 +141,7 @@ before it runs. To run it anyway, give the field its own SQL for that database.
 
 ## Time of day
 
-A [time of day](concepts/references.md#time-of-day) works on every Tier 1 database, and on Athena and Spark.
+A [time of day](concepts/references.md#time-of-day) works on every Tier 1 database, and on Athena.
 
 - **Most Tier 1 databases** store it in their own time type, to the microsecond.
 - **Presto** and **Athena** store it to the millisecond.
@@ -150,15 +150,17 @@ A [time of day](concepts/references.md#time-of-day) works on every Tier 1 databa
 - **ClickHouse** needs server 25.6 or later. On 25.6 to 25.11, the user must be allowed to set
   `enable_time_time64_type`.
 - **MariaDB** behaves as MySQL.
-- **Redshift**, **Oracle** and **Databricks** refuse `current_time()` and the parts of a time of day. Databricks also
-  refuses a time literal and a cast to a time.
+- **Oracle** has no time type. It stores a time of day as an `INTERVAL DAY(0) TO SECOND(6)`, and such a column
+  ingests as `Time`.
+- **Redshift** and **Databricks** refuse `current_time()` and the parts of a time of day. Databricks also refuses a
+  time literal and a cast to a time.
 
 ## Exact decimals
 
 A `Decimal` field stays exact on every database. Sums and products of decimals lose nothing to float rounding.
 
 - **SQLite** has no decimal type, so SLayer computes decimals as text there.
-- **Trino, SQL Server, Spark and Databricks** drop fractional digits from a result that would need more than 38
+- **Trino, SQL Server, Oracle, Spark and Databricks** drop fractional digits from a result that would need more than 38
   digits. **Presto** fails such a query instead.
 
 ## Aggregation support
@@ -166,7 +168,7 @@ A `Decimal` field stays exact on every database. Sums and products of decimals l
 These aggregations work on every database: `sum`, `avg`, `min`, `max`, `count`, `count_distinct`, `sum_distinct`,
 `avg_distinct`, `count_distinct_approx`, `first`, `last` and `weighted_avg`.
 
-The statistical ones depend on the database. On the Tier 1 databases, Spark and Databricks:
+The statistical ones depend on the database. On the Tier 1 databases and Databricks:
 
 | Database | `median`, `percentile` | `stddev_*`, `var_*` | `corr`, `covar_*` | `collect` |
 |----------|------------------------|---------------------|-------------------|-----------|
@@ -180,6 +182,7 @@ The statistical ones depend on the database. On the Tier 1 databases, Spark and 
 | Trino, Presto | yes | yes | yes | yes |
 | Spark, Databricks | yes | yes | yes | yes |
 | BigQuery | yes | yes | yes | yes |
+| Oracle | yes | yes | yes | no |
 
 `median` and `percentile` are exact on every database in this table, on groups of any size.
 
@@ -192,7 +195,7 @@ The statistical ones depend on the database. On the Tier 1 databases, Spark and 
 
 | Database | `percentile_approx` is |
 |----------|------------------------|
-| DuckDB, Snowflake, Trino, Presto, ClickHouse, SQL Server, Spark, Databricks | Approximate. |
+| DuckDB, Snowflake, Trino, Presto, ClickHouse, SQL Server, Oracle, Spark, Databricks | Approximate. |
 | Postgres, SQLite, MySQL, BigQuery | Exact. |
 
 ### Approximate distinct counts
@@ -225,6 +228,7 @@ database lacks one, SLayer writes an exact equivalent. These cases are refused o
 |---|---|---|---|
 | DuckDB | yes | yes | yes |
 | Snowflake | yes | yes, with only `PARTITION BY` | yes, with only `PARTITION BY` |
+| Oracle | yes, with only `PARTITION BY` | yes, with only `PARTITION BY` | yes, with only `PARTITION BY` |
 | Spark, Databricks | refused | yes | yes |
 | SQLite, Postgres, MySQL, ClickHouse, SQL Server, Trino, BigQuery | refused | refused | refused |
 
@@ -363,11 +367,24 @@ short form.
 - A result with a `STRUCT`, `MAP` or nested list costs a second request, and returns what DuckDB returns. A `UNION`
   value, and a nested value holding an `INTERVAL`, `BLOB`, `BIT`, `JSON` or zoned timestamp, fail the query.
 
-### Redshift and Oracle
+### Oracle
+
+- SLayer works with Oracle 18c, 21c and 23ai. Older releases from 12.1 connect, but are not tested.
+- Oracle has no empty string: it reads `''` as NULL. A function whose result would be `''`, such as
+  `replace('aaa', 'a', '')`, returns NULL.
+- `||` and `concat` return NULL when an input is NULL, and `concat_ws` skips NULLs. `code = ''` matches no row.
+- A `DATE` column holds a time of day too, so it ingests as `DateTime`. A `Date` field over one returns its day.
+- Before 23ai, a `Boolean` field can read a `NUMBER` column of 1 and 0. Results return booleans on every release.
+- Oracle has no statement timeout, so SLayer cancels a slow statement itself. Before 21c, a cancelled query fails only
+  after the timeout plus the connect limit.
+- `reverse` fails on text over about 1,000 characters.
+- [Datasources](configuration/datasources.md#typed-field-connections) shows how to connect.
+
+### Redshift
 
 - Of the portable library, only `like`, `ilike`, `trim`, `ltrim`, `rtrim`, `replace`, `strpos`, `instr`, `greatest`
-  and `least` work on them.
-- [Datasources](configuration/datasources.md#database-drivers) shows how to connect each of them.
+  and `least` work on it.
+- [Datasources](configuration/datasources.md#database-drivers) shows how to connect.
 
 ## Adding a new dialect
 

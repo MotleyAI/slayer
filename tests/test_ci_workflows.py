@@ -667,6 +667,50 @@ def test_the_billed_workflows_keep_the_expensive_job_gate_only(name: str) -> Non
     assert not record_jobs(workflow)
 
 
+# --- Oracle --------------------------------------------------------------------------------------------------------
+
+ORACLE_WORKFLOW = "integration-oracle.yml"
+ORACLE_SUITE = "tests/integration/test_integration_oracle.py"
+ORACLE_IMAGES = ("gvenzl/oracle-xe:18-slim-faststart", "gvenzl/oracle-xe:21-slim", "gvenzl/oracle-free:23-slim-faststart")
+ORACLE_IMAGE_ENV = "SLAYER_ORACLE_IMAGE"
+#: The step limit of the smoke-test workflow the live suite replaced.
+SMOKE_STEP_MINUTES = 30
+
+
+def oracle_job() -> tuple[Workflow, dict[str, Any]]:
+    workflow = load(ORACLE_WORKFLOW)
+    [job] = workflow["jobs"].values()
+    return workflow, job
+
+
+def test_oracle_runs_nightly_and_by_hand_only() -> None:
+    assert set(triggers(load(ORACLE_WORKFLOW))) == {"schedule", "workflow_dispatch"}
+
+
+def test_oracle_runs_one_independent_job_per_release_image() -> None:
+    workflow, job = oracle_job()
+    assert job["strategy"]["fail-fast"] is False
+    images = [render(str(job["env"][ORACLE_IMAGE_ENV]), job_contexts(workflow, job, combo)) for combo in combos(job)]
+    assert sorted(images) == sorted(ORACLE_IMAGES)
+
+
+def test_oracle_fails_on_environment_skips() -> None:
+    _, job = oracle_job()
+    assert job["env"]["SLAYER_REQUIRE_LIVE_ENV"] == "1"
+    source = (ROOT / ORACLE_SUITE).read_text()
+    assert "skip_unavailable(" in source
+    assert ORACLE_IMAGE_ENV in source
+    assert not re.search(r"pytest\.skip\(\s*f?[\"'](Docker|Oracle container)", source)
+
+
+def test_oracle_runs_its_live_suite_under_a_raised_limit() -> None:
+    _, job = oracle_job()
+    [command] = pytest_commands(job)
+    assert re.findall(r"tests/\S+\.py", command) == [ORACLE_SUITE]
+    [step] = [step for step in job["steps"] if step.get("run") == command]
+    assert step["timeout-minutes"] > SMOKE_STEP_MINUTES
+
+
 # --- the 3.14 nightly ----------------------------------------------------------------------------------------------
 
 

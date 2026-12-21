@@ -9,6 +9,7 @@ import sqlalchemy as sa
 from sqlglot.dialects.dialect import Dialect
 
 import slayer.sql.dialects  # noqa: F401  (installs the reserved-keyword patch)
+from slayer.sql.dialects import get_dialect
 
 # SQLite's keyword list (sqlite.org/lang_keywords.html); sqlglot's tokenizers miss several.
 SQLITE_KEYWORDS = """
@@ -78,13 +79,22 @@ _SQLGLOT_DIALECTS = (
 )
 
 
+#: Oracle's own keyword catalog (needs a user that may read ``V$`` views).
+ORACLE_KEYWORDS_SQL = "SELECT keyword FROM v$reserved_words"
+
+
+def dialect_keywords(name: str) -> set[str]:
+    """The keywords sqlglot's ``name`` dialect tokenizes or reserves, lower-cased."""
+    dialect = Dialect.get_or_raise(name)
+    return ({k.lower() for k in getattr(dialect.tokenizer_class, "KEYWORDS", {})}
+            | {k.lower() for k in dialect.generator_class.RESERVED_KEYWORDS})
+
+
 def keyword_universe(*extra: Iterable[str]) -> set[str]:
     """Every identifier-shaped keyword sqlglot knows, plus SQLite's and ``extra``."""
     words = set(SQLITE_KEYWORDS)
     for name in _SQLGLOT_DIALECTS:
-        dialect = Dialect.get_or_raise(name)
-        words |= {k.lower() for k in getattr(dialect.tokenizer_class, "KEYWORDS", {})}
-        words |= {k.lower() for k in dialect.generator_class.RESERVED_KEYWORDS}
+        words |= dialect_keywords(name)
     for more in extra:
         words |= {w.lower() for w in more}
     return {w for w in words if w.isidentifier()}
@@ -96,17 +106,21 @@ _BASE = "alias_probe_base"
 
 def unquoted_alias_failures(
     *, dialect: str, words: set[str], table: str, column: str, fails: Callable[[str], bool], workers: int = 1,
+    alias_keyword: str = "AS ",
 ) -> list[str]:
-    """Words ``dialect`` leaves bare that the engine rejects as a table alias or a join alias."""
+    """Words ``dialect`` leaves bare (neither reserved nor quoted by its naming rule) that the engine rejects as a
+    table alias or a join alias (``alias_keyword`` ``''`` where a table alias takes no ``AS``, as on Oracle)."""
     quoted = {k.lower() for k in Dialect.get_or_raise(dialect).generator_class.RESERVED_KEYWORDS}
+    a = alias_keyword
 
     def rejected(word: str) -> bool:
-        return fails(f"SELECT {word}.{column} FROM {table} AS {word}") or fails(
-            f"SELECT {_BASE}.{column} FROM {table} AS {_BASE} LEFT JOIN {table} AS {word} "
+        return fails(f"SELECT {word}.{column} FROM {table} {a}{word}") or fails(
+            f"SELECT {_BASE}.{column} FROM {table} {a}{_BASE} LEFT JOIN {table} {a}{word} "
             f"ON {_BASE}.{column} = {word}.{column}"
         )
 
-    candidates = sorted(words - quoted)
+    reads_unquoted = get_dialect(dialect).reads_unquoted
+    candidates = sorted(w for w in words - quoted if reads_unquoted(w))
     if workers == 1:
         verdicts = [rejected(w) for w in candidates]
     else:

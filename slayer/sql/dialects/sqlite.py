@@ -880,19 +880,45 @@ def _pragma(
     return fetch(connection, query, dialect="sqlite")
 
 
-def _primary_key(connection: CatalogConnection | None, *, table: str, schema: str) -> list[str]:
-    rows = _pragma(
-        connection, "pragma_table_xinfo", table, schema, columns=["name"],
+def _primary_key_members(connection: CatalogConnection | None, *, table: str, schema: str) -> list[tuple[str, int]]:
+    """The declared primary key's ``(name, notnull)`` members, in key order."""
+    return [(name, notnull) for name, notnull in _pragma(
+        connection, "pragma_table_xinfo", table, schema, columns=["name", "notnull"],
         where=exp.GT(this=exp.column(exp.to_identifier("pk", quoted=True)), expression=exp.Literal.number(0)),
         order_by=["pk"],
+    )]
+
+
+def _primary_key(connection: CatalogConnection | None, *, table: str, schema: str) -> list[str]:
+    """The declared primary key, NULL-safe or not."""
+    return [name for name, _ in _primary_key_members(connection, table=table, schema=schema)]
+
+
+def _is_rowid_alias(connection: CatalogConnection | None, *, table: str, schema: str) -> bool:
+    """Whether the primary key is the rowid alias: the one primary key SQLite backs by no index."""
+    origin = exp.column(exp.to_identifier("origin", quoted=True))
+    return not _pragma(
+        connection, "pragma_index_list", table, schema, columns=["name"],
+        where=exp.EQ(this=origin, expression=exp.Literal.string("pk")),
     )
-    return [name for (name,) in rows]
+
+
+def _split_primary_key(
+    connection: CatalogConnection | None, *, table: str, schema: str,
+) -> tuple[list[str], list[list[str]]]:
+    """``(primary key, [demoted set])``: the declared key is the primary key only when SQLite keeps it non-NULL,
+    else one unique set."""
+    members = _primary_key_members(connection, table=table, schema=schema)
+    key = [name for name, _ in members]
+    if not key or all(notnull for _, notnull in members) or _is_rowid_alias(connection, table=table, schema=schema):
+        return key, []
+    return [], [key]
 
 
 def _foreign_keys(
     connection: CatalogConnection | None, *, table: str, schema: str, referred_schema: str | None,
 ) -> list[ReflectedForeignKey]:
-    """FKs grouped by id; an FK naming no parent columns refers to the parent's primary key."""
+    """FKs grouped by id; an FK naming no parent columns refers to the parent's declared primary key."""
     groups: dict[int, tuple[str, list[str], list[str | None]]] = {}
     for fk_id, referred, column, target in _pragma(
         connection, "pragma_foreign_key_list", table, schema, columns=["id", "table", "from", "to"],
@@ -994,18 +1020,24 @@ class SqliteDialect(SqlDialect):
         self, *, connection: CatalogConnection | None, inspector: Any,  # NOSONAR(S1172) — hook signature
         table: str, schema: str | None, catalog: str | None,  # NOSONAR(S1172) — hook signature
     ) -> TableKeys:
-        """PK, FKs and unique key sets from SQLite's own catalog; each read best-effort, a failure listed."""
+        """PK, FKs and unique key sets from SQLite's own catalog; each read best-effort, a failure listed. A primary
+        key SQLite does not keep non-NULL is a unique set."""
         scope = schema or "main"
 
         def read(what: str, fn: Callable[[], list[Any]]) -> tuple[list[Any], KeyReadFailure | None]:
             return best_effort(fn, connection=connection, default=[], table=table, what=what)
 
+        (primary_key, demoted), pk_failure = best_effort(
+            lambda: _split_primary_key(connection, table=table, schema=scope),
+            connection=connection, default=([], []), table=table, what="primary key",
+        )
         return keys_of_reads(
-            primary_key=read("primary key", lambda: _primary_key(connection, table=table, schema=scope)),
+            primary_key=(primary_key, pk_failure),
             foreign_keys=read("foreign keys", lambda: _foreign_keys(
                 connection, table=table, schema=scope, referred_schema=schema,
             )),
             unique_sets=[
+                (demoted, None),
                 read("unique constraints", lambda: _unique_sets(connection, table=table, schema=scope, origin="u")),
                 read("unique indexes", lambda: _unique_sets(connection, table=table, schema=scope, origin="c")),
             ],

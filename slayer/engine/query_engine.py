@@ -1528,7 +1528,9 @@ class SlayerQueryEngine:
         """The column presence facts the policy rewrite of ``statement`` asks for, read up front."""
         present = {
             check: await self._column_present(datasource=datasource, scoped_table=check[0], column=check[1])
-            for check in policy_column_checks(statement, policy=policy)
+            for check in policy_column_checks(
+                statement, sql_dialect=dialect_for_ds_type(datasource.type), policy=policy,
+            )
         }
         return lambda scoped, column: present.get((scoped, column))
 
@@ -1987,7 +1989,10 @@ class SlayerQueryEngine:
         )
         lists = list_columns(root_planned=root_planned)
         statement = get_dialect(dialect).result_statement(statement, lists=lists)
-        tables = [QueryCache._normalize_table_expr(t, dialect) for t in physical_tables(statement)]
+        tables = [
+            QueryCache._normalize_table_expr(t, dialect)
+            for t in physical_tables(statement, sql_dialect=get_dialect(dialect))
+        ]
         sql = built.model_copy(update={"statement": statement}).render(policy_scoped=self.policy is not None)
         logger.debug("Generated SQL:\n%s", sql)
 
@@ -2613,6 +2618,7 @@ class SlayerQueryEngine:
         rows = dialect.list_cells(rows, columns=prepared.list_columns)
         decimals = [c for c, t in prepared.column_types.items() if t is DataType.DECIMAL]
         rows = dialect.decimal_cells(time_of_day_cells(rows, columns=prepared.time_columns), columns=decimals)
+        rows = dialect.planned_cells(rows, column_types=prepared.column_types)
         return result.model_copy(update={"rows": rows})
 
     async def _scan_one_table_values(

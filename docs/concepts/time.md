@@ -316,8 +316,8 @@ current time too.
 | `DateTime` | Converted from its stored zone. Without one, it is read as stored and the response warns `time_zone_undeclared`. |
 | `Date`, and `DateTime` marked `civil` | Not converted. |
 
-A query without `time_zone` converts nothing. Every [Tier 1 database](../database-support.md) converts, and so do
-Athena and Spark. Databricks, Oracle and Redshift refuse a query that needs a conversion.
+A query without `time_zone` converts nothing. Every [Tier 1 database](../database-support.md) converts, and so does
+Athena. Databricks, Oracle and Redshift refuse a query that needs a conversion.
 
 ## Worth knowing
 
