@@ -55,6 +55,7 @@ from slayer.sql.dialects.base import (
     decimal_parts,
     case,
     is_not_null,
+    is_null,
     iso_text,
     lit,
     pad_fill,
@@ -1181,8 +1182,11 @@ class OracleDialect(SqlDialect):
         return [{**row, **{c: _planned(row[c], columns[c]) for c in columns if c in row}} for row in rows]
 
     def build_null_safe_eq(self, left: Expression, right: Expression) -> Expression:
-        """``DECODE(l, r, 1, 0) = 1``: before 23ai the expanded ``OR`` form in a ``LEFT JOIN … ON`` is mis-evaluated."""
-        return exp.EQ(this=anon("DECODE", left, right, lit(1), lit(0)), expression=lit(1))
+        """``CASE WHEN l = r OR (l IS NULL AND r IS NULL) THEN 1 ELSE 0 END = 1``: before 23ai the expanded ``OR``
+        form in a ``LEFT JOIN … ON`` is mis-evaluated; ``DECODE`` compares ``CHAR`` unpadded."""
+        same = exp.Or(this=exp.EQ(this=left.copy(), expression=right.copy()),
+                      expression=exp.Paren(this=exp.And(this=is_null(left), expression=is_null(right))))
+        return exp.EQ(this=case((same, lit(1)), default=lit(0)), expression=lit(1))
 
     def check_connection_fields(self, datasource: DatasourceConfig) -> list[str]:
         """A host, a user and password, and exactly one of service name and SID; a URL whose TLS matches the host."""

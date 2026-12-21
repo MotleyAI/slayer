@@ -107,9 +107,9 @@ change; no new package; every touched spec is an existing capability.
    `APPROX_PERCENTILE`, the statistics and `APPROX_COUNT_DISTINCT` are native. A ranking or offset function with no
    `ORDER BY` orders by a constant (ORA-30485 otherwise), as on Snowflake. `COUNT(DISTINCT)`, `MEDIAN` and
    `PERCENTILE_CONT` under `OVER` run with `PARTITION BY` only and are refused with an `ORDER BY` (ORA-30487).
-   `NULLS FIRST` / `NULLS LAST` are native. Null-safe equality is `DECODE(l, r, 1, 0) = 1` (no `IS NOT DISTINCT
-   FROM`): before 23ai the expanded `OR` form in a `LEFT JOIN … ON` over grouped CTEs matches no row or fails
-   ORA-01841.
+   `NULLS FIRST` / `NULLS LAST` are native. Null-safe equality is `CASE WHEN l = r OR (l IS NULL AND r IS NULL)
+   THEN 1 ELSE 0 END = 1` (no `IS NOT DISTINCT FROM`): before 23ai the expanded `OR` form in a `LEFT JOIN … ON`
+   over grouped CTEs matches no row or fails ORA-01841, and `DECODE` compares `CHAR` values unpadded, unlike `=`.
 10. **Statement timeout: the client cancels.** (default) Oracle has no session timeout; Resource Manager needs a DBA
     privilege; `call_timeout` breaks the connection (DPY-4024). `connection.cancel()` from a timer gives ORA-01013
     and keeps the connection on 21c and 23ai. Oracle sets `client_side_timeout` and implements `cancel_statement`

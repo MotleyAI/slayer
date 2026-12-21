@@ -1473,18 +1473,26 @@ class TestOracleLogicalTypes:
         await check_mixed(SlayerQueryEngine(storage=_oracle_logical_types), backend="oracle", data_source="or_lt")
 
 
-@pytest.mark.parametrize(("op", "ids"), [("IS NOT DISTINCT FROM", [1, 5]), ("IS DISTINCT FROM", [2, 3, 4])])
-async def test_null_safe_comparison_is_two_valued(oracle: _Server, tmp_path, op: str, ids: list[int]) -> None:
-    seed = ["CREATE TABLE pairs (id NUMBER(10), a NUMBER(10), b NUMBER(10))",
-            insert_rows("pairs", ["(1, 1, 1)", "(2, 1, 2)", "(3, 1, NULL)", "(4, NULL, 1)", "(5, NULL, NULL)"],
+@pytest.mark.parametrize(("op", "pair", "ids"), [
+    ("IS NOT DISTINCT FROM", "pairs.a = pairs.b", [1, 5, 6]),
+    ("IS DISTINCT FROM", "pairs.a = pairs.b", [2, 3, 4]),
+    ("IS NOT DISTINCT FROM", "pairs.c = pairs.d", [6]),
+])
+async def test_null_safe_comparison_is_two_valued(oracle: _Server, tmp_path, op: str, pair: str, ids: list[int]) -> None:
+    """Two-valued over NULLs; ``CHAR`` values compare blank-padded, as ``=`` does."""
+    seed = ["CREATE TABLE pairs (id NUMBER(10), a NUMBER(10), b NUMBER(10), c CHAR(5), d CHAR(3))",
+            insert_rows("pairs", ["(1, 1, 1, NULL, 'y')", "(2, 1, 2, NULL, 'y')", "(3, 1, NULL, NULL, 'y')",
+                                  "(4, NULL, 1, NULL, 'y')", "(5, NULL, NULL, NULL, 'y')", "(6, 3, 3, 'x', 'x')"],
                         dialect="oracle")]
+    left, right = pair.split(" = ")
     with _seeded_user(oracle, seed) as ds:
         storage = _storage(str(tmp_path), ds, [SlayerDataset(
             name="pairs", source="pairs", data_source=_DS, primary_key=["id"],
-            fields=[DatasetField(name=c, expression=c, datatype=DataType.INTEGER) for c in ("id", "a", "b")],
+            fields=[DatasetField(name=c, expression=c, datatype=DataType.INTEGER) for c in ("id", "a", "b")]
+            + [DatasetField(name=c, expression=c, datatype=DataType.STRING) for c in ("c", "d")],
         )])
         result = await SlayerQueryEngine(storage=storage).execute(query=SlayerQuery(
-            population="pairs", dimensions=[QueryDimension(field="pairs.id")], filters=[f"pairs.a {op} pairs.b"],
+            population="pairs", dimensions=[QueryDimension(field="pairs.id")], filters=[f"{left} {op} {right}"],
             order=[OrderItem(field="pairs.id", direction="asc")],
         ))
     assert [int(r["pairs.id"]) for r in result.data] == ids
