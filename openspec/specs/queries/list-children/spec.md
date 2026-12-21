@@ -93,7 +93,7 @@ When the mode is omitted or `to_many_handling: associate`, an aggregate homed on
 - **THEN** only the kept parent rows' elements contribute, each element once per cell, and each aggregate equals its value when queried alone, by executed values
 
 #### Scenario: The position renders on every native-list dialect
-- **WHEN** the elements-per-assignment query is rendered for Postgres, DuckDB, BigQuery, Snowflake, ClickHouse and Trino
+- **WHEN** the elements-per-assignment query is rendered for Postgres, DuckDB, BigQuery, Snowflake, ClickHouse, Trino, Presto and Spark
 - **THEN** no statement joins `contractors` to itself, each element is expanded once with its position, and the DuckDB and Postgres executions return the stated values, including over lists holding NULL elements and repeated values
 
 ### Requirement: Element aggregates never fan out parent values
@@ -134,7 +134,7 @@ Saving a model SHALL fail when one of its list columns has the name of a hop rea
 
 ### Requirement: Element access is emitted inside the parent's own rows
 
-On every database with native lists, the list child SHALL be read from the parent's own row, in the same relation, never by joining the parent back on a key. The result SHALL be the same on Postgres, DuckDB, BigQuery, Snowflake, ClickHouse and Trino.
+On every database with native lists, the list child SHALL be read from the parent's own row, in the same relation, never by joining the parent back on a key. The result SHALL be the same on Postgres, DuckDB, BigQuery, Snowflake, ClickHouse, Trino, Presto and Spark.
 
 #### Scenario: Emission per dialect
 - **WHEN** the query with the filter `skills.value = 'go'` and the dimension-and-count query above are rendered for every native-list dialect

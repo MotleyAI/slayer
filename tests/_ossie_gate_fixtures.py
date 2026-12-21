@@ -277,12 +277,17 @@ TYPES: dict[str, dict[Kind, str]] = {
                   "TIMESTAMP": "TIMESTAMP_NTZ", "DECIMAL": "NUMBER(18,4)"},
     "bigquery": {"INT": "INT64", "DOUBLE": "FLOAT64", "TEXT": "STRING", "BOOLEAN": "BOOL", "DATE": "DATE",
                  "TIMESTAMP": "DATETIME", "DECIMAL": "NUMERIC(18,4)"},
+    "spark": {"INT": "INT", "DOUBLE": "DOUBLE", "TEXT": "STRING", "BOOLEAN": "BOOLEAN", "DATE": "DATE",
+              "TIMESTAMP": "TIMESTAMP_NTZ", "DECIMAL": "DECIMAL(18,4)"},
 }
 _PLAIN = re.compile(r"^[a-z_][a-z0-9_]*$")
-_BACKSLASH_ESCAPES = frozenset({"mysql", "mariadb", "clickhouse", "snowflake", "bigquery"})
+_BACKSLASH_ESCAPES = frozenset({"mysql", "mariadb", "clickhouse", "snowflake", "bigquery", "spark"})
+#: Engines writing a quote as ``\'``: Spark 3.5 and 4.0 read ``'a''b'`` as ``ab``.
+_BACKSLASH_QUOTES = frozenset({"bigquery", "spark"})
 #: Engines reading a temporal column's ISO text without a typed literal.
 _TEXT_TEMPORALS = frozenset({"sqlite", "mysql", "mariadb", "clickhouse", "snowflake"})
-_TEMPORAL_LITERAL = {"bigquery": {"DATE": "DATE", "TIMESTAMP": "DATETIME"}}
+_TEMPORAL_LITERAL = {"bigquery": {"DATE": "DATE", "TIMESTAMP": "DATETIME"},
+                     "spark": {"DATE": "DATE", "TIMESTAMP": "TIMESTAMP_NTZ"}}
 
 
 class Placement(BaseModel):
@@ -334,7 +339,7 @@ def literal(value: Any, kind: Kind, engine: str) -> str:
         text = str(value)
     if engine in _BACKSLASH_ESCAPES:
         text = text.replace("\\", "\\\\")
-    quoted = "'" + (text.replace("'", "\\'") if engine == "bigquery" else text.replace("'", "''")) + "'"
+    quoted = "'" + (text.replace("'", "\\'") if engine in _BACKSLASH_QUOTES else text.replace("'", "''")) + "'"
     if kind in ("DATE", "TIMESTAMP") and engine not in _TEXT_TEMPORALS:
         if engine == "tsql":
             return f"CAST({quoted} AS {TYPES['tsql'][kind]})"
@@ -357,7 +362,7 @@ def schema_statements(placement: Placement, name: str) -> list[str]:
     ident = placement.ident(placement.schema(name))
     if placement.dialect == "sqlite":
         return []
-    if placement.dialect in ("mysql", "mariadb", "clickhouse"):
+    if placement.dialect in ("mysql", "mariadb", "clickhouse", "spark"):
         return [f"CREATE DATABASE {ident}"]
     if placement.dialect in ("trino", "presto"):
         return [f"CREATE SCHEMA memory.{ident}"]
@@ -367,7 +372,7 @@ def schema_statements(placement: Placement, name: str) -> list[str]:
 def table_statements(placement: Placement, table: Table) -> list[str]:
     engine = placement.dialect
     columns = ", ".join(f"{placement.ident(c)} {TYPES[engine][table.stored(k, engine)]}" for c, k in table.columns)
-    suffix = " ENGINE = MergeTree ORDER BY tuple()" if engine == "clickhouse" else ""
+    suffix = {"clickhouse": " ENGINE = MergeTree ORDER BY tuple()", "spark": " USING parquet"}.get(engine, "")
     out = [f"CREATE TABLE {placement.ref(table)} ({columns}){suffix}"]
     if table.rows:
         values = ", ".join("(" + ", ".join(_stored_literal(table, v, k, engine) for v, (_, k) in zip(row, table.columns))

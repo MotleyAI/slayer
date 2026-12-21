@@ -28,6 +28,7 @@ SEQUENCE = {
     "presto": r"UNNEST\s*\(\s*SEQUENCE\s*\(",
     "snowflake": r"GENERATOR\s*\(",
     "bigquery": r"GENERATE_ARRAY\s*\(",
+    "spark": r"EXPLODE\s*\(\s*SEQUENCE\s*\(",
 }
 
 

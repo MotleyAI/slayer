@@ -122,6 +122,7 @@ _GREATEST_EXPECTED = {
     "presto": "GREATEST(a, b)",
     "snowflake": "GREATEST(a, b)",
     "bigquery": "GREATEST(a, b)",
+    "spark": _CASE.format("GREATEST"),
 }
 _LEAST_EXPECTED = {
     "sqlite": "MIN(a, b)",
@@ -135,6 +136,7 @@ _LEAST_EXPECTED = {
     "presto": "LEAST(a, b)",
     "snowflake": "LEAST(a, b)",
     "bigquery": "LEAST(a, b)",
+    "spark": _CASE.format("LEAST"),
 }
 _TRUNC_EXPECTED = {
     "sqlite": "TRUNC(x)",
@@ -149,6 +151,8 @@ _TRUNC_EXPECTED = {
     "presto": "TRUNCATE(x)",
     "snowflake": "TRUNC(x)",
     "bigquery": "TRUNC(x)",
+    # Spark's ``trunc`` takes a date.
+    "spark": "CAST(x AS BIGINT)",
 }
 
 
