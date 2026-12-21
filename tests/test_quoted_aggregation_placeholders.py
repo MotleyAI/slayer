@@ -24,7 +24,7 @@ from slayer.sql.sql_template import (
 from slayer.storage.sqlite_conn import transaction
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._engine_helpers import _engine_generate, seeded_exec_engine
-from tests._ossie_gate import TIER1, sqlglot_name
+from tests._ossie_gate import TIER1_DIALECTS, sqlglot_name
 
 _AMOUNTS = [10.0, 20.0, 30.0]
 TWICE_SUM = 2 * sum(_AMOUNTS)
@@ -123,11 +123,11 @@ class TestQuotedPlaceholderIsRead:
     async def test_model_resaves(self, dialect: str) -> None:
         await _save(_orders(_agg(_SUM_N, name="sum_n", n="2")), dialect=dialect)
 
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     def test_placeholder_names_include_quoted(self, dialect: str) -> None:
         assert placeholder_names(_SUM_N, sqlglot_name(dialect)) == frozenset({"value", "n"})
 
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     def test_aggregation_reads_include_quoted(self, dialect: str) -> None:
         agg = _agg(_SUM_N, name="sum_n", n="2")
         assert "n" in aggregation_reads(agg="sum_n", definition=agg, dialect=sqlglot_name(dialect))
@@ -236,7 +236,7 @@ _DAYS = "MAX(CASE WHEN {value} > 0 THEN INTERVAL '{n}' DAY END)"
 
 class TestTypedLiteral:
     @pytest.mark.parametrize("kind", ["DATE", "TIMESTAMP"])
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     async def test_typed_literal_placeholder_renders(self, dialect: str, kind: str) -> None:
         agg = _agg(_DATED.replace("{kind}", kind), name="dated", d="'2024-01-02'")
         check_aggregation_definition(where="w", agg=agg, dialect=sqlglot_name(dialect))
@@ -246,7 +246,7 @@ class TestTypedLiteral:
                     if lit.arg_key != "format"]
         assert literals == ["2024-01-02"], sql
 
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     async def test_sentinel_shaped_text_in_another_literal_is_kept(self, dialect: str) -> None:
         kept = "p__slayer_ph0____slayer_ph1____slayer_ph2__s"
         agg = _agg(f"MAX(CASE WHEN {{value}} > 0 THEN CONCAT('{kept}', '{{d}}') END)", name="tagged", d="'x'")

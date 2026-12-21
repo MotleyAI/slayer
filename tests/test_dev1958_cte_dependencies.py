@@ -26,9 +26,9 @@ from tests._dev1832_fixtures import (
     monthly_q,
 )
 from tests._engine_helpers import _extract_cte_body
-from tests._ossie_gate import TIER1
+from tests._ossie_gate import TIER1_DIALECTS
 
-DIALECTS = TIER1
+DIALECTS = TIER1_DIALECTS
 SHARE = "sum(monthly.amount) / sum(monthly.amount, partition_by=[monthly.ordered_at])"
 REGION_SHARE = "sum(monthly.amount) / sum(monthly.amount, partition_by=[monthly.region])"
 DEGENERATE_SHARE = "sum(monthly.amount) / max(sum(monthly.amount, partition_by=[monthly.region]), partition_by=monthly.region)"
@@ -44,7 +44,7 @@ def _q(expression: str, *, date_range: bool = False):
 
 
 def _ctes(sql: str) -> list[str]:
-    return re.findall(r"\b(\w+) AS \(", sql)
+    return re.findall(r"\b(\w+)\"? AS \(", sql)
 
 
 def _only(names: list[str], pattern: str) -> str:

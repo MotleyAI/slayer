@@ -294,7 +294,7 @@ GraphQL leaves these to `POST /query`:
 - Raw rows (`"distinct_dimension_values": false`). A GraphQL list always holds one object per group.
 - Multi-stage queries, and saved queries run by name.
 - `dry_run` and `explain`.
-- The strict [Ossie Layer 3 binding](../interfaces/ossie-layer-3.md) (`POST /query?conformance=ossie-l3`).
+- The strict [Ossie Layer 3 binding](../interfaces/ossie-layer-3.md) (`POST /query?conformance=ossie`).
 - [Transforms](../concepts/expressions.md#transform-functions) and raw filter text. To use a transform, save it as a
   metric on the dataset.
 

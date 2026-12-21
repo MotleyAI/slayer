@@ -28,10 +28,12 @@ SLayer works with most SQL databases. The base install includes SQLite support (
 | MariaDB | `motley-slayer[mysql]` | Fully tested |
 | ClickHouse | `motley-slayer[clickhouse]` | Fully tested |
 | Trino | `motley-slayer[trino]` | Fully tested |
+| Presto | `motley-slayer[presto]` | Fully tested |
 | DuckDB | included | Fully tested |
 | SQL Server | `motley-slayer[sqlserver]` | Fully tested |
 | Snowflake | `motley-slayer[snowflake]` | Fully tested |
 | BigQuery | `motley-slayer[bigquery]` | Fully tested |
+| MotherDuck | `motley-slayer[postgres]` | Fully tested |
 | Oracle | `motley-slayer[oracle]` | Fully tested |
 | Redshift, Databricks | Covered by sqlglot | SQL generation tested |
 

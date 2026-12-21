@@ -1,9 +1,10 @@
 """A seeded database per server Tier-1 engine for the Ossie compliance gate.
 
-Postgres runs on the ``pytest-postgresql`` server; MySQL, MariaDB, ClickHouse, SQL Server, Trino and Oracle (the
-release ``$SLAYER_GATE_ORACLE_RELEASE`` selects) in testcontainers; Snowflake through ``~/.snowflake/connections.toml``
-and BigQuery through Application Default Credentials and ``$GCP_PROJECT_ID``. An engine ``$SLAYER_GATE_ENGINES`` names
-fails the run when it cannot start; others skip.
+Postgres runs on the ``pytest-postgresql`` server; MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto and Oracle
+(the release ``$SLAYER_GATE_ORACLE_RELEASE`` selects) in testcontainers; Snowflake through
+``~/.snowflake/connections.toml``, BigQuery through Application Default Credentials and ``$GCP_PROJECT_ID``, MotherDuck
+in a database of the run's own through ``$SLAYER_MOTHERDUCK_*``. An engine ``$SLAYER_GATE_ENGINES`` names fails the run
+when it cannot start; others skip.
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import os
 import pathlib
+import tempfile
 import time
 import tomllib
 from collections.abc import Generator, Sequence
@@ -33,17 +35,22 @@ from testcontainers.trino import TrinoContainer
 
 from slayer.core.models import DatasourceConfig
 from slayer.database import engine_factory
+from tests._duckdb_family import ENV_KEYS, missing_motherduck_env, motherduck_env, run_database
+from tests._duckdb_family import connect as motherduck_connect
 from tests._engine_helpers import disposable_engine
 from tests.integration._container_memory import TRINO_MEMORY
 from tests._ossie_gate import oracle_release, release_problem, unavailable
 from tests._ossie_gate_fixtures import Placement, gate_schemas, run_token, seed_statements, select_statement
 from tests._ossie_gate_suite import seeded_tables
+from tests.integration import _presto_container as presto_container
 
 #: The gate's SQL Server; 2025 adds the regular-expression functions.
 SQLSERVER_2022 = "mcr.microsoft.com/mssql/server:2022-latest"
 SQLSERVER_2025 = "mcr.microsoft.com/mssql/server:2025-latest"
 _SA_PASSWORD = "YourStrong@Passw0rd1"  # NOSONAR(S2068) — testcontainer credentials, not real secrets
 _ODBC = "ODBC Driver 18 for SQL Server"
+#: How long a statement waits for the ``memory`` connector to see a worker.
+_PRESTO_WORKER_WAIT = 120
 _SNOWFLAKE_TOML = pathlib.Path("~/.snowflake/connections.toml").expanduser()
 _SNOWFLAKE_CONNECTION = os.environ.get("SLAYER_SNOWFLAKE_CONNECTION", "slayer_test")
 #: Oracle release → (image, service name of its default pluggable database).
@@ -287,6 +294,33 @@ def oracle_provider() -> Generator[ServerProvider]:
         engine_factory.reset_cache()
 
 
+@contextlib.contextmanager
+def presto_provider() -> Generator[ServerProvider]:
+    _require_docker("presto")
+    token = run_token()
+    schema = f"gate_{token}"
+    with tempfile.TemporaryDirectory() as config_dir, \
+            presto_container.container(config_dir=pathlib.Path(config_dir)) as running:
+        host, port = presto_container.wait_ready(running)
+
+        def execute(statements: Sequence[str], *, schema_name: str = schema) -> None:
+            connection = presto_container.connect(host, port, schema=schema_name)
+            try:
+                cursor = connection.cursor()
+                for statement in statements:
+                    presto_container.run_once_workers_join(cursor, statement,
+                                                           deadline=time.monotonic() + _PRESTO_WORKER_WAIT)
+            finally:
+                connection.close()
+
+        execute([f"CREATE SCHEMA memory.{schema}"], schema_name="default")
+        fields = {"type": "presto", "host": host, "port": port, "username": presto_container.USER,
+                  "catalog": "memory", "schema_name": schema}
+        yield _seeded(ServerProvider(placement=Placement(engine="presto", token=token), fields=fields,
+                                     executor=execute))
+        engine_factory.reset_cache()
+
+
 def _snowflake_profile() -> dict[str, Any]:
     if not _SNOWFLAKE_TOML.is_file():
         unavailable("snowflake", f"{_SNOWFLAKE_TOML} not present")
@@ -378,6 +412,27 @@ def bigquery_provider() -> Generator[ServerProvider]:
 
 
 @contextlib.contextmanager
+def motherduck_provider() -> Generator[ServerProvider]:
+    """The run's own MotherDuck database, every gate fixture seeded into it."""
+    missing = missing_motherduck_env()
+    if missing:
+        unavailable("motherduck", f"{missing} unset")
+    env = motherduck_env()
+    token, region, admin = (str(env[k]) for k in ENV_KEYS)
+    with run_database(token=token, region=region, admin=admin) as database:
+
+        def execute(statements: Sequence[str]) -> None:
+            with motherduck_connect(token=token, region=region, database=database) as connection:
+                for statement in statements:
+                    connection.execute(statement.encode())  # bytes: test-authored SQL is not a LiteralString
+
+        fields = {"type": "motherduck", "region": region, "password": token, "database": database,
+                  "schema_name": "main"}
+        yield _seeded(ServerProvider(placement=Placement(engine="motherduck", token=run_token()), fields=fields,
+                                     executor=execute))
+
+
+@contextlib.contextmanager
 def server_provider(engine: str, request: pytest.FixtureRequest) -> Generator[ServerProvider]:
     """A seeded database on server ``engine``."""
     if engine == "postgres":
@@ -385,7 +440,8 @@ def server_provider(engine: str, request: pytest.FixtureRequest) -> Generator[Se
             yield provider
         return
     providers = {"mysql": mysql_provider, "mariadb": mariadb_provider, "clickhouse": clickhouse_provider,
-                 "tsql": sqlserver_provider, "trino": trino_provider, "snowflake": snowflake_provider,
-                 "bigquery": bigquery_provider, "oracle": oracle_provider}
+                 "tsql": sqlserver_provider, "trino": trino_provider, "presto": presto_provider,
+                 "snowflake": snowflake_provider, "bigquery": bigquery_provider, "motherduck": motherduck_provider,
+                 "oracle": oracle_provider}
     with providers[engine]() as provider:
         yield provider

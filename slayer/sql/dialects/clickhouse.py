@@ -375,7 +375,9 @@ class ClickhouseDialect(SqlDialect):
     def list_contains_all(self, values: Expression, other: Expression) -> Expression:
         return anon("hasAll", values, _compact(other))
 
-    def result_readers(self, description: Sequence[Any]) -> dict[int, Callable[[Any], Any]]:
+    def result_readers(
+        self, description: Sequence[Any], *, column_types: Sequence[str] = (),  # NOSONAR(S1172) — unread here
+    ) -> dict[int, Callable[[Any], Any]]:
         """The HTTP driver returns ``Bool`` and ``Array(T)`` cells as their text."""
         readers: dict[int, Callable[[Any], Any]] = {}
         for i, d in enumerate(description):
@@ -500,7 +502,9 @@ class ClickhouseDialect(SqlDialect):
         """A comparison yields UInt8; its own boolean results (``TRUE``, a predicate) are Bool."""
         return exp.Cast(this=super().number_to_boolean(value), to=exp.DataType(this=exp.DataType.Type.BOOLEAN))
 
-    def build_round(self, value: Expression, digits: Expression, *, floating: bool) -> Optional[Expression]:
+    def build_round(
+        self, value: Expression, digits: Expression, *, floating: bool, integer: bool = False,
+    ) -> Optional[Expression]:
         """``round`` breaks a Float64 tie to even: a DOUBLE takes the exact-tie form; a number literal is exact,
         though ClickHouse reads it as a Float64."""
         known = literal_int(digits)
@@ -541,7 +545,7 @@ class ClickhouseDialect(SqlDialect):
             return exp.Mod(this=_same_scale(left, right), expression=_same_scale(right, left))
         return None
 
-    def quotient_dividend_type(self, scale: int) -> exp.DataType:
+    def quotient_dividend_type(self, scale: int, *, dividend: Expression) -> exp.DataType:  # NOSONAR(S1172) — hook signature
         """The widest decimal: a decimal divisor's scale multiplies the dividend first."""
         return self.decimal_type(_DECIMAL256_DIGITS, scale)
 

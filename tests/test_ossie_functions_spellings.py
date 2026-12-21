@@ -15,7 +15,7 @@ from slayer.engine.query_engine import SlayerQueryEngine
 from tests._ossie_functions_fixtures import (
     BACKENDS, assert_twins, by_id, emit_fn, fn_dataset, fn_body, fn_engine, fn_query, named, refusal,
 )
-from tests._ossie_gate import TIER1
+from tests._ossie_gate import TIER1_DIALECTS
 
 
 @pytest.fixture(scope="module", params=BACKENDS)
@@ -43,7 +43,7 @@ class TestTwins:
     async def test_spelling_is_its_twin(self, engine: SlayerQueryEngine, written: str) -> None:
         await assert_twins(engine, written, TWINS[written])
 
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     @pytest.mark.parametrize("written", sorted(TWINS))
     async def test_spelling_emits_its_twin_sql(self, written: str, dialect: str) -> None:
         assert await emit_fn(fn_query(written), dialect=dialect) == await emit_fn(fn_query(TWINS[written]),
@@ -76,7 +76,7 @@ class TestConditionals:
         assert {k: None if v is None else int(v) for k, v in by_id(resp).items()} == {
             1: None, 2: None, 3: None, 4: 3, 5: 1, 6: 2}
 
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     async def test_zero_and_null_conversions_emit(self, dialect: str) -> None:
         await emit_fn(fn_query("ZEROIFNULL(fn.amount)", named("NULLIFZERO(fn.amount)", "w")), dialect=dialect)
 

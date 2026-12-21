@@ -13,7 +13,8 @@ stored in this format, with its `SLAYER` entries, as current:
 - re-saving an unchanged entity reproduces its stored text byte for byte.
 
 The queries a `SLAYER` entry embeds, datasource configs, the datasource priority, memories and embeddings are not covered:
-they keep their versioned upgrades, which every load applies. A later change to this format is a new `SLAYER` payload
+they keep their versioned upgrades, which every load applies; a form no 2.x release wrote upgrades with a deprecation
+until SLayer 3.0 ([Pre-2.0 stored documents](2.0.md#pre-20-stored-documents)). A later change to this format is a new `SLAYER` payload
 version that every later release reads. When SLayer adopts a newer Ossie version, a document declaring the earlier one
 still loads as current; only a document a save changes is written in the newer version, and re-stamping the others is
 an optional `slayer storage upgrade` step.
@@ -93,7 +94,8 @@ with a `stored_upgrade_needed` warning, and a load writes nothing. Saving such a
 - **Keys of non-regular names are quoted.** A result key or stage column of a name that is not a regular identifier
   keeps the name as written: `customers."Full Name"` where SLayer returned `customers.Full_Name`, `orders."1st_max"`
   where it returned `orders.e_1st_max`. A query reading an old key keeps working with a deprecation warning until
-  SLayer 3.0; stored queries and memories are upgraded silently.
+  SLayer 3.0; stored queries and memories upgrade without it (a pre-2.0 one with
+[its own deprecation](2.0.md#pre-20-stored-documents)).
 
 ## Relationship cardinality
 
@@ -107,7 +109,7 @@ measured from `from` to `to`.
 - A relationship entry written by 2.0 or 2.1 is read as the core key on load, and `slayer storage upgrade` stores it
   that way.
 
-**Strict Layer 3 (`conformance="ossie-l3"`) only:** a one-to-one relationship now steps both ways, so a path that was
+**Strict Layer 3 (`conformance="ossie"`) only:** a one-to-one relationship now steps both ways, so a path that was
 the only one can become one of two (`E_AMBIGUOUS_PATH`). A many-to-many or unset-cardinality relationship of a
 document gives no step. SLayer's own queries are unaffected.
 

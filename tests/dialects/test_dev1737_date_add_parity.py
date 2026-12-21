@@ -13,7 +13,7 @@ from slayer.core.models import DatasetField, SlayerDataset
 from slayer.sql.dialects import SqlDialect, dialect_for_ds_type
 from tests._engine_helpers import _engine_generate
 from tests._golden_harness import bind_golden_tests, record_raise
-from tests._ossie_gate import TIER1
+from tests._ossie_gate import TIER1_DIALECTS
 
 GOLDEN_PATH = Path(__file__).parent.parent / "golden" / "dev1737_date_add_parity.json"
 TG = TimeGranularity
@@ -76,7 +76,7 @@ bind_golden_tests(
     namespace=globals(),
     golden_path=GOLDEN_PATH,
     cases=_cases,
-    dialects=TIER1,
+    dialects=TIER1_DIALECTS,
     allowed=ALLOWED_DELTAS,
     generate_one=_generate_one,
 )
@@ -90,7 +90,7 @@ def test_every_case_generates_sql(baseline) -> None:
 @pytest.mark.parametrize("hook", ["build_time_offset_expr", "duration_interval_exprs"])
 def test_parallel_date_arithmetic_hooks_are_gone(hook: str) -> None:
     assert not hasattr(SqlDialect, hook)
-    for name in TIER1:
+    for name in TIER1_DIALECTS:
         assert not hasattr(dialect_for_ds_type(name), hook), name
 
 
@@ -134,7 +134,7 @@ def spy(monkeypatch: pytest.MonkeyPatch):
     return install
 
 
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 @pytest.mark.parametrize("granularity", SHIFT_GRANULARITIES)
 async def test_time_shift_uses_date_add(spy, dialect: str, granularity: TimeGranularity) -> None:
     calls = spy(dialect)
@@ -143,7 +143,7 @@ async def test_time_shift_uses_date_add(spy, dialect: str, granularity: TimeGran
     assert (kind, amount) in calls or (kind, -amount) in calls, calls
 
 
-@pytest.mark.parametrize("dialect", [d for d in TIER1 if d != "bigquery"])
+@pytest.mark.parametrize("dialect", [d for d in TIER1_DIALECTS if d != "bigquery"])
 async def test_sunday_week_truncation_uses_date_add(spy, dialect: str) -> None:
     calls = spy(dialect)
     await _engine_generate(query=[_query("week_sunday", "sum(ev.v)")], dataset=_ev_dataset(), dialect=dialect)
@@ -151,7 +151,7 @@ async def test_sunday_week_truncation_uses_date_add(spy, dialect: str) -> None:
     assert ("days", -1) in calls, calls
 
 
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 async def test_window_frame_parts_apply_in_written_order(spy, dialect: str) -> None:
     calls = spy(dialect)
     await _engine_generate(query=[_window("1y2m3w5d6h7min8s", "day")], dataset=_ev_dataset(), dialect=dialect)

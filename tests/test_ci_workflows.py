@@ -57,7 +57,6 @@ BILLED_GATES = {
     ("integration-snowflake.yml", "snowflake-gate"),
     ("integration-athena.yml", "athena-gate"),
     ("integration-databricks.yml", "databricks-gate"),
-    ("integration-motherduck.yml", "motherduck-gate"),
 }
 HEAD_REPO_GUARD = "github.event.pull_request.head.repo.full_name == github.repository"
 STATUS_FUNCTIONS = ("always()", "cancelled()", "failure()", "success()")
@@ -328,8 +327,13 @@ def test_the_311_record_needs_the_whole_full_tier_including_a_314_call() -> None
     assert record_step(record)["with"]["key"] == "${{ needs.tiers.outputs.key }}"
 
 
-def test_ci_records_exactly_the_311_and_314_keys() -> None:
-    assert set(record_jobs(load("ci.yml"))) == {"record-tested-tree", "record-tested-tree-py314"}
+def test_ci_records_exactly_the_tier_lint_type_check_and_bigquery_keys() -> None:
+    workflow = load("ci.yml")
+    bigquery_gate, _ = key_gate(workflow, "bigquery-example")
+    keys = {record_step(job)["with"]["key"] for job in record_jobs(workflow).values()}
+    assert keys == {f"${{{{ needs.{ref} }}}}" for ref in (
+        "tiers.outputs.key", "tiers.outputs.key-py314", "tiers.outputs.key-lint", "tiers.outputs.key-type-check",
+        f"{bigquery_gate}.outputs.key")}
 
 
 def test_a_dependency_prs_314_pass_records_the_314_key() -> None:
@@ -481,76 +485,13 @@ def test_the_311_record_never_follows_a_cancelled_run(values: dict[str, str]) ->
 
 #: Runs a job on a PR always, on a push only when `tiers` found no record; a failed `tiers` runs it (fails open).
 PUSH_GUARD = "!cancelled() && (github.event_name == 'pull_request' || needs.tiers.outputs.recorded != 'true')"
-PUSH_GUARDED = ("lint", "type-check", "bigquery-gate")
-ALWAYS_RUN = {"tiers", "tree-tested"}
+PUSH_GUARDED = ("bigquery-gate",)
 #: `tiers` outputs that are 'false' on a recorded tree.
 TIER_SWITCHES = ("full", "fast", "py314", "light")
 
 
 def condition(job: dict[str, Any]) -> str:
     return bare(str(job.get("if", "")))
-
-
-def _terms(cond: str, op: str) -> list[str]:
-    """The top-level ``op`` terms of a condition, outer parentheses stripped."""
-    terms, depth, quoted, start = [], 0, False, 0
-    for i, char in enumerate(cond):
-        if char == "'":
-            quoted = not quoted
-        elif not quoted and char in "()":
-            depth += 1 if char == "(" else -1
-        elif not quoted and depth == 0 and cond.startswith(op, i):
-            terms.append(cond[start:i])
-            start = i + len(op)
-    terms.append(cond[start:])
-    stripped = []
-    for term in (t.strip() for t in terms):
-        while term.startswith("(") and term.endswith(")") and len(_terms(term[1:-1], op)) == 1:
-            term = term[1:-1].strip()
-        stripped.append(term)
-    return stripped
-
-
-def conjuncts(cond: str) -> set[str]:
-    """The top-level `&&` terms of a condition, outer parentheses stripped."""
-    return set(_terms(cond, "&&"))
-
-
-def disjuncts(cond: str) -> list[str]:
-    """The top-level `||` terms of a condition, outer parentheses stripped."""
-    return _terms(cond, "||")
-
-
-def gated(cond: str, required: set[str]) -> bool:
-    """A conjunct is a required term, or a disjunction each of whose terms is gated."""
-    return any(term in required or (len(ors := disjuncts(term)) > 1 and all(gated(o, required) for o in ors))
-               for term in conjuncts(cond))
-
-
-def classify(jobs: dict[str, dict[str, Any]]) -> dict[str, str | None]:
-    """Each job's class: always-run, push-guarded or tier-gated; ``None`` when it could run on a recorded push."""
-    found: dict[str, str | None] = {job_id: None for job_id in jobs}
-    for job_id in ALWAYS_RUN & set(jobs):
-        found[job_id] = "always-run"
-    for job_id, job in jobs.items():
-        if found[job_id] is None and "tiers" in needs(job) and condition(job) == PUSH_GUARD:
-            found[job_id] = "push-guarded"
-    changed = True
-    while changed:
-        changed = False
-        for job_id, job in jobs.items():
-            if found[job_id] is not None:
-                continue
-            cond, needed = condition(job), needs(job)
-            skipping = [j for j in needed if found.get(j) in ("push-guarded", "tier-gated")]
-            required = {f"needs.{j}.result == 'success'" for j in skipping if found[j] == "tier-gated"}
-            if "tiers" in needed:
-                required |= {f"needs.tiers.outputs.{switch} == 'true'" for switch in TIER_SWITCHES}
-            implicit_success = not any(term in cond for term in STATUS_FUNCTIONS)
-            if gated(cond, required) or (skipping and implicit_success):
-                found[job_id] = "tier-gated"
-                changed = True
-    return found
 
 
 def test_ci_runs_on_a_push_to_main_and_on_pull_requests_only() -> None:
@@ -575,44 +516,10 @@ def test_the_push_guard_survives_a_failed_tiers_job(job_id: str) -> None:
 
 def test_a_skipped_bigquery_gate_skips_the_example() -> None:
     job = load("ci.yml")["jobs"]["bigquery-example"]
-    assert needs(job) == ["bigquery-gate"]
-    assert not any(term in condition(job) for term in STATUS_FUNCTIONS)
-
-
-@pytest.mark.parametrize("job_id", list(load("ci.yml")["jobs"]))
-def test_no_ci_job_runs_unguarded_on_a_recorded_push(job_id: str) -> None:
-    assert classify(load("ci.yml")["jobs"])[job_id] is not None
-
-
-def test_the_classifier_rejects_unguarded_jobs() -> None:
-    jobs: dict[str, dict[str, Any]] = {
-        "tiers": {},
-        "reads-gated-result": {"needs": ["tiers", "gated"], "if": "always() && needs.gated.result == 'success'"},
-        "gated": {"needs": "tiers", "if": "needs.tiers.outputs.full == 'true'"},
-        "guarded": {"needs": "tiers", "if": f"${{{{ {PUSH_GUARD} }}}}"},
-        "after-gated": {"needs": ["gated", "guarded"]},
-        "free": {},
-        "after-free": {"needs": "free"},
-        "always-after-gated": {"needs": "gated", "if": "always()"},
-        "half-guard": {"needs": "tiers", "if": "github.event_name == 'pull_request'"},
-        "after-gated-and-free": {"needs": ["gated", "free"]},
-        "inverted-switch": {"needs": "tiers", "if": "needs.tiers.outputs.full != 'true'"},
-        "or-switch": {"needs": "tiers", "if": "needs.tiers.outputs.full == 'true' || github.event_name == 'push'"},
-        "reads-key": {"needs": "tiers", "if": "needs.tiers.outputs.key != ''"},
-        "reads-skipped-result": {"needs": ["tiers", "gated"], "if": "always() && needs.gated.result == 'skipped'"},
-        "always-and-switch": {"needs": "tiers", "if": "always() && (needs.tiers.outputs.py314 == 'true')"},
-        "either-switch": {"needs": "tiers",
-                          "if": "needs.tiers.outputs.full == 'true' || needs.tiers.outputs.light == 'true'"},
-        "either-gated-result": {"needs": ["tiers", "gated"], "if": (
-            "always() && (needs.gated.result == 'success' || needs.gated.result == 'success')")},
-    }
-    assert classify(jobs) == {
-        "tiers": "always-run", "reads-gated-result": "tier-gated", "gated": "tier-gated", "guarded": "push-guarded",
-        "after-gated": "tier-gated", "after-gated-and-free": "tier-gated", "always-and-switch": "tier-gated",
-        "either-switch": "tier-gated", "either-gated-result": "tier-gated",
-        "free": None, "after-free": None, "always-after-gated": None, "half-guard": None,
-        "inverted-switch": None, "or-switch": None, "reads-key": None, "reads-skipped-result": None,
-    }
+    assert set(needs(job)) == {"bigquery-gate", "bigquery-tested-tree"}
+    cond = condition(job)
+    values = failed_gate_values(cond, event_name="push", gate="bigquery-tested-tree")
+    assert not evaluate(cond, {**values, "needs.bigquery-gate.result": "skipped", "needs.bigquery-gate.outputs.run": ""})
 
 
 # --- the reusable full tier ----------------------------------------------------------------------------------------
@@ -698,7 +605,10 @@ def all_record_jobs() -> list[tuple[str, str, dict[str, Any]]]:
 
 
 def test_the_record_jobs_are_found() -> None:
-    assert {name for name, _, _ in all_record_jobs()} == {"ci.yml", "nightly.yml", *DB_WORKFLOWS}
+    assert {name for name, _, _ in all_record_jobs()} == {
+        "ci.yml", "nightly.yml", *DB_WORKFLOWS, "examples.yml", "graphql-core.yml", "latest-deps.yml",
+        "integration-snowflake.yml",
+    }
 
 
 @pytest.mark.parametrize(("name", "job_id", "job"), all_record_jobs(), ids=lambda v: v if isinstance(v, str) else "")
@@ -748,7 +658,7 @@ def test_a_db_workflow_skips_a_tree_it_recorded(name: str) -> None:
 
 @pytest.mark.parametrize(
     "name",
-    ["integration-snowflake.yml", "integration-athena.yml", "integration-databricks.yml", "integration-motherduck.yml"],
+    ["integration-athena.yml", "integration-databricks.yml"],
 )
 def test_the_billed_workflows_keep_the_expensive_job_gate_only(name: str) -> None:
     workflow = load(name)
@@ -810,15 +720,13 @@ def test_314_runs_nightly_behind_its_key() -> None:
     condition = bare(caller["if"])
     for term in ("github.event_name == 'schedule'", "github.event_name == 'workflow_dispatch'"):
         assert term in condition, condition
-    [(gate_id, gate_job)] = callers(workflow, KEY_GATE).items()
+    [(gate_id, gate_job)] = [(i, j) for i, j in callers(workflow, KEY_GATE).items() if j["with"]["tier"] == "ci-full"]
     assert gate_id in needs(caller)
     assert f"needs.{gate_id}.outputs.run == 'true'" in condition
-    assert gate_job["with"]["tier"] == "ci-full"
     assert str(gate_job["with"]["python-version"]) == "3.14"
     assert gate_job["permissions"] == {"contents": "read", "actions": "read"}
-    [(_, record)] = record_jobs(workflow).items()
+    record = record_of(workflow, f"needs.{gate_id}.outputs.key")
     assert {gate_id, caller_id} <= set(needs(record))
-    assert record_step(record)["with"]["key"] == f"${{{{ needs.{gate_id}.outputs.key }}}}"
 
 
 # --- the expensive-job gate ----------------------------------------------------------------------------------------
@@ -963,7 +871,8 @@ def test_snowflake_runs_nightly_in_the_ossie_nightly_slot_and_on_demand() -> Non
 
 MOTHERDUCK = "integration-motherduck.yml"
 MOTHERDUCK_TOKEN = "${{ secrets.SLAYER_MOTHERDUCK_TOKEN }}"
-MOTHERDUCK_SKIP = "steps.gate.outputs.skip != 'true'"
+MOTHERDUCK_JOB = "motherduck-integration"
+ENGINE_SETUP = ROOT / ".github" / "actions" / "engine-setup" / "action.yml"
 
 
 def test_motherduck_runs_nightly_and_by_hand_only() -> None:
@@ -977,25 +886,31 @@ def test_motherduck_runs_nightly_and_by_hand_only() -> None:
     assert MOTHERDUCK not in pr_workflows()
 
 
-def test_motherduck_is_gated_as_a_billed_workflow() -> None:
-    jobs = load(MOTHERDUCK)["jobs"]
-    assert jobs["motherduck-gate"]["with"] == {"workflow": MOTHERDUCK, "jobs": "motherduck-integration"}
-    suite = jobs["motherduck-integration"]
-    assert "motherduck-gate" in needs(suite)
-    assert "needs.motherduck-gate.outputs.run == 'true'" in bare(str(suite["if"]))
+def test_motherduck_has_no_billing_gate() -> None:
+    workflow = load(MOTHERDUCK)
+    assert not callers(workflow, GATE_WORKFLOW)
+    suite = workflow["jobs"][MOTHERDUCK_JOB]
+    assert "needs" not in suite
+    assert "if" not in suite
 
 
-def test_motherduck_skips_without_its_token_and_fails_on_a_missing_setting_with_it() -> None:
-    steps = load(MOTHERDUCK)["jobs"]["motherduck-integration"]["steps"]
-    [gate] = [step for step in steps if step.get("id") == "gate"]
-    assert gate["env"] == {"SLAYER_MOTHERDUCK_TOKEN": MOTHERDUCK_TOKEN}
-    assert "skip=true" in gate["run"]
-    assert "skip=false" in gate["run"]
+def _fails_without(script: str, *, env: dict[str, str]) -> bool:
+    return subprocess.run(["bash", "-euo", "pipefail", "-c", script], env={"PATH": os.environ["PATH"], **env},
+                          capture_output=True, check=False, timeout=30).returncode != 0
+
+
+def test_motherduck_fails_without_its_token() -> None:
+    steps = load(MOTHERDUCK)["jobs"][MOTHERDUCK_JOB]["steps"]
+    assert all("if" not in step for step in steps)
+    assert not [step for step in steps if step.get("id") == "gate"]
+    [check] = [step for step in steps if step.get("env", {}).get("SLAYER_MOTHERDUCK_TOKEN") and "pytest" not in
+               step.get("run", "")]
+    assert check["env"]["SLAYER_MOTHERDUCK_TOKEN"] == MOTHERDUCK_TOKEN
+    assert _fails_without(check["run"], env={"SLAYER_MOTHERDUCK_TOKEN": ""})
+    assert not _fails_without(check["run"], env={"SLAYER_MOTHERDUCK_TOKEN": "t"})
     [install] = [step for step in steps if step.get("uses") == POETRY_ENV]
-    assert install["if"] == MOTHERDUCK_SKIP
     assert install["with"]["install-args"] == "-E postgres"
     [suite] = [step for step in steps if "pytest" in step.get("run", "")]
-    assert suite["if"] == MOTHERDUCK_SKIP
     assert suite["env"] == {
         "SLAYER_MOTHERDUCK_TOKEN": MOTHERDUCK_TOKEN,
         "SLAYER_MOTHERDUCK_REGION": "${{ vars.SLAYER_MOTHERDUCK_REGION }}",
@@ -1004,6 +919,30 @@ def test_motherduck_skips_without_its_token_and_fails_on_a_missing_setting_with_
     }
     assert "tests/integration/test_integration_motherduck.py" in suite["run"]
     assert "-m integration" in suite["run"]
+
+
+def test_no_pull_request_workflow_reads_the_motherduck_token() -> None:
+    """Spec scenario: MotherDuck runs on the schedule only."""
+    assert [name for name in pr_workflows() if "SLAYER_MOTHERDUCK_TOKEN" in (WORKFLOWS / name).read_text()] == []
+
+
+def _engine_setup() -> dict[str, Any]:
+    return yaml.safe_load(ENGINE_SETUP.read_text(encoding="utf-8"))
+
+
+def test_engine_setup_takes_motherduck() -> None:
+    inputs = _engine_setup()["inputs"]
+    assert "motherduck" in inputs["engine"]["description"]
+    assert inputs["motherduck-token"]["default"] == ""
+
+
+def test_engine_setup_fails_on_motherduck_without_its_token(tmp_path: Path) -> None:
+    [check] = [step for step in _engine_setup()["runs"]["steps"]
+               if step.get("if") == "inputs.engine == 'motherduck'" and "run" in step]
+    assert set(check["env"].values()) == {"${{ inputs.motherduck-token }}"}
+    github_env = {"GITHUB_ENV": str(tmp_path / "env")}
+    assert _fails_without(check["run"], env={**github_env, **dict.fromkeys(check["env"], "")})
+    assert not _fails_without(check["run"], env={**github_env, **dict.fromkeys(check["env"], "t")})
 
 
 # --- pytest distribution -------------------------------------------------------------------------------------------
@@ -1147,6 +1086,440 @@ def test_sqlglot_latest_runs_the_agg_shape_and_validity_tests_outside_the_nightl
 def test_sqlglot_latest_watches_every_reader_of_the_agg_shape() -> None:
     assert sorted(gate_paths("sqlglot-latest")) == sorted(SQLGLOT_LATEST_PATHS)
     assert all((ROOT / path).is_file() for path in SQLGLOT_LATEST_PATHS)
+
+
+# --- Spark ---------------------------------------------------------------------------------------------------------
+
+SPARK = "integration-spark.yml"
+SPARK_SUITE = "tests/integration/test_integration_spark.py"
+SPARK_IMAGES = ["apache/spark:3.5.10", "apache/spark:4.3.0"]
+
+
+def spark_job() -> dict[str, Any]:
+    [job] = load(SPARK)["jobs"].values()
+    return job
+
+
+def spark_suite_env(job: dict[str, Any], combo: dict[str, Any]) -> dict[str, str]:
+    """The environment one matrix job's suite step runs under."""
+    workflow = load(SPARK)
+    contexts = job_contexts(workflow, job, combo)
+    env = {**workflow.get("env", {}), **job.get("env", {}), **step_running(job, SPARK_SUITE).get("env", {})}
+    return {name: render(str(value), contexts, strict=False) for name, value in env.items()}
+
+
+def test_spark_runs_nightly_and_by_hand_only() -> None:
+    """Spec: database/execution › Not on pull requests."""
+    on = triggers(load(SPARK))
+    assert set(on) == {"schedule", "workflow_dispatch"}
+    assert SPARK not in pr_workflows()
+
+
+def test_spark_runs_one_job_per_server_version() -> None:
+    """Spec: database/execution › Both versions run."""
+    job = spark_job()
+    matrix = job["strategy"]["matrix"]
+    assert "include" not in matrix, matrix  # combos would not see it
+    assert "exclude" not in matrix, matrix
+    images = [spark_suite_env(job, combo)["SLAYER_SPARK_IMAGE"] for combo in combos(job)]
+    assert images == [combo["image"] for combo in combos(job)]
+    assert sorted(images) == SPARK_IMAGES
+    assert len(combos(job)) == len(SPARK_IMAGES)
+
+
+def test_spark_fails_on_environment_skips() -> None:
+    """Spec: database/execution › A missing environment fails the run."""
+    job = spark_job()
+    for combo in combos(job):
+        assert spark_suite_env(job, combo).get("SLAYER_REQUIRE_LIVE_ENV") == "1"
+    source = (ROOT / SPARK_SUITE).read_text()
+    assert "skip_unavailable(" in source
+    assert "importorskip" not in source
+    assert not re.search(r"pytest\.skip\(\s*f?[\"']Docker", source)
+
+
+def test_spark_checks_the_driver_before_the_suite() -> None:
+    """Spec: database/execution › A missing environment fails the run."""
+    steps = spark_job()["steps"]
+    check = step_running(spark_job(), "impala.dbapi")
+    assert "python -c" in check["run"]
+    assert "import" in check["run"]
+    assert steps.index(check) < steps.index(step_running(spark_job(), SPARK_SUITE))
+
+
+# --- per-job records: lint, type-check, the nightly groups, the outside-input and billed workflows -----------------
+
+
+class Values(dict):
+    """Context values for ``evaluate``; a condition reading anything unlisted fails naming it."""
+
+    def __missing__(self, key: str) -> str:
+        raise AssertionError(f"the condition reads {key}, which this test gives no value")
+
+
+SAME_REPO = {"github.event.pull_request.head.repo.full_name": "org/repo", "github.repository": "org/repo"}
+FORK = {"github.event.pull_request.head.repo.full_name": "fork/repo"}
+PER_JOB = {"lint": ("key-lint", "lint-recorded"), "type-check": ("key-type-check", "type-check-recorded")}
+
+
+def key_gate(workflow: Workflow, tier: str) -> tuple[str, dict[str, Any]]:
+    """The tested-tree gate of ``tier``: Python 3.11, with the permissions its lookup needs."""
+    [(gate_id, job)] = [(i, j) for i, j in callers(workflow, KEY_GATE).items() if j["with"]["tier"] == tier]
+    assert str(job["with"]["python-version"]) == "3.11"
+    assert job["permissions"] == {"contents": "read", "actions": "read"}
+    return gate_id, job
+
+
+def record_of(workflow: Workflow, key: str) -> dict[str, Any]:
+    """The record job uploading ``key`` (a ``needs.<job>.outputs.<name>`` reference)."""
+    [job] = [j for j in record_jobs(workflow).values() if record_step(j)["with"]["key"] == f"${{{{ {key} }}}}"]
+    return job
+
+
+def check_record(record: dict[str, Any], *, key: str, passed: dict[str, str], events: tuple[str, ...]) -> None:
+    """``record`` records after ``passed`` (every needed job's result) on each of ``events``, and on nothing less."""
+    cond = condition(record)
+    base = Values({**SAME_REPO, **passed, key: "k"})
+    for event in events:
+        assert evaluate(cond, {**base, "github.event_name": event}) is True, event
+    pr = {**base, "github.event_name": "pull_request"}
+    assert evaluate(cond, pr, cancelled=True) is False
+    assert evaluate(cond, {**pr, key: ""}) is False
+    assert evaluate(cond, {**pr, **FORK}) is False
+    for job_result in passed:
+        for result in ("failure", "skipped", "cancelled"):
+            assert evaluate(cond, {**pr, job_result: result}) is False, (job_result, result)
+
+
+def test_the_tiers_gate_exports_the_lint_and_type_check_records() -> None:
+    outputs = load("ci.yml")["jobs"]["tiers"]["outputs"]
+    for name in ("key-lint", "lint-recorded", "key-type-check", "type-check-recorded"):
+        assert outputs[name] == f"${{{{ steps.tiers.outputs.{name} }}}}"
+
+
+@pytest.mark.parametrize(("recorded", "runs"), [("true", False), ("false", True), ("", True)],
+                         ids=["recorded", "unrecorded", "tiers-failed"])
+@pytest.mark.parametrize("event_name", ["pull_request", "push"])
+@pytest.mark.parametrize("job_id", PER_JOB)
+def test_lint_and_type_check_skip_exactly_a_tree_with_their_own_record(
+    job_id: str, event_name: str, recorded: str, runs: bool,
+) -> None:
+    job = load("ci.yml")["jobs"][job_id]
+    assert needs(job) == ["tiers"]
+    values = Values({"github.event_name": event_name, "needs.tiers.outputs.recorded": "true",
+                     f"needs.tiers.outputs.{PER_JOB[job_id][1]}": recorded})
+    assert evaluate(condition(job), values) is runs
+    assert evaluate(condition(job), values, cancelled=True) is False
+
+
+@pytest.mark.parametrize("job_id", PER_JOB)
+def test_lint_and_type_check_record_their_own_pass(job_id: str) -> None:
+    key = f"needs.tiers.outputs.{PER_JOB[job_id][0]}"
+    record = record_of(load("ci.yml"), key)
+    assert {"tiers", job_id} <= set(needs(record))
+    passed = {f"needs.{n}.result": "success" for n in needs(record)}
+    check_record(record, key=key, passed=passed, events=("pull_request", "push"))
+
+
+#: (workflow, billed job, its expensive-job gate, its tested-tree tier).
+BILLED_KEYED = [
+    ("ci.yml", "bigquery-example", "bigquery-gate", "bigquery-example"),
+    ("integration-snowflake.yml", "snowflake-integration", "snowflake-gate", "integration-snowflake.yml"),
+]
+
+
+def billed_values(billed_gate: str, gate_id: str, *, event_name: str = "pull_request", run: str = "true") -> Values:
+    return Values({
+        **SAME_REPO, "github.event_name": event_name,
+        f"needs.{billed_gate}.result": "success", f"needs.{billed_gate}.outputs.run": "true",
+        f"needs.{gate_id}.result": "success", f"needs.{gate_id}.outputs.run": run,
+    })
+
+
+@pytest.mark.parametrize(("name", "job_id", "billed_gate", "tier"), BILLED_KEYED)
+def test_a_billed_pull_request_run_skips_a_tree_it_passed(name: str, job_id: str, billed_gate: str, tier: str) -> None:
+    workflow = load(name)
+    gate_id, _ = key_gate(workflow, tier)
+    job = workflow["jobs"][job_id]
+    assert {billed_gate, gate_id} <= set(needs(job))
+    cond = condition(job)
+    assert evaluate(cond, billed_values(billed_gate, gate_id)) is True
+    assert evaluate(cond, billed_values(billed_gate, gate_id, run="false")) is False
+    assert evaluate(cond, {**billed_values(billed_gate, gate_id), f"needs.{billed_gate}.outputs.run": "false"}) is False
+    skipped_gate = {f"needs.{gate_id}.result": "skipped", f"needs.{gate_id}.outputs.run": ""}
+    assert evaluate(cond, {**billed_values(billed_gate, gate_id), **skipped_gate}) is False
+
+
+@pytest.mark.parametrize(("name", "job_id", "billed_gate", "tier"), BILLED_KEYED)
+def test_a_billed_run_off_a_pull_request_never_reads_the_key(name: str, job_id: str, billed_gate: str, tier: str) -> None:
+    workflow = load(name)
+    gate_id, _ = key_gate(workflow, tier)
+    cond = condition(workflow["jobs"][job_id])
+    for event in set(triggers(workflow)) - {"pull_request"}:
+        assert evaluate(cond, billed_values(billed_gate, gate_id, event_name=event, run="false")) is True, event
+
+
+@pytest.mark.parametrize(("name", "job_id", "billed_gate", "tier"), BILLED_KEYED)
+def test_a_billed_job_records_its_pass(name: str, job_id: str, billed_gate: str, tier: str) -> None:
+    workflow = load(name)
+    gate_id, _ = key_gate(workflow, tier)
+    key = f"needs.{gate_id}.outputs.key"
+    record = record_of(workflow, key)
+    assert {gate_id, job_id} <= set(needs(record))
+    check_record(record, key=key, passed={f"needs.{n}.result": "success" for n in needs(record)},
+                 events=("pull_request", "push"))
+
+
+@pytest.mark.parametrize(("name", "job_id", "billed_gate", "tier"), BILLED_KEYED)
+def test_a_billed_record_needs_the_suite_to_have_run(name: str, job_id: str, billed_gate: str, tier: str) -> None:
+    """A run without the secrets succeeds without running the suite, so it records nothing."""
+    workflow = load(name)
+    gate_id, _ = key_gate(workflow, tier)
+    record = record_of(workflow, f"needs.{gate_id}.outputs.key")
+    assert bare(str(record_step(record).get("if", ""))) == f"needs.{job_id}.outputs.ran == 'true'"
+    assert workflow["jobs"][job_id]["outputs"]["ran"] == "${{ steps.gate.outputs.skip == 'false' }}"
+
+
+NIGHTLY_KEYED = (*NIGHTLY_GROUPS, "sqlglot-latest")
+
+
+def nightly_values(group: str, gate_id: str, *, event_name: str, hit: str = "true", run: str = "true",
+                   gate: str = "success") -> Values:
+    return Values({"github.event_name": event_name, "needs.changes.result": "success",
+                   f"needs.changes.outputs.{group}": hit, f"needs.{gate_id}.result": gate,
+                   f"needs.{gate_id}.outputs.run": run})
+
+
+def nightly_gate(group: str) -> str:
+    gate_id, gate_job = key_gate(load(NIGHTLY), f"nightly-{group}")
+    assert "changes" in needs(gate_job)
+    assert gate_id in needs(load(NIGHTLY)["jobs"][group])
+    return gate_id
+
+
+@pytest.mark.parametrize("group", NIGHTLY_KEYED)
+def test_each_nightly_gate_runs_only_when_its_group_would(group: str) -> None:
+    gate_id = nightly_gate(group)
+    cond = condition(load(NIGHTLY)["jobs"][gate_id])
+    assert evaluate(cond, nightly_values(group, gate_id, event_name="pull_request")) is True
+    assert evaluate(cond, nightly_values(group, gate_id, event_name="pull_request", hit="false")) is False
+    for event in ("schedule", "workflow_dispatch"):
+        assert evaluate(cond, nightly_values(group, gate_id, event_name=event, hit="false")) is True
+
+
+@pytest.mark.parametrize(("hit", "run", "gate", "runs"), [
+    ("true", "true", "success", True), ("true", "false", "success", False), ("false", "true", "success", False),
+    ("true", "", "skipped", False), ("true", "", "failure", False),
+], ids=["hit-unrecorded", "hit-recorded", "missed", "gate-skipped", "gate-failed"])
+@pytest.mark.parametrize("group", NIGHTLY_KEYED)
+def test_a_pull_request_runs_a_nightly_group_on_its_paths_unless_recorded(
+    group: str, hit: str, run: str, gate: str, runs: bool,
+) -> None:
+    gate_id = nightly_gate(group)
+    values = nightly_values(group, gate_id, event_name="pull_request", hit=hit, run=run, gate=gate)
+    assert evaluate(condition(load(NIGHTLY)["jobs"][group]), values) is runs
+
+
+@pytest.mark.parametrize(("run", "runs"), [("true", True), ("false", False)], ids=["unrecorded", "recorded"])
+@pytest.mark.parametrize("event_name", ["schedule", "workflow_dispatch"])
+@pytest.mark.parametrize("group", NIGHTLY_GROUPS)
+def test_a_scheduled_or_by_hand_run_skips_a_deterministic_group_it_passed(
+    group: str, event_name: str, run: str, runs: bool,
+) -> None:
+    gate_id = nightly_gate(group)
+    values = nightly_values(group, gate_id, event_name=event_name, hit="false", run=run)
+    assert evaluate(condition(load(NIGHTLY)["jobs"][group]), values) is runs
+
+
+@pytest.mark.parametrize("run", ["true", "false"])
+@pytest.mark.parametrize("event_name", ["schedule", "workflow_dispatch"])
+def test_sqlglot_latest_always_runs_on_schedule_and_by_hand(event_name: str, run: str) -> None:
+    gate_id = nightly_gate("sqlglot-latest")
+    values = nightly_values("sqlglot-latest", gate_id, event_name=event_name, hit="false", run=run)
+    assert evaluate(condition(sqlglot_latest()), values) is True
+
+
+@pytest.mark.parametrize("group", NIGHTLY_KEYED)
+def test_each_nightly_group_records_its_pass(group: str) -> None:
+    gate_id = nightly_gate(group)
+    key = f"needs.{gate_id}.outputs.key"
+    record = record_of(load(NIGHTLY), key)
+    assert {gate_id, group} <= set(needs(record))
+    check_record(record, key=key, passed={f"needs.{n}.result": "success" for n in needs(record)},
+                 events=("pull_request", "schedule", "workflow_dispatch"))
+
+
+#: Workflows whose result depends on input outside the tree, and the job each runs.
+OUTSIDE_INPUT = {"examples.yml": "verify-example", "graphql-core.yml": "graphql-core",
+                 "latest-deps.yml": "unit-test-latest-deps"}
+
+
+def outside_values(name: str, gate_id: str, *, event_name: str, run: str, gate: str = "success") -> Values:
+    values = Values({"github.event_name": event_name, f"needs.{gate_id}.result": gate,
+                     f"needs.{gate_id}.outputs.run": run})
+    if name == "latest-deps.yml":
+        values.update({"needs.deps-changed.result": "success", "needs.deps-changed.outputs.run": "true"})
+    return values
+
+
+def outside_gate(name: str) -> str:
+    gate_id, _ = key_gate(load(name), name)
+    assert gate_id in needs(load(name)["jobs"][OUTSIDE_INPUT[name]])
+    return gate_id
+
+
+@pytest.mark.parametrize(("run", "gate", "runs"), [
+    ("true", "success", True), ("false", "success", False), ("", "skipped", False),
+], ids=["unrecorded", "recorded", "gate-skipped"])
+@pytest.mark.parametrize("name", OUTSIDE_INPUT)
+def test_an_outside_input_pull_request_run_skips_a_tree_it_passed(name: str, run: str, gate: str, runs: bool) -> None:
+    gate_id = outside_gate(name)
+    values = outside_values(name, gate_id, event_name="pull_request", run=run, gate=gate)
+    assert evaluate(condition(load(name)["jobs"][OUTSIDE_INPUT[name]]), values) is runs
+
+
+@pytest.mark.parametrize("name", OUTSIDE_INPUT)
+def test_an_outside_input_run_off_a_pull_request_never_skips_on_a_record(name: str) -> None:
+    workflow = load(name)
+    gate_id = outside_gate(name)
+    cond = condition(workflow["jobs"][OUTSIDE_INPUT[name]])
+    events = set(triggers(workflow)) - {"pull_request"}
+    assert events
+    for event in events:
+        assert evaluate(cond, outside_values(name, gate_id, event_name=event, run="false")) is True, event
+
+
+def test_latest_deps_still_runs_only_on_a_dependency_change() -> None:
+    gate_id = outside_gate("latest-deps.yml")
+    values = {**outside_values("latest-deps.yml", gate_id, event_name="pull_request", run="true"),
+              "needs.deps-changed.outputs.run": "false"}
+    assert evaluate(condition(load("latest-deps.yml")["jobs"]["unit-test-latest-deps"]), Values(values)) is False
+
+
+@pytest.mark.parametrize("name", OUTSIDE_INPUT)
+def test_an_outside_input_workflow_records_its_whole_pass(name: str) -> None:
+    workflow = load(name)
+    gate_id = outside_gate(name)
+    key = f"needs.{gate_id}.outputs.key"
+    record = record_of(workflow, key)
+    job_id = OUTSIDE_INPUT[name]
+    assert {gate_id, job_id} <= set(needs(record))
+    check_record(record, key=key, passed={f"needs.{n}.result": "success" for n in needs(record)},
+                 events=tuple(triggers(workflow)))
+
+
+# --- the structural law: a PR push of a passed tree runs only deciding jobs ------------------------------------------
+
+DECIDING = {"changes", "tiers", "deps-changed", "tree-tested"}
+
+
+def deciding(workflow: Workflow, job_id: str) -> bool:
+    job = workflow["jobs"][job_id]
+    return job_id in DECIDING or job.get("uses") in (KEY_GATE, GATE_WORKFLOW) or job_id in record_jobs(workflow)
+
+
+def passed_tree_values(workflow: Workflow, *, event_name: str) -> Values:
+    """Every deciding job's outputs on a tree each job already passed; billed gates allow their jobs."""
+    values = Values({**SAME_REPO, "github.event_name": event_name, "github.event.action": "synchronize",
+                     "github.event.label.name": ""})
+    for job_id, job in workflow["jobs"].items():
+        outputs = job.get("outputs", {})
+        if job.get("uses") == KEY_GATE:
+            values.update({f"needs.{job_id}.outputs.run": "false", f"needs.{job_id}.outputs.key": "k"})
+        elif job.get("uses") == GATE_WORKFLOW:
+            values[f"needs.{job_id}.outputs.run"] = "true"
+        elif job_id == "tiers":
+            for name in outputs:
+                found = ("true" if name.endswith("recorded") else "k" if name.startswith("key")
+                         else "false" if name in (*TIER_SWITCHES, "record-light") else "")
+                values[f"needs.tiers.outputs.{name}"] = found
+        elif job_id == "changes":
+            values.update({f"needs.changes.outputs.{name}": "true" for name in outputs})
+        elif job_id == "deps-changed":
+            values["needs.deps-changed.outputs.run"] = "true"
+    return values
+
+
+def _ordered(jobs: dict[str, dict[str, Any]]) -> list[str]:
+    done: list[str] = []
+
+    def visit(job_id: str) -> None:
+        if job_id not in done:
+            for needed in needs(jobs[job_id]):
+                visit(needed)
+            done.append(job_id)
+
+    for job_id in jobs:
+        visit(job_id)
+    return done
+
+
+def running_jobs(workflow: Workflow, *, event_name: str) -> list[str]:
+    """The jobs that are not deciding jobs and still run on ``event_name`` for a tree every job already passed."""
+    values = passed_tree_values(workflow, event_name=event_name)
+    jobs = workflow["jobs"]
+    skipped: set[str] = set()
+    for job_id in _ordered(jobs):
+        needed = needs(jobs[job_id])
+        values.update({f"needs.{n}.result": "skipped" if n in skipped else "success" for n in needed})
+        cond = condition(jobs[job_id])
+        implicit_success = not any(term in cond for term in STATUS_FUNCTIONS)
+        if (implicit_success and set(needed) & skipped) or (cond and not evaluate(cond, values)):
+            skipped.add(job_id)
+    return sorted(j for j in jobs if j not in skipped and not deciding(workflow, j))
+
+
+LAW_CASES = [*((name, "pull_request") for name in pr_workflows()), ("ci.yml", "push")]
+
+
+@pytest.mark.parametrize(("name", "event_name"), LAW_CASES, ids=[f"{n}-{e}" for n, e in LAW_CASES])
+def test_a_push_of_a_passed_tree_runs_only_deciding_jobs(name: str, event_name: str) -> None:
+    assert running_jobs(load(name), event_name=event_name) == []
+
+
+def test_the_law_finds_the_jobs_a_passed_tree_still_runs() -> None:
+    gated = "needs.tested-tree.result == 'success' && needs.tested-tree.outputs.run == 'true'"
+    workflow: Workflow = {"jobs": {
+        "tested-tree": {"uses": KEY_GATE},
+        "guarded": {"needs": "tested-tree", "if": gated},
+        "after-guarded": {"needs": "guarded"},
+        "always-after-guarded": {"needs": "guarded", "if": "always()"},
+        "free": {"runs-on": "ubuntu-latest"},
+        "pr-only": {"if": "github.event_name == 'pull_request'"},
+        "record": {"needs": ["tested-tree", "guarded"], "steps": [{"uses": RECORD_ACTION}]},
+    }}
+    assert running_jobs(workflow, event_name="pull_request") == ["always-after-guarded", "free", "pr-only"]
+
+
+OUTSIDE_INPUT_JOBS = [
+    ("examples.yml", "verify-example"), ("graphql-core.yml", "graphql-core"), ("latest-deps.yml", "unit-test-latest-deps"),
+    ("ci.yml", "bigquery-example"), ("integration-snowflake.yml", "snowflake-integration"),
+    ("nightly.yml", "sqlglot-latest"),
+]
+
+
+def failed_gate_values(cond: str, *, event_name: str, gate: str) -> dict[str, str]:
+    """Each reference in ``cond``: ``gate`` failed, every other needed job passed and says run."""
+    fixed = {"github.event_name": event_name, "github.repository": "org/repo", HEAD_REPO_GUARD.split(" == ")[0]: "org/repo"}
+    values: dict[str, str] = {}
+    for ref in re.findall(r"[A-Za-z_][\w-]*(?:\.[\w-]+)+", cond):
+        if ref in fixed:
+            values[ref] = fixed[ref]
+        elif ref.startswith(f"needs.{gate}."):
+            values[ref] = "failure" if ref.endswith(".result") else ""
+        elif ref.startswith("needs."):
+            values[ref] = "success" if ref.endswith(".result") else "true"
+    return values
+
+
+@pytest.mark.parametrize(("name", "job_id"), OUTSIDE_INPUT_JOBS)
+def test_a_failed_record_gate_skips_an_outside_input_job_only_on_a_pr(name: str, job_id: str) -> None:
+    jobs = load(name)["jobs"]
+    [gate] = [n for n in needs(jobs[job_id]) if jobs[n].get("uses") == KEY_GATE]
+    cond = condition(jobs[job_id])
+    assert any(term in cond for term in STATUS_FUNCTIONS), "the implicit success() skips every run on a failed gate"
+    assert evaluate(cond, failed_gate_values(cond, event_name="schedule", gate=gate))
+    assert not evaluate(cond, failed_gate_values(cond, event_name="pull_request", gate=gate))
 
 
 # --- the CI description --------------------------------------------------------------------------------------------

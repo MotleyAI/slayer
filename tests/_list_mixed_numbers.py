@@ -12,6 +12,7 @@ from slayer.core.errors import SlayerError
 from slayer.core.models import DatasetField, SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine
+from tests._dev1737_fixtures import SPARK_TABLE
 from tests._multi_row_insert import insert_rows
 
 _ROWS: tuple[tuple[int, tuple[int, ...], tuple[float, ...]], ...] = ((1, (2, 3), (2.0,)), (2, (5,), (7.5,)))
@@ -19,13 +20,16 @@ _ROWS: tuple[tuple[int, tuple[int, ...], tuple[float, ...]], ...] = ((1, (2, 3),
 _TYPES: dict[str, tuple[str, str, str]] = {
     "postgres": ("INTEGER", "INTEGER[]", "DOUBLE PRECISION[]"),
     "trino": ("INTEGER", "ARRAY(INTEGER)", "ARRAY(DOUBLE)"),
+    "presto": ("INTEGER", "ARRAY(INTEGER)", "ARRAY(DOUBLE)"),
     "clickhouse": ("Int32", "Array(Int32)", "Array(Float64)"),
     "bigquery": ("INT64", "ARRAY<INT64>", "ARRAY<FLOAT64>"),
     "snowflake": ("NUMBER(38,0)", "ARRAY", "ARRAY"),
+    "duckdb": ("INTEGER", "INTEGER[]", "DOUBLE[]"),
+    "spark": ("INT", "ARRAY<INT>", "ARRAY<DOUBLE>"),
     # No list type: JSON text.
     "oracle": ("NUMBER(10)", "VARCHAR2(64)", "VARCHAR2(64)"),
 }
-_SUFFIX = {"clickhouse": " ENGINE = MergeTree ORDER BY tuple()"}
+_SUFFIX = {"clickhouse": " ENGINE = MergeTree ORDER BY tuple()", "spark": SPARK_TABLE}
 #: Each filter keeps id 1 only.
 MIXED_FILTERS = ("contains(mixed.scores, 2.0)", "contains_any(mixed.scores, mixed.prices)", "contains_any(mixed.prices, mixed.scores)")
 
@@ -34,10 +38,12 @@ def _list(values: tuple[float, ...], *, dialect: str, sql_type: str, double: boo
     items = ", ".join(repr(v) for v in values)
     if dialect == "postgres":
         return f"ARRAY[{items}]::{sql_type}"
-    if dialect == "trino":
+    if dialect in ("trino", "presto"):
         return f"CAST(ARRAY[{items}] AS {sql_type})"
     if dialect == "bigquery":
         return f"{sql_type}[{items}]"
+    if dialect == "spark":
+        return f"CAST(ARRAY({items}) AS {sql_type})"
     if dialect == "snowflake":  # REAL elements, so VARIANT compares FIXED with REAL
         return "ARRAY_CONSTRUCT(" + ", ".join(f"{v}::FLOAT" if double else str(v) for v in values) + ")"
     if dialect == "oracle":

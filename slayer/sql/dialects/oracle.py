@@ -30,7 +30,7 @@ from slayer.sql.dialects._conditions import in_condition_position, is_predicate,
 from slayer.sql._identifier_fit import fit_identifier
 from slayer.sql.introduced_names import rename_introduced
 from slayer.sql.naming_bijection import encode_quotes
-from slayer.sql.dialects.schema_names import listing_has, persisted_schema_location
+from slayer.sql.dialects.schema_names import listing_has, needs_quotes, persisted_schema_location
 from slayer.sql import connection_policy
 from slayer.sql.dialects.base import (
     _INTERVAL_UNITS,
@@ -95,7 +95,7 @@ _DN_MATCH = re.compile(r"SSL_SERVER_DN_MATCH\s*=\s*([^)\s]*)", re.IGNORECASE)
 _DN_MATCH_ON = frozenset({"on", "yes", "true"})
 _PROTOCOL = re.compile(r"PROTOCOL\s*=\s*([^)\s]*)", re.IGNORECASE)
 _VERSION = re.compile(r"\s*(\d+)\.(\d+)\.(\d+)")
-#: Releases whose forms differ: 21c (``ANY_VALUE``, ``INTERSECT ALL``), 23ai (``BOOLEAN``, ``FROM``-less SELECT).
+#: Releases whose forms differ: 21c (``ANY_VALUE``, ``INTERSECT ALL``), 23ai (``BOOLEAN``, ``VALUES``).
 _ORACLE_21 = (21, 0, 0)
 _ORACLE_23 = (23, 0, 0)
 #: How many object levels below a thin connection its socket may sit (2 in oracledb 2 and 3).
@@ -103,7 +103,7 @@ _SOCKET_DEPTH = 4
 #: A name Oracle reads unquoted, upper-casing it: a letter of any script, then letters, digits, ``_``, ``$``, ``#``.
 _PLAIN_IDENTIFIER = re.compile(r"[^\W\d_][\w$#]*")
 _SA_ORACLE = sa_oracle.dialect()
-_CURRENT_SCHEMA_SQL = "SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') FROM dual"
+_CURRENT_SCHEMA_SQL = "SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') FROM SYS.DUAL"
 
 
 _NUMBER = re.compile(r"(?:NUMBER|NUMERIC|DECIMAL|DEC)(?:\(\s*(\d+|\*)\s*(?:,\s*(-?\d+)\s*)?\))?")
@@ -441,14 +441,14 @@ def _unfiltered(node: exp.Filter) -> Expression:
 
 
 def _values_select(node: exp.Values) -> Expression:
-    """``(VALUES (…), (…)) AS v(a, b)`` as a ``UNION ALL`` of one-row SELECTs from ``dual``."""
+    """``(VALUES (…), (…)) AS v(a, b)`` as a ``UNION ALL`` of one-row SELECTs from ``SYS.DUAL``."""
     alias = node.args.get("alias")
     names = [c.name for c in alias.columns] if alias is not None else []
     rows = []
     for row in node.expressions:
         values = row.expressions if isinstance(row, exp.Tuple) else [row]
         columns = [v.copy().as_(names[i]) if i < len(names) else v.copy() for i, v in enumerate(values)]
-        rows.append(exp.select(*columns).from_("dual"))
+        rows.append(exp.select(*columns).from_("SYS.DUAL"))
     union = rows[0]
     for row in rows[1:]:
         union = exp.union(union, row, distinct=False)
@@ -575,6 +575,9 @@ class OracleDialect(SqlDialect):
     extremum_propagates_null: ClassVar[bool] = True
     ds_type_aliases: frozenset[str] = frozenset({"oracle"})
     identifier_folding: ClassVar[IdentifierFolding] = "upper"
+    unquoted_name: ClassVar[re.Pattern[str] | None] = _PLAIN_IDENTIFIER
+    # Before 23ai.
+    select_needs_from: ClassVar[bool] = True
     system_schemas: ClassVar[frozenset[str]] = frozenset({"SYS", "SYSTEM"})
     sa_backend_names: frozenset[str] = frozenset({"oracle"})
     url_scheme: str | None = "oracle+oracledb"
@@ -614,7 +617,7 @@ class OracleDialect(SqlDialect):
         return ServerProfile(version=None if match is None else tuple(int(part) for part in match.groups()))
 
     def profile_needed(self, keys: Iterable[object]) -> bool:
-        """Booleans, ``FROM``-less selects and set operators differ by release: every statement reads it."""
+        """Booleans, ``VALUES`` and set operators differ by release: every statement reads it."""
         return True
 
     def _from(self, minimum: tuple[int, int, int]) -> bool:
@@ -671,8 +674,7 @@ class OracleDialect(SqlDialect):
         return tree.transform(_fix)
 
     def rewrite_statement(self, statement: Expression) -> Expression:
-        """Each release's forms: before 23ai a boolean value is 1 / 0, every SELECT reads a relation, no ``VALUES``
-        and no ``FILTER``; before 21c no ``ANY_VALUE``. ``CAST(<predicate> AS BOOLEAN)`` is invalid on every release."""
+        """Each release's forms: before 23ai a boolean value is 1 / 0, no ``VALUES`` and no ``FILTER``; before 21c no ``ANY_VALUE``. ``CAST(<predicate> AS BOOLEAN)`` is invalid on every release."""
         statement = statement.copy()
         native = self.native_booleans
         for node in reversed(list(statement.find_all(exp.Cast))):  # NOSONAR(S7504) — each step edits the tree being walked
@@ -692,7 +694,7 @@ class OracleDialect(SqlDialect):
         if not self._from(_ORACLE_21):
             for node in list(statement.find_all(exp.Cast)):  # NOSONAR(S7504) — each step edits the tree being walked
                 if node.args.get("default") is not None and _numeric_target(node.to) and _in_row_filter(node):
-                    node.replace(exp.Subquery(this=exp.select(node.copy()).from_("dual")))
+                    node.replace(exp.Subquery(this=exp.select(node.copy()).from_("SYS.DUAL")))
         for node in list(statement.find_all(exp.IntDiv)):  # NOSONAR(S7504) — each step edits the tree being walked
             node.replace(anon("TRUNC", exp.Div(this=node.this.copy(), expression=node.expression.copy())))
         for node in list(statement.find_all(exp.Cast)) if native else ():
@@ -708,16 +710,15 @@ class OracleDialect(SqlDialect):
                 node.replace(_unfiltered(node))
             for node in list(statement.find_all(exp.Values)):  # NOSONAR(S7504) — each step edits the tree being walked
                 node.replace(_values_select(node))
-            for select in statement.find_all(exp.Select):
-                if select.args.get("from_") is None:
-                    select.set("from_", exp.From(this=exp.to_table("dual")))
         return statement
 
     def transaction_open(self, dbapi_connection: Any) -> bool:
         """A SELECT opens no transaction here; ``SET TRANSACTION READ ONLY`` (before 23ai) does."""
         return bool(getattr(dbapi_connection, "transaction_in_progress", True))
 
-    def result_readers(self, description: Sequence[Any]) -> dict[int, Callable[[Any], Any]]:
+    def result_readers(
+        self, description: Sequence[Any], *, column_types: Sequence[str] = (),  # NOSONAR(S1172) — unread here
+    ) -> dict[int, Callable[[Any], Any]]:
         """Thin mode decodes a ``JSON`` cell: it is encoded back to JSON text."""
         return {i: _json_text for i, d in enumerate(description) if str(getattr(d[1], "name", "")) == "DB_TYPE_JSON"}
 
@@ -839,7 +840,9 @@ class OracleDialect(SqlDialect):
             return _text_boolean(_text(value))
         return super().build_cast(value, to)
 
-    def build_round(self, value: Expression, digits: Expression, *, floating: bool) -> Optional[Expression]:
+    def build_round(
+        self, value: Expression, digits: Expression, *, floating: bool, integer: bool = False,  # NOSONAR(S1172) — hook signature
+    ) -> Optional[Expression]:
         """A ``BINARY_DOUBLE`` tie rounds to even here: the exact-tie form, its constants ``BINARY_DOUBLE`` (as
         ``NUMBER`` the maximum double overflows)."""
         if not floating:
@@ -1113,7 +1116,7 @@ class OracleDialect(SqlDialect):
     def build_integer_sequence(self, *, size: int) -> exp.Select:
         """``CONNECT BY LEVEL``: Oracle has no ``WITH RECURSIVE`` (``LEVEL`` a pseudo-column, never quoted)."""
         level = exp.var("LEVEL")
-        sequence = exp.select(exp.Sub(this=level, expression=lit(1)).as_("i")).from_("dual")
+        sequence = exp.select(exp.Sub(this=level, expression=lit(1)).as_("i")).from_("SYS.DUAL")
         sequence.set("connect", exp.Connect(connect=exp.LTE(this=level.copy(), expression=lit(size))))
         return sequence
 
@@ -1228,8 +1231,7 @@ class OracleDialect(SqlDialect):
         if location is None:
             return
         name = location.name
-        exact = getattr(name, "quote", None) is True or not _PLAIN_IDENTIFIER.fullmatch(name)
-        schema = exp.to_identifier(str(name), quoted=exact).sql(dialect=self.sqlglot_name)
+        schema = exp.to_identifier(str(name), quoted=needs_quotes(name, dialect=self)).sql(dialect=self.sqlglot_name)
         # sqlglot has no ALTER SESSION node: a Command around the rendered identifier.
         statement = exp.Command(this="ALTER", expression=f"SESSION SET CURRENT_SCHEMA = {schema}")
         try:

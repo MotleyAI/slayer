@@ -573,9 +573,10 @@ def _render_digits_call(
     if floated and dialect.exact_decimal_native:
         # Non-literal digits: the decimal is read as a float (DuckDB's ROUND takes no column digits over one).
         value = exp.Cast(this=value, to=data_type_target(DataType.FLOAT))
+    integer = integer_valued(key.args[0], field_type=field_type)
     if key.name == "trunc":
-        return dialect.build_trunc(value, digits, integer=integer_valued(key.args[0], field_type=field_type))
-    rounded = dialect.build_round(value, digits, floating=floating)
+        return dialect.build_trunc(value, digits, integer=integer)
+    rounded = dialect.build_round(value, digits, floating=floating, integer=integer)
     return rounded if rounded is not None else passthrough_call(name="round", args=[value, digits], dialect=dialect)
 
 

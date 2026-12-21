@@ -16,6 +16,7 @@ import pytest
 from slayer.core.enums import DataType
 from slayer.core.models import SlayerDataset
 from slayer.core.query import QueryDimension, SlayerQuery, query_stages
+from slayer.core.warnings import SlayerStoredUpgradeNeededWarning
 from slayer.memories.models import Memory
 from slayer.storage.migrations import CURRENT_VERSIONS
 from tests._deprecated_input_helpers import recorded
@@ -41,7 +42,8 @@ CORPORA = {
 
 
 def future(caught: list[Any]) -> list[Any]:
-    return [w for w in caught if issubclass(w.category, FutureWarning)]
+    return [w for w in caught if issubclass(w.category, FutureWarning)
+        and not isinstance(w.message, SlayerStoredUpgradeNeededWarning)]
 
 
 def stored_query(**extra: Any) -> dict[str, Any]:

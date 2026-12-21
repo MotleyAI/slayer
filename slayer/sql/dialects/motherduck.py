@@ -7,7 +7,7 @@ import os
 import re
 import socket
 import ssl
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, ClassVar
 
 import sqlalchemy as sa
@@ -18,6 +18,7 @@ from sqlglot import exp
 from slayer.core.enums import DataType
 from slayer.sql import connection_policy
 from slayer.sql.dialects import ca_files
+from slayer.sql.dialects._motherduck_cells import NESTED_OIDS, cell_reader
 from slayer.sql.dialects.base import LocalDatabase, ReadOnlyEngineArgs
 from slayer.sql.dialects.connection import refusal, require, unverified_tls, url_option
 from slayer.sql.dialects.drivers import refuse_unsupported_driver
@@ -57,6 +58,8 @@ class MotherDuckDialect(DuckdbDialect):
     read_only_transaction_sql: ClassVar[str | None] = "START TRANSACTION READ ONLY"
     # The endpoint accepts ``statement_timeout`` and does not enforce it.
     client_side_timeout: ClassVar[bool] = True
+    # The endpoint sends a STRUCT, MAP or nested list as DuckDB's display text, which reads only by its type.
+    result_types_prefix: ClassVar[str | None] = "DESCRIBE"
     connection_fields: ClassVar[frozenset[str] | None] = frozenset({
         "region", "password", "database", "schema_name", "ca_certificate", "connect_timeout",
     })
@@ -153,6 +156,23 @@ class MotherDuckDialect(DuckdbDialect):
         if description_row[1] == _JSON_OID:
             return ResultColumnType(type=DataType.STRING, db_type="JSON")
         return describe_pg_cursor_column(description_row)
+
+    def result_types_needed(self, description: Sequence[Any]) -> bool:
+        return any(d[1] in NESTED_OIDS for d in description)
+
+    def result_types(self, rows: Sequence[Sequence[Any]], *, columns: Sequence[str]) -> tuple[str, ...]:
+        """``DESCRIBE``'s ``column_type`` per result column, when its ``column_name``s are ``columns``."""
+        if [str(row[0]) for row in rows] != list(columns):
+            return ()
+        return tuple(str(row[1]) for row in rows)
+
+    def result_readers(
+        self, description: Sequence[Any], *, column_types: Sequence[str] = (),
+    ) -> dict[int, Callable[[Any], Any]]:
+        """Each column the endpoint sends in another form than DuckDB returns it, read as DuckDB returns it."""
+        readers = {i: cell_reader(d[1], column_types[i] if i < len(column_types) else None)
+                   for i, d in enumerate(description)}
+        return {i: read for i, read in readers.items() if read is not None}
 
     def cancel_statement(self, dbapi_connection: Any, *, limit: float) -> None:
         """psycopg 3.2's bounded, encrypted cancel; before it, the blocking one."""

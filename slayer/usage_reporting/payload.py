@@ -45,7 +45,7 @@ UsageKey = Literal[
     "rest:/datasources", "rest:/datasources/priority", "rest:/datasources/{name}", "rest:/health",
     "rest:/ingest", "rest:/inspect", "rest:/memories", "rest:/memories/{memory_id}", "rest:/datasets",
     "rest:/datasets/{name}", "rest:/graphql", "rest:/graphql:introspection", "rest:/query",
-    "rest:/recommend-population", "rest:/search",
+    "rest:/recommend-population", "rest:/search", "rest:/sql",
     "rest:/validate-datasets", "rest:/semantic-models", "rest:/semantic-models/{data_source}/{name}",
     "rest:/ontologies", "rest:/ontologies/{name}", "rest:/ontology-mappings",
     "rest:/ontology-mappings/{data_source}/{name}", "rest:other",

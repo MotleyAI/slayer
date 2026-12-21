@@ -36,9 +36,9 @@ from tests._dev1832_fixtures import (
     month_td,
     monthly_q,
 )
-from tests._ossie_gate import TIER1
+from tests._ossie_gate import TIER1_DIALECTS
 
-DIALECTS = TIER1
+DIALECTS = TIER1_DIALECTS
 
 _X = "sum(monthly.amount, partition_by=[monthly.region, monthly.ordered_at])"
 _Y = "max(monthly.amount, partition_by=[monthly.region, monthly.ordered_at])"
@@ -56,7 +56,7 @@ async def exec_backend(request):
 
 def _cm_ctes_in_order(sql: str) -> list[str]:
     """The ``_cm_*`` producer CTE names in declaration order."""
-    return re.findall(r"(_cm_\w+) AS \(", sql)
+    return re.findall(r"(_cm_\w+)\"? AS \(", sql)
 
 
 # --------------------------------------------------------------------------- #

@@ -2410,24 +2410,6 @@
                 }
             }
         ],
-        "./tests/integration/test_integration_duckdb.py": [
-            {
-                "code": "reportArgumentType",
-                "range": {
-                    "startColumn": 20,
-                    "endColumn": 13,
-                    "lineCount": 4
-                }
-            },
-            {
-                "code": "reportArgumentType",
-                "range": {
-                    "startColumn": 20,
-                    "endColumn": 34,
-                    "lineCount": 1
-                }
-            }
-        ],
         "./tests/integration/test_integration_flight_pyarrow_client.py": [
             {
                 "code": "reportPrivateImportUsage",

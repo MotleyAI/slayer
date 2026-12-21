@@ -44,10 +44,10 @@ from tests._dev1832_fixtures import (
 )
 from tests._dev1900_fixtures import pushed_filter_infos
 from tests._engine_helpers import _extract_cte_body, _join_aliases
-from tests._ossie_gate import TIER1
+from tests._ossie_gate import TIER1_DIALECTS
 from slayer.engine.query_engine import SlayerResponse
 
-DIALECTS = TIER1
+DIALECTS = TIER1_DIALECTS
 
 _X = "sum(monthly.amount, partition_by=[monthly.region, monthly.ordered_at])"
 REAGG_STANDALONE = f"min({_X}, partition_by=monthly.region)"      # combined phase
@@ -99,7 +99,7 @@ def _by_tier(resp, name: str) -> dict:
 
 
 def _cm_ctes(sql: str) -> list[str]:
-    return re.findall(r"(_cm_\w+) AS \(", sql)
+    return re.findall(r"(_cm_\w+)\"? AS \(", sql)
 
 
 def _monthly_bundle() -> ResolvedSourceBundle:

@@ -50,7 +50,7 @@ from slayer.sql.reserved_keywords import (
 )
 
 from tests._engine_helpers import _engine_generate
-from tests._ossie_gate import TIER1, sqlglot_name
+from tests._ossie_gate import TIER1_DIALECTS, sqlglot_name
 from tests._reserved_alias_probe import keyword_universe, unquoted_alias_failures
 
 
@@ -86,7 +86,7 @@ def _assert_parses(sql: str, dialect: str = "postgres") -> None:
 
 
 # Dialects whose byte-level emission we assert.
-_EMIT_DIALECTS = TIER1
+_EMIT_DIALECTS = TIER1_DIALECTS
 
 
 def _q(name: str, dialect: str) -> str:
@@ -189,6 +189,20 @@ class TestDialectReservedKeywords:
     @pytest.mark.parametrize("word", ["sample", "trigger"])
     def test_snowflake_live_probed_words_are_quoted(self, word: str) -> None:
         assert exp.to_identifier(word).sql(dialect="snowflake") == f'"{word}"'
+
+    @pytest.mark.parametrize("word", ["anti", "semi", "minus"])
+    def test_spark_live_probed_words_are_quoted(self, word: str) -> None:
+        """Each fails as a bare table alias on Spark 3.5 and on Spark 4."""
+        assert exp.to_identifier(word).sql(dialect="spark") == f"`{word}`"
+
+    @pytest.mark.parametrize("word", ["anti", "mask", "minus", "semi"])
+    def test_databricks_documented_alias_words_are_quoted(self, word: str) -> None:
+        """Databricks' reserved-word list requires backticks for each as a table alias."""
+        assert exp.to_identifier(word).sql(dialect="databricks") == f"`{word}`"
+
+    def test_spark_4_live_probed_word_is_quoted(self) -> None:
+        """``varbyte`` fails as a bare table alias on Spark 4.3."""
+        assert exp.to_identifier("varbyte").sql(dialect="spark") == "`varbyte`"
 
     def test_dialect_words_stay_bare_elsewhere(self) -> None:
         assert exp.to_identifier("index").sql(dialect="postgres") == "index"

@@ -1089,7 +1089,9 @@ class SqliteDialect(SqlDialect):
     def truncate(self, value: Expression) -> Expression:
         return anon("slayer_trunc", value)
 
-    def build_round(self, value: Expression, digits: Expression, *, floating: bool) -> Optional[Expression]:
+    def build_round(
+        self, value: Expression, digits: Expression, *, floating: bool, integer: bool = False,
+    ) -> Optional[Expression]:
         """``ROUND`` ignores a negative digits argument and rounds a REAL just below a tie up: a registered one stands
         in unless the digits are known non-negative and the value is exact."""
         known = literal_int(digits)

@@ -436,6 +436,13 @@ def _slayer_entry(extensions: Any) -> bool:
         isinstance(e, dict) and str(e.get("vendor_name", "")).strip().upper() == "SLAYER" for e in extensions)
 
 
+def slayer_entry_keys(data: Mapping[str, Any]) -> set[str]:
+    """The keys of the ``data`` of the ``SLAYER`` entries on an entity's own ``nonportable_extensions``."""
+    extensions = data.get("nonportable_extensions")
+    return {key for e in extensions if _slayer_entry([e]) and isinstance(e.get("data"), dict)
+            for key in e["data"]} if isinstance(extensions, list) else set()
+
+
 def carries_slayer_entry(data: Mapping[str, Any]) -> bool:
     """Whether a dataset's input, or a field, metric or relationship of it, carries a ``SLAYER`` extension entry."""
     members = [m for key in ("fields", "metrics", "relationships") for m in data.get(key) or [] if isinstance(m, dict)]

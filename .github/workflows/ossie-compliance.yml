@@ -40,7 +40,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        engine: [postgres, mysql, mariadb, clickhouse, tsql, trino, snowflake, bigquery]
+        engine: [postgres, mysql, mariadb, clickhouse, tsql, trino, presto, snowflake, bigquery, motherduck]
         # Oracle runs every suite once per release, against one declared state per cell.
         include:
           - engine: oracle
@@ -58,7 +58,7 @@ jobs:
         with:
           persist-credentials: false
 
-      # Missing Snowflake or BigQuery secrets fail here.
+      # Missing Snowflake, BigQuery or MotherDuck secrets fail here.
       - uses: ./.github/actions/engine-setup
         with:
           engine: ${{ matrix.engine }}
@@ -66,6 +66,7 @@ jobs:
           snowflake-private-key: ${{ secrets.SNOWFLAKE_PRIVATE_KEY }}
           gcp-project-id: ${{ secrets.GCP_PROJECT_ID }}
           gcp-sa-key-b64: ${{ secrets.GCP_SA_KEY_B64 }}
+          motherduck-token: ${{ secrets.SLAYER_MOTHERDUCK_TOKEN }}
 
       - name: Run the compliance gate on ${{ matrix.engine }} ${{ matrix.oracle-release }}
         timeout-minutes: 60
@@ -74,6 +75,9 @@ jobs:
           SLAYER_GATE_ENGINES: ${{ matrix.engine }}
           SLAYER_GATE_ORACLE_RELEASE: ${{ matrix.oracle-release }}
           SLAYER_SNOWFLAKE_CONNECTION: slayer_test
+          SLAYER_MOTHERDUCK_TOKEN: ${{ secrets.SLAYER_MOTHERDUCK_TOKEN }}
+          SLAYER_MOTHERDUCK_REGION: ${{ vars.SLAYER_MOTHERDUCK_REGION }}
+          SLAYER_MOTHERDUCK_DATABASE: ${{ vars.SLAYER_MOTHERDUCK_DATABASE }}
         run: poetry run pytest tests/integration/test_integration_ossie_gate.py -v -rs -m integration --timeout=600
 
       - name: Wipe credentials

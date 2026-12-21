@@ -38,7 +38,7 @@ from slayer.sql.dialects import dialect_for_ds_type
 from slayer.sql.render.value_expr import render_arithmetic, render_scalar_call
 from slayer.storage.sqlite_conn import transaction
 from slayer.storage.yaml_storage import YAMLStorage
-from tests._ossie_gate import TIER1
+from tests._ossie_gate import TIER1_DIALECTS
 
 
 def _emit(name: str, args, dialect_name: str) -> str:
@@ -118,9 +118,10 @@ _GREATEST_EXPECTED = {
     "mariadb": "GREATEST(a, b)",
     "clickhouse": _CASE.format("GREATEST"),
     "tsql": _CASE.format("GREATEST"),
+    "trino": "GREATEST(a, b)",
+    "presto": "GREATEST(a, b)",
     "snowflake": "GREATEST(a, b)",
     "bigquery": "GREATEST(a, b)",
-    "trino": "GREATEST(a, b)",
     "oracle": "GREATEST(a, b)",
 }
 _LEAST_EXPECTED = {
@@ -131,9 +132,10 @@ _LEAST_EXPECTED = {
     "mariadb": "LEAST(a, b)",
     "clickhouse": _CASE.format("LEAST"),
     "tsql": _CASE.format("LEAST"),
+    "trino": "LEAST(a, b)",
+    "presto": "LEAST(a, b)",
     "snowflake": "LEAST(a, b)",
     "bigquery": "LEAST(a, b)",
-    "trino": "LEAST(a, b)",
     "oracle": "LEAST(a, b)",
 }
 _TRUNC_EXPECTED = {
@@ -145,25 +147,26 @@ _TRUNC_EXPECTED = {
     "mariadb": "TRUNCATE(x, 0)",
     "clickhouse": "trunc(x)",
     "tsql": "ROUND(x, 0, 1)",
+    "trino": "TRUNCATE(x)",
+    "presto": "TRUNCATE(x)",
     "snowflake": "TRUNC(x)",
     "bigquery": "TRUNC(x)",
-    "trino": "TRUNCATE(x)",
     "oracle": "TRUNC(x)",
 }
 
 
 class TestPerDialectEmission:
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     def test_greatest(self, dialect) -> None:
         args = [exp.column("a"), exp.column("b")]
         assert _emit("greatest", args, dialect).upper() == _GREATEST_EXPECTED[dialect].upper()
 
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     def test_least(self, dialect) -> None:
         args = [exp.column("a"), exp.column("b")]
         assert _emit("least", args, dialect).upper() == _LEAST_EXPECTED[dialect].upper()
 
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     def test_trunc(self, dialect) -> None:
         assert _emit("trunc", [exp.column("x")], dialect) == _TRUNC_EXPECTED[dialect]
 
@@ -175,7 +178,7 @@ class TestPerDialectEmission:
         assert out == "trunc(x)"
         assert "TRUNC(" not in out
 
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     def test_mod_emits_percent_or_bigquery_func(self, dialect) -> None:
         out = _emit("mod", [exp.column("a"), exp.column("b")], dialect)
         expected = "MOD(a, b)" if dialect in ("bigquery", "oracle") else "a % b"

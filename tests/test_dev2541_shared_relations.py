@@ -36,7 +36,7 @@ from tests._dev2437_fixtures import DUP_C1
 from tests._dev2437_fixtures import engine as dev2437_engine
 from tests._dev2541_fixtures import plan_and_render, twins
 from tests._engine_helpers import _engine_generate
-from tests._ossie_gate import TIER1, sqlglot_name
+from tests._ossie_gate import TIER1_DIALECTS, sqlglot_name
 from tests._unrelated_datasets_fixtures import main_engine
 from tests._unrelated_datasets_fixtures import m as m_unrelated
 from tests._unrelated_datasets_fixtures import query as unrelated_query
@@ -217,7 +217,7 @@ async def test_one_query_backed_model_read_by_two_stages(backend: str) -> None:
         await _no_twins(eng, [s1, s2, root])
 
 
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 async def test_a_shared_statement_renders_on_every_tier1_dialect(dialect: str) -> None:
     datasets = dev2006_datasets()
     payload = snap_q(dimensions=["account_snapshots.customer_id"],

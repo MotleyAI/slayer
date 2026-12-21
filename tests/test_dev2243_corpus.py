@@ -30,7 +30,7 @@ from slayer.storage.base import StorageBackend
 from tests._dev2243_fixtures import STORAGES, error, importer_module, make_storage, semantic_model_module
 from tests._engine_helpers import owned_query_engine
 from tests._failure_accumulator import FailureAccumulator
-from tests._ossie_gate import TIER1, corpus_root
+from tests._ossie_gate import TIER1_DIALECTS, corpus_root
 from tests._run_wide import run_wide_dir
 from tests._stored_format_fixtures import messages, recorded
 
@@ -315,6 +315,10 @@ def _datasource(tmp: Path, dialect: str = "duckdb") -> DatasourceConfig:
     """A DuckDB file, or any other dialect's type alone (compiled with a dry run; Snowflake names a profile)."""
     if dialect == "snowflake":
         return DatasourceConfig(name=DS, type=dialect, connection_name="dry_run")
+    if dialect == "presto":
+        return DatasourceConfig(name=DS, type=dialect, host="h", username="u")
+    if dialect == "oracle":
+        return DatasourceConfig(name=DS, type=dialect, host="h", username="u", password="p", service_name="s")
     if dialect != "duckdb":
         return DatasourceConfig(name=DS, type=dialect)
     return DatasourceConfig(name=DS, type="duckdb", database=str(tmp / "corpus.duckdb"))
@@ -396,7 +400,7 @@ async def test_every_metric_binds_and_compiles(path: Path, tmp_path: Path) -> No
     expected = (expected_outcomes(data) | {m: f"refused: {e}" for (d, m), (e, _) in REFUSED.items() if d == doc_id}
                 | {m: "unevaluable" for d, m in UNPARSEABLE if d == doc_id})
     acc = FailureAccumulator()
-    for dialect in TIER1:
+    for dialect in TIER1_DIALECTS:
         tmp = tmp_path / dialect
         tmp.mkdir()
         await acc.run(case_id=dialect, check=functools.partial(_compiles_in, dialect, text=text, data=data,

@@ -1,4 +1,4 @@
-"""Spec: lang/conformance › ``slayer`` is a superset with its own readings; ``ossie-l2`` accepts Layer 2 queries only."""
+"""Spec: lang/conformance › ``slayer`` is a superset with its own readings; ``ossie`` accepts Layer 2 queries only."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from tests._dev2243_fixtures import dataset, document_text, field, metric
 from tests._ossie_gate_fixtures import Table
 from tests._slayer_sql_fixtures import Backend
 from tests._slayer_sql_fixtures import (
-    COLUMN_ERROR, CONFORMANCES, MEASURE_ERROR, MODULE_LOOP, OSSIE_L2, OSSIE_L2_ERROR, SLAYER, UNSUPPORTED_ERROR,
+    COLUMN_ERROR, CONFORMANCES, MEASURE_ERROR, MODULE_LOOP, OSSIE, OSSIE_L2_ERROR, SLAYER, UNSUPPORTED_ERROR,
     assert_rows, converted, refused, result_rows, run, scott_engine, scott_fixtures,
 )
 
@@ -34,10 +34,10 @@ async def test_a_layer2_query_returns_the_same_rows_columns_and_names(scott: Sla
 
 
 # --------------------------------------------------------------------------- #
-# The default conformance's readings, each refused under ossie-l2
+# The default conformance's readings, each refused under ossie
 # --------------------------------------------------------------------------- #
 class Reading(BaseModel):
-    """A statement only ``slayer`` accepts: its rows there, and what ``ossie-l2``'s refusal names."""
+    """A statement only ``slayer`` accepts: its rows there, and what ``ossie``'s refusal names."""
 
     text: str
     rows: list[tuple[Any, ...]]
@@ -129,7 +129,7 @@ async def test_the_default_conformance_reading(scott: SlayerQueryEngine, backend
 @pytest.mark.parametrize("name", sorted(READINGS))
 async def test_each_default_reading_is_refused_under_ossie_l2(scott: SlayerQueryEngine, name: str) -> None:
     reading = READINGS[name]
-    refusal = await refused(scott, reading.text, OSSIE_L2_ERROR, conformance=OSSIE_L2, variables=reading.variables)
+    refusal = await refused(scott, reading.text, OSSIE_L2_ERROR, conformance=OSSIE, variables=reading.variables)
     assert any(c.lower() in refusal.construct.lower() for c in reading.constructs), refusal.construct
     assert refusal.clause == reading.clause
     if reading.hint is not None:
@@ -162,7 +162,7 @@ async def test_a_constant_is_not_a_grouping_key(scott: SlayerQueryEngine, text: 
 async def test_to_measure_is_refused_under_ossie_l2(scott: SlayerQueryEngine) -> None:
     refusal = await refused(scott, "WITH v AS (SELECT deptno, SUM(sal) TO MEASURE AS payroll FROM scott_model.emp) "
                                    "SELECT deptno, AGG(payroll) AS p FROM v GROUP BY deptno", OSSIE_L2_ERROR,
-                            conformance=OSSIE_L2)
+                            conformance=OSSIE)
     assert "TO MEASURE" in refusal.construct.upper()
     assert "METRIC(SUM(sal)) AS payroll" in refusal.hint
 
@@ -308,7 +308,7 @@ DOUBLE_COLON = "SELECT ename FROM scott_model.emp WHERE sal::int > 2000"
 
 #: A non-Layer-1 construct in each clause and expression position → (construct, clause).
 class NotLayer1(BaseModel):
-    """A statement with a SLayer-only construct: what ``ossie-l2`` names, and the rows ``slayer`` returns."""
+    """A statement with a SLayer-only construct: what ``ossie`` names, and the rows ``slayer`` returns."""
 
     construct: str
     clause: str
@@ -347,7 +347,7 @@ NOT_LAYER1 = {
 @pytest.mark.parametrize("text", sorted(NOT_LAYER1))
 async def test_a_non_layer1_construct_is_refused_under_ossie_l2(scott: SlayerQueryEngine, text: str) -> None:
     case = NOT_LAYER1[text]
-    refusal = await refused(scott, text, OSSIE_L2_ERROR, conformance=OSSIE_L2)
+    refusal = await refused(scott, text, OSSIE_L2_ERROR, conformance=OSSIE)
     assert case.construct.lower() in refusal.construct.lower()
     assert refusal.clause == case.clause
 
@@ -362,7 +362,7 @@ async def test_a_non_layer1_construct_runs_under_the_default(scott: SlayerQueryE
 
 @MODULE_LOOP
 async def test_a_double_colon_cast_reads_as_cast_under_the_default(scott: SlayerQueryEngine, backend: str) -> None:
-    """Spec scenario: A cast written with :: under ossie-l2 (its default half)."""
+    """Spec scenario: A cast written with :: under ossie (its default half)."""
     cast = result_rows(await run(scott, DOUBLE_COLON.replace("sal::int", "CAST(sal AS INT)"), conformance=SLAYER))
     assert_rows(await run(scott, DOUBLE_COLON, conformance=SLAYER), cast, backend=backend, ordered=False)
 
@@ -372,24 +372,24 @@ async def test_a_pass_through_measure_stays_legal_under_ossie_l2(scott: SlayerQu
     response = await run(scott, "WITH staff AS (SELECT deptno, sum_sal AS payroll, emp_count AS headcount "
                                 "FROM scott_model.emp WHERE job IN ('CLERK', 'SALESMAN')) SELECT deptno, "
                                 "AGG(payroll) AS payroll, AGG(headcount) AS headcount FROM staff GROUP BY deptno "
-                                "ORDER BY deptno", conformance=OSSIE_L2)
+                                "ORDER BY deptno", conformance=OSSIE)
     assert_rows(response, [(10, 1300, 1), (20, 1900, 2), (30, 6550, 5)], backend=backend)
 
 
 @MODULE_LOOP
 async def test_the_measure_refusals_hold_under_ossie_l2(scott: SlayerQueryEngine) -> None:
-    await refused(scott, "SELECT AGG(sal) FROM scott_model.emp", MEASURE_ERROR, conformance=OSSIE_L2)
+    await refused(scott, "SELECT AGG(sal) FROM scott_model.emp", MEASURE_ERROR, conformance=OSSIE)
 
 
 @MODULE_LOOP
 async def test_an_ungrouped_field_beside_an_aggregate_is_refused_under_ossie_l2(scott: SlayerQueryEngine,
                                                                                 backend: str) -> None:
     refusal = await refused(scott, "SELECT deptno + AGG(sum_sal) AS x FROM scott_model.emp GROUP BY job",
-                            OSSIE_L2_ERROR, conformance=OSSIE_L2)
+                            OSSIE_L2_ERROR, conformance=OSSIE)
     assert refusal.construct == "deptno"
     assert refusal.clause == "SELECT"
     grouped = await run(scott, "SELECT deptno, deptno + AGG(sum_sal) AS x FROM scott_model.emp GROUP BY deptno "
-                               "ORDER BY deptno", conformance=OSSIE_L2)
+                               "ORDER BY deptno", conformance=OSSIE)
     assert_rows(grouped, [(10, 8760), (20, 10895), (30, 9430)], backend=backend)
 
 
@@ -418,12 +418,12 @@ async def test_a_model_scoped_metric_by_bare_name(backend: Backend, tmp_path: Pa
         assert_rows(await run(engine, "SELECT TOTAL_TWICE AS t FROM a1_model.orders"), [(20,)], backend=backend)
         await refused(engine, 'SELECT "TOTAL_TWICE" AS t FROM a1_model.orders', COLUMN_ERROR)
         refusal = await refused(engine, "SELECT total_twice AS t FROM a1_model.orders", OSSIE_L2_ERROR,
-                                conformance=OSSIE_L2)
+                                conformance=OSSIE)
         assert "total_twice" in refusal.construct
 
 
 # --------------------------------------------------------------------------- #
-# METRIC and TO MEASURE under ossie-l2
+# METRIC and TO MEASURE under ossie
 # --------------------------------------------------------------------------- #
 METRIC_TEXT = ("WITH v AS (SELECT deptno, METRIC(SUM(sal)) AS payroll FROM scott_model.emp) "
                "SELECT deptno, AGG(payroll) AS p FROM v GROUP BY deptno ORDER BY deptno")
@@ -431,20 +431,20 @@ METRIC_TEXT = ("WITH v AS (SELECT deptno, METRIC(SUM(sal)) AS payroll FROM scott
 
 @MODULE_LOOP
 async def test_metric_is_a_layer2_definition(scott: SlayerQueryEngine, backend: str) -> None:
-    assert_rows(await run(scott, METRIC_TEXT, conformance=OSSIE_L2), PAYROLL, backend=backend)
+    assert_rows(await run(scott, METRIC_TEXT, conformance=OSSIE), PAYROLL, backend=backend)
 
 
 @MODULE_LOOP
 async def test_an_expander_limit_slayer_answers(scott: SlayerQueryEngine, backend: str) -> None:
-    """An unevaluated measure through a join: refused under ossie-l2, the top-level reading under slayer."""
+    """An unevaluated measure through a join: refused under ossie, the top-level reading under slayer."""
     text = "SELECT emp.sum_sal FROM scott_model.emp LEFT JOIN scott_model.dept ON emp.deptno = dept.deptno"
-    refusal = await refused(scott, text, OSSIE_L2_ERROR, conformance=OSSIE_L2)
+    refusal = await refused(scott, text, OSSIE_L2_ERROR, conformance=OSSIE)
     assert "sum_sal" in refusal.construct
     assert_rows(await run(scott, text), [(29025,)], backend=backend)
 
 
 # --------------------------------------------------------------------------- #
-# The remaining native forms, and the extensions under ossie-l2
+# The remaining native forms, and the extensions under ossie
 # --------------------------------------------------------------------------- #
 @MODULE_LOOP
 async def test_a_partition_by_aggregate_as_a_grouping_key(scott: SlayerQueryEngine, backend: str) -> None:
@@ -465,7 +465,7 @@ async def test_a_partition_by_aggregate_grouped_by_all(scott: SlayerQueryEngine)
     assert "metrics" not in by_all[0]
 
 
-#: Each extension → a statement carrying it, and what the ossie-l2 refusal names.
+#: Each extension → a statement carrying it, and what the ossie refusal names.
 EXTENSIONS = {
     "trailing settings": ("SELECT AGG(emp_count) AS n FROM scott_model.emp WITH (time_zone = 'UTC')", "WITH"),
     "item metadata": ("SELECT AGG(emp_count) AS n WITH (label = 'x') FROM scott_model.emp", "WITH"),
@@ -483,11 +483,11 @@ EXTENSIONS = {
 async def test_each_extension_is_refused_under_ossie_l2(scott: SlayerQueryEngine, name: str) -> None:
     text, construct = EXTENSIONS[name]
     await run(scott, text)
-    refusal = await refused(scott, text, OSSIE_L2_ERROR, conformance=OSSIE_L2)
+    refusal = await refused(scott, text, OSSIE_L2_ERROR, conformance=OSSIE)
     assert construct in refusal.construct.upper()
 
 
 @MODULE_LOOP
 async def test_no_from_is_refused_under_ossie_l2(scott: SlayerQueryEngine) -> None:
-    refusal = await refused(scott, "SELECT AGG(emp.emp_count) AS n", UNSUPPORTED_ERROR, conformance=OSSIE_L2)
+    refusal = await refused(scott, "SELECT AGG(emp.emp_count) AS n", UNSUPPORTED_ERROR, conformance=OSSIE)
     assert "FROM" in refusal.construct.upper()

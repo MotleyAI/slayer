@@ -47,7 +47,7 @@ from tests._dev1910_fixtures import (
     SPEND_WAVG_SOUTH,
 )
 from tests._engine_helpers import _engine_generate, seeded_exec_engine
-from tests._ossie_gate import TIER1, sqlglot_name
+from tests._ossie_gate import TIER1_DIALECTS, sqlglot_name
 from tests._trusted import trusting
 
 _ROWS = [(1, 10.0, 2.0, 1.0), (2, 20.0, 5.0, 3.0), (3, 30.0, 0.0, 2.0)]
@@ -135,13 +135,13 @@ def _seed(db_path: str) -> None:
 
 _CAST = {
     "postgres": "DOUBLEPRECISION", "sqlite": "REAL", "duckdb": "DOUBLE", "mysql": "DOUBLE", "mariadb": "DOUBLE",
-    "clickhouse": "Nullable(Float64)", "tsql": "FLOAT", "trino": "DOUBLE", "snowflake": "DOUBLE", "bigquery": "FLOAT64",
+    "clickhouse": "Nullable(Float64)", "tsql": "FLOAT", "trino": "DOUBLE", "presto": "DOUBLE", "snowflake": "DOUBLE", "bigquery": "FLOAT64",
     "oracle": "BINARY_DOUBLE",
 }
 
 
 class TestFormulaGoldens:
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     async def test_weighted_avg_compound_value(self, dialect: str) -> None:
         nullif = "nullIf" if dialect == "clickhouse" else "NULLIF"
         net = f"CAST(orders.price-orders.discountAS{_CAST[dialect]})"
@@ -149,7 +149,7 @@ class TestFormulaGoldens:
         assert f"SUM({net}*orders.quantity)*1.0/{nullif}(SUM(CASEWHEN" in sql, sql
         assert "THENorders.quantityEND),0)" in sql, sql
 
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     async def test_custom_repeated_placeholder(self, dialect: str) -> None:
         net = f"CAST(orders.price-orders.discountAS{_CAST[dialect]})"
         sql = _squash(await _sql("sumsq(orders.netd)", dialect=dialect, aggs=(_SUMSQ,)))
@@ -157,7 +157,7 @@ class TestFormulaGoldens:
 
 
 class TestCompoundValueKeepsGrouping:
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     async def test_weighted_avg_multiplies_the_whole_value(self, dialect: str) -> None:
         sql = await _sql("weighted_avg(orders.netd, weight=orders.quantity)", dialect=dialect)
         tree = sqlglot.parse_one(sql, dialect=sqlglot_name(dialect))
@@ -166,7 +166,7 @@ class TestCompoundValueKeepsGrouping:
         assert left_cols == {"price", "discount"}, sql
         assert {c.name for c in mul.expression.find_all(exp.Column)} == {"quantity"}, sql
 
-    @pytest.mark.parametrize("dialect", [d for d in TIER1 if d != "clickhouse"])
+    @pytest.mark.parametrize("dialect", [d for d in TIER1_DIALECTS if d != "clickhouse"])
     async def test_compound_weight_parenthesised_only_under_operator(self, dialect: str) -> None:
         sql = _squash(await _sql("weighted_avg(orders.price, weight=orders.q2)", dialect=dialect))
         assert "SUM(orders.price*(orders.quantity+1))*1.0/NULLIF(SUM(CASEWHEN" in sql
@@ -177,14 +177,14 @@ class TestCompoundValueKeepsGrouping:
         assert "SUM(orders.price*(orders.quantity+1))*1.0/nullIf(SUM(CASEWHEN" in sql
         assert "THENorders.quantity+1END),0)" in sql
 
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     async def test_plain_weighted_avg_byte_identical(self, dialect: str) -> None:
         sql = _squash(await _sql("weighted_avg(orders.price, weight=orders.quantity)", dialect=dialect))
         nullif = "nullIf" if dialect == "clickhouse" else "NULLIF"
         assert f"SUM(orders.price*orders.quantity)*1.0/{nullif}(SUM(CASEWHEN" in sql
         assert "THENorders.quantityEND),0)" in sql
 
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     async def test_custom_repeated_placeholder_renders_each_occurrence(self, dialect: str) -> None:
         sql = await _sql("sumsq(orders.netd)", dialect=dialect, aggs=(_SUMSQ,))
         tree = sqlglot.parse_one(sql, dialect=sqlglot_name(dialect))
@@ -193,7 +193,7 @@ class TestCompoundValueKeepsGrouping:
         for side in (mul.this, mul.expression):
             assert {c.name for c in side.find_all(exp.Column)} == {"price", "discount"}, sql
 
-    @pytest.mark.parametrize("dialect", [d for d in TIER1 if d != "clickhouse"])
+    @pytest.mark.parametrize("dialect", [d for d in TIER1_DIALECTS if d != "clickhouse"])
     async def test_custom_compound_param_under_division(self, dialect: str) -> None:
         sql = _squash(await _sql("scaled(orders.price, scale=orders.q2)", dialect=dialect, aggs=(_SCALED,)))
         assert "SUM(orders.price)/(orders.quantity+1)" in sql
@@ -261,7 +261,7 @@ class TestInvalidTemplates:
         with pytest.raises(SqlTemplateError, match="broken_agg"):
             await _engine_generate(query=query, dataset=model, validate=False)
 
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     async def test_unbound_placeholder_fails_naming_aggregation_and_placeholder(
         self, dialect: str,
     ) -> None:

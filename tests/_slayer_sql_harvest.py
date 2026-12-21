@@ -35,7 +35,7 @@ def harvesting_now() -> bool:
 def _harvestable(arguments: dict[str, Any]) -> bool:
     """A run of query objects, not a saved query, refinement, plan or strict run."""
     return (not isinstance(arguments["query"], str) and arguments["refine"] is None and not arguments["explain"]
-            and parse_conformance(arguments["conformance"]) is Conformance.SLAYER)
+            and parse_conformance(arguments["conformance"]).conformance is Conformance.SLAYER)
 
 
 def _selects(query: Any) -> bool:

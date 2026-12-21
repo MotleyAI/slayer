@@ -98,6 +98,7 @@ model {
     memories = bucket 'Agent memories' {
       metadata {
         packages ['slayer.memories']
+        specs ['memories']
       }
     }
     protocols = bucket 'BI wire protocols' {

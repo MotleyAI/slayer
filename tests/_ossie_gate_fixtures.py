@@ -34,7 +34,7 @@ from tests._dev2215_fixtures import DS_FIELDS, NOW, TABLES, dev2215_datasets
 from tests._dev2243_fixtures import dataset, document_text, field, metric, store_document
 from tests._engine_helpers import owned_query_engine
 from tests._ossie_case_scripts import cases, fixture_inventory, fixture_sql, model_entry
-from tests._ossie_gate import sqlglot_name
+from tests._ossie_gate import dialect_of, sqlglot_name
 from tests._time_points_fixtures import PinnedClock
 
 Kind = Literal["INT", "DOUBLE", "TEXT", "BOOLEAN", "DATE", "TIMESTAMP", "DECIMAL"]
@@ -60,7 +60,7 @@ class Table(BaseModel):
 
     def stored(self, kind: Kind, engine: str) -> Kind:
         """The kind ``engine`` stores a ``kind`` column of this table as."""
-        return "TEXT" if kind == "DECIMAL" and engine == "sqlite" and self.sqlite_decimal_text else kind
+        return "TEXT" if kind == "DECIMAL" and dialect_of(engine) == "sqlite" and self.sqlite_decimal_text else kind
 
 
 # --------------------------------------------------------------------------- #
@@ -271,6 +271,8 @@ TYPES: dict[str, dict[Kind, str]] = {
              "TIMESTAMP": "DATETIME2(0)", "DECIMAL": "DECIMAL(18,4)"},
     "trino": {"INT": "INTEGER", "DOUBLE": "DOUBLE", "TEXT": "VARCHAR", "BOOLEAN": "BOOLEAN", "DATE": "DATE",
               "TIMESTAMP": "TIMESTAMP(0)", "DECIMAL": "DECIMAL(18,4)"},
+    "presto": {"INT": "INTEGER", "DOUBLE": "DOUBLE", "TEXT": "VARCHAR", "BOOLEAN": "BOOLEAN", "DATE": "DATE",
+               "TIMESTAMP": "TIMESTAMP", "DECIMAL": "DECIMAL(18,4)"},
     "snowflake": {"INT": "INTEGER", "DOUBLE": "DOUBLE", "TEXT": "VARCHAR", "BOOLEAN": "BOOLEAN", "DATE": "DATE",
                   "TIMESTAMP": "TIMESTAMP_NTZ", "DECIMAL": "NUMBER(18,4)"},
     "bigquery": {"INT": "INT64", "DOUBLE": "FLOAT64", "TEXT": "STRING", "BOOLEAN": "BOOL", "DATE": "DATE",
@@ -307,6 +309,10 @@ class Placement(BaseModel):
         """Oracle before 23ai holds a boolean as 1 / 0."""
         return self.engine == "oracle" and self.release is not None and self.release < ORACLE_BOOLEAN_RELEASE
 
+    @property
+    def dialect(self) -> str:
+        return dialect_of(self.engine)
+
     def schema(self, name: str) -> str:
         return f"{name}_{self.token}" if self.token else name
 
@@ -317,16 +323,17 @@ class Placement(BaseModel):
     def ref(self, table: Table) -> str:
         if table.schema_name is None:
             return self.ident(table.name)
-        if self.engine == "sqlite":
+        if self.dialect == "sqlite":
             return self.ident(f"{table.schema_name}__{table.name}")
         return f"{self.ident(self.schema(table.schema_name))}.{self.ident(table.name)}"
 
     def source(self, schema: str, name: str) -> str:
         """A model's ``source`` for upstream's ``schema.name``."""
-        return f"{schema}__{name}" if self.engine == "sqlite" else f"{self.schema(schema)}.{name}"
+        return f"{schema}__{name}" if self.dialect == "sqlite" else f"{self.schema(schema)}.{name}"
 
 
 def literal(value: Any, kind: Kind, engine: str, *, integer_booleans: bool = False) -> str:
+    engine = dialect_of(engine)
     if value is None:
         return "NULL"
     if isinstance(value, bool):
@@ -355,11 +362,11 @@ def literal(value: Any, kind: Kind, engine: str, *, integer_booleans: bool = Fal
 
 def column_type(placement: Placement, kind: Kind) -> str:
     """The column type ``placement``'s engine and release store ``kind`` as."""
-    return "NUMBER(1)" if kind == "BOOLEAN" and placement.integer_booleans else TYPES[placement.engine][kind]
+    return "NUMBER(1)" if kind == "BOOLEAN" and placement.integer_booleans else TYPES[placement.dialect][kind]
 
 
 def _stored_literal(table: Table, value: Any, kind: Kind, placement: Placement) -> str:
-    engine = placement.engine
+    engine = placement.dialect
     stored = table.stored(kind, engine)
     return literal(str(value) if stored != kind and value is not None else value, stored, engine,
                    integer_booleans=placement.integer_booleans)
@@ -373,11 +380,11 @@ def read_back(table: Table, row: Sequence[Any], *, engine: str) -> tuple[Any, ..
 
 def schema_statements(placement: Placement, name: str) -> list[str]:
     ident = placement.ident(placement.schema(name))
-    if placement.engine == "sqlite":
+    if placement.dialect == "sqlite":
         return []
-    if placement.engine in ("mysql", "mariadb", "clickhouse"):
+    if placement.dialect in ("mysql", "mariadb", "clickhouse"):
         return [f"CREATE DATABASE {ident}"]
-    if placement.engine == "trino":
+    if placement.dialect in ("trino", "presto"):
         return [f"CREATE SCHEMA memory.{ident}"]
     if placement.engine == "oracle":  # a schema is a user
         return [f'CREATE USER {ident} IDENTIFIED BY "{ORACLE_SCHEMA_PASSWORD}" DEFAULT TABLESPACE USERS '
@@ -386,7 +393,7 @@ def schema_statements(placement: Placement, name: str) -> list[str]:
 
 
 def table_statements(placement: Placement, table: Table) -> list[str]:
-    engine = placement.engine
+    engine = placement.dialect
     columns = ", ".join(f"{placement.ident(c)} {column_type(placement, table.stored(k, engine))}"
                         for c, k in table.columns)
     suffix = " ENGINE = MergeTree ORDER BY tuple()" if engine == "clickhouse" else ""
