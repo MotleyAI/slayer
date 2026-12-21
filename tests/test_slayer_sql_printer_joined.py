@@ -82,6 +82,29 @@ def test_golden(name: str) -> None:
     assert_prints(query, want)
 
 
+def test_a_joined_stage_prints_before_the_stage_reading_it() -> None:
+    reader = {"name": "s2", "population": "s1", "dimensions": ["s1.deptno"],
+              "metrics": [{"metric": "sum(s1.n)", "alias": "t"}]}
+    stage = {"name": "s1", "population": joined("emp", "e", join("left", "pet", "p", on="e.empno = p.empno")),
+             "dimensions": ["e.deptno"], "metrics": [{"metric": "count(*)", "alias": "n"}]}
+    assert_prints([reader, stage, {"population": "s2", "dimensions": ["s2.deptno", "s2.t"]}], (
+        "WITH s1 AS (SELECT e.deptno, count(*) AS n FROM emp AS e LEFT JOIN pet AS p ON e.empno = p.empno GROUP BY 1 "
+        "WITH (native_names = TRUE)), s2 AS (SELECT s1.deptno, sum(s1.n) AS t FROM s1 GROUP BY 1 "
+        "WITH (native_names = TRUE)) SELECT DISTINCT s2.deptno, s2.t FROM s2 WITH (native_names = TRUE)"))
+
+
+def test_a_stage_read_in_a_nested_relation_prints_first() -> None:
+    nested = {"type": "left", "relation": joined("pet", "p", join("inner", "s1", "x", on="p.empno = x.empno")),
+              "on": "e.empno = x.empno"}
+    reader = {"name": "s2", "population": joined("emp", "e", nested), "dimensions": ["e.deptno"],
+              "metrics": [{"metric": "count(*)", "alias": "t"}]}
+    stage = {"name": "s1", "population": "emp", "dimensions": ["emp.empno"]}
+    assert_prints([reader, stage, {"population": "s2", "dimensions": ["s2.deptno", "s2.t"]}], (
+        "WITH s1 AS (SELECT DISTINCT emp.empno FROM emp WITH (native_names = TRUE)), s2 AS (SELECT e.deptno, "
+        "count(*) AS t FROM emp AS e LEFT JOIN (pet AS p JOIN s1 AS x ON p.empno = x.empno) ON e.empno = x.empno "
+        "GROUP BY 1 WITH (native_names = TRUE)) SELECT DISTINCT s2.deptno, s2.t FROM s2 WITH (native_names = TRUE)"))
+
+
 # --------------------------------------------------------------------------- #
 # Round trips
 # --------------------------------------------------------------------------- #

@@ -323,29 +323,35 @@ def _aggregates(expression: Optional[str]) -> bool:
         return True
 
 
-def _aggregating_metric(dataset: CatalogDataset, name: str, *, seen: Tuple[str, ...] = ()) -> bool:
+def _aggregating_metric(dataset: CatalogDataset, name: str, *, known: Dict[str, bool],
+                        seen: Tuple[str, ...] = ()) -> bool:
     """Whether ``dataset``'s metric ``name`` aggregates: its formula, or a metric of the dataset it reads, holds an
-    aggregate (one with no portable formula is taken to)."""
+    aggregate (one with no portable formula, or on a cycle, is taken to); ``known`` memoizes each answer."""
+    if name in known:
+        return known[name]
     metric = next((m for m in dataset.measures if m.name == name), None)
     if metric is None or metric.expression is None or name in seen:
         return True
     try:
         tree = parse_expr(metric.expression)
     except ValueError:
-        return True
+        tree = None
     names = {m.name for m in dataset.measures}
-    return looks_aggregate(tree, model_metrics=dataset.model_metrics) or any(
-        isinstance(n, Ref) and n.name in names and _aggregating_metric(dataset, n.name, seen=(*seen, name))
+    known[name] = tree is None or looks_aggregate(tree, model_metrics=dataset.model_metrics) or any(
+        isinstance(n, Ref) and n.name in names and _aggregating_metric(dataset, n.name, known=known,
+                                                                        seen=(*seen, name))
         for n in walk_parsed(tree))
+    return known[name]
 
 
 def _metric_columns(dataset: CatalogDataset, *, alias: str) -> List[Column]:
     """``dataset``'s metrics as columns of ``alias``: a measure each, save one whose formula holds no aggregate,
     which is a per-row value."""
     out = []
+    known: Dict[str, bool] = {}
     for m in dataset.measures:
         ref = DottedRef(parts=(alias, m.name))
-        if _aggregating_metric(dataset, m.name):
+        if _aggregating_metric(dataset, m.name, known=known):
             out.append(Column(name=m.name, measure=Measure(name=m.name, definition=ref.model_copy(
                 update={"evaluated": True}), dataset=dataset)))
         else:

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from slayer.core.errors import UnsupportedSlayerSqlError
 from slayer.core.models import DatasetRelationship
@@ -46,10 +46,22 @@ def _reading_order(dumps: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
     while left:
         names = {s.get("name") for s in left}
-        ready = next((s for s in left if s.get("population") not in names), left[0])
+        ready = next((s for s in left if not _reads(s.get("population")) & names), left[0])
         out.append(ready)
         left.remove(ready)
     return [*out, final]
+
+
+def _reads(population: Any) -> Set[str]:
+    """The dataset and stage names a dumped population reads: its name, or every operand of a joined relation."""
+    if isinstance(population, str):
+        return {population}
+    if not isinstance(population, dict):
+        return set()
+    out = {population["dataset"]} if isinstance(population.get("dataset"), str) else set()
+    for step in population.get("joins") or []:
+        out |= _reads(step.get("relation")) if step.get("relation") else _reads(step.get("dataset"))
+    return out
 
 
 def _expr(text: str) -> SqlExpr:

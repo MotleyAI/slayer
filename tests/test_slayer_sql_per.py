@@ -180,6 +180,42 @@ async def test_excluding_applies_to_the_whole_list(scott: SlayerQueryEngine) -> 
 
 
 @MODULE_LOOP
+async def test_excluding_over_the_groups_having_keeps(scott: SlayerQueryEngine, backend: str) -> None:
+    response = await run(scott, "SELECT deptno, job, AGG(sum_sal) AS s, SUM(AGG(sum_sal)) OVER (PARTITION BY EXCLUDING "
+                                "job) AS t FROM scott_model.emp GROUP BY deptno, job HAVING COUNT(*) > 1 "
+                                "ORDER BY deptno, job")
+    assert_rows(response, [(20, "ANALYST", 6000, 7900), (20, "CLERK", 1900, 7900), (30, "SALESMAN", 5600, 5600)],
+                backend=backend)
+
+
+KEYED = ("SELECT deptno AS d, job, AGG(sum_sal) AS s, SUM(AGG(sum_sal)) OVER (PARTITION BY EXCLUDING {keys}) AS t "
+         "FROM scott_model.emp GROUP BY deptno, job {having} ORDER BY 1, 2")
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("keys", ["job", "emp.job", "job || ''", "mgr"])
+async def test_excluding_reads_its_keys_alike_over_the_groups_having_keeps(scott: SlayerQueryEngine,
+                                                                          keys: str) -> None:
+    plain = result_rows(await run(scott, KEYED.format(keys=keys, having="")))
+    assert result_rows(await run(scott, KEYED.format(keys=keys, having="HAVING COUNT(*) > 0"))) == plain
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("keys", ["d", "nosuch.job", "nosuch || ''"])
+async def test_an_unbound_excluded_key_is_refused_over_the_groups_having_keeps(scott: SlayerQueryEngine,
+                                                                              keys: str) -> None:
+    await refused(scott, KEYED.format(keys=keys, having="HAVING COUNT(*) > 0"), COLUMN_ERROR)
+
+
+@MODULE_LOOP
+async def test_excluding_leaves_keys_out_of_each_grouping_sets_grain(scott: SlayerQueryEngine) -> None:
+    rows = result_rows(await run(scott, "SELECT deptno, job, AGG(sum_sal) AS s, SUM(AGG(sum_sal)) OVER (PARTITION BY "
+                                        "EXCLUDING job) AS t FROM scott_model.emp GROUP BY ROLLUP (deptno, job)"))
+    assert {(deptno, float(t)) for deptno, _job, _s, t in rows} == {*((d, float(t)) for d, t in DEPT_TOTAL.items()),
+                                                                     (None, 29025.0)}
+
+
+@MODULE_LOOP
 async def test_a_key_outside_the_grain_changes_nothing(scott: SlayerQueryEngine, backend: str) -> None:
     response = await run(scott, "SELECT deptno, AGG(sum_sal) AS s, SUM(AGG(sum_sal)) OVER (PARTITION BY EXCLUDING job) "
                                 "AS t FROM scott_model.emp GROUP BY deptno ORDER BY deptno")

@@ -101,6 +101,13 @@ async def test_a_relationship_path(shop: SlayerQueryEngine, backend: str) -> Non
 
 
 @MODULE_LOOP
+async def test_an_alias_holding_a_double_quote(shop: SlayerQueryEngine) -> None:
+    quoted = {"population": joined("customers", 'c"x', unnest("cross", '"c""x".orders', "o")), "metrics": ["count(*)"]}
+    plain = {"population": joined("customers", "c", ORDERS), "metrics": ["count(*)"]}
+    assert result_rows(await shop.execute(quoted)) == result_rows(await shop.execute(plain))
+
+
+@MODULE_LOOP
 async def test_an_inner_join_on_the_operand(shop: SlayerQueryEngine, backend: str) -> None:
     query = {"population": joined("customers", "c", unnest("inner", "c.orders", "o", on="o.status = 'paid'")),
              "dimensions": ["c.id"], "metrics": ["count(*)", "o.revenue"],
@@ -177,3 +184,14 @@ async def test_a_bad_saved_unnest_operand_is_refused_at_save(backend: Backend, t
             await engine.storage.save_dataset(bad)
         assert named in str(raised.value)
         assert await engine.storage.get_dataset("bad", data_source=SHOP_DS) is None
+
+
+async def test_a_path_past_a_lists_elements_is_refused_at_save(backend: Backend, tmp_path: Path) -> None:
+    lists_only(backend)
+    population = joined("customers", "c", TAGS, unnest("cross", "u.nothing", "v"))
+    stage = SlayerQuery.model_validate({"name": "bad", "population": population, "metrics": ["count(*)"]})
+    bad = SlayerDataset(name="bad", data_source=SHOP_DS, source_queries=[stage])
+    async with unnest_engine(backend, tmp_path) as engine:
+        with pytest.raises(SlayerError) as raised:
+            await engine.storage.save_dataset(bad)
+    assert "u.nothing" in str(raised.value)

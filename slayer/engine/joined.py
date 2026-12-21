@@ -13,7 +13,7 @@ from slayer.core.models import (
     DatasetField, DatasetMetric, DatasetRelationship, JoinedColumns, RelationshipOrigin, SlayerDataset,
 )
 from slayer.core.minting import mint
-from slayer.core.names import match_name
+from slayer.core.names import match_name, quoted_name
 from slayer.core.query import JoinedRelation, QueryDimension, RelationJoin, RelationJoinType, merged_key
 from slayer.core.relationship_walker import OrientedRelationship, resolve_hop
 from slayer.core.scope import CarriedAlias, DatasetScope, StageField, StageSchema
@@ -122,7 +122,7 @@ class _Builder:
         rights: List[Tuple[RelationJoin, JoinedOperand | _Collected]] = []
         for i, edge in enumerate(edges[1:], start=1):
             last = i == len(edges) - 1
-            hop = RelationJoin.model_construct(type="inner", unnest=f'"{aliases[i - 1]}"."{_token(step, i)}"',
+            hop = RelationJoin.model_construct(type="inner", unnest=f'{quoted_name(aliases[i - 1])}."{_token(step, i)}"',
                                                alias=step.name if last else aliases[i],
                                                column=step.column if last else None)
             rights.append((hop, self.hop(hop, edge=edge, parent_alias=aliases[i - 1])))
@@ -159,7 +159,8 @@ class _Builder:
 
 
 def _key_text(edge: OrientedRelationship, *, parent: str, alias: str) -> str:
-    return _AND.join(f'"{parent}"."{s}" = "{alias}"."{t}"' for s, t in edge.column_pairs)
+    return _AND.join(f"{quoted_name(parent)}.{quoted_name(s)} = {quoted_name(alias)}.{quoted_name(t)}"
+                     for s, t in edge.column_pairs)
 
 
 def _token(step: RelationJoin, i: int) -> str:
@@ -205,7 +206,7 @@ def _unnest_edge(step: RelationJoin, *, current: SlayerDataset, token: str, quot
 def check_unnest_operands(relation: JoinedRelation, *, datasets: Mapping[str, SlayerDataset],
                           stages: Container[str]) -> None:
     """Each ``unnest`` path of a stored joined population reaches a dataset or a list field."""
-    by_alias: Dict[str, Optional[SlayerDataset]] = {}
+    by_alias: Dict[str, SlayerDataset | str | None] = {}
     for alias, operand, step in _ordered(relation):
         if step is None:
             found = None if operand in stages else match_name(name=operand, declared=datasets, quoted=False)
@@ -214,16 +215,23 @@ def check_unnest_operands(relation: JoinedRelation, *, datasets: Mapping[str, Sl
             by_alias[alias] = _unnest_target(step, by_alias=by_alias, datasets=datasets)
 
 
-def _unnest_target(step: RelationJoin, *, by_alias: Dict[str, Optional[SlayerDataset]],
-                   datasets: Mapping[str, SlayerDataset]) -> Optional[SlayerDataset]:
-    """The dataset an ``unnest`` step's path reaches (``None`` for a list field or an unchecked parent)."""
+_LIST = "list"
+
+
+def _unnest_target(step: RelationJoin, *, by_alias: Dict[str, SlayerDataset | str | None],
+                   datasets: Mapping[str, SlayerDataset]) -> SlayerDataset | str | None:
+    """What an ``unnest`` step's path reaches: a dataset, ``_LIST`` for a list's elements, ``None`` from an unchecked
+    stage; a path continuing past a list's elements reaches neither."""
     head, quoted = step.unnest_path()[0]
     parent_alias = match_name(name=head, declared=list(by_alias), quoted=quoted)
     parent = by_alias.get(parent_alias) if parent_alias is not None else None
-    if parent is None:
+    if parent == _LIST:
+        raise JoinedRelationError(name=step.unnest or step.name, detail=(
+            f"`unnest` path {step.unnest!r} reaches neither a dataset by relationships nor a list field"))
+    if not isinstance(parent, SlayerDataset):
         return None
     edge = unnest_hops(step, parent=parent, datasets_by_name=datasets)[-1]
-    return datasets.get(edge.to) if edge.lateral is None else None
+    return datasets.get(edge.to) if edge.lateral is None else _LIST
 
 
 def _ordered(relation: JoinedRelation) -> List[Tuple[str, str, Optional[RelationJoin]]]:

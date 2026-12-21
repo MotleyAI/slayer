@@ -163,8 +163,9 @@ class _Restaging:
                                                        "filter": self.split(function.filter, like=like)})
             else:
                 function = self.split(function, like=like)
-            return tree.model_copy(update={"function": function, "partition": self.split(tree.partition, like=like),
-                                           "order": self.split(tree.order, like=like)})
+            partition = self.excluded(tree.partition, like=like) if tree.excluding else tree.partition
+            return tree.model_copy(update={"function": function, "partition": self.split(partition, like=like),
+                                           "order": self.split(tree.order, like=like), "excluding": False})
         if isinstance(tree, (AggCall, AggOf, TransformCall, Ref, DottedRef, *SUBQUERY_NODES)):
             return self.ref(self.leaf(tree, like=like))
         if isinstance(tree, (tuple, list)):
@@ -172,6 +173,30 @@ class _Restaging:
         if not isinstance(tree, BaseModel):
             return tree
         return tree.model_copy(update={f: self.split(getattr(tree, f), like=like) for f in type(tree).model_fields})
+
+    def excluded(self, keys: Sequence[Any], *, like: SqlExpr) -> Tuple[Any, ...]:
+        """``PARTITION BY EXCLUDING keys`` as explicit keys over the groups: each grouping set's keys less ``keys``, the
+        sets told apart by ``GROUPING``; each key is still bound where the groups are."""
+        sets = self.grain_sets()
+        grain: List[Any] = []
+        for key in (k for s in sets for k in s):
+            if not any(_same_key(key, g) for g in grain):
+                grain.append(key)
+        for key in keys:
+            self.leaf(AggCall(source=key, agg="count"), like=like)
+        kept = [g for g in grain if not any(_same_key(g, k) for k in keys)]
+        flags = [AggCall(source=g, agg="GROUPING") for g in grain] if len(sets) > 1 else []
+        return (*flags, *kept)
+
+    def grain_sets(self) -> List[Tuple[Any, ...]]:
+        """The keys of each grouping set of the statement, as trees."""
+        group = self.select.group_by
+        if group is None:
+            return [()]
+        if group.all:
+            return [tuple(i.expr.tree for i in self.select.items
+                          if i.expr is not None and not _aggregating(i.expr.tree) and not _windowed(i.expr.tree))]
+        return [tuple(e.tree for e in s) for s in grouping_sets([self.grouping(e) for e in group.elements])]
 
     def leaf(self, tree: Any, *, like: SqlExpr) -> str:
         held = next((leaf for leaf in self.leaves if leaf.tree == tree), None)
@@ -296,6 +321,25 @@ class _Restaging:
         named = [n for n in (self.item_name(i) for i in self.select.items) if n is not None]
         return any(_same(name, n) for n in named) and (not self.is_column(name) or any(
             i.alias is not None and _same(name, i.alias) for i in self.select.items))
+
+
+def _same_key(key: Any, other: Any) -> bool:
+    """Whether two keys name one column: by name, a qualifier matching either one or none."""
+    a, b = _column_name(key), _column_name(other)
+    if a is None or b is None:
+        return key == other
+    (qualifier, name), (other_qualifier, other_name) = a, b
+    return _same(name, other_name) and (qualifier is None or other_qualifier is None
+                                        or _same(qualifier, other_qualifier))
+
+
+def _column_name(tree: Any) -> Optional[Tuple[Optional[SqlName], SqlName]]:
+    if isinstance(tree, Ref) and not tree.evaluated:
+        return None, SqlName(name=tree.name, quoted=tree.quoted)
+    if isinstance(tree, DottedRef) and not tree.evaluated and len(tree.parts) == 2:
+        return (SqlName(name=tree.parts[0], quoted=tree.quoted_at(0)),
+                SqlName(name=tree.parts[1], quoted=tree.quoted_at(1)))
+    return None
 
 
 def _same(name: SqlName, other: SqlName) -> bool:

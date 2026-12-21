@@ -1967,8 +1967,8 @@ class SlayerQuery(QueryInput):
         default=None,
         json_schema_extra=_advertise_string_time_dimensions,
         description=(
-            "Time-bucketed group-bys, one result row per bucket: a TimeDimension, or the string "
-            "date_trunc('<unit>', expr) over any date or time expression. Buckets without rows are absent. "
+            "Time-bucketed group-bys, one result row per bucket: a TimeDimension, or a string such as "
+            "date_trunc('month', orders.created_at) over any date or time expression. Buckets without rows are absent. "
             "To return every bucket, "
             "empty ones included, bucket time_spine.timestamp with a lower date_range bound and "
             "aggregate datasets by dotted path: "
