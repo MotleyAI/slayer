@@ -189,13 +189,20 @@ def test_the_page_has_a_motherduck_column() -> None:
     assert page_counts(section(page_text(), "2"))["MotherDuck"] == layer2_counts("motherduck")
 
 
+def test_the_page_has_a_spark_column() -> None:
+    """Spec scenario: The page has a Spark column."""
+    assert page_counts(section(page_text(), "1"))["Spark"] == declared_counts("spark")
+    assert page_counts(section(page_text(), "2"))["Spark"] == layer2_counts("spark")
+
+
 @pytest.mark.parametrize(("layer", "claimed"), [("2.", lambda: layer2_claimed(layer2_declarations())),
                                                 ("3.", lambda: layer3_claimed(layer3_declarations()))])
-def test_the_claims_name_all_thirteen_databases(layer: str, claimed: Callable[[], set[str]]) -> None:
+def test_the_claims_name_all_fourteen_databases(layer: str, claimed: Callable[[], set[str]]) -> None:
     """Spec scenarios: The Layer 2 / Layer 3 claim names every database."""
     _, _, certified = summary_row(page_text(), layer)
     assert claimed() == set(DISPLAY.values())
-    assert len(claimed()) == 13
+    assert len(claimed()) == 14
+    assert {"MotherDuck", "Spark", "Redshift"} <= claimed()
     assert {name.strip() for name in certified.split(",")} == claimed()
 
 
@@ -237,9 +244,9 @@ def test_the_layer3_section_lists_exactly_its_default_refusals() -> None:
     assert listed(section(page_text(), "3"), "refused") == refused
 
 
-def test_the_page_names_thirteen_tier1_databases() -> None:
-    assert len(TIER1) == len(DISPLAY) == 13
-    assert len({name.strip() for name in summary_row(page_text(), "3.")[2].split(",")}) == 13
+def test_the_page_names_fourteen_tier1_databases() -> None:
+    assert len(TIER1) == len(DISPLAY) == 14
+    assert len({name.strip() for name in summary_row(page_text(), "3.")[2].split(",")}) == 14
     assert set(page_counts(section(page_text(), "1"))) == set(page_counts(section(page_text(), "2"))) == set(
         DISPLAY.values())
 

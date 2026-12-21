@@ -18,7 +18,8 @@ TIER2 = ("databricks",)
 #: Conversion primitives above one read of a naive (source zone UTC) and an instant field (D15).
 NAIVE_DEPTH = {"sqlite": 1, "duckdb": 2, "postgres": 2, "mysql": 1, "mariadb": 1, "clickhouse": 1, "tsql": 2,
                "trino": 2, "presto": 1, "snowflake": 1, "bigquery": 2,  # Presto: the source zone joins as text
-               "redshift": 1}
+               "redshift": 1,
+               "spark": 1}
 INSTANT_DEPTH = {d: 1 for d in TIER1_DIALECTS}
 _NAMED = frozenset({"totimezone", "slayer_convert_tz", "with_timezone", "convert_tz", "convert_timezone"})
 _COMPARISONS = (exp.EQ, exp.NEQ, exp.GT, exp.GTE, exp.LT, exp.LTE)

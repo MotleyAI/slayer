@@ -13,7 +13,7 @@ The gate SHALL consist of these suites, read from the corpus root:
 
 A case script's data and model SHALL be the ones the script itself names: `connect("<name>")` reads the fixture SQL `<name>/<name>.sql` beside the scripts, and each `modelFile(…)` the model document it names. The gate SHALL keep no list of fixtures of its own: every fixture a script of the corpus root connects to SHALL be seeded and every model a script names SHALL be stored, and a fixture or model a script names that is missing or cannot be loaded SHALL fail the gate naming the script.
 
-The Tier-1 databases SHALL be SQLite, DuckDB, Postgres, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto, Snowflake, BigQuery, MotherDuck and Redshift; a dialect shared by two of them (DuckDB's, by DuckDB and MotherDuck) SHALL count once wherever the gate compiles in every Tier-1 dialect. Every executed suite SHALL seed each database from one canonical form of its fixture: upstream's fixture SQL of every fixture a case script connects to, the Appendix A fixture, the exact-aggregates fixture and the Layer 1 seed SHALL load into every Tier-1 database with the same rows, and a database that cannot be seeded SHALL fail the gate rather than skip. The exact-aggregates fixture SHALL keep every digit of its values on every database; on SQLite, which has no decimal type, its column SHALL hold them as decimal text. EXPERIMENTAL constructs SHALL NOT be part of the gate.
+The Tier-1 databases SHALL be SQLite, DuckDB, Postgres, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto, Snowflake, BigQuery, MotherDuck, Spark and Redshift; a dialect shared by two of them (DuckDB's, by DuckDB and MotherDuck) SHALL count once wherever the gate compiles in every Tier-1 dialect. Every executed suite SHALL seed each database from one canonical form of its fixture: upstream's fixture SQL of every fixture a case script connects to, the Appendix A fixture, the exact-aggregates fixture and the Layer 1 seed SHALL load into every Tier-1 database with the same rows, and a database that cannot be seeded SHALL fail the gate rather than skip. The exact-aggregates fixture SHALL keep every digit of its values on every database; on SQLite, which has no decimal type, its column SHALL hold them as decimal text. EXPERIMENTAL constructs SHALL NOT be part of the gate.
 
 #### Scenario: A wide-table case runs on a server database
 - **WHEN** the gate runs on MySQL
@@ -75,6 +75,10 @@ The Tier-1 databases SHALL be SQLite, DuckDB, Postgres, MySQL, MariaDB, ClickHou
 - **WHEN** the gate compiles every corpus document's metrics in every Tier-1 dialect
 - **THEN** it compiles each in DuckDB's dialect once, not once for DuckDB and again for MotherDuck
 
+#### Scenario: The gate runs on Spark
+- **WHEN** the gate runs on Spark, on the Thrift server of Spark 3.5 and of the newest Spark 4
+- **THEN** on each version every fixture seeds, and every Layer 1 row, wide-table case, query case, generated query, Appendix A example and the exact-aggregates case passes
+
 ### Requirement: The compliance page states what the gate proves
 The compliance page SHALL claim Ossie Layer 3 under `conformance="ossie"` on a database if and only if every wide-table cell on that database passes, stating that expressions inside a query are subject to the listed Layer 1 gaps, and SHALL otherwise state that Layer 3 is not claimed there and list every planned wide-table case. For Layer 1 it SHALL report, per database, the counts of pass, refused and gap cells, and list every refused and gap construct. It SHALL claim full Layer 1 if and only if no REQUIRED cell is a gap or a refusal. For Layer 2 it SHALL report, per database, the counts of pass, refused and gap query-case cells, and list every planned or refused query case, Appendix A example, generated join family and exact-aggregates case; the exact-aggregates cell SHALL NOT enter the query-case counts. It SHALL state that measures are discoverable through standard metadata on the SQL API and Flight SQL (`facade/discovery`, `lang/discovery`), and SHALL NOT list measure discovery as planned. It SHALL claim Layer 2 under `conformance="ossie"` on a database if and only if every Layer 2 cell on that database passes, stating that expressions inside a query are subject to the listed Layer 1 gaps, and SHALL otherwise state that Layer 2 is not claimed. No condition other than a declared cell SHALL withhold the Layer 2 claim. The page SHALL name the Ossie release the corpus was measured against by the release tag and the commit the provenance names, and, while the provenance names no tag, the commit alone. A check SHALL assert that the page's lists, counts, claims, tag and commit equal the gate's declarations and the provenance.
 
@@ -84,7 +88,7 @@ The compliance page SHALL claim Ossie Layer 3 under `conformance="ossie"` on a d
 
 #### Scenario: The Layer 3 claim names every database
 - **WHEN** the page check reads the Layer 3 row
-- **THEN** it names exactly the Tier-1 databases on which every wide-table cell passes, all thirteen, MotherDuck and Redshift included, when no wide-table cell is a gap
+- **THEN** it names exactly the Tier-1 databases on which every wide-table cell passes, all fourteen, MotherDuck, Spark and Redshift included, when no wide-table cell is a gap
 
 #### Scenario: Layer 3 is not claimed while a case is planned
 - **WHEN** a wide-table case is declared gap on a database
@@ -108,7 +112,7 @@ The compliance page SHALL claim Ossie Layer 3 under `conformance="ossie"` on a d
 
 #### Scenario: The Layer 2 claim names every database
 - **WHEN** the page check reads the Layer 2 row
-- **THEN** it names exactly the Tier-1 databases on which every Layer 2 cell passes, all thirteen, MotherDuck and Redshift included, when no Layer 2 cell is a gap, and the Layer 2 section states that expressions inside a query are subject to the listed Layer 1 gaps
+- **THEN** it names exactly the Tier-1 databases on which every Layer 2 cell passes, all fourteen, MotherDuck, Spark and Redshift included, when no Layer 2 cell is a gap, and the Layer 2 section states that expressions inside a query are subject to the listed Layer 1 gaps
 
 #### Scenario: An exact-aggregates gap withdraws the Layer 2 claim
 - **WHEN** the exact-aggregates case is declared gap on a database
@@ -118,8 +122,12 @@ The compliance page SHALL claim Ossie Layer 3 under `conformance="ossie"` on a d
 - **WHEN** the page check reads the Layer 1 and Layer 2 counts
 - **THEN** MotherDuck has its own counts, equal to its declarations
 
+#### Scenario: The page has a Spark column
+- **WHEN** the page check reads the Layer 1 and Layer 2 count tables
+- **THEN** Spark has its own counts, equal to its declarations
+
 ### Requirement: The gate runs on pull requests and on a nightly schedule
-Pull requests SHALL run the gate's in-process suites on the vendored snapshot: the Layer 1 construct table, the wide-table cases, the query cases, the generated Layer 2 queries, Appendix A, the exact-aggregates case and the mixed-case column on SQLite and DuckDB, the corpus and wide-table cases compiled in every Tier-1 dialect, the completeness check and the compliance-page check. A nightly workflow SHALL run, on the vendored snapshot, the gate's in-process suites on SQLite and DuckDB and in every Tier-1 dialect's compile check, and the gate's database suites (the Layer 1 construct table, the wide-table cases, the query cases, the generated Layer 2 queries, Appendix A, the exact-aggregates case and the mixed-case column) on every server Tier-1 database, MotherDuck included. No run SHALL fetch apache/ossie: the gate reads the vendored snapshot, which changes only by re-vendoring. The nightly workflow SHALL fail unless every database's run passes, SQLite and DuckDB included; a run that skips a database, including for missing credentials, SHALL fail the workflow. No pull request SHALL run the gate on MotherDuck.
+Pull requests SHALL run the gate's in-process suites on the vendored snapshot: the Layer 1 construct table, the wide-table cases, the query cases, the generated Layer 2 queries, Appendix A, the exact-aggregates case and the mixed-case column on SQLite and DuckDB, the corpus and wide-table cases compiled in every Tier-1 dialect, the completeness check and the compliance-page check. A nightly workflow SHALL run, on the vendored snapshot, the gate's in-process suites on SQLite and DuckDB and in every Tier-1 dialect's compile check, and the gate's database suites (the Layer 1 construct table, the wide-table cases, the query cases, the generated Layer 2 queries, Appendix A, the exact-aggregates case and the mixed-case column) on every server Tier-1 database, MotherDuck included. No run SHALL fetch apache/ossie: the gate reads the vendored snapshot, which changes only by re-vendoring. The nightly workflow SHALL fail unless every database's run passes, SQLite and DuckDB included; a run that skips a database, including for missing credentials, SHALL fail the workflow. The nightly workflow SHALL run the gate on Spark once on Spark 3.5 and once on the newest Spark 4, and a version whose server cannot start SHALL fail the workflow. No pull request SHALL run the gate on MotherDuck.
 
 #### Scenario: A skipped database fails the nightly run
 - **WHEN** the nightly run's Snowflake job, or its Redshift job, skips for lack of credentials
@@ -144,3 +152,11 @@ Pull requests SHALL run the gate's in-process suites on the vendored snapshot: t
 #### Scenario: MotherDuck runs on the schedule only
 - **WHEN** the nightly run starts without the MotherDuck token
 - **THEN** the MotherDuck job fails, and no pull request's CI ever runs the gate on MotherDuck
+
+#### Scenario: Spark runs on both versions
+- **WHEN** the compliance workflow runs, on its schedule or by hand
+- **THEN** one job runs the gate on Spark 3.5 and another on the newest Spark 4, and the workflow fails unless both pass
+
+#### Scenario: A Spark version that cannot start fails the run
+- **WHEN** a Spark job finds no Docker, no driver or no Thrift server
+- **THEN** the job fails rather than skips

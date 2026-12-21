@@ -60,7 +60,7 @@ Exceptions, all accepted:
 | `latest-deps.yml` | PR (dependency paths); nightly; by hand | `deps-changed`, `tested-tree`, `unit-test-latest-deps` (its 3.11 / shard-1 leg then reruns the grammar tests with pyparsing at its `pyproject.toml` floor), `record-tested-tree` | the gate script's dependency rule (`deps`), and key gate on a PR only, tier = the file name |
 | `graphql-core.yml` | PR and push to `main` (path-gated to the GraphQL code, its tests and the dependencies); by hand | `tested-tree`, `graphql-core`, `record-tested-tree` | key gate on a PR only, tier = the file name: one job runs `tests/gql` and the GraphQL usage tests on the newest graphql-core 3.2, then on the newest 3.3, because the lock installs only one of the two release lines `pyproject.toml` allows |
 | `slayer-sql-harvest.yml` | nightly; by hand | `harvest` (4 shards) | none: report-only, every unit test's queries round-tripped through SLayer SQL, failures in each shard's JUnit artifact |
-| `ossie-compliance.yml` | nightly; by hand (both on the vendored corpus) | `in-process` (the gate's suites, by name), `server` (every server engine, MotherDuck and Redshift included), `all-engines` | none |
+| `ossie-compliance.yml` | nightly; by hand (both on the vendored corpus) | `in-process` (the gate's suites, by name), `server` (every server engine, MotherDuck and Redshift included; Spark once per version), `all-engines` | none |
 | `ossie-schema-drift.yml` | weekly; by hand | `drift` | none: compares the corpus with upstream's newest release tag; red means re-vendor at it |
 | `usage-reporting-retention.yml` | weekly; by hand | `retention` | none |
 | `notify-docs.yml` | release published; by hand | `notify` | none |

@@ -28,7 +28,8 @@ def corpus_root() -> Path:
 
 IN_PROCESS = ("sqlite", "duckdb")
 SERVER = ("postgres", "mysql", "mariadb", "clickhouse", "tsql", "trino", "presto", "snowflake", "bigquery", "motherduck",
-          "redshift")
+          "redshift",
+          "spark")
 TIER1 = (*IN_PROCESS, *SERVER)
 #: Engines whose SQL dialect is another engine's; every other engine is its own dialect.
 _DIALECT = {"motherduck": "duckdb"}
@@ -45,7 +46,8 @@ TIER1_DIALECTS = tuple(dict.fromkeys(dialect_of(e) for e in TIER1))
 DISPLAY = {"sqlite": "SQLite", "duckdb": "DuckDB", "postgres": "PostgreSQL", "mysql": "MySQL",
            "mariadb": "MariaDB", "clickhouse": "ClickHouse", "tsql": "SQL Server", "trino": "Trino",
            "presto": "Presto", "snowflake": "Snowflake", "bigquery": "BigQuery", "motherduck": "MotherDuck",
-           "redshift": "Redshift"}
+           "redshift": "Redshift",
+           "spark": "Spark"}
 #: Engines whose boolean results arrive as 1 / 0.
 INT_BOOLEANS = frozenset({"sqlite", "mysql", "mariadb", "tsql"})
 

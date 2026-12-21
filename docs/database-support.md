@@ -26,9 +26,9 @@ Where a database lacks a feature, the query fails before it runs. The error name
 | BigQuery | `bigquery` | 1 | `pip install 'motley-slayer[bigquery]'` |
 | MotherDuck | `motherduck` | 1 | `pip install 'motley-slayer[postgres]'` |
 | Redshift | `redshift` | 1 | `pip install 'motley-slayer[redshift]'` |
+| Spark | `spark` | 1 | `pip install 'motley-slayer[spark]'` |
 | Athena | `athena` | 2 | `pip install 'motley-slayer[athena]'` |
 | Databricks | `databricks` | 2 | `pip install 'motley-slayer[databricks]'` |
-| Spark | `spark` | 2 | `pip install 'motley-slayer[spark]'` |
 | Oracle | `oracle` | 2 | `pip install 'motley-slayer[oracle]'` |
 
 `pip install 'motley-slayer[all]'` installs every extra. [Datasources](configuration/datasources.md#database-drivers)
@@ -50,9 +50,9 @@ Most features work on every database. These do not:
 |---------|----------|--------|
 | [List fields](concepts/filters.md#list-fields), list functions and `collect` | Postgres, DuckDB, BigQuery, Snowflake, ClickHouse, Trino, Presto, Spark, Databricks, Redshift | SQLite, MySQL, MariaDB, SQL Server, Oracle |
 | `array_agg` | Postgres, DuckDB, Snowflake, Trino, Presto, Spark, Databricks, Redshift | Every other database |
-| `median`, `percentile`, `stddev_*`, `var_*`, `corr`, `covar_*` | Every Tier 1 database, Spark, Databricks | See [Aggregation support](#aggregation-support) |
-| The portable function library | Tier 1, Athena, Spark, Databricks, with a few gaps | Most functions on Oracle. See [Portable library support](#portable-library-support) |
-| [Time of day](#time-of-day) | Tier 1, Athena, Spark. ClickHouse needs server 25.6 or later. | Parts of a time and `current_time()` on Oracle and Databricks |
+| `median`, `percentile`, `stddev_*`, `var_*`, `corr`, `covar_*` | Every Tier 1 database, Databricks | See [Aggregation support](#aggregation-support) |
+| The portable function library | Tier 1, Athena, Databricks, with a few gaps | Most functions on Oracle. See [Portable library support](#portable-library-support) |
+| [Time of day](#time-of-day) | Tier 1, Athena. ClickHouse needs server 25.6 or later. | Parts of a time and `current_time()` on Oracle and Databricks |
 | Windowed `COUNT(DISTINCT …)`, `MEDIAN`, `PERCENTILE_CONT` | DuckDB, Snowflake. Spark and Databricks run the last two. | See [Window functions](#window-functions) |
 | A filter on a related dataset that can match a missing row, such as `customers.tier = 'gold' or orders.status = 'ok'` | Postgres, SQLite, DuckDB, MySQL 8.0.14 or later, MariaDB | ClickHouse, BigQuery, older MySQL |
 | A [read-only connection](#read-only-connections) | SQLite, DuckDB, Postgres, MySQL, MariaDB, ClickHouse, Oracle, MotherDuck, Redshift | Every other database |
@@ -143,7 +143,7 @@ before it runs. To run it anyway, give the field its own SQL for that database.
 
 ## Time of day
 
-A [time of day](concepts/references.md#time-of-day) works on every Tier 1 database, and on Athena and Spark.
+A [time of day](concepts/references.md#time-of-day) works on every Tier 1 database, and on Athena.
 
 - **Most Tier 1 databases** store it in their own time type, to the microsecond.
 - **Presto** and **Athena** store it to the millisecond.
@@ -168,7 +168,7 @@ A `Decimal` field stays exact on every database. Sums and products of decimals l
 These aggregations work on every database: `sum`, `avg`, `min`, `max`, `count`, `count_distinct`, `sum_distinct`,
 `avg_distinct`, `count_distinct_approx`, `first`, `last` and `weighted_avg`.
 
-The statistical ones depend on the database. On the Tier 1 databases, Spark and Databricks:
+The statistical ones depend on the database. On the Tier 1 databases and Databricks:
 
 | Database | `median`, `percentile` | `stddev_*`, `var_*` | `corr`, `covar_*` | `collect` |
 |----------|------------------------|---------------------|-------------------|-----------|

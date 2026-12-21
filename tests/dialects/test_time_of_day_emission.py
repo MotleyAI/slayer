@@ -41,7 +41,7 @@ TIER2_CASTS = ("oracle",)
 TIER2_NO_CAST = ("databricks",)
 TIER2 = (*TIER2_CASTS, *TIER2_NO_CAST)
 #: Every database that holds a time of day.
-HOLDERS = (*TIER1_DIALECTS, "spark")
+HOLDERS = TIER1_DIALECTS
 NEW_YEAR = "2025-01-01 03:30:00"  # 22:30 the day before in New York
 
 

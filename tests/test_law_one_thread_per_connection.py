@@ -208,6 +208,8 @@ def _config(ds_type: str, directory: Path) -> DatasourceConfig:
     if ds_type == "redshift":
         return DatasourceConfig(name="d", type=ds_type, host="pool.invalid", port=1234, database="d", username="u",
                                 password="p")  # NOSONAR(S2068) — placeholder password
+    if ds_type == "spark":
+        return DatasourceConfig(name="d", type=ds_type, host="pool.invalid", port=1234, username="u", schema_name="d")
     return DatasourceConfig(
         name="d", type=ds_type, host="pool.invalid", port=1234, database="d", username="u", password="p",
         warehouse="wh",

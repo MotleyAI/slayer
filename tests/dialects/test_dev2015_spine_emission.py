@@ -30,6 +30,7 @@ SEQUENCE = {
     "bigquery": r"GENERATE_ARRAY\s*\(",
     # GENERATE_SERIES runs only on the leader node: a recursive CTE.
     "redshift": r"^(?![\s\S]*\bGENERATE_SERIES\b)[\s\S]*\bWITH\s+RECURSIVE\b",
+    "spark": r"EXPLODE\s*\(\s*SEQUENCE\s*\(",
 }
 
 
