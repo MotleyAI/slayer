@@ -536,6 +536,12 @@ ROWS: Tuple[LedgerRow, ...] = (
     _row(module=_SP, function='_forward_lateral', exc='_PushBlocked',
          message="a list child's hop back to its parent is its own row",
          category='control', family='positions', user=False, owner='compiler'),
+    _row(module=_SP, function='_fill_cells', exc='misplaced_fill_key_error', message='',
+         category='compiler', family='local-partitioned', user=True, owner='compiler', sites=2),
+    _row(module=_EE, function='check_comparable_fill', exc='PartitionKeyError',
+         message="fill(…, …): its values are …, the member it fills is …; a fill set's values must compare with "
+         "its member's." + SUGGEST + "Fill from a field of the member's type.",
+         category='checker', family='local-partitioned', user=True, owner='checker'),
     _row(module=_EE, function='_check_native_lists', exc='ArrayAggUnsupportedError', message='',
          category='checker', family='lists', user=True, owner='checker'),
     _row(module=_EE, function='_check_native_lists', exc='ListTypeError',

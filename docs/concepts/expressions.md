@@ -342,6 +342,25 @@ the total.
 An aggregation's own argument can use `partition_by=`. `sum(orders.order_total > avg(orders.order_total,
 partition_by=[]))` counts the orders above the overall average.
 
+#### Relative partitions (`plus(…)` / `except(…)`)
+
+`partition_by=plus(k, …)` adds keys to the grain around the aggregation, and `partition_by=except(k, …)` removes
+them. That grain is the enclosing aggregation's, or the query's dimensions at the top. One saved metric then fits
+every query.
+
+| Example | What it returns |
+|---------|-----------------|
+| `avg(sum(orders.amount, partition_by=plus(orders.customer_id)))` | The average customer total in each row of the result. |
+| `sum(orders.amount, partition_by=except(orders.ordered_at))` | The total over every dimension except the time bucket. |
+
+- A time field removes every bucket of it. A bucket removes only itself.
+- `except` removes only the keys it names, never keys they determine.
+- A key already in the grain (`plus`), or not in it (`except`), changes nothing. It must still exist.
+- The relative form is the whole `partition_by=` value, with at least one key.
+- `rank`, `dense_rank`, `percent_rank`, `ntile` and a window's `PARTITION BY` take it too, unless the window reads
+  the dataset's rows.
+- A top-level dimension aggregate has no grain around it, so it needs an absolute `partition_by=`.
+
 ### Re-aggregation (aggregate over an attached value)
 
 `outer(inner(x, partition_by=[…]))` computes `inner` once per group, then `outer` over those values. List the query's
@@ -351,6 +370,25 @@ Each group counts once, whatever its size. `avg(sum(…))` is the average group 
 
 The inner aggregation can be `first` or `last`. `sum(last(orders.order_total, partition_by=[orders.customer_id,
 stores.name]))` adds up each customer's latest order at each store.
+
+#### Finer and filled inner levels
+
+The inner key can be a time bucket finer than the query's. By month, `avg(sum(orders.amount,
+partition_by=plus(date_trunc('day', orders.ordered_at))))` is the average daily revenue over the days with orders.
+
+A **filled** inner level counts the empty cells too. Two kinds of key fill:
+
+| Key | The cells it fills |
+|-----|--------------------|
+| A [time spine](time.md#time-spine) bucket, such as `date_trunc('day', time_spine.timestamp)` | Every bucket from the spine's start to its end. |
+| `fill(k, V)` | Every distinct non-NULL value of the field `V`, from a dataset or a stage. Filters on `V`'s dataset, and on datasets it reaches many-to-one, apply. |
+
+`avg(coalesce(sum(orders.amount, partition_by=plus(fill(orders.customer_id, customers.id))), 0))` averages the
+customer totals, a customer without orders counting as 0. An empty cell gets the inner aggregation's empty value: 0 for counts, `[]` for `collect`, NULL
+otherwise. A fill changes the metric's value, never the result's rows.
+
+`fill` works only on an inner level. To return every value as a row, name a `population` or use a spine time
+dimension.
 
 ### Operators
 
@@ -397,6 +435,11 @@ You can pass `periods` and `granularity` by position. `direction=` also takes `'
 
 `cumsum`, `change`, `change_pct`, `time_shift`, `lag`, `lead` and `consecutive_periods` follow time. The query needs a
 time dimension. With several, set the query's `main_time_dimension`.
+
+Over an inner level with a finer time bucket, the transform steps along that bucket. By month,
+`max(change(coalesce(sum(orders.amount, partition_by=plus(date_trunc('day', time_spine.timestamp))), 0)))` steps by
+day. With a time dimension, the bucket must be on its field. With none, the operand must have only one time field,
+and that field supplies the steps.
 
 These time transforms run once per group of the other dimensions. Grouped by `orders.status`, `cumsum` keeps one
 running total per status.

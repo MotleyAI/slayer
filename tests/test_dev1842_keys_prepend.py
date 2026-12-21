@@ -42,7 +42,7 @@ from slayer.core.keys import (
     reroot_value_key,
     SqlFragmentKey,
 )
-from slayer.core.keys import AttachedKey, Grain
+from slayer.core.keys import AttachedKey, FillMemberKey, Grain, RelativeGrainKey
 
 HOST = ("customers",)
 DEEP = ("customers", "regions")
@@ -91,6 +91,9 @@ def _samples() -> dict:
             descending=(False,), nulls_first=(False,),
         ),
         AttachedKey: AttachedKey(attach="a0", on=(("s0", FieldKey(path=(), leaf="tier")),)),
+        RelativeGrainKey: RelativeGrainKey(op="plus", keys=(FieldKey(path=(), leaf="tier"),)),
+        FillMemberKey: FillMemberKey(member=FieldKey(path=(), leaf="tier"),
+                                     values=FieldKey(path=("tiers",), leaf="name")),
     }
 
 
@@ -234,6 +237,11 @@ class TestPrependTotalityAndFailClosed:
         not_a_key = NotAKey()
         with pytest.raises(TypeError):
             K.prepend_value_key(not_a_key, host_path=HOST)
+
+    def test_a_fill_moves_its_values_with_its_member(self) -> None:
+        fill = FillMemberKey(member=FieldKey(path=(), leaf="tier"), values=FieldKey(path=("tiers",), leaf="name"))
+        moved = K.prepend_value_key(fill, host_path=HOST)
+        assert moved.values == FieldKey(path=(*HOST, "tiers"), leaf="name")
 
     def test_empty_host_path_is_identity(self) -> None:
         key = AggregateKey(source=FieldKey(path=(), leaf="spend"), agg="sum")

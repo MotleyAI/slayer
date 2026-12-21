@@ -65,6 +65,7 @@ from slayer.core.errors import (
 from slayer.core.granularity import CustomGranularity, Granularity, nests_into, unknown_granularity_message
 from slayer.core.window_duration import parse_window_duration
 from slayer.core.keys import (
+    FillMemberKey,
     Hop,
     Phase,
     filters_rows,
@@ -2582,10 +2583,11 @@ def check_partition_rows_keyed(*, label: str, pk: ValueKey, dataset: Optional[st
 
 def check_partition_key_resolves(
     *, label: str, pk: ValueKey, is_query_dim: bool, ambiguous: bool,
-    maps_to_bucket: bool, lenient: bool, available_dims: Sequence[str],
+    maps_to_bucket: bool, lenient: bool, available_dims: Sequence[str], inner_level: bool = False,
 ) -> None:
-    """Every rank-family partition_by field resolves to a query dim/td; a lenient key declares a finer producer grain."""
-    if is_query_dim:
+    """Every rank-family partition_by field resolves to a query dim/td; a lenient key declares a finer producer grain,
+    and a re-aggregation operand's (``inner_level``) any time bucket too."""
+    if is_query_dim or (inner_level and not ambiguous and isinstance(pk, TimeTruncKey)):
         return
     if ambiguous:
         raise PartitionKeyError(
@@ -3078,4 +3080,43 @@ def build_environment(
         ),
         order=_entries(order_roots, [_typed_verdict(r) for r in order_roots]),
         terms=terms,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Relative partitions and fills (semantics Axioms 5, 15)
+# --------------------------------------------------------------------------- #
+def misplaced_fill_key_error(fill: FillMemberKey) -> PartitionKeyError:
+    return PartitionKeyError(
+        summary=f"fill({key_display(fill.member)}, {key_display(fill.values)}) fills an inner level of a "
+        "re-aggregation: it stands only as a partition_by= member of an aggregation inside another aggregation.",
+        suggestion="To list every value as a query row, name a population, or use a spine time dimension.",
+    )
+
+
+def check_comparable_fill(fill: FillMemberKey, *, field_type: FieldTypeFn) -> None:
+    """A fill set's values meet its member's cells by typed equality: both of one kind (a DATE meets a TIMESTAMP)."""
+    member = value_type(fill.member, field_type=field_type)
+    values = value_type(fill.values, field_type=field_type)
+    if member is None or values is None or _kind(member) == _kind(values):
+        return
+    raise PartitionKeyError(
+        summary=f"fill({key_display(fill.member)}, {key_display(fill.values)}): its values are {values.value}, "
+        f"the member it fills is {member.value}; a fill set's values must compare with its member's.",
+        suggestion="Fill from a field of the member's type.",
+    )
+
+
+def _kind(t: Any) -> str:
+    if t.is_temporal:
+        return "temporal"
+    return "number" if t.is_numeric else str(t.value)
+
+
+def relative_dimension_error(*, op: str, location: str) -> ComputedDimensionError:
+    return ComputedDimensionError(
+        summary=f"The relative partition_by={op}(…) inside the computed dimension has no context "
+        "grain: the query's own dimensions would include the dimension being defined. An aggregate in a "
+        "dimension must declare partition_by= explicitly.",
+        location=location,
     )

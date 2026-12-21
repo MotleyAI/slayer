@@ -34,7 +34,7 @@ from slayer.core.enums import DataType, RelationshipCardinality, JoinType
 from slayer.core.errors import (
     AmbiguousRelationshipPathError, UnresolvableDimensionRelationshipError,
 )
-from slayer.core.keys import Hop, hop_spelling, PathToken, KeyPath, EdgeRole, child_edges, map_child_edges, is_attached_source, present_rows, without_present_rows, AttachedKey, CastKey, TRANSFORM_KINDS, WINDOW_OP, WindowKey, is_transform, transform_operands, is_slot_composite, display_token, is_framed_path, is_ranked_over_cells, token_anchor, AggregateKey, SourceMeasureKey, AggregateSource, Grain, ArithmeticKey, FieldKey, FieldSqlKey, InKey, LiteralKey, Phase, PREDICATE_COMPARISON_OPS, StarKey, TimeTruncKey, TransformKey, ValueKey, field_leaf, effective_root_grain, constituent_grain, attached_parameter_grain, substitute_value_keys, substitute_consumer_keys, walk_value_keys, is_kernel_requiring, is_ranked, restricts_own_rows, input_masked, split_top_level_and, window_kwarg_of, is_row_attach_root, attached_inputs, value_grain, NULL_SAFE_COMPARISON_OPS, NON_IDENTITY_KEY_FIELDS, spelled_key_field, operand_aggregates, operand_constituents, parameter_row_leaves, source_anchor_path, source_row_leaves, shift_offset_of, value_type, VALUE_KEY_TYPES, unanchored_leaves, cell_read_keys, written_grained_aggregates, without_defaulted_keys, anchor_token, is_reaggregation_key, ScalarCallKey, is_query_window, reroot_value_key
+from slayer.core.keys import Hop, hop_spelling, PathToken, KeyPath, EdgeRole, child_edges, map_child_edges, is_attached_source, present_rows, without_present_rows, AttachedKey, CastKey, TRANSFORM_KINDS, WINDOW_OP, WindowKey, is_transform, transform_operands, is_slot_composite, display_token, is_framed_path, is_ranked_over_cells, token_anchor, AggregateKey, SourceMeasureKey, AggregateSource, Grain, ArithmeticKey, FieldKey, FieldSqlKey, InKey, LiteralKey, Phase, PREDICATE_COMPARISON_OPS, StarKey, TimeTruncKey, TransformKey, ValueKey, FillMemberKey, field_leaf, effective_root_grain, constituent_grain, attached_parameter_grain, substitute_value_keys, substitute_consumer_keys, walk_value_keys, is_kernel_requiring, is_ranked, restricts_own_rows, input_masked, split_top_level_and, window_kwarg_of, is_row_attach_root, attached_inputs, value_grain, NULL_SAFE_COMPARISON_OPS, NON_IDENTITY_KEY_FIELDS, spelled_key_field, operand_aggregates, operand_constituents, parameter_row_leaves, source_anchor_path, source_row_leaves, shift_offset_of, value_type, VALUE_KEY_TYPES, unanchored_leaves, cell_read_keys, written_grained_aggregates, without_defaulted_keys, anchor_token, is_reaggregation_key, ScalarCallKey, is_query_window, reroot_value_key
 from slayer.core.names import spelled_name
 from slayer.core.relationship_search import routes
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
@@ -95,6 +95,7 @@ from slayer.core.time_bounds import is_frame_bound, strip_frame_bounds
 from slayer.core.window_duration import parse_window_duration
 from slayer.core.scope import DatasetScope, PassThrough, StageField, StageSchema, host_dataset_name
 from slayer.engine.elaborate_env import (
+    misplaced_fill_key_error,
     check_keyless_window_anchor,
     check_reaggregation_in_one_group,
     consumer_roots,
@@ -133,6 +134,7 @@ from slayer.engine.population.home_reading import (
     home_reach, outside_aggregates, product_anchors, reads_the_spine,
 )
 from slayer.ir.planned import (
+    PlannedFill,
     AnswerSlot,
     AssociationProducerKernel,
     CellWindowTime,
@@ -452,10 +454,14 @@ def _producer_filters(inherited: Sequence[BoundFilter]) -> List[BoundFilter]:
     return out
 
 
-def _frame_bounds(filters: Sequence[BoundFilter], *, prebound: PreboundQuery) -> List[BoundFilter]:
-    """The conjuncts of ``filters`` bounding the query's frame: relational bounds on a time dimension's raw field."""
+def _frame_bounds(filters: Sequence[BoundFilter], *, prebound: PreboundQuery,
+                  spine: Optional[FieldKey] = None) -> List[BoundFilter]:
+    """The conjuncts of ``filters`` bounding the query's frame: relational bounds on a time dimension's raw field, or
+    on the ``spine``."""
     tds = prebound.declared_metrics[prebound.n_dims:prebound.n_dims + prebound.n_time_dimensions]
     fields = {dm.bound.value_key.source for dm in tds if isinstance(dm.bound.value_key, TimeTruncKey)}
+    if spine is not None:
+        fields.add(spine)
     return [bound_filter_from_key(cj) for bf in filters for cj in split_top_level_and(bf.value_key)
             if is_frame_bound(key=cj, time_fields=fields)]
 
@@ -2459,6 +2465,9 @@ class _HomeRooting(NamedTuple):
             "filter": None if k.filter is None else self.interior(k.filter),
             "order": tuple(self.interior(o) for o in k.order),
             "partition_keys": None if k.partition_keys is None else Grain.of(self.grain(p) for p in k.partition_keys),
+            # A fill's member is a grain member, its values read at the same root.
+            "fills": tuple(f.model_copy(update={"member": self.grain(f.member), "values": self.grain(f.values)})
+                           for f in k.fills),
         })
 
 
@@ -3841,19 +3850,26 @@ def _synthesize_reaggregation_producer(  # NOSONAR(S3776) — one cohesive secon
     at_reader = degenerate and window_raw is None and not evaluation.operand
     reader_rows = supplied if at_reader and union_grain else None
     # Its outer producer reads the reader's own rows, else the host's cells; a keyless one the unit, its carrier's row.
+    # A spine bucket finer than the outer grain is filled: its cells are every in-frame bucket; a ``fill(k, V)``
+    # member, every value of ``V`` (Axiom 15).
+    filled_spine = row_supply_rule.filled_spine_buckets(
+        union_grain, outer=Grain.of(outer_grain), typing=_supply_typing(context))
+    fills = list(dict.fromkeys(f for c in source_constituents for f in _constituent_fills(c)
+                               if f.member in union_grain and f.member not in outer_grain))
     if at_reader:
         drives = reader_rows is not None or not union_grain
     else:
-        drives = bool(union_grain) and not _cells_are_the_carrier(
+        drives = bool(union_grain) and (bool(filled_spine) or bool(fills) or not _cells_are_the_carrier(
             carrier_grain=carrier_grain, union_grain=union_grain, outer_grain=outer_grain, constituents=constituents,
-            context=context)
+            context=context))
     carrier_rows_grain = carrier_grain if drives else union_grain
     # A degenerate one never reads its operand's cells in place of its reader's rows.
     carrier_rows: Optional[_RowsOn] = None
     if drives and union_grain:
         carrier_rows = reader_rows if at_reader else _operand_rows(
             carrier_grain=carrier_grain, union_grain=union_grain, constituents=source_constituents,
-            context=context, inherited=supply_filters, producer_registry=producer_registry,
+            context=context, inherited=supply_filters, producer_registry=producer_registry, filled=filled_spine,
+            fills=fills,
         )
     # The public metric names this re-aggregation reports under (D6): a standalone
     # root its own alias; a mixed constituent the row-attach roots consuming it.
@@ -3909,7 +3925,8 @@ def _synthesize_reaggregation_producer(  # NOSONAR(S3776) — one cohesive secon
         typing=_typing(scope=DatasetScope(population=host_dataset), bundle=bundle, producer_registry=producer_registry),
         # Over the population's rows, row filters define the cells the outer aggregate consumes; over the operand's
         # own cells, they restricted each constituent's supply already, and only the frame bounds stay.
-        inherited=_frame_bounds(inherited, prebound=prebound) if drives else inherited,
+        inherited=_frame_bounds(inherited, prebound=prebound, spine=spine_field(host_dataset, bundle=bundle))
+        if drives else inherited,
         # A clean producer field name (the placeholder-sourced key would leak the
         # reserved __regroup__ prefix into the emitted alias).
         public_alias_by_agg={outer_agg: alias},
@@ -4204,7 +4221,7 @@ class _CellsReader(BaseModel):
 def _cells_reader(spec: row_supply_rule.CellsSpec, *, context: _ProducerSynthesisContext) -> Optional[_CellsReader]:
     """The dataset ``spec``'s cells are read from (only the stage anchor's across its product hops), hosted as a
     spine query of its own when they keep a bucket."""
-    typing = _supply_typing(context)
+    typing = _supply_typing(context).with_buckets(spec.buckets)
     host = context.host_dataset
     product_rows = len(spec.anchor) > 1 and spec.home == host.name
     base = host if spec.anchor and spec.home == host.name else context.datasets_by_name.get(spec.home)
@@ -4428,18 +4445,102 @@ def _cell_name(key: ValueKey, *, names: Mapping[ValueKey, str]) -> str:
 def _operand_rows(
     *, carrier_grain: Grain, union_grain: Grain, constituents: Sequence[ValueKey],
     context: _ProducerSynthesisContext, inherited: Sequence[BoundFilter],
-    producer_registry: Optional[Dict[Hashable, PlannedQuery]],
+    producer_registry: Optional[Dict[Hashable, PlannedQuery]], filled: Tuple[ValueKey, ...] = (),
+    fills: Sequence[FillMemberKey] = (),
 ) -> _RowsOn:
-    """A second-order aggregation's operand rows (semantics Axiom 2.4, 12.3), read on a grain."""
+    """A second-order aggregation's operand rows (semantics Axiom 2.4, 12.3), read on a grain; each ``filled`` spine
+    bucket crossed with every in-frame bucket, each ``fills`` member with its fill set (Axiom 15)."""
     def rows_on(on: Sequence[ValueKey], name: Callable[[ValueKey], str]) -> PlannedRowSupply:
         branches = row_supply_rule.operand_branches(
             constituents, grain=union_grain, keys=_regroup_partition_order(carrier_grain),
-            typing=_supply_typing(context), on=on)
-        return row_supply_rule.planned_supply(branches, name=name, plan_cells=functools.partial(
+            typing=_supply_typing(context).with_buckets(filled), on=on)
+        supply = row_supply_rule.planned_supply(branches, name=name, plan_cells=functools.partial(
             _plan_operand_cells, name=name, context=context, inherited=inherited,
             producer_registry=producer_registry))
+        planned_fills = [PlannedFill(column=name(f.member), cells=_fill_cells(
+            f, context=context, inherited=inherited, name=name, producer_registry=producer_registry))
+            for f in fills if f.member in on]
+        return supply.model_copy(update={"fills": planned_fills}) if planned_fills else supply
 
     return rows_on
+
+
+def _constituent_fills(c: ValueKey) -> Iterator[FillMemberKey]:
+    """The fills of an operand constituent: an aggregate's own, a transform's inner aggregates'."""
+    if isinstance(c, AggregateKey):
+        yield from c.fills
+    elif is_transform(c):
+        for inner in row_supply_rule.inner_constituents(c):
+            yield from _constituent_fills(inner)
+
+
+def _filter_at_home(
+    conjunct: ValueKey, *, home: SlayerDataset, context: _ProducerSynthesisContext,
+) -> Optional[ValueKey]:
+    """``conjunct`` read from ``home`` when every field it reads lies on ``home`` or one ``home`` determines (its
+    to-one hops), else ``None``."""
+    leaves = list(dict.fromkeys(k for k in walk_value_keys(conjunct) if isinstance(k, (FieldKey, FieldSqlKey))))
+    mapping: Dict[ValueKey, ValueKey] = {}
+    for leaf in leaves:
+        at_home = _leaf_at_home(leaf, home=home, context=context)
+        if at_home is None:
+            return None
+        mapping[leaf] = at_home
+    return substitute_value_keys(conjunct, mapping) if mapping else None
+
+
+def _anchored_at(leaf: FieldKey | FieldSqlKey, *, home: SlayerDataset) -> ValueKey:
+    """``leaf`` (a path from ``home``) spelled from ``home`` whatever dataset reads it."""
+    return leaf.model_copy(update={"anchor": (home.name, *leaf.path)})
+
+
+def _leaf_at_home(
+    leaf: FieldKey | FieldSqlKey, *, home: SlayerDataset, context: _ProducerSynthesisContext,
+) -> Optional[ValueKey]:
+    """``leaf`` spelled from ``home``: the rest of its path after its last visit to ``home``, when ``home``
+    determines it."""
+    path = tuple(leaf.path)
+    datasets = {**context.datasets_by_name, home.name: home}
+    for i in range(len(path), -1, -1):
+        reached = walk_key_path(dataset=context.host_dataset, path=path[:i], bundle=context.bundle)
+        if reached is None or reached.name != home.name:
+            continue
+        rest = leaf.model_copy(update={"path": path[i:], "anchor": None})
+        determined = grain_member_attributable(
+            key=rest, target_path=(), root_dataset=home, datasets_by_name=datasets,
+            bundle=_hosted(context.bundle, home), host_dataset=home, host_name=home.name)
+        return _anchored_at(rest, home=home) if determined else None
+    return None
+
+
+def _fill_cells(
+    fill: FillMemberKey, *, context: _ProducerSynthesisContext, inherited: Sequence[BoundFilter],
+    name: Callable[[ValueKey], str], producer_registry: Optional[Dict[Hashable, PlannedQuery]],
+) -> PlannedQuery:
+    """``fill``'s fill set: the distinct non-NULL values of its fill field, bucketed as its member is, over the rows
+    of the field's dataset the filters reading that dataset keep (never by association, whatever the mode)."""
+    home = walk_key_path(dataset=context.host_dataset, path=source_anchor_path(fill.values), bundle=context.bundle)
+    if home is None:
+        raise misplaced_fill_key_error(fill)
+    # Read at its own dataset, whatever the route that reached it.
+    # Binding admits only a field as a fill set (``fill_values_error``).
+    field = cast("FieldKey | FieldSqlKey", fill.values)
+    at_home = _anchored_at(field.model_copy(update={"path": ()}), home=home)
+    values: ValueKey = at_home
+    if isinstance(fill.member, TimeTruncKey):
+        values = TimeTruncKey(source=values, granularity=fill.member.granularity)
+    unassociating = context.model_copy(update={"prebound": context.prebound.model_copy(
+        update={"mode_policy": ModePolicy(mode="error")})})
+    present = bound_filter_from_key(ArithmeticKey(op="is not", operands=(at_home, LiteralKey(value=None))))
+    own = [bound_filter_from_key(f) for bf in inherited for cj in split_top_level_and(bf.value_key)
+           if (f := _filter_at_home(cj, home=home, context=context)) is not None]
+    planned = _plan_operand_cells(
+        row_supply_rule.CellsSpec(home=home.name, keys=(values,)),
+        name=lambda k: name(fill.member) if k == values else name(k), context=unassociating,
+        inherited=[*own, present], producer_registry=producer_registry)
+    if planned is None:
+        raise misplaced_fill_key_error(fill)
+    return planned
 
 
 def _stage_supply(
@@ -6397,6 +6498,8 @@ def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projec
         pop_semi_join_groups, pushed_conjunct_keys = (
             population_filters.host_split(host_grain_paths)
         )
+        # Spine bounds decide which buckets exist and restrict the homes' cells, never the host's rows (Axiom 15).
+        pop_semi_join_groups = [g for g in pop_semi_join_groups if not all(h.to == TIME_SPINE_DATASET for h in g.hops)]
         # Backstop (D6): with a plain aggregate inline over the population, a
         # fanning conjunct always takes the EXISTS — its fanning dimension is
         # routed to a producer, never materialised on the base grain.
