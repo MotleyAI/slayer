@@ -61,6 +61,8 @@ but Redshift connects from typed fields with an install extra; see [Datasources]
 
 Athena translates the portable library as Presto does; Spark translates the whole library, and Databricks generates Spark's SQL (tested by emission only) without `current_time()`; Redshift and Oracle translate only `LIKE` / `ILIKE`, `trim` / `ltrim` / `rtrim`, `replace`, `strpos` / `instr`, `greatest` and `least` (see [below](#portable-library-support)), and on Oracle an empty string is NULL, so these functions read `''` as NULL there.
 
+On Oracle, every name in the emitted SQL that Oracle cannot read unquoted, such as `_outer`, is quoted exactly as written, and a `SELECT` without a `FROM` reads `FROM (SELECT 1 AS "__slayer_one" FROM SYS.DUAL)`.
+
 ## Read-only connections
 
 SLayer only reads your data. Its default SQL client sends only statements it can classify as reads

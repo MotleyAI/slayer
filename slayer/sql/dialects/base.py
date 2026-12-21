@@ -1173,6 +1173,12 @@ class SqlDialect(BaseModel):
     # Whether quoting an identifier changes which object it names, and how an unquoted one is folded.
     identifier_folding: ClassVar[IdentifierFolding] = "none"
 
+    # The names the database reads unquoted; any other is emitted quoted (``None``: sqlglot's quoting alone).
+    unquoted_name: ClassVar[re.Pattern[str] | None] = None
+
+    # Whether a ``SELECT`` needs a ``FROM``; one without reads the one-row ``dual``.
+    select_needs_from: ClassVar[bool] = False
+
     # How the database compares names, where no server or session setting decides it.
     name_equality: ClassVar[NameEquality] = NameEquality()
 
