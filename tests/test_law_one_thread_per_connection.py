@@ -205,6 +205,9 @@ def _config(ds_type: str, directory: Path) -> DatasourceConfig:
     if ds_type == "presto":
         return DatasourceConfig(name="d", type=ds_type, host="pool.invalid", port=1234, username="u", catalog="memory",
                                 schema_name="d")
+    if ds_type == "redshift":
+        return DatasourceConfig(name="d", type=ds_type, host="pool.invalid", port=1234, database="d", username="u",
+                                password="p")  # NOSONAR(S2068) — placeholder password
     return DatasourceConfig(
         name="d", type=ds_type, host="pool.invalid", port=1234, database="d", username="u", password="p",
         warehouse="wh",

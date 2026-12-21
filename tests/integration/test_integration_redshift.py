@@ -874,7 +874,7 @@ def test_a_list_column_through_a_stage(rs_lists: YAMLStorage) -> None:
 @pytest.fixture(scope="module")
 def _rs_big_table(rs_seed: Callable[[list[str]], None]) -> None:
     rs_seed(["CREATE TABLE big AS WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 17000) "
-             "SELECT n, CAST(REPEAT('x', 1000) AS VARCHAR(1000)) AS s FROM r"])
+             "SELECT n, CAST(n || REPEAT('x', 1000) AS VARCHAR(1010)) AS s FROM r"])  # distinct, so collect keeps all
 
 
 @pytest.mark.parametrize("measure", ["collect(big.s)", "ARRAY_AGG(big.s)"])

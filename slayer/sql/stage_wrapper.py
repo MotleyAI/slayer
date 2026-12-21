@@ -27,6 +27,15 @@ def _select_source_names(select: exp.Select) -> set:
     return names
 
 
+def navigates_a_list(select: Expression) -> bool:
+    """Whether ``select`` unnests a list by PartiQL navigation (Redshift ``FROM x.list AS e AT i``): as a derived
+    table it then reads the FROM items before it."""
+    if not isinstance(select, exp.Select):
+        return False
+    items = [select.args.get("from_"), *(select.args.get("joins") or [])]
+    return any(item is not None and isinstance(item.this, exp.AtIndex) for item in items)
+
+
 def _source_names(source: Expression) -> set:
     """A FROM item's name; a BigQuery ``UNNEST(…) AS x`` is named by its element alias ``x``."""
     alias = source.args.get("alias")
@@ -43,8 +52,8 @@ def _visible_source_names(select: exp.Select) -> set:
     """``select``'s own sources plus those of ancestor SELECTs reachable across
     expression-subquery boundaries — where SQL permits correlation (a semi-join
     EXISTS). A derived table hides its parent's own sources (siblings need
-    LATERAL) but keeps climbing, so one nested in an EXISTS sees the EXISTS's
-    ancestors (the semi-join spine); a CTE stops the climb."""
+    LATERAL, or a list navigation) but keeps climbing, so one nested in an EXISTS
+    sees the EXISTS's ancestors (the semi-join spine); a CTE stops the climb."""
     names: set = set(_select_source_names(select))
     node: Expression = select
     while True:
@@ -55,7 +64,7 @@ def _visible_source_names(select: exp.Select) -> set:
                 return names
             if isinstance(parent, exp.Subquery) and isinstance(
                 parent.parent, (exp.From, exp.Join),
-            ):
+            ) and not navigates_a_list(parent.this):
                 siblings_hidden = True
             node = parent
             parent = node.parent

@@ -20,6 +20,7 @@ from sqlglot.optimizer.normalize_identifiers import normalize_identifiers
 from sqlglot.optimizer.scope import Scope, ScopeType, traverse_scope
 
 from slayer.sql.naming import assert_unique_cte_names, dialect_folds_case
+from slayer.sql.stage_wrapper import navigates_a_list
 
 # ``session_policy._RLS_SRC``: the only legal correlated ref in post-RLS SQL.
 _RLS_SRC = "_rls_src"
@@ -244,9 +245,11 @@ def _resolve_correlated(scope: Scope, qualifier: str):
 
 
 def _is_lateral(scope: Scope) -> bool:
-    """A ``LATERAL (…)`` derived table: it reads the FROM items before it."""
+    """A ``LATERAL (…)`` derived table, or one navigating a list (Redshift ``FROM x.list AS e AT i``): it reads the
+    FROM items before it."""
     wrapper = scope.expression.parent
-    return isinstance(wrapper, exp.Subquery) and isinstance(wrapper.parent, exp.Lateral)
+    return (isinstance(wrapper, exp.Subquery) and isinstance(wrapper.parent, exp.Lateral)) or navigates_a_list(
+        scope.expression)
 
 
 #: Databases whose column names are case-insensitive though sqlglot normalises them case-sensitively.

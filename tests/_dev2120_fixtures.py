@@ -60,7 +60,8 @@ OSSIE_SPELLINGS = frozenset({
     "TIMESTAMP_NTZ", "dayofweek", "millisecond",
 })
 #: Library functions a Tier-1 dialect refuses for want of a translation.
-REFUSED_FUNCTIONS = {"mysql": frozenset({"regexp_count"}), "mariadb": frozenset({"regexp_count"})}
+REFUSED_FUNCTIONS = {"mysql": frozenset({"regexp_count"}), "mariadb": frozenset({"regexp_count"}),
+                     "redshift": frozenset({"json_value"})}  # JSON text: decision 39
 #: Mode-B operators whose meaning the library fixes.
 OPERATORS = frozenset({
     "=", "<>", "<", "<=", ">", ">=", "IN", "BETWEEN", "IS DISTINCT FROM",

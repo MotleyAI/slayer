@@ -122,24 +122,32 @@ Codex finding folded in):
     derived table parsing the column is a possible follow-up.
 40. List functions and element sets use Redshift's `SUPER` array functions (`ARRAY_CONTAINS`, `ARRAYS_OVERLAP`,
     `ARRAY_EXCEPT`, `ARRAY_DISTINCT`, `ARRAY_SORT`, `GET_ARRAY_LENGTH`), probed on the CI workgroup — row-level
-    scalars, so no correlated subquery reads a list; NULL elements are removed with `ARRAY_EXCEPT(x, ARRAY(NULL))`,
-    since those functions match NULL elements. Element reads, positions and list children stay PartiQL navigation;
+    scalars, so no correlated subquery reads a list; NULL elements are removed with
+    `ARRAY_EXCEPT(ARRAY_DISTINCT(x), ARRAY(NULL))`, since those functions match NULL elements and `ARRAY_EXCEPT`
+    removes one match per element (probed). Element reads, positions and list children stay PartiQL navigation;
     list building stays `LISTAGG`. (user)
+41. Element access on a list computed from row columns is refused on Redshift with a typed error naming Redshift —
+    PartiQL unnests only a column or alias, and every correlated form over an expression is refused (probed); stored,
+    stage and literal lists are unaffected, and list functions over a computed list run. Hoisting the computed list
+    into the parent relation is a follow-up. (user)
 
 ### Emission shape for lists
 
-- Element reads: PartiQL navigation in the row's own `FROM` (`FROM <rel> AS r, r.<col> AS e AT i`) where the
-  element relation joins the row's own relation, else a correlated subquery over `r.<col>` — Redshift has no
-  `LATERAL`, so `list_relation`, `positioned_elements` and `list_exists` are Redshift overrides; positions number
-  non-NULL elements, as the base does.
+- Element reads: a derived table over PartiQL navigation (`(SELECT e AS value FROM r.<col> AS e AT i WHERE e IS NOT
+  NULL) AS x`), which Redshift correlates to the row's relation without `LATERAL`; an element test is `EXISTS` over
+  the navigation itself, since Redshift cannot decorrelate a derived table under a `CASE`; positions count each
+  element's non-NULL predecessors by a second navigation, since no window runs in a correlated PartiQL subquery
+  (probed). `list_relation` and `list_exists` are Redshift overrides.
 - List functions and element sets: `contains` → `ARRAY_CONTAINS`, `contains_any` → `ARRAYS_OVERLAP`, `contains_all`
   → `ARRAY_EXCEPT` of the wanted list against the held one being empty, `length` → `GET_ARRAY_LENGTH`, each over the
   list with its NULL elements removed; the element set (grouping, comparison, distinct counting, partitioning,
-  join-backs) is `ARRAY_SORT(ARRAY_DISTINCT(…))` of it. A DATE / TIMESTAMP value is compared as its ISO text.
+  join-backs) is `ARRAY_EXCEPT(ARRAY_SORT(ARRAY_DISTINCT(x)), ARRAY(NULL))`. A DATE / TIMESTAMP value is compared as its ISO text.
 - List building: `JSON_PARSE('[' || COALESCE(LISTAGG(<elem>, ',') WITHIN GROUP (ORDER BY <typed key>), '') || ']')`
   with `<elem>` = `JSON_SERIALIZE(x::SUPER)` (INT / DOUBLE / DECIMAL / BOOLEAN / TEXT) or the JSON string of the
   ISO text (DATE / TIMESTAMP). `collect` filters NULLs and uses `DISTINCT`; `ARRAY_AGG` keeps
-  NULL elements (`null`), puts `FILTER` in a CASE, and yields NULL — not `[]` — for no input rows.
+  NULL elements (`null`), puts `FILTER` in a CASE, and yields NULL — not `[]` — for no input rows. `LISTAGG` ignores
+  a `NULLS` clause, so an `ARRAY_AGG` key whose NULL placement differs from Redshift's default (last ascending, first
+  descending) leads with a NULL key.
 - Typed decoding of DATE / TIMESTAMP elements happens in the result readers by the value key's `element_type`.
 
 ### Credentials and isolation

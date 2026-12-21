@@ -19,13 +19,20 @@ from sqlglot import exp
 from sqlglot.expressions.core import Expr, Expression
 from sqlglot.expressions.datatypes import DType
 
-from slayer.core.errors import IdentifierCollisionError, UnsupportedDriverError
+from slayer.core.errors import IdentifierCollisionError, ListTypeError, UnsupportedDriverError
 from slayer.sql import connection_policy
 from slayer.sql.dialects._ordered_set_split import Columns, NodeColumns, ranked_percentiles, split_selects
 from slayer.sql.dialects._peer_windows import peer_windows
 from slayer.sql.dialects.base import (
+    FIXED_DECIMAL_PRECISION,
+    FIXED_DECIMAL_SCALE,
+    LIST_POSITION,
+    LIST_VALUE,
     SET_TRANSACTION_READ_ONLY,
     PORTABLE_LIBRARY,
+    ArrayAggOrder,
+    ListFn,
+    ListRelation,
     StatAgg2Name,
     TextFn,
     TrimFn,
@@ -34,6 +41,9 @@ from slayer.sql.dialects.base import (
     ascii_lower,
     at_time_zone,
     case,
+    fresh_name,
+    is_not_null,
+    is_null,
     iso_text,
     lit,
     text_try_cast,
@@ -128,6 +138,87 @@ def _super_list(value: Any, element: Optional[DataType]) -> Any:
     return [parse(v) if parse is not None and isinstance(v, str) else v for v in items]
 
 
+#: How an element of each type reads out of ``SUPER`` (a DATE / TIMESTAMP / TIME element is its ISO text).
+_ELEMENT_READS: dict[DataType, tuple[str, ...]] = {
+    DataType.STRING: (f"VARCHAR({_VARCHAR_MAX_BYTES})",), DataType.INTEGER: ("BIGINT",),
+    DataType.FLOAT: ("DOUBLE PRECISION",), DataType.BOOLEAN: ("BOOLEAN",),
+    DataType.DECIMAL: (f"DECIMAL({FIXED_DECIMAL_PRECISION}, {FIXED_DECIMAL_SCALE})",),
+    DataType.DATE: (f"VARCHAR({_VARCHAR_MAX_BYTES})", "DATE"),
+    DataType.DATETIME: (f"VARCHAR({_VARCHAR_MAX_BYTES})", "TIMESTAMP"),
+    DataType.TIME: (f"VARCHAR({_VARCHAR_MAX_BYTES})", "TIME"),
+}
+_TEMPORAL_ELEMENTS = frozenset({DataType.DATE, DataType.DATETIME, DataType.TIME})
+#: The labels ``list_element_types_query`` names a whole value's shape and an element's kind with.
+_ARRAY_SHAPE, _OTHER_SHAPE, _ELEMENT_LABEL = "array", "other", "e:"
+_JSON_KINDS = {"boolean": DataType.BOOLEAN, "string": DataType.STRING}
+
+
+def _without_null(distinct: Expression) -> Expression:
+    """``distinct`` (no repeated element) without its NULL: ``ARRAY_EXCEPT`` removes one match per element."""
+    return anon("ARRAY_EXCEPT", distinct, anon("ARRAY", exp.Null()))
+
+
+def _kept(values: Expression) -> Expression:
+    """The distinct non-NULL elements."""
+    return _without_null(anon("ARRAY_DISTINCT", values))
+
+
+def _element_read(element: Expression, element_type: Optional[DataType]) -> Expression:
+    out = element
+    for type_name in _ELEMENT_READS.get(element_type, ()) if element_type is not None else ():
+        out = exp.Cast(this=out, to=exp.DataType.build(type_name, dialect="redshift"))
+    return out
+
+
+def _element_json(value: Expression, element: Optional[DataType]) -> Expression:
+    """``value`` as JSON text: a DATE / TIMESTAMP / TIME (no ``SUPER`` form) as the string of its ISO text."""
+    held: Expression = value.copy()
+    if element in _TEMPORAL_ELEMENTS:
+        held = exp.Cast(this=held, to=exp.DataType.build(f"VARCHAR({_VARCHAR_MAX_BYTES})"))
+    return anon("JSON_SERIALIZE", exp.Cast(this=held, to=exp.DataType.build("SUPER", dialect="redshift")))
+
+
+def _null_placed(key: ArrayAggOrder) -> list[exp.Ordered]:
+    """``key`` as ``LISTAGG`` order items: NULL sorts last ascending and first descending, so another placement leads
+    with a NULL key."""
+    item = exp.Ordered(this=key.value.copy(), desc=key.descending)
+    if key.nulls_first is key.descending:
+        return [item]
+    null_key = case((is_null(key.value), lit(0)), default=lit(1))
+    return [exp.Ordered(this=null_key, desc=not key.nulls_first), item]
+
+
+def _json_list(argument: Expression, order: Sequence[exp.Ordered], *, empty: bool) -> Expression:
+    """``JSON_PARSE('[' || LISTAGG(argument, ',') WITHIN GROUP (ORDER BY …) || ']')``; ``empty``: ``[]`` over no
+    element, else NULL."""
+    joined: Expression = anon("LISTAGG", argument, lit(","))
+    if order:
+        joined = exp.WithinGroup(this=joined, expression=exp.Order(expressions=list(order)))
+    if empty:
+        joined = exp.Coalesce(this=joined, expressions=[lit("")])
+    return anon("JSON_PARSE", exp.DPipe(this=exp.DPipe(this=lit("["), expression=joined), expression=lit("]")))
+
+
+def _navigated(values: Expression) -> tuple[Expression, Optional[exp.Subquery]]:
+    """What PartiQL unnests for ``values``: a column as itself, a row-free list through a one-row derived table; a
+    list computed from row columns has no navigable form."""
+    found = values
+    while isinstance(found, exp.Cast):
+        found = found.this
+    if isinstance(found, exp.Column) and found.table:
+        return found.copy(), None
+    if found.find(exp.Column) is None:
+        holder, column = fresh_name("l", values), fresh_name("v", values)
+        rows = exp.select(exp.alias_(values.copy(), column, quoted=True))
+        return (exp.column(column, table=holder, quoted=True),
+                exp.Subquery(this=rows, alias=exp.TableAlias(this=exp.to_identifier(holder))))
+    raise ListTypeError(
+        summary="A list computed from a row's columns has no element relation on Redshift: PartiQL unnests only a "
+        "column.",
+        suggestion="Read the elements of a stored list column, or compute the list in an earlier stage.",
+    )
+
+
 def _run(dbapi_connection: Any, sql: str) -> None:
     cursor = dbapi_connection.cursor()
     try:
@@ -212,6 +303,8 @@ class RedshiftDialect(SqlDialect):
     })
     time_of_day_parts: ClassVar[bool] = True
     json_db_types: ClassVar[frozenset[str]] = frozenset({"SUPER"})
+    native_lists: ClassVar[bool] = True
+    untyped_list_types: ClassVar[frozenset[str]] = frozenset({"SUPER"})
     # The ``p`` match parameter reads patterns as PCRE.
     regex_flavour: ClassVar[RegexFlavour | None] = REDSHIFT_PCRE
     # A backslash already escapes in LIKE; an ESCAPE clause needs the leader-node ``like_escape`` for a column pattern.
@@ -544,6 +637,144 @@ class RedshiftDialect(SqlDialect):
             (exp.EQ(this=kind, expression=lit("string")), exp.Cast(this=found.copy(), to=exp.DataType.build("VARCHAR"))),
             (exp.In(this=kind.copy(), expressions=[lit("number"), lit("boolean")]), anon("JSON_SERIALIZE", found)),
         )
+
+    # --- lists: SUPER arrays ------------------------------------------------------------------------------------
+
+    def build_list_call(
+        self, fn: ListFn, args: tuple[Expression, ...], *, each: Optional[DataType] = None,
+        element: Optional[DataType] = None,
+    ) -> Expression:
+        """A DATE / TIMESTAMP / TIME value is sought as its ISO text, as its list holds it."""
+        if fn == "contains" and element in _TEMPORAL_ELEMENTS:
+            args = (args[0], exp.Cast(this=args[1].copy(), to=exp.DataType.build(f"VARCHAR({_VARCHAR_MAX_BYTES})")))
+        return super().build_list_call(fn, args, each=each, element=element)
+
+    def list_length(self, values: Expression) -> Expression:
+        return anon("GET_ARRAY_LENGTH", values)
+
+    def build_list_set(
+        self, values: Expression, element: Optional[DataType],  # NOSONAR(S1172) — hook signature
+    ) -> Expression:
+        return _without_null(anon("ARRAY_SORT", anon("ARRAY_DISTINCT", values)))
+
+    def build_list_key(self, values: Expression) -> Expression:
+        return values
+
+    def list_contains(self, values: Expression, value: Expression) -> Expression:
+        return anon("ARRAY_CONTAINS", values, value)
+
+    def list_overlaps(self, values: Expression, other: Expression) -> Expression:
+        return anon("ARRAYS_OVERLAP", _kept(values), other)
+
+    def list_contains_all(self, values: Expression, other: Expression) -> Expression:
+        return exp.EQ(this=anon("GET_ARRAY_LENGTH", anon("ARRAY_EXCEPT", _kept(other), values)), expression=lit(0))
+
+    def empty_list(self) -> Expression:
+        return anon("ARRAY")
+
+    def build_array_literal(self, values: Sequence[Expression]) -> Expression:
+        return anon("ARRAY", *values) if values else self.empty_list()
+
+    def build_collect(self, value: Expression, element: Optional[DataType]) -> Expression:
+        """The distinct non-NULL values' JSON, ``LISTAGG``-joined in typed order; ``[]`` over none."""
+        kept = case((is_not_null(value), _element_json(value, element)))
+        ordered = [self.build_ordered(value.copy(), descending=False)]
+        return _json_list(exp.Distinct(expressions=[kept]), ordered, empty=True)
+
+    def build_array_agg(
+        self, value: Expression, element: Optional[DataType], *, distinct: bool, order: Sequence[ArrayAggOrder],
+        mask: Optional[Expression],
+    ) -> Expression:
+        """A NULL input as JSON ``null``, a masked-out row skipped; NULL when no row passes. A DISTINCT orders by
+        ``value`` itself; ``LISTAGG`` ignores a ``NULLS`` clause, so a placement off the default is a NULL key."""
+        each: Expression = exp.Coalesce(this=_element_json(value, element), expressions=[lit("null")])
+        if mask is not None:
+            each = case((mask.copy(), each))
+        keys = [o.model_copy(update={"value": value}) for o in order[:1]] if distinct else list(order)
+        argument: Expression = exp.Distinct(expressions=[each]) if distinct else each
+        return _json_list(argument, [item for k in keys for item in _null_placed(k)], empty=False)
+
+    def list_element_types_query(self, *, table: exp.Table, column: exp.Identifier) -> Optional[exp.Select]:
+        """Every whole value's shape (array or not) and every element's ``JSON_TYPEOF`` (integral numbers apart),
+        over the whole column: one non-array value makes it no list."""
+        row = fresh_name("r", table, column)
+        held = exp.column(column.copy(), table=row)
+        source = table.copy()
+        source.set("alias", exp.TableAlias(this=exp.to_identifier(row)))
+        shapes = exp.select(case((anon("IS_ARRAY", held), lit(_ARRAY_SHAPE)), default=lit(_OTHER_SHAPE)).as_("k")) \
+            .from_(source.copy()).where(is_not_null(held.copy()))
+        e = exp.column(fresh_name("e", table, column))
+        kind = case((exp.EQ(this=anon("JSON_TYPEOF", e), expression=lit("number")),
+                     case((anon("IS_BIGINT", e.copy()), lit("int")), default=lit("double"))),
+                    default=anon("JSON_TYPEOF", e.copy()))
+        elements = exp.select(exp.DPipe(this=lit(_ELEMENT_LABEL), expression=kind).as_("k")).from_(source.copy()) \
+            .where(anon("IS_ARRAY", held.copy()))
+        elements.append("joins", exp.Join(this=exp.Alias(this=held.copy(), alias=exp.to_identifier(e.name))))
+        return exp.select("k").distinct().from_(exp.union(shapes, elements, distinct=True).subquery("kinds"))
+
+    def list_element_type(self, names: Sequence[Any]) -> Optional[DataType]:
+        """``None`` unless some value is an array and every one is; then one scalar family maps to its type (integral
+        numbers to INT, others DOUBLE), mixed scalars to TEXT, objects, nested arrays or no elements UNKNOWN."""
+        found = {str(n) for n in names if n is not None}
+        if _OTHER_SHAPE in found or _ARRAY_SHAPE not in found:
+            return None
+        kinds = {n.removeprefix(_ELEMENT_LABEL) for n in found if n.startswith(_ELEMENT_LABEL)} - {"null"}
+        if not kinds or kinds & {"object", "array"}:
+            return DataType.OPAQUE
+        if kinds <= {"int", "double"}:
+            return DataType.FLOAT if "double" in kinds else DataType.INTEGER
+        return _JSON_KINDS[kinds.pop()] if len(kinds) == 1 else DataType.STRING
+
+    def list_exists(
+        self, values: Expression, *, alias: exp.Identifier, element: Optional[DataType], predicate: Expr,
+    ) -> Expression:
+        """``EXISTS`` over the list's own navigation, each ``alias.value`` read as the element: Redshift cannot
+        decorrelate a derived table under a ``CASE``."""
+        source, holder = _navigated(values)
+        e, i = (exp.to_identifier(fresh_name(n, values, predicate)) for n in ("e", "i"))
+        read = _element_read(exp.Column(this=e.copy()), element)
+
+        def bind(node: Expression) -> Expression:
+            if isinstance(node, exp.Column) and node.name == LIST_VALUE and node.table == alias.name:
+                return read.copy()
+            return node
+
+        nav = exp.AtIndex(this=exp.Alias(this=source, alias=e.copy()), expression=i.copy())
+        rows = exp.select(lit(1)).from_(holder or nav).where(
+            exp.and_(is_not_null(exp.Column(this=e.copy())), predicate.copy().transform(bind)))
+        if holder is not None:
+            rows.append("joins", exp.Join(this=nav))
+        return exp.Exists(this=rows)
+
+    def list_relation(
+        self, values: Expression, *, alias: exp.Identifier, element: Optional[DataType],
+        leading: bool,  # NOSONAR(S1172) — no LATERAL either way
+        positioned: bool = False,
+    ) -> ListRelation:
+        """PartiQL ``FROM <list> AS e AT i`` in a derived table, correlated without LATERAL; ``positioned``: each
+        element's rank among the non-NULL ones, counted by a second navigation (no window runs there)."""
+        source, holder = _navigated(values)
+        e, i = (exp.to_identifier(fresh_name(n, values)) for n in ("e", "i"))
+        element_value = exp.Column(this=e.copy())
+        items: list[Expression] = [] if holder is None else [holder]
+        items.append(exp.AtIndex(this=exp.Alias(this=source.copy(), alias=e.copy()), expression=i.copy()))
+        read = _element_read(element_value.copy(), element)
+        kept = is_not_null(element_value)
+        if not positioned:
+            selects: list[Expression] = [exp.alias_(read, LIST_VALUE, quoted=True)]
+        else:
+            n, j = (exp.to_identifier(fresh_name(m, values)) for m in ("n", "j"))
+            items.append(exp.AtIndex(this=exp.Alias(this=source.copy(), alias=n.copy()), expression=j.copy()))
+            selects = [exp.alias_(anon("ANY_VALUE", read), LIST_VALUE, quoted=True),
+                       exp.alias_(exp.Count(this=exp.Star()), LIST_POSITION, quoted=True)]
+            kept = exp.and_(kept, is_not_null(exp.Column(this=n.copy())),
+                            exp.LTE(this=exp.Column(this=j.copy()), expression=exp.Column(this=i.copy())))
+        rows = exp.select(*selects).from_(items[0]).where(kept)
+        for item in items[1:]:
+            rows.append("joins", exp.Join(this=item))
+        if positioned:
+            rows = rows.group_by(exp.Column(this=i.copy()))
+        return ListRelation(relation=exp.Subquery(this=rows, alias=exp.TableAlias(this=alias.copy())))
 
     # --- connection ---------------------------------------------------------------------------------------------
 

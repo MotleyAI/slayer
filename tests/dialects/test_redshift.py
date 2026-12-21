@@ -10,6 +10,7 @@ from decimal import Decimal
 from typing import Any, Optional
 
 import pytest
+import sqlglot
 from redshift_connector.utils.type_utils import numeric_in_binary
 from sqlglot import exp as sqlglot_exp
 
@@ -43,6 +44,14 @@ def _q(**body: Any) -> SlayerQuery:
 
 def _flat(sql: str) -> str:
     return " ".join(sql.split())
+
+
+def _most_contractors_scans(sql: str) -> int:
+    """The most scans of ``contractors`` within any one SELECT."""
+    tree = sqlglot.parse_one(sql, read="redshift")
+    return max(sum(1 for t in tree.find_all(sqlglot_exp.Table)
+                   if t.name == "contractors" and t.find_ancestor(sqlglot_exp.Select) is s)
+               for s in tree.find_all(sqlglot_exp.Select))
 
 
 def _assert_redshift_lists(sql: str) -> None:
@@ -123,7 +132,7 @@ async def test_elements_are_read_by_partiql_navigation(body: dict[str, Any]) -> 
     sql = await emit_contractors(_q(**body), dialect="redshift")
     _assert_redshift_lists(sql)
     assert _NAVIGATION.search(sql) or re.search(r"\bAT\s+\"?\w+\"?", sql, re.IGNORECASE), sql
-    assert len(re.findall(r"\bcontractors\b(?!\.)", _flat(sql), re.IGNORECASE)) <= 2, sql
+    assert _most_contractors_scans(sql) <= 1, sql  # no SELECT joins contractors to itself
 
 
 @pytest.mark.parametrize("flt", [
@@ -143,6 +152,27 @@ async def test_the_elements_per_assignment_query_numbers_positions_without_a_sel
     sql = await emit(query, dialect="redshift", datasets=all_datasets())
     _assert_redshift_lists(sql)
     assert re.search(r"\bAT\s+\"?\w+\"?", sql, re.IGNORECASE), sql
+
+
+def _derived_list_contractors() -> SlayerDataset:
+    base = contractors_dataset()
+    derived = DatasetField(name="a_skills", expression="CASE WHEN team = 'A' THEN skills END",
+                           datatype=DataType.ARRAY, element_type=DataType.STRING)
+    return base.model_copy(update={"fields": [*base.fields, derived]})
+
+
+async def test_a_derived_list_columns_elements_are_refused() -> None:
+    """Spec: queries/list-children › A derived list column on Redshift (decision 41)."""
+    with pytest.raises(ListTypeError, match="Redshift"):
+        await emit_contractors(_q(dimensions=["contractors.a_skills.value"],
+                                  metrics=[{"metric": "count(contractors.*)", "alias": "n"}]),
+                               dialect="redshift", datasets=[_derived_list_contractors()])
+
+
+async def test_a_list_function_over_a_derived_list_renders() -> None:
+    sql = await emit_contractors(_q(dimensions=["contractors.id"], filters=["contains(contractors.a_skills, 'go')"]),
+                                 dialect="redshift", datasets=[_derived_list_contractors()])
+    assert "ARRAY_CONTAINS(" in sql.upper(), sql
 
 
 # ---------------------------------------------------------------------------
@@ -190,7 +220,7 @@ async def test_array_agg_keeps_null_elements_and_yields_null_for_no_rows() -> No
                            dialect="redshift", datasets=[array_agg_orders()]))
     assert not re.search(r"LISTAGG\s*\(\s*DISTINCT\b", sql, re.IGNORECASE), sql
     assert "'null'" in sql.lower() or "json_serialize" in sql.lower(), sql
-    assert "COUNT(" in sql.upper() or "CASE WHEN" in sql.upper(), sql
+    assert not re.search(r"COALESCE\s*\(\s*LISTAGG", sql, re.IGNORECASE), sql  # '[' || NULL is NULL over no rows
 
 
 def _events() -> SlayerDataset:

@@ -187,7 +187,7 @@ from slayer.ir.bound import (
 )
 from slayer.ir.prebound import ModePolicy, PreboundQuery, partition_declared_metrics, walk_key_path
 from slayer.ir.source_bundle import InnerRestriction, ResolvedSourceBundle, resolve_scope
-from slayer.sql.dialects import SqlDialect
+from slayer.sql.dialects import LIST_DATABASES, SqlDialect
 from slayer.sql.naming import (
     derived_key, flat_name as _flatten_dotted, fold_name,
 )
@@ -1184,6 +1184,7 @@ def _list_typing(*, scope: DatasetScope, bundle: ResolvedSourceBundle) -> ListTy
         field_type=scope_field_type(scope=scope, bundle=bundle),
         field_element=scope_field_element(scope=scope, bundle=bundle),
         element_access=element_access, native_lists=dialect.native_lists, database=dialect.database_name,
+        list_databases=LIST_DATABASES,
     )
 
 

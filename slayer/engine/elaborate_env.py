@@ -32,6 +32,7 @@ from slayer.core.enums import (
 from slayer.core.errors import (
     AggregationFilterError,
     ArrayAggUnsupportedError,
+    list_databases_text,
     AmbiguousRelationshipPathError,
     AmbiguousReferenceError,
     AssociationError,
@@ -2101,6 +2102,8 @@ class ListTyping(BaseModel):
     element_access: Callable[[Any], bool]
     native_lists: bool = True
     database: str = ""
+    #: The databases with native lists, named in a refusal.
+    list_databases: tuple[str, ...] = ()
 
     def is_list(self, key: object) -> bool:
         return list_valued(key, field_type=self.field_type)
@@ -2118,12 +2121,11 @@ def _check_native_lists(key: ValueKey, *, typing: ListTyping) -> None:
     construct = _list_construct(key, typing=typing)
     if construct is not None and not typing.native_lists and isinstance(key, AggregateKey) and filters_rows(key):
         raise ArrayAggUnsupportedError(database=typing.database, argument=_operand_display(key.source),
-                                       native_lists=False)
+                                       native_lists=False, list_databases=typing.list_databases)
     if construct is not None and not typing.native_lists:
         raise ListTypeError(
             summary=f"{construct} needs a database with native lists; {typing.database} has none.",
-            suggestion="Run the query on a database with list fields (Postgres, DuckDB, BigQuery, Snowflake, "
-            "ClickHouse, Trino, Presto, Spark or Databricks).",
+            suggestion=f"Run the query on {list_databases_text(typing.list_databases)}.",
         )
 
 
@@ -2331,8 +2333,7 @@ def check_list_dimension(*, name: str, key: ValueKey, typing: ListTyping, will_g
         raise ListTypeError(
             summary=f"Grouping by the list dimension {name!r} needs a database with native lists; "
             f"{typing.database} has none.",
-            suggestion="Run the query on a database with list fields (Postgres, DuckDB, BigQuery, Snowflake, "
-            "ClickHouse, Trino, Presto, Spark or Databricks).",
+            suggestion=f"Run the query on {list_databases_text(typing.list_databases)}.",
         )
     _check_known_elements(key, typing=typing, reading="grouped on")
 

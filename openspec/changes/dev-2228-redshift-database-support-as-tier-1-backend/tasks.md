@@ -86,28 +86,30 @@
 - [ ] 5.2 Time zones (`convert_zone`, `instant_literal`) and every other Tier-1 enumeration (time of day, time
   points, date functions, regex, windows, distinct / percentiles): an override wherever the live suite shows one is
   needed. Verify: the Tier-1 matrices and the live suite pass on Redshift.
-- [ ] 5.3 `TIER2_LIBRARY`'s comment drops Redshift. Verify: by reading.
+- [x] 5.3 `TIER2_LIBRARY`'s comment drops Redshift. Verify: by reading.
 
 ## 6. JSON and lists
 
 - [x] 6.1 `SUPER` as `json_db_types`; `json_value` over `SUPER`; result readers decoding `SUPER` cells into the one
   result codec. Verify: 1.5's JSON tests and the live JSON-cell checks pass.
-- [ ] 6.2 `native_lists = True`; element reads and positions via PartiQL (overrides of `list_relation`,
+- [x] 6.2 `native_lists = True`; element reads and positions via PartiQL (overrides of `list_relation`,
   `positioned_elements`, `list_exists`); list functions, literals and element sets via the `SUPER` array functions
   (decision 40); list children. Verify: 1.5's list emission tests and the live list checks pass.
-- [ ] 6.3 List building — `collect`, `ARRAY_AGG` — via `JSON_PARSE` over `LISTAGG` with typed
+- [x] 6.3 List building — `collect`, `ARRAY_AGG` — via `JSON_PARSE` over `LISTAGG` with typed
   ordering; DATE / TIMESTAMP elements as ISO JSON strings. Verify: 1.5's building tests and the live `collect` /
   `ARRAY_AGG` checks pass.
-- [ ] 6.4 `SUPER` ingestion inference and re-ingest re-typing. Verify: 1.5's inference tests and the live ingestion
+- [x] 6.4 `SUPER` ingestion inference and re-ingest re-typing. Verify: 1.5's inference tests and the live ingestion
   checks pass.
-- [ ] 6.5 The list-database enumerations in refusal texts (`slayer/engine/elaborate_env.py`) generated from the
+- [x] 6.5 The list-database enumerations in refusal texts (`slayer/engine/elaborate_env.py`) generated from the
   registry. Verify: 1.5's refusal-text test passes.
+- [x] 6.6 Refuse element access on a computed list on Redshift (decision 41); docs caveat in 8.2. Verify: a unit test of
+  the refusal.
 
 ## 6a. Names
 
-- [ ] 6a.1 Redshift name equality read live from `enable_case_sensitive_identifier` (ASCII case-insensitive when
+- [x] 6a.1 Redshift name equality read live from `enable_case_sensitive_identifier` (ASCII case-insensitive when
   off, exact when on; exact when unreadable). Verify: a unit test per setting and the live name-equality check.
-- [ ] 6a.2 Result columns map to their keys independently of Redshift's lower-casing of quoted aliases, without
+- [x] 6a.2 Result columns map to their keys independently of Redshift's lower-casing of quoted aliases, without
   touching `enable_case_sensitive_identifier`. Verify: a live query over mixed-case dataset and field names returns
   its exact result keys on both drivers.
 

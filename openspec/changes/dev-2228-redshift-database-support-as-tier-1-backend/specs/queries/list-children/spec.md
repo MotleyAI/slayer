@@ -1,5 +1,25 @@
 ## MODIFIED Requirements
 
+### Requirement: List children compose like any child
+
+Element access SHALL work at the end of a to-one join path (`contractors.skills.value` from a model joined to-one to `contractors`), on derived list columns, and on list-typed columns of query stages, including a stage's `collect` result. An aggregate over `L.value` SHALL accept a filter across another to-many hop of `M`, which keeps the `M` rows it keeps for `M`'s own aggregates. On Redshift, element access on a derived list column computed from row columns SHALL fail at plan time with a typed error naming Redshift.
+
+#### Scenario: Through a to-one join
+- **WHEN** `assignments` joins `contractors` to-one and a query on `assignments` filters `contractors.skills.value = 'sql'`
+- **THEN** it keeps the assignments of Ann and Bob
+
+#### Scenario: A collected list in a later stage
+- **WHEN** stage `s` groups `contractors` by `team` with `collect(skills.value)` named `team_skills`, and the next stage filters `contains(team_skills, 'go')`
+- **THEN** both teams are kept, and `team_skills.value` is usable as a dimension of that stage
+
+#### Scenario: Element aggregates filtered across another to-many hop
+- **WHEN** `contractors` joins `assignments` one-to-many, only Ann has assignment 1, and a query with the dimension `team` measures `count(skills.*)` and `collect(skills.value)` with the filter `assignments.id = 1`
+- **THEN** team A returns 3 and `['go', 'sql']`, and team B is not returned
+
+#### Scenario: A derived list column on Redshift
+- **WHEN** a model on a Redshift datasource declares a derived list column computed from its row's columns and a query has the dimension `<column>.value`
+- **THEN** the query fails at plan time naming Redshift
+
 ### Requirement: Association across a list hop needs no key
 
 When the mode is omitted or `to_many_handling: associate`, an aggregate homed on `M` SHALL, for each cell, aggregate over the `M` rows associated with the cell's element values, each `M` row once per cell, and SHALL NOT require a key on `M` when every unattributable dimension is reached through list hops of `M`'s own rows. When an unattributable dimension is reached through any other to-many hop, association SHALL deduplicate by `M`'s primary key, else by its per-query row identity (per `queries/attribution-modes`). When the home is the list child `M.L` itself and an unattributable dimension is reached across another to-many hop — from any population — association SHALL tell its rows apart by their `M` row (its primary key, else its per-query row identity) and their position in the list, so each element counts once per cell it reaches and repeated elements count separately. The position SHALL be read inside `M`'s own row, numbered once per `M` row after NULL elements are dropped and before any filter applies, and SHALL never appear in results.
