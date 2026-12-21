@@ -277,7 +277,8 @@ SQLite lets most primary-key columns hold NULL. Ingestion lists such a key in `u
 so rows with a NULL key still count.
 
 A key stays the `primary_key` when SQLite keeps it non-NULL: every column is `NOT NULL`, the table is `WITHOUT ROWID`
-or `STRICT`, or the key is an `INTEGER PRIMARY KEY`.
+or `STRICT`, or the key aliases the table's rowid, as `id INTEGER PRIMARY KEY` does. `id INTEGER PRIMARY KEY DESC`
+does not, so it becomes a unique key.
 
 A dataset you already stored keeps its `primary_key`. To drop it, edit the dataset, or delete it and ingest again.
 
