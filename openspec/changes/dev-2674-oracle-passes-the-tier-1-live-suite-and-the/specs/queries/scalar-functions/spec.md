@@ -14,6 +14,10 @@ Every Mode-B scalar function SHALL return the same value for the same inputs on 
 - **WHEN** a dimension is `left(code, -2)` over a row holding `'ABCDE'`
 - **THEN** it yields `'ABC'` on every Tier-1 dialect
 
+#### Scenario: Presto keeps the meaning where its functions differ
+
+- **WHEN** the dimensions `regexp_count(code, 'a')`, `concat_ws('-', word, NULL, code)`, `log(2, 8)`, `round(1250, -2)`, `trunc(2.5, 38)` and `try_cast(2.5 AS INT)` run on Presto
+- **THEN** they yield the values Postgres returns, though Presto has no `regexp_count`, `concat_ws` or two-argument `log`, rounds no integer to negative digits, and cannot parse the BIGINT minimum as a literal
 #### Scenario: Unicode code points on Oracle
 
 - **WHEN** dimensions are `ascii(name)` over a row holding `'€é'` and `chr(128512)` on Oracle 18c, 21c and 23ai
@@ -21,7 +25,7 @@ Every Mode-B scalar function SHALL return the same value for the same inputs on 
 
 ### Requirement: Every dialect translates a library function or refuses it
 
-Each dialect SHALL run a portable library function — the string, math, `greatest` / `least`, `split_part`, `LIKE` / `ILIKE`, `json_value` and regex functions, their operator and alias spellings, and `TRY_CAST` with the text-to-number coercion that reads through it — only where SLayer holds a translation written for that dialect. On any other dialect the query SHALL fail at plan time, before SQL reaches the database, with a typed error naming the function and the database, on execution and dry run alike; SQL written for another database SHALL never be emitted. Tier-1 dialects translate the whole library (subject to version gates, and the refusal of `regexp_count`, which MySQL and MariaDB have no translation for and Oracle has none for over a pattern that can match the empty string). Presto and Athena translate what Trino does except functions Presto lacks. Redshift, Databricks and Spark translate `like`, `ilike`, `trim`, `ltrim`, `rtrim`, `replace`, `instr` / `strpos`, `greatest` and `least`, and refuse every other library function and `TRY_CAST`. `docs/database-support.md` SHALL list, per dialect, the functions it translates, and SHALL agree with the code.
+Each dialect SHALL run a portable library function — the string, math, `greatest` / `least`, `split_part`, `LIKE` / `ILIKE`, `json_value` and regex functions, their operator and alias spellings, and `TRY_CAST` with the text-to-number coercion that reads through it — only where SLayer holds a translation written for that dialect. On any other dialect the query SHALL fail at plan time, before SQL reaches the database, with a typed error naming the function and the database, on execution and dry run alike; SQL written for another database SHALL never be emitted. Tier-1 dialects translate the whole library (subject to version gates, and the refusal of `regexp_count`, which MySQL and MariaDB have no translation for and Oracle has none for over a pattern that can match the empty string). Athena translates what Presto does. Spark translates the whole library. Databricks translates what Spark does except `current_time`. Redshift translates `like`, `ilike`, `trim`, `ltrim`, `rtrim`, `replace`, `instr` / `strpos`, `greatest` and `least`, and refuses every other library function and `TRY_CAST`. `docs/database-support.md` SHALL list, per dialect, the functions it translates, and SHALL agree with the code.
 
 #### Scenario: Refused on a Tier-2 database
 
@@ -35,13 +39,13 @@ Each dialect SHALL run a portable library function — the string, math, `greate
 
 #### Scenario: Spellings share the decision
 
-- **WHEN** a query on a Spark datasource filters `notes ~ 'paid'`, or has the dimension `payload ->> 'a'`
-- **THEN** it fails at plan time naming the regex or JSON function and Spark, as `regexp_like` and `json_value` do
+- **WHEN** a query on a Redshift datasource filters `notes ~ 'paid'`, or has the dimension `payload ->> 'a'`
+- **THEN** it fails at plan time naming the regex or JSON function and Redshift, as `regexp_like` and `json_value` do
 
 #### Scenario: Coercion needs TRY_CAST
 
-- **WHEN** a query on a Spark datasource filters `amount_txt > 100` with `amount_txt` a TEXT column
-- **THEN** it fails at plan time with a typed error naming the text-to-number comparison and Spark
+- **WHEN** a query on a Redshift datasource filters `amount_txt > 100` with `amount_txt` a TEXT column
+- **THEN** it fails at plan time with a typed error naming the text-to-number comparison and Redshift
 
 #### Scenario: Presto gets Presto SQL
 
@@ -68,6 +72,25 @@ Each dialect SHALL run a portable library function — the string, math, `greate
 - **WHEN** a query on a MariaDB datasource has the dimensions `regexp_extract(code, '(x)?b', 1)`, `TRY_CAST(code AS INT)` and `json_value(payload, '$.flag')`, and the filter `code ~ 'b'`, over rows holding (`code`, `payload`) `('ab', '{"flag": true}')` and `('12b', '{"flag": false}')`
 - **THEN** it runs, keeps both rows and yields `''`, NULL and `'true'` for the first and `''`, NULL and `'false'` for the second
 
+#### Scenario: Presto translates regexp_count
+
+- **WHEN** a query on a Presto or Athena datasource has the dimension `regexp_count(code, 'a')`
+- **THEN** the SQL counts the matches with Presto's own regex functions, and the query is not refused
+
+#### Scenario: Spark runs the whole library
+
+- **WHEN** the portable library's cases run on a live Spark 3.5 server and a live Spark 4 server
+- **THEN** every function returns the value the library defines, and no function is refused except `regexp_count` of a pattern that can match the empty string
+
+#### Scenario: Coercion runs on Spark
+
+- **WHEN** a query on a Spark datasource filters `amount_txt > 100` with `amount_txt` a TEXT column holding `'250'`, `'7'` and `'n/a'`
+- **THEN** it keeps only the `'250'` row and fails no row
+
+#### Scenario: Databricks gets the family's SQL
+
+- **WHEN** a query on a Databricks datasource has the dimensions `regexp_extract(notes, 'paid(.*)late', 1)`, `json_value(payload, '$.a.b')` and `TRY_CAST(amount_txt AS INT)`, and another has the dimension `current_time()`
+- **THEN** the first renders Databricks SQL with no plan-time refusal, and the second fails at plan time naming `current_time` and Databricks
 #### Scenario: Oracle runs the library
 
 - **WHEN** a query on an Oracle datasource has the dimensions `regexp_extract(notes, 'paid(.*)late', 1)`, `json_value(payload, '$.a.b')`, `split_part(path, '/', 2)` and `TRY_CAST(code AS INT)`, on Oracle 18c, 21c and 23ai

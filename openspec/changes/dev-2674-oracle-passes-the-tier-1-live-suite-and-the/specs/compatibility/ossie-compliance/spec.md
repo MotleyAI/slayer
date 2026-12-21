@@ -3,29 +3,33 @@
 ### Requirement: The gate runs every claimed suite on every Tier-1 database
 The gate SHALL consist of these suites, read from the corpus root:
 - the Layer 1 construct table (every REQUIRED and RECOMMENDED construct of `core-spec/expression_language.md`), executed on every Tier-1 database;
-- every wide-table case script `compliance/wide_table/<case>.ost`, executed on every Tier-1 database on the data and model its script loads, under `conformance="ossie-l3"` through the result binding its script reads (`executeLower`: `result_binding="sql"`; `executeJson`: `result_binding="json"`) and, for a row case, under the default conformance; a case upstream marks `skip` SHALL run like any other, and a script the gate cannot read SHALL fail the gate rather than be skipped;
-- every query case of every Layer 2 case script `compliance/query/<case>.ost`, executed through SLayer SQL on every Tier-1 database on the scott data and model its script loads, under `conformance="slayer"` and under `conformance="ossie-l2"`, its result compared with the case's expected table by upstream's rules; upstream's reference expansion SHALL NOT be executed, and a script the gate cannot read SHALL fail the gate rather than be skipped;
+- every wide-table case script `compliance/wide_table/<case>.ost`, executed on every Tier-1 database on the data and model its script loads, under `conformance="ossie"` through the result binding its script reads (`executeLower`: `result_binding="sql"`; `executeJson`: `result_binding="json"`) and, for a row case, under the default conformance; a case upstream marks `skip` SHALL run like any other, and a script the gate cannot read SHALL fail the gate rather than be skipped;
+- every query case of every Layer 2 case script `compliance/query/<case>.ost`, executed through SLayer SQL on every Tier-1 database on the scott data and model its script loads, under `conformance="slayer"` and under `conformance="ossie"`, its result compared with the case's expected table by upstream's rules; upstream's reference expansion SHALL NOT be executed, and a script the gate cannot read SHALL fail the gate rather than be skipped;
 - the generated Layer 2 queries and the worked examples of Layer 2's Appendix A, executed on every Tier-1 database under both conformances;
-- the exact-aggregates case: `SUM`, `MIN` and `MAX` of a `Decimal` field of a plain Ossie document, whose field names no database type, and `AGG` of a measure summing that field, over values no double tells apart, executed through SLayer SQL on every Tier-1 database under `conformance="slayer"` and under `conformance="ossie-l2"`; each result SHALL be a decimal equal to the exact value, and a floating-point result SHALL fail the case even when its value compares equal;
+- the exact-aggregates case: `SUM`, `MIN` and `MAX` of a `Decimal` field of a plain Ossie document, whose field names no database type, and `AGG` of a measure summing that field, over values no double tells apart, executed through SLayer SQL on every Tier-1 database under `conformance="slayer"` and under `conformance="ossie"`; each result SHALL be a decimal equal to the exact value, and a floating-point result SHALL fail the case even when its value compares equal;
 - a mixed-case source column read through a relationship as a dimension, a filter and a metric input, executed on every Tier-1 database;
 - every corpus document's metrics, compiled in every Tier-1 dialect;
 - the expression fixtures `compliance/expressions/valid.txt` and `invalid.txt`, the portability ladder m0–m8, and the corpus load and round trip, once each.
 
 A case script's data and model SHALL be the ones the script itself names: `connect("<name>")` reads the fixture SQL `<name>/<name>.sql` beside the scripts, and each `modelFile(…)` the model document it names. The gate SHALL keep no list of fixtures of its own: every fixture a script of the corpus root connects to SHALL be seeded and every model a script names SHALL be stored, and a fixture or model a script names that is missing or cannot be loaded SHALL fail the gate naming the script.
 
-The Tier-1 databases SHALL be SQLite, DuckDB, Postgres, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Snowflake, BigQuery and Oracle; every requirement that names the Tier-1 databases or dialects SHALL mean this set. Oracle SHALL run every executed suite on each of its releases 18c, 21c and 23ai against one declared state per cell, and a release whose result differs from that state SHALL fail the gate. Every executed suite SHALL seed each database from one canonical form of its fixture: upstream's fixture SQL of every fixture a case script connects to, the Appendix A fixture, the exact-aggregates fixture and the Layer 1 seed SHALL load into every Tier-1 database with the same rows, and a database that cannot be seeded SHALL fail the gate rather than skip. The exact-aggregates fixture SHALL keep every digit of its values on every database; on SQLite, which has no decimal type, its column SHALL hold them as decimal text. EXPERIMENTAL constructs SHALL NOT be part of the gate.
+The Tier-1 databases SHALL be SQLite, DuckDB, Postgres, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto, Snowflake, BigQuery, MotherDuck and Oracle; every requirement that names the Tier-1 databases or dialects SHALL mean this set, and a dialect shared by two of them (DuckDB's, by DuckDB and MotherDuck) SHALL count once wherever the gate compiles in every Tier-1 dialect. Oracle SHALL run every executed suite on each of its releases 18c, 21c and 23ai against one declared state per cell, and a release whose result differs from that state SHALL fail the gate. Every executed suite SHALL seed each database from one canonical form of its fixture: upstream's fixture SQL of every fixture a case script connects to, the Appendix A fixture, the exact-aggregates fixture and the Layer 1 seed SHALL load into every Tier-1 database with the same rows, and a database that cannot be seeded SHALL fail the gate rather than skip. The exact-aggregates fixture SHALL keep every digit of its values on every database; on SQLite, which has no decimal type, its column SHALL hold them as decimal text. EXPERIMENTAL constructs SHALL NOT be part of the gate.
 
 #### Scenario: A wide-table case runs on a server database
 - **WHEN** the gate runs on MySQL
 - **THEN** case `a08_model_metric_components` runs on the `retail` data and `retail_model` seeded into MySQL and returns its expected rows
 
 #### Scenario: A wide-table case runs through its script's binding
-- **WHEN** the gate runs case `a25_duplicate_output_names` (an `executeLower` script) and case `a27_json_same_metric_name` (an `executeJson` script) under `conformance="ossie-l3"`
+- **WHEN** the gate runs case `a25_duplicate_output_names` (an `executeLower` script) and case `a27_json_same_metric_name` (an `executeJson` script) under `conformance="ossie"`
 - **THEN** the first runs with `result_binding="sql"` and the second with `result_binding="json"`
 
 #### Scenario: A query case runs on a server database
 - **WHEN** the gate runs on Postgres
 - **THEN** case `a10_cte_passes_measures_through` runs on the scott data and `scott_model` seeded into Postgres, under each conformance, and returns `(10, 1300.00, 1)`, `(20, 1900.00, 2)`, `(30, 6550.00, 5)` in order
+
+#### Scenario: The gate runs on Presto
+- **WHEN** the gate runs on Presto, on a `prestodb/presto` server's `memory` catalog
+- **THEN** every fixture seeds, and every cell passes or holds its declared state: the microsecond `TIME '10:30:00.123456'` row is refused at plan time with a typed error, and every other Layer 1 row, wide-table case, query case, generated query, Appendix A example and the exact-aggregates case passes
 
 #### Scenario: A case upstream skips still runs
 - **WHEN** a case script holds `skip(...)` before its `executeLower`, as `a21_single_path_on_ambiguous_model` does
@@ -63,6 +67,14 @@ The Tier-1 databases SHALL be SQLite, DuckDB, Postgres, MySQL, MariaDB, ClickHou
 - **WHEN** the exact-aggregates fixture is seeded into SQLite and read back
 - **THEN** its values are the decimals `12345678901234.5678`, `12345678901234.5679` and `12345678901234.5681`
 
+#### Scenario: A query case runs on MotherDuck
+- **WHEN** the gate runs on MotherDuck
+- **THEN** case `a10_cte_passes_measures_through` runs on the scott data and `scott_model` seeded into a MotherDuck database of its own, under each conformance, and returns `(10, 1300.00, 1)`, `(20, 1900.00, 2)`, `(30, 6550.00, 5)` in order
+
+#### Scenario: DuckDB's dialect compiles once
+- **WHEN** the gate compiles every corpus document's metrics in every Tier-1 dialect
+- **THEN** it compiles each in DuckDB's dialect once, not once for DuckDB and again for MotherDuck
+
 #### Scenario: Oracle runs on every release
 - **WHEN** the gate runs on Oracle
 - **THEN** every executed suite runs on Oracle 18c, 21c and 23ai against Oracle's one declared state per cell, and a release whose result differs from that state, or that cannot be started or seeded, fails the gate
@@ -83,7 +95,7 @@ A cell's value SHALL be compared to Ossie's by its logical type: an exact number
 - **THEN** the Oracle cell passes and the Postgres cell fails
 
 ### Requirement: The compliance page states what the gate proves
-The compliance page SHALL claim Ossie Layer 3 under `conformance="ossie-l3"` on a database if and only if every wide-table cell on that database passes, stating that expressions inside a query are subject to the listed Layer 1 gaps, and SHALL otherwise state that Layer 3 is not claimed there and list every planned wide-table case. For Layer 1 it SHALL report, per database, the counts of pass, refused and gap cells, and list every refused and gap construct. It SHALL claim full Layer 1 if and only if no REQUIRED cell is a gap or a refusal. For Layer 2 it SHALL report, per database, the counts of pass, refused and gap query-case cells, and list every planned or refused query case, Appendix A example, generated join family and exact-aggregates case; the exact-aggregates cell SHALL NOT enter the query-case counts. It SHALL state that measures are discoverable through standard metadata on the SQL API and Flight SQL (`facade/discovery`, `lang/discovery`), and SHALL NOT list measure discovery as planned. It SHALL claim Layer 2 under `conformance="ossie-l2"` on a database if and only if every Layer 2 cell on that database passes, stating that expressions inside a query are subject to the listed Layer 1 gaps, and SHALL otherwise state that Layer 2 is not claimed. No condition other than a declared cell SHALL withhold the Layer 2 claim. It SHALL name the Oracle releases the gate runs, and state that Oracle reads an empty text value as NULL and that the gate compares the two as equal there. The page SHALL name the Ossie release the corpus was measured against by the release tag and the commit the provenance names, and, while the provenance names no tag, the commit alone. A check SHALL assert that the page's lists, counts, claims, tag and commit equal the gate's declarations and the provenance.
+The compliance page SHALL claim Ossie Layer 3 under `conformance="ossie"` on a database if and only if every wide-table cell on that database passes, stating that expressions inside a query are subject to the listed Layer 1 gaps, and SHALL otherwise state that Layer 3 is not claimed there and list every planned wide-table case. For Layer 1 it SHALL report, per database, the counts of pass, refused and gap cells, and list every refused and gap construct. It SHALL claim full Layer 1 if and only if no REQUIRED cell is a gap or a refusal. For Layer 2 it SHALL report, per database, the counts of pass, refused and gap query-case cells, and list every planned or refused query case, Appendix A example, generated join family and exact-aggregates case; the exact-aggregates cell SHALL NOT enter the query-case counts. It SHALL state that measures are discoverable through standard metadata on the SQL API and Flight SQL (`facade/discovery`, `lang/discovery`), and SHALL NOT list measure discovery as planned. It SHALL claim Layer 2 under `conformance="ossie"` on a database if and only if every Layer 2 cell on that database passes, stating that expressions inside a query are subject to the listed Layer 1 gaps, and SHALL otherwise state that Layer 2 is not claimed. No condition other than a declared cell SHALL withhold the Layer 2 claim. It SHALL name the Oracle releases the gate runs, and state that Oracle reads an empty text value as NULL and that the gate compares the two as equal there. The page SHALL name the Ossie release the corpus was measured against by the release tag and the commit the provenance names, and, while the provenance names no tag, the commit alone. A check SHALL assert that the page's lists, counts, claims, tag and commit equal the gate's declarations and the provenance.
 
 #### Scenario: The full Layer 1 claim follows the gaps
 - **WHEN** the last REQUIRED gap is declared pass
@@ -91,7 +103,7 @@ The compliance page SHALL claim Ossie Layer 3 under `conformance="ossie-l3"` on 
 
 #### Scenario: The Layer 3 claim names every database
 - **WHEN** the page check reads the Layer 3 row
-- **THEN** it names exactly the Tier-1 databases on which every wide-table cell passes, all eleven when no wide-table cell is a gap
+- **THEN** it names exactly the Tier-1 databases on which every wide-table cell passes, all thirteen, MotherDuck and Oracle included, when no wide-table cell is a gap
 
 #### Scenario: Layer 3 is not claimed while a case is planned
 - **WHEN** a wide-table case is declared gap on a database
@@ -115,11 +127,15 @@ The compliance page SHALL claim Ossie Layer 3 under `conformance="ossie-l3"` on 
 
 #### Scenario: The Layer 2 claim names every database
 - **WHEN** the page check reads the Layer 2 row
-- **THEN** it names exactly the Tier-1 databases on which every Layer 2 cell passes, all eleven when no Layer 2 cell is a gap, and the Layer 2 section states that expressions inside a query are subject to the listed Layer 1 gaps
+- **THEN** it names exactly the Tier-1 databases on which every Layer 2 cell passes, all thirteen, MotherDuck and Oracle included, when no Layer 2 cell is a gap, and the Layer 2 section states that expressions inside a query are subject to the listed Layer 1 gaps
 
 #### Scenario: An exact-aggregates gap withdraws the Layer 2 claim
 - **WHEN** the exact-aggregates case is declared gap on a database
 - **THEN** the page check fails until the Layer 2 row no longer names that database and the Layer 2 section lists `exact-aggregates` as planned, and the per-database query-case counts are unchanged
+
+#### Scenario: The page has a MotherDuck column
+- **WHEN** the page check reads the Layer 1 and Layer 2 counts
+- **THEN** MotherDuck has its own counts, equal to its declarations
 
 #### Scenario: The page names Oracle's releases
 - **WHEN** the page check reads the page
