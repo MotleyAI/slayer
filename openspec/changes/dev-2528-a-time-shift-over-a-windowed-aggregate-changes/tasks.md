@@ -2,7 +2,7 @@
 
 - [ ] 1.1 Add `tests/test_dev2528_shifted_window_cells.py` with one test per new scenario of `queries/transforms` › *Transforms evaluate over their operand's domain*, on SQLite and DuckDB, over the spine seed of `tests/_dev2015_fixtures.py` (`spine_engine`, `spine_query`, `m`; customer 3 is region E); compare full responses (rows and `row_sources`) between frame starts on the cells both return; verify each fails before the implementation
 - [ ] 1.2 The TIMESTAMP-axis run of the first scenario uses `spine_tables(date_type="TIMESTAMP")` with `orders_dataset(date_type=DataType.TIMESTAMP)`; verify it fails before the implementation
-- [ ] 1.3 In `tests/test_dev2524_bound_row_supply.py::test_a_nested_window_and_shift_over_a_full_grain_supply`, assert every row (N's and S's: S 50, NULL, NULL, NULL for March to June) instead of N's alone, and drop the "S's value awaits DEV-2528" comment; verify it fails before the implementation
+- [x] 1.3 In `tests/test_dev2524_bound_row_supply.py::test_a_nested_window_and_shift_over_a_full_grain_supply`, assert every row (N's and S's: S 50, NULL, NULL, NULL for March to June) instead of N's alone, and drop the "S's value awaits DEV-2528" comment; verify it fails before the implementation
 
 ## 2. One rule for a windowed producer's cells under a shift
 
