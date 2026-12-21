@@ -239,7 +239,7 @@ class SnowflakeDialect(SqlDialect):
     array_cast_types: ClassVar[bool] = True
     ilike_native: ClassVar[bool] = True
     identifier_folding: ClassVar[IdentifierFolding] = "upper"
-    plain_identifier: ClassVar[_re.Pattern[str]] = _SAFE_SNOWFLAKE_IDENT
+    unquoted_name: ClassVar[_re.Pattern[str] | None] = _SAFE_SNOWFLAKE_IDENT
     # INFORMATION_SCHEMA has no KEY_COLUMN_USAGE.
     primary_key_inspector_only: bool = True
     ds_type_aliases: frozenset[str] = frozenset({"snowflake"})

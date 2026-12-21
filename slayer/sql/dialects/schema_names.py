@@ -30,7 +30,7 @@ def denoted_live(name: str, *, dialect: Optional[SqlDialect]) -> str:
     written (SQLAlchemy folds only a plain one), else folded."""
     if dialect is None:
         return str(name)
-    exact = getattr(name, "quote", None) is True or not dialect.plain_identifier.fullmatch(str(name))
+    exact = getattr(name, "quote", None) is True or not dialect.reads_unquoted(name)
     return denoted_identifier(exp.Identifier(this=str(name), quoted=exact), dialect=dialect)
 
 
@@ -69,7 +69,7 @@ def listing_has(
 
 def needs_quotes(part: str, *, dialect: SqlDialect) -> bool:
     """Whether a live name part needs quotes to read back as itself (reserved words: the generator quotes them)."""
-    if not dialect.plain_identifier.fullmatch(str(part)):
+    if not dialect.reads_unquoted(part):
         return True
     # SQLAlchemy's ``quoted_name``: a name SLayer would otherwise read with the database's folding.
     return getattr(part, "quote", None) is True and denoted_identifier(

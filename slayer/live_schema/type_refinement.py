@@ -77,7 +77,7 @@ def _dict_table(d: dict, *, dialect: SqlDialect | None = None) -> str | None:
         return None
     if dialect is None:
         return slayer_spelling(source, read=read)
-    return slayer_spelling(source, read=read, fold=dialect.unquoted_identifier, plain=dialect.plain_identifier)
+    return slayer_spelling(source, read=read, fold=dialect.unquoted_identifier, plain=dialect.reads_unquoted)
 
 
 def has_refineable_fields(d: dict) -> bool:

@@ -131,12 +131,12 @@ def ossie_spelling(table: str, *, read: str | None) -> str:
                     for p, quoted in parts)
 
 
-def bare_part(part: str, *, plain: re.Pattern[str] = PLAIN_PART) -> bool:
+def bare_part(part: str, *, plain: Callable[[str], bool] | None = None) -> bool:
     """Whether ``part`` can be written bare: a plain identifier part that the database (``plain``) reads unquoted."""
-    return PLAIN_PART.fullmatch(part) is not None and plain.fullmatch(part) is not None
+    return PLAIN_PART.fullmatch(part) is not None and (plain is None or plain(part))
 
 
-def _exact(part: str, *, plain: re.Pattern[str]) -> str:
+def _exact(part: str, *, plain: Callable[[str], bool] | None) -> str:
     """A quoted part as a SLayer table name spells it: unquoted when SLayer reads that spelling exactly (a bare
     part holding an upper-case letter), else as written."""
     inner = part[1:-1]
@@ -144,7 +144,7 @@ def _exact(part: str, *, plain: re.Pattern[str]) -> str:
 
 
 def slayer_spelling(source: str, *, read: str | None, fold: Callable[[str], str] = str.lower,
-                    plain: re.Pattern[str] = PLAIN_PART) -> str:
+                    plain: Callable[[str], bool] | None = None) -> str:
     """Ossie table-name ``source`` as SLayer's table-name rule reads the same table: an unquoted part folded as the
     database folds it, every other part as written (``plain``: the names the database reads unquoted)."""
     stripped = source.strip()

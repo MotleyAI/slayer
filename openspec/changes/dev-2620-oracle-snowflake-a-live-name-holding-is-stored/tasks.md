@@ -11,9 +11,9 @@
 
 ## 2. Implementation (pr-implement)
 
-- [ ] 2.1 `SqlDialect.plain_identifier` ClassVar (default `[^\W\d]\w*`) in `slayer/sql/dialects/base.py`; Oracle and Snowflake set it to their module constants; `_PLAIN_PART_RE` deleted — 1.2 passes for the writer
-- [ ] 2.2 `denoted_live` and `needs_quotes` read `dialect.plain_identifier`; Oracle `apply_session_overrides` and Snowflake `_use_identifier` build their identifier through the shared writer (Snowflake's `_plain_schema`, `_validate_unquoted_identifier`, `_snowflake_path` untouched) — 1.2, 1.4, 1.5 pass
-- [ ] 2.3 `spelled_live_name` and `table_live_parts` / `sql_table_parts` return the text only when `denoted_live` reads it back as SLayer's reading, else `quoted_name(reading, True)`; `table_live_parts` takes `dialect` — 1.3 passes
-- [ ] 2.4 Remove `importers/physical.live_exact_name`; `physical.py` and `column_types.py` use `denoted_live_name` — 1.6 passes
-- [ ] 2.5 `docs/database-support.md` Snowflake *Identifier casing*: one sentence — a name holding `$` is stored unquoted in lower case, as Oracle and Snowflake fold it
-- [ ] 2.6 Local test scope, ruff, basedpyright and the enforcement bundle (`la-arch-check`, likec4 validate) green; Oracle and Snowflake integration scenarios pass live
+- [x] 2.1 `SqlDialect.unquoted_name` (DEV-2654's; `None` = generic `[^\W\d]\w*`) in `slayer/sql/dialects/base.py`; Oracle and Snowflake set it to their module constants; `_PLAIN_PART_RE` deleted — 1.2 passes for the writer
+- [x] 2.2 `denoted_live` and `needs_quotes` read `dialect.plain_identifier`; Oracle `apply_session_overrides` and Snowflake `_use_identifier` build their identifier through the shared writer (Snowflake's `_plain_schema`, `_validate_unquoted_identifier`, `_snowflake_path` untouched) — 1.2, 1.4, 1.5 pass
+- [x] 2.3 `spelled_live_name` and `table_live_parts` / `sql_table_parts` return the text only when `denoted_live` reads it back as SLayer's reading, else `quoted_name(reading, True)`; `table_live_parts` takes `dialect` — 1.3 passes
+- [x] 2.4 Remove `importers/physical.live_exact_name`; `physical.py` and `column_types.py` use `denoted_live_name` — 1.6 passes
+- [x] 2.5 `docs/database-support.md` Snowflake *Identifier casing*: one sentence — a name holding `$` is stored unquoted in lower case, as Oracle and Snowflake fold it
+- [x] 2.6 Local test scope, ruff, basedpyright and the enforcement bundle (`la-arch-check`, likec4 validate) green; Oracle and Snowflake integration scenarios pass live

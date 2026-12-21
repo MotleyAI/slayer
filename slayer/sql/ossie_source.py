@@ -13,7 +13,6 @@ point for future per-database routing.
 
 from __future__ import annotations
 
-import re
 import threading
 from collections import OrderedDict
 from collections.abc import Callable
@@ -27,7 +26,7 @@ from sqlglot.errors import SqlglotError
 from slayer.core.errors import DatasetSourceError
 from slayer.core.models import SlayerDataset
 from slayer.core.source_names import (
-    PLAIN_PART, bare_part, identifier_quotes, is_bare_call, looks_like_query, name_parts, ossie_spelling, slayer_spelling,
+    bare_part, identifier_quotes, is_bare_call, looks_like_query, name_parts, ossie_spelling, slayer_spelling,
 )
 from slayer.core.source_measures import MeasureRelation, UnsupportedMeasureRelation
 from slayer.sql.dialects import SqlDialect
@@ -96,8 +95,8 @@ def _fold(dialect: SqlDialect | None) -> Callable[[str], str]:
     return dialect.unquoted_identifier if dialect is not None else str.lower
 
 
-def _plain(dialect: SqlDialect | None) -> re.Pattern[str]:
-    return dialect.plain_identifier if dialect is not None else PLAIN_PART
+def _plain(dialect: SqlDialect | None) -> Callable[[str], bool] | None:
+    return dialect.reads_unquoted if dialect is not None else None
 
 
 def table_name(parts: list[str], *, dialect: SqlDialect | None = None) -> str:

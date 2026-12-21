@@ -1054,6 +1054,10 @@ _WINDOW_STATS: dict[str, StatAgg1Name] = {"stddev": "stddev_samp", "stddev_samp"
 _HOLISTIC_WINDOWS = {"count_distinct": "COUNT(DISTINCT …)", "median": "MEDIAN", "percentile_cont": "PERCENTILE_CONT"}
 
 
+#: A name most databases read unquoted: a letter or ``_``, then letters, digits or ``_``.
+GENERIC_UNQUOTED_NAME = re.compile(r"[^\W\d]\w*")
+
+
 class SqlDialect(BaseModel):
     """One database's quirks: neutral AST defaults, a typed refusal where a database's own SQL is needed."""
 
@@ -1172,10 +1176,8 @@ class SqlDialect(BaseModel):
 
     # Whether quoting an identifier changes which object it names, and how an unquoted one is folded.
     identifier_folding: ClassVar[IdentifierFolding] = "none"
-    #: A name the database reads unquoted (reserved words aside): a letter or ``_``, then letters, digits or ``_``.
-    plain_identifier: ClassVar[re.Pattern[str]] = re.compile(r"[^\W\d]\w*")
-
-    # The names the database reads unquoted; any other is emitted quoted (``None``: sqlglot's quoting alone).
+    # The names the database reads unquoted; any other is emitted quoted (``None``: ``GENERIC_UNQUOTED_NAME``, and
+    # sqlglot's quoting alone).
     unquoted_name: ClassVar[re.Pattern[str] | None] = None
 
     # Whether a ``SELECT`` needs a ``FROM``; one without reads the one-row ``dual``.
@@ -1194,6 +1196,10 @@ class SqlDialect(BaseModel):
 
     # The statement making the current transaction read-only, guarding type probes; ``None`` without one.
     read_only_transaction_sql: ClassVar[str | None] = None
+
+    def reads_unquoted(self, name: str) -> bool:
+        """Whether the database reads ``name`` unquoted (reserved words aside)."""
+        return (self.unquoted_name or GENERIC_UNQUOTED_NAME).fullmatch(str(name)) is not None
 
     def unquoted_identifier(self, name: str) -> str:
         """The exact name the database resolves ``name``, written unquoted, to."""

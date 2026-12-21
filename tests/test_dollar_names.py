@@ -14,6 +14,7 @@ from sqlalchemy.dialects import oracle as sa_oracle
 from sqlalchemy.engine import Dialect as SaDialect
 from sqlalchemy.sql.elements import quoted_name
 from sqlglot import exp
+from sqlglot.errors import SqlglotError
 
 from slayer.core.enums import DataType
 from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
@@ -30,6 +31,7 @@ from slayer.sql.dialects.schema_names import (
     spelled_live_name,
 )
 from slayer.sql.naming import denoted_live_name, render_table_name
+from slayer.sql.ossie_source import source_table as ossie_source_table
 from slayer.sql.render.parse import parse_table
 from slayer.sql.schema_spelling import read_schema_spelling
 from tests._dev2171_fixtures import collect_over_engine
@@ -163,7 +165,7 @@ def test_a_printed_schema_spelling_reads_back_as_the_same_schema(text: str, dial
 def _parsed_readings(sql_table: str, *, dialect: SqlDialect) -> list[str] | None:
     try:
         table = parse_table(name=sql_table, dialect=dialect)
-    except sqlglot.errors.SqlglotError:
+    except SqlglotError:
         return None
     return [denoted_identifier(p, dialect=dialect) for p in table.parts if isinstance(p, exp.Identifier)]
 
@@ -276,7 +278,8 @@ async def test_a_catalog_qualified_plain_dollar_schema_on_snowflake(spelling: st
     assert at is not None
     assert [denoted_live(cast(str, p), dialect=SNOWFLAKE) for p in (at.catalog, at.schema_name, at.name)] == [
         "DB$1", "APP$DATA", "ORDERS$HIST"]
-    assert "orders$hist" in stored and '"' not in stored
+    assert "orders$hist" in stored
+    assert '"' not in stored
     assert await _emitted_table(stored) == ["DB$1", "APP$DATA", "ORDERS$HIST"]
     assert await _emitted_table("DB$1.APP$DATA.ORDERS$HIST") == ["DB$1", "APP$DATA", "ORDERS$HIST"]
 
@@ -378,3 +381,37 @@ def test_the_importer_reads_a_dollar_table_as_its_live_table(tmp_path: Path, mon
     assert denoted_live(call["table_name"], dialect=sql_dialect) == denoted
     assert denoted_live(call["ref"].location.name, dialect=sql_dialect) == "SALES"
     assert call["ref"].qualify(call["table_name"], dialect=sql_dialect) == stored
+
+
+# ── one rule for what a database reads unquoted ───────────────────────────
+
+@pytest.mark.parametrize(("name", "emitted"), [
+    ("$x", '"$x"'), ("#x", '"#x"'), ("élan", '"élan"'), ("1x", '"1x"'), ("a$b", "a$b"), ("_x", "_x"), ("ab", "ab"),
+])
+def test_snowflake_quotes_a_name_it_cannot_read_unquoted(name: str, emitted: str) -> None:
+    assert exp.Identifier(this=name, quoted=False).sql(dialect="snowflake") == emitted
+
+
+@pytest.mark.parametrize("name", ["$x", "#x", "élan"])
+def test_postgres_emission_is_unchanged(name: str) -> None:
+    assert exp.Identifier(this=name, quoted=False).sql(dialect="postgres") == name
+
+
+@pytest.mark.parametrize(("dialect", "source", "sql_table"), [
+    ("oracle", 'sales."_X"', 'sales."_X"'),
+    ("oracle", 'sales."ORDERS$HIST"', 'sales."ORDERS$HIST"'),
+    ("snowflake", 'sales."_X"', "sales._X"),
+    ("postgres", 'sales."_X"', "sales._X"),
+])
+def test_a_stored_source_reads_back_as_its_sql_table(dialect: str, source: str, sql_table: str) -> None:
+    dataset = SlayerDataset(name="t", source=source, data_source="ds",
+                            fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER)])
+    assert dataset.source_table(get_dialect(dialect)) == sql_table
+
+
+@pytest.mark.parametrize(("dialect", "parts", "sql_table"), [
+    ("oracle", ["SALES", "_X"], 'SALES."_X"'),
+    ("snowflake", ["SALES", "_X"], "SALES._X"),
+])
+def test_a_structured_source_reads_back_as_its_sql_table(dialect: str, parts: list[str], sql_table: str) -> None:
+    assert ossie_source_table({"kind": "table", "identifier": parts}, dialect=get_dialect(dialect)) == sql_table
