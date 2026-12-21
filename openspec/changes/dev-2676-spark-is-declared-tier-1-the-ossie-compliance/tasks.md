@@ -4,36 +4,36 @@ Calibration (design.md › Probe facts): the failing cell today is
 `test_cache_tables_are_the_executed_statements_physical_tables[spark-list_unnest-join_multi_hop]`, reachable only once
 `spark` is in `SERVER` (task 2.1). Until then, reach it with a Spark-typed engine directly.
 
-- [ ] 1.1 Fail-first: under a join ruleset, a query reading a list's elements on Spark and on Databricks is scoped,
+- [x] 1.1 Fail-first: under a join ruleset, a query reading a list's elements on Spark and on Databricks is scoped,
       not refused, for the joined, the leading and the positioned list relation; `physical_tables` of each
       statement holds stored tables alone (`sql/forced-filters` › A list's elements are scoped on Spark; C1);
       verify each fails today with `ForcedFilterError`
-- [ ] 1.2 Emission tests of the new list SQL in `tests/dialects/test_spark_family_emission.py`: the generator in
+- [x] 1.2 Emission tests of the new list SQL in `tests/dialects/test_spark_family_emission.py`: the generator in
       the SELECT list, `posexplode(…) AS (p, value)` wrapped when positioned, no `exp.Table` over a function, on
       Spark and Databricks; read the file first and list what it pins of `FROM EXPLODE(…)`; verify the new
       assertions fail today
 
 ## 2. Tests: Spark in the Tier-1 list and the gate
 
-- [ ] 2.1 Add `spark` to `SERVER` and `DISPLAY` in `tests/_ossie_gate.py`; gate-engine checks in
+- [x] 2.1 Add `spark` to `SERVER` and `DISPLAY` in `tests/_ossie_gate.py`; gate-engine checks in
       `tests/test_ossie_gate_engines.py` (Spark a server engine, its own dialect, 13 engines, 12 dialects,
       `SLAYER_GATE_ENGINES=spark` accepted, a required Spark without Docker or impyla fails, an unrequired one
       skips); verify the declaration completeness check reports no Spark cell missing (every declaration that
       derives from `TIER1` covers it)
-- [ ] 2.2 Spark seed SQL in `tests/_ossie_gate_fixtures.py` (`TYPES`, literal escaping, the `TIMESTAMP_NTZ`
+- [x] 2.2 Spark seed SQL in `tests/_ossie_gate_fixtures.py` (`TYPES`, literal escaping, the `TIMESTAMP_NTZ`
       literal, `CREATE DATABASE` per schema, `USING parquet`), with unit checks of the emitted statements and a
       check that every other engine's seed SQL is byte-identical to today's
-- [ ] 2.3 `tests/integration/_spark_container.py`: the two images, `SLAYER_SPARK_IMAGE`, the Thrift-server
+- [x] 2.3 `tests/integration/_spark_container.py`: the two images, `SLAYER_SPARK_IMAGE`, the Thrift-server
       container; `tests/integration/test_integration_spark.py` imports them; verify the live suite collects the
       same test ids as before
-- [ ] 2.4 `spark_provider` in `tests/integration/_ossie_gate_servers.py` and its dispatch; the gate's `provider`
+- [x] 2.4 `spark_provider` in `tests/integration/_ossie_gate_servers.py` and its dispatch; the gate's `provider`
       fixture runs Spark once per selected image (`compatibility/ossie-compliance` › The gate runs on Spark);
       verify `pytest tests/integration/test_integration_ossie_gate.py --co` with `SLAYER_GATE_ENGINES=spark` lists
       both versions, and one with `SLAYER_SPARK_IMAGE` set
-- [ ] 2.5 Align the existing tests of design.md decision 9, file by file; run the unit tests that read `TIER1` /
+- [x] 2.5 Align the existing tests of design.md decision 9, file by file; run the unit tests that read `TIER1` /
       `TIER1_DIALECTS` and verify the only failures left are those tasks 1.x, 3.x and 4.x fix; a failing file
       outside decision 9's list goes to the user before it is touched
-- [ ] 2.6 Compliance-page and workflow-shape expectations (`tests/test_dev2220_compliance_page.py`: thirteen
+- [x] 2.6 Compliance-page and workflow-shape expectations (`tests/test_dev2220_compliance_page.py`: thirteen
       databases, a Spark column; `tests/test_ossie_compliance_workflow.py`: one Spark job per version, each
       failing rather than skipping); verify both fail until tasks 4.1 and 4.2
 

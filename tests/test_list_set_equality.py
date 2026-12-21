@@ -986,7 +986,7 @@ DISPLAYED = ("group", "distinct", "group-expression", "partition", "join-back", 
 #: Each dialect's canonicalisation, as it appears in the emitted SQL (upper-cased).
 CANONICAL = {"duckdb": "LIST_DISTINCT(", "postgres": "UNNEST(", "snowflake": "ARRAY_DISTINCT(",
              "clickhouse": "ARRAYDISTINCT(", "trino": "ARRAY_DISTINCT(", "presto": "ARRAY_DISTINCT(",
-             "bigquery": "UNNEST("}
+             "bigquery": "UNNEST(", "spark": "ARRAY_DISTINCT("}
 
 
 class TestEmission:
