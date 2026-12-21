@@ -70,7 +70,10 @@ from slayer.core.vocabulary import deprecated_spelling, renamed_arguments
 from slayer.core.field_expression import portable_text
 from slayer.core.ossie_validity import distinct_source_agg
 from slayer.core.source_measures import catalog_measure
-from slayer.core.keys import display_token, KeyPath, FieldTypeFn, AttachedKey, aggregate_frame, split_top_level_and, unanchored_leaves, unframed_aggregate, without_condition, present_rows, substitute_value_keys, anchor_token, compose_frame, framed_aggregate, interior_unanchored, filters_rows, input_masked, is_ranked, source_anchor_path, DATE_ADD_COUNT_ARG, DATE_OPERAND_ARGS, DIGITS_SCALARS, MIRRORED_TIME_POINT_OP, SCALAR_FUNCTIONS, cast_type_parts, check_scalar_arity, type_date_values, AggregateKey, AggregateSource, ArithmeticKey, ArrayLiteralKey, CastKey, FieldKey, FieldSqlKey, Grain, InKey, LiteralKey, ScalarCallKey, SqlFragmentKey, StarKey, TimePointCmpKey, TimePointOp, TimeTruncKey, TransformKey, VALUE_KEY_TYPES, ValueKey, boolean_valued, field_leaf, field_path, is_attached_source, normalize_scalar, temporal_type, walk_value_keys, TEXT_RESULT_SCALARS, integer_text_valued, integer_valued, list_valued, numeric_valued, WindowFrameSpec, WindowKey, SPINE_TOKEN, value_type, SourceMeasureKey
+from slayer.core.keys import display_token, KeyPath, FieldTypeFn, AttachedKey, aggregate_frame, split_top_level_and, unanchored_leaves, unframed_aggregate, without_condition, present_rows, substitute_value_keys, anchor_token, compose_frame, framed_aggregate, interior_unanchored, filters_rows, input_masked, is_ranked, source_anchor_path, DATE_ADD_COUNT_ARG, DATE_OPERAND_ARGS, DIGITS_SCALARS, MIRRORED_TIME_POINT_OP, SCALAR_FUNCTIONS, cast_type_parts, check_scalar_arity, type_date_values, AggregateKey, AggregateSource, ArithmeticKey, ArrayLiteralKey, CastKey, FieldKey, FieldSqlKey, Grain, InKey, LiteralKey, ScalarCallKey, SqlFragmentKey, StarKey, TimePointCmpKey, TimePointOp, TimeTruncKey, TransformKey, VALUE_KEY_TYPES, ValueKey, boolean_valued, field_leaf, field_path, is_attached_source, normalize_scalar, temporal_type, walk_value_keys, TEXT_RESULT_SCALARS, integer_text_valued, integer_valued, list_valued, numeric_valued, WindowFrameSpec, WindowKey, SPINE_TOKEN, value_type, SourceMeasureKey, Phase, RelativeGrainKey, FillMemberKey
+from slayer.engine.relative_grains import (
+    check_relative_value, check_window_partition, misplaced_fill_error, misplaced_relative_error,
+)
 from slayer.core.relationship_walker import (
     canonical_token,
     observe_read,
@@ -127,7 +130,9 @@ from slayer.core.syntax import (
     wildcard_ref,
     map_partition_keys,
     AggCall,
+    FillKey,
     Filtered,
+    RelativeGrain,
     ArrayLit,
     Arith,
     BoolOp,
@@ -343,6 +348,18 @@ def bind_dataset_expression(
     return bind_expr(
         parse_expr(expression), scope=DatasetScope(population=dataset), bundle=bundle,
     ).value_key
+
+
+def check_relative_keys_bind(dataset: SlayerDataset, *, datasets: Sequence[SlayerDataset], dialect: str) -> None:
+    """Every key of a relative ``partition_by=`` in ``dataset``'s metrics binds against it (fail at save time)."""
+    bundle = ResolvedSourceBundle(dialect=dialect, population=dataset, referenced_datasets=list(datasets))
+    scope = DatasetScope(population=dataset)
+    for metric in dataset.metrics:
+        text = portable_text(metric.expression)
+        for node in walk_parsed(parse_expr(text) if text is not None else ()):
+            if isinstance(node, RelativeGrain):
+                _bind_partition_keys(node, scope=scope.grain_scope, bundle=_grain_bundle(scope=scope, bundle=bundle),
+                                     metric_ctx=_root_metric_ctx())
 
 
 def bind_time_dimension(
@@ -648,6 +665,10 @@ def _bind(
     if isinstance(parsed, Filtered):
         return _bind_filtered_term(parsed, scope=scope, bundle=bundle, in_filter=in_filter, names=names,
                                    metric_ctx=metric_ctx)
+    if isinstance(parsed, RelativeGrain):
+        raise misplaced_relative_error(parsed)
+    if isinstance(parsed, FillKey):
+        raise misplaced_fill_error(parsed)
     raise ValueError(
         f"Unsupported ParsedExpr node: {type(parsed).__name__}"
     )
@@ -687,10 +708,16 @@ def _bind_window(
         )
     function, args, condition = _window_function(parsed.function, sub=sub, scope=scope, bundle=bundle)
     frame = parsed.frame
+    partition = tuple(
+        RelativeGrainKey(op=p.op, keys=tuple(sub(k) for k in p.keys)) if isinstance(p, RelativeGrain) else sub(p)
+        for p in parsed.partition)
+    order = tuple(sub(item.value) for item in parsed.order)
+    row_level = all(c.phase is Phase.ROW for c in (*args, *partition, *order))
+    check_window_partition(parsed.partition, row_level=row_level)
     key = WindowKey(
         function=function, args=args, filter=condition,
-        partition=tuple(sub(p) for p in parsed.partition),
-        order=tuple(sub(item.value) for item in parsed.order),
+        partition=partition,
+        order=order,
         descending=tuple(item.descending for item in parsed.order),
         nulls_first=tuple(item.nulls == "first" for item in parsed.order),
         frame=None if frame is None else WindowFrameSpec(unit=frame.unit, start=frame.start, end=frame.end),
@@ -1940,11 +1967,31 @@ def _bind_partition_keys(
     metric_ctx: MetricResolutionCtx,
 ) -> Grain:
     """Bind a ``partition_by`` value (aggregation or rank-family transform) to its ``Grain``; a dataset key
-    (``D.*``) stands for its primary-key fields."""
-    elements = value if isinstance(value, tuple) else (value,)
-    pks = [pk for elem in elements
-           for pk in _partition_key(elem, scope=scope, bundle=bundle, names=names, metric_ctx=metric_ctx)]
-    return Grain.of(pk for pk in pks if not _constant(pk))
+    (``D.*``) stands for its primary-key fields, a relative value for its unresolved ``RelativeGrainKey``."""
+    check_relative_value(value)
+    def bound(elements: Tuple[Any, ...]) -> List[ValueKey]:
+        pks = [pk for elem in elements
+               for pk in _partition_member(elem, scope=scope, bundle=bundle, names=names, metric_ctx=metric_ctx)]
+        return [pk for pk in pks if not _constant(pk)]
+
+    if isinstance(value, RelativeGrain):
+        return Grain.of([RelativeGrainKey(op=value.op, keys=tuple(bound(value.keys)))])
+    return Grain.of(bound(value if isinstance(value, tuple) else (value,)))
+
+
+def _partition_member(
+    elem: ParsedExpr, *, scope: DatasetScope, bundle: ResolvedSourceBundle, names: Optional[QueryNames],
+    metric_ctx: MetricResolutionCtx,
+) -> List[ValueKey]:
+    """One written partition member bound: a filled member ``fill(k, V)`` with its fill set, else its keys."""
+    if not isinstance(elem, FillKey):
+        return _partition_key(elem, scope=scope, bundle=bundle, names=names, metric_ctx=metric_ctx)
+    members = _partition_key(elem.key, scope=scope, bundle=bundle, names=names, metric_ctx=metric_ctx)
+    if len(members) != 1:
+        raise misplaced_fill_error(elem)
+    values = _bind(parsed=elem.values, scope=scope, bundle=bundle, in_filter=False, metric_ctx=metric_ctx,
+                   names=names)
+    return [FillMemberKey(member=members[0], values=values)]
 
 
 def _partition_key(

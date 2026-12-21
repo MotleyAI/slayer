@@ -237,7 +237,7 @@ from slayer.engine.stage_ordering import (
     localize_stages, set_stand_ins, stage_identities, topologically_order_stages, with_sets,
 )
 from slayer.engine.statement_reads import StatementReads, statement_reads, time_of_day_construct
-from slayer.engine.binding import collect_bind_records
+from slayer.engine.binding import check_relative_keys_bind, collect_bind_records
 from slayer.engine.elaborate_env import check_result_names_case, check_stage_flatten_collision, saved_date_only_notices
 from slayer.engine.concept_queries import read_dataset, rewritten
 from slayer.engine.extensions import with_own_extension
@@ -4324,6 +4324,8 @@ class SlayerQueryEngine:
         loaded = await self._preload_relationship_targets(dataset, failures=failures)
         ds = await self.storage.get_datasource(dataset.data_source) if dataset.data_source else None
         dataset, resolved = await self._resolved_for_save(dataset, datasource=ds, loaded=loaded)
+        check_relative_keys_bind(resolved, datasets=[d for d in loaded.values() if d is not None],
+                                 dialect=dialect_for_ds_type(ds.type if ds else None).sqlglot_name)
         notices.extend(saved_date_only_notices(dataset, datasets_by_name=loaded))
         _validate_relationship_keys(dataset=resolved, loaded=loaded)
         check_placeholders(mode_a_texts(dataset), dialect=dialect_for_ds_type(ds.type if ds else None))
