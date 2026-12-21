@@ -1352,7 +1352,8 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             changes.append(f"updated {label}")
         return None
 
-    VALID_REMOVE_KEYS = {"fields", "metrics", "aggregations", "relationships", "relationship_edges", "enforced_keys"}
+    VALID_REMOVE_KEYS = {"fields", "metrics", "aggregations", "relationships", "relationship_edges", "enforced_keys",
+                         "enforced_not_null"}
 
     @tool(title="Edit dataset", hints=writes_db)
     async def edit_dataset(
@@ -1389,11 +1390,12 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         fields: Annotated[list[dict[str, Any]] | None, Field(
             description=(
                 'Fields to upsert by name; only the given keys change. {"name", "datatype", "element_type", "expression", '
-                '"description", "hidden", "allowed_aggregations", "filter", '
+                '"description", "hidden", "allowed_aggregations", "filter", "not_null", '
                 '"label", "granularity", "group_labels", "default_aggregation", "default_time_granularity", '
                 '"ai_context", "dimension"}; null clears a key; dimension is {is_time}, whether the field is a time '
                 'dimension (unset follows the datatype); '
                 'default_aggregation and default_time_granularity are suggestions that never change a result; '
+                'not_null: true declares the field never NULL, so a unique key over it determines the dataset; '
                 'datatype String, Integer, Decimal, Float, Boolean, Date, Time, DateTime, '
                 'DateTimeTz, Opaque, or Array with element_type (one of the others); set '
                 "granularity only for a field truly bucketed at that grain (null clears it)."
@@ -1433,7 +1435,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
                 'Entities to delete before the upserts: {"fields": [...], "metrics": [...], '
                 '"aggregations": [...], "relationships": [target dataset or edge name, ...], '
                 '"relationship_edges": [{"to", "name", "from_columns", "to_columns"}, ...], '
-                '"enforced_keys": [[field, ...], ...]}.'
+                '"enforced_keys": [[field, ...], ...], "enforced_not_null": [field, ...]}.'
             ),
         )] = None,
         meta: Annotated[dict[str, Any] | None, Field(
@@ -1508,6 +1510,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
                 return _refusal(f"moving dataset '{dataset.name}'", exc)
             dataset.data_source = new_data_source
             dataset.enforced_keys = []
+            dataset.enforced_not_null = []
             changes.append(
                 f"moved data_source from '{original_data_source}' to '{new_data_source}'"
             )
@@ -1601,6 +1604,11 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
                 dataset.enforced_keys = [k for k in dataset.enforced_keys if sorted(k) not in dropped_enforced]
                 changes.append(f"removed enforced keys {dropped_enforced}")
                 dataset_level_change = True
+            dropped_not_null = [n for n in remove.get("enforced_not_null", []) if isinstance(n, str)]
+            if dropped_not_null:
+                dataset.enforced_not_null = [n for n in dataset.enforced_not_null if n not in dropped_not_null]
+                changes.append(f"removed enforced_not_null entries {dropped_not_null}")
+                dataset_level_change = True
             if removed_fields:  # after every removal: a check of the result sees none still pending
                 dataset.assign(**keys_without(dataset, removed=removed_fields),
                                enforced_keys=[k for k in dataset.enforced_keys if not set(k) & removed_fields])
@@ -1688,6 +1696,11 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
                 dataset.filters.remove(f)
                 changes.append(f"removed filter '{f}'")
                 dataset_level_change = True
+
+        unheld = dataset.unheld_not_null
+        if unheld:
+            dataset.enforced_not_null = [n for n in dataset.enforced_not_null if n not in unheld]
+            changes.append(f"dropped enforced_not_null entries {unheld}: no unique key holds them")
 
         if not changes:
             return f"No changes specified for dataset '{dataset_name}'."

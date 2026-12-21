@@ -58,6 +58,11 @@ key is reported as `enforced_key:<fields>` and removed on apply (`remove.enforce
 on a database that enforces none. Only the enforcement record goes; the declared key, the relationships and their
 `trusted` flags stay as they are. A field whose column is gone takes every key it is a member of with it, the whole key, reported beside the field (`primary_key:<fields>`, `unique_key:<fields>`).
 
+An `enforced_not_null` entry whose live column allows NULL, is gone, or is no longer a unique-key member once a
+vanished field's keys drop is reported as `enforced_not_null:<field>` and removed on apply (`remove.enforced_not_null`).
+A column whose nullability the catalog does not state is no evidence: its entry is kept. A field's `not_null` is never
+reported or changed.
+
 ## Cascade rules
 
 A drop on `M.X` cascades through:

@@ -618,7 +618,45 @@ class ComputedDimensionError(QueryTypeError):
     """A malformed computed (expression) dimension."""
 
 
-class AssociationError(QueryTypeError):
+class NonCellKey(BaseModel):
+    """A unique key a grain covers that is not a cell key: ``unproven`` are its members without non-null evidence."""
+
+    dataset: str
+    members: List[str]
+    unproven: List[str]
+
+
+def non_cell_keys_text(keys: Sequence[NonCellKey]) -> str:
+    """Why the grain covering ``keys`` does not pin their datasets, and how to give it the evidence; ``""`` for none."""
+    if not keys:
+        return ""
+    named = "; ".join(f"{k.dataset} unique key [{', '.join(k.members)}] (no non-null evidence for "
+                      f"{', '.join(k.unproven)})" for k in keys)
+    return (f"the grain covers a unique key that is not a cell key, so a NULL member's cell can hold several rows: "
+            f"{named}. Declare not_null on those fields, or re-ingest to record the database's NOT NULL")
+
+
+class _NonCellKeyRefusal(QueryTypeError):
+    """A refusal naming the unique keys its grain covers that are not cell keys (``non_cell_keys``)."""
+
+    def __init__(
+        self,
+        *,
+        summary: str,
+        location: str | None = None,
+        scope: str | None = None,
+        suggestion: str | None = None,
+        extras: List[Tuple[str, str]] | None = None,
+        non_cell_keys: Sequence[NonCellKey] = (),
+    ) -> None:
+        self.non_cell_keys = list(non_cell_keys)
+        explained = non_cell_keys_text(self.non_cell_keys)
+        if explained:
+            suggestion = f"{suggestion} Or: {explained}." if suggestion else f"{explained}."
+        super().__init__(summary=summary, location=location, scope=scope, suggestion=suggestion, extras=extras)
+
+
+class AssociationError(_NonCellKeyRefusal):
     """Distinct-entity association that cannot be applied, or that ``to_many_handling: "error"`` forbids."""
 
 
@@ -626,7 +664,7 @@ class ParameterGrainError(QueryTypeError):
     """An aggregation parameter not determined by its operand grain."""
 
 
-class ReaggregationError(QueryTypeError):
+class ReaggregationError(_NonCellKeyRefusal):
     """A re-aggregation the outer aggregation cannot express."""
 
 
@@ -960,6 +998,16 @@ class EnforcedKeyError(SlayerError):
         self.dataset = dataset
         self.key = list(key)
         super().__init__(f"Dataset {dataset!r}: enforced key {list(key)} {reason}.")
+
+
+class EnforcedNotNullError(SlayerError):
+    """A dataset's ``enforced_not_null`` entry that names no unique-key member's base column, is named twice, or sits
+    on a source other than a table."""
+
+    def __init__(self, *, dataset: str, field: str, reason: str) -> None:
+        self.dataset = dataset
+        self.field = field
+        super().__init__(f"Dataset {dataset!r}: enforced_not_null entry {field!r} {reason}.")
 
 
 class DuplicateMetricNameError(NameCollisionError):

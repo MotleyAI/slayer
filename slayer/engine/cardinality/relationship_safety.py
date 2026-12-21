@@ -11,7 +11,7 @@ from typing import Callable, Dict, Iterable, Iterator, List, Optional, Sequence,
 from pydantic import BaseModel
 
 from slayer.core.enums import RelationshipCardinality
-from slayer.core.errors import AmbiguousRelationshipPathError, UnresolvableDimensionRelationshipError
+from slayer.core.errors import AmbiguousRelationshipPathError, NonCellKey, UnresolvableDimensionRelationshipError
 from slayer.core.granularity import nests_into
 from slayer.core.relationship_search import HopFilter, routes
 from slayer.core.relationship_walker import (
@@ -1072,9 +1072,39 @@ def _grain_leaves(*, grain: Grain, at: KeyPath) -> set:
 
 
 def _entity_seeded(*, grain: Grain, dataset: SlayerDataset, at: KeyPath) -> bool:
-    """The grain pins ``dataset`` at ``at`` iff its leaves there cover a unique key set."""
+    """The grain pins ``dataset`` at ``at`` iff its leaves there cover a cell key (Axiom 5)."""
     here = _grain_leaves(grain=grain, at=at)
-    return any(ks and set(ks) <= here for ks in dataset.key_sets)
+    return any(ks and set(ks) <= here for ks in dataset.cell_keys)
+
+
+def grain_non_cell_keys(
+    *, grain: Grain, host_dataset: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
+) -> List[NonCellKey]:
+    """The unique keys ``grain`` covers at a dataset it pins by no cell key: each with its members lacking non-null
+    evidence."""
+    out: List[NonCellKey] = []
+    for at in dict.fromkeys(key_host_path(g) for g in grain if _grain_leaf_name(g) is not None):
+        dataset = _dataset_at(path=at, host_dataset=host_dataset, datasets_by_name=datasets_by_name)
+        if dataset is None or _entity_seeded(grain=grain, dataset=dataset, at=at):
+            continue
+        here = _grain_leaves(grain=grain, at=at)
+        out.extend(
+            NonCellKey(dataset=dataset.name, members=list(k),
+                       unproven=[n for n in k if not dataset.has_non_null_evidence(n)])
+            for k in dataset.unique_keys if k and set(k) <= here)
+    return out
+
+
+def _dataset_at(
+    *, path: KeyPath, host_dataset: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
+) -> Optional[SlayerDataset]:
+    if not path:
+        return host_dataset
+    try:
+        chain = follow(root=host_dataset, path=path, datasets_by_name=datasets_by_name)
+    except AmbiguousRelationshipPathError:
+        return None
+    return datasets_by_name.get(chain[-1].to) if chain else None
 
 
 def _hop_pins(

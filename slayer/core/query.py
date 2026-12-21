@@ -1978,6 +1978,19 @@ class SlayerQuery(QueryInput):
     def date_variables(self) -> dict[tuple[tuple[str, ...], str, str, bool], tuple[str, ...]]:
         return self._date_variables
 
+    # Runtime-only: per dataset, the row filters this query reads it under (a concept query's direct reads).
+    _row_filters: dict[str, tuple[str, ...]] = PrivateAttr(default_factory=dict)
+
+    @property
+    def row_filters(self) -> dict[str, tuple[str, ...]]:
+        return self._row_filters
+
+    def with_row_filters(self, filters: Mapping[str, Sequence[str]]) -> "SlayerQuery":
+        """A copy reading each dataset of ``filters`` under its row filters, beside its own."""
+        out = self.model_copy()
+        out._row_filters = {**self._row_filters, **{k: tuple(v) for k, v in filters.items() if v}}
+        return out
+
     variables: dict[str, Any] | None = Field(
         default=None,
         description=(

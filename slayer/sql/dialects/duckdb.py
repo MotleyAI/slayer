@@ -62,6 +62,7 @@ from slayer.sql.dialects.reflection import (
     best_effort,
     call,
     clean_comment,
+    catalog_nullable,
     col,
     column_from_type_string,
     eq_literal,
@@ -408,7 +409,7 @@ class DuckdbDialect(SqlDialect):
         table: str, schema: str | None, catalog: str | None,
     ) -> list[ReflectedColumn]:
         query = (
-            exp.select(col("column_name"), col("data_type"), col("comment"))
+            exp.select(col("column_name"), col("data_type"), col("comment"), col("is_nullable"))
             .from_(table_function("duckdb_columns"))
             .where(all_of(_scope(table=table, schema=schema, catalog=catalog)))
             .order_by(col("column_index"))
@@ -417,8 +418,9 @@ class DuckdbDialect(SqlDialect):
             column_from_type_string(
                 name=name, data_type=dtype, comment=comment, overrides=_TYPE_NAME_OVERRIDES,
                 zoned_types=self.zoned_timestamp_db_types, json_types=self.json_db_types,
+                nullable=catalog_nullable(nullable),
             )
-            for name, dtype, comment in fetch(connection, query, dialect=self.sqlglot_name)
+            for name, dtype, comment, nullable in fetch(connection, query, dialect=self.sqlglot_name)
         ]
 
     def describe_cursor_column(self, description_row: Sequence[Any]) -> ResultColumnType | None:

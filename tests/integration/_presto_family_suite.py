@@ -1940,7 +1940,7 @@ class SubMillisecondRefusalChecks:
 # Reflected nullability (spec: models/fk-ingestion; the memory connector holds no unique key)
 # ---------------------------------------------------------------------------
 @contextlib.contextmanager
-def non_null_schema(server: Server, *, not_null: bool = True) -> Iterator[DatasourceConfig]:
+def non_null_schema(server: Server, *, not_null: bool = True) -> Generator[DatasourceConfig]:
     """A schema holding ``nn_people``, ``email`` NOT NULL unless ``not_null`` is false."""
     email = "email VARCHAR NOT NULL" if not_null else "email VARCHAR"
     with seeded_schema(server, [f"CREATE TABLE nn_people (id INTEGER, {email}, phone VARCHAR)"]) as schema:

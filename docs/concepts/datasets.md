@@ -29,6 +29,7 @@ A query then asks for `sum(orders.revenue)` (aggregate the `revenue` field), `or
 | `source_kind` | string | No | What kind of object a table `source` names: `table`, `view`, or `materialized_view`. Set by auto-ingestion; `null` means unknown |
 | `primary_key` | list[str] | No | The fields identifying each row, in order; a composite key lists several. `[]`: none. See [Keys](#keys) |
 | `unique_keys` | list[list[str]] | No | Further field sets unique on each row, each of one field or several |
+| `enforced_not_null` | list[str] | No | Unique-key members whose columns the database enforces as `NOT NULL`. Set by ingestion; see [Keys](#keys) |
 | `ai_context` | string or object | No | Ossie's context for AI agents (`instructions`, `synonyms`, `examples`); also on fields, metrics and relationships |
 | `nonportable_extensions` | list | No | Other vendors' `{vendor_name, data}` entries, kept as written; also on fields, metrics and relationships |
 | `data_source` | string | Yes | Datasource name |
@@ -92,8 +93,8 @@ fields:
 ```
 
 Every key, composite or not, counts wherever a key does: a relationship onto fields covering a key reaches one row; a
-grain covering a key determines the dataset's other fields; an export writes the cardinality the keys prove, and an
-ontology's identifiers are checked against them. Part of a composite key proves nothing. A dataset's rows are told apart
+grain covering a [cell key](#cell-keys) determines the dataset's other fields; an export writes the cardinality the keys
+prove, and an ontology's identifiers are checked against them. Part of a composite key proves nothing. A dataset's rows are told apart
 by its primary key, and a dataset with unique keys only by a per-query row number, since a unique key may hold NULLs.
 The field of a one-field primary key is an identifier, restricted to counting, `min` / `max`, `collect` and
 `array_agg`; members of a composite key, and fields that are only a unique key, are ordinary fields.
@@ -104,6 +105,24 @@ another key is kept, with a `restated_key` warning. Removing a member field drop
 each dropped key among its changes, and schema drift reports it beside the vanished field. Ingestion declares a table's
 primary key and each unconditional `UNIQUE` constraint, of one column or several; re-ingestion adds a missing key and
 never removes one.
+
+### Cell keys
+
+SQL lets a `UNIQUE` column hold several NULLs, so the cell where a unique-key member is NULL can hold several rows. A
+grain therefore determines a dataset only through a **cell key**, a key no cell holds two rows of: the primary key, a
+key unique by construction (a query-backed dataset's grouped dimensions, a keyless dataset's row number), or a unique
+key whose members all have **non-null evidence**:
+
+- the field declares `not_null: true`, or
+- the dataset lists it in `enforced_not_null`, which ingestion fills with each unique-key member whose column the
+  database enforces as `NOT NULL` (never a primary-key member), and schema drift clears when the column allows NULL.
+
+A grain covering only a unique key without that evidence associates, and `to_many_handling: "error"` refuses it; the
+`associated` warning and the refusal name the key (`non_cell_keys`: its dataset, members and the members without
+evidence). Relationships onto a unique key stay to-one either way, since a join never matches NULL. A dataset ingested
+before this release gains its `enforced_not_null` on re-ingestion. `not_null` has no other effect, and drift and
+re-ingestion never change it: on data holding NULL in a field declaring it, or in a primary-key column (which SQLite
+permits outside an `INTEGER PRIMARY KEY`), the result is undefined.
 
 ## Fields
 
@@ -123,6 +142,7 @@ A field is the unit of structure on the dataset. The same field entry can serve 
 | `datatype` | string | No | `String` | One of the [data types](#data-types), matched by exact case. A semantic-model field that declares none has an [unknown type](semantic-models.md#fields-without-a-datatype), read from the live column at query time |
 | `element_type` | string | With `Array` on a table-backed dataset | `Opaque` on an `sql`-mode dataset's `Array` | A list's element type (any data type but `Array`; `Opaque` for nested lists and records, which support only NULL tests and `count`); rejected on any other type |
 | `db_type` | string | No | — | The raw database type, recorded by ingestion where `datatype` loses information: `Opaque`, exact `NUMERIC` / `DECIMAL`, JSON, zoned timestamps and lists |
+| `not_null` | bool | No | `false` | The field holds no NULL: non-null evidence for the [cell keys](#cell-keys) it is a member of. Never set by ingestion or drift |
 | `hidden` | bool | No | `false` | Left out of listings (inspect, search, `datasets_summary`, REST, GraphQL, the SQL catalog); still queryable and referable. Not access control. Stored as `extended_metadata.hidden` |
 | `group_labels` | list[str] | No | — | UI groups, such as folders. Stored in `extended_metadata` |
 | `default_aggregation` | string | No | — | The aggregation to suggest: `sum`, `avg`, `min`, `max`, `count`, `count_distinct`, `median`, `stddev`, `variance` or `none`. Never restricts or applies one |

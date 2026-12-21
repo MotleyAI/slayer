@@ -648,6 +648,21 @@ def _learning_entry(memory: Memory, *, wanted: list[str]) -> dict[str, Any]:
     return entry
 
 
+_NON_NULL_TEXT = {"declared": "non-null, declared", "enforced": "non-null, enforced by the database"}
+
+
+def _non_null_text(dataset: SlayerDataset, field: DatasetField) -> str | None:
+    evidence = _non_null_evidence(dataset, field)
+    return None if evidence is None else _NON_NULL_TEXT[evidence]
+
+
+def _non_null_evidence(dataset: SlayerDataset, field: DatasetField) -> str | None:
+    """``declared`` (``not_null``), ``enforced`` (``enforced_not_null``), or ``None``: the field's non-null evidence."""
+    if field.not_null:
+        return "declared"
+    return "enforced" if field.name in dataset.enforced_not_null else None
+
+
 async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + cache-miss + dual markdown/json render is intentionally a single linear pass
     *,
     dataset: SlayerDataset,
@@ -772,6 +787,7 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
                 "label": c.label,
                 "hints": _presentation_text(c),
                 "time_role": time_role_text(c),
+                "non_null": _non_null_text(dataset, c),
                 "description": _truncate_description(c.description, descriptions_max_chars),
                 "ai_context": _ai_cell(c.ai_context),
                 "meta": _format_meta(c.meta),
@@ -780,7 +796,8 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
         col_columns = [
             "name", "datatype", "sql", "allowed_aggregations",
             "filter", *(["time_zone"] if any(c.time_zone for c in visible_fields) else []),
-            "label", *(["hints"] if any(r["hints"] for r in col_rows) else []), "time_role", "description",
+            "label", *(["hints"] if any(r["hints"] for r in col_rows) else []), "time_role",
+            *(["non_null"] if any(r["non_null"] for r in col_rows) else []), "description",
             "ai_context", "meta", "sampled",
         ]
         if not show_sql:
@@ -1042,6 +1059,7 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
                     "label": c.label,
                     **_presentation(c),
                     **_dimension_payload(c),
+                    **({"non_null": evidence} if (evidence := _non_null_evidence(dataset, c)) else {}),
                     "description": _truncate_description(
                         c.description, descriptions_max_chars,
                     ),

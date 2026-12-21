@@ -113,6 +113,7 @@ class IntrospectedColumn(BaseModel):
     db_type: str | None = None
     comment: str | None = None
     quoted: bool = False  # SQLAlchemy's ``quoted_name`` flag on ``name``
+    nullable: bool | None = None  # ``None``: the catalog did not state it
 
 
 _NUMERIC_TYPES = NUMERIC_DATATYPES
@@ -296,7 +297,7 @@ def _introspected_field(col: ReflectedColumn, *, name: str, primary_key: bool) -
     return IntrospectedColumn(
         name=name, type=col.narrowed_type, element_type=col.element_type, primary_key=primary_key,
         is_float=col.is_float,
-        db_type=col.db_type, comment=col.comment, quoted=col.quoted,
+        db_type=col.db_type, comment=col.comment, quoted=col.quoted, nullable=col.nullable,
     )
 
 
@@ -565,6 +566,7 @@ def _fields_to_dataset(
 
     primary, unique, keys = _ingested_keys(fields, field_of=field_of, unique_keys=unique_keys,
                                            primary_key=primary_key)
+    not_null = {field_of[c.name] for c in fields if c.nullable is False}
     return SlayerDataset(
         name=name,
         source=ossie_source(sql_table, dialect=dialect) if sql_table is not None else None,
@@ -573,6 +575,7 @@ def _fields_to_dataset(
         primary_key=primary,
         unique_keys=unique,
         enforced_keys=keys if enforces_keys else [],
+        enforced_not_null=list(dict.fromkeys(n for k in unique for n in k if n in not_null and n not in primary)),
         relationships=relationships or [],
         source_kind=source_kind,
         hidden=hidden,
@@ -1524,7 +1527,10 @@ def _additive_merge_existing(
     )
     enforced_keys = _merged_enforced_keys(persisted=persisted, fresh=fresh, merged_fields=merged_fields,
                                           declared=[*([primary_key] if primary_key else []), *unique_keys])
+    enforced_not_null = _merged_enforced_not_null(persisted=persisted, fresh=fresh, merged_fields=merged_fields,
+                                                  primary_key=primary_key, unique_keys=unique_keys)
     metadata_changed = (relationships_metadata_changed or enforced_keys != persisted.enforced_keys
+                        or enforced_not_null != persisted.enforced_not_null
                         or (primary_key, unique_keys) != (persisted.primary_key, persisted.unique_keys))
 
     kind_changed = (
@@ -1545,7 +1551,8 @@ def _additive_merge_existing(
         return AdditiveMergeResult(merged=persisted)
 
     update: dict[str, Any] = {"fields": merged_fields, "relationships": merged_relationships,
-                              "enforced_keys": enforced_keys, "primary_key": primary_key, "unique_keys": unique_keys}
+                              "enforced_keys": enforced_keys, "enforced_not_null": enforced_not_null,
+                              "primary_key": primary_key, "unique_keys": unique_keys}
     if kind_changed:
         update["source_kind"] = fresh.source_kind
     if dataset_described:
@@ -1594,6 +1601,23 @@ def _merged_enforced_keys(
         names = sorted(m for m in mapped if m is not None)
         if names in declared and all(sorted(k) != names for k in out):
             out.append(names)
+    return out
+
+
+def _merged_enforced_not_null(
+    *, persisted: SlayerDataset, fresh: SlayerDataset, merged_fields: list[DatasetField], primary_key: list[str],
+    unique_keys: list[list[str]],
+) -> list[str]:
+    """``persisted``'s enforced non-null entries plus each fresh one naming a merged unique-key member outside the
+    primary key; none removed."""
+    by_spelling = {c.physical_name: c.name for c in merged_fields if c.is_base}
+    fresh_names = {c.name: by_spelling.get(_spelling(c)) for c in fresh.fields}
+    members = {n for k in unique_keys for n in k} - set(primary_key)
+    out = list(persisted.enforced_not_null)
+    for name in fresh.enforced_not_null:
+        mapped = fresh_names.get(name)
+        if mapped is not None and mapped in members and mapped not in out:
+            out.append(mapped)
     return out
 
 

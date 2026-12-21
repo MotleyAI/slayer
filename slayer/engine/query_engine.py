@@ -40,6 +40,7 @@ from slayer.core.enums import (
 from slayer.core.ossie_conformance import parse_conformance, parse_result_binding
 from slayer.core.errors import (
     DatasetKeyError,
+    NonCellKey,
     MeasureCatalogError,
     UnevaluableEntityError,
     QueryBackedMetricError,
@@ -885,6 +886,7 @@ def _collect_associated_warnings(
 ) -> List[AssociatedWarningPayload]:
     """One associated payload per ``(stage location, metric label)``; dimensions unioned."""
     dims_by_key: "dict[tuple[str, str], list[str]]" = {}
+    keys_by_key: "dict[tuple[str, str], list[NonCellKey]]" = {}
     if labels is None:
         labels = _stage_labels(stages=stages, displays=displays)
     for planned, location in zip(planned_list, labels):
@@ -896,8 +898,11 @@ def _collect_associated_warnings(
             for dim in attach.associated_dimensions:
                 if dim not in dims:
                     dims.append(dim)
+            keys = keys_by_key.setdefault((location, metric), [])
+            keys.extend(k for k in attach.associated_non_cell_keys if k not in keys)
     return [
-        AssociatedWarningPayload(metric=metric, location=location, dimensions=dims)
+        AssociatedWarningPayload(metric=metric, location=location, dimensions=dims,
+                                 non_cell_keys=keys_by_key[(location, metric)])
         for (location, metric), dims in dims_by_key.items()
     ]
 
@@ -3586,9 +3591,10 @@ class SlayerQueryEngine:
         remove_filters: Optional[List[str]] = None,
         remove_relationship_edges: Optional[List[RelationshipEdgeRef]] = None,
         remove_enforced_keys: Optional[List[List[str]]] = None,
+        remove_enforced_not_null: Optional[List[str]] = None,
     ) -> SlayerDataset:
         """Apply surgical removals (by name; relationships by edge reference or exact ref; filters verbatim; enforced
-        key sets) to a persisted dataset."""
+        key sets and non-null entries) to a persisted dataset."""
         existing = await self.storage.get_dataset(dataset_name, data_source=data_source)
         if existing is None:
             raise ValueError(
@@ -3620,6 +3626,10 @@ class SlayerQueryEngine:
         keys_to_remove = [sorted(k) for k in remove_enforced_keys or []]
         kept_names = {c.name for c in new_fields}
         new_enforced = [k for k in existing.enforced_keys if sorted(k) not in keys_to_remove and set(k) <= kept_names]
+        new_keys = keys_without(existing, removed=cols_to_remove)
+        held = {n for k in new_keys["unique_keys"] for n in k}
+        new_not_null = [n for n in existing.enforced_not_null
+                        if n not in (remove_enforced_not_null or []) and n in held]
 
         updated = existing.model_copy(
             update={
@@ -3629,7 +3639,8 @@ class SlayerQueryEngine:
                 "relationships": new_relationships,
                 "filters": new_filters,
                 "enforced_keys": new_enforced,
-                **keys_without(existing, removed=cols_to_remove),
+                "enforced_not_null": new_not_null,
+                **new_keys,
             }
         )
         SlayerDataset.model_validate(updated.model_dump())
@@ -3712,6 +3723,7 @@ class SlayerQueryEngine:
                         remove_filters=list(entry.remove_filters),
                         remove_relationship_edges=list(entry.remove.relationship_edges),
                         remove_enforced_keys=list(entry.remove.enforced_keys),
+                        remove_enforced_not_null=list(entry.remove.enforced_not_null),
                     )
                 else:
                     raise ValueError(f"Unknown delete tool: {entry.tool!r}")

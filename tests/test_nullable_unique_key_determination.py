@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 
 from slayer.api.server import create_app
 from slayer.core.enums import DataType
-from slayer.core.errors import AssociationError
+from slayer.core.errors import ReaggregationError
 from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
 from slayer.core.warnings import AssociatedWarningPayload
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
@@ -87,7 +87,7 @@ async def test_a_nullable_unique_field_does_not_determine(dialect: str) -> None:
     body = query(population="contacts", dimensions=BY_EMAIL, metrics={"n": EMAIL_CELLS})
     async with _nullable(dialect, datasets=[contacts(unique_keys=[EMAIL]), awards()]) as engine:
         resp = await engine.execute(body)
-        with pytest.raises(AssociationError, match="city") as refused:
+        with pytest.raises(ReaggregationError, match="city") as refused:
             await engine.execute({**body, "to_many_handling": "error"})
     assert by(resp, *BY_EMAIL, value="n") == {("ann@x", "Paris"): 1, ("bob@x", "Rome"): 1, (None, "Oslo"): 2,
                                               (None, "Bern"): 2}
@@ -117,7 +117,7 @@ async def test_a_composite_unique_key_with_a_null_member_does_not_determine(dial
     body = query(population="contacts", dimensions=BY_NAME, metrics={"n": NAME_CELLS})
     async with _nullable(dialect, datasets=[contacts(unique_keys=[["first_name", "last_name"]])]) as engine:
         resp = await engine.execute(body)
-        with pytest.raises(AssociationError, match="city") as refused:
+        with pytest.raises(ReaggregationError, match="city") as refused:
             await engine.execute({**body, "to_many_handling": "error"})
     rows = by(resp, *BY_NAME, value="n")
     assert (rows[("Kim", None, "Oslo")], rows[("Kim", None, "Bern")]) == (2, 2)
@@ -154,7 +154,7 @@ async def test_undeclared_members_of_the_same_key_do_not_determine(dialect: str)
     """The same data and query without evidence: the grain covers a unique key that is not a cell key."""
     body = query(population="people", dimensions=PERSON, metrics={"n": PERSON_CELLS}, to_many_handling="error")
     async with keys_engine(dialect, datasets=people_datasets(on=FULL)) as engine:
-        with pytest.raises(AssociationError, match="city"):
+        with pytest.raises(ReaggregationError, match="city"):
             await engine.execute(body)
 
 
@@ -202,7 +202,7 @@ async def test_an_edit_sets_the_declaration(dialect: str) -> None:
     """Spec: models/dataset-keys › An edit sets the declaration."""
     body = query(population="people", dimensions=PERSON, metrics={"n": PERSON_CELLS}, to_many_handling="error")
     async with keys_engine(dialect, datasets=people_datasets(on=FULL, not_null=["first_name"])) as engine:
-        with pytest.raises(AssociationError):
+        with pytest.raises(ReaggregationError):
             await engine.execute(body)
         reply = await mcp_text(engine.storage, "edit_dataset", dataset_name="people", data_source=DS,
                                fields=[{"name": "last_name", "not_null": True}])
@@ -258,15 +258,20 @@ async def test_enforced_non_null_members_determine(dialect: str, tmp_path: Path)
     assert by(resp, "people.email", value="p") == {"ann@x": 30.0, "bob@x": 40.0, "cy@x": None}
 
 
+SHOP_CELLS = query(population="people", dimensions=["people.email", "people.city"], to_many_handling="error",
+                   metrics={"n": "sum(count(people.*, partition_by=[people.email]))"})
+
+
 async def test_an_ingested_nullable_unique_key_does_not_determine(dialect: str, tmp_path: Path) -> None:
     """The same tables with ``email`` nullable record no evidence: the grain does not determine ``people``."""
     async with ingested_shop(dialect, tmp_path, email_not_null=False) as eng:
         people = await eng.storage.get_dataset("people", data_source=SHOP)
-        with pytest.raises(AssociationError, match="city"):
-            await eng.execute(SHOP_BODY, data_source=SHOP)
+        with pytest.raises(ReaggregationError, match="city") as refused:
+            await eng.execute(SHOP_CELLS, data_source=SHOP)
     assert people is not None
     assert people.unique_keys == [EMAIL]
     assert getattr(people, "enforced_not_null", None) == []
+    assert _non_cell_keys(refused.value) == [_key(dataset="people", members=EMAIL, unproven=EMAIL)]
 
 
 # --------------------------------------------------------------------------- #

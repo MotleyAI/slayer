@@ -48,7 +48,7 @@ async def test_a_direct_read_drops_null_identifiers(tmp_path: Path, backend: str
     assert "RUNWAYS" in sql
     assert "DISTINCT" not in sql
     assert "GROUP BY" not in sql
-    assert "IS NOT NULL" in sql
+    assert "AIRPORT_CODE IS NULL" in sql.replace('"', "")
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -58,7 +58,7 @@ async def test_a_field_with_non_null_evidence_is_not_tested(tmp_path: Path, back
         await declare_not_null(engine, "designator", "airport_code")
         sql = normalized((await run(engine, COUNT, dry_run=True)).sql)
     assert "RUNWAYS" in sql
-    assert "IS NOT NULL" not in sql
+    assert "IS NULL" not in sql
     assert "DISTINCT" not in sql
 
 
@@ -68,8 +68,8 @@ async def test_only_the_field_without_evidence_is_tested(tmp_path: Path, backend
         await declare_not_null(engine, "designator")
         assert await rows_of(engine, COUNT) == [(2,)]
         sql = normalized((await run(engine, COUNT, dry_run=True)).sql)
-    assert sql.count("IS NOT NULL") == 1, sql
-    assert "AIRPORT_CODE IS NOT NULL" in sql.replace('"', ""), sql
+    assert sql.count("IS NULL") == 1, sql
+    assert "NOT RUNWAY.AIRPORT_CODE IS NULL" in sql.replace('"', ""), sql
 
 
 async def test_a_nullable_unique_key_still_agrees_as_an_identifier(tmp_path: Path) -> None:

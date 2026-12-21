@@ -17,7 +17,7 @@ import duckdb
 import pytest
 from pytest_postgresql import factories
 
-from slayer.core.errors import AssociationError, SlayerError
+from slayer.core.errors import ReaggregationError, SlayerError
 from slayer.core.models import DatasourceConfig, SlayerDataset
 from slayer.database import engine_factory
 from slayer.cube.models import CubeCube, CubeDimension, CubeProject
@@ -130,7 +130,7 @@ class TestIngestion:
             async with shop(tmp_path, ds) as eng:
                 await ingest(eng, ds)
                 people_ds = await stored(eng)
-                with pytest.raises(AssociationError, match="city"):
+                with pytest.raises(ReaggregationError, match="city"):
                     await eng.execute(NAME_CELLS, data_source=SHOP)
         assert [sorted(k) for k in people_ds.unique_keys] == [["first_name", "last_name"]]
         assert people_ds.enforced_not_null == ["first_name"]
@@ -307,16 +307,18 @@ class TestSaveValidation:
     @pytest.mark.parametrize("entry", ["city", "id"], ids=["no-key-member", "primary-key-member"])
     async def test_an_entry_naming_no_unique_key_member_is_refused(self, entry: str) -> None:
         """Scenario: An entry naming no unique-key member is refused."""
+        recorded = contacts(enforced_not_null=[entry])
         async with contacts_engine() as eng:
             with pytest.raises(Exception, match=entry) as refused:  # noqa: PT011 — typed below
-                await eng.storage.save_dataset(contacts(enforced_not_null=[entry]))
+                await eng.storage.save_dataset(recorded)
             assert await eng.storage.get_dataset("contacts", data_source="test") is None
         assert _typed(refused.value), refused.value
 
     async def test_an_entry_named_twice_is_refused(self) -> None:
+        twice = contacts(enforced_not_null=["email", "email"])
         async with contacts_engine() as eng:
             with pytest.raises(Exception, match="email") as refused:  # noqa: PT011 — typed below
-                await eng.storage.save_dataset(contacts(enforced_not_null=["email", "email"]))
+                await eng.storage.save_dataset(twice)
         assert _typed(refused.value), refused.value
 
     async def test_an_entry_on_a_computed_field_is_refused(self) -> None:
@@ -425,13 +427,15 @@ async def test_dropping_a_key_drops_its_members_enforced_non_null_entries() -> N
     assert saved.unique_keys == [["email"]]
     assert saved.enforced_not_null == ["email"]
     changes = " ".join(reply["changes"])
-    assert "first_name" in changes and "last_name" in changes, reply
+    assert "first_name" in changes, reply
+    assert "last_name" in changes, reply
     assert any("enforced_not_null" in c and "first_name" in c for c in reply["changes"]), reply
 
 
 async def test_drift_dropping_a_key_drops_its_members_entries() -> None:
     """A member's column gone from the live table: drift drops the key and its members' entries."""
-    live_without_last_name = {"people": ("id INTEGER, first_name VARCHAR, email VARCHAR", [(1, "Ann", "ann@x")])}
+    live_without_last_name = {"people": ("id INTEGER, first_name VARCHAR, email VARCHAR NOT NULL",
+                                         [(1, "Ann", "ann@x")])}
     async with seeded_exec_engine(dialect="duckdb", seed=lambda p: seed_tables(p, live_without_last_name),
                                   datasets=[]) as (eng, _):
         await eng.storage.save_dataset(named_people(), _validate=False)

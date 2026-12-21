@@ -13,7 +13,7 @@ from typing import (
 from pydantic import BaseModel, InstanceOf, ConfigDict, Field, field_validator, model_validator
 
 from slayer.core.enums import DataType, TypeKind
-from slayer.core.errors import MaterialisationStageError
+from slayer.core.errors import MaterialisationStageError, NonCellKey
 from slayer.core.format import NumberFormat
 from slayer.core.granularity import Granularity
 from slayer.core.keys import (
@@ -539,6 +539,8 @@ class RegroupAttachPlan(BaseModel):
     # are not additive across (empty for an explicit ``partition_by=`` grain).
     associated_metric: Optional[str] = None
     associated_dimensions: List[str] = Field(default_factory=list)
+    # The unique keys the association's grain covers that are not cell keys.
+    associated_non_cell_keys: List[NonCellKey] = Field(default_factory=list)
     # A producer over an unrelated dataset (its product-hop spelling), the population it
     # meets, and the public metrics reading it.
     unrelated_dataset: Optional[str] = None

@@ -122,8 +122,9 @@ def test_an_unset_declaration_reads_false() -> None:
 
 
 def test_not_null_must_be_a_boolean() -> None:
+    data = body(fields=[{"name": "id"}, {"name": "email", "not_null": "sometimes"}])
     with pytest.raises(ValueError, match="not_null"):
-        SlayerDataset.model_validate(body(fields=[{"name": "id"}, {"name": "email", "not_null": "sometimes"}]))
+        SlayerDataset.model_validate(data)
 
 
 # --------------------------------------------------------------------------- #
@@ -154,7 +155,7 @@ def _evidenced() -> SlayerDataset:
 
 
 def _line_of(markdown: str, field: str) -> str:
-    [line] = [ln for ln in markdown.splitlines() if f"`{field}`" in ln and ln.lstrip().startswith(("|", "-"))]
+    [line] = [ln for ln in markdown.splitlines() if ln.startswith(f"| {field} |")]
     return line
 
 
@@ -168,8 +169,10 @@ async def test_inspect_shows_the_evidence(tmp_path: Path) -> None:
         payload = json.loads(await render_dataset_inspection(dataset=dataset, storage=engine.storage, engine=None,
                                                              format="json"))
     email, phone, city = (_line_of(markdown, f) for f in ("email", "phone", "city"))
-    assert "non-null" in email and "declared" in email, email
-    assert "non-null" in phone and "enforced" in phone, phone
+    assert "non-null" in email, email
+    assert "declared" in email, email
+    assert "non-null" in phone, phone
+    assert "enforced" in phone, phone
     assert "non-null" not in city, city
     fields = {f["name"]: f for f in payload["fields"]}
     assert (fields["email"].get("non_null"), fields["phone"].get("non_null"), fields["city"].get("non_null")) == (

@@ -48,6 +48,7 @@ from slayer.core.errors import (
     PartitionKeyError,
     PartitionKeyWithoutPrimaryKeyError,
     PositionTypingError,
+    NonCellKey,
     ReaggregationError,
     ScalarOperandTypeError,
     TimeAxisError,
@@ -2925,8 +2926,10 @@ def check_reaggregation_filter_determined(*, alias: str, field: Optional[str], g
 
 def check_reaggregation_dims_attributable(
     *, alias: str, policy: ModePolicy, unattributable_names: Sequence[str],
+    non_cell_keys: Sequence[NonCellKey] = (),
 ) -> None:
-    """Unattributable outer dims are a hard error under to_many_handling='error'; other modes resolve compiler-side."""
+    """Unattributable outer dims are a hard error under to_many_handling='error'; other modes resolve compiler-side.
+    ``non_cell_keys``: the unique keys the operand grain covers that are not cell keys."""
     if not policy.refuses or not unattributable_names:
         return
     names = ", ".join(unattributable_names)
@@ -2936,6 +2939,7 @@ def check_reaggregation_dims_attributable(
         location=f"metric {alias!r}",
         suggestion="Add them to the inner partition_by= so the operand is grained "
         "by them, or omit to_many_handling to associate them.",
+        non_cell_keys=non_cell_keys,
     )
 
 

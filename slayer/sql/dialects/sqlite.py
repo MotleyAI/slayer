@@ -975,7 +975,7 @@ class SqliteDialect(SqlDialect):
     ) -> list[ReflectedColumn]:
         """``pragma_table_xinfo``'s columns, hidden ones skipped, typed by SQLite's affinity rules."""
         rows = _pragma(
-            connection, "pragma_table_xinfo", table, schema or "main", columns=["name", "type", "hidden"],
+            connection, "pragma_table_xinfo", table, schema or "main", columns=["name", "type", "hidden", "notnull"],
             order_by=["cid"],
         )
         return [
@@ -985,8 +985,9 @@ class SqliteDialect(SqlDialect):
                     (_GENERATED_TYPE_WORDS.sub("", declared) if hidden else declared).upper().strip(),
                 ),
                 zoned_types=self.zoned_timestamp_db_types, json_types=self.json_db_types, sa_dialect=_SA_SQLITE,
+                nullable={0: True, 1: False}.get(notnull),
             )
-            for name, declared, hidden in rows
+            for name, declared, hidden, notnull in rows
             if hidden != 1
         ]
 

@@ -11,6 +11,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from slayer.core.errors import ConceptQueryError, ConceptQueryReason
+from slayer.core.names import spelled_name
 from slayer.core.query import SetQuery, SlayerQuery
 from slayer.core.written import Written, WrittenSpellings
 from slayer.core.syntax import (
@@ -136,6 +137,8 @@ class _Rewriter:
         self.copies: dict[tuple[str, int], Node] = {}
         #: The concept each dataset read directly holds the objects of.
         self.direct_owners: dict[str, str] = {}
+        #: Each dataset read directly: the NULL tests of its identifier fields without non-null evidence.
+        self.row_filters: dict[str, list[str]] = {}
         #: The spellings the entry being rewritten records, and the written form of the last reference walked.
         self.spelled = _Spelled()
         self.written: Any = None
@@ -211,7 +214,8 @@ class _Rewriter:
         return self.unioned(f"c_{concept}", stages, keys)
 
     def direct(self, mapped: ObjectMap) -> Node | None:
-        """``mapped``'s dataset itself, when its declared key proves the plain identifier fields unique."""
+        """``mapped``'s dataset itself, when its declared key proves the plain identifier fields unique; its rows are
+        read with each identifier field lacking non-null evidence non-NULL."""
         plain = mapped.plain_fields()
         dataset = self.view.dataset(plain[0]) if plain is not None else None
         if plain is None or dataset is None or any(not leaf.plain for leaf in mapped.leaves):
@@ -219,6 +223,9 @@ class _Rewriter:
         if not any(set(key) == set(plain[1]) for key in dataset.key_sets):
             return None
         self.datasets.add(dataset.name)
+        tests = self.row_filters.setdefault(dataset.name, [])
+        tests.extend(t for f in plain[1] if not dataset.has_non_null_evidence(f)
+                     and (t := f"{spelled_name(f)} IS NOT NULL") not in tests)
         return Node(name=dataset.name, keys=plain[1])
 
     def derived_concept(self, concept: str) -> Node:
@@ -650,18 +657,26 @@ def _rewritten(entries: Sequence[Entry], *, use: StoredUse, renamed: set[str]) -
     names = _Names(_taken(use, entries))
     executed = {e.name: names.fresh(e.name) if e.name in renamed else e.name for e in entries if e.name}
     rewriters: dict[str, _Rewriter] = {}
-    out: list[Entry] = []
+    out: list[tuple[Entry, _Rewriter | None]] = []
     for i, entry in enumerate(entries):
         if not isinstance(entry, SlayerQuery) or not entry.ontology:
-            out.append(_renamed(entry, executed) if renamed else entry)
+            out.append((_renamed(entry, executed) if renamed else entry, None))
             continue
         key = identifier_key(entry.ontology)
         if key not in rewriters:
             rewriters[key] = _rewriter(use, entry.ontology, names=names)
         scope = {e.name: executed[e.name] for j, e in enumerate(entries) if e.name and j != i}
-        out.append(rewriters[key].entry(entry, scope=scope, name=executed.get(entry.name or "")))
-    generated = [s for r in rewriters.values() for s in r.stages]
-    return [*generated, *out], {d.casefold() for r in rewriters.values() for d in r.datasets}
+        out.append((rewriters[key].entry(entry, scope=scope, name=executed.get(entry.name or "")), rewriters[key]))
+    generated = [(s, r) for r in rewriters.values() for s in r.stages]
+    return ([_row_filtered(e, rewriter=r) for e, r in [*generated, *out]],
+            {d.casefold() for r in rewriters.values() for d in r.datasets})
+
+
+def _row_filtered(entry: Entry, *, rewriter: _Rewriter | None) -> Entry:
+    """A rewritten query reading each dataset ``rewriter`` reads directly under its row filters."""
+    if rewriter is None or not rewriter.row_filters or not isinstance(entry, SlayerQuery):
+        return entry
+    return entry.with_row_filters(rewriter.row_filters)
 
 
 _ITEMS = (("dimensions", "field"), ("time_dimensions", "field"), ("metrics", "metric"))
