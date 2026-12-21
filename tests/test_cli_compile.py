@@ -37,7 +37,7 @@ ZONED = json.dumps({"population": "orders", "dimensions": ["date_trunc('month', 
 FISCAL = json.dumps({"population": "orders", "dimensions": ["date_trunc('fiscal_year', orders.placed_at)"],
                      "metrics": ["orders.order_count"]})
 GRANULARITIES = [{"name": "fiscal_year", "base": "year", "multiple": 1, "origin": "2020-04-01"}]
-NON_TIER1 = ("oracle", "redshift", "athena", "databricks")
+NON_TIER1 = ("redshift", "athena", "databricks")
 
 
 def _retail(*args: str, stdin: str = "") -> CliResult:
@@ -247,6 +247,16 @@ def test_connection_fields_are_not_read_offline(tmp_path: Path) -> None:
     assert sql_of(result) == sql_of(_scott("--dialect", "snowflake", "--sql", BY_DEPT))
     assert reaches.calls == []
     assert "s3cr3t" not in result.stdout + result.stderr
+
+
+def test_an_oracle_document_naming_a_sid_and_schema(tmp_path: Path) -> None:
+    doc = write_datasource(tmp_path, {"type": "oracle", "host": "nowhere", "username": "nobody", "password": "s3cr3t",
+                                      "sid": "MYSID", "schema_name": "MYSCHEMA"}, form="yaml")
+    with no_connection() as reaches:
+        result = _scott("--datasource", str(doc), "--sql", BY_DEPT)
+    assert sql_of(result) == sql_of(_scott("--dialect", "oracle", "--sql", BY_DEPT))
+    assert reaches.calls == []
+    assert [v for v in ("s3cr3t", "MYSID", "MYSCHEMA") if v in result.stdout + result.stderr] == []
 
 
 @pytest.mark.parametrize(("args", "code"), [(["--sql", BY_DEPT], 0), (["--sql", "SELECT nope FROM scott_model.emp"], 1)],

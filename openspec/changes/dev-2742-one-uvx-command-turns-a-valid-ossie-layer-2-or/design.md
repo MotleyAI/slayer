@@ -34,7 +34,7 @@ capability `cli/compile` under the cross-cutting `cli` group; no `index.yaml`, m
   and no socket opened, whatever the query reaches.
 
 **Non-Goals:**
-- Tier-2 targets (Oracle, Databricks, Athena, Redshift); each joins when it is marked Tier-1.
+- Tier-2 targets (Databricks, Athena, Redshift); each joins when it is marked Tier-1.
 - A server version flag; `--datasource … --connect` covers a known server.
 - Changing how a store dry-run treats a missing driver (DEV-2746).
 - Redefining how an unprobed field's unknown type behaves downstream: offline inherits the store dry-run's handling.
@@ -62,9 +62,9 @@ capability `cli/compile` under the cross-cutting `cli` group; no `index.yaml`, m
 
 ### Targets
 9. `--dialect` accepts Tier-1 types only, by every name and alias their datasources take. (user)
-10. Tier-1 is one production marker per datasource type (13 types since Spark's promotion, MotherDuck apart from DuckDB); the accepted
+10. Tier-1 is one production marker per datasource type (14 types since Spark's and Oracle's promotions, MotherDuck apart from DuckDB); the accepted
     vocabulary derives from it, and a unit test pins `tests/_ossie_gate.py`'s `TIER1` to it, so a promotion (Redshift
-    in DEV-2228, Oracle later) expands `compile` automatically. (user; per datasource type: codex)
+    in DEV-2228) expands `compile` automatically. (user; per datasource type: codex)
 11. `--datasource FILE` (exclusive with `--dialect`) supplies the type and the SQL-affecting settings (`time_zone`,
     `granularities`, …), read by the YAML store's datasource reader; `--connect` opts into the reads a store dry-run
     makes — exactly those, no more — and needs the type's driver extra. Chosen over a `--server-version` flag. (user)
@@ -95,7 +95,7 @@ capability `cli/compile` under the cross-cutting `cli` group; no `index.yaml`, m
     | Save-time reads while documents load | the same fallbacks, the scratch store read through the offline engine |
 
 15. The offline datasource is built by its dialect: the target's type and SQL settings, plus the placeholders that
-    type's own save check requires (Presto, MotherDuck, Spark); offline mode builds no URL, so no placeholder reaches a
+    type's own save check requires (Presto, MotherDuck, Spark, Oracle); offline mode builds no URL, so no placeholder reaches a
     driver, and a test asserts no placeholder appears in any compiled SQL, on every Tier-1 type. (default; dialect-owned
     construction: codex)
 16. Offline assumes an unknown server, as a dry run against an unreachable database does, rather than the newest

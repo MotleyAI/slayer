@@ -164,6 +164,6 @@ def test_every_query_case_compiles_as_its_store_dry_run(tmp_path: Path, stores: 
 
 
 def test_the_corpus_reaches_every_tier1_type() -> None:
-    assert len(TIER1_TYPES) == 13
+    assert len(TIER1_TYPES) == 14
     assert len(cases()) == 61
     assert len(query_cases()) == 62

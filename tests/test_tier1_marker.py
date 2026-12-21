@@ -26,7 +26,7 @@ def test_the_gate_runs_on_exactly_the_types_marked_tier1() -> None:
 
 def test_motherduck_is_its_own_tier1_type() -> None:
     marked = tier1_dialects()
-    assert len(marked) == 13
+    assert len(marked) == 14
     assert dialect_for_ds_type("motherduck") in marked
     assert dialect_for_ds_type("duckdb") in marked
     assert dialect_for_ds_type("motherduck") is not dialect_for_ds_type("duckdb")
@@ -37,9 +37,9 @@ def test_a_type_inheriting_a_tier1_dialect_is_not_marked_by_inheritance() -> Non
 
 
 def test_a_type_promoted_to_tier1_without_the_gate() -> None:
-    problems = tier1_problems([*tier1_dialects(), dialect_for_ds_type("oracle")], TIER1_TYPES)
+    problems = tier1_problems([*tier1_dialects(), dialect_for_ds_type("redshift")], TIER1_TYPES)
     assert len(problems) == 1
-    assert problems[0].startswith("oracle:")
+    assert problems[0].startswith("redshift:")
 
 
 def test_a_gate_database_not_marked_tier1() -> None:
