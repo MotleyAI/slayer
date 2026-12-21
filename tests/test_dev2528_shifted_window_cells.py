@@ -12,7 +12,7 @@ from pydantic import BaseModel
 from slayer.core.enums import DataType
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._dev2015_fixtures import (
-    BACKENDS, bucket_key, m, num, spine_datasets, spine_engine, spine_query, spine_tables, value,
+    BACKENDS, ORDERS_ROWS, bucket_key, m, num, spine_datasets, spine_engine, spine_query, spine_tables, value,
 )
 from tests._module_engines import MODULE_LOOP, checked
 
@@ -34,6 +34,14 @@ async def ts_spine(request: pytest.FixtureRequest) -> AsyncIterator[SlayerQueryE
     """The spine seed with the orders' time a TIMESTAMP column."""
     async with checked(spine_engine(request.param, tables=spine_tables(date_type="TIMESTAMP"),
                                     datasets=spine_datasets(date_type=DataType.DATETIME))) as eng:
+        yield eng
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module", params=BACKENDS)
+async def e_spine(request: pytest.FixtureRequest) -> AsyncIterator[SlayerQueryEngine]:
+    """The spine seed plus an E order on 2025-01-25, which no 60-day window of April or later holds."""
+    rows = [*ORDERS_ROWS, (len(ORDERS_ROWS) + 1, 3, "2025-01-25", 10.0)]
+    async with checked(spine_engine(request.param, tables=spine_tables(orders_rows=rows))) as eng:
         yield eng
 
 
@@ -158,3 +166,15 @@ async def test_under_a_shift_a_rank_over_a_windowed_outer_ranks_no_group_with_em
     r = await run(spine, {"v": "time_shift(rank(sum(count(orders.id), window='60d'), direction='asc'), -1)"},
                   "2025-05-01")
     assert r.cells == {(g, mo): (None,) for g in ("N", "S", "E") for mo in ("2025-05", "2025-06")}
+
+
+@MODULE_LOOP
+async def test_under_a_shift_a_rank_over_a_two_dataset_windowed_outer_ranks_the_groups_its_windows_reach(
+        e_spine: SlayerQueryEngine) -> None:
+    metrics = {"v": "time_shift(rank(sum(count(orders.id) + count(returns.id), window='60d'), direction='asc'), -1)"}
+    apr, may = await run(e_spine, metrics, APR), await run(e_spine, metrics, "2025-05-01")
+    assert may.cells == {
+        ("N", "2025-05"): (1.0,), ("N", "2025-06"): (4.0,), ("S", "2025-05"): (1.0,), ("S", "2025-06"): (1.0,),
+        ("E", "2025-05"): (None,), ("E", "2025-06"): (None,),
+    }
+    assert_agree(apr, may)

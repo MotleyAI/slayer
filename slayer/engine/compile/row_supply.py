@@ -256,7 +256,7 @@ class _Rule(BaseModel):
             return None
         if not read and not buckets:
             return []
-        witnesses = (_witness(c, shifts=shifts),) if buckets else ()
+        witnesses = (witness(c, shifts=shifts),) if buckets else ()
         return [SupplyBranch(cells=CellsSpec(home=home.name, keys=(*read, *buckets), path=path,
                                              witnesses=witnesses))]
 
@@ -323,7 +323,7 @@ def _read_on(branch: SupplyBranch, *, keys: Sequence[ValueKey], buckets: Sequenc
     return branch.model_copy(update={"extra": (*branch.extra, *(k for k in extra if k not in branch.extra))})
 
 
-def _witness(c: ValueKey, *, shifts: Tuple[TransformKey, ...]) -> ValueKey:
+def witness(c: ValueKey, *, shifts: Tuple[TransformKey, ...] = ()) -> ValueKey:
     """``count(*)`` over ``c``'s home with ``c``'s window, under its enclosing shifts (outermost first): positive where
     ``c`` has home rows in a bucket."""
     window = window_kwarg_of(c)
