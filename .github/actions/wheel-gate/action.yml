@@ -43,7 +43,7 @@ runs:
         UV_TOOL_BIN_DIR: ${{ runner.temp }}/wheel-gate/base-bin
       run: |
         wheel="$WHEEL"
-        uv tool install --no-config --python "$PYTHON_VERSION" "motley-slayer @ file://$wheel"
+        uv tool install --no-config --python "$PYTHON_VERSION" "motley-slayer @ file://$wheel"  # NOSONAR(S8541) — esprima ships no wheel; uvx builds it for users too
         echo "slayer=$UV_TOOL_BIN_DIR/slayer" >> "$GITHUB_OUTPUT"
 
     - name: Run the release gate

@@ -217,6 +217,9 @@ carve_outs:
   - {name: reflect_column_comments, file: slayer/database/conformance.py, reason: "physical database or result-set column"}
   - {name: reflect_columns, file: slayer/database/conformance.py, reason: "physical database or result-set column"}
   - {name: reflect_columns_not_found, file: slayer/database/conformance.py, reason: "physical database or result-set column"}
+  - {name: get_result_column_types, file: slayer/database/offline.py, reason: "physical database or result-set column"}
+  - {name: reflect_columns, file: slayer/database/offline.py, reason: "physical database or result-set column"}
+  - {name: describe_measure_relation, file: slayer/database/offline.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
   - {name: column, file: slayer/database/sqlite_introspect.py, reason: "physical database or result-set column"}
   - {name: probe_sqlite_integer_column, file: slayer/database/sqlite_introspect.py, reason: "physical database or result-set column"}
   - {name: _add_measure_source, file: slayer/dbt/converter.py, reason: "dbt's own word (foreign format)"}
@@ -835,6 +838,7 @@ carve_outs:
   - {name: _semantic_models_edit, file: slayer/cli.py, reason: "Ossie's semantic model (the document)"}
   - {name: semantic_models_create_parser, file: slayer/cli.py, reason: "Ossie's semantic model (the document)"}
   - {name: semantic_models_edit_parser, file: slayer/cli.py, reason: "Ossie's semantic model (the document)"}
+  - {name: _model_documents, file: slayer/cli.py, reason: "Ossie's semantic model (the document)"}
   - {name: _semantic_model_path, file: slayer/client/slayer_client.py, reason: "Ossie's semantic model (the document)"}
   - {name: create_semantic_model, file: slayer/client/slayer_client.py, reason: "Ossie's semantic model (the document)"}
   - {name: create_semantic_model_sync, file: slayer/client/slayer_client.py, reason: "Ossie's semantic model (the document)"}

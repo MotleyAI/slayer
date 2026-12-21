@@ -399,7 +399,8 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
         if read_only:
             _check_read_only_open(base_dir)
             self._opened_read_only = base_dir
-            self._embeddings_store = SidecarEmbeddingStore(db_path=embeddings_path, read_only=True)
+            self._embeddings_store = (SidecarEmbeddingStore(db_path=embeddings_path, read_only=True) if embeddings
+                                      else NoEmbeddingStore())
             return
         os.makedirs(self.datasources_dir, exist_ok=True)
         os.makedirs(self._memories_dir, exist_ok=True)

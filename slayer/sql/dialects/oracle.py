@@ -587,7 +587,8 @@ class OracleDialect(SqlDialect):
     ds_type_aliases: frozenset[str] = frozenset({"oracle"})
     tier1: ClassVar[bool] = True
     offline_placeholders: ClassVar[Mapping[str, str]] = {
-        "host": "offline", "username": "offline", "password": "offline", "service_name": "offline",  # NOSONAR(S2068) — offline placeholder, never sent
+        "host": "offline", "username": "offline", "service_name": "offline",
+        "password": "offline",  # NOSONAR(S2068) — offline placeholder, never sent
     }
     identifier_folding: ClassVar[IdentifierFolding] = "upper"
     unquoted_name: ClassVar[re.Pattern[str] | None] = _PLAIN_IDENTIFIER

@@ -16,7 +16,7 @@ Version = Annotated[str, Field(pattern=VERSION_PATTERN, max_length=64)]
 
 UsageKey = Literal[
     # CLI leaf commands
-    "cli:serve", "cli:flight-serve", "cli:pg-serve", "cli:mcp", "cli:query", "cli:ingest",
+    "cli:serve", "cli:flight-serve", "cli:pg-serve", "cli:mcp", "cli:query", "cli:compile", "cli:ingest",
     "cli:validate-datasets", "cli:recommend-population",
     "cli:import-dbt", "cli:import-cube", "cli:import-osi", "cli:export-osi", "cli:ossie-roundtrip",
     "cli:semantic-models.list", "cli:semantic-models.show", "cli:semantic-models.delete",

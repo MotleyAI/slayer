@@ -2374,11 +2374,15 @@ def _datasource_document(path: str) -> dict:
     return data
 
 
-async def _stored_datasource(data: dict, *, storage: YAMLStorage) -> DatasourceConfig:
-    """``data`` stored as the scratch store's datasource document, read back as a YAML store reads its datasources."""
+def _write_datasource_document(*, data: dict, storage: YAMLStorage) -> None:
     os.makedirs(storage.datasources_dir, exist_ok=True)
     with open(os.path.join(storage.datasources_dir, f"{_COMPILE_DATASOURCE}.yaml"), "w", encoding="utf-8") as fh:
         yaml.safe_dump({**data, "name": _COMPILE_DATASOURCE}, fh, sort_keys=False, allow_unicode=True)
+
+
+async def _stored_datasource(data: dict, *, storage: YAMLStorage) -> DatasourceConfig:
+    """``data`` stored as the scratch store's datasource document, read back as a YAML store reads its datasources."""
+    await asyncio.to_thread(_write_datasource_document, data=data, storage=storage)
     with deprecations_ignored():  # an older document is upgraded on read; there is no store to upgrade
         read = await storage.get_datasource(_COMPILE_DATASOURCE)
     if read is None:
@@ -2386,7 +2390,7 @@ async def _stored_datasource(data: dict, *, storage: YAMLStorage) -> DatasourceC
     return read
 
 
-async def _compile_store(args, *, storage: YAMLStorage, scratch: str, engine: SlayerQueryEngine) -> None:
+async def _compile_store(args: argparse.Namespace, *, storage: YAMLStorage, scratch: str, engine: SlayerQueryEngine) -> None:
     """The scratch store filled: the target's datasource, then every ``--model`` document under its own name."""
     if args.dialect is not None:
         await storage.save_datasource(offline_datasource(name=_COMPILE_DATASOURCE, ds_type=args.dialect))
@@ -2414,7 +2418,7 @@ async def _compile_store(args, *, storage: YAMLStorage, scratch: str, engine: Sl
             _fail(result.render_report())
 
 
-def _compile_query_args(args) -> argparse.Namespace:
+def _compile_query_args(args: argparse.Namespace) -> argparse.Namespace:
     """``slayer compile``'s query as ``slayer query --dry-run`` takes it."""
     return argparse.Namespace(
         query_json=None, json=args.json, sql=args.sql, parameters=args.parameters, data_source=None, refine=None,
@@ -2424,7 +2428,7 @@ def _compile_query_args(args) -> argparse.Namespace:
 
 
 @otel.request(surface="cli", token="compile")
-def _run_compile(args) -> None:
+def _run_compile(args: argparse.Namespace) -> None:
     """``slayer compile``: the documents in a scratch store, removed on exit, then ``slayer query``'s dry run on an
     offline engine (a connected one with ``--connect``); the configured storage is never opened."""
     variables = _parse_cli_variables(args)

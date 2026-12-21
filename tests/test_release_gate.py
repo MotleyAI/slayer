@@ -471,7 +471,7 @@ def test_the_base_leg_compiles_layer_2_and_layer_3_on_every_tier1_dialect(tmp_pa
         assert any("--sql" in c for c in on), ds_type
         assert any("--json" in c for c in on), ds_type
     assert not any("--connect" in c for c in calls)
-    corpus = REPO_ROOT / "tests" / "fixtures" / "ossie_corpus" / "compliance"
+    corpus = release_gate.CORPUS.resolve()
     for call in calls:
         models = [Path(call[i + 1]) for i, arg in enumerate(call) if arg == "--model"]
         assert models, call

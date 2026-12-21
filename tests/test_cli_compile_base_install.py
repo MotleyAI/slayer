@@ -54,8 +54,9 @@ class Hide:
 sys.meta_path[:] = [Hide(finder) for finder in sys.meta_path]
 from slayer.cli import main
 
-results = []
+import_attempts, results = list(attempts), []
 for run in spec["runs"]:
+    attempts.clear()
     sys.argv, sys.stdin = ["slayer", *run["argv"]], io.StringIO("")
     out, err, code = io.StringIO(), io.StringIO(), 0
     try:
@@ -66,8 +67,9 @@ for run in spec["runs"]:
     except Exception as exc:
         code = 1
         err.write(f"uncaught {type(exc).__name__}: {exc}")
-    results.append({"id": run["id"], "returncode": code, "stdout": out.getvalue(), "stderr": err.getvalue()})
-open(spec["out"], "w", encoding="utf-8").write(json.dumps({"results": results, "attempts": attempts}))
+    results.append({"id": run["id"], "returncode": code, "stdout": out.getvalue(), "stderr": err.getvalue(),
+                    "attempts": list(attempts)})
+open(spec["out"], "w", encoding="utf-8").write(json.dumps({"results": results, "import_attempts": import_attempts}))
 '''
 
 
@@ -76,6 +78,14 @@ class _Run(BaseModel):
     returncode: int
     stdout: str
     stderr: str
+    #: The blocked modules the run tried to import.
+    attempts: list[str]
+
+
+class _BaseInstall(BaseModel):
+    runs: dict[str, _Run]
+    #: The blocked modules importing the CLI tried to import.
+    import_attempts: list[str]
 
 
 def _canonical(name: str) -> str:
@@ -136,7 +146,7 @@ def _runs(tmp_path: Path) -> list[dict]:
 
 
 @pytest.fixture(scope="module")
-def base_install(tmp_path_factory: pytest.TempPathFactory) -> dict[str, _Run]:
+def base_install(tmp_path_factory: pytest.TempPathFactory) -> _BaseInstall:
     """Every run's result in one interpreter where no optional dependency imports."""
     tmp = tmp_path_factory.mktemp("base_install")
     blocked = optional_only_modules()
@@ -148,7 +158,8 @@ def base_install(tmp_path_factory: pytest.TempPathFactory) -> dict[str, _Run]:
                           text=True, timeout=600, check=False)
     assert done.returncode == 0, done.stdout + done.stderr
     payload = json.loads(out.read_text(encoding="utf-8"))
-    return {r["id"]: _Run.model_validate(r) for r in payload["results"]}
+    return _BaseInstall(runs={r["id"]: _Run.model_validate(r) for r in payload["results"]},
+                        import_attempts=payload["import_attempts"])
 
 
 def test_the_block_holds_every_driver() -> None:
@@ -161,17 +172,22 @@ def test_the_block_holds_every_driver() -> None:
 
 @pytest.mark.parametrize("kind", ["l2", "l3", "untyped"])
 @pytest.mark.parametrize("ds_type", TIER1_TYPES)
-def test_the_base_install_compiles_on_every_tier1_type(base_install: dict[str, _Run], ds_type: str,
-                                                       kind: str) -> None:
-    run = base_install[f"{kind}:{ds_type}"]
+def test_the_base_install_compiles_on_every_tier1_type(base_install: _BaseInstall, ds_type: str, kind: str) -> None:
+    run = base_install.runs[f"{kind}:{ds_type}"]
     assert run.returncode == 0, run.stderr
     assert "SELECT" in run.stdout.upper(), run.stderr
+    assert run.attempts == []
 
 
-def test_connect_without_its_driver_names_the_extra(base_install: dict[str, _Run]) -> None:
-    run = base_install["connect:snowflake"]
+def test_importing_the_cli_tries_no_driver(base_install: _BaseInstall) -> None:
+    assert [m for m in base_install.import_attempts if m.partition(".")[0] in DRIVERS] == []
+
+
+def test_connect_without_its_driver_names_the_extra(base_install: _BaseInstall) -> None:
+    run = base_install.runs["connect:snowflake"]
     assert run.returncode == 1, run.stderr
     lines = run.stderr.splitlines()
     assert len(lines) == 1, run.stderr
     assert lines[0].startswith("Error: MissingDriverError")
     assert "motley-slayer[snowflake]" in lines[0]
+    assert "snowflake" in {m.partition(".")[0] for m in run.attempts}

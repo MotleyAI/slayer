@@ -438,3 +438,10 @@ async def test_a_yaml_store_without_embeddings_opens_no_sidecar(tmp_path) -> Non
     assert await storage.delete_embeddings_for_canonical(canonical_id_prefix="memory:1") == 0
     await storage.replace_embeddings(rows=[_embed(canonical_id="memory:3")], delete=["memory:1"])
     assert not (tmp_path / "store" / "embeddings.db").exists()
+
+
+async def test_a_read_only_store_without_embeddings_reads_none(tmp_path) -> None:
+    base_dir = str(tmp_path / "store")
+    await YAMLStorage(base_dir=base_dir).save_embedding(_embed(canonical_id="memory:1"))
+    storage = YAMLStorage(base_dir=base_dir, read_only=True, embeddings=False)
+    assert await storage.list_embeddings(embedding_model_name="openai/test-embedding") == []

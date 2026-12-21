@@ -53,6 +53,12 @@ def test_a_documented_refusal_is_checked() -> None:
     assert "error line differs" in failure
 
 
+def test_an_unfinished_continuation_fails_the_check() -> None:
+    page = _page(f"slayer compile --model shop.ossie.yaml --dialect duckdb --json {QUERY} \\", "sql", "SELECT 1")
+    [failure] = page_failures("docs/x.md", page)
+    assert "its last line continues" in failure
+
+
 def test_a_command_with_no_output_block_fails_the_check() -> None:
     page = f'```yaml title="shop.ossie.yaml"\n{TYPED_SHOP_MODEL}```\n\n```bash\nslayer compile --model x\n```\n'
     [failure] = page_failures("docs/x.md", page)

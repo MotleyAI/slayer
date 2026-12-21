@@ -36,13 +36,13 @@ class OfflineClient:
     async def execute(self, sql: str) -> ExecutionResult:  # NOSONAR(S7503,S1172) — SqlClient protocol method
         _refuse("execute")
 
-    async def explain(  # NOSONAR(S7503,S1172) — SqlClient protocol method
-        self, statements: ExplainStatements,
+    async def explain(  # NOSONAR(S7503) — SqlClient protocol method
+        self, statements: ExplainStatements,  # NOSONAR(S1172) — SqlClient protocol method
     ) -> ExecutionResult:
         _refuse("explain")
 
-    async def get_result_column_types(  # NOSONAR(S7503,S1172) — SqlClient protocol method
-        self, sql: str,
+    async def get_result_column_types(  # NOSONAR(S7503) — SqlClient protocol method
+        self, sql: str,  # NOSONAR(S1172) — SqlClient protocol method
     ) -> dict[str, ResultColumnType]:
         _refuse("get_result_column_types")
 
@@ -64,33 +64,33 @@ class OfflineClient:
     async def name_equality(self) -> NameEquality:  # NOSONAR(S7503) — SqlClient protocol method
         _refuse("name_equality")
 
-    async def list_schema_objects(  # NOSONAR(S7503,S1172) — SqlClient protocol method
-        self, location: SchemaLocation | None,
+    async def list_schema_objects(  # NOSONAR(S7503) — SqlClient protocol method
+        self, location: SchemaLocation | None,  # NOSONAR(S1172) — SqlClient protocol method
     ) -> ObjectListing:
         _refuse("list_schema_objects")
 
-    async def reflect_columns(  # NOSONAR(S7503,S1172) — SqlClient protocol method
-        self, location: TableLocation,
+    async def reflect_columns(  # NOSONAR(S7503) — SqlClient protocol method
+        self, location: TableLocation,  # NOSONAR(S1172) — SqlClient protocol method
     ) -> list[ReflectedColumn]:
         _refuse("reflect_columns")
 
-    async def reflect_table_keys(  # NOSONAR(S7503,S1172) — SqlClient protocol method
-        self, location: TableLocation,
+    async def reflect_table_keys(  # NOSONAR(S7503) — SqlClient protocol method
+        self, location: TableLocation,  # NOSONAR(S1172) — SqlClient protocol method
     ) -> TableKeys:
         _refuse("reflect_table_keys")
 
-    async def table_comment(  # NOSONAR(S7503,S1172) — SqlClient protocol method
-        self, location: TableLocation,
+    async def table_comment(  # NOSONAR(S7503) — SqlClient protocol method
+        self, location: TableLocation,  # NOSONAR(S1172) — SqlClient protocol method
     ) -> str | None:
         _refuse("table_comment")
 
-    async def schema_description(  # NOSONAR(S7503,S1172) — SqlClient protocol method
-        self, schema: str | None, configured_schema: str | None,
+    async def schema_description(  # NOSONAR(S7503) — SqlClient protocol method
+        self, schema: str | None, configured_schema: str | None,  # NOSONAR(S1172) — SqlClient protocol method
     ) -> str | None:
         _refuse("schema_description")
 
-    async def describe_measure_relation(  # NOSONAR(S7503,S1172) — SqlClient protocol method
-        self, relation: MeasureRelation,
+    async def describe_measure_relation(  # NOSONAR(S7503) — SqlClient protocol method
+        self, relation: MeasureRelation,  # NOSONAR(S1172) — SqlClient protocol method
     ) -> list[MeasureRelationColumn]:
         _refuse("describe_measure_relation")
 

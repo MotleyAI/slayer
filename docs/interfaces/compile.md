@@ -134,8 +134,8 @@ ORDER BY
 
 ### A datasource document
 
-`--datasource` takes a datasource as you would store it. Its time zone and custom granularities change the SQL. Its
-connection details are never read, so the password below is never looked up:
+`--datasource` takes a datasource as you would store it. Its time zone and custom granularities change the SQL.
+Without `--connect`, its connection details are never read, so the password below is never looked up:
 
 ```yaml title="warehouse.yaml"
 type: snowflake
@@ -221,8 +221,8 @@ refused query prints one line on standard error and exits with status 1. A wrong
 
 ## Worth knowing
 
-- **Nothing is opened.** The command writes nothing to your storage, opens no network connection and reads no
-  credentials.
+- **Nothing is opened.** The command writes nothing to your storage. Without `--connect`, it opens no network
+  connection and reads no credentials.
 - **The server is unknown.** Where a database's SQL depends on its version, you get the SQL for an unknown version. A
   time of day on ClickHouse is refused for that reason. Use `--datasource` with `--connect` to compile for your server.
 - **A field without a `datatype` has an unknown type.** You get a warning naming each such field the query reads. A

@@ -70,11 +70,15 @@ def _logical_lines(fence: Fence) -> list[tuple[int, str]]:
         pending = (start, joined) if text.endswith("\\") else None
         if pending is None and joined:
             out.append((start, joined))
+    if pending is not None:
+        out.append((pending[0], f"{pending[1]} \\"))
     return out
 
 
 def _command(line: int, text: str) -> Command | str:
     """The command's ``slayer`` argv (and the file piped to it), or why the runner cannot run it."""
+    if text.endswith("\\"):
+        return f"cannot run {text!r}: its last line continues with \\"
     tokens = shlex.split(text, comments=True)
     stdin_file = None
     if tokens[:1] == ["cat"] and len(tokens) > 2 and tokens[2] == "|":
