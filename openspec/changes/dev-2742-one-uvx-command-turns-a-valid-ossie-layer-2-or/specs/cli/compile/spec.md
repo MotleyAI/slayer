@@ -42,7 +42,7 @@ arguments reading standard input, or with a flag of the other query form (`--res
 
 ### Requirement: compile's dialects are the Tier-1 datasource types
 `--dialect` SHALL accept every Tier-1 datasource type (SQLite, DuckDB, PostgreSQL, MySQL, MariaDB, ClickHouse, SQL
-Server, Trino, Presto, Snowflake, BigQuery and MotherDuck) by each name and alias its datasources take, and SHALL
+Server, Trino, Presto, Snowflake, BigQuery, MotherDuck and Spark) by each name and alias its datasources take, and SHALL
 refuse any other value naming the accepted types. The accepted set SHALL be the datasource types marked Tier-1, so a
 type promoted to Tier-1 is accepted with no change to the command.
 

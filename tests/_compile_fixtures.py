@@ -36,6 +36,7 @@ REFERENCE_DS = "reference"
 #: Connection fields each reference datasource needs to pass its type's save check.
 _PLACEHOLDERS: dict[str, dict[str, Any]] = {
     "presto": {"host": "h", "username": "u"},
+    "spark": {"host": "h", "username": "u"},
     "motherduck": {"region": "us-east-1", "password": "p", "database": "d"},
 }
 _DEFAULT_PLACEHOLDERS = {"host": "h", "database": "d"}

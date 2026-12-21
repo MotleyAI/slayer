@@ -37,7 +37,7 @@ ZONED = json.dumps({"population": "orders", "dimensions": ["date_trunc('month', 
 FISCAL = json.dumps({"population": "orders", "dimensions": ["date_trunc('fiscal_year', orders.placed_at)"],
                      "metrics": ["orders.order_count"]})
 GRANULARITIES = [{"name": "fiscal_year", "base": "year", "multiple": 1, "origin": "2020-04-01"}]
-NON_TIER1 = ("oracle", "redshift", "athena", "databricks", "spark")
+NON_TIER1 = ("oracle", "redshift", "athena", "databricks")
 
 
 def _retail(*args: str, stdin: str = "") -> CliResult:

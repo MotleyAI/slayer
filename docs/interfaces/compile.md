@@ -195,7 +195,7 @@ Give one target and one query. Only one option may read standard input.
 ### Databases
 
 `--dialect` takes `sqlite`, `duckdb`, `postgres` (or `postgresql`), `mysql`, `mariadb`, `clickhouse`, `mssql` (or
-`sqlserver`, `tsql`), `trino`, `presto`, `snowflake`, `bigquery` and `motherduck`. A `--datasource` document has one of
+`sqlserver`, `tsql`), `trino`, `presto`, `snowflake`, `bigquery`, `motherduck` and `spark`. A `--datasource` document has one of
 the same types.
 
 `--connect` needs the database's driver. Run it with the extra that installs it:
@@ -211,6 +211,7 @@ the same types.
 | Presto | `uvx --from 'motley-slayer[presto]' slayer compile …` |
 | Snowflake | `uvx --from 'motley-slayer[snowflake]' slayer compile …` |
 | BigQuery | `uvx --from 'motley-slayer[bigquery]' slayer compile …` |
+| Spark | `uvx --from 'motley-slayer[spark]' slayer compile …` |
 
 ### Output
 

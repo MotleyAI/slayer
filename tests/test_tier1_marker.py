@@ -26,7 +26,7 @@ def test_the_gate_runs_on_exactly_the_types_marked_tier1() -> None:
 
 def test_motherduck_is_its_own_tier1_type() -> None:
     marked = tier1_dialects()
-    assert len(marked) == 12
+    assert len(marked) == 13
     assert dialect_for_ds_type("motherduck") in marked
     assert dialect_for_ds_type("duckdb") in marked
     assert dialect_for_ds_type("motherduck") is not dialect_for_ds_type("duckdb")

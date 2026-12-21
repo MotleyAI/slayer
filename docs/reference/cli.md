@@ -444,7 +444,7 @@ uvx --from motley-slayer slayer compile --model retail.ossie.yaml --dialect duck
 | Option | Description |
 | --- | --- |
 | <span style="white-space: nowrap">`--model <FILE or ->`</span> | **Required.** An Ossie semantic-model document (YAML or JSON), or - for standard input, which may hold several YAML documents separated by `---` (repeatable). |
-| <span style="white-space: nowrap">`--dialect <TYPE>`</span> | The Tier-1 database to compile for, by its datasource type or an alias. One of `bigquery`, `clickhouse`, `duckdb`, `mariadb`, `motherduck`, `mssql`, `mysql`, `postgres`, `postgresql`, `presto`, `snowflake`, `sqlite`, `sqlserver`, `trino`, `tsql`. |
+| <span style="white-space: nowrap">`--dialect <TYPE>`</span> | The Tier-1 database to compile for, by its datasource type or an alias. One of `bigquery`, `clickhouse`, `duckdb`, `mariadb`, `motherduck`, `mssql`, `mysql`, `postgres`, `postgresql`, `presto`, `snowflake`, `spark`, `sqlite`, `sqlserver`, `trino`, `tsql`. |
 | <span style="white-space: nowrap">`--datasource <FILE>`</span> | A datasource document (YAML or JSON) of a Tier-1 type: its SQL settings apply. |
 | <span style="white-space: nowrap">`--json <QUERY or @file or ->`</span> | A JSON query (Ossie Layer 3 or native). |
 | <span style="white-space: nowrap">`--sql <STATEMENT or @file or ->`</span> | A SLayer SQL statement (Ossie Layer 2 or native). |
