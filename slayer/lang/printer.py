@@ -139,18 +139,13 @@ class _Printed:
         beside a window over aggregates, the aggregate ones, which a native filter applies after it), ``HAVING`` the
         others."""
         windowed = any(_window_over_aggregates(t) for t in map(_parsed, self.texts()) if t is not None)
-        where: List[str] = []
-        having: List[str] = []
-        qualify: List[str] = []
+        clauses: Dict[str, List[str]] = {"where": [], "having": [], "qualify": []}
         for text in self.filters:
             tree = _parsed(text)
-            nodes = list(walk_parsed(tree)) if tree is not None else []
-            grouped = tree is None or any(_aggregating(n) or isinstance(n, TransformCall) for n in nodes)
             wrapped = _is_bool(tree, "and") or (_is_bool(tree, "or") and len(self.filters) > 1)
-            held = qualify if any(isinstance(n, WindowCall) for n in nodes) or (grouped and windowed) else (
-                having if grouped else where)
-            held.append(f"({text})" if wrapped else text)
-        return tuple(_expr(" AND ".join(c)) if c else None for c in (where, having, qualify))  # type: ignore[return-value]
+            clauses[_clause(tree, windowed=windowed)].append(f"({text})" if wrapped else text)
+        where, having, qualify = (_expr(" AND ".join(c)) if c else None for c in clauses.values())
+        return where, having, qualify
 
     def group_by(self, *, native_names: bool) -> Optional[GroupBy]:
         keys = len(self.dimensions) + len(self.time_dimensions)
@@ -186,6 +181,16 @@ def _is_bool(tree: Any, op: str) -> bool:
 
 def _aggregating(node: Any) -> bool:
     return isinstance(node, (AggCall, AggOf)) or (isinstance(node, (Ref, DottedRef)) and node.evaluated)
+
+
+def _clause(tree: Any, *, windowed: bool) -> str:
+    """The clause a filter conjunct prints in: ``qualify`` when it reads a window, or an aggregate beside a window over
+    aggregates; else ``having`` when it aggregates, else ``where``."""
+    nodes = list(walk_parsed(tree)) if tree is not None else []
+    grouped = tree is None or any(_aggregating(n) or isinstance(n, TransformCall) for n in nodes)
+    if any(isinstance(n, WindowCall) for n in nodes) or (grouped and windowed):
+        return "qualify"
+    return "having" if grouped else "where"
 
 
 def _window_over_aggregates(tree: Any) -> bool:

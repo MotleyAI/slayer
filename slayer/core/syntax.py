@@ -4435,9 +4435,11 @@ def _canonical_agg_text(parsed: AggCall, *, style: _Style) -> str:
 
 
 def _per_key_text(key: PerKey, *, style: _Style) -> str:
-    fill = "" if not key.fill else " WITH FILL" + (f" FROM {_render(key.values, style=style)}"
-                                                  if key.values is not None else "")
-    return _render(key.key, style=style) + fill
+    text = _render(key.key, style=style)
+    if not key.fill:
+        return text
+    source = f" FROM {_render(key.values, style=style)}" if key.values is not None else ""
+    return f"{text} WITH FILL{source}"
 
 
 def _functional_suffix_text(raw: str, *, agg: str) -> str:
@@ -5821,6 +5823,13 @@ class _StatementParser:
         spans.append((begin, close))
         return (spans, negated, j + 1) if len(spans) > 1 else None
 
+    def refuse_empty_per(self, i: int, *, first: int, end: int) -> None:
+        """``PER ()`` at token ``i``: a syntax error at ``PER``."""
+        token = self.tokens[i]
+        if token.word() == "per" and i > first and self.ends_operand(i - 1) and i + 2 < end \
+                and self.tokens[i + 1].raw == "(" and self.tokens[i + 2].raw == ")":
+            raise _StatementSyntax("PER needs a key", token.start)
+
     def read_span(self, first: int, end: int) -> SqlExpr:
         """Tokens ``first`` to ``end`` as one expression; each subquery form in them read as a subquery node."""
         pieces: List[str] = []
@@ -5842,9 +5851,7 @@ class _StatementParser:
             token = self.tokens[i]
             gap = " " if i > first and token.start > self.tokens[i - 1].end else ""
             word = token.word()
-            if word == "per" and i > first and self.ends_operand(i - 1) and i + 2 < end \
-                    and self.tokens[i + 1].raw == "(" and self.tokens[i + 2].raw == ")":
-                raise _StatementSyntax("PER needs a key", token.start)
+            self.refuse_empty_per(i, first=first, end=end)
             row = self.row_in(i, end)
             if row is not None:
                 spans, negated, at = row
@@ -6049,14 +6056,7 @@ def _extend_entry_text(entry: ExtendMetric | ExtendRelationship) -> str:
 
 def _relation_text(source: Any) -> str:
     if isinstance(source, JoinedTable):
-        kind = {"cross": "CROSS JOIN", "inner": "JOIN"}.get(source.kind, f"{source.kind.upper()} JOIN")
-        kind = f"NATURAL {kind}" if source.natural else kind
-        on = f" ON {_expression_text(source.condition)}" if source.condition is not None else ""
-        if source.using:
-            on = f" USING ({', '.join(_name(n) for n in source.using)})"
-        right = _relation_text(source.right)
-        right = f"({right})" if isinstance(source.right, JoinedTable) else right
-        return f"{_relation_text(source.left)} {kind} {right}{on}"
+        return _join_text(source)
     alias = f" AS {_name(source.alias)}" if source.alias is not None else ""
     if isinstance(source, UnnestTable):
         ordinality = " WITH ORDINALITY" if source.ordinality else ""
@@ -6065,6 +6065,17 @@ def _relation_text(source: Any) -> str:
     if isinstance(source, DerivedTable):
         return f"({render_statement(source.query)}){alias}"
     return ".".join(_name(p) for p in source.parts) + alias
+
+
+def _join_text(source: JoinedTable) -> str:
+    kind = {"cross": "CROSS JOIN", "inner": "JOIN"}.get(source.kind, f"{source.kind.upper()} JOIN")
+    kind = f"NATURAL {kind}" if source.natural else kind
+    on = f" ON {_expression_text(source.condition)}" if source.condition is not None else ""
+    if source.using:
+        on = f" USING ({', '.join(_name(n) for n in source.using)})"
+    right = _relation_text(source.right)
+    right = f"({right})" if isinstance(source.right, JoinedTable) else right
+    return f"{_relation_text(source.left)} {kind} {right}{on}"
 
 
 def _body_text(body: Any) -> str:

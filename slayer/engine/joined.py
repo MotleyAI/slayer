@@ -27,6 +27,7 @@ from slayer.ir.planned import (
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.sql.naming import identity_token, joined_columns
 
+_AND = " AND "
 #: An operand's dataset by its name, ``None`` when no stored dataset or sibling stage has it.
 OperandLookup = Callable[[str], Optional[SlayerDataset]]
 
@@ -158,7 +159,7 @@ class _Builder:
 
 
 def _key_text(edge: OrientedRelationship, *, parent: str, alias: str) -> str:
-    return " AND ".join(f'"{parent}"."{s}" = "{alias}"."{t}"' for s, t in edge.column_pairs)
+    return _AND.join(f'"{parent}"."{s}" = "{alias}"."{t}"' for s, t in edge.column_pairs)
 
 
 def _token(step: RelationJoin, i: int) -> str:
@@ -175,22 +176,30 @@ def unnest_hops(step: RelationJoin, *, parent: SlayerDataset,
     universe = {**datasets_by_name, parent.name: parent}
     current, edges = parent, []
     for i, (token, quoted) in enumerate(path):
-        try:
-            edge = resolve_hop(current=current, token=token, datasets_by_name=universe, quoted=quoted)
-        except SlayerError as exc:
-            raise JoinedRelationError(name=step.unnest or step.name, detail=str(exc)) from exc
-        lateral = edge is not None and edge.lateral is not None and \
-            edge.cardinality is RelationshipCardinality.ONE_TO_MANY and i == len(path) - 1
-        if edge is None or edge.product is not None or not (lateral or (edge.lateral is None and edge.to in universe)):
-            raise JoinedRelationError(name=step.unnest or step.name, detail=(
-                f"`unnest` path {step.unnest!r} reaches neither a dataset by relationships nor a list field"))
+        edge = _unnest_edge(step, current=current, token=token, quoted=quoted, last=i == len(path) - 1,
+                            universe=universe)
         edges.append(edge)
-        if not lateral:
+        if edge.lateral is None:
             current = universe[edge.to]
     if edges[-1].lateral is None and step.column is not None:
         raise JoinedRelationError(name=step.name, detail=(
             f"`column` names a list's element column, and {step.unnest!r} reaches dataset {edges[-1].to!r}"))
     return edges
+
+
+def _unnest_edge(step: RelationJoin, *, current: SlayerDataset, token: str, quoted: bool, last: bool,
+                 universe: Dict[str, SlayerDataset]) -> OrientedRelationship:
+    """One hop of an ``unnest`` path from ``current``: a relationship to a dataset, or (the last) a list field."""
+    try:
+        edge = resolve_hop(current=current, token=token, datasets_by_name=universe, quoted=quoted)
+    except SlayerError as exc:
+        raise JoinedRelationError(name=step.unnest or step.name, detail=str(exc)) from exc
+    lateral = edge is not None and edge.lateral is not None and \
+        edge.cardinality is RelationshipCardinality.ONE_TO_MANY and last
+    if edge is None or edge.product is not None or not (lateral or (edge.lateral is None and edge.to in universe)):
+        raise JoinedRelationError(name=step.unnest or step.name, detail=(
+            f"`unnest` path {step.unnest!r} reaches neither a dataset by relationships nor a list field"))
+    return edge
 
 
 def check_unnest_operands(relation: JoinedRelation, *, datasets: Mapping[str, SlayerDataset],
@@ -268,7 +277,7 @@ def _equalities(step: RelationJoin, *, left: _Side, right: _Side,
         lhs, rhs = (_key(name, side=s, operands=operands, which=w) for s, w in ((left, "left"), (right, "right")))
         pairs.append(f"{lhs} = {rhs}")
         merged[name.casefold()] = merged_key(lhs, rhs, kind=step.type)
-    return " AND ".join(pairs) or None, merged
+    return _AND.join(pairs) or None, merged
 
 
 def _key(name: str, *, side: _Side, operands: Dict[str, SlayerDataset], which: str) -> str:
@@ -392,7 +401,7 @@ def _unnest_condition(step: RelationJoin, *,
     if not key:
         return step.type, step.on, {}
     kind: RelationJoinType = "inner" if step.type == "cross" else step.type
-    return kind, " AND ".join(f"({p})" for p in (key, step.on) if p), {}
+    return kind, _AND.join(f"({p})" for p in (key, step.on) if p), {}
 
 
 def _refuse_metrics(parsed: object, *, name: str, host: SlayerDataset) -> None:

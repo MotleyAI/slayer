@@ -1608,7 +1608,10 @@ class JoinedRelation(QueryInput):
         """Every operand's dataset or stage name, nested joins included, left to right; an ``unnest`` names none."""
         out = [self.dataset]
         for step in self.joins:
-            out.extend(step.relation.operands() if step.relation is not None else [step.dataset] if step.dataset else [])
+            if step.relation is not None:
+                out.extend(step.relation.operands())
+            elif step.dataset:
+                out.append(step.dataset)
         return out
 
     def named_operands(self) -> list[tuple[str, str]]:

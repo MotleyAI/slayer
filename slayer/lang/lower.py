@@ -49,6 +49,7 @@ _SLAYER_ONLY = "is read only under the slayer conformance"
 _ENTRY_LISTS = ("dimensions", "time_dimensions", "metrics")
 _WITH_OPTIONS = "WITH (…)"
 _MANY_TO_ONE = "many_to_one"
+_RELATIONSHIP_COLUMNS = "UNNEST of a relationship reads its dataset's columns; it names none"
 #: The columns ``DESCRIBE`` returns.
 DESCRIBE_COLUMNS = ("column_name", "data_type", "comment")
 
@@ -961,19 +962,27 @@ class _SelectLowering:
         await self.read_source()
         restated = restaged(self.query, is_column=self.is_column) if not self.native_names_setting() else None
         if restated is not None:
-            if self.outer is not None or self.keyed:
-                raise UnsupportedSlayerSqlError(construct=_QUALIFY if self.select.qualify else "OVER (…)",
-                                                reason="a window over a subquery's groups, or QUALIFY needing its rows "
-                                                       "first, in a subquery of an expression")
-            self.owner.rollback(mark)
-            return await self.owner.query(restated, scope=self.scope, top=self.top, outermost=self.outermost,
-                                          stage=self.stage_name)
+            return await self.restaged_lowering(restated, mark=mark)
         self.base = self.source.population
         self.native_names = await self.read_extras()
         if not self.plain_group():
             return await self.grouping_sets()
         if self.native_names:
             return await self.finish(self.native_query())
+        return await self.clauses_lowered()
+
+    async def restaged_lowering(self, restated: SqlQuery, *, mark: Tuple[Any, ...]) -> Lowered:
+        """The query restaged in SQL's clause order, in place of this one."""
+        if self.outer is not None or self.keyed:
+            raise UnsupportedSlayerSqlError(construct=_QUALIFY if self.select.qualify else "OVER (…)",
+                                            reason="a window over a subquery's groups, or QUALIFY needing its rows "
+                                                   "first, in a subquery of an expression")
+        self.owner.rollback(mark)
+        return await self.owner.query(restated, scope=self.scope, top=self.top, outermost=self.outermost,
+                                      stage=self.stage_name)
+
+    async def clauses_lowered(self) -> Lowered:
+        """The select list and every clause bound, lowered as an aggregated query or as rows."""
         await self.select_list()
         self.aliases = {i.alias: (i.native or i.key, i.kind == "aggregate") for i in self.items if i.alias is not None}
         where = await self.where()
@@ -981,10 +990,8 @@ class _SelectLowering:
         having = await self.having()
         qualify = await self.qualify()
         if self.null_safe:
-            alias = self.correlations[0][0].parts[0]
-            trees = [*(i.tree for i in self.items if i.tree is not None), *keys, *(having or [])]
-            self.tuples_read = any(isinstance(n, DottedRef) and n.parts[0] == alias for t in trees
-                                   for n in walk_parsed(t))
+            self.tuples_read = self.reads_tuples([*(i.tree for i in self.items if i.tree is not None), *keys,
+                                                  *(having or [])])
         self.settle_literals()
         aggregated = (grouped or having is not None or where[1]
                       or any(i.kind == "aggregate" for i in self.items))
@@ -1004,6 +1011,11 @@ class _SelectLowering:
             out = await self.rows(filters=filters)
         self.emit_guards()
         return out
+
+    def reads_tuples(self, trees: List[Any]) -> bool:
+        """Whether ``trees`` read the enclosing query's tuples joined in."""
+        alias = self.correlations[0][0].parts[0]
+        return any(isinstance(n, DottedRef) and n.parts[0] == alias for t in trees for n in walk_parsed(t))
 
     def plain_group(self) -> bool:
         """Whether ``GROUP BY`` is one grouping set, made a plain list of its keys; else it holds several."""
@@ -1310,40 +1322,12 @@ class _SelectLowering:
         words = text_words(self.query.model_dump_json())
         refused = unknown_column(parent, text_of(tree), reason=f"{construct} reads a list field or a relationship of a "
                                                               "relation")
-        if found.column is None and len(found.rest) > 1:
-            reached = await found.reached(self.owner, refused=refused)
-            if reached.target is not None and table.columns:
-                raise SlayerSqlRelationError(name=construct, candidates=[], reason="UNNEST of a relationship reads its "
-                                                                                  "dataset's columns; it names none")
-            if found.dataset is None:
-                raise refused
-            dataset, head, path = found.dataset, found.head, tuple(n.name for n in found.rest)
-        elif found.column is not None:
-            dataset, head, field = _list_parent(parent, found.column, tree=tree, construct=construct)
-            path = (field,)
         if found.column is not None or len(found.rest) > 1:
-            keys = [f.name for f in dataset.listed if f.primary_key]
-            if not keys:
-                raise UnsupportedSlayerSqlError(construct=construct, reason="a list of an enclosing row whose dataset "
-                                                                            "has no primary key, as a subquery's FROM")
-            own = mint("parent", taken=words)
-            operand = JoinedTable(kind="cross", left=TableName(parts=(SqlName(name=dataset.model), SqlName(
-                name=dataset.name)), alias=SqlName(name=own, quoted=True)), right=table.model_copy(update={"args": (
-                    SqlExpr(tree=DottedRef(parts=(own, *path), quoted_parts=(True,) * (len(path) + 1)),
-                            text=".".join((own, *path)), start=table.start),)}))
-            pairs = [((own, k), (*head, k)) for k in keys]
+            operand, pairs = await self.parent_rows(table, found=found, tree=tree, construct=construct,
+                                                    refused=refused, words=words)
         else:
-            reached = await found.reached(self.owner, refused=refused)
-            if reached.target is None:
-                raise refused
-            edge = reached.edges[0]
-            if table.columns:
-                raise SlayerSqlRelationError(name=construct, candidates=[], reason="UNNEST of a relationship reads its "
-                                                                                  "dataset's columns; it names none")
-            target = await self.owner.dataset((SqlName(name=edge.model), SqlName(name=edge.to)))
-            operand = TableName(parts=(SqlName(name=target.model), SqlName(name=target.name)), alias=table.alias)
-            head = tuple(n.name for n in reference_names(tree)[:-1])
-            pairs = [((table.alias.name, t), (*head, f)) for f, t in zip(edge.from_columns, edge.to_columns)]
+            operand, pairs = await self.related_rows(table, found=found, tree=tree, construct=construct,
+                                                     refused=refused)
         conjuncts = [Cmp(op="==", left=DottedRef(parts=inner), right=DottedRef(parts=outer)) for inner, outer in pairs]
         where = self.select.where
         if where is not None:
@@ -1354,6 +1338,46 @@ class _SelectLowering:
             "where": SqlExpr(tree=tree_where, text=statement_text(tree_where), start=table.start,
                              subqueries=where.subqueries if where is not None else ())})
         self.query = self.query.model_copy(update={"body": self.select})
+
+    async def parent_rows(self, table: UnnestTable, *, found: "_PathHead", tree: Any, construct: str,
+                          refused: Exception, words: Set[str]) -> Tuple[Any, List[Tuple[Tuple[str, ...], ...]]]:
+        """``UNNEST`` of an enclosing row's list or longer path: its dataset's row of that key, joined to the path."""
+        parent = self.outer.source if self.outer is not None else self.source
+        if found.column is not None:
+            dataset, head, field = _list_parent(parent, found.column, tree=tree, construct=construct)
+            path: Tuple[str, ...] = (field,)
+        else:
+            reached = await found.reached(self.owner, refused=refused)
+            if reached.target is not None and table.columns:
+                raise SlayerSqlRelationError(name=construct, candidates=[], reason=_RELATIONSHIP_COLUMNS)
+            if found.dataset is None:
+                raise refused
+            dataset, head, path = found.dataset, found.head, tuple(n.name for n in found.rest)
+        keys = [f.name for f in dataset.listed if f.primary_key]
+        if not keys:
+            raise UnsupportedSlayerSqlError(construct=construct, reason="a list of an enclosing row whose dataset "
+                                                                        "has no primary key, as a subquery's FROM")
+        own = mint("parent", taken=words)
+        operand = JoinedTable(kind="cross", left=TableName(parts=(SqlName(name=dataset.model), SqlName(
+            name=dataset.name)), alias=SqlName(name=own, quoted=True)), right=table.model_copy(update={"args": (
+                SqlExpr(tree=DottedRef(parts=(own, *path), quoted_parts=(True,) * (len(path) + 1)),
+                        text=".".join((own, *path)), start=table.start),)}))
+        return operand, [((own, k), (*head, k)) for k in keys]
+
+    async def related_rows(self, table: UnnestTable, *, found: "_PathHead", tree: Any, construct: str,
+                           refused: Exception) -> Tuple[Any, List[Tuple[Tuple[str, ...], ...]]]:
+        """``UNNEST`` of an enclosing row's relationship: the dataset it reaches, keyed on its pairs."""
+        assert table.alias is not None
+        reached = await found.reached(self.owner, refused=refused)
+        if reached.target is None:
+            raise refused
+        edge = reached.edges[0]
+        if table.columns:
+            raise SlayerSqlRelationError(name=construct, candidates=[], reason=_RELATIONSHIP_COLUMNS)
+        target = await self.owner.dataset((SqlName(name=edge.model), SqlName(name=edge.to)))
+        operand = TableName(parts=(SqlName(name=target.model), SqlName(name=target.name)), alias=table.alias)
+        head = tuple(n.name for n in reference_names(tree)[:-1])
+        return operand, [((table.alias.name, t), (*head, f)) for f, t in zip(edge.from_columns, edge.to_columns)]
 
     async def qualify(self) -> List[Any]:
         """``QUALIFY``'s conditions: native filters, which apply after the windows they read."""
@@ -2352,8 +2376,7 @@ class _Joining:
             step = {"type": kind, "unnest": path, "alias": alias}
             return {**step, "column": name} if table.columns else step
         if table.columns:
-            raise SlayerSqlRelationError(name=construct, candidates=[], reason="UNNEST of a relationship reads its "
-                                                                              "dataset's columns; it names none")
+            raise SlayerSqlRelationError(name=construct, candidates=[], reason=_RELATIONSHIP_COLUMNS)
         target = await self.extended(reached.target)
         self.owner.claim(target, written=written)
         self.columns.extend(self.dataset_columns(target, alias=alias, qualifiers=[(table.alias,)], hidden=()))

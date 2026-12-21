@@ -211,54 +211,80 @@ class _Restaging:
         if any(i.expr is None for i in select.items):
             raise UnsupportedSlayerSqlError(construct="*", reason="a star beside windows over the statement's groups")
         names = [self.fresh("column") for _ in select.items]
+        window_items, held = self.item_windows(names, groups=groups)
+        conditions = self.conditions(window_items, groups=groups)
+        order = self.ordering(window_items, groups=groups)
+        rows = DerivedTable(query=self.windows(window_items, held=held, groups=groups),
+                            alias=SqlName(name=self.fresh("rows"), quoted=True))
+        final = [SelectItem(expr=SqlExpr(tree=self.ref(name), text=name, start=item.start), alias=self.output(item),
+                            options=item.options, start=item.start) for item, name in zip(select.items, names)]
+        body = SqlSelect(distinct=select.distinct, items=tuple(final), source=rows, where=self.kept(conditions),
+                         start=select.start)
+        return self.query.model_copy(update={"ctes": (), "extensions": (), "body": body, "order_by": tuple(order)})
+
+    def over(self, tree: Any, *, like: SqlExpr, groups: bool) -> SqlExpr:
+        """``tree`` read where the windows run: over the grouped rows when ``groups``."""
+        return self.expr(self.split(tree, like=like) if groups else tree, like=like)
+
+    def item_windows(self, names: List[str], *, groups: bool) -> Tuple[List[SelectItem], List[Tuple[SelectItem, str]]]:
+        """Each select item where the windows run, named by ``names``; and, under ``groups``, those holding no window,
+        evaluated with the groups."""
         window_items: List[SelectItem] = []
         held: List[Tuple[SelectItem, str]] = []
-        for item, name in zip(select.items, names):
+        for item, name in zip(self.select.items, names):
             assert item.expr is not None
+            alias = SqlName(name=name, quoted=True)
             if groups and not _windowed(item.expr.tree):
                 held.append((item, name))
                 column = item.alias.name if item.alias is not None else name
-                window_items.append(SelectItem(expr=self.expr(self.ref(column), like=item.expr),
-                                               alias=SqlName(name=name, quoted=True), start=item.start))
+                expr = self.expr(self.ref(column), like=item.expr)
             else:
-                tree = self.split(item.expr.tree, like=item.expr) if groups else item.expr.tree
-                window_items.append(SelectItem(expr=self.expr(tree, like=item.expr) if groups else item.expr,
-                                               alias=SqlName(name=name, quoted=True), start=item.start))
-        conditions: List[str] = []
-        for conjunct in (_conjuncts(select.qualify.tree) if select.qualify is not None else []):
-            assert select.qualify is not None
-            tree = self.aliased(conjunct)
-            tree = self.split(tree, like=select.qualify) if groups else tree
-            conditions.append(self.fresh("qualify"))
-            window_items.append(SelectItem(expr=self.expr(tree, like=select.qualify),
-                                           alias=SqlName(name=conditions[-1], quoted=True)))
+                expr = self.over(item.expr.tree, like=item.expr, groups=groups) if groups else item.expr
+            window_items.append(SelectItem(expr=expr, alias=alias, start=item.start))
+        return window_items, held
+
+    def conditions(self, window_items: List[SelectItem], *, groups: bool) -> List[str]:
+        """Each ``QUALIFY`` conjunct as a column where the windows run; their names."""
+        qualify = self.select.qualify
+        names: List[str] = []
+        for conjunct in (_conjuncts(qualify.tree) if qualify is not None else []):
+            assert qualify is not None
+            names.append(self.fresh("qualify"))
+            window_items.append(SelectItem(expr=self.over(self.aliased(conjunct), like=qualify, groups=groups),
+                                           alias=SqlName(name=names[-1], quoted=True)))
+        return names
+
+    def ordering(self, window_items: List[SelectItem], *, groups: bool) -> List[SqlOrderItem]:
+        """The ``ORDER BY`` over the final rows: a select item as named, any other key a column where the windows
+        run."""
         order: List[SqlOrderItem] = []
         for entry in self.query.order_by:
             if self.names_item(entry.expr.tree):
                 order.append(entry)
                 continue
-            tree = self.aliased(entry.expr.tree)
-            tree = self.split(tree, like=entry.expr) if groups else tree
             key = self.fresh("order")
-            window_items.append(SelectItem(expr=self.expr(tree, like=entry.expr), alias=SqlName(name=key, quoted=True)))
+            window_items.append(SelectItem(expr=self.over(self.aliased(entry.expr.tree), like=entry.expr, groups=groups),
+                                           alias=SqlName(name=key, quoted=True)))
             order.append(entry.model_copy(update={"expr": self.expr(self.ref(key), like=entry.expr)}))
+        return order
+
+    def windows(self, window_items: List[SelectItem], *, held: List[Tuple[SelectItem, str]], groups: bool) -> SqlQuery:
+        """The query where the windows run: over the grouped rows, else over the statement's own relation."""
         if groups:
             inner = DerivedTable(query=self.groups(held), alias=SqlName(name=self.fresh("groups"), quoted=True))
-            windows = SqlSelect(items=tuple(window_items), source=inner, start=select.start)
-            windows_query = SqlQuery(body=windows, start=self.query.start)
-        else:
-            windows = select.model_copy(update={"items": tuple(window_items), "qualify": None, "distinct": False})
-            windows_query = SqlQuery(extensions=self.query.extensions, body=windows, start=self.query.start)
-        rows = DerivedTable(query=windows_query, alias=SqlName(name=self.fresh("rows"), quoted=True))
-        final = [SelectItem(expr=SqlExpr(tree=self.ref(name), text=name, start=item.start), alias=self.output(item),
-                            options=item.options, start=item.start) for item, name in zip(select.items, names)]
-        where = None
-        if conditions:
-            tree = BoolOp(op="and", operands=tuple(self.ref(c) for c in conditions)) if len(conditions) > 1 \
-                else self.ref(conditions[0])
-            where = SqlExpr(tree=tree, text=statement_text(tree), start=select.qualify.start if select.qualify else 0)
-        body = SqlSelect(distinct=select.distinct, items=tuple(final), source=rows, where=where, start=select.start)
-        return self.query.model_copy(update={"ctes": (), "extensions": (), "body": body, "order_by": tuple(order)})
+            return SqlQuery(body=SqlSelect(items=tuple(window_items), source=inner, start=self.select.start),
+                            start=self.query.start)
+        windows = self.select.model_copy(update={"items": tuple(window_items), "qualify": None, "distinct": False})
+        return SqlQuery(extensions=self.query.extensions, body=windows, start=self.query.start)
+
+    def kept(self, conditions: List[str]) -> Optional[SqlExpr]:
+        """The final ``WHERE``: every ``QUALIFY`` condition holds."""
+        if not conditions:
+            return None
+        refs = [self.ref(c) for c in conditions]
+        tree = BoolOp(op="and", operands=tuple(refs)) if len(refs) > 1 else refs[0]
+        qualify = self.select.qualify
+        return SqlExpr(tree=tree, text=statement_text(tree), start=qualify.start if qualify is not None else 0)
 
     def names_item(self, tree: Any) -> bool:
         """Whether an ordering key names a select item, by ordinal or by a name no column has."""

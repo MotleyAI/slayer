@@ -5520,17 +5520,7 @@ class SQLGenerator:
                                            host=host, bundle=bundle, owners=owners)
                 identities.append(step.right.columns.identity)
                 continue
-            if isinstance(step.right, JoinedTree):
-                body = self._joined_tree(step.right, host=host, bundle=bundle, owners=inner)
-                name = self._joined_alias("nested")
-                body = body.select(*(exp.alias_(_qualified(c, table=t), c, quoted=True)
-                                     for c, t in inner.items()), append=False)
-                right: Expression = exp.Subquery(this=body, alias=exp.TableAlias(this=exp.to_identifier(name)))
-                inner = dict.fromkeys(inner, name)
-                right_ids = [o.columns.identity for o in step.right.operands()]
-            else:
-                right = self._joined_operand(step.right, bundle=bundle, owners=inner)
-                right_ids = [step.right.columns.identity]
+            right, right_ids = self._joined_right(step.right, host=host, bundle=bundle, owners=inner)
             condition = None if step.condition is None else self._joined_condition(
                 step.condition, host=host, bundle=bundle, owners={**owners, **inner})
             if step.type == "full" and condition is not None and self._dialect.emulates_full_join(
@@ -5544,6 +5534,20 @@ class SQLGenerator:
                 owners.update(inner)
             identities.extend(right_ids)
         return select
+
+    def _joined_right(self, right: JoinedOperand | JoinedTree, *, host: SlayerDataset, bundle,
+                      owners: Dict[str, str]) -> Tuple[Expression, List[str]]:
+        """A join's right side as a relation, its columns' owners in ``owners``, and its aliases' identities."""
+        if isinstance(right, JoinedOperand):
+            return self._joined_operand(right, bundle=bundle, owners=owners), [right.columns.identity]
+        inner: Dict[str, str] = {}
+        body = self._joined_tree(right, host=host, bundle=bundle, owners=inner)
+        name = self._joined_alias("nested")
+        body = body.select(*(exp.alias_(_qualified(c, table=t), c, quoted=True) for c, t in inner.items()),
+                           append=False)
+        owners.update(dict.fromkeys(inner, name))
+        return (exp.Subquery(this=body, alias=exp.TableAlias(this=exp.to_identifier(name))),
+                [o.columns.identity for o in right.operands()])
 
     def _emulated_full(self, select: exp.Select, *, left: Dict[str, str], right: Expression,
                        right_owners: Dict[str, str], condition: Expression, identities: List[str]) -> exp.Select:

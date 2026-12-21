@@ -26,6 +26,7 @@ _WHERE = "WHERE"
 _HAVING = "HAVING"
 _NESTED = "an aggregate over aggregates is read only under the slayer conformance"
 _EXTENSION = "a SLayer SQL extension is read only under the slayer conformance"
+_PATH_READING = "a relationship path is read only under the slayer conformance"
 
 
 class Use(BaseModel):
@@ -178,7 +179,10 @@ class Binder:
         keys."""
         filled = any(k.fill for k in node.per)
         self.reading(WITH_FILL if filled else PER, self.clause, _EXTENSION, None)
-        keys = tuple([await self._per_key(k) for k in node.per])
+        bound_keys = []
+        for key in node.per:
+            bound_keys.append(await self._per_key(key))
+        keys = tuple(bound_keys)
         self.per += 1
         try:
             bound = await self._call(node.model_copy(update={"per": ()}), use=use, enclosing=enclosing, window=window)
@@ -341,7 +345,7 @@ class Binder:
             return await self._native(node, written=written, use=use, enclosing=enclosing, window=window)
         path = self._relationship_path(found.rest) if node.evaluated and found.qualified else None
         if path is not None:
-            self.reading(written, self.clause, "a relationship path is read only under the slayer conformance", None)
+            self.reading(written, self.clause, _PATH_READING, None)
             return await self._native(path, written=written, use=use, enclosing=enclosing, window=window)
         if node.evaluated:
             return self._evaluated(None, written=written, use=use, enclosing=enclosing, window=window)
@@ -395,7 +399,7 @@ class Binder:
     def _joined_path(self, *, alias: str, rest: Tuple[SqlName, ...], written: str, use: Use,
                      enclosing: Optional[str]) -> Any:
         """A relationship path beyond a joined relation's alias."""
-        self.reading(written, self.clause, "a relationship path is read only under the slayer conformance", None)
+        self.reading(written, self.clause, _PATH_READING, None)
         path = DottedRef(parts=(alias, *(n.name for n in rest)))
         if enclosing is None:
             use.fields.append((written, path))
@@ -493,7 +497,7 @@ class Binder:
             head = self._field_path(rest[0], written=written)
         if head is None:
             raise unknown_column(self.source, written)
-        self.reading(written, self.clause, "a relationship path is read only under the slayer conformance", None)
+        self.reading(written, self.clause, _PATH_READING, None)
         path = DottedRef(parts=(dataset.name, head, *(n.name for n in rest[1:])))
         if enclosing is None:
             use.fields.append((written, path))
