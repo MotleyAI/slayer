@@ -1480,16 +1480,16 @@ def merged_key(left: str, right: str, *, kind: str) -> str:
 
 
 class RelationJoin(QueryInput):
-    """One join of a joined population: an operand (``dataset``, ``alias``), an ``unnest`` operand or a nested
-    ``relation``, and its condition (``on``, ``using`` or ``natural``; none for ``cross``)."""
+    """One join: an operand (``dataset``, ``unnest`` or ``relation``) and its condition (``on``, ``using`` or
+    ``natural``; none for ``cross``)."""
 
     _WHAT: ClassVar[str] = "a join"
 
     type: RelationJoinType = Field(description="inner, left, right, full or cross.")
     dataset: str | None = Field(default=None, description="A stored dataset or sibling stage.")
     unnest: str | None = Field(default=None, description=(
-        "Instead of `dataset`: `alias.path` from an alias to its left, the rows a relationship reaches or a list's "
-        "elements, per row of that alias; takes `alias`; cross, inner or left."))
+        "Instead of `dataset`: `alias.path` from an earlier alias; per row of it, the rows a relationship reaches "
+        "or a list's elements. Needs `alias`; cross, inner or left."))
     alias: str | None = Field(default=None, description="Defaults to the dataset's name.")
     column: str | None = Field(default=None, description="An `unnest` list's element column; defaults to the alias.")
     relation: JoinedRelation | None = Field(default=None, description="A parenthesised join, instead of `dataset`.")
@@ -1792,8 +1792,8 @@ class SlayerQuery(QueryInput):
             "the rows: every dimension combination some metric's rows reach (the dimension values "
             "alone with no metrics, one row with no dimensions), reported in the response. "
             "A saved dataset or stage name, or a joined relation: {\"dataset\": \"emp\", \"alias\": \"e\", "
-            "\"joins\": [{\"type\": \"left\", \"dataset\": \"emp\", \"alias\": \"m\", \"on\": \"e.mgr = m.empno\"}]} "
-            "(types inner, left, right, full, cross; `on`, `using` or `natural`). Its rows are SQL's rows: a plain "
+            "\"joins\": [{\"type\": \"left\", \"dataset\": \"emp\", \"alias\": \"m\", \"on\": \"e.mgr = m.empno\"}]}. "
+            "Its rows are SQL's rows: a plain "
             "aggregate such as sum(m.sal) counts them, a metric through an alias such as m.sum_sal counts each of "
             "that alias's rows once. "
             "Write a per-query field as an expression in the position that uses it (a "
@@ -1967,10 +1967,9 @@ class SlayerQuery(QueryInput):
         default=None,
         json_schema_extra=_advertise_string_time_dimensions,
         description=(
-            "Time-bucketed group-bys — one result row per bucket. Each entry is a "
-            "TimeDimension dict or the string date_trunc('<unit>', expr), e.g. "
-            "\"date_trunc('month', orders.created_at)\"; the field may be any date or time expression, with an "
-            "optional alias. Buckets without rows are absent. To return every bucket, "
+            "Time-bucketed group-bys, one result row per bucket: a TimeDimension, or the string "
+            "date_trunc('<unit>', expr) over any date or time expression. Buckets without rows are absent. "
+            "To return every bucket, "
             "empty ones included, bucket time_spine.timestamp with a lower date_range bound and "
             "aggregate datasets by dotted path: "
             '{"field": "time_spine.timestamp", "granularity": "month", "date_range": "2025"} '
@@ -2009,7 +2008,6 @@ class SlayerQuery(QueryInput):
             "'year to date'. order_date >= '2025-Q1' starts at the period, <= ends with it, "
             "order_date in '2025-Q1' is inside it. A date '2025-03-01' is its midnight; "
             "created_at in '2025-03-01' is the whole day.\n"
-            "- {variable} placeholders take literal values from variables.\n"
             'More: inspect(reference=["help:time", "help:relationships"], '
             'entity_type="help").'
         ),
@@ -2042,8 +2040,7 @@ class SlayerQuery(QueryInput):
     order: OrderField = Field(
         default=None,
         description=(
-            'Sort keys, [{"field": ..., "direction": "asc" | "desc", "nulls": "first" | "last"}] '
-            "(nulls optional). field is a result column name or any aggregate or transform "
+            "Sort keys. field is a result column name or any aggregate or transform "
             "expression, displayed or not: with "
             'metrics ["count(orders.*)"], [{"field": "sum(orders.amount)", "direction": "desc"}] sorts by '
             "an amount it does not return. Add limit for the top N. Return only the columns the "
@@ -2069,11 +2066,9 @@ class SlayerQuery(QueryInput):
     distinct_dimension_values: bool = Field(
         default=True,
         description=(
-            "Default true: dimension-only queries return distinct dimension "
-            "combinations (GROUP BY the projected dimensions). Set false for "
-            "raw per-record rows — requires empty `metrics` and no metric "
-            "reference in `filters`/`order`. For rows plus a count, keep the "
-            "default and add `count(<dataset>.*)`."
+            "Dimension-only queries return distinct dimension combinations; false returns raw "
+            "per-record rows and needs empty `metrics` and no metric reference in `filters`/`order`. "
+            "For rows plus a count, keep the default and add `count(<dataset>.*)`."
         ),
     )
 
@@ -2082,11 +2077,8 @@ class SlayerQuery(QueryInput):
         default=None,
         json_schema_extra=_offered_modes,
         description=(
-            "What happens when an aggregation is sliced by a dimension not "
-            "attributable to it. Omitted (default) or associate: aggregate per cell "
-            "over the distinct associated rows, e.g. per list element tags.value | "
-            "error (refuse). To repeat a value across the cells, give the aggregate "
-            "partition_by= with the dimensions it is attributable to."
+            "An aggregation sliced by a dimension not attributable to it: associate (default) "
+            "aggregates each cell over its distinct associated rows (see metrics); error refuses."
         ),
     )
     time_zone: str | None = Field(
