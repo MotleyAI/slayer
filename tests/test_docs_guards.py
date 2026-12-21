@@ -25,15 +25,22 @@ _DOCS = _ROOT / "docs"
 _HELP = _ROOT / "slayer" / "help" / "content"
 
 #: Pages deliberately outside the nav.
-NAV_EXEMPT = frozenset({
-    "CLAUDE.md",
-    "api_gaps.md",
+NAV_EXEMPT = frozenset({"CLAUDE.md", "api_gaps.md"})
+#: Notebooks no page links to yet. Every other notebook is linked from the page it belongs to.
+UNLINKED_NOTEBOOKS = frozenset({
     "examples/18_first_principles/1_semantic_layer_nb.ipynb",  # blog-post companion, not a docs page yet
     "examples/18_first_principles/2_expressions_nb.ipynb",  # blog-post companion, not a docs page yet
     "examples/18_first_principles/3_joins_nb.ipynb",  # blog-post companion, not a docs page yet
     "examples/18_first_principles/4_association_nb.ipynb",  # blog-post companion, not a docs page yet
     "examples/18_first_principles/5_positions_nb.ipynb",  # blog-post companion, not a docs page yet
+    "examples/02_sql_vs_dsl/sql_vs_dsl_nb.ipynb",  # its text says dataset fields take raw SQL only
+    "examples/03_auto_ingest/auto_ingest_nb.ipynb",  # its text says ingestion writes a metric per numeric column
+    "examples/05_relationships/relationships_nb.ipynb",  # its text says joins are left joins only
+    "examples/05_joined_metrics/joined_metrics_nb.ipynb",  # its text does not match what its query returns
+    "examples/14_variable_substitution/variable_substitution_nb.ipynb",  # written in internal terms
 })
+#: A notebook link in a page: the site cannot render a notebook, and GitHub can.
+_NOTEBOOK_LINK = re.compile(r"https://github\.com/MotleyAI/slayer/blob/main/docs/([^)\s\"#]+\.ipynb)")
 _ISSUE_NUMBER = re.compile(rb"\bDEV-\d+\b", re.IGNORECASE)
 _FENCE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
 _INLINE_CODE = re.compile(r"(`+).*?\1")
@@ -45,9 +52,18 @@ _SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 MOVED_PAGES = {
     "concepts/models.md": "concepts/datasets.md",
     "concepts/formulas.md": "concepts/expressions.md",
-    "examples/05_joins/joins.md": "examples/05_relationships/",
-    "examples/05_joined_measures/joined_measures.md": "examples/05_joined_metrics/",
-    "examples/16_list_columns/list_columns.md": "examples/16_list_fields/",
+    "examples/05_joins/joins.md": "concepts/cross-dataset-queries.md",
+    "examples/05_joined_measures/joined_measures.md": "concepts/cross-dataset-queries.md",
+    "examples/16_list_columns/list_columns.md": "concepts/filters.md",
+    "examples/01_dynamic/dynamic.md": "concepts/expressions.md",
+    "examples/02_sql_vs_dsl/sql_vs_dsl.md": "concepts/references.md",
+    "examples/03_auto_ingest/auto_ingest.md": "concepts/ingestion.md",
+    "examples/05_relationships/relationships.md": "concepts/cross-dataset-queries.md",
+    "examples/05_joined_metrics/joined_metrics.md": "concepts/cross-dataset-queries.md",
+    "examples/06_multistage_queries/multistage_queries.md": "concepts/saved-and-multistage-queries.md",
+    "examples/07_aggregations/aggregations.md": "concepts/expressions.md",
+    "examples/14_variable_substitution/variable_substitution.md": "concepts/filters.md",
+    "examples/16_list_fields/list_fields.md": "concepts/filters.md",
 }
 #: Sections split out of ``concepts/queries.md``: old slug -> new ``page.md#slug`` (relative to ``concepts/``).
 MOVED_ANCHORS = {
@@ -61,7 +77,6 @@ MOVED_ANCHORS = {
     "list-fields": "filters.md#list-fields",
     "window-functions-in-filters": "filters.md#window-functions-in-filters",
     "variables": "filters.md#variables",
-    "variables-passed-as-a-runtime-kwarg": "filters.md#variables-passed-as-a-runtime-kwarg",
     "cross-dataset-metrics": "cross-dataset-queries.md#cross-dataset-metrics",
     "multi-hop-dimensions": "cross-dataset-queries.md#multi-hop-dimensions",
     "choosing-a-root-dataset": "cross-dataset-queries.md#choosing-a-root-dataset",
@@ -118,8 +133,44 @@ def _nav() -> set[str]:
 
 
 def test_every_docs_page_is_in_the_nav() -> None:
-    pages = {_rel(p) for p in _docs_files() if p.suffix in (".md", ".ipynb")}
+    pages = {_rel(p) for p in _docs_files() if p.suffix == ".md"}
     assert sorted(pages - _nav() - NAV_EXEMPT) == []
+
+
+def _notebooks() -> set[str]:
+    return {_rel(p) for p in _docs_files() if p.suffix == ".ipynb"}
+
+
+def _linked_notebooks() -> set[str]:
+    return {target for page in _docs_markdown() for target in _NOTEBOOK_LINK.findall(page.read_text())}
+
+
+def test_no_notebook_is_in_the_nav() -> None:
+    assert sorted(p for p in _nav() if p.endswith(".ipynb")) == []
+
+
+def test_every_notebook_is_linked_from_a_page() -> None:
+    assert sorted(_notebooks() - _linked_notebooks() - UNLINKED_NOTEBOOKS) == []
+
+
+def test_every_notebook_link_names_a_notebook_that_exists() -> None:
+    assert sorted(_linked_notebooks() - _notebooks()) == []
+
+
+def test_an_unlinked_notebook_is_really_unlinked() -> None:
+    assert sorted(UNLINKED_NOTEBOOKS & _linked_notebooks()) == []
+    assert sorted(UNLINKED_NOTEBOOKS - _notebooks()) == []
+
+
+def test_no_page_links_to_a_notebook_by_a_relative_path() -> None:
+    """The site serves a notebook as a file to download, so a page links to it on GitHub."""
+    relative = [
+        f"{_rel(page)}: {target}"
+        for page in _docs_markdown()
+        for _, target in _relative_links(page.read_text())
+        if target.split("#", 1)[0].endswith(".ipynb")
+    ]
+    assert relative == []
 
 
 def test_every_nav_entry_exists() -> None:
@@ -144,53 +195,37 @@ NAV_SECTIONS: dict[str, set[str]] = {
         "getting-started/rest-api.md", "getting-started/python.md", "getting-started/sql-interfaces.md",
     },
     "Connect your data": {
-        "configuration/datasources.md", "database-support.md", "configuration/storage.md",
-        "configuration/sql-clients.md", "interfaces/flight-sql.md", "interfaces/pg-facade.md",
+        "configuration/datasources.md", "database-support.md",
     },
     "Model your data": {
         "concepts/datasets.md", "concepts/semantic-models.md", "concepts/ontologies.md", "concepts/ingestion.md",
-        "concepts/schema-drift.md", "examples/schema-drift.md",
-        "dbt/slayer_vs_dbt.md", "dbt/dbt_import.md",
-        "examples/11_dbt_metricflow/dbt_metricflow.md", "examples/11_dbt_metricflow/dbt_metricflow_nb.ipynb",
-        "cube/cube_import.md",
-        "examples/17_cube_import/cube_import.md", "examples/17_cube_import/cube_import_nb.ipynb",
-        "osi/osi_import.md", "osi/osi_export.md",
-        "examples/13_osi_import/osi_import.md", "examples/13_osi_import/osi_import_nb.ipynb",
-        "examples/13_osi_import/osi_import_agent_nb.ipynb",
+        "concepts/schema-drift.md",
     },
     "Query your data": {
         "concepts/queries.md", "concepts/expressions.md", "concepts/time.md", "concepts/filters.md",
         "concepts/cross-dataset-queries.md", "concepts/saved-and-multistage-queries.md", "concepts/references.md",
     },
     "Agent context": {"concepts/memories.md", "concepts/search.md", "configuration/search.md"},
+    "Import and export": {
+        "dbt/dbt_import.md", "dbt/slayer_vs_dbt.md", "cube/cube_import.md", "osi/osi_import.md", "osi/osi_export.md",
+    },
     "Operate": {
-        "concepts/row-level-security.md", "concepts/query-cache.md", "reference/opentelemetry.md",
-        "reference/usage-reporting.md", "upgrading/2.0.md", "upgrading/stored-format.md",
-        "upgrading/sql-interfaces.md", "upgrading/help-and-search.md",
+        "configuration/storage.md", "reference/opentelemetry.md",
+        "upgrading/2.0.md", "upgrading/stored-format.md", "upgrading/sql-interfaces.md",
+        "upgrading/help-and-search.md",
+    },
+    "Build with Python": {
+        "reference/python-client.md", "concepts/row-level-security.md", "concepts/query-cache.md",
+        "configuration/sql-clients.md", "configuration/storage-in-python.md",
     },
     "Tutorials": {
-        "examples/01_dynamic/dynamic.md",
-        "examples/02_sql_vs_dsl/sql_vs_dsl.md", "examples/02_sql_vs_dsl/sql_vs_dsl_nb.ipynb",
-        "examples/03_auto_ingest/auto_ingest.md", "examples/03_auto_ingest/auto_ingest_nb.ipynb",
-        "examples/04_time/time.md", "examples/04_time/time_nb.ipynb",
-        "examples/05_relationships/relationships.md", "examples/05_relationships/relationships_nb.ipynb",
-        "examples/05_joined_metrics/joined_metrics.md", "examples/05_joined_metrics/joined_metrics_nb.ipynb",
-        "examples/06_multistage_queries/multistage_queries.md",
-        "examples/06_multistage_queries/multistage_queries_nb.ipynb",
-        "examples/07_aggregations/aggregations.md", "examples/07_aggregations/aggregations_nb.ipynb",
-        "examples/08_mcp_introspect/mcp_introspect_nb.ipynb",
-        "examples/09_lightning_talk/lightning_talk.md", "examples/09_lightning_talk/lightning_talk_nb.ipynb",
-        "examples/10_row_level_security/row_level_security_nb.ipynb",
-        "examples/12_query_cache/query_cache_nb.ipynb",
-        "examples/14_variable_substitution/variable_substitution.md",
-        "examples/14_variable_substitution/variable_substitution_nb.ipynb",
-        "examples/15_duckdb/duckdb.md", "examples/15_duckdb/duckdb_python_nb.ipynb",
-        "examples/15_duckdb/duckdb_cli_nb.ipynb",
-        "examples/16_list_fields/list_fields.md", "examples/16_list_fields/list_fields_nb.ipynb",
+        "examples/09_lightning_talk/lightning_talk.md", "examples/04_time/time.md", "examples/15_duckdb/duckdb.md",
+        "examples/schema-drift.md", "examples/11_dbt_metricflow/dbt_metricflow.md",
+        "examples/17_cube_import/cube_import.md", "examples/13_osi_import/osi_import.md",
     },
     "Reference": {
-        "reference/mcp.md", "reference/rest-api.md", "reference/graphql.md", "reference/python-client.md",
-        "reference/cli.md",
+        "reference/mcp.md", "reference/rest-api.md", "reference/graphql.md", "reference/cli.md",
+        "interfaces/pg-facade.md", "interfaces/flight-sql.md", "reference/usage-reporting.md",
         "concepts/terminology.md", "interfaces/ossie-layer-3.md", "interfaces/slayer-sql.md",
         "interfaces/ossie-compliance.md", "interfaces/engine-compliance.md",
     },
