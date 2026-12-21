@@ -36,7 +36,7 @@ from tests._dev1832_fixtures import (
     month_td,
     monthly_q,
 )
-from tests._ossie_gate import TIER1_DIALECTS
+from tests._ossie_gate import TIER1_DIALECTS, sqlglot_name
 
 DIALECTS = TIER1_DIALECTS
 
@@ -126,8 +126,8 @@ class TestDualPhaseEmissionOrder:
         carrier, reagg = next(c for c in ctes if not c.startswith("_cm_monthly__")), next(
             c for c in ctes if c.startswith("_cm_monthly__"))
         assert ctes.index(carrier) < ctes.index(reagg)  # nested producer first
-        assert_dependency_ordered_ctes(sql, dialect=dialect)
-        assert_scope_closed(sql, dialect=dialect)
+        assert_dependency_ordered_ctes(sql, dialect=sqlglot_name(dialect))
+        assert_scope_closed(sql, dialect=sqlglot_name(dialect))
 
     async def test_two_distinct_nested_hoists_each_order_their_carrier(self) -> None:
         # Two re-aggregations (min over amount:sum, max over amount:max) each dual-phase:

@@ -10,7 +10,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import date, datetime, time
 from decimal import Decimal
 from zoneinfo import ZoneInfo
-from typing import TYPE_CHECKING, Any, ClassVar, Optional
+from typing import TYPE_CHECKING, Any, ClassVar, Optional, cast
 
 import sqlalchemy as sa
 from sqlalchemy.dialects import oracle as sa_oracle
@@ -206,8 +206,8 @@ def _iso_moment(text: Expression) -> Expression:
     first_day = exp.DateStrToDate(this=exp.DPipe(this=exp.Substring(this=text.copy(), start=lit(1), length=lit(7)),
                                                  expression=lit("-01")))
     last_day = exp.Extract(this=exp.var("DAY"), expression=anon("LAST_DAY", first_day))
-    calendar = exp.and_(between(part(1, 4), 1, 9999), between(part(6, 2), 1, 12))
-    day_and_clock = exp.and_(between(part(9, 2), 1, last_day), clock(12, 24), clock(15, 60), clock(18, 60))
+    calendar = cast(Expression, exp.and_(between(part(1, 4), 1, 9999), between(part(6, 2), 1, 12)))
+    day_and_clock = cast(Expression, exp.and_(between(part(9, 2), 1, last_day), clock(12, 24), clock(15, 60), clock(18, 60)))
     shape = exp.RegexpLike(this=text.copy(), expression=lit(_ISO_SHAPE), flag=lit("c"))
     return exp.EQ(this=case((shape, case((calendar, case((day_and_clock, lit(1)))))), default=lit(0)), expression=lit(1))
 
@@ -701,7 +701,7 @@ class OracleDialect(SqlDialect):
             if is_predicate(node.this.unnest()):
                 node.set("this", predicate_number(node.this.unnest().copy()))
         for node in reversed(list(statement.dfs())):  # NOSONAR(S7504) — each step edits the tree being walked
-            if not native:
+            if not native and isinstance(node, Expression):
                 _number_boolean(node)
             if isinstance(node, exp.AnyValue) and not self._from(_ORACLE_21):
                 node.replace(exp.Min(this=node.this.copy()))
@@ -763,7 +763,7 @@ class OracleDialect(SqlDialect):
         owner = (exp.Literal.string(_SA_ORACLE.denormalize_name(schema)) if schema else
                  call("SYS_CONTEXT", exp.Literal.string("USERENV"), exp.Literal.string("CURRENT_SCHEMA")))
         return exp.select(normalized, col("data_type")).from_(relation("all_tab_columns")).where(exp.and_(
-            eq_literal(col("table_name"), _SA_ORACLE.denormalize_name(location.name)),
+            eq_literal(col("table_name"), str(_SA_ORACLE.denormalize_name(location.name))),
             exp.EQ(this=col("owner"), expression=owner),
         ))
 
@@ -938,7 +938,7 @@ class OracleDialect(SqlDialect):
         checks = [exp.EQ(this=anon("JSON_VALUE", value, lit(f"{json_path_text(steps[:i])}.type()")),
                          expression=lit("object" if isinstance(step, str) else "array")) for i, step in enumerate(steps)]
         found = anon("JSON_VALUE", value, lit(json_path_text(steps)))
-        return case((exp.and_(*checks), found)) if checks else found
+        return case((cast(Expression, exp.and_(*checks)), found)) if checks else found
 
     def json_fraction(self, value: Expression, path: JsonPath, native: bool) -> Optional[Expression]:
         """A JSON number (``type()`` tells it from a string) as a ``BINARY_DOUBLE``."""

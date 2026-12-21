@@ -399,6 +399,22 @@ def test_number_series_table_function_passed_through():
     assert out == _norm(sql, dialect="duckdb")
 
 
+def test_oracles_one_row_source_passed_through():
+    sql = "SELECT LEVEL - 1 AS i FROM SYS.DUAL CONNECT BY LEVEL <= 5"
+    out = _apply(sql, dialect="oracle", policy=_jpolicy(), has_column=_boom_probe)
+    assert out == _norm(sql, dialect="oracle")
+
+
+@pytest.mark.parametrize(("sql", "dialect"), [
+    ('SELECT * FROM "SYS"."DUAL"', "oracle"),
+    ("SELECT * FROM dual", "oracle"),
+    ("SELECT * FROM other.sys.dual", "duckdb"),
+])
+def test_a_table_merely_named_like_the_one_row_source_fails_closed(sql, dialect):
+    with pytest.raises(ForcedFilterError):
+        _apply(sql, dialect=dialect, policy=_jpolicy(), has_column=_boom_probe)
+
+
 @pytest.mark.parametrize("sql", [
     "SELECT * FROM read_csv('secret.csv')",
     "SELECT * FROM RANGE(0, (SELECT MAX(id) FROM secret_table)) AS _seq(i)",

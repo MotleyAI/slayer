@@ -44,7 +44,7 @@ from tests._dev1832_fixtures import (
 )
 from tests._dev1900_fixtures import pushed_filter_infos
 from tests._engine_helpers import _extract_cte_body, _join_aliases
-from tests._ossie_gate import TIER1_DIALECTS
+from tests._ossie_gate import TIER1_DIALECTS, sqlglot_name
 from slayer.engine.query_engine import SlayerResponse
 
 DIALECTS = TIER1_DIALECTS
@@ -214,7 +214,7 @@ class TestDualPhaseEmission:
         [carrier] = [c for c in ctes if not c.startswith("_cm_monthly__")]
         [reagg] = [c for c in ctes if c.startswith("_cm_monthly__")]
         assert ctes.index(carrier) < ctes.index(reagg)  # nested producer first
-        assert_scope_closed(sql, dialect=dialect)
+        assert_scope_closed(sql, dialect=sqlglot_name(dialect))
 
 
 # --------------------------------------------------------------------------- #

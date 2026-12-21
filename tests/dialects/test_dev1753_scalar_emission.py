@@ -18,7 +18,8 @@ def _same(sql: str) -> dict[str, str]:
 
 EXPECTED: dict[tuple[str, int], dict[str, str]] = {
     ("ceiling", 1): {**_same("CEIL(a)"), "tsql": "CEILING(a)"},
-    ("sign", 1): _same("SIGN(a)"),
+    # Oracle 18c miscomputes SIGN of a BINARY_DOUBLE beside JSON_VALUE.
+    ("sign", 1): {**_same("SIGN(a)"), "oracle": "CASE WHEN a > 0 THEN 1 WHEN a < 0 THEN -1 WHEN a = 0 THEN 0 END"},
     ("ltrim", 1): {**_same("LTRIM(a)"), "bigquery": "LTRIM(a, ' ')", "trino": "LTRIM(a, ' ')", "presto": "LTRIM(a, ' ')"},
     ("rtrim", 1): {**_same("RTRIM(a)"), "bigquery": "RTRIM(a, ' ')", "trino": "RTRIM(a, ' ')", "presto": "RTRIM(a, ' ')"},
     # T-SQL SUBSTRING requires a length; DATALENGTH(a) reaches the end, trailing spaces included.

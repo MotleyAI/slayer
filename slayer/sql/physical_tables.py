@@ -16,11 +16,19 @@ def _generates_numbers(table: exp.Table) -> bool:
     return bool(literals) and all(not lit.is_string for lit in literals) and not any(call.find_all(exp.Column, exp.Table))
 
 
+def _one_row_source(table: exp.Table) -> bool:
+    """Oracle's ``SYS.DUAL``, as SLayer emits it (unquoted): one row, no stored data."""
+    schema = table.args.get("db")
+    return (not table.catalog and isinstance(schema, exp.Identifier) and not schema.quoted
+            and isinstance(table.this, exp.Identifier) and not table.this.quoted
+            and (schema.name.upper(), table.name.upper()) == ("SYS", "DUAL"))
+
+
 def physical_tables(statement: Expr) -> list[exp.Table]:
     """The physical ``exp.Table`` nodes of ``statement``, snapshotted before any mutation.
 
-    A CTE / derived source and a number-series table function are skipped; a qualified
-    reference is never a CTE.
+    A CTE / derived source, a number-series table function and Oracle's one-row ``SYS.DUAL``
+    are skipped; a qualified reference is never a CTE.
     """
     physical = []
     for scope in traverse_scope(statement):
@@ -28,7 +36,7 @@ def physical_tables(statement: Expr) -> list[exp.Table]:
             qualified = bool(table.db or table.catalog)
             if not qualified and isinstance(scope.sources.get(table.alias_or_name), Scope):
                 continue
-            if _generates_numbers(table):
+            if _generates_numbers(table) or _one_row_source(table):
                 continue
             physical.append(table)
     return physical
