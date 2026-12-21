@@ -54,6 +54,7 @@ from slayer.storage.stored_layout import JOURNAL, Folder, FolderWrite, applied, 
 from slayer.storage.content_fingerprint import StatKey, stat_key, tree_fingerprint
 from slayer.storage.document_loading import Loaded, stored_document_boundary
 from slayer.storage.sidecar_embedding_store import (
+    NoEmbeddingStore,
     SidecarEmbeddingsMixin,
     SidecarEmbeddingStore,
 )
@@ -365,8 +366,9 @@ def _check_read_only_open(base_dir: str) -> None:
 class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
     _ids_collide_as_filenames = True
 
-    def __init__(self, base_dir: str, *, read_only: bool = False):
-        """``read_only`` opens the store without creating or migrating anything, and refuses every write."""
+    def __init__(self, base_dir: str, *, read_only: bool = False, embeddings: bool = True):
+        """``read_only`` opens the store without creating or migrating anything, and refuses every write; without
+        ``embeddings`` it keeps none and opens no embedding sidecar."""
         self.base_dir = base_dir
         self.models_dir = os.path.join(base_dir, "models")
         self.datasources_dir = os.path.join(base_dir, "datasources")
@@ -432,7 +434,8 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
             warn_deprecated(
                 f"YAML store {base_dir!r} held {' and '.join(renamed)}, renamed to <file>.legacy on open; "
                 f"{_PRE_2_0_OPEN}", removal="3.0", stacklevel=outside_stacklevel())
-        self._embeddings_store = SidecarEmbeddingStore(db_path=embeddings_path)
+        self._embeddings_store = (SidecarEmbeddingStore(db_path=embeddings_path) if embeddings
+                                  else NoEmbeddingStore())
 
     # ---- cache keys --------------------------------------------------------
 

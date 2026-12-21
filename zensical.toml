@@ -155,6 +155,7 @@ nav = [
     { "Glossary" = "concepts/terminology.md" },
     { "Ossie Layer 3" = "interfaces/ossie-layer-3.md" },
     { "SLayer SQL" = "interfaces/slayer-sql.md" },
+    { "Compile offline" = "interfaces/compile.md" },
     { "Ossie compliance" = "interfaces/ossie-compliance.md" },
     { "Engine compliance" = "interfaces/engine-compliance.md" },
   ]},

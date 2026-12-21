@@ -130,6 +130,9 @@ slayer query '{"population": "orders", "metrics": ["count(orders.*)"]}' --dry-ru
 # Show execution plan
 slayer query @query.json --explain
 
+# The JSON query as --json (text, @file or - for standard input)
+slayer query --json @query.json --dry-run
+
 # Run a saved query by name, refined
 slayer query monthly_revenue --refine '{"dimensions": ["regions.name"]}'
 
@@ -147,7 +150,7 @@ slayer query --sql @statement.sql
 cat statement.sql | slayer query --sql -
 ```
 
-The positional argument is a JSON query if it starts with `{` or `[`, a file path if it starts with `@`, and otherwise the name of a query-backed dataset whose stored backing query runs. `--sql` takes a [SLayer SQL](../interfaces/slayer-sql.md) statement instead: give exactly one of the two. A refusal prints as one line, a SLayer error by its class (`Error: MeasureTypeError: …`).
+The positional argument is a JSON query if it starts with `{` or `[`, a file path if it starts with `@`, and otherwise the name of a query-backed dataset whose stored backing query runs. `--json` takes a JSON query only, and `--sql` a [SLayer SQL](../interfaces/slayer-sql.md) statement: give exactly one of the positional query, `--json` and `--sql`. A refusal prints as one line, a SLayer error by its class (`Error: MeasureTypeError: …`).
 
 | Flag | Default | Description |
 |------|---------|-------------|
@@ -157,12 +160,38 @@ The positional argument is a JSON query if it starts with `{` or `[`, a file pat
 | `--explain` | | Run the database's EXPLAIN on the query |
 | `--conformance` | `slayer` | `ossie` runs a query under the strict [Ossie Layer 3 binding](../interfaces/ossie-layer-3.md), a refusal printing `OssieQueryError: <code>: …`, and a `--sql` statement as Ossie Layer 2 only; `ossie-l3` (a query) and `ossie-l2` (`--sql`) are deprecated spellings of `ossie` |
 | `--result-binding` | `json` | A query under `ossie`: `sql` names columns as the SQL result binding does, names possibly repeating; refused with `--sql` |
+| `--json` | | A JSON query instead of the positional one: its text, `@file`, or `-` for all of standard input (UTF-8); refused with `--refine` |
 | `--sql` | | A SLayer SQL statement instead of the positional query: its text, `@file`, or `-` for all of standard input (UTF-8) |
 | `--parameters` | | `--sql` only: a JSON array (or `@file` holding one) of the values of its `$1`, `$2`, … (or `?`) placeholders, each a JSON scalar or a typed value `{"type": "date"\|"time"\|"timestamp"\|"timestamptz"\|"decimal", "value": "<text>"}` |
 | `--data-source` | | `--sql` only: the datasource the statement's names resolve in |
 | `--refine` | | Dataset-name form only: JSON (or `@file`) clauses merged into the saved query's final stage; refused with `--sql` |
 | `--variables KEY=VALUE` | | Runtime variable, repeatable. Overrides `query.variables` and `dataset.query_variables`. |
 | `--variables-json '{...}'` | | Runtime variables from a JSON object. Mutually exclusive with `--variables`. |
+
+### `slayer compile`
+
+Compile a query over Ossie semantic-model documents to SQL for a Tier-1 database, with no store and no connection;
+it runs from PyPI with `uvx` on the base install. See [Compile offline](../interfaces/compile.md).
+
+```bash
+uvx --from motley-slayer slayer compile --model retail.ossie.yaml --dialect snowflake --conformance ossie \
+    --json '{"dimensions": ["customers.region"], "metrics": ["orders.total_revenue"]}'
+slayer compile --model scott.ossie.yaml --dialect bigquery \
+    --sql 'SELECT deptno, AGG(sum_sal) AS s FROM scott_model.emp GROUP BY deptno'
+cat models.yaml | slayer compile --model - --dialect duckdb --sql @statement.sql
+```
+
+The SQL goes to standard output and advisories to standard error; a refusal prints one line and exits 1.
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--model FILE` | | An Ossie semantic-model document (YAML or JSON), repeatable; `-` reads standard input, which may hold several `---`-separated documents |
+| `--dialect TYPE` | | The Tier-1 datasource type (or alias) to compile for; exclusive with `--datasource` |
+| `--datasource FILE` | | A datasource document of a Tier-1 type whose SQL settings apply; its connection fields are not read |
+| `--connect` | off | With `--datasource`: read its database as `slayer query --dry-run` does; needs the type's driver extra |
+| `--json` / `--sql` | | The query: a JSON query or a SLayer SQL statement, its text, `@file`, or `-`; exactly one |
+| `--conformance` | `slayer` | `ossie`: accept only an Ossie query, refusing with `OssieQueryError: <code>: …` |
+| `--result-binding`, `--parameters`, `--variables`, `--variables-json` | | As on `slayer query` |
 
 ### `slayer ingest`
 

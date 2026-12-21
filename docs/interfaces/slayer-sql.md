@@ -25,7 +25,7 @@ Every surface runs a statement through it:
 | Python client | `client.execute_slayer_sql(...)` and `execute_slayer_sql_sync`, over a storage or a server's URL ([Python client](../reference/python-client.md)) |
 | REST | `POST /sql` with `{"sql": ..., "parameters": [...], "variables": {...}, "data_source": ..., "dry_run": ..., "explain": ...}` and `?conformance=` ([REST API](../reference/rest-api.md#slayer-sql)) |
 | MCP | the `query` tool's `sql` argument, instead of `query`, with `parameters` and `data_source` ([MCP](../reference/mcp.md)) |
-| CLI | `slayer query --sql "<statement>"`, `--sql @file` or `--sql -`, with `--parameters` and `--data-source` ([CLI](../reference/cli.md)) |
+| CLI | `slayer query --sql "<statement>"`, `--sql @file` or `--sql -`, with `--parameters` and `--data-source` ([CLI](../reference/cli.md)); with no store, `slayer compile --model <document> --dialect <type> --sql "<statement>"` ([Compile offline](compile.md)) |
 | SQL API, Flight SQL | every data statement ([SQL API](pg-facade.md), [Flight SQL](flight-sql.md)) |
 
 Over JSON (REST, MCP, the CLI's `--parameters`, the remote client) a positional value is a JSON string, number,

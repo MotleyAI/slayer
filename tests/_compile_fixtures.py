@@ -216,7 +216,8 @@ async def _fill(base: Path, *, datasource: DatasourceConfig, models: Sequence[Pa
     try:
         for model in models:
             result = await import_osi(storage=engine.storage, path=model, data_source=datasource.name, engine=engine)
-            assert result.stored and not result.refused, result.render_report()
+            assert result.stored, result.render_report()
+            assert not result.refused, result.render_report()
     finally:
         await engine.aclose()
 

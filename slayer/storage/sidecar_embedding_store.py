@@ -301,6 +301,51 @@ class SidecarEmbeddingStore:
             await asyncio.to_thread(self._replace_sync, list(rows), list(delete))
 
 
+class NoEmbeddingStore:
+    """The embedding surface of a store that keeps none: it reads none and discards every write, opening no file."""
+
+    async def save(self, row: Embedding) -> None:  # NOSONAR(S7503) — the awaited embedding surface
+        del row
+
+    async def save_many(self, rows: list[Embedding]) -> None:  # NOSONAR(S7503) — the awaited embedding surface
+        del rows
+
+    async def get(  # NOSONAR(S7503) — the awaited embedding surface
+        self, *, canonical_id: str, embedding_model_name: str,
+    ) -> Embedding | None:
+        del canonical_id, embedding_model_name
+        return None
+
+    async def get_many(  # NOSONAR(S7503) — the awaited embedding surface
+        self, *, canonical_ids: list[str], embedding_model_name: str,
+    ) -> dict[str, Embedding]:
+        del canonical_ids, embedding_model_name
+        return {}
+
+    async def list_for_model(  # NOSONAR(S7503) — the awaited embedding surface
+        self, *, embedding_model_name: str,
+    ) -> list[Embedding]:
+        del embedding_model_name
+        return []
+
+    async def delete_for_canonical(  # NOSONAR(S7503) — the awaited embedding surface
+        self, *, canonical_id_prefix: str,
+    ) -> int:
+        del canonical_id_prefix
+        return 0
+
+    async def under(  # NOSONAR(S7503) — the awaited embedding surface
+        self, *, canonical_id: str, embedding_model_name: str,
+    ) -> dict[str, Embedding]:
+        del canonical_id, embedding_model_name
+        return {}
+
+    async def replace(  # NOSONAR(S7503) — the awaited embedding surface
+        self, *, rows: list[Embedding], delete: list[str],
+    ) -> None:
+        del rows, delete
+
+
 class SidecarEmbeddingsMixin:
     """Mixin providing the embedding CRUD surface by forwarding to
     ``self._embeddings_store``.
@@ -314,7 +359,7 @@ class SidecarEmbeddingsMixin:
     its ``__init__``.
     """
 
-    _embeddings_store: SidecarEmbeddingStore
+    _embeddings_store: SidecarEmbeddingStore | NoEmbeddingStore
 
     async def save_embedding(self, row: Embedding) -> None:
         await self._embeddings_store.save(row)

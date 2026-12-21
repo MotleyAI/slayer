@@ -9,6 +9,8 @@ Snowflake, BigQuery and MotherDuck. The compliance gate runs on SQLite and DuckD
 (`tests/test_ossie_gate.py`), and on all twelve nightly on the vendored corpus
 (`tests/integration/test_integration_ossie_gate.py` for the server databases). The corpus moves only when SLayer
 re-vendors at a new Ossie release. ClickHouse is measured on server 25.12, MariaDB on 11.8.
+To get the SQL of an Ossie Layer 2 or Layer 3 query for any Tier-1 database with no store and no connection, run
+`uvx --from motley-slayer slayer compile` ([Compile offline](compile.md)).
 
 | Layer | Claim | Certified on |
 |---|---|---|

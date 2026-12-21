@@ -389,6 +389,7 @@ class TsqlDialect(DottedAliasManglingMixin, SqlDialect):
     system_schemas_any_case: ClassVar[frozenset[str]] = frozenset({"information_schema", "sys"})
     nulls_clause: bool = False
     ds_type_aliases: frozenset[str] = frozenset({"mssql", "sqlserver", "tsql"})
+    tier1: ClassVar[bool] = True
 
     def reflect_name_equality(
         self, *, connection: CatalogConnection | None, inspector: Any,  # NOSONAR(S1172) — hook signature

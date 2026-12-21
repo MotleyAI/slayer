@@ -14,27 +14,27 @@
 
 ## 2. Dialects and the offline engine
 
-- [ ] 2.1 Tier-1 marker per datasource type in `slayer/sql/dialects/` with the accepted vocabulary (names + `ds_type_aliases`) derived from it; verify 1.1 passes
-- [ ] 2.2 Dialect-built offline datasource (type + SQL settings + the placeholders its own save check requires); verify the placeholder test in 1.6
-- [ ] 2.3 Offline client in `slayer/database/` raising a typed offline error on every call
-- [ ] 2.4 Engine offline mode: `client_for` returns the offline client, and every connection-identity use in the engine goes through one method returning a constant offline identity; verify 1.3 and 1.7
-- [ ] 2.5 Typed untyped-field warning (`slayer/core/warnings.py`) on the response when an offline resolve leaves read fields untyped; verify 1.6's warning cases
+- [x] 2.1 Tier-1 marker per datasource type in `slayer/sql/dialects/` with the accepted vocabulary (names + `ds_type_aliases`) derived from it; verify 1.1 passes
+- [x] 2.2 Dialect-built offline datasource (type + SQL settings + the placeholders its own save check requires); verify the placeholder test in 1.6
+- [x] 2.3 Offline client in `slayer/database/` raising a typed offline error on every call
+- [x] 2.4 Engine offline mode: `client_for` returns the offline client, and every connection-identity use in the engine goes through one method returning a constant offline identity; verify 1.3 and 1.7
+- [x] 2.5 Typed untyped-field warning (`slayer/core/warnings.py`) on the response when an offline resolve leaves read fields untyped; verify 1.6's warning cases
 
 ## 3. CLI
 
-- [ ] 3.1 `slayer query --json` and the three-form check; verify 1.8
-- [ ] 3.2 The query and statement runners accept the engine they run on (the only new hook); `slayer query` behaviour unchanged — verify the existing query CLI tests
-- [ ] 3.3 `slayer compile`: parser, model reading (files, `-` multi-document), `import_osi` into the scratch datasource of a temp-dir store, `--dialect` / `--datasource` / `--connect`, then the shared runners with `dry_run` on; verify 1.2, 1.4, 1.5, 1.6
+- [x] 3.1 `slayer query --json` and the three-form check; verify 1.8
+- [x] 3.2 The query and statement runners accept the engine they run on (the only new hook); `slayer query` behaviour unchanged — verify the existing query CLI tests
+- [x] 3.3 `slayer compile`: parser, model reading (files, `-` multi-document), `import_osi` into the scratch datasource of a temp-dir store, `--dialect` / `--datasource` / `--connect`, then the shared runners with `dry_run` on; verify 1.2, 1.4, 1.5, 1.6
 
 ## 4. Release gate
 
-- [ ] 4.1 Base-install leg in `scripts/release_gate.py` and `.github/actions/wheel-gate/action.yml`: a second fresh `uv tool` install of the same wheel without extras, provenance-checked, compiling an L2 and an L3 vendored case on every Tier-1 dialect offline; verify 1.10, and run the gate locally on a built wheel
+- [x] 4.1 Base-install leg in `scripts/release_gate.py` and `.github/actions/wheel-gate/action.yml`: a second fresh `uv tool` install of the same wheel without extras, provenance-checked, compiling an L2 and an L3 vendored case on every Tier-1 dialect offline; verify 1.10, and run the gate locally on a built wheel
 
 ## 5. Docs
 
-- [ ] 5.1 `docs/interfaces/compile.md` per design decision 24, added to the `zensical.toml` nav under Interfaces; verify 1.9
-- [ ] 5.2 `docs/reference/cli.md` (`compile` flags entry linking to the page; `query --json`), `docs/interfaces/ossie-layer-3.md` and `slayer-sql.md` (the CLI row/one-liner), `docs/interfaces/ossie-compliance.md`, `README.md` quick start; verify `tests/test_doc_examples.py` passes
+- [x] 5.1 `docs/interfaces/compile.md` per design decision 24, added to the `zensical.toml` nav under Interfaces; verify 1.9
+- [x] 5.2 `docs/reference/cli.md` (`compile` flags entry linking to the page; `query --json`), `docs/interfaces/ossie-layer-3.md` and `slayer-sql.md` (the CLI row/one-liner), `docs/interfaces/ossie-compliance.md`, `README.md` quick start; verify `tests/test_doc_examples.py` passes
 
 ## 6. Finish
 
-- [ ] 6.1 Lint (`ruff`), `basedpyright` baseline, `la-arch-check`, `openspec validate --strict`, and the tests in the local test scope
+- [x] 6.1 Lint (`ruff`), `basedpyright` baseline, `la-arch-check`, `openspec validate --strict`, and the tests in the local test scope

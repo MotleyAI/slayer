@@ -38,13 +38,14 @@ class _Offline:
 async def _offline(base: Path, *, ds_type: str, models: list[Path]) -> AsyncGenerator[_Offline]:
     """An offline engine over ``models``, loaded through it; every connection reach refused and recorded."""
     with no_connection() as reaches:
-        storage = YAMLStorage(base_dir=str(base / "store"))
+        storage = YAMLStorage(base_dir=str(base / "store"), embeddings=False)
         datasource = DatasourceConfig.model_validate({"name": "shop", "type": ds_type, "host": "h", "database": "d"})
         await storage.save_datasource(datasource)
         engine = SlayerQueryEngine(storage=storage, offline=True)
         for model in models:
             result = await import_osi(storage=engine.storage, path=model, data_source="shop", engine=engine)
-            assert result.stored and not result.refused, result.render_report()
+            assert result.stored, result.render_report()
+            assert not result.refused, result.render_report()
         try:
             yield _Offline(engine, datasource, reaches)
         finally:
@@ -115,10 +116,11 @@ async def test_a_time_of_day_on_an_unknown_clickhouse_server(clickhouse: _Offlin
 
 async def test_a_correlated_exists_on_an_unknown_clickhouse_server(clickhouse: _Offline) -> None:
     statement = sqlglot.parse_one("SELECT 1 AS n WHERE EXISTS (SELECT 1 AS m)", dialect="clickhouse")
+    associated: set[str] = set()
     with pytest.raises(SlayerError, match="correlated EXISTS"):
         await clickhouse.engine._require_correlated_subqueries(
             dialect="clickhouse", datasource=clickhouse.datasource, planned_list=[], statement=statement,
-            associated=set())
+            associated=associated)
 
 
 async def test_the_connection_catalog_and_column_presence_are_unconfirmed(shop: _Offline) -> None:
@@ -128,8 +130,9 @@ async def test_the_connection_catalog_and_column_presence_are_unconfirmed(shop: 
 
 
 async def test_a_measure_catalog_read_fails_as_on_an_unreachable_database(shop: _Offline) -> None:
+    relation = MeasureRelation(graph="g")
     with pytest.raises(MeasureCatalogError):
-        await shop.engine._read_measure_catalog(MeasureRelation(graph="g"), datasource=shop.datasource)
+        await shop.engine._read_measure_catalog(relation, datasource=shop.datasource)
 
 
 async def test_executing_on_an_offline_engine_raises(shop: _Offline) -> None:

@@ -43,6 +43,8 @@ _REJECTED_TOKEN = ("invalid username/password", "is not authenticated")
 
 class MotherDuckDialect(DuckdbDialect):
     ds_type_aliases: frozenset[str] = frozenset({"motherduck"})
+    tier1: ClassVar[bool] = True
+    offline_placeholders: ClassVar[Mapping[str, str]] = {"region": "us-east-1", "password": "offline", "database": "offline"}
     # The ``postgresql`` backend is PostgresDialect's.
     sa_backend_names: frozenset[str] = frozenset()
     url_scheme: str | None = "postgresql+psycopg"

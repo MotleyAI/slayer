@@ -94,6 +94,15 @@ To share one server between agents, run `slayer serve` and connect over Streamab
 claude mcp add --transport http slayer-remote http://localhost:5143/mcp
 ```
 
+### Compiling an Ossie query to SQL, nothing installed
+
+```bash
+uvx --from motley-slayer slayer compile --model model.ossie.yaml --dialect snowflake --conformance ossie \
+  --json '{"dimensions": ["customers.region"], "metrics": ["orders.total_revenue"]}'
+```
+
+It prints the query's SQL for any Tier-1 database, with no store and no connection ([Compile offline](https://docs.motley.ai/slayer/interfaces/compile/)).
+
 Read more on how to get started with [MCP](https://docs.motley.ai/slayer/getting-started/mcp/), [CLI](https://docs.motley.ai/slayer/getting-started/cli/), [REST API](https://docs.motley.ai/slayer/getting-started/rest-api/), [Python](https://docs.motley.ai/slayer/getting-started/python/) in the docs.
 
 ## Interfaces and integrations

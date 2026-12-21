@@ -57,6 +57,8 @@ __all__ = [
     "SQLGLOT_NAMES",
     "get_dialect",
     "dialect_for_ds_type",
+    "tier1_dialects",
+    "tier1_ds_types",
     "ossie_token",
     "build_sa_backend_registry",
     "dialect_for_sa_backend",
@@ -125,6 +127,16 @@ def get_dialect(sqlglot_name: str) -> SqlDialect:
 def dialect_for_ds_type(ds_type: str | None) -> SqlDialect:
     """Lenient lookup by datasource type; ``None``, empty and unknown types get Postgres."""
     return _BY_DS_TYPE.get(ds_type or "", _BY_SQLGLOT_NAME["postgres"])
+
+
+def tier1_dialects() -> tuple[SqlDialect, ...]:
+    """The dialect of each datasource type marked Tier-1, once each."""
+    return tuple(d for d in (*_ALL_DIALECTS, *_DS_TYPE_ONLY_DIALECTS) if d.tier1)
+
+
+def tier1_ds_types() -> tuple[str, ...]:
+    """Every name and alias of the Tier-1 datasource types, sorted."""
+    return tuple(sorted(alias for d in tier1_dialects() for alias in d.ds_type_aliases))
 
 
 def ossie_token(ds_type: str | None) -> str:

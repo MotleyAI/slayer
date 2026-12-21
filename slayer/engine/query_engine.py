@@ -159,6 +159,7 @@ from slayer.core.warnings import (
     TimeZoneUndeclaredWarning,
     SlayerWholePeriodsWarning,
     UnrelatedDatasetWarningPayload,
+    UntypedFieldsWarning,
     WholeListWarning,
     WholePeriodsNonNestingWarningPayload,
     announced_by_caller,
@@ -210,7 +211,7 @@ from slayer.live_schema.schema_scope import IngestScopeArgs
 from slayer.sql.dialects.schema_names import persisted_schema_location
 from slayer.live_schema.type_refinement import live_table_location
 from slayer.live_schema.schema_scope import SchemaContext
-from slayer.engine.unknown_types import UnknownTypes
+from slayer.engine.unknown_types import UnknownTypes, untyped_reads
 from slayer.engine.response_meta import (
     FieldMetadata as FieldMetadata,  # re-export for slayer_client / tests
     ResponseAttributes,
@@ -276,7 +277,8 @@ from slayer.sql.naming import key_identifier
 from slayer.sql.render.parse import parse_table
 from slayer.sql.sql_template import SqlTemplateError, sql_template
 from slayer.sql.dialects.reflection import SchemaLocation, TableLocation
-from slayer.database.engine_factory import ClientCacheKey, _sql_client_cache_key, client_cache_key
+from slayer.database.engine_factory import ClientCacheKey, EngineCacheKey, _sql_client_cache_key, client_cache_key
+from slayer.database.offline import OfflineClient
 from slayer.sql.zoned_reads import collect_zone_warnings
 from slayer.core.time_zones import CIVIL
 from slayer.sql.generator import (
@@ -1307,6 +1309,10 @@ def _reject_expressions_unparseable_everywhere(dataset: SlayerDataset) -> None:
             raise SqlTemplateError(f"Dataset '{dataset.name}', aggregation '{agg.name}': {errors[0]}")
 
 
+#: The connection identity of every datasource on an offline engine.
+_OFFLINE_IDENTITY: EngineCacheKey = ("offline", "", "")
+
+
 class SlayerQueryEngine:
     """Central orchestrator: resolves queries via storage, generates SQL, executes."""
 
@@ -1318,9 +1324,12 @@ class SlayerQueryEngine:
         cache_config: Optional[CacheConfig] = None,
         clock: Optional[Callable[[], datetime]] = None,
         client_factory: Optional[ClientFactory] = None,
+        offline: bool = False,
     ):
         self.storage: StorageBackend = EngineStorage(storage, client_source=self.client_for)
         self._client_factory = client_factory
+        # Offline: one client refusing every call, and one constant connection identity.
+        self._offline_client = OfflineClient() if offline else None
         # Read once per execution; relative time points resolve against it.
         self._clock = clock if clock is not None else host_clock()
         # Per-engine, opt-in query result cache (defaults to cache-indefinitely).
@@ -1367,11 +1376,11 @@ class SlayerQueryEngine:
         self, dataset: SlayerDataset, *, datasource: DatasourceConfig,
     ) -> Optional[tuple[MeasureRelationColumn, ...]]:
         relation = self._measure_relation(dataset, datasource=datasource)
-        return None if relation is None else self._measure_catalogs.get((_sql_client_cache_key(datasource), relation))
+        return None if relation is None else self._measure_catalogs.get((self._client_identity(datasource), relation))
 
     async def _read_measure_catalog(self, relation: MeasureRelation, *, datasource: DatasourceConfig) -> None:
         """Read ``relation``'s catalog into the cache, once per client; a failed read is a ``MeasureCatalogError``."""
-        key = (_sql_client_cache_key(datasource), relation)
+        key = (self._client_identity(datasource), relation)
         if key in self._measure_catalogs:
             return
         client = self.client_for(datasource)
@@ -1425,7 +1434,7 @@ class SlayerQueryEngine:
         table = dataset.source_table(dialect_for_ds_type(datasource.type))
         if table is None or not needs_live_types(dataset, ds_type=datasource.type):
             return {}
-        key = (_sql_client_cache_key(datasource), table)
+        key = (self._client_identity(datasource), table)
         if key not in self._source_column_types:
             client = self.client_for(datasource)
             try:
@@ -1631,7 +1640,7 @@ class SlayerQueryEngine:
                 return None
         # Catalog in the key so BigQuery-style catalog twins never share a fact.
         key = (
-            _sql_client_cache_key(datasource),
+            self._client_identity(datasource),
             catalog,
             schema,
             scoped_table.name,
@@ -1990,6 +1999,7 @@ class SlayerQueryEngine:
         tables = [QueryCache._normalize_table_expr(t, dialect) for t in physical_tables(statement)]
         sql = built.model_copy(update={"statement": statement}).render(policy_scoped=self.policy is not None)
         logger.debug("Generated SQL:\n%s", sql)
+        warnings = [*rendered.warnings, *self._untyped_warnings(rendered)]
 
         return _Prepared(
             sql=sql,
@@ -2005,7 +2015,7 @@ class SlayerQueryEngine:
             touched=rendered.reads,
             reads=rendered.element_reads,
             dataset=rendered.dataset,
-            slack_warnings=rendered.warnings,
+            slack_warnings=warnings,
             population=rendered.population,
             population_inferred=rendered.population_inferred,
             row_sources=rendered.row_sources,
@@ -2013,6 +2023,15 @@ class SlayerQueryEngine:
             time_zone=root_planned.stage_bundle.time_zone if root_planned.stage_bundle is not None else None,
             zones=get_dialect(dialect).converted_zones(statement, zones=_zones_in_play(rendered)),
         )
+
+    def _untyped_warnings(self, rendered: _Rendered) -> List[UntypedFieldsWarning]:
+        """Offline, the untyped fields the statement reads, which no probe typed."""
+        if not self.offline:
+            return []
+        bundles = [p.stage_bundle or rendered.bundle for p in rendered.emitted_list]
+        datasets = [d for b in bundles for d in (*b.datasets_by_name.values(), *([b.population] if b.population else []))]
+        fields = untyped_reads(rendered.element_reads.fields, datasets=datasets)
+        return [UntypedFieldsWarning(fields=fields)] if fields else []
 
     async def _plan_and_render(self, **kwargs: Any) -> _Rendered:
         """Plan and render one statement (see ``_plan_and_render_statement``), with the elements it reads."""
@@ -2376,14 +2395,29 @@ class SlayerQueryEngine:
         except PopulationInferenceError:
             return None
 
-    @staticmethod
-    def _ds_fingerprint(datasource: DatasourceConfig) -> str:
+    @property
+    def offline(self) -> bool:
+        """This engine opens no database: its one client refuses every call."""
+        return self._offline_client is not None
+
+    def _client_identity(self, datasource: DatasourceConfig) -> EngineCacheKey:
+        """``datasource``'s connection identity, the one every engine cache keys on; a constant offline."""
+        return _OFFLINE_IDENTITY if self.offline else _sql_client_cache_key(datasource)
+
+    def _client_key(self, datasource: DatasourceConfig) -> ClientCacheKey:
+        """``datasource``'s client-cache key: its name and connection identity."""
+        return (datasource.name, _OFFLINE_IDENTITY) if self.offline else client_cache_key(datasource)
+
+    def _ds_fingerprint(self, datasource: DatasourceConfig) -> str:
         """Cache-key datasource fingerprint (the connection identity's digests)."""
-        return "|".join(_sql_client_cache_key(datasource))
+        return "|".join(self._client_identity(datasource))
 
     def client_for(self, datasource: DatasourceConfig) -> SqlClient:
-        """The one construction point: the cached client for ``datasource``, built by the factory on a miss."""
-        key = client_cache_key(datasource)
+        """The one construction point: the cached client for ``datasource``, built by the factory on a miss; offline,
+        the one offline client."""
+        if self._offline_client is not None:
+            return self._offline_client
+        key = self._client_key(datasource)
         client = self._sql_clients.get(key)
         if client is None:
             factory = self._client_factory
@@ -2536,7 +2570,7 @@ class SlayerQueryEngine:
         """Before the statement runs, the server resolves each zone it converts to: checked once per client and zone
         through the client (concurrent statements share the one check), a failure raised every time."""
         dialect = get_dialect(prepared.dialect)
-        key = _sql_client_cache_key(prepared.datasource)
+        key = self._client_identity(prepared.datasource)
         for zone in prepared.zones:
             failure = await self._zone_check(key=key, zone=zone, dialect=dialect, client=client)
             if failure is not None:
@@ -2676,7 +2710,7 @@ class SlayerQueryEngine:
         refresh_key_values: "list[RefreshKeyValue]",
     ) -> _CacheEntry:
         """Build a ``_CacheEntry`` with deep copies of the response and original input."""
-        ds_key = _sql_client_cache_key(prepared.datasource)
+        ds_key = self._client_identity(prepared.datasource)
         return _CacheEntry(
             response=response.model_copy(deep=True),
             sql=prepared.sql,
@@ -2922,7 +2956,7 @@ class SlayerQueryEngine:
             m = await self.storage.get_dataset(name, data_source=datasource.name)
             if m is not None:
                 datasets.append(m)
-        async with self._drift_snapshots.acquire(datasource) as snapshot:
+        async with self._drift_snapshots.acquire(datasource, key=self._client_key(datasource)) as snapshot:
             return await schema_drift.validate_datasource(
                 datasource=datasource,
                 datasets=datasets,

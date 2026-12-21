@@ -1,5 +1,7 @@
 name: Wheel gate
-description: Install the one built wheel with [all] into a fresh uv tool environment and run the release gate on it.
+description: >-
+  Install the one built wheel with [all] into a fresh uv tool environment, and without extras into a second one, and
+  run the release gate on both.
 
 inputs:
   python-version:
@@ -31,9 +33,23 @@ runs:
         echo "wheel=$wheel" >> "$GITHUB_OUTPUT"
         echo "slayer=$UV_TOOL_BIN_DIR/slayer" >> "$GITHUB_OUTPUT"
 
+    - name: Install the built wheel without extras
+      id: install-base
+      shell: bash
+      env:
+        PYTHON_VERSION: ${{ inputs.python-version }}
+        WHEEL: ${{ steps.install.outputs.wheel }}
+        UV_TOOL_DIR: ${{ runner.temp }}/wheel-gate/base-tools
+        UV_TOOL_BIN_DIR: ${{ runner.temp }}/wheel-gate/base-bin
+      run: |
+        wheel="$WHEEL"
+        uv tool install --no-config --python "$PYTHON_VERSION" "motley-slayer @ file://$wheel"
+        echo "slayer=$UV_TOOL_BIN_DIR/slayer" >> "$GITHUB_OUTPUT"
+
     - name: Run the release gate
       shell: bash
       env:
         SLAYER: ${{ steps.install.outputs.slayer }}
+        BASE_SLAYER: ${{ steps.install-base.outputs.slayer }}
         WHEEL: ${{ steps.install.outputs.wheel }}
-      run: poetry run python -m scripts.release_gate --slayer "$SLAYER" --wheel "$WHEEL"
+      run: poetry run python -m scripts.release_gate --slayer "$SLAYER" --base-slayer "$BASE_SLAYER" --wheel "$WHEEL"

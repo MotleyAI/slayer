@@ -20,7 +20,7 @@ revision in the cases that page lists as planned.
 | Python client | `client.query(...)`, `query_sync`, `sql`, `sql_sync`, `explain`, `explain_sync` take `conformance` and `result_binding` |
 | REST | `POST /query?conformance=ossie&result_binding=sql`; the body is the query, beside the run wrappers `variables`, `dry_run`, `explain`, `name` and `refine` |
 | MCP | the `query` tool's `conformance` and `result_binding` arguments |
-| CLI | `slayer query '<json>' --conformance ossie --result-binding sql` |
+| CLI | `slayer query --json '<json>' --conformance ossie --result-binding sql`; with no store, `slayer compile --model <document> --dialect <type> --json '<json>' --conformance ossie` ([Compile offline](compile.md)) |
 
 `result_binding` picks how the result names its columns ([Results](#results)): `json` (the default) or `sql`. It is
 refused under `conformance="slayer"`, and any other value of either argument is refused before the query is read.
