@@ -135,8 +135,26 @@ def _escaped_bracket(ranges: List[Tuple[str, str]]) -> str:
     return "".join(one(lo) if lo == hi else f"{one(lo)}-{one(hi)}" for lo, hi in ranges)
 
 
+_POSIX_SPECIALS = "]^-["
+
+
+def _posix_ranges(ranges: List[Tuple[str, str]]) -> List[Tuple[str, str]]:
+    """``ranges`` with each special range endpoint split off as a single character."""
+    out: List[Tuple[str, str]] = []
+    for lo, hi in ranges:
+        while lo < hi and lo in _POSIX_SPECIALS:
+            out.append((lo, lo))
+            lo = chr(ord(lo) + 1)
+        while lo < hi and hi in _POSIX_SPECIALS:
+            out.append((hi, hi))
+            hi = chr(ord(hi) - 1)
+        out.append((lo, hi))
+    return out
+
+
 def _posix_bracket(ranges: List[Tuple[str, str]], *, negated: bool) -> str:
     """A bracket expression without escapes: ``]`` first, ``[`` then ``^`` then ``-`` last; a lone ``^`` outside."""
+    ranges = _posix_ranges(ranges)
     singles = {lo for lo, hi in ranges if lo == hi}
     rest = [r for r in ranges if not (r[0] == r[1] and r[0] in "]^-[")]
     body = "".join(lo if lo == hi else f"{lo}-{hi}" for lo, hi in rest)

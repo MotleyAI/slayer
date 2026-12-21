@@ -19,7 +19,7 @@ from tests._dev2243_fixtures import store_document
 import tests._ossie_l2_appendix as appendix
 from tests._dev2446_required_manifest import ROWS
 from tests._ossie_gate import (
-    DISPLAY, ORACLE_RELEASE_ENV, ORACLE_RELEASES, PASS, SERVER, TIER1, declaration_problems, int_booleans,
+    DISPLAY, ENGINES_ENV, ORACLE_RELEASE_ENV, ORACLE_RELEASES, PASS, SERVER, TIER1, declaration_problems, int_booleans,
     logical_problem, multiset_problem, oracle_release, passes, release_problem, selected_servers,
 )
 from tests._ossie_gate_fixtures import (
@@ -54,6 +54,7 @@ def test_an_unset_release_is_23ai(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.parametrize("value", ["19", "23ai", "12", "x"])
 def test_an_unknown_release_fails_the_run(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
     monkeypatch.setenv(ORACLE_RELEASE_ENV, value)
+    monkeypatch.setenv(ENGINES_ENV, ORACLE)
     with pytest.raises(ValueError, match=ORACLE_RELEASE_ENV):
         oracle_release()
     with pytest.raises(ValueError, match=ORACLE_RELEASE_ENV):
@@ -62,7 +63,7 @@ def test_an_unknown_release_fails_the_run(monkeypatch: pytest.MonkeyPatch, value
 
 def test_an_unknown_release_is_ignored_when_oracle_is_not_selected(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(ORACLE_RELEASE_ENV, "19")
-    monkeypatch.setenv("SLAYER_GATE_ENGINES", "postgres")
+    monkeypatch.setenv(ENGINES_ENV, "postgres")
     assert selected_servers() == ("postgres",)
 
 

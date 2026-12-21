@@ -4,7 +4,7 @@ Postgres runs on the ``pytest-postgresql`` server; MySQL, MariaDB, ClickHouse, S
 (the release ``$SLAYER_GATE_ORACLE_RELEASE`` selects) in testcontainers; Snowflake through
 ``~/.snowflake/connections.toml``, BigQuery through Application Default Credentials and ``$GCP_PROJECT_ID``, MotherDuck
 in a database of the run's own through ``$SLAYER_MOTHERDUCK_*``. An engine ``$SLAYER_GATE_ENGINES`` names fails the run
-when it cannot start; others skip.
+when it is unavailable; others skip.
 """
 
 from __future__ import annotations

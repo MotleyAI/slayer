@@ -409,6 +409,8 @@ def test_oracles_one_row_source_passed_through():
     ('SELECT * FROM "SYS"."DUAL"', "oracle"),
     ("SELECT * FROM dual", "oracle"),
     ("SELECT * FROM other.sys.dual", "duckdb"),
+    ("SELECT * FROM sys.dual", "duckdb"),
+    ("SELECT * FROM SYS.DUAL", "postgres"),
 ])
 def test_a_table_merely_named_like_the_one_row_source_fails_closed(sql, dialect):
     policy = _jpolicy()

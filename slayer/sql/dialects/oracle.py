@@ -106,7 +106,7 @@ _PLAIN_IDENTIFIER = re.compile(r"[^\W\d_][\w$#]*")
 _SA_ORACLE = sa_oracle.dialect()
 #: The one-row source no CTE or local table named ``dual`` captures.
 _DUAL = "SYS.DUAL"
-_CURRENT_SCHEMA_SQL = f"SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') FROM {_DUAL}"
+_CURRENT_SCHEMA_SQL = "SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') FROM SYS.DUAL"
 
 
 #: An exact numeric type name, spaces removed, with its precision and scale.
@@ -1131,6 +1131,13 @@ class OracleDialect(SqlDialect):
                            expression=lit(1))
         moved_ts = exp.Sub(this=exp.Cast(this=added, to=self.naive_timestamp_type()), expression=back)
         return exp.Add(this=moved_ts, expression=_seconds(fraction))
+
+    def is_one_row_source(self, table: exp.Table) -> bool:
+        """``SYS.DUAL`` as SLayer emits it (unquoted, no catalog)."""
+        schema = table.args.get("db")
+        return (not table.catalog and isinstance(schema, exp.Identifier) and not schema.quoted
+                and isinstance(table.this, exp.Identifier) and not table.this.quoted
+                and (schema.name.upper(), table.name.upper()) == ("SYS", "DUAL"))
 
     def build_integer_sequence(self, *, size: int) -> exp.Select:
         """``CONNECT BY LEVEL``: Oracle has no ``WITH RECURSIVE`` (``LEVEL`` a pseudo-column, never quoted)."""

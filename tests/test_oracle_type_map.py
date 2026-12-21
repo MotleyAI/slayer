@@ -130,6 +130,14 @@ class TestIngestion:
         with patch.object(dialects_base, "fetch", return_value=[(name, declared)]):
             assert _reflected(raw) == {name: expected, "label": D.STRING}
 
+    @pytest.mark.parametrize("sa_type", [sa.types.NullType(), oracle.INTERVAL()], ids=["untyped", "interval"])
+    def test_a_catalog_typed_column_keeps_its_quoted_name(self, sa_type: sa.types.TypeEngine) -> None:
+        raw = [{"name": sa.sql.quoted_name("payload", quote=True), "type": sa_type}]
+        with patch.object(dialects_base, "fetch", return_value=[("payload", "JSON")]):
+            (column,) = ORACLE.columns_from_inspector(raw, connection=None, inspector=_Inspector(),
+                                                      location=TableLocation(name="t"))
+        assert column.quoted
+
     @pytest.mark.parametrize(("name", "declared", "expected"), INTERVAL_CATALOG_TYPES,
                              ids=[n for n, _, _ in INTERVAL_CATALOG_TYPES])
     def test_a_reflected_interval_reads_its_catalog_type(self, name: str, declared: str, expected: DataType) -> None:

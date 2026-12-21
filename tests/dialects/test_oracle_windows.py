@@ -54,8 +54,13 @@ async def test_an_orderless_ranking_or_offset_window_orders_by_a_constant(name: 
 
 async def test_an_orderless_framed_aggregate_runs_over_the_whole_partition() -> None:
     (window,) = await _windows("SUM(orders.amount) OVER (RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)")
-    keys = _order_keys(window)
-    assert window.args.get("spec") is None or (keys and all(not list(k.find_all(exp.Column)) for k in keys)), (
+    keys, spec = _order_keys(window), window.args.get("spec")
+    if not keys:
+        assert spec is None, window.sql(dialect="oracle")
+        return
+    # A constant order makes every row a peer: only a RANGE frame from the partition's start then spans it all.
+    assert all(not list(k.find_all(exp.Column)) for k in keys), window.sql(dialect="oracle")
+    assert spec is None or (spec.args.get("kind") == "RANGE" and spec.args.get("start") == "UNBOUNDED"), (
         window.sql(dialect="oracle"))
 
 

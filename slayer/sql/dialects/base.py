@@ -1458,8 +1458,8 @@ class SqlDialect(BaseModel):
         """``rows`` with each cell of the ``Decimal`` ``columns`` as a decimal value; default: the driver's own."""
         return rows
 
-    def planned_cells(  # NOSONAR(S1172) — hook signature
-        self, rows: list[dict[str, Any]], *, column_types: Mapping[str, DataType],
+    def planned_cells(
+        self, rows: list[dict[str, Any]], *, column_types: Mapping[str, DataType],  # NOSONAR(S1172) — hook signature
     ) -> list[dict[str, Any]]:
         """``rows`` with each cell read as its column's planned type where the driver returns another; default: the
         driver's own."""
@@ -2456,6 +2456,10 @@ class SqlDialect(BaseModel):
         """``value // divisor`` for non-negative integers."""
         return exp.IntDiv(this=value, expression=divisor)
 
+    def is_one_row_source(self, table: exp.Table) -> bool:  # NOSONAR(S1172) — hook signature
+        """Whether ``table`` is a built-in one-row source holding no stored data; default: none is."""
+        return False
+
     def build_integer_sequence(self, *, size: int) -> exp.Select:
         """``SELECT i`` over the integers ``0 .. size - 1``; default: a recursive CTE."""
         seq = exp.to_identifier("_seq")
@@ -3390,7 +3394,9 @@ class SqlDialect(BaseModel):
             return columns
         declared = dict(fetch(connection, catalog, dialect=self.sqlglot_name))
         return [
-            self.column_of_type_name(name=c.name, data_type=declared.get(c.name), comment=c.comment)
+            self.column_of_type_name(name=c.name, data_type=declared.get(c.name), comment=c.comment).model_copy(
+                update={"quoted": c.quoted},
+            )
             if c.name in untyped else c
             for c in columns
         ]

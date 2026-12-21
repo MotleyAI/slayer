@@ -11,9 +11,12 @@ from sqlglot.expressions.core import Expression
 
 from slayer.core.enums import DataType
 from slayer.core.errors import ListTypeError, ScalarArgumentError
+from slayer.core.models import DatasetField, SlayerDataset
 from slayer.core.query import SlayerQuery
+from slayer.core.regex_pattern import parse_regex
 from slayer.sql.dialects import get_dialect
 from slayer.sql.dialects.base import PORTABLE_LIBRARY
+from slayer.sql.dialects.patterns import ORACLE, emit_regex
 from tests._dev2101_fixtures import emit
 from tests._dev2120_fixtures import emit_lib, lib_dataset, lib_query
 from tests._dev2137_fixtures import all_datasets
@@ -300,9 +303,23 @@ async def test_no_sign_of_a_double_is_emitted(expression: str) -> None:
 
 
 async def test_an_authors_sign_is_oracles_own() -> None:
-    query = SlayerQuery.model_validate({"population": "lib", "dimensions": [
-        {"field": "lib.id"}, {"field": "lib.x", "alias": "v"}]})
-    assert "SIGN" not in (await emit_lib(query, dialect="oracle")).upper()
+    signs = SlayerDataset(
+        name="signs", source="SELECT id, SIGN(x) AS sx FROM lib", data_source="test", primary_key=["id"],
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER), DatasetField(name="sx", datatype=DataType.FLOAT)],
+    )
+    query = SlayerQuery.model_validate({"population": "signs", "dimensions": [
+        "signs.id", {"field": "signs.sx", "alias": "v"}]})
+    sql = await emit_lib(query, dialect="oracle", datasets=[signs])
+    assert len(list(oracle_tree(sql).find_all(exp.Sign))) == 1, sql
+
+
+# Each emitted form matched the portable pattern over printable ASCII live on 18c and 23ai.
+@pytest.mark.parametrize(("pattern", "emitted"), [
+    (r"[A-\]]", r"[]A-\]"), (r"[\]-a]", "[]_-a^]"), (r"[!-\-]", "[!-,-]"), (r"[\--/]", "[.-/-]"),
+    (r"[\[-a]", r"[\-a[]"), (r"[Z-\[]", "[Z[]"), (r"[\[-\]]", r"[]\[]"), (r"[^A-\]]", r"[^]A-\]"),
+])
+def test_a_range_endpoint_special_in_a_posix_bracket_is_split_off(pattern: str, emitted: str) -> None:
+    assert emit_regex(parse_regex(pattern), ORACLE) == emitted
 
 
 def test_percentile_approx_is_oracles_own() -> None:
