@@ -1113,7 +1113,8 @@ class CastKey(_FrozenKey, frozen=True):
     try_: bool = False
     element_type: Optional[DataType] = None
     numeric_source: Optional[DataType] = None
-    #: Where a time of day is cast to or from: the source's type when a timestamp or a time of day.
+    #: Where a time of day is cast to or from, or a date or timestamp to: the source's type when a date, a
+    #: timestamp or a time of day.
     temporal_source: Optional[DataType] = None
     #: A query entry's declared ``datatype`` coercing its value, cast as the projection casts a declared type.
     declared: bool = False

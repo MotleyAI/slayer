@@ -1,6 +1,7 @@
 """Spec: compatibility/ossie-compliance › the gate on the server Tier-1 engines.
 
-Postgres, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto, Snowflake, BigQuery, MotherDuck and Spark (once per
+Postgres, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto, Snowflake, BigQuery, MotherDuck, Oracle (on the
+release ``$SLAYER_GATE_ORACLE_RELEASE`` selects, against Oracle's one declared state per cell) and Spark (once per
 image); ``$SLAYER_GATE_ENGINES`` selects some and requires them. The in-process engines run the same checks in ``tests/test_ossie_gate.py``,
 ``tests/test_ossie_l2_differential.py`` and ``tests/test_ossie_l2_appendix.py``.
 """

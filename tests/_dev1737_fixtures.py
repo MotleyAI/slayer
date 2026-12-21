@@ -19,6 +19,7 @@ from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.storage.sqlite_conn import transaction
 
 from tests._engine_helpers import seeded_exec_engine
+from tests._multi_row_insert import insert_rows
 
 BACKENDS = ("sqlite", "duckdb")
 
@@ -407,7 +408,7 @@ def _typed_literal(
 
 def seed_statements(
     table: TableSpec, *, types: Mapping[str, str], suffix: str = "", bits: bool = False,
-    typed_temporals: bool = False, backslashes: bool = False,
+    typed_temporals: bool = False, backslashes: bool = False, dialect: str = "",
 ) -> list[str]:
     """CREATE + one multi-row INSERT for a server backend (``types``: kind → column type).
 
@@ -415,15 +416,15 @@ def seed_statements(
     """
     cols = ", ".join(f"{c} {types[k]}" for c, k in table.columns)
     kinds = [k for _, k in table.columns]
-    values = ", ".join(
+    values = [
         "(" + ", ".join(
             _typed_literal(v, kind=k, column_type=types[k], bits=bits, typed_temporals=typed_temporals,
                            backslashes=backslashes)
             for v, k in zip(row, kinds)
         ) + ")"
         for row in table.rows
-    )
-    return [f"CREATE TABLE {table.name} ({cols}){suffix}", f"INSERT INTO {table.name} VALUES {values}"]
+    ]
+    return [f"CREATE TABLE {table.name} ({cols}){suffix}", insert_rows(table.name, values, dialect=dialect)]
 
 
 _NULLABLE_CH = {
@@ -465,6 +466,10 @@ SERVER_TYPES: dict[str, dict[str, str]] = {
         "INT": "INT", "DOUBLE": "DOUBLE", "TEXT": "STRING", "BOOLEAN": "BOOLEAN",
         "DATE": "DATE", "TIMESTAMP": "TIMESTAMP_NTZ",
     },
+    "oracle": {
+        "INT": "NUMBER(10)", "DOUBLE": "BINARY_DOUBLE", "TEXT": "VARCHAR2(255)", "BOOLEAN": "NUMBER(1)",
+        "DATE": "DATE", "TIMESTAMP": "TIMESTAMP(6)",
+    },
 }
 SPARK_TABLE = " USING parquet"
 _SERVER_SUFFIX = {"clickhouse": " ENGINE = MergeTree ORDER BY tuple()", "spark": SPARK_TABLE}
@@ -474,8 +479,9 @@ def server_table_statements(table: TableSpec, *, backend: str) -> list[str]:
     """``seed_statements`` for ``table`` with ``backend``'s types and literal conventions."""
     return seed_statements(
         table, types=SERVER_TYPES[backend], suffix=_SERVER_SUFFIX.get(backend, ""),
-        bits=backend == "tsql", typed_temporals=backend in ("trino", "presto", "bigquery", "spark"),
-        backslashes=backend == "spark",
+        bits=backend in ("tsql", "oracle"),
+        typed_temporals=backend in ("trino", "presto", "bigquery", "spark", "oracle"),
+        backslashes=backend == "spark", dialect=backend,
     )
 
 

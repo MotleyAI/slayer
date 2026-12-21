@@ -301,9 +301,11 @@ def _with_regions(**update: Any) -> SlayerDataset:
 def _placeholder(storage: YAMLStorage, *, database: str) -> YAMLStorage:
     """``storage`` with datasource ``shop`` of type ``database``; typing reads no database, so it connects nowhere."""
     if database not in ("sqlite", "duckdb"):
-        # Presto names a catalog and schema, Spark a schema, not a database; Presto sends a password only over TLS.
-        place = {"presto": {"catalog": "c", "schema_name": "s"}, "spark": {"schema_name": "s"}}.get(
-            database, {"database": "d", "password": "p"})
+        # Presto names a catalog and schema, Oracle a service, Spark a schema, not a database; Presto sends a password
+        # only over TLS.
+        places = {"presto": {"catalog": "c", "schema_name": "s"}, "oracle": {"service_name": "s", "password": "p"},
+                  "spark": {"schema_name": "s"}}
+        place = places.get(database, {"database": "d", "password": "p"})
         asyncio.run(storage.save_datasource(DatasourceConfig.model_validate({
             "name": "shop", "type": database, "host": "h", "username": "u", "account": "a", "project": "p",
             **place})))

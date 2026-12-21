@@ -7,7 +7,7 @@ Defines the Mode-B scalar function library: the rules that give every function o
 
 ### Requirement: One meaning on every Tier-1 dialect
 
-Every Mode-B scalar function SHALL return the same value for the same inputs on SQLite, Postgres, DuckDB, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto, Snowflake, BigQuery and Spark. Where the databases disagree on an edge case — NULL arguments, out-of-range positions, empty strings, negative counts — the meaning SHALL be the value Postgres returns. Every function in the library SHALL be verified by execution on every Tier-1 dialect.
+Every Mode-B scalar function SHALL return the same value for the same inputs on every Tier-1 dialect, save the values "Oracle has no empty string" gives on Oracle. Where the databases disagree on an edge case — NULL arguments, out-of-range positions, empty strings, negative counts — the meaning SHALL be the value Postgres returns. Every function in the library SHALL be verified by execution on every Tier-1 dialect, on each release of a database the live suite runs.
 
 #### Scenario: Every library function is covered on every dialect
 
@@ -23,6 +23,10 @@ Every Mode-B scalar function SHALL return the same value for the same inputs on 
 
 - **WHEN** the dimensions `regexp_count(code, 'a')`, `concat_ws('-', word, NULL, code)`, `log(2, 8)`, `round(1250, -2)`, `trunc(2.5, 38)` and `try_cast(2.5 AS INT)` run on Presto
 - **THEN** they yield the values Postgres returns, though Presto has no `regexp_count`, `concat_ws` or two-argument `log`, rounds no integer to negative digits, and cannot parse the BIGINT minimum as a literal
+#### Scenario: Unicode code points on Oracle
+
+- **WHEN** dimensions are `ascii(name)` over a row holding `'€é'` and `chr(128512)` on Oracle 18c, 21c and 23ai
+- **THEN** they yield `8364` and the one character U+1F600, as on Postgres
 
 ### Requirement: Out-of-domain arguments yield NULL
 
@@ -208,7 +212,7 @@ The library SHALL provide `div(a, b)` — the quotient truncated toward zero, IN
 
 ### Requirement: Every dialect translates a library function or refuses it
 
-Each dialect SHALL run a portable library function — the string, math, `greatest` / `least`, `split_part`, `LIKE` / `ILIKE`, `json_value` and regex functions, their operator and alias spellings, and `TRY_CAST` with the text-to-number coercion that reads through it — only where SLayer holds a translation written for that dialect. On any other dialect the query SHALL fail at plan time, before SQL reaches the database, with a typed error naming the function and the database, on execution and dry run alike; SQL written for another database SHALL never be emitted. Tier-1 dialects translate the whole library (subject to version gates, and MySQL's and MariaDB's refusal of `regexp_count`, which neither has a translation for). Athena translates what Presto does. Spark translates the whole library. Databricks translates what Spark does except `current_time`. Redshift and Oracle translate `like`, `ilike`, `trim`, `ltrim`, `rtrim`, `replace`, `instr` / `strpos`, `greatest` and `least`, and refuse every other library function and `TRY_CAST`. `docs/database-support.md` SHALL list, per dialect, the functions it translates, and SHALL agree with the code.
+Each dialect SHALL run a portable library function — the string, math, `greatest` / `least`, `split_part`, `LIKE` / `ILIKE`, `json_value` and regex functions, their operator and alias spellings, and `TRY_CAST` with the text-to-number coercion that reads through it — only where SLayer holds a translation written for that dialect. On any other dialect the query SHALL fail at plan time, before SQL reaches the database, with a typed error naming the function and the database, on execution and dry run alike; SQL written for another database SHALL never be emitted. Tier-1 dialects translate the whole library (subject to version gates, and the refusal of `regexp_count`, which MySQL and MariaDB have no translation for and Oracle has none for over a pattern that can match the empty string). Athena translates what Presto does. Spark translates the whole library. Databricks translates what Spark does except `current_time`. Redshift translates `like`, `ilike`, `trim`, `ltrim`, `rtrim`, `replace`, `instr` / `strpos`, `greatest` and `least`, and refuses every other library function and `TRY_CAST`. `docs/database-support.md` SHALL list, per dialect, the functions it translates, and SHALL agree with the code.
 
 #### Scenario: Refused on a Tier-2 database
 
@@ -222,13 +226,13 @@ Each dialect SHALL run a portable library function — the string, math, `greate
 
 #### Scenario: Spellings share the decision
 
-- **WHEN** a query on an Oracle datasource filters `notes ~ 'paid'`, or has the dimension `payload ->> 'a'`
-- **THEN** it fails at plan time naming the regex or JSON function and Oracle, as `regexp_like` and `json_value` do
+- **WHEN** a query on a Redshift datasource filters `notes ~ 'paid'`, or has the dimension `payload ->> 'a'`
+- **THEN** it fails at plan time naming the regex or JSON function and Redshift, as `regexp_like` and `json_value` do
 
 #### Scenario: Coercion needs TRY_CAST
 
-- **WHEN** a query on an Oracle datasource filters `amount_txt > 100` with `amount_txt` a TEXT column
-- **THEN** it fails at plan time with a typed error naming the text-to-number comparison and Oracle
+- **WHEN** a query on a Redshift datasource filters `amount_txt > 100` with `amount_txt` a TEXT column
+- **THEN** it fails at plan time with a typed error naming the text-to-number comparison and Redshift
 
 #### Scenario: Presto gets Presto SQL
 
@@ -274,6 +278,10 @@ Each dialect SHALL run a portable library function — the string, math, `greate
 
 - **WHEN** a query on a Databricks datasource has the dimensions `regexp_extract(notes, 'paid(.*)late', 1)`, `json_value(payload, '$.a.b')` and `TRY_CAST(amount_txt AS INT)`, and another has the dimension `current_time()`
 - **THEN** the first renders Databricks SQL with no plan-time refusal, and the second fails at plan time naming `current_time` and Databricks
+#### Scenario: Oracle runs the library
+
+- **WHEN** a query on an Oracle datasource has the dimensions `regexp_extract(notes, 'paid(.*)late', 1)`, `json_value(payload, '$.a.b')`, `split_part(path, '/', 2)` and `TRY_CAST(code AS INT)`, on Oracle 18c, 21c and 23ai
+- **THEN** each yields the value it yields on Postgres
 
 ### Requirement: Division and rounding follow Ossie's numeric semantics
 
@@ -415,3 +423,27 @@ On Spark, `/`, `round` and `trunc` SHALL follow `Division and rounding follow Os
 #### Scenario: trunc to digits
 - **WHEN** the dimension `trunc(d, 2)` reads a DECIMAL `d` holding `1.239` and `-1.239` on Spark
 - **THEN** it yields `1.23` and `-1.23`
+
+### Requirement: Oracle has no empty string
+
+Oracle stores and computes no empty text value: it reads `''` as NULL. On Oracle a `''` input SHALL be NULL, and a function or operator whose Postgres value is `''` SHALL yield NULL; every other value SHALL be the value Postgres returns for the same inputs, each `''` input read as NULL. `||` and `concat` SHALL yield NULL when any operand is NULL, and `concat_ws` SHALL skip NULL arguments, and comparisons with `''` SHALL follow NULL's three-valued logic. `docs/database-support.md` SHALL state this rule.
+
+#### Scenario: Concatenation
+
+- **WHEN** dimensions are `'a' || NULL`, `concat('a', NULL, 'b')` and `concat_ws('-', 'a', NULL, 'b')` on Oracle
+- **THEN** they yield NULL, NULL and `'a-b'`, as on every Tier-1 database
+
+#### Scenario: An empty result is NULL
+
+- **WHEN** dimensions are `replace('aaa', 'a', '')`, `split_part('a/b', '/', 9)` and `length(replace('aaa', 'a', ''))` on Oracle
+- **THEN** each yields NULL, where Postgres yields `''`, `''` and 0
+
+#### Scenario: Empty and NULL group together
+
+- **WHEN** a query groups by `code` on Oracle over rows whose `code` was written as `''`, as NULL and as `'x'`
+- **THEN** it returns two groups: NULL with two rows and `'x'` with one
+
+#### Scenario: Comparing with the empty string
+
+- **WHEN** a query on Oracle filters `code = ''`
+- **THEN** it returns no row

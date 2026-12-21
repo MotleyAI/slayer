@@ -1,7 +1,7 @@
-"""Tier-2 dialects (Redshift, Presto, Databricks, Spark, Oracle): scalar config only.
+"""Tier-2 dialects (Redshift, Presto, Databricks, Spark): scalar config only.
 
 Promoted Tier-1 dialects have their own test files (``test_bigquery.py``,
-``test_snowflake.py``, ``test_trino.py``).
+``test_snowflake.py``, ``test_trino.py``, ``test_oracle.py``).
 """
 
 from __future__ import annotations
@@ -9,7 +9,6 @@ from __future__ import annotations
 import pytest
 
 from slayer.sql.dialects.databricks import DatabricksDialect
-from slayer.sql.dialects.oracle import OracleDialect
 from slayer.sql.dialects.presto import PrestoDialect
 from slayer.sql.dialects.redshift import RedshiftDialect
 from slayer.sql.dialects.spark import SparkDialect
@@ -78,23 +77,6 @@ def test_spark_log_native_flags() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Oracle — log10 + log2 both unsupported
-# ---------------------------------------------------------------------------
-
-
-def test_oracle_explain_prefix() -> None:
-    assert OracleDialect().explain_prefix == "EXPLAIN PLAN FOR"
-
-
-def test_oracle_log_native_flags() -> None:
-    """Oracle has neither LOG10 nor LOG2 — preserves today's exclusion
-    from both ``_LOG10_NATIVE_DIALECTS`` and ``_LOG2_NATIVE_DIALECTS``."""
-    d = OracleDialect()
-    assert d.should_use_native_log(10) is False
-    assert d.should_use_native_log(2) is False
-
-
-# ---------------------------------------------------------------------------
 # Tier-2 explain SQL is just prefix + sql
 # ---------------------------------------------------------------------------
 
@@ -106,7 +88,6 @@ def test_oracle_log_native_flags() -> None:
         (PrestoDialect, "EXPLAIN ANALYZE SELECT 1"),
         (DatabricksDialect, "EXPLAIN EXTENDED SELECT 1"),
         (SparkDialect, "EXPLAIN EXTENDED SELECT 1"),
-        (OracleDialect, "EXPLAIN PLAN FOR SELECT 1"),
     ],
 )
 def test_tier2_explain_statements(dialect_cls, expected: str) -> None:

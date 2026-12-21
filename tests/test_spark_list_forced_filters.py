@@ -43,9 +43,9 @@ async def _prepared(dialect: str, payload: Any, *, policy: bool) -> Any:
             engine.close()
 
 
-def _stored_names(tree: exp.Expr) -> list[str]:
+def _stored_names(tree: exp.Expr, *, dialect: str) -> list[str]:
     """The statement's physical tables by name; one that is no stored table fails."""
-    tables = physical_tables(tree)
+    tables = physical_tables(tree, sql_dialect=dialect_for_ds_type(dialect))
     assert all(isinstance(t.this, exp.Identifier) and t.name for t in tables), [t.sql() for t in tables]
     return sorted(t.name for t in tables)
 
@@ -60,11 +60,11 @@ async def test_a_lists_elements_are_scoped_under_a_join_ruleset(dialect: str, sh
     tree = parsed_query(scoped.sql, dialect=dialect)
     assert "EXPLODE" in scoped.sql.upper(), scoped.sql
     assert ("POSEXPLODE" in scoped.sql.upper()) == (generator == "POSEXPLODE"), scoped.sql
-    names = _stored_names(tree)
+    names = _stored_names(tree, dialect=dialect)
     assert set(names) <= STORED, scoped.sql
     assert {"orders", "customers"} <= set(names), scoped.sql  # the ruleset's hop to its anchor
     assert f"{TENANT} = " in scoped.sql.replace("`", ""), scoped.sql
-    assert set(scoped.tables) == {QueryCache._normalize_table_expr(t, scoped.dialect) for t in physical_tables(tree)}
+    assert set(scoped.tables) == {QueryCache._normalize_table_expr(t, scoped.dialect) for t in physical_tables(tree, sql_dialect=dialect_for_ds_type(dialect))}
 
 
 @pytest.mark.parametrize("shape", sorted(LIST_QUERIES))
@@ -75,8 +75,8 @@ async def test_the_scoped_tables_are_those_of_another_native_list_dialect(dialec
     query, _ = LIST_QUERIES[shape]
     scoped = await _prepared(dialect, query, policy=True)
     reference = await _prepared("postgres", query, policy=True)
-    assert _stored_names(parsed_query(scoped.sql, dialect=dialect)) == _stored_names(
-        parsed_query(reference.sql, dialect="postgres"))
+    assert _stored_names(parsed_query(scoped.sql, dialect=dialect), dialect=dialect) == _stored_names(
+        parsed_query(reference.sql, dialect="postgres"), dialect="postgres")
 
 
 @pytest.mark.parametrize("shape", sorted(LIST_QUERIES))
@@ -86,7 +86,7 @@ async def test_an_unscoped_list_statement_reads_stored_tables_alone(dialect: str
     monkeypatch.setattr(SlayerSQLClient, "server_profile", correlating_profile)
     query, _ = LIST_QUERIES[shape]
     plain = await _prepared(dialect, query, policy=False)
-    names = set(_stored_names(parsed_query(plain.sql, dialect=dialect)))
+    names = set(_stored_names(parsed_query(plain.sql, dialect=dialect), dialect=dialect))
     assert "orders" in names, plain.sql
     assert names <= STORED, plain.sql
 
@@ -108,6 +108,6 @@ def test_a_list_relation_is_no_physical_table(dialect: str, leading: bool, posit
         statement = exp.select(exp.column("value", table="t")).from_(orders).join(relation, join_type="CROSS")
     rendered = sqlglot.parse_one(statement.sql(dialect=sqlglot_name(dialect)), read=sqlglot_name(dialect))
     for tree in (statement, rendered):
-        assert _stored_names(tree) == ["orders"], tree.sql(dialect=sqlglot_name(dialect))
+        assert _stored_names(tree, dialect=dialect) == ["orders"], tree.sql(dialect=sqlglot_name(dialect))
     scoped = apply_session_policy(statement, sql_dialect=sql_dialect, policy=JOIN_POLICY, has_column=stub_has_column)
-    assert set(_stored_names(scoped)) == {"orders", "customers"}, scoped.sql(dialect=sqlglot_name(dialect))
+    assert set(_stored_names(scoped, dialect=dialect)) == {"orders", "customers"}, scoped.sql(dialect=sqlglot_name(dialect))

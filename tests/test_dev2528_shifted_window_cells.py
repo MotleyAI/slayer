@@ -70,12 +70,12 @@ async def run(engine: SlayerQueryEngine, metrics: dict[str, str], start: str, *,
     return Run(cells=cells, row_sources=resp.row_sources)
 
 
-def assert_agree(a: Run, b: Run) -> None:
-    """Every cell both runs return reads the same, with the same ``row_sources``."""
-    common = a.cells.keys() & b.cells.keys()
-    assert common
-    assert {k: a.cells[k] for k in common} == {k: b.cells[k] for k in common}
-    assert a.row_sources == b.row_sources
+def assert_agree(early: Run, late: Run) -> None:
+    """From ``late``'s first bucket on, both runs return the same cells reading the same, with the same ``row_sources``."""
+    assert late.cells
+    first = min(k[-1] for k in late.cells)
+    assert {k: v for k, v in early.cells.items() if k[-1] >= first} == late.cells
+    assert early.row_sources == late.row_sources
 
 
 async def _keeps_a_group_whose_window_reaches_before_the_moved_frame(engine: SlayerQueryEngine) -> None:

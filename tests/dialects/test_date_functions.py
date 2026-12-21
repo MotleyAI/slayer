@@ -250,6 +250,11 @@ async def test_computed_count_truncates_toward_zero(dialect: str) -> None:
     literal = await _generate_one("date_add(dt.d1, 3, 'day')", dialect)
     assert isinstance(computed, str)
     assert isinstance(literal, str)
-    marker = _TRUNC_MARKER.get(dialect, f"{_trunc_function(dialect)}(")
-    assert marker in computed, computed
-    assert marker not in literal, literal
+    if dialect in _TRUNC_MARKER:
+        assert _TRUNC_MARKER[dialect] in computed, computed
+        assert _TRUNC_MARKER[dialect] not in literal, literal
+        return
+    fn = _trunc_function(dialect)
+    # The count's own truncation: Oracle's TRUNC also truncates a DATE result to its day.
+    assert re.search(rf"{fn}\(\s*dt\.n\b", computed), computed
+    assert not re.search(rf"{fn}\(\s*(dt\.n|3)\b", literal), literal
