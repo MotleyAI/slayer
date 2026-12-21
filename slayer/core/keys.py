@@ -1525,6 +1525,9 @@ def _map_value_key(key: _RerootableT, *, map_path) -> _RerootableT:
     mapped = key.map_children(lambda c: _map_value_key(c, map_path=map_path))
     if isinstance(mapped, WindowKey) and mapped.row_level and mapped.anchor is not None:
         mapped = mapped.model_copy(update={"anchor": tuple(map_path(mapped.anchor))})
+    if isinstance(mapped, FillMemberKey):
+        # Its fill values are read at the root too.
+        mapped = mapped.model_copy(update={"values": _map_value_key(mapped.values, map_path=map_path)})
     return cast(_RerootableT, mapped)
 
 
@@ -1828,6 +1831,7 @@ def compose_frame(
             "kwargs": tuple((k, _compose_nested(v, frame=frame, host_path=host_path)) for k, v in framed.kwargs),
             "partition_keys": None if key.partition_keys is None else Grain.of(
                 _composed_grain(p, frame=frame, host_path=host_path) for p in key.partition_keys),
+            "fills": tuple(_composed_grain(f, frame=frame, host_path=host_path) for f in key.fills),
         }))
     if isinstance(key, TransformKey):
         return cast(_RerootableT, key.model_copy(update={
@@ -1863,6 +1867,9 @@ def _composed_grain(key: _RerootableT, *, frame: str, host_path: Callable[[], Ke
             return k.model_copy(update={"path": (*host_path(), *k.path)})
         if isinstance(k, (AggregateKey, TransformKey)) or is_transform(k):
             return compose_frame(k, frame=frame, host_path=host_path)
+        if isinstance(k, FillMemberKey):
+            # Its fill values are read at the reader's root, keeping their anchored spelling.
+            return k.model_copy(update={"member": leaf(k.member), "values": leaf(k.values)})
         return k.map_children(leaf)
 
     return cast(_RerootableT, leaf(cast(ValueKey, key)))

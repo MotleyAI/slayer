@@ -92,7 +92,7 @@ the query's dimensions; inner ones need not be. An outer aggregation's parameter
 fixed by the inner grain, e.g. `weight=count(orders.id, partition_by=[stores.region, stores.city])`.
 
 An inner key may be a finer time bucket (`plus(date_trunc('day', orders.ordered_at))`). A finer
-spine bucket (`date_trunc('day', time_spine.timestamp)`, with a lower spine bound) or a
+bucket of the time spine ([help:time](help:time); the spine needs a lower bound) or a
 `fill(k, V)` member is filled: every in-frame bucket, or every value of `V`, crossed with the
 other keys, empty cells taking the empty value: `avg(coalesce(sum(orders.amount,
 partition_by=plus(fill(orders.customer_id, customers.id))), 0))` counts customers without orders as 0.

@@ -4325,7 +4325,8 @@ class SlayerQueryEngine:
         ds = await self.storage.get_datasource(dataset.data_source) if dataset.data_source else None
         dataset, resolved = await self._resolved_for_save(dataset, datasource=ds, loaded=loaded)
         check_relative_keys_bind(resolved, datasets=[d for d in loaded.values() if d is not None],
-                                 dialect=dialect_for_ds_type(ds.type if ds else None).sqlglot_name)
+                                 dialect=dialect_for_ds_type(ds.type if ds else None).sqlglot_name,
+                                 granularities=ds.granularity_definitions if ds else {})
         notices.extend(saved_date_only_notices(dataset, datasets_by_name=loaded))
         _validate_relationship_keys(dataset=resolved, loaded=loaded)
         check_placeholders(mode_a_texts(dataset), dialect=dialect_for_ds_type(ds.type if ds else None))

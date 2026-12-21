@@ -3129,6 +3129,10 @@ def _with_partition_values(node: Any) -> Any:
     """A call with its ``partition_by=`` value read as partition keys."""
     if not isinstance(node, (AggCall, TransformCall)):
         return node
+    if isinstance(node, TransformCall) and isinstance(node.input, NamedArg) and \
+            node.input.name.lower() == "partition_by":
+        node = node.model_copy(update={"input": node.input.model_copy(
+            update={"value": _partition_value(node.input.value)})})
     args = tuple(a.model_copy(update={"value": _partition_value(a.value)})
                  if isinstance(a, NamedArg) and a.name.lower() == "partition_by" else a for a in node.args)
     kwargs = tuple((k, _partition_value(v) if k.lower() == "partition_by" else v) for k, v in node.kwargs)
@@ -4348,9 +4352,9 @@ def _render(parsed: Any, *, style: _Style) -> str:  # NOSONAR(S3776) — flat pe
     if isinstance(parsed, WindowCall):
         return _window_text(parsed, style=style)
     if isinstance(parsed, RelativeGrain):
-        return f"{parsed.op}({', '.join(_render(k, style=style) for k in parsed.keys)})"
+        return f"{parsed.op}({', '.join(_argument_text(k, style=style) for k in parsed.keys)})"
     if isinstance(parsed, FillKey):
-        return f"fill({_render(parsed.key, style=style)}, {_render(parsed.values, style=style)})"
+        return f"fill({_argument_text(parsed.key, style=style)}, {_argument_text(parsed.values, style=style)})"
     if isinstance(parsed, Filtered):
         operand = _render(parsed.operand, style=style)
         if isinstance(parsed.operand, (AggCall, WindowCall)) or _precedence(parsed.operand, style=style) < _P_ATOM:
