@@ -584,7 +584,7 @@ _NULLSAFE_STRATEGY = {
     "MysqlDialect": "<=>",
     "SqliteDialect": " IS ",
     "TsqlDialect": "= t2.a AND NOT t1.a IS NULL AND NOT t2.a IS NULL) OR (t1.a IS NULL AND t2.a IS NULL)",
-    "OracleDialect": "= t2.a AND NOT t1.a IS NULL AND NOT t2.a IS NULL) OR (t1.a IS NULL AND t2.a IS NULL)",
+    "OracleDialect": "DECODE(t1.a, t2.a, 1, 0) = 1",
     "RedshiftDialect": "= t2.a AND NOT t1.a IS NULL AND NOT t2.a IS NULL) OR (t1.a IS NULL AND t2.a IS NULL)",
 }
 
@@ -616,9 +616,10 @@ _NULLSAFE_NATIVE = {
     "clickhouse": "IS NOT DISTINCT FROM",
     "mysql": "<=>",
     "sqlite": " IS ",
+    "oracle": "DECODE(",
 }
 # Dialects with no native null-safe equality → expanded predicate.
-_NULLSAFE_EXPANDED = ("tsql", "oracle", "redshift")
+_NULLSAFE_EXPANDED = ("tsql", "redshift")
 
 
 class TestNullSafeJoinBackDialects:

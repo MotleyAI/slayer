@@ -1473,6 +1473,23 @@ class TestOracleLogicalTypes:
         await check_mixed(SlayerQueryEngine(storage=_oracle_logical_types), backend="oracle", data_source="or_lt")
 
 
+@pytest.mark.parametrize(("op", "ids"), [("IS NOT DISTINCT FROM", [1, 5]), ("IS DISTINCT FROM", [2, 3, 4])])
+async def test_null_safe_comparison_is_two_valued(oracle: _Server, tmp_path, op: str, ids: list[int]) -> None:
+    seed = ["CREATE TABLE pairs (id NUMBER(10), a NUMBER(10), b NUMBER(10))",
+            insert_rows("pairs", ["(1, 1, 1)", "(2, 1, 2)", "(3, 1, NULL)", "(4, NULL, 1)", "(5, NULL, NULL)"],
+                        dialect="oracle")]
+    with _seeded_user(oracle, seed) as ds:
+        storage = _storage(str(tmp_path), ds, [SlayerDataset(
+            name="pairs", source="pairs", data_source=_DS, primary_key=["id"],
+            fields=[DatasetField(name=c, expression=c, datatype=DataType.INTEGER) for c in ("id", "a", "b")],
+        )])
+        result = await SlayerQueryEngine(storage=storage).execute(query=SlayerQuery(
+            population="pairs", dimensions=[QueryDimension(field="pairs.id")], filters=[f"pairs.a {op} pairs.b"],
+            order=[OrderItem(field="pairs.id", direction="asc")],
+        ))
+    assert [int(r["pairs.id"]) for r in result.data] == ids
+
+
 # ---------------------------------------------------------------------------
 # Reserved words as unquoted aliases (sql §3.8)
 # ---------------------------------------------------------------------------
@@ -1662,8 +1679,9 @@ class TestOracleTimeOfDay:
     async def test_a_stored_duration_fails_the_query(self, _oracle_shifts, row: int, stored: str) -> None:
         query = SlayerQuery.model_validate({
             "population": "long_shifts", "dimensions": ["long_shifts.starts_at"], "filters": [f"long_shifts.id = {row}"]})
+        engine = SlayerQueryEngine(storage=_oracle_shifts[0])
         with pytest.raises(core_errors.SlayerError) as info:
-            await SlayerQueryEngine(storage=_oracle_shifts[0]).execute(query)
+            await engine.execute(query)
         assert "long_shifts.starts_at" in str(info.value)
         assert stored in str(info.value)
 

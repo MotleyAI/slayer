@@ -308,13 +308,13 @@ class TestEmission:
     async def test_null_safe_comparison_everywhere(self, dialect: str) -> None:
         sql = await emit(q(dimensions=["orders.id"], filters=["orders.region IS NOT DISTINCT FROM NULL"]), dialect=dialect)
         upper = sql.upper()
-        assert any(form in upper for form in ("IS NULL", "DISTINCT FROM", "DISTINCTFROM", "<=>", "EQUAL_NULL")), sql
+        assert any(form in upper for form in ("IS NULL", "DISTINCT FROM", "DISTINCTFROM", "<=>", "EQUAL_NULL", "DECODE(")), sql
 
 
 _NULL_PAIRS = [(1, 1, False), (1, 2, True), (1, None, True), (None, 1, True), (None, None, False)]
 
 
-@pytest.mark.parametrize("dialect", ["tsql", "oracle", "redshift"])
+@pytest.mark.parametrize("dialect", ["tsql", "redshift"])
 @pytest.mark.parametrize(("left", "right", "distinct"), _NULL_PAIRS)
 def test_expanded_distinct_from_is_two_valued(dialect: str, left: Any, right: Any, distinct: bool) -> None:
     """The expanded null-safe form negates to ``IS DISTINCT FROM`` exactly, NULL against a value included."""

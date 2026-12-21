@@ -103,10 +103,13 @@ _SOCKET_DEPTH = 4
 #: A name Oracle reads unquoted, upper-casing it: a letter of any script, then letters, digits, ``_``, ``$``, ``#``.
 _PLAIN_IDENTIFIER = re.compile(r"[^\W\d_][\w$#]*")
 _SA_ORACLE = sa_oracle.dialect()
-_CURRENT_SCHEMA_SQL = "SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') FROM SYS.DUAL"
+#: The one-row source no CTE or local table named ``dual`` captures.
+_DUAL = "SYS.DUAL"
+_CURRENT_SCHEMA_SQL = f"SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') FROM {_DUAL}"
 
 
-_NUMBER = re.compile(r"(?:NUMBER|NUMERIC|DECIMAL|DEC)(?:\(\s*(\d+|\*)\s*(?:,\s*(-?\d+)\s*)?\))?")
+#: An exact numeric type name, spaces removed, with its precision and scale.
+_NUMBER = re.compile(r"(?:NUMBER|NUMERIC|DECIMAL|DEC)(?:\((\d+|\*)(?:,(-?\d+))?\))?")
 _DAY_FREE_INTERVAL = re.compile(r"INTERVAL DAY\(0\) TO SECOND(?:\(\d\))?")
 _ZONED = re.compile(r"TIMESTAMP(?:\(\d\))? WITH (?:LOCAL )?TIME ZONE")
 _TEXT_TYPES = frozenset({"VARCHAR2", "NVARCHAR2", "VARCHAR", "CHAR", "NCHAR", "CLOB", "NCLOB", "LONG", "CHARACTER"})
@@ -350,7 +353,7 @@ def _joined(separator: Expression, values: Sequence[Expression]) -> Expression:
 def _doubles(node: Expression, *, keep: Sequence[Expression]) -> Expression:
     """``node`` with each number constant it adds around ``keep`` as a ``BINARY_DOUBLE``."""
     def visit(current: Expression) -> None:
-        for child in list(current.iter_expressions()):
+        for child in list(current.iter_expressions()):  # NOSONAR(S7504) — each step edits the tree being walked
             if any(child == k for k in keep):
                 continue
             if isinstance(child, exp.Literal) and not child.is_string:
@@ -424,6 +427,13 @@ def _number_boolean(node: Expression) -> None:
         node.replace(predicate_number(node.copy()))
 
 
+def _subquery_filter_conversions(statement: Expression) -> None:
+    """In place, before 21c: a numeric conversion-error cast in a row filter is read through a scalar subquery."""
+    for node in list(statement.find_all(exp.Cast)):  # NOSONAR(S7504) — each step edits the tree being walked
+        if node.args.get("default") is not None and _numeric_target(node.to) and _in_row_filter(node):
+            node.replace(exp.Subquery(this=exp.select(node.copy()).from_(_DUAL)))
+
+
 def _unfiltered(node: exp.Filter) -> Expression:
     """``AGG(x) FILTER (WHERE c)`` as ``AGG(CASE WHEN c THEN x END)``; ``COUNT(*)`` counts ``1``."""
     aggregate = node.this.copy()
@@ -448,7 +458,7 @@ def _values_select(node: exp.Values) -> Expression:
     for row in node.expressions:
         values = row.expressions if isinstance(row, exp.Tuple) else [row]
         columns = [v.copy().as_(names[i]) if i < len(names) else v.copy() for i, v in enumerate(values)]
-        rows.append(exp.select(*columns).from_("SYS.DUAL"))
+        rows.append(exp.select(*columns).from_(_DUAL))
     union = rows[0]
     for row in rows[1:]:
         union = exp.union(union, row, distinct=False)
@@ -463,7 +473,7 @@ def _type_name(text: str) -> str:
 def oracle_type(text: str | None) -> DataType:
     """The one Oracle type map: a type name (as the catalog, SQLAlchemy or the driver spells it) → its SLayer type."""
     name = _type_name(text or "")
-    number = _NUMBER.fullmatch(name)
+    number = _NUMBER.fullmatch(name.replace(" ", ""))
     if number is not None:
         precision, scale = number.groups()
         return DataType.INTEGER if scale == "0" or (precision is not None and scale is None) else DataType.DECIMAL
@@ -504,7 +514,7 @@ def _oracle_column(*, name: str, type_name: str | None, comment: str | None, quo
     ``Float``)."""
     data_type = oracle_type(type_name)
     stored = {DataType.DECIMAL: DataType.FLOAT, DataType.DATETIME_TZ: DataType.DATETIME}.get(data_type, data_type)
-    lossy = data_type in (DataType.OPAQUE, DataType.DATETIME_TZ) or _NUMBER.fullmatch(_type_name(type_name or ""))
+    lossy = data_type in (DataType.OPAQUE, DataType.DATETIME_TZ) or _NUMBER.fullmatch(_type_name(type_name or "").replace(" ", ""))
     return ReflectedColumn(
         name=name, type=stored, is_float=data_type in (DataType.DECIMAL, DataType.FLOAT),
         db_type=type_name if lossy else None, comment=clean_comment(comment), type_name=type_name, quoted=quoted,
@@ -676,7 +686,25 @@ class OracleDialect(SqlDialect):
     def rewrite_statement(self, statement: Expression) -> Expression:
         """Each release's forms: before 23ai a boolean value is 1 / 0, no ``VALUES`` and no ``FILTER``; before 21c no ``ANY_VALUE``. ``CAST(<predicate> AS BOOLEAN)`` is invalid on every release."""
         statement = statement.copy()
-        native = self.native_booleans
+        self._cast_forms(statement)
+        for node in list(statement.find_all(exp.EQ, exp.NEQ)):  # NOSONAR(S7504) — each step edits the tree being walked
+            _drop_boolean_comparison(node)
+        for node in list(statement.find_all(exp.Literal)):  # NOSONAR(S7504) — each step edits the tree being walked
+            if _past_number(node):
+                node.replace(anon("TO_BINARY_DOUBLE", lit(node.name)))
+        if not self._from(_ORACLE_21):
+            _subquery_filter_conversions(statement)
+        for node in list(statement.find_all(exp.IntDiv)):  # NOSONAR(S7504) — each step edits the tree being walked
+            node.replace(anon("TRUNC", exp.Div(this=node.this.copy(), expression=node.expression.copy())))
+        if self.native_booleans:
+            for node in list(statement.find_all(exp.Cast)):  # NOSONAR(S7504) — each step edits the tree being walked
+                if is_predicate(node.this.unnest()):
+                    node.set("this", predicate_number(node.this.unnest().copy()))
+        self._release_forms(statement)
+        return statement
+
+    def _cast_forms(self, statement: Expression) -> None:
+        """In place: no ``CAST(… AS BOOLEAN)``, sized text, ``BINARY_DOUBLE``, and temporal casts by format."""
         for node in reversed(list(statement.find_all(exp.Cast))):  # NOSONAR(S7504) — each step edits the tree being walked
             if node.to.this is exp.DataType.Type.BOOLEAN:
                 node.replace(_boolean_operand(node.this.copy()))
@@ -686,31 +714,21 @@ class OracleDialect(SqlDialect):
                 node.set("to", _BINARY_DOUBLE.copy())
             elif node.to.this in _MOMENT_TYPES and node.args.get("default") is None:
                 node.replace(self._temporal_cast(node))
-        for node in list(statement.find_all(exp.EQ, exp.NEQ)):  # NOSONAR(S7504) — each step edits the tree being walked
-            _drop_boolean_comparison(node)
-        for node in list(statement.find_all(exp.Literal)):  # NOSONAR(S7504) — each step edits the tree being walked
-            if _past_number(node):
-                node.replace(anon("TO_BINARY_DOUBLE", lit(node.name)))
-        if not self._from(_ORACLE_21):
-            for node in list(statement.find_all(exp.Cast)):  # NOSONAR(S7504) — each step edits the tree being walked
-                if node.args.get("default") is not None and _numeric_target(node.to) and _in_row_filter(node):
-                    node.replace(exp.Subquery(this=exp.select(node.copy()).from_("SYS.DUAL")))
-        for node in list(statement.find_all(exp.IntDiv)):  # NOSONAR(S7504) — each step edits the tree being walked
-            node.replace(anon("TRUNC", exp.Div(this=node.this.copy(), expression=node.expression.copy())))
-        for node in list(statement.find_all(exp.Cast)) if native else ():
-            if is_predicate(node.this.unnest()):
-                node.set("this", predicate_number(node.this.unnest().copy()))
+
+    def _release_forms(self, statement: Expression) -> None:
+        """In place: 1 / 0 booleans, no ``FILTER`` and no ``VALUES`` before 23ai; no ``ANY_VALUE`` before 21c."""
+        native = self.native_booleans
+        any_value = self._from(_ORACLE_21)
         for node in reversed(list(statement.dfs())):  # NOSONAR(S7504) — each step edits the tree being walked
             if not native and isinstance(node, Expression):
                 _number_boolean(node)
-            if isinstance(node, exp.AnyValue) and not self._from(_ORACLE_21):
+            if isinstance(node, exp.AnyValue) and not any_value:
                 node.replace(exp.Min(this=node.this.copy()))
         if not native:
             for node in list(statement.find_all(exp.Filter)):  # NOSONAR(S7504) — each step edits the tree being walked
                 node.replace(_unfiltered(node))
             for node in list(statement.find_all(exp.Values)):  # NOSONAR(S7504) — each step edits the tree being walked
                 node.replace(_values_select(node))
-        return statement
 
     def transaction_open(self, dbapi_connection: Any) -> bool:
         """A SELECT opens no transaction here; ``SET TRANSACTION READ ONLY`` (before 23ai) does."""
@@ -1116,7 +1134,7 @@ class OracleDialect(SqlDialect):
     def build_integer_sequence(self, *, size: int) -> exp.Select:
         """``CONNECT BY LEVEL``: Oracle has no ``WITH RECURSIVE`` (``LEVEL`` a pseudo-column, never quoted)."""
         level = exp.var("LEVEL")
-        sequence = exp.select(exp.Sub(this=level, expression=lit(1)).as_("i")).from_("SYS.DUAL")
+        sequence = exp.select(exp.Sub(this=level, expression=lit(1)).as_("i")).from_(_DUAL)
         sequence.set("connect", exp.Connect(connect=exp.LTE(this=level.copy(), expression=lit(size))))
         return sequence
 
@@ -1163,8 +1181,8 @@ class OracleDialect(SqlDialect):
         return [{**row, **{c: _planned(row[c], columns[c]) for c in columns if c in row}} for row in rows]
 
     def build_null_safe_eq(self, left: Expression, right: Expression) -> Expression:
-        """Oracle has no ``IS NOT DISTINCT FROM`` — emit the expanded two-valued form."""
-        return self._expanded_null_safe_eq(left, right)
+        """``DECODE(l, r, 1, 0) = 1``: before 23ai the expanded ``OR`` form in a ``LEFT JOIN … ON`` is mis-evaluated."""
+        return exp.EQ(this=anon("DECODE", left, right, lit(1), lit(0)), expression=lit(1))
 
     def check_connection_fields(self, datasource: DatasourceConfig) -> list[str]:
         """A host, a user and password, and exactly one of service name and SID; a URL whose TLS matches the host."""
