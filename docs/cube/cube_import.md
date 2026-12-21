@@ -1,251 +1,211 @@
-# Importing Cube definitions
+# Import from Cube
 
-SLayer can import [Cube](https://cube.dev) (Cube.js / Cube.dev) data models —
-cubes and views, in **YAML or JavaScript** — and convert them to SLayer datasets.
-The conversion works offline (data types then come from Cube's declared dimension /
-measure types) and types from the live schema when `--datasource` resolves. Everything that
-can't be mapped cleanly is captured in a structured JSON report rather than
-silently dropped.
+If you already have a [Cube](https://cube.dev) project, one command makes its cubes and views ready for your agent to
+query through MCP. Each cube and each view becomes one SLayer [dataset](../concepts/datasets.md): measures become
+metrics, and dimensions become fields.
 
-## Quick start
+It reads models written in YAML or JavaScript. You also get a report of anything that did not convert.
 
-```bash
-slayer import-cube ./cube_project --datasource my_postgres --storage ./slayer_data
+!!! example "How it works"
+
+    ```bash
+    slayer import-cube ./cube_project --datasource shop_cube --storage ./slayer_data
+    ```
+
+    ```text
+    Imported dataset: customers (3 fields, 0 metrics)
+    Imported dataset: orders (5 fields, 2 metrics)
+    Imported dataset: order_facts (5 fields, 2 metrics)
+    Imported dataset: orders_overview (view) (4 fields, 2 metrics)
+      INFO [filter_params_variable/order_facts]: FILTER_PARAMS member 'region' → optional variable(s) ['region'].
+      INFO [filter_params_variable/order_facts]: FILTER_PARAMS member 'category' → required variable(s) ['category'].
+
+    Done: 4 of 4 datasets saved (0 hidden, 1 views), 2 report issues. Report: ./slayer_data/cube_import_report.json
+    ```
+
+## Steps
+
+1. **Point it at your project.** Give the project folder or its `model` folder. SLayer reads every `.yml`, `.yaml`
+   and `.js` file below it.
+2. **Name the datasource.** `--datasource` is the SLayer datasource the datasets belong to. If it is configured,
+   SLayer reads column types from the database. If not, types come from Cube.
+3. **Read the report.** The command prints a summary and writes every issue to `cube_import_report.json`.
+4. **Query the datasets.** Your agent asks for a cube's measures as metrics, and its dimensions as fields.
+
+!!! note "Illustrative schema"
+    The examples on this page use the sample project of the [Cube tutorial](../examples/17_cube_import/cube_import.md),
+    not the bundled demo.
+
+```json
+{
+  "dimensions": ["orders.status"],
+  "metrics": ["orders.count", "orders.total_amount"]
+}
 ```
 
-This recursively reads every `.yml`/`.yaml` **and `.js`** file under the path
-(skipping `node_modules` / `target`), extracts `cubes:` / `views:` (YAML) and
-`cube('Name', {...})` / `view(...)` calls (JavaScript), writes SLayer dataset files
-to the storage directory, and writes `cube_import_report.json` next to it.
+| orders.status | orders.count | orders.total_amount |
+|---------------|--------------|---------------------|
+| completed | 5 | 1250.0 |
+| pending | 1 | 150.0 |
 
-`--datasource` is just the SLayer datasource name to file the datasets under — it
-does not need to exist or be reachable. After importing, run `slayer ingest`
-against a live connection to profile sample values and refine numeric types.
-
-> **Worked example.** [From Cube to SLayer](../examples/17_cube_import/cube_import.md)
-> imports a small jaffle-shop project end-to-end — YAML cubes, a view, and a JS
-> `FILTER_PARAMS` cube — and queries the result. Its
-> [notebook](../examples/17_cube_import/cube_import_nb.ipynb) runs the whole flow
-> offline against a deterministic DuckDB.
-
-## What gets converted
-
-### Cubes → datasets
-
-Each cube becomes one `SlayerDataset` whose `source` is the cube's `sql_table` (or `sql`).
+## What each part becomes
 
 | Cube | SLayer |
 |------|--------|
-| `name` | `name` |
-| `sql_table` / `sql` | `source`: the table, or the query (with `{CUBE}`/`{member}` refs translated) |
-| `description` | `description` |
-| `public: false` | `hidden: true` |
-| `meta` (incl. `ai_context`) | `meta` |
-| `title` | `meta.cube_title` |
+| A cube | A dataset whose `source` is the cube's `sql_table` or `sql`. |
+| A view | A dataset on the root cube of its join paths. Its included members become fields and metrics. |
+| A dimension | A field. |
+| A dimension with `primary_key: true` | A field in the dataset's `primary_key`. |
+| A measure | A metric, plus a field for the value it adds up. |
+| A calculated measure, such as `{revenue} / {count}` | A metric over other metrics: `revenue / count`. |
+| A measure's `filters` | A metric over a hidden field that is NULL where the filter fails. |
+| A trailing `rolling_window` | A windowed metric, such as `sum(amount, window='30d')`. |
+| A segment | A boolean field, such as `orders.completed`. |
+| A join | A relationship, with its cardinality. Every join is a left join. |
+| `extends` | The child gets the parent's members. The child wins where both have one. |
+| `public: false` | `hidden: true`. |
+| A member's `title` | The field's or metric's `label`. |
+| A cube's `title` | `meta.cube_title`. |
+| `description`, `meta` | `description`, `meta`. |
+| `format` | The field's format: `percent`, `currency` or `number`. |
+| `FILTER_PARAMS` | Dataset variables. See [below](#filter_params-pushdowns). |
 
-### Measures → fields + metrics
+Dimension types map like this:
 
-Cube bakes the aggregation into each measure; SLayer separates the row-level
-expression (a `DatasetField`) from the named aggregation (a `DatasetMetric`).
+| Cube `type` | SLayer `datatype` |
+|-------------|-------------------|
+| `string` | `String` |
+| `number` | `Float` |
+| `boolean` | `Boolean` |
+| `time` | `DateTime` |
+
+With a configured datasource, the database's column type wins.
+
+## Examples
+
+### A measure becomes a field and a metric
+
+Cube puts the aggregation in the measure. SLayer keeps the column as a field and the aggregation as a metric.
 
 ```yaml
 # Cube
 measures:
-  - { name: total_revenue, type: sum, sql: "{CUBE}.amount" }
-# SLayer
-fields:
-  - { name: amount, datatype: Float }
-metrics:
-  - { name: total_revenue, expression: "sum(amount)" }
+  - {name: total_amount, type: sum, sql: "{CUBE}.amount"}
 ```
 
-- `count` with no `sql` → `count(*)`; `count_distinct_approx` stays `count_distinct_approx`.
-- Conditional `filters:` become a `CASE WHEN` on the `filter` of a hidden `<measure>_col` field, shared by
-  measures with the same expression, filter and type.
-- A finite trailing `rolling_window` becomes a windowed aggregation
-  (`sum(amount, window='30d')`).
-- Calculated measures (`type: number/string/time/boolean`) referencing other
-  measures become a `DatasetMetric` expression (`{revenue} / {count}` → `revenue / count`).
-- A calculated measure with SQL aggregates (`SUM({CUBE}.amount) FILTER (WHERE {CUBE}.status = 'paid') / COUNT(*)`)
-  is translated: a bare operand aggregates its field, any other operand and a `FILTER` go to a hidden field
-  holding Cube's SQL, and a window function, an undeclared member or an operand reading another cube drops
-  the measure with a report. `SUM`/`AVG(DISTINCT x)` become `sum_distinct` / `avg_distinct`, `MIN`/`MAX(DISTINCT x)`
-  `min` / `max`, `PERCENTILE_DISC(p) WITHIN GROUP (ORDER BY x)` `percentile_disc(x, p=p)` and `APPROX_PERCENTILE(x, p)`
-  `percentile_approx(x, p=p)`; a DISTINCT over several values or in another aggregate is dropped with a report.
-- `format` maps to `NumberFormat` (`percent`, `currency`, `number`).
+```yaml
+# SLayer
+fields:
+  - {name: amount, datatype: Float}
+metrics:
+  - {name: total_amount, expression: "sum(amount)"}
+```
 
-### Dimensions → fields
+### A view becomes a dataset
 
-`string`→`String`, `number`→`Float`, `boolean`→`Boolean`, `time`→`DateTime`.
-A `primary_key: true` dimension becomes a member of the dataset's `primary_key`. A `case:` dimension becomes a `CASE WHEN`
-field.
+A view's fields can come from joined cubes. Here `region` comes from `customers`.
 
-`{CUBE}.x` always reads the physical column `x`, `{customers}.x` reads the physical column `x` of the joined cube
-`customers` (a cube that is not joined drops the member with a report), and `{orders.member}` inside cube `orders`
-means `{member}`, written into the field as the path `orders.member`. A member's SQL becomes the field's entry for
-the datasource's dialect (one column becomes the `expression` shorthand), so it reads the physical columns whatever
-members the cube declares (`status: UPPER({CUBE}.status)` upper-cases the physical `status`). A measure, join key or
-other cube's reference that needs a physical column no member reads bare gets one hidden field reading it, named
-`<column>_raw` (`_raw_2`, … when taken). An unquoted reserved word (`{CUBE}.from`; write `{CUBE}."from"`) is dropped
-with a report.
+<!-- doc-check: needs-setup -->
+```json
+{
+  "dimensions": ["orders_overview.region"],
+  "metrics": ["orders_overview.total_amount"]
+}
+```
 
-Field types come from the live datasource when `--datasource` resolves (a list column as a list of its element
-type), else from an explicit dimension `type` or the measure's aggregation; an aggregation SLayer refuses over a
-list, or a `min`/`max` over a field nothing types, drops the measure with a report, and an offline import notes
-that types were not checked against the database.
-
-Unquoted names in a cube's SQL (`sql_table`, `sql`, member, join and `FILTER_PARAMS` SQL) are read as the datasource's
-database reads them, so on Postgres, Redshift, Snowflake and Oracle `Sales.OrderItems` and `{CUBE}.OrderAmount` are
-stored as `sales.orderitems` and `orderamount` (quoted names, string literals and comments are kept as written), and an
-import whose datasource is not configured is refused when its SQL holds an unquoted name with an upper-case letter.
-
-### Joins → relationships
-
-A join's ON clause (`{CUBE}.customer_id = {customers.id}`) becomes
-`from_columns` / `to_columns` naming the fields that read each side (a `{cube}.col` operand reads the physical column, through a hidden field when no member reads it; a `{cube.member}` operand names that member, which must read one column bare with no filter). Composite
-(`AND`-joined) keys are supported. All relationships emit as `LEFT`. When a Cube schema
-declares both directions of one relationship (`orders belongs_to customers` and
-`customers has_many orders` over the same columns), the importer keeps a single
-edge — the to-one declaration — since SLayer traverses every relationship
-[in both directions](../concepts/datasets.md#bidirectional-traversal);
-contradicting declarations import as two edges and surface as an ambiguous hop.
-
-### Segments → boolean fields
-
-Each segment becomes a boolean field carrying the predicate, so it stays
-filterable (`orders.completed = true`) and group-able.
-
-### Views → facade datasets
-
-A Cube view (which owns no table) becomes a thin dataset anchored on its
-`join_path` root cube: included dimensions become derived fields
-(`sql: "customers.name"`), and included measures become local or cross-dataset
-`DatasetMetric`s that reference the measure's **underlying field** — a joined
-measure `revenue` with `sql: {CUBE}.amount` becomes `sum(customers.amount)`, not
-`sum(customers.revenue)`. `prefix: true` prepends the cube name, and
-`default_filters` become dataset filters.
-
-### `extends`
-
-Cube inheritance is **flattened** at import time — a child inherits the parent's
-members (child wins on conflicts), and abstract bases (`public: false`) are
-emitted as hidden datasets.
-
-### JavaScript configs
-
-`cube('Name', { ... })` and `view('Name', { ... })` calls in `.js` files are
-parsed (via a pure-Python ESTree parser) into the same shapes as the YAML path,
-so every mapping above applies equally. Supported: template-literal strings
-(`` `...` ``) including `${CUBE}` / `${member}` / `${a.b}` refs, object and array
-literals, `//` and `/* */` comments, `module.exports =` / `export default`
-wrappers, `import` / `export` (ES-module) configs, and multiple cubes per file.
-Member keys are accepted in either `camelCase` (`primaryKey`) or `snake_case`
-(`primary_key`); `meta` is preserved verbatim.
-
-Anything **dynamic** — a helper call (`sql: buildSql()`), a spread (`...base`), a
-bare identifier reference (`sql: someConst`), or a computed key — can't be
-resolved offline. The affected member is skipped with a report issue and the rest
-of the cube still converts (one bad dimension does not sink the dataset). The parser
-targets ES2017; a config using newer syntax is reported rather than crashing. One
-Stage-1 gap: a JS **view** whose `join_path` is written as a bare cube identifier
-(`join_path: Orders`) rather than a string is skipped — write it as a string
-(`join_path: 'Orders'`) for now.
+| orders_overview.region | orders_overview.total_amount |
+|------------------------|------------------------------|
+| North | 750.0 |
+| South | 650.0 |
 
 ### FILTER_PARAMS pushdowns
 
-Cube's `FILTER_PARAMS.<cube>.<member>.filter(...)` renders a member's filter when
-the caller supplies one, else the neutral `1 = 1`. SLayer represents this with
-[`{variable}` substitution](../concepts/datasets.md#variables-in-dataset-sql):
+Cube's `FILTER_PARAMS` put a caller's filter inside a cube's SQL. SLayer turns each one into a
+[variable](../concepts/datasets.md#variables-in-dataset-sql) that you pass with the query.
 
-- **String form** `.filter('col')` → an optional block `{? col IN ({member}) ?}`
-  — the caller passes a list (`{"brand": ["Acme", "Zeta"]}`), a bare scalar
-  (`{"brand": "Acme"}`, normalized to a one-element list — see below), or omits
-  it and the block collapses to `(1=1)`.
-- **Arrow form** `.filter((from, to) => ...)` → the body is emitted with `from` /
-  `to` spliced as the pre-quoted variables `{<member>_from}` / `{<member>_to}`.
-  A bare-param body used in a scalar position (`...filter((from,to)=>from)::TIMESTAMP`)
-  is handled too.
+<!-- doc-check: needs-setup -->
+```json
+{
+  "dimensions": ["order_facts.region"],
+  "metrics": ["order_facts.total_amount"],
+  "variables": {"category": "Beverages"}
+}
+```
 
-#### Scalars are accepted for the string form
+| order_facts.region | order_facts.total_amount |
+|--------------------|--------------------------|
+| North | 400.0 |
+| South | 250.0 |
 
-The general [`{variable}` rule](../concepts/datasets.md#variables-in-dataset-sql) puts
-quoting on whoever writes the template — a scalar string substitutes *unquoted*,
-which is what makes `amount >= {floor}` and `'{d}'::TIMESTAMP` both expressible.
-That rule assumes an author who can see the SQL position, and the importer's
-`col IN ({member})` template has none: the parentheses are generated, so the
-caller has nowhere to put the quotes and a bare `"Acme"` would otherwise render
-`IN (Acme)` — a column reference that parses cleanly and then fails at the
-database.
+The two forms convert like this:
 
-So the importer marks each string-form variable `list_valued` in
-`meta.cube_variables`, and the engine wraps a scalar into a one-element list
-before substituting. An entry counts as a declaration only when it carries a
-string `member` (the shape the importer always writes), so unrelated `meta`
-that happens to reuse the `cube_variables` key is never mistaken for generated
-SQL. In `IN (...)` position a scalar and a one-element list mean
-the same thing, so `{"brand": "Acme"}` and `{"brand": ["Acme"]}` are equivalent.
-This applies **only** to variables a dataset declares that way — hand-written
-dataset SQL keeps the author-written-quotes convention unchanged. An **empty list**
-still raises (`IN ()` is invalid SQL); to mean "no filter", omit the variable and
-let the block collapse.
+| Cube | SLayer SQL | Variables |
+|------|------------|-----------|
+| `.filter('c.region')` | `{? c.region IN ({region}) ?}` | Optional. Pass a list or a single value. Without it, the filter is left out. |
+| The same, on a member with `meta.required: true` | `c.region IN ({region})` | Required. The query fails without it. |
+| `.filter((from, to) => ...)` | The body, with `{<member>_from}` and `{<member>_to}` | One for each bound. JavaScript models only. |
 
-Whether a pushdown is **required** (bare `{var}`, omitting it raises a clear error)
-or **optional** (wrapped in a block) is decided by the referenced member's
-`meta.required`: a truthy value ⇒ required. Pass `--ignore-required-meta` to emit
-every pushdown as optional (literal Cube semantics) instead. Each emitted variable
-is listed in the report (`filter_params_variable`), and the dataset stashes the
-member/required/kind/description of each variable under `meta.cube_variables`.
+`--ignore-required-meta` makes every variable optional, as in Cube.
 
-Two pushdown shapes are representable in Stage 1: the **string form** (set
-membership — `IN` / equals) and the **arrow form** (a date range built from the
-`from` / `to` bounds, as above). Cube's other per-operator filter helpers
-(`contains`, `gt`, `startsWith`, …) are not represented as their own forms. A
-cross-cube reference, an unknown member, a generated-name collision, or an
-arrow form in a YAML (non-JS) config is reported as `filter_params_unsupported`
-and drops the cube.
+## What does not convert
 
-## What does not map (reported)
+Each item below is listed in the report. The rest of the cube still converts unless the item says otherwise.
 
-These are recorded in `cube_import_report.json` and, where useful, preserved
-under `meta.cube_unmapped.<feature>`:
+- **Caching and infrastructure**: `pre_aggregations`, `refresh_key`, `calendar`, `sql_alias` and a cube's own
+  `data_source`. SLayer keeps them under `meta.cube_unmapped`.
+- **Presentation and security**: `hierarchies`, `drill_members`, folders, dimension `links` and `order`, and
+  `access_policy`.
+- **Members SLayer has no equivalent for**: `geo` and `sub_query` dimensions, and custom `granularities`.
+- **Features that need Cube's Tesseract engine**: `switch` dimensions, `number_agg` measures and `case` measures are
+  skipped.
+- **Joins** whose `ON` is not equality between columns are dropped.
+- **Jinja templates** (`{{ }}` or `{% %}`): the file or member is skipped.
+- **Dynamic JavaScript**, such as a helper call, a spread or a computed key: the member is skipped.
+- **Other `FILTER_PARAMS` shapes**, such as a reference to another cube: the cube is dropped.
 
-- Caching / infra: `pre_aggregations`, `refresh_key`, `calendar`, `sql_alias`.
-- Presentation: `hierarchies`, `drill_members`, folders, dimension `links`/`order`.
-- Security: `access_policy`.
-- No SLayer equivalent: `geo` dimensions, `sub_query` dimensions, custom
-  `granularities`, per-cube `data_source`.
-- Non-equality / non-column join ON clauses (the join is dropped).
-- Files or members using Jinja templating (`{{ }}` / `{% %}`) — skipped, since
-  conversion is offline and does not render templates.
+## Reference
 
-### Tesseract features (deferred)
-
-Features that require the Tesseract SQL planner — `switch` dimensions,
-`number_agg` measures, `case` measures, and the measure `filter` grain control —
-have no clean SLayer mapping yet and are reported as `deferred_stage2`. The
-cube's other members still convert.
-
-## The report
-
-`CubeConversionResult` carries the emitted `datasets` and a `CubeConversionReport`
-of categorized issues (each with a category, severity, the owning cube/view/member,
-a message, and the raw Cube fragment when useful). The CLI always writes it to
-`cube_import_report.json` (override with `--report PATH`) and prints a summary
-grouped by severity.
-
-## CLI reference
+### Command
 
 ```text
-slayer import-cube <cube_project_path> [options]
-
-Arguments:
-  cube_project_path     Path to the Cube project (or its model directory)
-
-Options:
-  --datasource NAME     SLayer datasource name for the imported datasets (required)
-  --storage PATH        Storage directory / .db file (default: platform path)
-  --report PATH         JSON report path (default: <storage>/cube_import_report.json)
-  --include-hidden      Also print hidden (public: false) datasets in the summary
-  --ignore-required-meta  Emit every FILTER_PARAMS pushdown as optional (ignore
-                          member meta.required)
+slayer import-cube <cube_project_path> --datasource NAME [options]
 ```
+
+| Argument or flag | What it does |
+|------------------|--------------|
+| `cube_project_path` | The Cube project folder, or its `model` folder. |
+| `--datasource NAME` | Required. The SLayer datasource the datasets belong to. |
+| `--storage PATH` | The storage folder or `.db` file. Default: `$SLAYER_STORAGE`, then the platform data folder. |
+| `--report PATH` | Where to write the JSON report. Default: `cube_import_report.json` in the storage folder. |
+| `--include-hidden` | Also prints the hidden datasets in the summary. |
+| `--ignore-required-meta` | Makes every `FILTER_PARAMS` variable optional, ignoring `meta.required`. |
+| `--debug` | Shows the full traceback when the command fails. |
+
+### Report
+
+The report is JSON. It has `issues`, `dataset_count`, `hidden_count` and `view_count`.
+
+| Issue key | What it holds |
+|-----------|---------------|
+| `category` | The kind of issue, such as `unmapped_infra`, `unsupported_join` or `filter_params_variable`. |
+| `severity` | `info`, `warning` or `error`. |
+| `cube`, `view`, `member` | Where the issue is. |
+| `message` | What happened. |
+| `raw` | The Cube text involved, when it helps. |
+
+## Worth knowing
+
+- **Unquoted names follow the database's case rules.** On Postgres, Redshift, Snowflake and Oracle,
+  `{CUBE}.OrderAmount` reads the column `orderamount`. Quote a name to keep its case.
+- **Without a configured datasource, mixed-case names are refused.** SLayer cannot tell how the database reads an
+  unquoted name such as `OrderAmount`, so it stops. Configure the datasource first.
+- **A join declared from both sides imports once.** SLayer follows every relationship
+  [in both directions](../concepts/datasets.md#bidirectional-traversal).
+- **An empty list is not "no filter".** To skip an optional `FILTER_PARAMS` filter, leave the variable out.
+
+## See also
+
+- [From Cube to SLayer](../examples/17_cube_import/cube_import.md): the tutorial, with a notebook that runs offline.
+- [Datasets](../concepts/datasets.md): what the import writes.
+- [Variables in dataset SQL](../concepts/datasets.md#variables-in-dataset-sql): how variables fill in SQL.
+- [CLI reference](../reference/cli.md#slayer-import-cube).

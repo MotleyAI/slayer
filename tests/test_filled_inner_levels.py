@@ -16,6 +16,7 @@ from slayer.core.enums import DataType
 from slayer.core.errors import PartitionKeyError, TimeSpineError, UnknownFunctionError
 from slayer.core.models import Aggregation, DatasetMetric
 from slayer.core.query import SlayerQuery
+from slayer.engine.compile import stages
 from slayer.engine.query_engine import SlayerQueryEngine
 
 from tests._dev2015_fixtures import (
@@ -254,6 +255,21 @@ class TestSavedFill:
     async def test_a_saved_fill_read_from_another_dataset_reads_as_written_inline(self, saved_fill) -> None:
         saved = await by_regions(saved_fill, "orders.zero_filled", population="customers")
         assert saved == await by_regions(saved_fill, ZERO_FILLED, population="customers")
+
+    async def test_a_home_rooted_fill_keeps_its_member_in_the_grain(self, saved_fill, monkeypatch) -> None:
+        rooted: list = []
+        original = stages._HomeRooting._aggregate
+
+        def recording(self, k):
+            out = original(self, k)
+            rooted.append(out)
+            return out
+
+        monkeypatch.setattr(stages._HomeRooting, "_aggregate", recording)
+        await by_regions(saved_fill, ZERO_FILLED, population="customers")
+        filled = [k for k in rooted if k.fills]
+        assert filled
+        assert all(f.member in k.partition_keys for k in filled for f in k.fills)
 
 
 @MODULE_LOOP
