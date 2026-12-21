@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import functools
 import re
-import tempfile
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
@@ -19,9 +18,8 @@ from sqlglot.expressions.core import Expression
 from slayer.core.enums import DataType, DatePart, TimeGranularity
 from slayer.core.errors import ListTypeError, UnsupportedServerFunctionError
 from slayer.core.keys import SCALAR_SPECS, CastKey, LiteralKey
-from slayer.core.models import DatasourceConfig, DatasetMetric, SlayerDataset
+from slayer.core.models import DatasetMetric, SlayerDataset
 from slayer.core.query import SlayerQuery
-from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.sql.dialects import (
     _ALL_DIALECTS,
     _DS_TYPE_ONLY_DIALECTS,
@@ -33,17 +31,14 @@ from slayer.sql.dialects import (
 from slayer.sql.dialects.base import is_list_fn
 from slayer.sql.render.library import LIBRARY_FUNCTIONS
 from slayer.sql.render.row_expr import DATE_FUNCTIONS, render_cast, render_scalar_call
-from slayer.storage.yaml_storage import YAMLStorage
 from tests._dev2101_fixtures import emit
 from tests._dev2120_fixtures import TIER1_DIALECTS, emit_lib, lib_dataset, lib_query, patch_profile
 from tests._dev2137_fixtures import all_datasets
 from tests._failure_accumulator import FailureAccumulator
-from tests._tier2_connect import minimal_fields
 
 LIBRARY = LIBRARY_FUNCTIONS | {"try_cast"}
 REGEX = frozenset({"regexp_like", "regexp_extract", "regexp_replace"})
 TIER2_SET = frozenset({"like", "ilike", "trim", "ltrim", "rtrim", "replace", "instr", "strpos", "greatest", "least"})
-TIER2: tuple[str, ...] = ()
 #: One grammar: Spark translates the whole library, Databricks all of it but the clock.
 SPARK_FAMILY = ("spark", "databricks")
 PRESTO = ("presto", "athena")
@@ -52,13 +47,12 @@ EXPECTED: dict[str, frozenset[str]] = {
     **{d: LIBRARY for d in TIER1_DIALECTS},
     "mysql": LIBRARY - {"regexp_count"},
     "mariadb": LIBRARY - {"regexp_count"},
-    **{d: TIER2_SET for d in TIER2},
     "databricks": LIBRARY - {"current_time"},
 }
 #: Types that generate another type's SQL: they stay only in the coverage checks.
 SHARED_SQL = ("athena", "motherduck")
-DS_TYPES = (*TIER1_DIALECTS, *TIER2, *(t for t in (*SPARK_FAMILY, *PRESTO) if t not in TIER1_DIALECTS), "motherduck")
-NO_LIST = ("sqlite", "mysql", "mariadb", "tsql", "oracle", *TIER2)
+DS_TYPES = (*TIER1_DIALECTS, *(t for t in (*SPARK_FAMILY, *PRESTO) if t not in TIER1_DIALECTS), "motherduck")
+NO_LIST = ("sqlite", "mysql", "mariadb", "tsql", "oracle")
 NATIVE_LIST = ("postgres", "duckdb", "clickhouse", "trino", "snowflake", "bigquery", "redshift", *PRESTO, *SPARK_FAMILY)
 ENGINE_TYPES = tuple(t for t in DS_TYPES if t not in SHARED_SQL)
 #: Every coercion position runs here; the Tier-2 dialects run one.
@@ -301,32 +295,6 @@ async def test_refused(case: LibCase, ds_type: str, monkeypatch: pytest.MonkeyPa
     msg = str(info.value)
     assert database(ds_type) in msg, msg
     assert case.mentions.lower() in msg.lower(), msg
-
-
-@pytest.mark.parametrize("ds_type", TIER2)
-async def test_refused_on_execution_too(ds_type: str) -> None:
-    with tempfile.TemporaryDirectory() as d:
-        storage = YAMLStorage(base_dir=d)
-        fields = minimal_fields(ds_type) or {"host": "localhost", "database": "db"}
-        await storage.save_datasource(DatasourceConfig(name="test", type=ds_type, **fields))
-        await storage.save_dataset(lib_dataset())
-        engine, query, name = SlayerQueryEngine(storage=storage), lib_query("json_value(lib.payload, '$.a')"), database(ds_type)
-        with pytest.raises(UnsupportedServerFunctionError, match=name):
-            await engine.execute(query)
-
-
-@pytest.mark.parametrize("ds_type", TIER2)
-@pytest.mark.parametrize(("expr", "name"), [
-    ("asin(2)", "asin"), ("regexp_like(lib.code, '[')", "regexp_like"),
-    ("json_value(lib.payload, 'a.b')", "json_value"), ("split_part(lib.tag, '-', 0)", "split_part"),
-])
-async def test_refusal_outranks_an_invalid_argument(ds_type: str, expr: str, name: str) -> None:
-    query = lib_query(expr)
-    with pytest.raises(UnsupportedServerFunctionError) as info:
-        await emit_lib(query, dialect=ds_type)
-    msg = str(info.value)
-    assert f"`{name}()`" in msg, msg
-    assert database(ds_type) in msg, msg
 
 
 class TestTier2Like:
@@ -578,7 +546,7 @@ def test_list_refusals_cover_the_approved_pairs() -> None:
     assert {t for t in NO_LIST if t in ALL_LIST_REFUSALS} == {"sqlite", "mysql", "mariadb", "tsql", "oracle"}
 
 
-@pytest.mark.parametrize("ds_type", TIER2)
+@pytest.mark.parametrize("ds_type", ["oracle"])
 @pytest.mark.parametrize("named", ["Presto", "Spark"])
 async def test_list_refusal_suggests_the_native_list_databases(ds_type: str, named: str) -> None:
     query, models = LIST_CASES[0].build(), all_datasets()
