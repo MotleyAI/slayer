@@ -1308,8 +1308,20 @@ class _SelectLowering:
         parent = self.outer.source
         found = _path_resolved(parent, tree)
         words = text_words(self.query.model_dump_json())
-        if found.column is not None:
+        refused = unknown_column(parent, text_of(tree), reason=f"{construct} reads a list field or a relationship of a "
+                                                              "relation")
+        if found.column is None and len(found.rest) > 1:
+            reached = await found.reached(self.owner, refused=refused)
+            if reached.target is not None and table.columns:
+                raise SlayerSqlRelationError(name=construct, candidates=[], reason="UNNEST of a relationship reads its "
+                                                                                  "dataset's columns; it names none")
+            if found.dataset is None:
+                raise refused
+            dataset, head, path = found.dataset, found.head, tuple(n.name for n in found.rest)
+        elif found.column is not None:
             dataset, head, field = _list_parent(parent, found.column, tree=tree, construct=construct)
+            path = (field,)
+        if found.column is not None or len(found.rest) > 1:
             keys = [f.name for f in dataset.listed if f.primary_key]
             if not keys:
                 raise UnsupportedSlayerSqlError(construct=construct, reason="a list of an enclosing row whose dataset "
@@ -1317,14 +1329,14 @@ class _SelectLowering:
             own = mint("parent", taken=words)
             operand = JoinedTable(kind="cross", left=TableName(parts=(SqlName(name=dataset.model), SqlName(
                 name=dataset.name)), alias=SqlName(name=own, quoted=True)), right=table.model_copy(update={"args": (
-                    SqlExpr(tree=DottedRef(parts=(own, field), quoted_parts=(True, True)), text=f"{own}.{field}",
-                            start=table.start),)}))
+                    SqlExpr(tree=DottedRef(parts=(own, *path), quoted_parts=(True,) * (len(path) + 1)),
+                            text=".".join((own, *path)), start=table.start),)}))
             pairs = [((own, k), (*head, k)) for k in keys]
         else:
-            edge = found.edge()
-            if edge is None:
-                raise unknown_column(parent, text_of(tree), reason=f"{construct} reads a list field or a relationship "
-                                                                   "of a relation")
+            reached = await found.reached(self.owner, refused=refused)
+            if reached.target is None:
+                raise refused
+            edge = reached.edges[0]
             if table.columns:
                 raise SlayerSqlRelationError(name=construct, candidates=[], reason="UNNEST of a relationship reads its "
                                                                                   "dataset's columns; it names none")
@@ -2075,15 +2087,17 @@ def _path_resolved(source: Source, tree: Ref | DottedRef) -> "_PathHead":
         qualifiers = sorted({q for c in source.columns for q in c.qualifiers}, key=len, reverse=True)
     else:
         qualifiers = sorted(source.qualifiers, key=len, reverse=True)
-    qualifier = next((q for q in qualifiers if len(names) == len(q) + 1 and all(
+    qualifier = next((q for q in qualifiers if len(names) > len(q) and all(
         same_name(w, n.name) if not n.quoted else w.name == n.name for w, n in zip(names, q))), None)
     own = [c for c in source.columns if not c.outer and (not source.joined or qualifier in c.qualifiers)]
-    if qualifier is None or any(same_name(names[-1], c.name) for c in own):
+    if qualifier is None or (len(names) == len(qualifier) + 1 and any(same_name(names[-1], c.name) for c in own)):
         return _PathHead(column=resolve(source, tree).column)
+    rest = names[len(qualifier):]
     if source.joined:
         alias = own[0].alias if own else None
-        return _PathHead(alias=alias, dataset=source.operands.get(alias) if alias else None, rest=names[-1:])
-    return _PathHead(dataset=source.dataset, rest=names[-1:])
+        return _PathHead(alias=alias, dataset=source.operands.get(alias) if alias else None, rest=rest,
+                         head=tuple(n.name for n in qualifier))
+    return _PathHead(dataset=source.dataset, rest=rest, head=tuple(n.name for n in qualifier))
 
 
 class _PathHead(BaseModel):
@@ -2095,12 +2109,33 @@ class _PathHead(BaseModel):
     alias: Optional[str] = None
     dataset: Optional[CatalogDataset] = None
     rest: Tuple[SqlName, ...] = ()
+    #: The qualifier heading the path, as written.
+    head: Tuple[str, ...] = ()
 
-    def edge(self) -> Any:
-        """The relationship ``rest`` names, else ``None``."""
-        if self.dataset is None or len(self.rest) != 1:
-            return None
-        return next((r for r in self.dataset.relationships if same_name(self.rest[0], r.name)), None)
+    async def reached(self, owner: Lowering, *, refused: Exception) -> "_Reached":
+        """The relationships ``rest`` takes from ``dataset``, and the dataset they reach, else the list field the last
+        segment names on the dataset before it; ``refused`` when the path reaches neither."""
+        current, edges = self.dataset, []
+        for i, name in enumerate(self.rest):
+            edge = next((r for r in current.relationships if same_name(name, r.name)), None) if current else None
+            if edge is None:
+                field = next((f for f in current.listed if same_name(name, f.name)), None) if current else None
+                if i == len(self.rest) - 1 and i > 0 and field is not None and field.datatype == DataType.ARRAY.value:
+                    return _Reached(edges=edges, field=field.name)
+                raise refused
+            edges.append(edge)
+            current = await owner.dataset((SqlName(name=edge.model), SqlName(name=edge.to)))
+        return _Reached(edges=edges, target=current)
+
+
+class _Reached(BaseModel):
+    """What an ``UNNEST`` relationship path reaches: its ``edges``, then a ``target`` dataset or a list ``field``."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    edges: List[Any]
+    target: Optional[CatalogDataset] = None
+    field: Optional[str] = None
 
 
 def _leading(source: Any) -> Any:
@@ -2303,20 +2338,27 @@ class _Joining:
                                        alias=alias))
             step: Dict[str, Any] = {"type": kind, "unnest": text_of(found.column.value), "alias": alias}
             return {**step, "column": name} if table.columns else step
-        edge = found.edge()
-        if edge is None:
-            raise unknown_column(source, written, reason=f"{construct} reads a list field or a relationship of a "
-                                                         "relation to its left")
+        reached = await found.reached(self.owner, refused=unknown_column(
+            source, written, reason=f"{construct} reads a list field or a relationship of a relation to its left"))
+        if found.alias is None:
+            raise unknown_column(source, written, reason=f"{construct} reads a path of a relation to its left")
+        path = text_of(DottedRef(parts=(found.alias, *(e.name for e in reached.edges),
+                                        *((reached.field,) if reached.field else ()))))
+        alias = self.alias(table.alias.name)
+        if reached.target is None:
+            name = table.columns[0].name if table.columns else alias
+            self.columns.append(Column(name=name, value=DottedRef(parts=(alias, name)), qualifiers=((table.alias,),),
+                                       alias=alias))
+            step = {"type": kind, "unnest": path, "alias": alias}
+            return {**step, "column": name} if table.columns else step
         if table.columns:
             raise SlayerSqlRelationError(name=construct, candidates=[], reason="UNNEST of a relationship reads its "
                                                                               "dataset's columns; it names none")
-        target = await self.extended(await self.owner.dataset((SqlName(name=edge.model), SqlName(name=edge.to))))
+        target = await self.extended(reached.target)
         self.owner.claim(target, written=written)
-        alias = self.alias(table.alias.name)
         self.columns.extend(self.dataset_columns(target, alias=alias, qualifiers=[(table.alias,)], hidden=()))
         self.datasets[alias] = target
-        assert found.alias is not None
-        return {"type": kind, "unnest": text_of(DottedRef(parts=(found.alias, edge.name))), "alias": alias}
+        return {"type": kind, "unnest": path, "alias": alias}
 
     @staticmethod
     def dataset_columns(dataset: CatalogDataset, *, alias: str, qualifiers: List[Tuple[SqlName, ...]],

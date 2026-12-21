@@ -86,8 +86,8 @@ class _Builder:
         self.columns: Dict[str, JoinedColumns] = {}
         self.taken: Set[str] = set()
         self.reads: List[str] = []
-        #: Each relationship ``unnest`` alias's key equalities, as Mode B text.
-        self.keys: Dict[str, str] = {}
+        #: Each relationship ``unnest`` step's key equalities (by the step's ``id``), as Mode B text.
+        self.keys: Dict[int, str] = {}
         #: The ``unnest`` list aliases.
         self.lists: Set[str] = set()
 
@@ -104,17 +104,36 @@ class _Builder:
         return JoinedOperand(alias=alias, dataset=found.name, fields=fields, columns=self.columns[alias],
                              identity=_identity(found))
 
-    def unnest(self, step: RelationJoin) -> JoinedOperand:
-        """An ``unnest`` operand: the dataset its relationship reaches, keyed on its pairs, or its list's elements."""
+    def unnest(self, step: RelationJoin) -> "JoinedOperand | _Collected":
+        """An ``unnest`` operand: the dataset its relationship reaches, keyed on its pairs, or its list's elements; a
+        longer path the parenthesised chain of its hops, each before the last under a hidden alias."""
         head, quoted = step.unnest_path()[0]
         parent_alias = match_name(name=head, declared=list(self.operands), quoted=quoted)
         assert parent_alias is not None, step.unnest  # an alias to its left, checked at construction
+        edges = unnest_hops(step, parent=self.operands[parent_alias], datasets_by_name=self.bundle.datasets_by_name)
+        if len(edges) == 1:
+            return self.hop(step, edge=edges[0], parent_alias=parent_alias)
+        aliases: List[str] = []
+        for _ in edges[:-1]:
+            aliases.append(mint(f"{step.name}__hop", taken=[*self.operands, *self.taken, *aliases]))
+        first = self.operand(dataset=edges[0].to, alias=aliases[0])
+        self.keys[id(step)] = _key_text(edges[0], parent=parent_alias, alias=aliases[0])
+        rights: List[Tuple[RelationJoin, JoinedOperand | _Collected]] = []
+        for i, edge in enumerate(edges[1:], start=1):
+            last = i == len(edges) - 1
+            hop = RelationJoin.model_construct(type="inner", unnest=f'"{aliases[i - 1]}"."{_token(step, i)}"',
+                                               alias=step.name if last else aliases[i],
+                                               column=step.column if last else None)
+            rights.append((hop, self.hop(hop, edge=edge, parent_alias=aliases[i - 1])))
+        return JoinedTree(first=first), rights
+
+    def hop(self, step: RelationJoin, *, edge: OrientedRelationship, parent_alias: str) -> JoinedOperand:
+        """One ``unnest`` hop from ``parent_alias``: the dataset a relationship reaches, or a list's elements."""
         parent = self.operands[parent_alias]
-        edge = unnest_hop(step, parent=parent, datasets_by_name=self.bundle.datasets_by_name)
         alias = step.name
         if edge.lateral is None:
             operand = self.operand(dataset=edge.to, alias=alias)
-            self.keys[alias] = " AND ".join(f'"{parent_alias}"."{s}" = "{alias}"."{t}"' for s, t in edge.column_pairs)
+            self.keys[id(step)] = _key_text(edge, parent=parent_alias, alias=alias)
             return operand
         dialect = bundle_dialect(self.bundle)
         if not dialect.native_lists:
@@ -138,27 +157,40 @@ class _Builder:
                                                element=field.element_type))
 
 
-def unnest_hop(step: RelationJoin, *, parent: SlayerDataset,
-               datasets_by_name: Mapping[str, SlayerDataset]) -> OrientedRelationship:
-    """The hop ``step``'s ``unnest`` path takes from its alias's dataset ``parent``: a relationship or a list field."""
+def _key_text(edge: OrientedRelationship, *, parent: str, alias: str) -> str:
+    return " AND ".join(f'"{parent}"."{s}" = "{alias}"."{t}"' for s, t in edge.column_pairs)
+
+
+def _token(step: RelationJoin, i: int) -> str:
+    """The ``i``-th hop of ``step``'s ``unnest`` path, as written."""
+    token, quoted = step.unnest_path()[i]
+    return token.replace('"', '""') if quoted else token
+
+
+def unnest_hops(step: RelationJoin, *, parent: SlayerDataset,
+                datasets_by_name: Mapping[str, SlayerDataset]) -> List[OrientedRelationship]:
+    """The hops ``step``'s ``unnest`` path takes from its alias's dataset ``parent``: relationships, the last of which
+    may be a list field instead."""
     path = step.unnest_path()[1:]
-    if len(path) != 1:
-        raise JoinedRelationError(name=step.unnest or step.name, detail=(
-            "an `unnest` path of more than one hop is not supported yet"))
-    ((token, quoted),) = path
     universe = {**datasets_by_name, parent.name: parent}
-    try:
-        edge = resolve_hop(current=parent, token=token, datasets_by_name=universe, quoted=quoted)
-    except SlayerError as exc:
-        raise JoinedRelationError(name=step.unnest or step.name, detail=str(exc)) from exc
-    lateral = edge is not None and edge.lateral is not None and edge.cardinality is RelationshipCardinality.ONE_TO_MANY
-    if edge is None or edge.product is not None or not (lateral or (edge.lateral is None and edge.to in universe)):
-        raise JoinedRelationError(name=step.unnest or step.name, detail=(
-            f"`unnest` path {step.unnest!r} reaches neither a dataset by a relationship nor a list field"))
-    if not lateral and step.column is not None:
+    current, edges = parent, []
+    for i, (token, quoted) in enumerate(path):
+        try:
+            edge = resolve_hop(current=current, token=token, datasets_by_name=universe, quoted=quoted)
+        except SlayerError as exc:
+            raise JoinedRelationError(name=step.unnest or step.name, detail=str(exc)) from exc
+        lateral = edge is not None and edge.lateral is not None and \
+            edge.cardinality is RelationshipCardinality.ONE_TO_MANY and i == len(path) - 1
+        if edge is None or edge.product is not None or not (lateral or (edge.lateral is None and edge.to in universe)):
+            raise JoinedRelationError(name=step.unnest or step.name, detail=(
+                f"`unnest` path {step.unnest!r} reaches neither a dataset by relationships nor a list field"))
+        edges.append(edge)
+        if not lateral:
+            current = universe[edge.to]
+    if edges[-1].lateral is None and step.column is not None:
         raise JoinedRelationError(name=step.name, detail=(
-            f"`column` names a list's element column, and {step.unnest!r} reaches dataset {edge.to!r}"))
-    return edge
+            f"`column` names a list's element column, and {step.unnest!r} reaches dataset {edges[-1].to!r}"))
+    return edges
 
 
 def check_unnest_operands(relation: JoinedRelation, *, datasets: Mapping[str, SlayerDataset],
@@ -173,7 +205,7 @@ def check_unnest_operands(relation: JoinedRelation, *, datasets: Mapping[str, Sl
         head, quoted = step.unnest_path()[0]
         parent_alias = match_name(name=head, declared=list(by_alias), quoted=quoted)
         parent = by_alias.get(parent_alias) if parent_alias is not None else None
-        edge = None if parent is None else unnest_hop(step, parent=parent, datasets_by_name=datasets)
+        edge = None if parent is None else unnest_hops(step, parent=parent, datasets_by_name=datasets)[-1]
         by_alias[alias] = datasets.get(edge.to) if edge is not None and edge.lateral is None else None
 
 
@@ -320,7 +352,7 @@ def _collect(builder: _Builder, relation: JoinedRelation) -> _Collected:
 
 def _bound_tree(collected: _Collected, *, relation: JoinedRelation, operands: Dict[str, SlayerDataset],
                 host: SlayerDataset, bundle: ResolvedSourceBundle,
-                keys: Mapping[str, str]) -> Tuple[JoinedTree, Dict[str, str]]:
+                keys: Mapping[int, str]) -> Tuple[JoinedTree, Dict[str, str]]:
     """The bound tree, and each ``using`` / ``natural`` key merged in it."""
     head, rights = collected
     left = _Side(aliases=[head.first.alias])
@@ -333,7 +365,7 @@ def _bound_tree(collected: _Collected, *, relation: JoinedRelation, operands: Di
                                              bundle=bundle, keys=keys)
             right = _Side(aliases=_aliases_of(right_tree), merged=merged)
         if step.unnest is not None:
-            kind, text, merged = _unnest_condition(step, key=keys.get(step.name))
+            kind, text, merged = _unnest_condition(step, key=keys.get(id(step)))
         else:
             kind, text, merged = _condition(step, left=left, right=right, operands=operands)
         condition = None if text is None else _bind_condition(text, name=step.name, host=host, bundle=bundle)

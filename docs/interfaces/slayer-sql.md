@@ -88,7 +88,7 @@ select item, a subquery or a CTE, and is never read as an expression.
 - `UNNEST(<path>) [AS] alias [(column)]` is a join operand of `CROSS JOIN`, `[INNER] JOIN … ON` and `LEFT JOIN … ON`,
   or a subquery's `FROM`, `<path>` reading a relation to its left or an enclosing query (`slayer` only). Over a list
   field it is one row per non-NULL element, repeats kept, its one column named `column`, else `alias`; over a
-  relationship it is the rows of the dataset the relationship reaches, with that dataset's columns. The rows are SQL's,
+  relationship path, of one hop or several, it is the rows of the dataset the path reaches, with that dataset's columns. The rows are SQL's,
   and `AGG` of a relation's measure still counts each of its rows once:
 
 ```sql
@@ -316,8 +316,7 @@ numeric suffix: `deptno`, `deptno_1`. An alias is the name whatever it holds: `S
 
 ## Not supported yet
 
-`UNNEST` with several arguments, `WITH ORDINALITY`, of a literal or of a relationship path of more than one hop, and a
-statement reading no dataset (`SELECT 1`) in a catalog of several datasources, are read and refused with an
+`UNNEST` with several arguments, `WITH ORDINALITY` or of a literal, and a statement reading no dataset (`SELECT 1`) in a catalog of several datasources, are read and refused with an
 `UnsupportedSlayerSqlError` naming the construct.
 An aggregate over a decimal field returns a float. For what SLayer claims of Ossie, see
 [Ossie compliance](ossie-compliance.md).

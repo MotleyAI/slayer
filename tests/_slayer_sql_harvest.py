@@ -121,7 +121,8 @@ def _harvested(original: Callable[..., Any]) -> Callable[..., Any]:
                                                    data_source=arguments["data_source"],
                                                    execute=functools.partial(original, self)) \
                     if _selects(arguments["query"]) else None
-                if problem is None and _compare_rows and _compare_rows[-1] and _selects(arguments["query"]):
+                if problem is None and _compare_rows and _compare_rows[-1] and _selects(arguments["query"]) \
+                        and not arguments.get("dry_run"):
                     problem = await _rows_problem(self, arguments["query"], response, arguments)
         except Exception as exc:  # noqa: BLE001 — any failure of the round trip is the finding
             problem = f"{type(exc).__name__}: {exc}"

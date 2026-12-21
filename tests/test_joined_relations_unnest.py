@@ -158,7 +158,7 @@ async def test_a_saved_unnest_operand(backend: Backend, tmp_path: Path, step: di
         (loaded,) = stored.source_queries or []
         assert isinstance(loaded, SlayerQuery)
         assert loaded.population == stage.population
-        saved = await engine.execute({"population": "unnested", "dimensions": ["unnested.c.region", "unnested.n"]})
+        saved = await engine.execute({"population": "unnested", "dimensions": ["unnested.region", "unnested.n"]})
         unsaved = await engine.execute(query)
     assert sorted(result_rows(saved)) == sorted(result_rows(unsaved))
 
