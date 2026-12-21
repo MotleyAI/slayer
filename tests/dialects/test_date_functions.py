@@ -247,5 +247,6 @@ async def test_computed_count_truncates_toward_zero(dialect: str) -> None:
     assert isinstance(computed, str)
     assert isinstance(literal, str)
     fn = _trunc_function(dialect)
-    assert f"{fn}(" in computed, computed
-    assert f"{fn}(" not in literal, literal
+    # The count's own truncation: Oracle's TRUNC also truncates a DATE result to its day.
+    assert re.search(rf"{fn}\(\s*dt\.n\b", computed), computed
+    assert not re.search(rf"{fn}\(\s*(dt\.n|3)\b", literal), literal
