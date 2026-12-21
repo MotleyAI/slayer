@@ -55,9 +55,9 @@ EMPTIES = TableSpec(name="empties", columns=[("id", "INT"), ("amount", "DOUBLE")
 def _datasets() -> list[SlayerDataset]:
     customers, orders, items = shop_datasets()
     saved = [DatasetMetric(name="qty_peak", expression=f"max({CZ})"), DatasetMetric(name="qty_floor", expression=CZ)]
-    empties = SlayerDataset(name="empties", sql_table="empties", data_source=DS,
-                            fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                                    DatasetField(name="amount", datatype=DataType.FLOAT)])
+    empties = SlayerDataset(name="empties", source="empties", data_source=DS,
+                            fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                                    DatasetField(name="amount", datatype=DataType.FLOAT)], primary_key=['id'])
     return [customers, orders.model_copy(update={"metrics": [*orders.metrics, *saved]}), items, empties]
 
 
@@ -419,6 +419,26 @@ async def test_a_product_of_unrelated_dimension_groups_over_the_spine(backend: s
         ("EAST", "2025-01"): (150.0, 2.0), ("EAST", "2025-02"): (200.0, 1.0),
         ("WEST", "2025-01"): (0.0, 0.0), ("WEST", "2025-02"): (300.0, 1.0),
     }.items() for p in ("high", "low")}
+
+
+@pytest.mark.parametrize("dims", [
+    ["customers.region", {"field": "tickets.priority", "alias": "region"}],
+    [{"field": "tickets.priority", "alias": "region"}, "customers.region"],
+], ids=["alias-second", "alias-first"])
+async def test_a_product_over_the_spine_keeps_a_dimension_aliased_as_the_others_name(
+    backend: str, dims: list[Any],
+) -> None:
+    spine = [{"field": "time_spine.timestamp", "granularity": "month", "date_range": ["2025-01-01", "2025-02-28"]}]
+    metrics = [_mt("max(coalesce(sum(orders.amount), 0))", "v")]
+    async with seed_engine(backend) as eng:
+        plain = await run(eng, dimensions=["customers.region", "tickets.priority"], time_dimensions=spine,
+                          metrics=metrics)
+        aliased = await run(eng, dimensions=dims, time_dimensions=spine, metrics=metrics)
+    # Exact result keys: ``region`` is a suffix of ``customers.region``.
+    cells = [sorted((str(r["customers.region"]), str(r[other]), str(r["time_spine.timestamp"]), r["v"]) for r in d)
+             for d, other in ((plain.data, "tickets.priority"), (aliased.data, "region"))]
+    assert cells[1] == cells[0]
+    assert {c[1] for c in cells[1]} == {"high", "low"}
 
 
 # --------------------------------------------------------------------------- #

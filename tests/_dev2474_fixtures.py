@@ -189,7 +189,7 @@ async def shop_store(kind: str, base: Path, *, amount_type: str | None = "Float"
     if standalone:
         for raw in shop_datasets(amount_type=amount_type):
             await storage.save_dataset(SlayerDataset.model_validate({
-                "name": raw["name"], "sql_table": raw["source"], "data_source": "shop",
+                "name": raw["name"], "source": raw["source"], "data_source": "shop",
                 "fields": [{"name": f["name"], "expression": f["name"], "primary_key": f["name"] in raw["primary_key"],
                             **({"datatype": f["datatype"]} if "datatype" in f else {})} for f in raw["fields"]]}))
     else:

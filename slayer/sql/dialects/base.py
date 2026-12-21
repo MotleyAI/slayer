@@ -43,7 +43,9 @@ from slayer.core.keys import CastTypeParts, ValueKey, WindowFrameSpec, WindowKey
 from slayer.core.like_pattern import LikePattern
 from slayer.core.regex_pattern import RegexPattern, RegexReplacement, parse_regex
 from slayer.core.source_measures import MeasureRelation, MeasureRelationColumn, UnsupportedMeasureRelation
+from slayer.core.minting import mint
 from slayer.sql.column_sources import ColumnSource
+from slayer.sql.minted_columns import identifiers_in
 from slayer.sql.dialects.connection import (
     CHECKED_WITH_URL,
     CONNECTION_FIELDS,
@@ -60,7 +62,6 @@ from slayer.sql._identifier_fit import (
     SqlLexis,
     fit_identifier,
     overlimit_in,
-    qualifiers_in,
     quoted_in,
     substitute_in,
 )
@@ -96,6 +97,7 @@ from slayer.sql.dialects.reflection import (
     result_cell_kind,
     result_column_type_of_name,
 )
+from slayer.sql.introduced_names import rename_introduced
 from slayer.sql.naming_bijection import decode_alias, encode_alias
 from slayer.sql.reserved_keywords import prequote_reserved_identifiers
 from slayer.sql.root_scope import FragmentReference, fragment_references
@@ -140,6 +142,28 @@ def literal_int(node: Expression) -> Optional[int]:
     except ValueError:
         return None
     return -value if negative else value
+
+
+DecimalArithmeticOp = Literal["+", "-", "*", "%"]
+DecimalComparisonOp = Literal["=", "==", "!=", "<>", "<", "<=", ">", ">=", "is distinct from", "is not distinct from"]
+DecimalScalarName = Literal["abs", "ceil", "ceiling", "floor", "round", "trunc", "mod"]
+DecimalAggregateName = Literal["sum", "min", "max"]
+
+
+def is_decimal_arithmetic_op(op: str) -> TypeGuard[DecimalArithmeticOp]:
+    return op in get_args(DecimalArithmeticOp)
+
+
+def is_decimal_comparison_op(op: str) -> TypeGuard[DecimalComparisonOp]:
+    return op in get_args(DecimalComparisonOp)
+
+
+def is_decimal_scalar(name: str) -> TypeGuard[DecimalScalarName]:
+    return name in get_args(DecimalScalarName)
+
+
+def is_decimal_aggregate(name: str) -> TypeGuard[DecimalAggregateName]:
+    return name in get_args(DecimalAggregateName)
 
 
 StatAgg1Name = Literal["stddev_samp", "stddev_pop", "var_samp", "var_pop"]
@@ -190,7 +214,7 @@ LIBRARY_FUNCTIONS = frozenset({
 REGEX_LIBRARY = frozenset({"regexp_like", "regexp_extract", "regexp_replace", "regexp_count"})
 #: Every library function plus ``TRY_CAST``: what a dialect translating the whole library declares.
 PORTABLE_LIBRARY = LIBRARY_FUNCTIONS | {"try_cast"}
-#: What Redshift, Databricks, Spark and Oracle translate: LIKE / ILIKE, trimming, replacing, finding, extrema.
+#: What Redshift and Oracle translate: LIKE / ILIKE, trimming, replacing, finding, extrema.
 TIER2_LIBRARY = frozenset({
     "like", "ilike", "trim", "ltrim", "rtrim", "replace", "instr", "strpos", "greatest", "least",
 })
@@ -325,8 +349,12 @@ def is_not_null(value: Expression) -> Expression:
 
 
 ListFn = Literal["contains", "contains_any", "contains_all", "length"]
-#: The element variable of a list lambda (reserved prefix: never a user name).
-LIST_ELEMENT = "__slayer_e"
+
+
+def fresh_name(base: str, *nodes: Expr) -> str:
+    """A name minted from ``base`` against every identifier ``nodes`` spell: a dialect-local alias or variable no
+    name in scope of the statement part it is declared in has."""
+    return mint(base, taken=identifiers_in(*nodes))
 
 
 def is_list_fn(name: str) -> TypeGuard[ListFn]:
@@ -339,7 +367,7 @@ def is_empty_array(node: Expression) -> bool:
 
 def non_null_elements(values: Expression, *, filter_name: str = "FILTER") -> Expression:
     """``filter_name(values, e -> e IS NOT NULL)`` (a list lambda filter)."""
-    element = exp.to_identifier(LIST_ELEMENT)
+    element = exp.to_identifier(fresh_name("e", values))
     return exp.Anonymous(this=filter_name, expressions=[
         values.copy(), exp.Lambda(this=is_not_null(exp.Column(this=element.copy())), expressions=[element]),
     ])
@@ -477,13 +505,16 @@ def cast_target(type_text: str, *, dialect: "SqlDialect") -> exp.DataType:
     sqlglot_name = dialect.sqlglot_name
     parts = cast_type_parts(type_text)
     if parts.array_rank > 1:
-        raise ValueError(f"CAST to {type_text} cannot be expressed on {sqlglot_name}: there is no array of arrays.")
+        raise ValueError(f"CAST to {type_text} cannot be expressed on {dialect.database_name}: there is no array of "
+                         "arrays.")
     readings = [r for r in (_read_type(type_text, readers=(reader,)) for reader in (sqlglot_name, "postgres")) if r]
     built = next((r for r in readings if _keeps_author_parts(parts, r) and dialect.cast_type_supported(r)),
                  readings[0] if readings else None)
+    if built is not None:
+        built = dialect.author_cast_type(built, parts=parts)
     if (built is None or built.this == exp.DataType.Type.USERDEFINED or not dialect.cast_type_supported(built)
-            or not _keeps_author_parts(parts, built) or not _renders_losslessly(built, dialect=dialect)):
-        raise ValueError(f"CAST to {type_text} cannot be expressed on {sqlglot_name}.")
+            or not _keeps_author_parts(parts, built) or not dialect.cast_type_renders(built)):
+        raise ValueError(f"CAST to {type_text} cannot be expressed on {dialect.database_name}.")
     if not parts.sizes and built.this in DECIMAL_CAST_TYPES:
         built.set("expressions", [])  # a reader's default precision is not the author's
     return built
@@ -526,8 +557,15 @@ _CAST_FAMILIES: tuple[frozenset[DType], ...] = (
     _TIMESTAMP_TYPES,
     frozenset({exp.DataType.Type.JSON, exp.DataType.Type.JSONB, exp.DataType.Type.VARIANT}),
 )
+#: The exact base-10 types, typed ``Decimal``.
+EXACT_DECIMAL_TYPES: frozenset[DType] = frozenset({
+    exp.DataType.Type.DECIMAL, exp.DataType.Type.DECIMAL32, exp.DataType.Type.DECIMAL64,
+    exp.DataType.Type.DECIMAL128, exp.DataType.Type.DECIMAL256, exp.DataType.Type.BIGDECIMAL,
+    exp.DataType.Type.UDECIMAL, exp.DataType.Type.MONEY, exp.DataType.Type.SMALLMONEY,
+})
 _SLAYER_TYPES: tuple[tuple[frozenset[DType], DataType], ...] = (
     (frozenset(exp.DataType.INTEGER_TYPES), DataType.INTEGER),
+    (EXACT_DECIMAL_TYPES, DataType.DECIMAL),
     (frozenset(exp.DataType.REAL_TYPES), DataType.FLOAT),
     (frozenset(exp.DataType.TEXT_TYPES | {exp.DataType.Type.BPCHAR}), DataType.STRING),
     (frozenset({exp.DataType.Type.BOOLEAN}), DataType.BOOLEAN),
@@ -607,6 +645,10 @@ DECIMAL_CAST_TYPES: frozenset[DType] = frozenset({
 })
 #: An omitted DECIMAL precision; ANSI's omitted scale is 0.
 DEFAULT_DECIMAL_PRECISION = 38
+#: The decimal a declared ``Decimal`` over a non-decimal value is cast to (BigQuery ``NUMERIC``).
+FIXED_DECIMAL_PRECISION, FIXED_DECIMAL_SCALE = 38, 9
+#: Fractional digits a rounded quotient carries past its rounding digit.
+QUOTIENT_GUARD_DIGITS = 10
 
 
 def text_length(data_type: exp.DataType) -> Optional[int]:
@@ -671,8 +713,10 @@ def _build_covar_decomposition(
     var_fn_samp: str,
     var_fn_pop: str,
     stddev_fn: str,
+    input_type: Optional[exp.DataType] = None,
 ) -> Expression:
-    """corr / covar via ``cov(x, y) = (Var(x+y) - Var(x) - Var(y)) / 2`` for dialects without them.
+    """corr / covar via ``cov(x, y) = (Var(x+y) - Var(x) - Var(y)) / 2`` for dialects without them; each statistic's
+    input cast to ``input_type`` when given.
 
     Each leg is NULL-guarded by the other; ``exp.Anonymous`` calls dodge sqlglot's
     MySQL VAR_SAMP → VARIANCE (= VAR_POP) rewrite.
@@ -688,8 +732,9 @@ def _build_covar_decomposition(
     x_guarded = _guarded(col_expr, other_expr)
     y_guarded = _guarded(other_expr, col_expr)
 
-    def _call(fn: str, *args: Expression) -> exp.Anonymous:
-        return exp.Anonymous(this=fn, expressions=[a.copy() for a in args])
+    def _call(fn: str, arg: Expression) -> exp.Anonymous:
+        value = arg.copy() if input_type is None else exp.Cast(this=arg.copy(), to=input_type.copy())
+        return exp.Anonymous(this=fn, expressions=[value])
 
     xy_sum = exp.Add(this=x_guarded.copy(), expression=y_guarded.copy())
     covar = exp.Div(
@@ -790,10 +835,8 @@ def ascii_lower(name: str) -> str:
 
 #: A list child's element column, as every list relation exposes it.
 LIST_VALUE = "value"
-#: A positioned list relation's element position (``__slayer_`` is reserved: no stored field collides).
-LIST_POSITION = "__slayer_position"
-_UNNESTED = "__slayer_u"
-_EACH = "__slayer_each"
+#: A positioned list relation's element position: its other column is its element.
+LIST_POSITION = mint("position", taken=(LIST_VALUE,))
 
 
 class ListRelation(BaseModel):
@@ -818,7 +861,7 @@ def unnest_elements(values: Expression, *, alias: exp.Identifier) -> exp.Unnest:
 
 def element_lambda(predicate: Expr, *, alias: exp.Identifier) -> exp.Lambda:
     """``e -> predicate`` with each ``alias.value`` read as the lambda's element ``e``."""
-    element_name = exp.to_identifier(LIST_ELEMENT)
+    element_name = exp.to_identifier(fresh_name("e", predicate))
 
     def bind(node: Expression) -> Expression:
         if isinstance(node, exp.Column) and node.name == LIST_VALUE and node.table == alias.name:
@@ -830,16 +873,18 @@ def element_lambda(predicate: Expr, *, alias: exp.Identifier) -> exp.Lambda:
 
 def kept_elements(values: Expression) -> exp.Select:
     """``SELECT u.value FROM UNNEST(values) AS u(value) WHERE u.value IS NOT NULL``."""
-    unnested = exp.to_identifier(_UNNESTED)
-    value = exp.column(LIST_VALUE, table=_UNNESTED)
+    name = fresh_name("u", values)
+    unnested = exp.to_identifier(name)
+    value = exp.column(LIST_VALUE, table=name)
     return exp.select(value).from_(unnest_elements(values, alias=unnested)).where(is_not_null(value))
 
 
 def ordinal_elements(values: Expression) -> exp.Select:
     """``SELECT u.value, u.pos FROM UNNEST(values) WITH ORDINALITY AS u(value, pos)``."""
-    unnested = unnest_elements(values, alias=exp.to_identifier(_UNNESTED))
+    name = fresh_name("u", values)
+    unnested = unnest_elements(values, alias=exp.to_identifier(name))
     unnested.set("offset", exp.to_identifier(LIST_POSITION))
-    return exp.select(exp.column(LIST_VALUE, table=_UNNESTED), exp.column(LIST_POSITION, table=_UNNESTED)).from_(unnested)
+    return exp.select(exp.column(LIST_VALUE, table=name), exp.column(LIST_POSITION, table=name)).from_(unnested)
 
 
 class ServerProfile(BaseModel):
@@ -978,6 +1023,8 @@ def stating_nulls(tree: Expression, *, dialect: "SqlDialect") -> Expression:
 
 
 #: The call a window applies, by its function (statistics through ``build_stat_agg_1arg``).
+#: Windows computing a fraction: a ``Decimal`` argument reads as a ``Float``.
+_FLOAT_WINDOWS = frozenset({"avg", "median", "percentile_cont"})
 _WINDOW_CALLS: dict[str, Callable[[list[Expression]], Expression]] = {
     "row_number": lambda a: exp.RowNumber(),
     "rank": lambda a: exp.Rank(),
@@ -1005,6 +1052,10 @@ _WINDOW_STATS: dict[str, StatAgg1Name] = {"stddev": "stddev_samp", "stddev_samp"
           "var_samp": "var_samp", "var_pop": "var_pop"}
 #: Holistic aggregates a database may not window, by how a refusal names them.
 _HOLISTIC_WINDOWS = {"count_distinct": "COUNT(DISTINCT …)", "median": "MEDIAN", "percentile_cont": "PERCENTILE_CONT"}
+
+
+#: A name most databases read unquoted: a letter or ``_``, then letters, digits or ``_``.
+GENERIC_UNQUOTED_NAME = re.compile(r"[^\W\d]\w*")
 
 
 class SqlDialect(BaseModel):
@@ -1051,6 +1102,9 @@ class SqlDialect(BaseModel):
     correlated_subqueries_gated: bool = False
     # A semi-join into a joined relation, correlated by key equalities alone, runs as the outer keys ``IN`` its keys.
     joined_membership: bool = False
+    #: Whether a semi-join's spine projects the outer row's keys; else it projects a constant and each first-level hop
+    #: correlates in its ``ON`` (an engine rejecting an outer reference inside a derived table).
+    spine_carries_outer_keys: ClassVar[bool] = True
 
     # Whether setting the statement timeout depends on the server profile (probed only then).
     timeout_reads_profile: bool = False
@@ -1122,6 +1176,12 @@ class SqlDialect(BaseModel):
 
     # Whether quoting an identifier changes which object it names, and how an unquoted one is folded.
     identifier_folding: ClassVar[IdentifierFolding] = "none"
+    # The names the database reads unquoted; any other is emitted quoted (``None``: ``GENERIC_UNQUOTED_NAME``, and
+    # sqlglot's quoting alone).
+    unquoted_name: ClassVar[re.Pattern[str] | None] = None
+
+    # Whether a ``SELECT`` needs a ``FROM``; one without reads the one-row ``dual``.
+    select_needs_from: ClassVar[bool] = False
 
     # How the database compares names, where no server or session setting decides it.
     name_equality: ClassVar[NameEquality] = NameEquality()
@@ -1136,6 +1196,10 @@ class SqlDialect(BaseModel):
 
     # The statement making the current transaction read-only, guarding type probes; ``None`` without one.
     read_only_transaction_sql: ClassVar[str | None] = None
+
+    def reads_unquoted(self, name: str) -> bool:
+        """Whether the database reads ``name`` unquoted (reserved words aside)."""
+        return (self.unquoted_name or GENERIC_UNQUOTED_NAME).fullmatch(str(name)) is not None
 
     def unquoted_identifier(self, name: str) -> str:
         """The exact name the database resolves ``name``, written unquoted, to."""
@@ -1200,9 +1264,16 @@ class SqlDialect(BaseModel):
             return t in self.unsigned_cast_types
         return t not in VENDOR_ONLY_CAST_TYPES or t in self.vendor_cast_types
 
+    def author_cast_type(self, built: exp.DataType, *, parts: CastTypeParts) -> exp.DataType:  # NOSONAR(S1172) — hook parameter read by dialect overrides
+        """The type an author's cast to ``parts`` means, ``built`` as this dialect reads it; default: ``built``."""
+        return built
+
+    def cast_type_renders(self, data_type: exp.DataType) -> bool:
+        """Whether a CAST to ``data_type`` renders here keeping what the author wrote."""
+        return _renders_losslessly(data_type, dialect=self)
+
     #: Type names holding an instant, kept as ``db_type`` and ingested as ``DateTimeTz`` (BigQuery ``TIMESTAMP``).
     zoned_timestamp_db_types: ClassVar[frozenset[str]] = frozenset()
-
     def is_zoned_db_type(self, db_type: Optional[str]) -> bool:
         """Whether a column of ``db_type`` holds a zoned instant on this dialect."""
         return bool(db_type) and db_type.split("(")[0].strip().upper() in self.zoned_timestamp_db_types
@@ -1220,6 +1291,10 @@ class SqlDialect(BaseModel):
 
     def read_column(self, column: Expression, *, zoned: bool) -> Expression:  # NOSONAR(S1172) — hook parameter read by dialect overrides
         """A column as SLayer reads it; default: as stored."""
+        return column
+
+    def read_list_position(self, column: Expression) -> Expression:
+        """A list element's position column as SLayer reads it; default: as its relation names it."""
         return column
 
     # Time zones (queries/time-zones): a stage renders through a copy carrying its zone and its "now".
@@ -1315,11 +1390,96 @@ class SqlDialect(BaseModel):
         """``DECIMAL(precision, scale)`` in this database's spelling."""
         return exp.DataType.build(f"DECIMAL({precision}, {scale})")
 
-    def build_round(
-        self, value: Expression, digits: Expression, *, floating: bool,  # NOSONAR(S1172) — hook signature
+    #: Whether ``ROUND`` / ``TRUNC`` of a decimal keep the input's scale rather than taking the digit count's.
+    round_keeps_scale: ClassVar[bool] = False
+
+    def quotient_dividend_type(self, scale: int, *, dividend: Expression) -> exp.DataType:  # NOSONAR(S1172) — hook signature
+        """The decimal a rounded quotient's ``dividend`` is carried in."""
+        return self.decimal_type(FIXED_DECIMAL_PRECISION, scale)
+
+    def build_decimal_quotient(
+        self, dividend: Expression, divisor: Expression, *, digits: int, truncate: bool,
+    ) -> Expression:
+        """``round|trunc(dividend / divisor, digits)`` in decimal: the dividend carried to ``digits + 10`` fractional
+        digits, a native division, the rounding, and a cast to scale ``digits`` where ``ROUND`` keeps its input's."""
+        wide = self.build_cast(dividend, self.quotient_dividend_type(max(digits, 0) + QUOTIENT_GUARD_DIGITS,
+                                                                     dividend=dividend))
+        quotient = exp.Div(this=wide, expression=exp.Nullif(this=divisor, expression=lit(0)))
+        if truncate:
+            rounded = self.build_trunc(quotient, lit(digits), integer=False)
+        else:
+            rounded = self.build_round(quotient, lit(digits), floating=False) or exp.Round(
+                this=quotient, decimals=lit(digits))
+        if not self.round_keeps_scale:
+            return rounded
+        return self.build_cast(rounded, self.decimal_type(FIXED_DECIMAL_PRECISION, max(digits, 0)))
+
+    def exact_decimal_literal(self, literal: Expression, value: Decimal) -> Expression:  # NOSONAR(S1172) — hook signature
+        """A fractional literal ``value`` taking part in a ``Decimal`` operation; default: the bare literal is exact."""
+        return literal
+
+    # ``Decimal`` hooks: a database with a native decimal type computes them as written (``None``: its own operator).
+    def read_decimal(self, column: Expression) -> Expression:
+        """A ``Decimal`` field's column as SLayer reads it."""
+        return column
+
+    def carry_decimal(self, value: Expression) -> Expression:
+        """A ``Decimal`` value as a column of its relation carries it."""
+        return value
+
+    def decimal_as_float(self, value: Expression) -> Expression:
+        """A ``Decimal`` operand of an operation typed ``Float``."""
+        return value
+
+    def build_decimal_arithmetic(self, op: DecimalArithmeticOp, operands: Sequence[Expression]) -> Optional[Expression]:  # NOSONAR(S1172) — hook signature
+        """``+ - * %`` (and unary ``-``) typed ``Decimal``."""
+        return None
+
+    def build_decimal_comparison(
+        self, op: DecimalComparisonOp, left: Expression, right: Expression,  # NOSONAR(S1172) — hook signature
     ) -> Optional[Expression]:
-        """``round(value, digits)``; ``floating``: ``value`` is a DOUBLE. ``None``: the database's own ``ROUND`` has
-        the reference meaning."""
+        """A comparison with a ``Decimal`` operand."""
+        return None
+
+    def build_decimal_scalar(self, name: DecimalScalarName, args: Sequence[Expression]) -> Optional[Expression]:
+        """``abs`` / ``ceil`` / ``floor`` / ``round`` / ``trunc`` / ``mod`` typed ``Decimal``."""
+        return self.build_decimal_arithmetic("%", args) if name == "mod" else None
+
+    def build_decimal_aggregate(self, name: DecimalAggregateName, value: Expression) -> Optional[Expression]:  # NOSONAR(S1172) — hook signature
+        """``sum`` / ``min`` / ``max`` over a ``Decimal``, as an aggregate and under ``OVER``."""
+        return None
+
+    def build_sum(self, value: Expression, *, data_type: Optional[DataType]) -> Expression:
+        """``SUM(value)`` over a value of ``data_type``."""
+        exact = self.build_decimal_aggregate("sum", value) if data_type is DataType.DECIMAL else None
+        return exact if exact is not None else exp.Sum(this=value)
+
+    def decimal_cells(self, rows: list[dict[str, Any]], *, columns: Sequence[str]) -> list[dict[str, Any]]:  # NOSONAR(S1172) — hook signature
+        """``rows`` with each cell of the ``Decimal`` ``columns`` as a decimal value; default: the driver's own."""
+        return rows
+
+    def result_statement(self, statement: Expr, *, lists: Mapping[str, Optional[DataType]]) -> Expr:  # NOSONAR(S1172) — hook signature
+        """The statement executed for ``statement``, whose outer columns ``lists`` names are lists (with their element
+        types); default: itself, the driver returning lists as they are."""
+        return statement
+
+    def list_cells(
+        self, rows: list[dict[str, Any]], *, columns: Mapping[str, Optional[DataType]],  # NOSONAR(S1172) — hook signature
+    ) -> list[dict[str, Any]]:
+        """``rows`` with each cell of the list ``columns`` (by element type) as a list; default: the driver's own."""
+        return rows
+
+    def build_fixed_decimal_cast(self, value: Expression) -> Expression:
+        """A declared ``Decimal`` over a non-decimal number: ``DECIMAL(38, 9)``, rounded half away from zero."""
+        precision, scale = FIXED_DECIMAL_PRECISION, FIXED_DECIMAL_SCALE
+        return self.build_decimal_cast(value, self.decimal_type(precision, scale), precision=precision, scale=scale,
+                                       source=DataType.FLOAT, try_=False)
+
+    def build_round(
+        self, value: Expression, digits: Expression, *, floating: bool, integer: bool = False,  # NOSONAR(S1172) — hook signature
+    ) -> Optional[Expression]:
+        """``round(value, digits)``; ``floating``: ``value`` is a DOUBLE; ``integer``: certainly an integer. ``None``:
+        the database's own ``ROUND`` has the reference meaning."""
         return None
 
     def exact_tie_round(self, value: Expression, digits: Expression) -> Expression:
@@ -1372,19 +1532,28 @@ class SqlDialect(BaseModel):
         ``integer``: ``value`` is certainly an integer."""
         return self.rewrite_target_ast(exp.Trunc(this=value.copy(), decimals=digits.copy()))
 
-    def rounded_trunc(self, value: Expression, digits: Expression, *, integer: bool) -> Expression:
-        """``trunc(value, digits)`` from ``ROUND``: a rounding away from zero steps one unit back toward it. An
-        integer takes exact remainder arithmetic instead: ``ROUND`` and ``ABS`` overflow at its type's limits."""
+    def build_sign(self, value: Expression) -> Expression:
+        """``value``'s sign, -1, 0 or 1, in a type that keeps a decimal product exact."""
+        return exp.Sign(this=value.copy())
+
+    def rounded_trunc(self, value: Expression, digits: Expression, *, integer: bool, exact: bool = False) -> Expression:
+        """``trunc(value, digits)`` from ``ROUND`` (``exact``: from :meth:`exact_tie_round`): a rounding away from
+        zero steps one unit back toward it. An integer takes exact remainder arithmetic instead: ``ROUND`` and ``ABS``
+        overflow at its type's limits."""
         if integer:
             return self.integer_trunc(value, digits)
-        rounded = exp.Round(this=value.copy(), decimals=digits.copy())
+
+        def round_to(v: Expression, d: Expression) -> Expression:
+            return self.exact_tie_round(v, d) if exact else exp.Round(this=v.copy(), decimals=d.copy())
+
+        rounded = round_to(value, digits)
         known = literal_int(digits)
         # An exact literal within DECIMAL's 38 digits; past them the unit is 0 or infinite and ROUND alone answers.
         unit = (exp.Literal.number(format(Decimal(1).scaleb(-known), "f")) if known is not None and -37 <= known <= 38
                 else exp.Pow(this=lit(10), expression=exp.Neg(this=operand_copy(digits))))
-        back = exp.Sub(this=rounded.copy(), expression=exp.Mul(this=exp.Sign(this=value.copy()), expression=unit))
+        back = exp.Sub(this=rounded.copy(), expression=exp.Mul(this=self.build_sign(value), expression=unit))
         away = exp.GT(this=exp.Abs(this=rounded.copy()), expression=exp.Abs(this=value.copy()))
-        return case((away, exp.Round(this=back, decimals=digits.copy())), default=rounded)
+        return case((away, round_to(back, digits)), default=rounded)
 
     #: The widest integer type, and the most places ``10^places`` it holds: a wider power exceeds every integer.
     _WIDEST_INTEGER: ClassVar[tuple[str, int]] = ("BIGINT", 18)
@@ -1715,10 +1884,10 @@ class SqlDialect(BaseModel):
 
     def regex_text(
         self, pattern: RegexPattern, *, case_insensitive: bool = False, capture: Optional[int] = None,
-        wrap: bool = False, anchored: bool = False,
+        wrap: bool = False, spanning: bool = False,
     ) -> Expression:
         return lit(emit_regex(pattern, self._flavour(), case_insensitive=case_insensitive, capture=capture,
-                              wrap=wrap, anchored=anchored))
+                              wrap=wrap, spanning=spanning))
 
     def replacement_text(self, replacement: RegexReplacement) -> Expression:
         return lit(emit_replacement(replacement, self._flavour()))
@@ -1846,8 +2015,9 @@ class SqlDialect(BaseModel):
     def list_each(self, fn: ListFn, values: Expression, other: Expression, *, element: DataType) -> Expression:
         """``contains_any`` / ``contains_all`` as ``contains(values, e)`` over each element ``e`` of ``other``, a TEXT
         ``e`` read as a number (unconvertible: not an element)."""
-        alias = exp.to_identifier(_EACH)
-        wanted: Expression = exp.column(LIST_VALUE, table=_EACH)
+        each = fresh_name("each", values, other)
+        alias = exp.to_identifier(each)
+        wanted: Expression = exp.column(LIST_VALUE, table=each)
         if element is DataType.STRING:
             wanted = self.build_try_cast(wanted, self.try_cast_type(exp.DataType.build("DOUBLE"), data_type=DataType.FLOAT))
         found = self.list_contains(values, wanted)
@@ -1942,6 +2112,12 @@ class SqlDialect(BaseModel):
                 suggestion="Compute it in an earlier stage and read the result, or run the query on a database that "
                 "windows it.",
             )
+        if input_type is DataType.DECIMAL and args:
+            exact = self.build_decimal_aggregate(function, args[0]) if is_decimal_aggregate(function) else None
+            if exact is not None:
+                return exact
+            if function in _FLOAT_WINDOWS or function in _WINDOW_STATS:
+                args = [self.decimal_as_float(args[0]), *args[1:]]
         if function in _WINDOW_STATS:
             return self.build_stat_agg_1arg(_WINDOW_STATS[function], args[0])
         if function == "avg":
@@ -1951,7 +2127,7 @@ class SqlDialect(BaseModel):
     def fractional_avg(self, input_type: Optional[DataType]) -> bool:
         """Whether ``AVG`` over ``input_type`` needs its input cast to be a full-precision fraction; a DOUBLE input
         already is one (an exact decimal keeps its precision)."""
-        return self.integer_avg and kind_of(input_type) is not TypeKind.DOUBLE
+        return self.integer_avg and kind_of(input_type) not in (TypeKind.DOUBLE, TypeKind.DECIMAL)
 
     def avg_input(self, value: Expression, *, input_type: Optional[DataType]) -> Expression:
         """``value`` as ``AVG``'s input."""
@@ -1974,9 +2150,33 @@ class SqlDialect(BaseModel):
         """Hook: the context SLayer's client executes a statement and fetches its rows in (default: none)."""
         return contextlib.nullcontext()
 
-    def result_readers(self, description: Sequence[Any]) -> dict[int, Callable[[Any], Any]]:  # NOSONAR(S1172) — hook default
-        """Per result-column position, how to read a non-NULL cell the driver returns as text (default: none)."""
+    def result_readers(
+        self, description: Sequence[Any],  # NOSONAR(S1172) — hook default
+        *, column_types: Sequence[str] = (),  # NOSONAR(S1172) — hook default
+    ) -> dict[int, Callable[[Any], Any]]:
+        """Per result-column position, how to read a non-NULL cell the driver returns as text; ``column_types``
+        are what ``result_types_statement`` read (default: none)."""
         return {}
+
+    #: The keywords before a rendered statement naming its result's column types; ``None``: never needed.
+    result_types_prefix: ClassVar[str | None] = None
+
+    def result_types_needed(self, description: Sequence[Any]) -> bool:  # NOSONAR(S1172) — hook default
+        """Hook: whether a result's cells read only by its column types, which the wire leaves out (default: no)."""
+        return False
+
+    def result_types_statement(self, sql: str, description: Sequence[Any]) -> str | None:
+        """The statement reading rendered ``sql``'s column types, when its result needs them."""
+        if self.result_types_prefix is None or not self.result_types_needed(description):
+            return None
+        return f"{self.result_types_prefix} {sql}"
+
+    def result_types(
+        self, rows: Sequence[Sequence[Any]], *, columns: Sequence[str],  # NOSONAR(S1172) — hook default
+    ) -> tuple[str, ...]:
+        """Hook: the types of ``columns``, in the rows ``result_types_statement`` returned; none when they describe
+        other columns."""
+        return ()
 
     def list_relation(
         self, values: Expression, *, alias: exp.Identifier,
@@ -2584,6 +2784,13 @@ class SqlDialect(BaseModel):
         """Rewrite the assembled statement once, just before its single render. Default: identity."""
         return statement
 
+    def encode_names(
+        self, statement: Expression, *, exempt: frozenset[str] = frozenset(),  # NOSONAR(S1172) — hook signature
+    ) -> tuple[Expression, frozenset[str]]:
+        """The statement with each name it introduces spelled as the database accepts it, and the names so spelled
+        (they already fit). Default: unchanged."""
+        return statement, frozenset()
+
     def apply_pagination(
         self,
         select: exp.Select,
@@ -2838,6 +3045,15 @@ class SqlDialect(BaseModel):
     def credentials_rejected(self, exc: BaseException) -> bool:  # NOSONAR(S1172) — no-op hook default
         """Hook: whether ``exc`` is the server refusing the datasource's credentials."""
         return False
+
+    def statement_timed_out(self, exc: BaseException) -> bool:  # NOSONAR(S1172) — no-op hook default
+        """Hook: whether ``exc`` is the server stopping a statement at its statement timeout."""
+        return False
+
+    @property
+    def reports_statement_timeouts(self) -> bool:
+        """Whether ``statement_timed_out`` recognises the server stopping a statement."""
+        return type(self).statement_timed_out is not SqlDialect.statement_timed_out
 
     def build_engine(
         self,
@@ -3298,6 +3514,11 @@ class SqlDialect(BaseModel):
         """Hook: the statement reading the connection's current catalog; ``None`` where schemas sit in no catalog."""
         return None
 
+    def url_current_catalog(self, *, url: URL) -> str | None:  # NOSONAR(S1172) — no-op hook default
+        """Hook: the current catalog the connection URL fixes, known without a request; ``None``: read by
+        ``current_catalog_sql``."""
+        return None
+
     # Schemas and their relations: the one reader of a schema's existence and contents.
 
     def inspector_schema(self, location: SchemaLocation | None) -> str | None:
@@ -3375,15 +3596,16 @@ class SqlDialect(BaseModel):
 _MixinBase = SqlDialect if TYPE_CHECKING else object
 
 
+#: The characters an introduced name holding one of is encoded for (``encode_alias``).
+_ENCODED_CHARS = frozenset('.%"')
+
+
 class DottedAliasManglingMixin(_MixinBase):
     """Shared ``.``-to-``___`` alias mangling for BigQuery / T-SQL.
 
     Mix in before ``SqlDialect`` so the base length pass runs first.
     """
 
-    dotted_alias_re: ClassVar[re.Pattern[str]]
-    alias_quote_open: ClassVar[str]
-    alias_quote_close: ClassVar[str]
 
     def fit_alias(self, name: str) -> str:
         """Fit against the post-mangle length; the result stays dotted."""
@@ -3395,20 +3617,24 @@ class DottedAliasManglingMixin(_MixinBase):
         """The final identifier: length-fitted, then dot-mangled."""
         return encode_alias(self.fit_alias(alias))
 
-    def fit_emitted(
-        self, text: MaskedSql, *, aliases: Sequence[str] = (), exempt: frozenset[str] = frozenset(),
-    ) -> MaskedSql:
-        """Base LENGTH pass, then ``.`` -> ``___`` inside quoted identifiers."""
-        fitted = super().fit_emitted(text, aliases=aliases, exempt=exempt)
-        q_open, q_close = self.alias_quote_open, self.alias_quote_close
-        # A name qualifying another (a schema or table) is never an alias.
-        qualifiers = qualifiers_in(fitted, quote_open=q_open, quote_close=q_close)
-        dotted = {
-            name: encode_alias(name)
-            for name in quoted_in(fitted, quote_open=q_open, quote_close=q_close) - qualifiers
-            if self.dotted_alias_re.fullmatch(f"{q_open}{name}{q_close}")
-        }
-        return substitute_in(fitted, dotted, quote=lambda name: f"{q_open}{name}{q_close}")
+    def encode_names(
+        self, statement: Expression, *, exempt: frozenset[str] = frozenset(),
+    ) -> tuple[Expression, frozenset[str]]:
+        """Each name the statement introduces, and each reference to one, length-fitted then encoded; a physical
+        table, and a column read from one, keep their names."""
+        owner: dict[str, str] = {}
+
+        def rename(name: str) -> Optional[str]:
+            if not _ENCODED_CHARS.intersection(name):
+                return None
+            emitted = encode_alias(name) if name in exempt else self.emit_alias(name)
+            prior = owner.setdefault(emitted, name)
+            if prior != name:
+                raise IdentifierCollisionError(first=prior, second=name, emitted=emitted, dialect=self.sqlglot_name,
+                                               limit=self.max_identifier_bytes)
+            return emitted
+
+        return rename_introduced(statement, rename=rename), frozenset(owner)
 
     def decode_result_keys(
         self,

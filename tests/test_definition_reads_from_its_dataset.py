@@ -39,14 +39,14 @@ def _seed(db_path: str) -> None:
 
 def _datasets() -> list[SlayerDataset]:
     customers = SlayerDataset(
-        name="customers", data_source="test", sql_table="customers",
-        fields=[DatasetField(name="customer_key", datatype=DataType.INTEGER, primary_key=True),
+        name="customers", data_source="test", source="customers",
+        fields=[DatasetField(name="customer_key", datatype=DataType.INTEGER),
                 DatasetField(name="credit", datatype=DataType.FLOAT),
                 DatasetField(name="tier", datatype=DataType.STRING),
-                DatasetField(name="utier", datatype=DataType.STRING, expression="upper(tier)")])
+                DatasetField(name="utier", datatype=DataType.STRING, expression="upper(tier)")], primary_key=['customer_key'])
     orders = SlayerDataset(
-        name="orders", data_source="test", sql_table="orders",
-        fields=[DatasetField(name="order_key", datatype=DataType.INTEGER, primary_key=True),
+        name="orders", data_source="test", source="orders",
+        fields=[DatasetField(name="order_key", datatype=DataType.INTEGER),
                 DatasetField(name="customer_key", datatype=DataType.INTEGER),
                 DatasetField(name="status", datatype=DataType.STRING),
                 DatasetField(name="tier", datatype=DataType.STRING),
@@ -55,7 +55,7 @@ def _datasets() -> list[SlayerDataset]:
                 DatasetField(name="cutier", datatype=DataType.STRING, expression="customer.utier"),
                 DatasetField(name="rich", datatype=DataType.STRING, expression="status",
                              filter="customer.credit >= 20"),
-                DatasetField(name="ustatus", datatype=DataType.STRING, expression="upper(orders.status)")],
+                DatasetField(name="ustatus", datatype=DataType.STRING, expression="upper(orders.status)")], primary_key=['order_key'],
         relationships=[
             DatasetRelationship(name="customer", to="customers", from_columns=["customer_key"],
                                 to_columns=["customer_key"], cardinality=RelationshipCardinality.MANY_TO_ONE)])

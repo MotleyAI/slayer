@@ -79,14 +79,14 @@ def recording_embed(monkeypatch: pytest.MonkeyPatch) -> _RecordingEmbedBatch:
 def _make_dataset() -> SlayerDataset:
     return SlayerDataset(
         name="orders",
-        sql_table="public.orders",
+        source="public.orders",
         data_source="dsx",
         description="orders fact table",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT, description="cents"),
             DatasetField(name="secret", datatype=DataType.STRING, hidden=True),
-        ],
+        ], primary_key=['id'],
         metrics=[
             DatasetMetric(name="rev", expression="sum(amount)"),
         ],

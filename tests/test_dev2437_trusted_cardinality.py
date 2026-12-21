@@ -314,9 +314,9 @@ async def test_a_dimension_mixing_home_and_target_counts_once(backend: str, mode
 
 
 def two_branch_datasets() -> list[SlayerDataset]:
-    managers = SlayerDataset(name="managers", sql_table="managers", data_source=DS,
-                             fields=[DatasetField(name="manager_id", datatype=DataType.STRING, primary_key=True),
-                                     DatasetField(name="name", datatype=DataType.STRING)])
+    managers = SlayerDataset(name="managers", source="managers", data_source=DS,
+                             fields=[DatasetField(name="manager_id", datatype=DataType.STRING),
+                                     DatasetField(name="name", datatype=DataType.STRING)], primary_key=['manager_id'])
     to_managers = DatasetRelationship(to="managers", from_columns=["manager_id"], to_columns=["manager_id"],
                                       cardinality=RelationshipCardinality.MANY_TO_ONE)
     orders = orders_dataset(relationships=[to_customers(), to_managers])
@@ -568,7 +568,7 @@ async def test_the_spine_instant_is_trusted(backend: str) -> None:
 
 async def test_a_keyless_home_counts_each_row_once(backend: str) -> None:
     keyless = orders_dataset()
-    keyless = keyless.model_copy(update={"fields": [f.model_copy(update={"primary_key": False}) for f in keyless.fields]})
+    keyless = keyless.model_copy(update={"primary_key": []})
     async with engine(backend, DUP_C1, seed_datasets(orders=keyless)) as eng:
         resp = await run(eng, **REGION_REVENUE)
     got = region_revenue(resp)
@@ -581,23 +581,23 @@ def trusted_to_one(*, edge: OrientedRelationship, target_dataset: SlayerDataset)
 
 
 def _tagged_parent() -> SlayerDataset:
-    return SlayerDataset(name="posts", sql_table="posts", data_source=DS, fields=[
-        DatasetField(name="post_id", datatype=DataType.STRING, primary_key=True),
-        DatasetField(name="tags", datatype=DataType.ARRAY, element_type=DataType.STRING)])
+    return SlayerDataset(name="posts", source="posts", data_source=DS, fields=[
+        DatasetField(name="post_id", datatype=DataType.STRING),
+        DatasetField(name="tags", datatype=DataType.ARRAY, element_type=DataType.STRING)], primary_key=['post_id'])
 
 
 def test_a_list_childs_hop_to_its_parent_is_trusted_by_construction() -> None:
     parent = _tagged_parent()
-    child = list_child(parent=parent, field=parent.fields[1])
+    child = list_child(parent=parent, field=parent.fields[1], datasets_by_name={})
     walker = importlib.import_module("slayer.core.relationship_walker")
-    back = walker._lateral_edge(parent=parent, field="tags", forward=False)
+    back = walker._lateral_edge(parent=parent, field="tags", forward=False, child=child.name)
     assert back.source_dataset == child.name
     assert trusted_to_one(edge=back, target_dataset=parent)
 
 
 def test_a_list_position_alone_is_not_a_constructed_key() -> None:
     parent = _tagged_parent()
-    child = list_child(parent=parent, field=parent.fields[1])
+    child = list_child(parent=parent, field=parent.fields[1], datasets_by_name={})
     edge = OrientedRelationship(source_dataset="orders", to=child.name, column_pairs=[("line_no", LIST_POSITION)],
                                 join_type=JoinType.LEFT, cardinality=RelationshipCardinality.MANY_TO_ONE, name=None,
                                 declaring_dataset="orders")

@@ -188,6 +188,28 @@ def seed(backend: str, db_path: str, tables: Iterable[Table]) -> None:
         fill(con)
 
 
+def spark_orders_insert(rows: Mapping[int, tuple[float, str, str, str]]) -> str:
+    """``INSERT INTO orders`` of ``rows`` (shaped as ``ROWS``); ``paid_at`` is the UTC instant in any session zone."""
+    values = ", ".join(
+        f"({i}, {a!r}, TIMESTAMP_NTZ '{ts}', TIMESTAMP '{ts}+00:00', TIMESTAMP_NTZ '{slot}', DATE '{d}', "
+        f"TIMESTAMP_NTZ '{ts}')"
+        for i, (a, ts, slot, d) in rows.items()
+    )
+    return f"INSERT INTO orders VALUES {values}"
+
+
+def spark_statements(*, rows: Mapping[int, tuple[float, str, str, str]] = ROWS) -> list[str]:
+    """``orders`` (naive ``TIMESTAMP_NTZ`` columns, instant ``paid_at``) and ``marks`` on Spark."""
+    marks = ", ".join(f"(TIMESTAMP_NTZ '{at}', '{label}')" for at, label in MARKS.items())
+    return [
+        "CREATE TABLE orders (id INT, amount DOUBLE, ordered_at TIMESTAMP_NTZ, paid_at TIMESTAMP, "
+        "local_slot TIMESTAMP_NTZ, order_day DATE, created_raw TIMESTAMP_NTZ) USING parquet",
+        spark_orders_insert(rows),
+        "CREATE TABLE marks (marked_at TIMESTAMP_NTZ, label STRING) USING parquet",
+        f"INSERT INTO marks VALUES {marks}",
+    ]
+
+
 # ---------------------------------------------------------------------------
 # Datasets
 # ---------------------------------------------------------------------------
@@ -218,7 +240,7 @@ def orders_dataset(
     metrics: Iterable[DatasetMetric] = (), filters: Iterable[str] = (),
 ) -> SlayerDataset:
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source=DS, default_time_dimension="ordered_at",
+        name="orders", source="orders", data_source=DS, default_time_dimension="ordered_at",
         fields=[*orders_fields(field_zones=field_zones), *extra_fields], metrics=list(metrics), filters=list(filters),
         relationships=[DatasetRelationship(to="marks", from_columns=["ordered_at"], to_columns=["marked_at"])],
     )
@@ -250,14 +272,14 @@ def row_values(resp: SlayerResponse) -> list[tuple]:
 
 def marks_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="marks", sql_table="marks", data_source=DS,
+        name="marks", source="marks", data_source=DS,
         fields=[field("marked_at", DataType.DATETIME, primary_key=True), field("label", DataType.STRING)],
     )
 
 
 def dst_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="dst", sql_table="dst", data_source=DS,
+        name="dst", source="dst", data_source=DS,
         fields=[field("id", DataType.INTEGER, primary_key=True),
                 field("local_at", DataType.DATETIME, time_zone=NY), field("instant_at", DataType.DATETIME_TZ)],
     )
@@ -265,7 +287,7 @@ def dst_dataset() -> SlayerDataset:
 
 def hourly_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="hourly", sql_table="hourly", data_source=DS, default_time_dimension="ts",
+        name="hourly", source="hourly", data_source=DS, default_time_dimension="ts",
         fields=[field("id", DataType.INTEGER, primary_key=True), field("ts", DataType.DATETIME_TZ)],
     )
 

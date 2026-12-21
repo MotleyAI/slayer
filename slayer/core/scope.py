@@ -25,6 +25,7 @@ from slayer.core.enums import DataType, JoinType, RelationshipCardinality
 from slayer.core.errors import AmbiguousReferenceError, UnknownReferenceError
 from slayer.core.format import NumberFormat
 from slayer.core.granularity import CustomGranularity, GranularitySpec
+from slayer.core.ossie_content import Dimension
 from slayer.core.models import DatasetField, DatasetMetric, DatasetRelationship, RelationshipOrigin, SlayerDataset
 from slayer.core.names import match_name
 from slayer.core.relationship_walker import OrientedRelationship
@@ -89,6 +90,8 @@ class StageField(BaseModel):
     # Set only for a field an upstream stage bucketed (a ``TimeTruncKey`` slot);
     # ``None`` means "not truncated", so any granularity re-binds.
     granularity: CustomGranularity | GranularitySpec | None = None
+    #: The source field's Ossie ``dimension``, when the output is exactly one field.
+    dimension: Optional[Dimension] = None
     label: Optional[str] = None
     format: Optional[NumberFormat] = None
     hidden: bool = False

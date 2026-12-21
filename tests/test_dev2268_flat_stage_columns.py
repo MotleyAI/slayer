@@ -98,8 +98,8 @@ async def test_a_hop_back_to_the_root_is_not_a_circular_join() -> None:
 
 
 def _authored(name: str, flat: str, *relationships: DatasetRelationship) -> SlayerDataset:
-    return SlayerDataset(name=name, data_source=DS, sql_table="customers", relationships=list(relationships), fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name=flat, expression="name", datatype=DataType.STRING)])
+    return SlayerDataset(name=name, data_source=DS, source="customers", relationships=list(relationships), fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER), DatasetField(name=flat, expression="name", datatype=DataType.STRING)], primary_key=['id'])
 
 
 def _root_joining(target: str, ref: str) -> SlayerQuery:

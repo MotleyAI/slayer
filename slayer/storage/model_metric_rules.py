@@ -22,10 +22,11 @@ from slayer.core.keys import RESERVED_SCALAR_NAMES
 from slayer.core.ossie_validity import agg_calls, columns, is_agg_call, parse_ossie_sql, parse_slayer_reading
 from slayer.core.models import SlayerDataset
 from slayer.core.semantic_model import ModelScopedMetric
-from slayer.core.syntax import WindowCall, parse_expr, unwindowable_function, walk_parsed
+from slayer.core.syntax import WindowCall, parse_expr, unwindowable_function, unwindowable_reason, walk_parsed
 from slayer.sql.ossie_dialects import metric_translation
+from slayer.storage.declared_aggregations import AggregateCalls, keyword_argument, unknown_call_problem
 
-__all__ = ["DocumentScope", "aggregate_call", "aggregate_window_key", "chain_warning", "check_model_metric",
+__all__ = ["DocumentScope", "aggregate_window_key", "chain_warning", "check_model_metric",
            "metric_cycle", "metric_references", "unevaluable_chain", "unresolved_metrics", "unresolved_references",
            "visible_model_metrics"]
 
@@ -78,14 +79,18 @@ class DocumentScope(BaseModel):
     unevaluable: dict[str, tuple[str, str]] = {}
     #: The datasource's model-scoped metrics this edit keeps: spelling and what each reads.
     metric_graph: dict[str, tuple[str, set[str]]] = {}
+    #: This document's datasets, for the aggregations they declare.
+    datasets: dict[str, SlayerDataset] = {}
+
+    def calls(self, text: str) -> AggregateCalls:
+        return AggregateCalls.of(self.datasets.values(), text=text)
 
 
-def _aggregated(node: exp.Expr) -> bool:
+def _aggregated(node: exp.Expr, *, calls: AggregateCalls) -> bool:
     """Inside an aggregate call (``AGG`` aside) or a ``FILTER``'s condition."""
     child, parent = node, node.parent
     while parent is not None:
-        if (isinstance(parent, exp.AggFunc) and not is_agg_call(parent)) or (
-                isinstance(parent, exp.Filter) and child is parent.expression):
+        if calls.plain(parent) or (isinstance(parent, exp.Filter) and child is parent.expression):
             return True
         child, parent = parent, parent.parent
     return False
@@ -102,11 +107,6 @@ def _enclosing_condition_datasets(node: exp.Expr) -> set[str]:
     return out
 
 
-def _plain_aggregate(node: exp.Expr) -> bool:
-    """An aggregate function call, ``AGG`` aside: what Ossie lets a ``FILTER`` follow."""
-    return isinstance(node, exp.AggFunc) and not is_agg_call(node)
-
-
 def _inside_agg(node: exp.Expr) -> bool:
     parent = node.parent
     while parent is not None:
@@ -116,25 +116,18 @@ def _inside_agg(node: exp.Expr) -> bool:
     return False
 
 
-def aggregate_call(node: exp.Expr) -> bool:
-    """An aggregate call or ``AGG(d.m)``; the function a window applies is none."""
-    if isinstance(_unfiltered(node).parent, exp.Window):
-        return False
-    return isinstance(node, exp.AggFunc) or is_agg_call(node)
-
-
 def _unfiltered(node: exp.Expr) -> exp.Expr:
     return node.parent if isinstance(node.parent, exp.Filter) and node.parent.this is node else node
 
 
-def aggregate_window_key(column: exp.Column) -> bool:
+def aggregate_window_key(column: exp.Column, *, calls: AggregateCalls) -> bool:
     """Whether ``column`` is a partition or order key of a window over an aggregate."""
     node: exp.Expr = column
     while node.parent is not None:
         parent = node.parent
         if isinstance(parent, exp.Window) and node is not parent.this:
             head = _unfiltered(parent.this) if parent.this is not None else None
-            return any(aggregate_call(n) for n in parent.walk() if n is not parent.this and n is not head)
+            return any(calls.aggregate(n) for n in parent.walk() if n is not parent.this and n is not head)
         node = parent
     return False
 
@@ -165,13 +158,14 @@ def _check_agg(args: list[exp.Expr], *, text: str, scope: DocumentScope) -> None
         raise AggArgumentError(expression=text, reason=f"{arg.name!r} is not a metric of {arg.table!r}")
 
 
-def _check_column(column: exp.Column, *, name: str, scope: DocumentScope, unresolved: Unresolved) -> None:
+def _check_column(column: exp.Column, *, name: str, scope: DocumentScope, unresolved: Unresolved,
+                  calls: AggregateCalls) -> None:
     table, leaf = column.table.casefold(), column.name.casefold()
     reference = f"{column.table}.{column.name}" if column.table else column.name
     if not table:
         if leaf in scope.model_metrics:
             return
-        if _aggregated(column):
+        if _aggregated(column, calls=calls):
             raise UnqualifiedModelMetricReferenceError(metric=name, reference=reference)
         raise ModelMetricReferenceError(metric=name, reference=reference,
                                         reason="it is neither a model-scoped metric nor a qualified field")
@@ -181,7 +175,7 @@ def _check_column(column: exp.Column, *, name: str, scope: DocumentScope, unreso
         reason = (f"a dataset metric is evaluated as AGG({reference})" if leaf in scope.dataset_metrics.get(table, set())
                   else f"{column.table!r} declares no field {column.name!r}")
         raise ModelMetricReferenceError(metric=name, reference=reference, reason=reason)
-    if not _aggregated(column) and not aggregate_window_key(column):
+    if not _aggregated(column, calls=calls) and not aggregate_window_key(column, calls=calls):
         raise ModelMetricReferenceError(metric=name, reference=reference,
                                         reason="a field is read only inside an aggregate")
 
@@ -204,40 +198,46 @@ def _check_windows(name: str, *, text: str) -> None:
     for node in walk_parsed(parsed):
         refused = unwindowable_function(node) if isinstance(node, WindowCall) else None
         if refused is not None:
-            raise ModelMetricReferenceError(
-                metric=name, reference=text,
-                reason=f"`{refused}` cannot run under OVER: a window applies a ranking or offset function or an "
-                f"Ossie aggregation")
+            raise ModelMetricReferenceError(metric=name, reference=text, reason=unwindowable_reason(refused))
 
 
 def check_model_metric(*, name: str, text: str, scope: DocumentScope) -> bool:
     """Refuse a model-scoped metric SLayer authors that breaks a naming or reference rule; ``True`` when Ossie does not
-    define it (it reads another model-scoped metric by name, an aggregate reads several datasets or filters on
-    another, or a ``FILTER`` follows anything but an aggregate function call), so it is stored in a ``SLAYER``
-    entry. Its ``FILTER`` legality is the query binder's (``check_model_metric_filters``)."""
+    define it (it reads another model-scoped metric by name, calls a declared aggregation, an aggregate reads several
+    datasets or filters on another, or a ``FILTER`` follows anything but an aggregate function call), so it is stored
+    in a ``SLAYER`` entry. Its ``FILTER`` legality is the query binder's (``check_model_metric_filters``)."""
     _check_name(name, scope=scope)
     tree, problem = parse_slayer_reading(text, _OSSIE_SQL)
     if tree is None:
         raise ModelMetricReferenceError(metric=name, reference=text, reason=f"it does not parse ({problem})")
+    unknown = unknown_call_problem(text, home=None, datasets=scope.datasets)
+    if unknown is not None:
+        raise UnevaluableEntityError(entity=f"Metric {name!r}", reason=unknown)
     _check_windows(name, text=text)
     for _call, args in agg_calls(tree):
         _check_agg(args, text=text, scope=scope)
-    reads = {(f"{c.table}.{c.name}" if c.table else c.name).casefold() for c in tree.find_all(exp.Column)}
+    reads = {(f"{c.table}.{c.name}" if c.table else c.name).casefold() for c in tree.find_all(exp.Column)
+             if not keyword_argument(c)}
     found = unevaluable_chain(reads - {name.casefold()}, targets=scope.unevaluable, graph=scope.metric_graph)
     if found is not None:
         raise UnevaluableEntityError(entity=f"Metric {name!r}", reason=chain_warning(*found))
+    calls = scope.calls(text)
+    owned = calls.ownership_problems(tree, datasets=scope.datasets)
+    if owned:
+        raise UnevaluableEntityError(entity=f"Metric {name!r}", reason=owned[0])
     unresolved = unresolved_references(text, fields=scope.fields, dataset_metrics=scope.dataset_metrics,
                                        metric_names=scope.model_metrics, document="", data_source="")
     reads_metric = False
     for column in columns(tree, _OSSIE_SQL):
-        if _inside_agg(column):
+        if _inside_agg(column) or keyword_argument(column):
             continue
-        _check_column(column, name=name, scope=scope, unresolved=unresolved)
+        _check_column(column, name=name, scope=scope, unresolved=unresolved, calls=calls)
         reads_metric = reads_metric or (not column.table and column.name.casefold() in scope.model_metrics)
-    filtered_term = any(not _plain_aggregate(f.this) for f in tree.find_all(exp.Filter))
-    return reads_metric or filtered_term or parse_ossie_sql(text, _OSSIE_SQL)[0] is None or any(
-        _beyond_ossie(aggregate) for aggregate in tree.find_all(exp.AggFunc)
-        if not is_agg_call(aggregate) and not _aggregated(aggregate))
+    filtered_term = any(not calls.plain(f.this) for f in tree.find_all(exp.Filter))
+    declared_call = any(calls.declared_call(n) is not None for n in tree.walk())
+    return reads_metric or filtered_term or declared_call or parse_ossie_sql(text, _OSSIE_SQL)[0] is None or any(
+        _beyond_ossie(aggregate) for aggregate in tree.walk()
+        if calls.plain(aggregate) and not _aggregated(aggregate, calls=calls))
 
 
 def _beyond_ossie(aggregate: exp.Expr) -> bool:
@@ -289,6 +289,8 @@ def metric_references(expression: Expression, *, every_form: bool = False) -> tu
     for text in _texts(expression, every_form=every_form):
         tree, _ = parse_slayer_reading(text, _OSSIE_SQL)
         for column in tree.find_all(exp.Column) if tree is not None else []:
+            if keyword_argument(column):
+                continue
             (datasets if column.table else metrics).add((column.table or column.name).casefold())
     return datasets, metrics
 
@@ -333,7 +335,7 @@ def unresolved_references(expression: Expression, *, fields: Mapping[str, Abstra
         if tree is None:
             continue
         stars = (c for c in tree.find_all(exp.Column) if isinstance(c.this, exp.Star) and c.table)
-        for column in (*columns(tree, _OSSIE_SQL), *stars):
+        for column in (*(c for c in columns(tree, _OSSIE_SQL) if not keyword_argument(c)), *stars):
             found = _unresolved(column, fields=fields, dataset_metrics=dataset_metrics, metric_names=metric_names,
                                 gone_metrics=gone_metrics, document=document, data_source=data_source,
                                 bare_metrics=bare_metrics)

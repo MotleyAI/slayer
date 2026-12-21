@@ -19,6 +19,7 @@ class TypeKind(StrEnum):
 
     TEXT = "TEXT"
     INT = "INT"
+    DECIMAL = "DECIMAL"
     DOUBLE = "DOUBLE"
     BOOLEAN = "BOOLEAN"
     DATE = "DATE"
@@ -74,7 +75,7 @@ class DataType(StrEnum, metaclass=_DataTypeType):
 
     @property
     def is_numeric(self) -> bool:
-        return _KINDS[self] in (TypeKind.INT, TypeKind.DOUBLE)
+        return _KINDS[self] in (TypeKind.INT, TypeKind.DECIMAL, TypeKind.DOUBLE)
 
     @property
     def is_temporal(self) -> bool:
@@ -88,7 +89,7 @@ class DataType(StrEnum, metaclass=_DataTypeType):
 
 #: The one wire → kind table.
 _KINDS: dict[DataType, TypeKind] = {
-    DataType.STRING: TypeKind.TEXT, DataType.INTEGER: TypeKind.INT, DataType.DECIMAL: TypeKind.DOUBLE,
+    DataType.STRING: TypeKind.TEXT, DataType.INTEGER: TypeKind.INT, DataType.DECIMAL: TypeKind.DECIMAL,
     DataType.FLOAT: TypeKind.DOUBLE, DataType.BOOLEAN: TypeKind.BOOLEAN, DataType.DATE: TypeKind.DATE,
     DataType.TIME: TypeKind.TIME, DataType.DATETIME: TypeKind.TIMESTAMP, DataType.DATETIME_TZ: TypeKind.TIMESTAMP,
     DataType.OPAQUE: TypeKind.UNKNOWN, DataType.ARRAY: TypeKind.ARRAY,
@@ -97,15 +98,18 @@ _KINDS: dict[DataType, TypeKind] = {
 #: The values of each engine kind.
 NUMERIC_DATATYPES: frozenset[DataType] = frozenset(t for t in DataType if t.is_numeric)
 TEMPORAL_DATATYPES: frozenset[DataType] = frozenset(t for t in DataType if t.is_temporal)
+#: The types whose fields have the time role by Ossie's default.
+TIME_ROLE_DATATYPES: frozenset[DataType] = TEMPORAL_DATATYPES | {DataType.TIME}
 
 
 def canonical_datatype(datatype: DataType) -> DataType:
-    """The value SLayer itself produces for ``datatype``'s kind (``Decimal`` → ``Float``)."""
+    """The value SLayer itself produces for ``datatype``'s kind (``DateTimeTz`` → ``DateTime``)."""
     return _CANONICAL[_KINDS[datatype]]
 
 
 _CANONICAL: dict[TypeKind, DataType] = {
-    TypeKind.TEXT: DataType.STRING, TypeKind.INT: DataType.INTEGER, TypeKind.DOUBLE: DataType.FLOAT,
+    TypeKind.TEXT: DataType.STRING, TypeKind.INT: DataType.INTEGER, TypeKind.DECIMAL: DataType.DECIMAL,
+    TypeKind.DOUBLE: DataType.FLOAT,
     TypeKind.BOOLEAN: DataType.BOOLEAN, TypeKind.DATE: DataType.DATE, TypeKind.TIMESTAMP: DataType.DATETIME,
     TypeKind.TIME: DataType.TIME, TypeKind.UNKNOWN: DataType.OPAQUE, TypeKind.ARRAY: DataType.ARRAY,
 }
@@ -175,11 +179,30 @@ def pre_2_0_datatype(value: str, *, db_type: Optional[str] = None) -> DataType |
 
 
 
-class Conformance(StrEnum):
-    """The rules a query runs under: SLayer's own language, or the strict Ossie Layer 3 binding."""
+_CONFORMANCE_REMOVED = ("{} was removed: use Conformance.OSSIE ('ossie'), which runs a native query under Ossie "
+                        "Layer 3 and a SLayer SQL statement under Layer 2")
+_REMOVED_CONFORMANCE_MEMBERS = {"OSSIE_L3": "ossie-l3", "OSSIE_L2": "ossie-l2"}
+
+
+class _ConformanceType(EnumType):
+    def __getattr__(cls, name: str) -> Any:
+        if name in _REMOVED_CONFORMANCE_MEMBERS:
+            raise AttributeError(_CONFORMANCE_REMOVED.format(f"Conformance.{name}"))
+        raise AttributeError(f"type object {cls.__name__!r} has no attribute {name!r}")
+
+
+class Conformance(StrEnum, metaclass=_ConformanceType):
+    """The rules a query or statement runs under: SLayer's own language, or strict Ossie (Layer 3 for a native query,
+    Layer 2 for a SLayer SQL statement)."""
 
     SLAYER = "slayer"
-    OSSIE_L3 = "ossie-l3"
+    OSSIE = "ossie"
+
+    @classmethod
+    def _missing_(cls, value: object) -> None:
+        if isinstance(value, str) and value.lower() in _REMOVED_CONFORMANCE_MEMBERS.values():
+            raise ValueError(_CONFORMANCE_REMOVED.format(f"Conformance({value!r})"))
+        return None
 
 
 class ResultBinding(StrEnum):
@@ -187,13 +210,6 @@ class ResultBinding(StrEnum):
 
     JSON = "json"
     SQL = "sql"
-
-
-class SqlConformance(StrEnum):
-    """The rules a SLayer SQL statement runs under: SLayer's superset, or Ossie Layer 2 only."""
-
-    SLAYER = "slayer"
-    OSSIE_L2 = "ossie-l2"
 
 
 class TimeGranularity(StrEnum):
@@ -673,9 +689,9 @@ _ORDERED_AGGREGATIONS: frozenset[str] = frozenset({
 })
 
 _AGGREGATIONS_BY_KIND: dict[TypeKind, frozenset[str]] = {
-    # INT and DOUBLE share the same numeric aggregation set — the type
-    # narrowing is for CAST emission, not for what's aggregable.
+    # The numeric kinds share one aggregation set.
     TypeKind.INT: _NUMERIC_AGGREGATIONS,
+    TypeKind.DECIMAL: _NUMERIC_AGGREGATIONS,
     TypeKind.DOUBLE: _NUMERIC_AGGREGATIONS,
     TypeKind.TEXT: _ORDERED_AGGREGATIONS,
     # A boolean is its integer inside a numeric aggregation.
@@ -697,3 +713,11 @@ DEFAULT_AGGREGATIONS_BY_TYPE: dict[DataType, frozenset[str]] = {
 PRIMARY_KEY_AGGREGATIONS: frozenset[str] = frozenset({
     "count", "count_distinct", "count_distinct_approx", "min", "max", "collect", "array_agg",
 })
+
+
+def __getattr__(name: str) -> Any:
+    # ImportError, not AttributeError: ``from … import`` replaces an AttributeError's message with its own.
+    if name == "SqlConformance":
+        raise ImportError(_CONFORMANCE_REMOVED.format("SqlConformance") + "; Conformance.SLAYER is 'slayer'",
+                          name=__name__)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

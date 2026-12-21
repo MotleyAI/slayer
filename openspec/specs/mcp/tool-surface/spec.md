@@ -21,7 +21,7 @@ The server `instructions` SHALL be at most 2048 characters, SHALL lead their que
 
 #### Scenario: Instructions within budget and pointing at help
 - **WHEN** a client initializes a session
-- **THEN** the instructions are at most 2048 characters and contain an `inspect` call whose references are `memory:help.*` topics
+- **THEN** the instructions are at most 2048 characters and contain an `inspect` call with `entity_type='help'` whose references are `help:<topic>` ids
 
 #### Scenario: Instructions give the fan-out reason
 - **WHEN** a client initializes a session
@@ -237,36 +237,6 @@ Every query idiom given as an example in the tool or schema descriptions SHALL e
 #### Scenario: An empty list variable binds only as a list-function argument
 - **WHEN** a filter is `items.status in ({statuses})` with `statuses` set to `[]`, and another is `contains_all(items.tags, {wanted})` with `wanted` set to `[]`
 - **THEN** the first fails with an error naming `statuses` as an empty list, and the second keeps every row whose `tags` is not NULL
-
-### Requirement: Help topics hold the long-form reference and are reachable
-The server SHALL seed the help topics `help.intro`, `help.datasets`, `help.workflow`, `help.aggregations`, `help.transforms`, `help.time`, `help.relationships` and `help.queries`. Each topic SHALL be self-contained and carry a one-line description stating when to read it. Every `memory:help.<topic>` reference in the tool descriptions, input schemas or instructions SHALL name a seeded topic. Seeding a store that holds earlier bodies under these ids SHALL replace them with the current bodies, and re-seeding SHALL keep them.
-
-#### Scenario: Every help reference resolves
-- **WHEN** all `memory:help.<topic>` references are collected from the tool descriptions, input schemas and instructions
-- **THEN** each names a topic present after seeding
-
-#### Scenario: A previously retired topic id is reused
-- **WHEN** a store holding stale bodies under `help.aggregations`, `help.transforms`, `help.time`, `help.relationships` and `help.queries` is seeded, then seeded again
-- **THEN** each id holds the current body after the first seed and still holds it after the second
-
-### Requirement: Help topics are returned in full by inspect
-Inspecting a memory whose id starts with `help.` SHALL return its full body whatever the `compact` setting, on every inspect surface (MCP tool, REST endpoint, CLI, Python client), in markdown and json, for a single reference and in a batch. An explicit `descriptions_max_chars` SHALL still truncate. Memories whose id does not start with `help.` SHALL keep the compact preview behaviour.
-
-#### Scenario: Default inspect of a help topic returns its body
-- **WHEN** `inspect` is called with `reference="memory:help.intro"`, `entity_type="memory"` and no `compact`
-- **THEN** the full topic body is returned, not only its one-line description
-
-#### Scenario: Host help topics are included
-- **WHEN** a host-namespaced topic such as `help.motley.x` is inspected with `compact=True`
-- **THEN** its full body is returned
-
-#### Scenario: Other memories stay compact
-- **WHEN** a user memory is inspected with the default `compact`
-- **THEN** only its one-line description is returned
-
-#### Scenario: Explicit truncation still applies
-- **WHEN** a help topic is inspected with `descriptions_max_chars` set
-- **THEN** the body is truncated to that length
 
 ### Requirement: Optional always-load marking of the query tool
 The server SHALL offer an option, off by default, that marks the `query` tool with the `anthropic/alwaysLoad` meta flag so Claude Code keeps it loaded instead of deferring it behind tool search. The option SHALL be settable for both the standalone MCP server and the MCP server embedded in the REST app, by command-line flag and by the `SLAYER_MCP_ALWAYS_LOAD_QUERY` environment variable. No other tool SHALL carry the flag.
@@ -507,3 +477,36 @@ schema.
 #### Scenario: Output schemas
 - **WHEN** a client lists the tools
 - **THEN** every tool's output schema is an object whose only property is the required string `result`
+
+### Requirement: An undeclared tool argument is refused
+A call to any tool with an argument the tool does not declare SHALL be refused with a typed error naming the argument and the tool, before the tool runs, after every pre-2.0 argument name has converted (`compatibility/ossie-vocabulary` › Surfaces follow the vocabulary). No tool SHALL run with part of its arguments dropped.
+
+#### Scenario: An unknown argument is refused
+- **WHEN** a raw `tools/call` request for `create_dataset` carries `primaryKey: [id]` beside valid arguments
+- **THEN** the call is refused with an error naming `primaryKey` and `create_dataset`, and no dataset is stored
+
+#### Scenario: Every tool refuses
+- **WHEN** each registered tool is called with its required arguments and the extra argument `no_such_argument`
+- **THEN** each call is refused naming `no_such_argument`
+
+#### Scenario: A converted old argument is not refused
+- **WHEN** `edit_dataset` is called with `model_name` and `columns`
+- **THEN** it runs as with `dataset_name` and `fields`
+
+### Requirement: Every help reference names a catalog topic
+Every help reference in the tool descriptions, the input schemas, the server instructions and the help topic bodies SHALL be written as `help:<topic>` with `entity_type` `help`, and SHALL name a topic of the built-in help catalog. None of them SHALL use the spelling `memory:help.<topic>`.
+
+#### Scenario: Every help reference resolves
+- **WHEN** all `help:<topic>` references are collected from the tool descriptions, input schemas, instructions and help topic bodies
+- **THEN** each names a topic of the built-in catalog
+
+#### Scenario: The old spelling is gone from the surface
+- **WHEN** the tool descriptions, input schemas, instructions and help topic bodies are searched for `memory:help.`
+- **THEN** nothing is found
+
+### Requirement: The search tool describes kinds and help
+The `search` tool description SHALL state, within the description budget, that help topics are searched only when `kinds` includes `help`, and SHALL give the `inspect` call that lists the help topics. The `kinds` parameter description SHALL list the valid kinds.
+
+#### Scenario: The description points at kinds and the listing
+- **WHEN** the `search` tool description and its input schema are read
+- **THEN** the description names `kinds`, `help` and an `inspect` call with `entity_type='help'`, the `kinds` description lists the eight kinds, and the description is at most 2048 characters

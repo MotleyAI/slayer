@@ -53,12 +53,12 @@ FILTERED_SPEND_BY_STATUS = {"completed": 40.0, "pending": 20.0}
 def customers_dataset(*, keyed: bool = False, unique: bool = False) -> SlayerDataset:
     """``keyed`` declares ``id`` the primary key; ``unique`` declares it a standalone unique field."""
     return SlayerDataset(
-        name="customers", data_source="test", sql_table="customers",
+        name="customers", data_source="test", source="customers",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=keyed, unique=unique),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="region", datatype=DataType.STRING),
             DatasetField(name="spend", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'] if keyed else [], unique_keys=[['id']] if unique else [],
         aggregations=[
             Aggregation(name="wsum", expression="SUM({value} * {weight})",
                         params=[AggregationParam(name="weight", sql="spend")]),
@@ -68,13 +68,13 @@ def customers_dataset(*, keyed: bool = False, unique: bool = False) -> SlayerDat
 
 def orders_dataset(*, cardinality: RelationshipCardinality | None = None) -> SlayerDataset:
     return SlayerDataset(
-        name="orders", data_source="test", sql_table="orders",
+        name="orders", data_source="test", source="orders",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="status", datatype=DataType.STRING),
             DatasetField(name="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"],
                          cardinality=cardinality)],
     )

@@ -47,14 +47,14 @@ CREATE TABLE orders (id VARCHAR PRIMARY KEY, customer_id VARCHAR, amount INTEGER
 INSERT INTO orders VALUES ('O1', 'C1', 100), ('O2', 'C1', 50), ('O3', 'C2', 7);
 """
 FORMATTED = [
-    SlayerDataset(name="customers", sql_table="customers", data_source=DS, fields=[
-        DatasetField(name="id", datatype=DataType.STRING, primary_key=True),
-        DatasetField(name="region", datatype=DataType.STRING, label="Region")]),
-    SlayerDataset(name="orders", sql_table="orders", data_source=DS, fields=[
-        DatasetField(name="id", datatype=DataType.STRING, primary_key=True),
+    SlayerDataset(name="customers", source="customers", data_source=DS, fields=[
+        DatasetField(name="id", datatype=DataType.STRING),
+        DatasetField(name="region", datatype=DataType.STRING, label="Region")], primary_key=['id']),
+    SlayerDataset(name="orders", source="orders", data_source=DS, fields=[
+        DatasetField(name="id", datatype=DataType.STRING),
         DatasetField(name="customer_id", datatype=DataType.STRING),
         DatasetField(name="amount", datatype=DataType.INTEGER,
-                     format=NumberFormat(type=NumberFormatType.CURRENCY, precision=2))],
+                     format=NumberFormat(type=NumberFormatType.CURRENCY, precision=2))], primary_key=['id'],
         metrics=[DatasetMetric(name="revenue", expression="sum(amount)", label="Revenue"),
                  DatasetMetric(name="order_count", expression="count(*)", label="Orders")],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])]),
@@ -71,10 +71,10 @@ WINDOWED_SQL = """
 CREATE TABLE orders (id INTEGER PRIMARY KEY, region TEXT, amount INTEGER);
 INSERT INTO orders VALUES (1, 'EAST', 10), (2, 'WEST', 20), (3, 'EAST', 30);
 """
-WINDOWED = SlayerDataset(name="orders", sql_table="orders", data_source=DS, fields=[
-    DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+WINDOWED = SlayerDataset(name="orders", source="orders", data_source=DS, fields=[
+    DatasetField(name="id", datatype=DataType.INTEGER),
     DatasetField(name="region", datatype=DataType.STRING),
-    DatasetField(name="amount", datatype=DataType.INTEGER)],
+    DatasetField(name="amount", datatype=DataType.INTEGER)], primary_key=['id'],
     metrics=[DatasetMetric(name="regions_seen", expression="count(distinct region) OVER ()"),
              DatasetMetric(name="total", expression="sum(amount)")])
 DECLINED: dict[str, Any] = {"dimensions": ["orders.region"], "metrics": ["orders.regions_seen"]}

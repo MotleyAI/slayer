@@ -401,21 +401,21 @@ def test_a_core_text_edited_elsewhere_drops_the_override(tmp_path: Path, kind: s
     assert _values(reopen(kind, tmp_path), "all_statuses") == (COLLECT_ALL, COLLECT_BY_REGION)
 
 
-#: ``SALES`` with a dataset metric whose name SLayer cannot reference.
+#: ``SALES`` with a dataset metric named with the internal prefix.
 ODD_NAME = document_text(name=MODEL, datasets=[
     dataset("orders", primary_key=["id"], fields=_fields(), metrics=[
-        {"name": "statuses", "expression": STATUSES}, {"name": "Total statuses", "expression": STATUSES}]),
+        {"name": "statuses", "expression": STATUSES}, {"name": "__slayer_statuses", "expression": STATUSES}]),
 ])
 
 
 @pytest.mark.parametrize("kind", STORAGES)
-def test_an_unsupported_metric_name_stays_inert(tmp_path: Path, kind: str) -> None:
-    """A metric loaded inert holds no reading, and the rest of the datasource loads."""
+def test_a_metric_named_with_the_internal_prefix_upgrades_like_any_other(tmp_path: Path, kind: str) -> None:
     storage = _store(kind, tmp_path, ODD_NAME)
-    assert _values(storage, "orders.statuses") == (COLLECT_ALL, COLLECT_BY_REGION)
-    (odd,) = [m for m in stored_dataset(kind, tmp_path, "orders")["metrics"] if m["name"] == "Total statuses"]
-    _upgrade(kind, tmp_path)
-    assert _named(stored_dataset(kind, tmp_path, "orders")["metrics"], "Total statuses") == odd
+    assert _values(storage, "orders.__slayer_statuses") == _values(storage, "orders.statuses")
+    upgraded = _upgrade(kind, tmp_path)
+    assert _values(upgraded, "orders.__slayer_statuses") == _values(upgraded, "orders.statuses")
+    metrics = stored_dataset(kind, tmp_path, "orders")["metrics"]
+    assert _named(metrics, "__slayer_statuses")["expression"] == _named(metrics, "statuses")["expression"]
 
 
 # --------------------------------------------------------------------------- #

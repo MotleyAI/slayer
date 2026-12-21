@@ -1,5 +1,6 @@
-"""The strict Ossie Layer 3 binding (``conformance="ossie-l3"``, ``wide_table_semantics.md``): Ossie's query shape,
-its §8 errors in their order, and its result bindings over native evaluation of every query it admits."""
+"""The strict Ossie Layer 3 binding (a native query under ``conformance="ossie"``, ``wide_table_semantics.md``):
+Ossie's query shape, its §8 errors in their order, and its result bindings over native evaluation of every query it
+admits."""
 
 from __future__ import annotations
 
@@ -12,11 +13,12 @@ from pydantic import BaseModel, InstanceOf, ConfigDict
 from slayer.core.enums import DataType, ResultBinding, TypeKind
 from slayer.core.errors import OssieErrorCode, OssieQueryError, QueryTypeError
 from slayer.core.models import SlayerDataset, is_key_set_unique
-from slayer.core.names import NAME_PATTERN, match_name, name_taken, normalized_identifier, qualified_reference, spelled_name
+from slayer.core.names import (
+    is_regular_name, match_name, name_taken, normalized_identifier, qualified_reference, quoted_segment, spelled_name,
+)
 from slayer.core.ossie_conformance import FilterReading, LiteralComparison, is_iso_temporal, read_filter
 from slayer.core.ossie_steps import ossie_step_directions
 from slayer.core.query import QueryDimension, QueryMetric, SlayerQuery, deprecated_inputs_of, query_stages
-from slayer.core.relationship_walker import unique_key_sets
 from slayer.core.semantic_model import MetricProblem, ModelScopedMetric
 from slayer.core.syntax import DottedRef, Ref, bind_variables, parse_expr
 from slayer.engine.population.inference import query_datasource
@@ -65,12 +67,10 @@ class _Query(BaseModel):
 
 def _alias(value: Any) -> Tuple[str, bool]:
     """An alias's name without its quotes and whether it is quoted; raises unless it is one Layer 1 identifier."""
-    if isinstance(value, str) and NAME_PATTERN.fullmatch(value):
+    if isinstance(value, str) and is_regular_name(value):
         return value, False
-    if isinstance(value, str) and len(value) > 2 and value[0] == value[-1] == '"':
-        inner = value[1:-1]
-        if '"' not in inner.replace('""', ""):
-            return inner.replace('""', '"'), True
+    if isinstance(value, str) and (inner := quoted_segment(value)) is not None:
+        return inner, True
     raise _invalid(f"the alias {value!r} is not an identifier; write a regular identifier or a double-quoted one")
 
 
@@ -258,7 +258,7 @@ class _Model(BaseModel):
 
 def _steps(datasets: Mapping[str, SlayerDataset]) -> List[_Step]:
     def keyed(name: str, keys: Sequence[str]) -> bool:
-        return is_key_set_unique(key_fields=list(keys), unique_key_sets=unique_key_sets(datasets[name]))
+        return is_key_set_unique(key_fields=list(keys), unique_key_sets=datasets[name].key_sets)
 
     out = []
     for name, dataset in datasets.items():
@@ -618,7 +618,7 @@ def _columns(query: _Query, judged: _Judged, model: _Model) -> List[_Column]:
             normalized = normalized_identifier(name, quoted=entry.alias_quoted)
         else:
             name, sql_name = expression, target.name
-            normalized = ".".join(normalized_identifier(s, quoted=not NAME_PATTERN.fullmatch(s))
+            normalized = ".".join(normalized_identifier(s, quoted=not is_regular_name(s))
                                   for s in _declared_segments(target))
         out.append(_Column(name=name, expression=expression, sql_name=sql_name, alias=alias, normalized=normalized))
     return out

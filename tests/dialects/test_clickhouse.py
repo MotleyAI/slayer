@@ -123,9 +123,9 @@ def test_clickhouse_build_date_trunc_week_sunday_shift() -> None:
 async def test_clickhouse_orders_by_the_projection_not_its_dotted_alias() -> None:
     """ClickHouse resolves the dotted alias ``orders.created_at`` to the source column, not the bucket."""
     model = SlayerDataset(
-        name="orders", sql_table="orders", data_source="test",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                 DatasetField(name="created_at", datatype=DataType.DATETIME)],
+        name="orders", source="orders", data_source="test",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                 DatasetField(name="created_at", datatype=DataType.DATETIME)], primary_key=['id'],
     )
     query = SlayerQuery(
         population="orders",
@@ -150,7 +150,7 @@ def test_clickhouse_windowed_projection_keeps_its_alias() -> None:
 def test_clickhouse_refuses_a_time_of_day_cast() -> None:
     """No zoned time-of-day type: the cast would read NULL."""
     dialect = ClickhouseDialect()
-    with pytest.raises(ValueError, match="cannot be expressed on clickhouse"):
+    with pytest.raises(ValueError, match="cannot be expressed on ClickHouse"):
         cast_target("TIME WITH TIME ZONE", dialect=dialect)
 
 

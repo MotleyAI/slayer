@@ -28,12 +28,13 @@ from slayer.engine.key_metadata import SlotTyping
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from slayer.database.client import SlayerSQLClient
 from slayer.ir.source_bundle import ResolvedSourceBundle
+from slayer.sql.dialects import dialect_for_ds_type
 from slayer.sql.dialects.base import ServerProfile
 from slayer.storage.sqlite_conn import transaction
-from tests._dev1737_fixtures import SERVER_TYPES, TableSpec, as_temporal, seed_backend
+from tests._dev1737_fixtures import SERVER_TYPES, SPARK_TABLE, TableSpec, as_temporal, seed_backend
 from tests._dev2101_fixtures import emit
 from tests._engine_helpers import seeded_exec_engine
-from tests._ossie_gate import TIER1 as TIER1  # re-exported: the one Tier-1 list
+from tests._ossie_gate import TIER1_DIALECTS as TIER1_DIALECTS  # re-exported: the one Tier-1 dialect list
 from tests._slayer_sql_harvest import harvesting_now
 
 EXEC_BACKENDS = ("sqlite", "duckdb")
@@ -59,7 +60,7 @@ OSSIE_SPELLINGS = frozenset({
     "TIMESTAMP_NTZ", "dayofweek", "millisecond",
 })
 #: Library functions a Tier-1 dialect refuses for want of a translation.
-REFUSED_FUNCTIONS = {"mysql": frozenset({"regexp_count"})}
+REFUSED_FUNCTIONS = {"mysql": frozenset({"regexp_count"}), "mariadb": frozenset({"regexp_count"})}
 #: Mode-B operators whose meaning the library fixes.
 OPERATORS = frozenset({
     "=", "<>", "<", "<=", ">", ">=", "IN", "BETWEEN", "IS DISTINCT FROM",
@@ -116,9 +117,10 @@ def lib_dataset(*, data_source: str = "test") -> SlayerDataset:
     types = {"INT": DataType.INTEGER, "DOUBLE": DataType.FLOAT, "TEXT": DataType.STRING, "TIMESTAMP": DataType.DATETIME,
              "DECIMAL": DataType.FLOAT}
     return SlayerDataset(
-        name="lib", sql_table="lib", data_source=data_source, default_time_dimension="ts",
-        fields=[DatasetField(name=c, datatype=types[k], primary_key=c == "id", db_type=LIB_DECIMAL if k == "DECIMAL" else None)
+        name="lib", source="lib", data_source=data_source, default_time_dimension="ts",
+        fields=[DatasetField(name=c, datatype=types[k], db_type=LIB_DECIMAL if k == "DECIMAL" else None)
                  for c, k in LIB.columns],
+        primary_key=["id"],
     )
 
 
@@ -128,7 +130,8 @@ def derived_type(expr: str, *, dialect: str, decimal: Iterable[str] = ()) -> Opt
     dataset.fields = [f.model_copy(update={"datatype": DataType.DECIMAL}) if f.name in decimal else f
                       for f in dataset.fields]
     scope = DatasetScope(population=dataset)
-    bundle = ResolvedSourceBundle(dialect=dialect, population=dataset)
+    bundle = ResolvedSourceBundle(dialect=dialect_for_ds_type(dialect).sqlglot_name, datasource_type=dialect,
+                                  population=dataset)
     return SlotTyping(scope=scope, bundle=bundle).value_type(bind_expr(parse_expr(expr), scope=scope, bundle=bundle).value_key)
 
 
@@ -838,7 +841,9 @@ async def lib_engine(backend: str, *, datasets: Optional[list[SlayerDataset]] = 
 
 _SERVER_DECIMAL = {
     "postgres": "NUMERIC(10,3)", "mysql": "DECIMAL(10,3)", "clickhouse": "Nullable(Decimal(10,3))",
-    "tsql": "DECIMAL(10,3)", "trino": "DECIMAL(10,3)", "snowflake": "NUMBER(10,3)", "bigquery": "NUMERIC",
+    "tsql": "DECIMAL(10,3)", "trino": "DECIMAL(10,3)", "presto": "DECIMAL(10,3)", "snowflake": "NUMBER(10,3)",
+    "bigquery": "NUMERIC", "duckdb": "DECIMAL(10,3)",
+    "spark": "DECIMAL(10,3)",
 }
 SERVER_LIB_TYPES: dict[str, dict[str, str]] = {
     dialect: {**types, "DECIMAL": _SERVER_DECIMAL[dialect]}
@@ -850,8 +855,8 @@ SERVER_LIB_TYPES: dict[str, dict[str, str]] = {
         "bigquery": {"INT": "INT64", "DOUBLE": "FLOAT64", "TEXT": "STRING", "TIMESTAMP": "DATETIME"},
     }.items()
 }
-_TEMPORAL_PREFIX = {"trino": "TIMESTAMP", "bigquery": "DATETIME"}
-_SUFFIX = {"clickhouse": " ENGINE = MergeTree ORDER BY tuple()"}
+_TEMPORAL_PREFIX = {"trino": "TIMESTAMP", "presto": "TIMESTAMP", "bigquery": "DATETIME", "spark": "TIMESTAMP_NTZ"}
+_SUFFIX = {"clickhouse": " ENGINE = MergeTree ORDER BY tuple()", "spark": SPARK_TABLE}
 
 
 def server_literal(value: Any, *, kind: str, dialect: str) -> str:
@@ -861,9 +866,9 @@ def server_literal(value: Any, *, kind: str, dialect: str) -> str:
     if isinstance(value, (int, float)):
         return repr(value)
     text = str(value)
-    if dialect in ("mysql", "clickhouse", "snowflake", "bigquery"):
+    if dialect in ("mysql", "clickhouse", "snowflake", "bigquery", "spark"):
         text = text.replace("\\", "\\\\")
-    if dialect == "bigquery":
+    if dialect in ("bigquery", "spark"):
         text = text.replace("'", "\\'").replace("\n", "\\n")
     else:
         text = text.replace("'", "''")
@@ -950,9 +955,9 @@ async def _refusal_problem(engine: SlayerQueryEngine, case: Case, *, refusal: st
 # List columns: the ``contractors`` table and its list-function cases
 # --------------------------------------------------------------------------- #
 LIST_FUNCTIONS = frozenset({"contains", "contains_any", "contains_all", "length"})
-NATIVE_LIST_DIALECTS = ("postgres", "duckdb", "clickhouse", "trino", "snowflake", "bigquery")
+NATIVE_LIST_DIALECTS = ("postgres", "duckdb", "clickhouse", "trino", "presto", "snowflake", "bigquery")
 #: Dialects without native lists → the database name their refusal carries.
-NO_LIST_DATABASES = {"sqlite": "SQLite", "mysql": "MySQL", "tsql": "SQL Server"}
+NO_LIST_DATABASES = {"sqlite": "SQLite", "mysql": "MySQL", "mariadb": "MariaDB", "tsql": "SQL Server"}
 
 #: ``(name, kind)``; ``T[]`` is a list of ``T``.
 CONTRACTOR_COLUMNS: tuple[tuple[str, str], ...] = (
@@ -1002,10 +1007,11 @@ def contractors_dataset(*, data_source: str = "test", sql_table: str = "contract
     scalars = {"INT": DataType.INTEGER, "TEXT": DataType.STRING}
     columns = [
         DatasetField(name=c, datatype=DataType.ARRAY, element_type=scalars[k[:-2]]) if k.endswith("[]")
-        else DatasetField(name=c, datatype=scalars[k], primary_key=keyed and c == "id")
+        else DatasetField(name=c, datatype=scalars[k])
         for c, k in CONTRACTOR_COLUMNS
     ]
-    return SlayerDataset(name="contractors", sql_table=sql_table, data_source=data_source, fields=columns)
+    return SlayerDataset(name="contractors", source=sql_table, data_source=data_source, fields=columns,
+                         primary_key=["id"] if keyed else [])
 
 
 # The list functions' meaning: a list's elements are its non-NULL elements.
@@ -1153,11 +1159,14 @@ async def emit_contractors(query: SlayerQuery, *, dialect: str, datasets: Option
 _SERVER_LIST_TYPES: dict[str, dict[str, str]] = {
     "postgres": {"INT": "INTEGER", "TEXT": "TEXT", "TEXT[]": "TEXT[]", "INT[]": "INTEGER[]"},
     "trino": {"INT": "INTEGER", "TEXT": "VARCHAR", "TEXT[]": "ARRAY(VARCHAR)", "INT[]": "ARRAY(INTEGER)"},
+    "presto": {"INT": "INTEGER", "TEXT": "VARCHAR", "TEXT[]": "ARRAY(VARCHAR)", "INT[]": "ARRAY(INTEGER)"},
     "clickhouse": {"INT": "Int32", "TEXT": "Nullable(String)", "TEXT[]": "Array(Nullable(String))",
                    "INT[]": "Array(Nullable(Int32))"},
     "bigquery": {"INT": "INT64", "TEXT": "STRING", "TEXT[]": "ARRAY<STRING>", "INT[]": "ARRAY<INT64>"},
+    "spark": {"INT": "INT", "TEXT": "STRING", "TEXT[]": "ARRAY<STRING>", "INT[]": "ARRAY<INT>"},
     # Untyped ARRAY: the element type is inferred at ingest.
     "snowflake": {"INT": "NUMBER(38,0)", "TEXT": "TEXT", "TEXT[]": "ARRAY", "INT[]": "ARRAY"},
+    "duckdb": {"INT": "INTEGER", "TEXT": "VARCHAR", "TEXT[]": "VARCHAR[]", "INT[]": "INTEGER[]"},
 }
 
 
@@ -1168,10 +1177,12 @@ def _server_list_literal(value: Optional[list[Any]], *, kind: str, dialect: str)
     items = ", ".join(server_literal(e, kind=element, dialect=dialect) for e in value)
     if dialect == "postgres":
         return f"ARRAY[{items}]::{_SERVER_LIST_TYPES['postgres'][kind]}"
-    if dialect == "trino":
-        return f"CAST(ARRAY[{items}] AS {_SERVER_LIST_TYPES['trino'][kind]})"
+    if dialect in ("trino", "presto"):
+        return f"CAST(ARRAY[{items}] AS {_SERVER_LIST_TYPES[dialect][kind]})"
     if dialect == "bigquery":
         return f"{_SERVER_LIST_TYPES['bigquery'][kind]}[{items}]"
+    if dialect == "spark":
+        return f"CAST(ARRAY({items}) AS {_SERVER_LIST_TYPES['spark'][kind]})"
     if dialect == "snowflake":
         return f"ARRAY_CONSTRUCT({items})"
     return f"[{items}]"

@@ -23,6 +23,7 @@ from slayer.core.query import SlayerQuery
 from slayer.engine.plan import plan_query
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from slayer.ir.source_bundle import ResolvedSourceBundle
+from slayer.sql.dialects import dialect_for_ds_type
 from slayer.sql.generator import SQLGenerator
 from slayer.storage.sqlite_conn import transaction
 from tests._engine_helpers import seeded_exec_engine
@@ -56,7 +57,7 @@ def seed(dialect: str, db_path: str, statements: Sequence[str] = DDL) -> None:
 
 
 def _id(**kw: Any) -> DatasetField:
-    return DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True, **kw)
+    return DatasetField(name="id", datatype=DataType.INTEGER, **kw)
 
 
 def _order_fields() -> list[DatasetField]:
@@ -68,7 +69,7 @@ def _order_fields() -> list[DatasetField]:
 
 def _returns(name: str, *, relationships: list[DatasetRelationship], extra: Sequence[DatasetField] = (), **kw: Any) -> SlayerDataset:
     return SlayerDataset(
-        name=name, data_source="test", sql_table="returns",
+        name=name, data_source="test", source="returns", primary_key=["id"],
         fields=[_id(), DatasetField(name="order_id", datatype=DataType.INTEGER), DatasetField(name="reason", datatype=DataType.STRING), *extra],
         relationships=relationships, **kw,
     )
@@ -79,7 +80,7 @@ def _to(target: str, *, pairs: tuple[str, str] = ("order_id", "id"), **kw: Any) 
 
 
 def _orders(name: str, **kw: Any) -> SlayerDataset:
-    return SlayerDataset(name=name, data_source="test", sql_table="orders", fields=_order_fields(), **kw)
+    return SlayerDataset(name=name, data_source="test", source="orders", primary_key=["id"], fields=_order_fields(), **kw)
 
 
 def table_datasets() -> list[SlayerDataset]:
@@ -92,10 +93,10 @@ def table_datasets() -> list[SlayerDataset]:
         _orders("ups_or_big_orders", relationships=to_shipments, filters=["shipments.carrier = 'ups' or amount > 350"]),
         _orders("split_entry_orders", relationships=to_shipments, filters=["shipments.id = 20", "shipments.id = 21"]),
         _orders("joint_entry_orders", relationships=to_shipments, filters=["shipments.id = 20 and shipments.id = 21"]),
-        SlayerDataset(name="shipments", data_source="test", sql_table="shipments", fields=[
+        SlayerDataset(name="shipments", data_source="test", source="shipments", primary_key=["id"], fields=[
             _id(), DatasetField(name="order_ref", datatype=DataType.INTEGER), DatasetField(name="carrier", datatype=DataType.STRING),
         ]),
-        SlayerDataset(name="carriers", data_source="test", sql_table="carriers", fields=[
+        SlayerDataset(name="carriers", data_source="test", source="carriers", primary_key=["id"], fields=[
             _id(), DatasetField(name="name", datatype=DataType.STRING),
         ]),
         _returns("returns", relationships=[_to("done_orders"), _to("ups_orders")],
@@ -103,7 +104,7 @@ def table_datasets() -> list[SlayerDataset]:
         _returns("late_returns", relationships=[_to("orders")], filters=["reason = 'late'"]),
         _returns("returns_of_done", relationships=[_to("done_orders")], filters=["done_orders.id is not null"]),
         _returns("returns_inner", relationships=[_to("done_orders", join_type=JoinType.INNER)]),
-        SlayerDataset(name="done_orders_sql", data_source="test", sql="SELECT id, status FROM orders",
+        SlayerDataset(name="done_orders_sql", data_source="test", source="SELECT id, status FROM orders", primary_key=["id"],
                     fields=[_id(), DatasetField(name="status", datatype=DataType.STRING)], filters=["status = 'done'"]),
         _returns("returns_sql", relationships=[_to("done_orders_sql")]),
         _returns("returns_qb", relationships=[_to("done_orders_qb")]),
@@ -148,7 +149,7 @@ def seeded_file(backend: str, tmp_dir: str) -> str:
 def bundle(source: str, *, dialect: str, datasets: Sequence[SlayerDataset] | None = None) -> ResolvedSourceBundle:
     by_name = {m.name: m for m in (datasets if datasets is not None else table_datasets())}
     return ResolvedSourceBundle(
-        dialect=dialect, population=by_name[source],
+        dialect=dialect_for_ds_type(dialect).sqlglot_name, datasource_type=dialect, population=by_name[source],
         referenced_datasets=[m for n, m in by_name.items() if n != source],
     )
 
@@ -159,7 +160,7 @@ def render(query: dict[str, Any], *, dialect: str, force_association: bool = Fal
     q = SlayerQuery.model_validate(query)
     assert isinstance(q.population, str)
     b = bundle(q.population, dialect=dialect)
-    gen = SQLGenerator(dialect=dialect, force_association_filters=True) if force_association else SQLGenerator(dialect=dialect)
+    gen = SQLGenerator(dialect=dialect_for_ds_type(dialect), force_association_filters=force_association)
     return gen.generate_from_planned(plan_query(query=q, bundle=b), bundle=b)
 
 

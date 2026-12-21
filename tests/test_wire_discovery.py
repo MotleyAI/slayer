@@ -28,7 +28,7 @@ from tests._wire_fixtures import (
     EMP_FIELDS,
     EMP_MEASURES,
     MODEL,
-    OSSIE_L2,
+    OSSIE,
     REMARKS_KEY,
     SCOTT_TABLES,
     SLAYER,
@@ -49,7 +49,7 @@ from tests.facade._served_catalog import add_datasets
 SCOTT = yaml.safe_load(model_text("scott_model"))
 EMP = next(d for d in SCOTT["datasets"] if d["name"] == "emp")
 #: An Ossie datatype → the type name ``information_schema`` gives it.
-UDT = {"Integer": "int8", "String": "text", "Decimal": "float8", "Float": "float8", "Date": "date"}
+UDT = {"Integer": "int8", "String": "text", "Decimal": "numeric", "Float": "float8", "Date": "date"}
 SYSTEM_SCHEMAS = {"pg_catalog", "information_schema"}
 
 WAREHOUSE = "warehouse"
@@ -58,7 +58,7 @@ HR = "hr"
 
 
 def _plain(name: str, data_source: str, *fields: DatasetField, **extra: Any) -> SlayerDataset:
-    return SlayerDataset(name=name, data_source=data_source, sql_table=name,
+    return SlayerDataset(name=name, data_source=data_source, source=name,
                          fields=list(fields) or [DatasetField(name="id", datatype=DataType.INTEGER)], **extra)
 
 
@@ -330,7 +330,7 @@ class TestMeasuresAreMarkedColumns:
         assert [a["attnum"] for a in attributes] == list(range(1, len(attributes) + 1))
         by_name = {a["attname"]: a for a in attributes}
         assert (by_name["emp_count"]["atttypid"], by_name["emp_count"]["typname"]) == (proto.OID_INT8, "int8")
-        assert (by_name["sum_sal"]["atttypid"], by_name["sum_sal"]["typname"]) == (proto.OID_FLOAT8, "float8")
+        assert (by_name["sum_sal"]["atttypid"], by_name["sum_sal"]["typname"]) == (proto.OID_NUMERIC, "numeric")
         assert not {r["typname"] for r in _rows(servers, "SELECT typname FROM pg_catalog.pg_type")
                     if "MEASURE" in r["typname"].upper()}
 
@@ -339,7 +339,7 @@ class TestMeasuresAreMarkedColumns:
         assert result.columns == ["deptno", "n"]
         assert result.type_codes == [proto.OID_INT8, proto.OID_INT8]
 
-    @pytest.mark.parametrize("conformance", [SLAYER, OSSIE_L2])
+    @pytest.mark.parametrize("conformance", [SLAYER, OSSIE])
     def test_a_client_that_ignores_the_marker(self, servers: Servers, conformance: str) -> None:
         sql = f"SELECT deptno, AGG(emp_count) AS n FROM {MODEL}.emp GROUP BY deptno"
         want = [(10, 3), (20, 5), (30, 6)]
@@ -780,7 +780,7 @@ class TestTheRegistriesAreGone:
 # --------------------------------------------------------------------------- #
 # lang/discovery › DESCRIBE over the wire
 # --------------------------------------------------------------------------- #
-@pytest.mark.parametrize("conformance", [SLAYER, OSSIE_L2])
+@pytest.mark.parametrize("conformance", [SLAYER, OSSIE])
 def test_describe_over_the_wire_returns_what_the_engine_returns(store: FacadeStore, servers: Servers,
                                                                conformance: str) -> None:
     sql = f"DESCRIBE {MODEL}.emp"

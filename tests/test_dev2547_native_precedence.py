@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from slayer.core.keys import display_token
 from slayer.core.enums import DataType, RelationshipCardinality
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
 from slayer.core.relationship_walker import orient_relationship, ossie_step
@@ -35,8 +36,8 @@ ONE_TO_ONE, MANY_TO_ONE = RelationshipCardinality.ONE_TO_ONE, RelationshipCardin
 
 def _dataset(name: str, *columns: str, relationships: tuple[DatasetRelationship, ...] = ()) -> SlayerDataset:
     """A dataset over table ``name`` whose first column is its primary key."""
-    return SlayerDataset(name=name, sql_table=name, data_source=DS, relationships=list(relationships), fields=[
-        DatasetField(name=column, datatype=DataType.STRING, primary_key=(i == 0)) for i, column in enumerate(columns)])
+    return SlayerDataset(name=name, source=name, data_source=DS, relationships=list(relationships), fields=[
+        DatasetField(name=column, datatype=DataType.STRING) for column in columns], primary_key=list(columns[:1]))
 
 
 def _rel(name: str, *, to: str, key: str, to_key: str, cardinality: RelationshipCardinality) -> DatasetRelationship:
@@ -92,7 +93,7 @@ def test_the_one_to_one_hop_is_the_sole_ossie_route(declared_on: str) -> None:
     assert status == "ok"
     assert route is not None
     assert len(route) == 1
-    assert "pair" in route[0]
+    assert "pair" in display_token(route[0])
 
 
 @pytest.mark.parametrize("declared_on", ORIENTATIONS)

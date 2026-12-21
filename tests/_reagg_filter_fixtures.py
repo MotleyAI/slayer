@@ -32,12 +32,12 @@ ITEMS_ROWS = [(1, 1, 1.0), (2, 1, 2.0), (3, 3, 4.0), (4, 5, 3.0), (5, 6, 5.0), (
 
 def items_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="items", data_source="test", sql_table="items",
+        name="items", data_source="test", source="items",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="order_id", datatype=DataType.INTEGER),
             DatasetField(name="qty", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="orders", from_columns=["order_id"], to_columns=["id"])],
     )
 

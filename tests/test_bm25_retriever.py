@@ -34,11 +34,11 @@ async def storage() -> AsyncIterator[StorageBackend]:
             name="mydb", type="sqlite", database=":memory:",
         ))
         await s.save_dataset(SlayerDataset(
-            name="orders", sql_table="orders", data_source="mydb",
+            name="orders", source="orders", data_source="mydb",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         ))
         yield s
 
@@ -147,8 +147,8 @@ async def test_default_no_op_write_hooks() -> None:
     retriever = BM25Retriever()
     memory = Memory(id="1", learning="x", entities=[])
     model = SlayerDataset(
-        name="orders", sql_table="orders", data_source="mydb",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
+        name="orders", source="orders", data_source="mydb",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'],
     )
     assert await retriever.upsert_memory(memory) == []
     assert await retriever.refresh_dataset_subtree(model) == []

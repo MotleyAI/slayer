@@ -17,7 +17,7 @@ from tests._ossie_case_scripts import QUERY, read_query_cases
 from tests._ossie_gate_fixtures import Table
 from tests._slayer_sql_fixtures import Backend
 from tests._slayer_sql_fixtures import (
-    CONFORMANCES, MODULE_LOOP, OSSIE_L2, SYNTAX_ERROR, UNSUPPORTED_ERROR, assert_rows, error, parse_statement, refused,
+    CONFORMANCES, MODULE_LOOP, OSSIE, SYNTAX_ERROR, UNSUPPORTED_ERROR, assert_rows, error, parse_statement, refused,
     run,
     scott_engine, scott_fixtures,
 )
@@ -460,6 +460,6 @@ async def test_extension_words_inside_a_statement(backend: Backend, tmp_path: Pa
 @MODULE_LOOP
 async def test_no_from(scott: SlayerQueryEngine, backend: str) -> None:
     text = "SELECT AGG(emp.emp_count) AS n"
-    refusal = await refused(scott, text, UNSUPPORTED_ERROR, conformance=OSSIE_L2)
+    refusal = await refused(scott, text, UNSUPPORTED_ERROR, conformance=OSSIE)
     assert "FROM" in refusal.construct.upper()
     assert_rows(await run(scott, text), [(14,)], backend=backend)

@@ -72,15 +72,15 @@ def entries(node: Any) -> Iterator[dict[str, Any]]:
 
 
 def orders(**extra: Any) -> SlayerDataset:
-    return SlayerDataset(name="orders", data_source=DS, sql_table="orders", fields=[
-        DatasetField(name="order_id", primary_key=True), DatasetField(name="customer_id"),
+    return SlayerDataset(name="orders", data_source=DS, source="orders", fields=[
+        DatasetField(name="order_id"), DatasetField(name="customer_id"),
         DatasetField(name="status"), DatasetField(name="amount", datatype=DataType.INTEGER),
-        DatasetField(name="created_at", datatype=DataType.DATETIME, time_zone="Europe/Berlin")], **extra)
+        DatasetField(name="created_at", datatype=DataType.DATETIME, time_zone="Europe/Berlin")], primary_key=['order_id'], **extra)
 
 
 def customers(**extra: Any) -> SlayerDataset:
-    return SlayerDataset(name="customers", data_source=DS, sql_table="customers", fields=[
-        DatasetField(name="customer_id", primary_key=True), DatasetField(name="region")], **extra)
+    return SlayerDataset(name="customers", data_source=DS, source="customers", fields=[
+        DatasetField(name="customer_id"), DatasetField(name="region")], primary_key=['customer_id'], **extra)
 
 
 def stored_field(kind: str, base: Path, dataset: str, field: str) -> dict[str, Any]:

@@ -17,14 +17,14 @@ from tests._engine_helpers import _engine_generate
 def _orders_dataset(metrics=None) -> SlayerDataset:
     return SlayerDataset(
         name="orders",
-        sql_table="public.orders",
+        source="public.orders",
         data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
             DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT),
             DatasetField(name="tax", expression="tax_amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         metrics=metrics or [],
     )
 

@@ -50,18 +50,18 @@ async def _seed_basic_corpus(storage: YAMLStorage) -> None:
     await storage.save_datasource(ds)
     model = SlayerDataset(
         name="orders",
-        sql_table="public.orders",
+        source="public.orders",
         data_source="dsx",
         description="orders fact table",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(
                 name="amount",
                 datatype=DataType.FLOAT,
                 description="purchase amount in cents",
             ),
-        ],
+        ], primary_key=['id'],
     )
     await storage.save_dataset(model)
 

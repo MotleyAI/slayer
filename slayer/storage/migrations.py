@@ -22,10 +22,17 @@ from slayer.core.vocabulary import extension_dataset, is_extension_object
 
 # Per-entity current version. Bump independently when an entity's schema changes.
 CURRENT_VERSIONS: dict[str, int] = {
-    "SlayerModel": 35,
-    "SlayerQuery": 24,
+    "SlayerModel": 36,
+    "SlayerQuery": 25,
     "DatasourceConfig": 6,
-    "Memory": 18,
+    "Memory": 19,
+    "Embedding": 2,
+}
+#: The version SLayer 2.0.0 wrote per entity: a stored form below it no 2.x release wrote.
+FIRST_2X_VERSIONS: dict[str, int] = {
+    "SlayerModel": 30,
+    "DatasourceConfig": 3,
+    "Memory": 14,
     "Embedding": 2,
 }
 
@@ -276,6 +283,17 @@ def _dataset_v22_to_v23(data: dict) -> dict:
     return data
 
 
+def is_pre_2_0(entity: str, data: Any) -> bool:
+    """Whether stored ``data`` of ``entity`` is in a form no SLayer 2.x release wrote."""
+    if not isinstance(data, dict):
+        return False
+    try:
+        version = int(data.get("version", 1))
+    except (TypeError, ValueError):
+        return False
+    return version < FIRST_2X_VERSIONS[entity]
+
+
 def migrate(entity: str, data: Any) -> Any:
     """Walk migrations from ``data['version']`` up to ``CURRENT_VERSIONS[entity]``.
 
@@ -341,3 +359,4 @@ from slayer.storage import ossie_functions_migration  # noqa: E402, F401  # ALLO
 from slayer.storage import ossie_catch_up_migration  # noqa: E402, F401  # ALLOW(import-not-top): circular — migration modules import register_migration from here
 from slayer.storage import derived_names_migration  # noqa: E402, F401  # ALLOW(import-not-top): circular — migration modules import register_migration from here
 from slayer.storage import array_agg_migration  # noqa: E402, F401  # ALLOW(import-not-top): circular — migration modules import register_migration from here
+from slayer.storage import quoted_names_migration  # noqa: E402, F401  # ALLOW(import-not-top): circular — migration modules import register_migration from here

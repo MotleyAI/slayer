@@ -26,7 +26,7 @@ from tests._dev1965_fixtures import (
     CUMSUM_BY_MONTH,
     MODE_A_OR,
     ORDERS_ROWS,
-    TIER1,
+    TIER1_DIALECTS,
     assert_single_top_level_with,
     cte_names,
     cumsum_chain,
@@ -42,6 +42,7 @@ from tests._dev1965_fixtures import (
     where_of,
 )
 from tests._engine_helpers import _engine_generate, seeded_exec_engine
+from tests._ossie_gate import sqlglot_name
 from tests.test_dev1756_identifier_length import _assert_within_limit
 
 _DESC_CREATED = [{"field": "orders.created_at", "direction": "desc"}]
@@ -82,12 +83,15 @@ def _carried(top: exp.Select, cte: str) -> set[str]:
 
 
 class TestOneTopLevelWith:
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     async def test_paginated_chain_hoists_its_with(self, dialect: str) -> None:
         sql = await gen(cumsum_chain(order=_DESC_CREATED, limit=2, offset=1), dialect=dialect)
         top = assert_single_top_level_with(sql, dialect)
         names = cte_names(top)
         assert names[:2] == ["base", "step1"], sql
+        if dialect == "presto":  # no OFFSET clause: the page is the rows numbered 2 to 3
+            assert re.search(r'"_slayer_row" > 1 AND "_slayer_row" <= 3', sql), sql
+            return
         assert from_name(outer_derived(top)) == names[-1], sql
         assert len(top.expressions) == 2, sql
         assert not [n for n in top.named_selects if "amount_sum" in n], sql
@@ -133,7 +137,7 @@ class TestOneTopLevelWith:
 
 
 class TestOuterOrderBy:
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     async def test_non_projected_order_field_resolves_against_the_chain(self, dialect: str) -> None:
         sql = await gen(cumsum_chain(
             order=[{"field": "max(orders.amount)", "direction": "desc"}], limit=3,
@@ -158,7 +162,7 @@ class TestOuterOrderBy:
         ]
         assert set(resp.data[0]) == {"orders.created_at", "running"}
 
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     async def test_order_by_carries_no_chain_qualifier(self, dialect: str) -> None:
         sql = await gen(cumsum_chain(order=_DESC_CREATED, limit=2), dialect=dialect)
         top = parse(sql, dialect)
@@ -174,7 +178,7 @@ class TestOuterOrderBy:
 
 
 class TestPostFilter:
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     async def test_post_filter_is_the_where_of_the_final_select(self, dialect: str) -> None:
         sql = await gen(cumsum_chain(filters=["cumsum(sum(orders.amount)) > 50"]), dialect=dialect)
         assert "_filtered" not in sql, sql
@@ -184,7 +188,7 @@ class TestPostFilter:
         assert from_name(final) == last, sql
         where = where_of(final)
         assert where is not None, sql
-        assert "50" in where.sql(dialect=dialect), sql
+        assert "50" in where.sql(dialect=sqlglot_name(dialect)), sql
         assert _column_names(where) <= _carried(top, last), sql
         base = next(c.this for c in top.args["with_"].expressions if c.alias_or_name == "base")
         assert base.args.get("where") is None, sql
@@ -279,11 +283,11 @@ def _qb_datasets(data_source: str) -> list[SlayerDataset]:
     orders.data_source = data_source
     orders.relationships = [DatasetRelationship(to="customers", from_columns=["id"], to_columns=["id"])]
     customers = SlayerDataset(
-        name="customers", sql_table="customers", data_source=data_source,
+        name="customers", source="customers", data_source=data_source,
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name=LONG, expression="tier", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
     return [orders, customers]
 
@@ -312,13 +316,14 @@ class TestQueryBackedWrap:
                 dataset=SlayerDataset(name="qb", source_queries=[_qb_stage()], data_source="ds"),
                 runtime_kwarg=None,
             )
-        assert expanded.sql is not None
+        query = expanded.source_query()
+        assert query is not None
         fit = get_dialect(dialect).fit_alias
         assert {c.name: c.physical_name for c in expanded.fields} == {
             f"customers__{LONG}": fit(f"customers__{LONG}"), "amount_sum": "amount_sum",
         }
-        assert set(parse(expanded.sql, dialect).named_selects) == {c.physical_name for c in expanded.fields}
-        _assert_within_limit(expanded.sql, limit, dialect=dialect)
+        assert set(parse(query, dialect).named_selects) == {c.physical_name for c in expanded.fields}
+        _assert_within_limit(query, limit, dialect=dialect)
 
     async def test_duckdb_rows_are_keyed_by_column_names(self) -> None:
         def seed(db_path: str) -> None:

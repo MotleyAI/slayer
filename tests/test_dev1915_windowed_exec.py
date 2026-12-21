@@ -261,7 +261,7 @@ async def test_cardinality_neutrality(exec_backend: tuple[str, SlayerQueryEngine
 # (``D71.MONTHLY_ROWS`` / ``D71.MONTHLY_INNER``).
 def _monthly_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="monthly", sql_table="monthly", data_source="ds",
+        name="monthly", source="monthly", data_source="ds",
         default_time_dimension="month_ts",
         fields=[
             DatasetField(name="month_ts", expression="month_ts", datatype=D71.DataType.DATETIME),

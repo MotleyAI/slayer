@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, InstanceOf
 from sqlglot import exp
 from sqlglot.expressions.core import Expression
 
+from slayer.core.keys import display_token, KeyPath
 from slayer.core.enums import DataType
 from slayer.core.models import DatasetField, SlayerDataset
 from slayer.core.time_spine import is_spine
@@ -55,7 +56,7 @@ class ReadSite(_SharedOnCopy):
     dataset: InstanceOf[SlayerDataset]
     field: Optional[InstanceOf[DatasetField]] = None
     column: str
-    path: tuple[str, ...] = ()
+    path: KeyPath = ()
     context: Context = VALUE
     #: Without a zone, an instant read here reads as the dialect's naive type (not inside a definition or a key).
     reads_naive: bool = True
@@ -93,7 +94,7 @@ def _warn_undeclared(site: ReadSite, *, zone: str) -> None:
     name = site.field.name if site.field is not None else site.column
     key = (site.dataset.name, name, site.path)
     if sink is not None and key not in sink:
-        sink[key] = TimeZoneUndeclaredWarning(dataset=site.dataset.name, field=name, path=list(site.path),
+        sink[key] = TimeZoneUndeclaredWarning(dataset=site.dataset.name, field=name, path=list(map(display_token, site.path)),
                                               time_zone=zone)
 
 
@@ -121,13 +122,27 @@ def field_for_column(dataset: SlayerDataset, column: str) -> Optional[DatasetFie
     return next((f for f in readers if f.name == column), readers[0] if readers else None)
 
 
+def is_list_position(field: Optional[DatasetField]) -> bool:
+    """Whether ``field`` is a list element's position."""
+    return field is not None and field.role is not None and field.role.kind == "list_position"
+
+
 def read_column(column: exp.Column, *, site: ReadSite, dialect: SqlDialect, setting: ZoneSetting) -> Expression:
-    """``column`` as SLayer reads it at ``site``: under the dialect's zone, a timestamp value converted to its wall
-    clock (``civil`` and undeclared ones as stored, the latter with a warning); a stored predicate's as stored."""
+    """``column`` as SLayer reads it at ``site``: a list element's position as the dialect names it; under the
+    dialect's zone, a timestamp value converted to its wall clock (``civil`` and undeclared ones as stored, the latter
+    with a warning); a stored predicate's as stored."""
+    if is_list_position(site.field):
+        return dialect.read_list_position(column)
+    return _read_value(column, site=site, dialect=dialect, setting=setting)
+
+
+def _read_value(column: exp.Column, *, site: ReadSite, dialect: SqlDialect, setting: ZoneSetting) -> Expression:
     field = site.field
     if (field is not None and field.datatype is DataType.TIME
             and site.dataset.name not in setting.stages):
         return dialect.read_time_of_day(column)  # no zone: a time of day is never converted
+    if field is not None and field.datatype is DataType.DECIMAL and site.dataset.name not in setting.stages:
+        return dialect.read_decimal(_plain_read(column, site=site, dialect=dialect, setting=setting))
     instant = field is not None and dialect.holds_instant(datatype=field.datatype, db_type=field.db_type)
     zone = dialect.time_zone
     if zone is None or site.context == STORED:
@@ -151,6 +166,14 @@ def read_column(column: exp.Column, *, site: ReadSite, dialect: SqlDialect, sett
     if source == zone and site.dataset.name in setting.stages:
         return column  # a stage output already in this zone
     return dialect.convert_zone(column, source=ZoneInfo(source), target=ZoneInfo(zone))
+
+
+def _plain_read(column: exp.Column, *, site: ReadSite, dialect: SqlDialect, setting: ZoneSetting) -> Expression:
+    """A read of a value no zone converts."""
+    if dialect.time_zone is None or site.context == STORED:
+        return _read_as_stored(column, site=site, dialect=dialect, setting=setting, instant=False)
+    _tagged(column, context=VALUE, outcome="civil")
+    return dialect.read_column(column, zoned=False)
 
 
 def _read_as_stored(

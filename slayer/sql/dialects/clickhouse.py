@@ -27,8 +27,9 @@ from slayer.core.errors import ServerVersionError
 from slayer.core.regex_pattern import RegexPattern, RegexReplacement, parse_regex
 from slayer.sql.dialects.base import (
     AngleFn,
+    DecimalArithmeticOp,
     NativeFn,
-    LIST_ELEMENT,
+    fresh_name,
     LIST_POSITION,
     LIST_VALUE,
     PORTABLE_LIBRARY,
@@ -70,7 +71,6 @@ from slayer.sql.dialects.reflection import (
 #: A ``DateTime`` / ``DateTime64`` type naming its zone: an instant.
 _ZONED_DATETIME = re.compile(r"^DateTime(64)?\s*\(.*'[^']+'\s*\)$", re.I)
 #: Byte-based string functions and their character (UTF-8) counterparts.
-_INDEX = "__slayer_i"
 _UTF8_FUNCTIONS = {exp.Substring: "substringUTF8", exp.Lower: "lowerUTF8", exp.Upper: "upperUTF8"}
 _JSON_SCALAR_TYPES = ("Int64", "UInt64", "Double", "Bool")
 #: Types ClickHouse refuses inside ``Nullable``.
@@ -110,7 +110,7 @@ def _json_parts(value: Expression, path: JsonPath, *, native: bool) -> tuple[Exp
 
 def _compact(values: Expression) -> Expression:
     """``arrayFilter(e -> e IS NOT NULL, values)`` (the lambda comes first here)."""
-    element = exp.to_identifier(LIST_ELEMENT)
+    element = exp.to_identifier(fresh_name("e", values))
     keep = exp.Lambda(this=is_not_null(exp.Column(this=element.copy())), expressions=[element])
     return exp.Anonymous(this="arrayFilter", expressions=[keep, values.copy()])
 
@@ -118,7 +118,7 @@ def _compact(values: Expression) -> Expression:
 def _positioned_rows(values: Expression, *, kind: str) -> Expression:
     """``arrayMap(i -> CAST(tuple(values[i], i) AS Tuple(value T, pos)), arrayFilter(i -> values[i] IS NOT NULL,
     arrayEnumerate(values)))``: NULLs leave before the cast to the non-Nullable ``T``."""
-    index = exp.to_identifier(_INDEX)
+    index = exp.to_identifier(fresh_name("i", values))
     row_type = exp.DataType.build(f"STRUCT<{LIST_VALUE} {kind}, {LIST_POSITION} BIGINT>")
 
     def element(i: Expression) -> Expression:
@@ -264,8 +264,21 @@ _CH_ADD_FUNCTIONS = {
 }
 
 
+def _same_scale(value: Expression, other: Expression) -> Expression:
+    """``value`` with the larger of its and ``other``'s decimal scales: ``value + other * 0``."""
+    return exp.Paren(this=exp.Add(this=value.copy(), expression=exp.Mul(this=other.copy(), expression=lit(0))))
+
+
+def _decimal_type_text(value: Decimal) -> str:
+    """The narrowest ``DECIMAL(p, s)`` holding ``value`` exactly."""
+    _sign, digits, exponent = value.as_tuple()
+    scale = max(-int(exponent), 0)
+    return f"DECIMAL({max(len(digits), scale, 1)}, {scale})"
+
+
 class ClickhouseDialect(SqlDialect):
     enforces_unique_keys: ClassVar[bool] = False
+    round_keeps_scale: ClassVar[bool] = True
     sqlglot_name: str = "clickhouse"
     array_cast_types: ClassVar[bool] = True
     unsigned_cast_types: ClassVar[frozenset[DType]] = frozenset({
@@ -362,7 +375,9 @@ class ClickhouseDialect(SqlDialect):
     def list_contains_all(self, values: Expression, other: Expression) -> Expression:
         return anon("hasAll", values, _compact(other))
 
-    def result_readers(self, description: Sequence[Any]) -> dict[int, Callable[[Any], Any]]:
+    def result_readers(
+        self, description: Sequence[Any], *, column_types: Sequence[str] = (),  # NOSONAR(S1172) — unread here
+    ) -> dict[int, Callable[[Any], Any]]:
         """The HTTP driver returns ``Bool`` and ``Array(T)`` cells as their text."""
         readers: dict[int, Callable[[Any], Any]] = {}
         for i, d in enumerate(description):
@@ -384,7 +399,7 @@ class ClickhouseDialect(SqlDialect):
     ) -> ListRelation:
         """``ARRAY JOIN`` of named tuples, so the element reads as ``alias.value``; ``positioned``: one array of
         ``(value, position)`` tuples, compacted once."""
-        element_name = exp.to_identifier(LIST_ELEMENT)
+        element_name = exp.to_identifier(fresh_name("e", values))
         kind = (element or DataType.OPAQUE).kind.value
         if positioned:
             return ListRelation(relation=exp.Alias(this=_positioned_rows(values, kind=kind), alias=alias.copy()),
@@ -487,7 +502,9 @@ class ClickhouseDialect(SqlDialect):
         """A comparison yields UInt8; its own boolean results (``TRUE``, a predicate) are Bool."""
         return exp.Cast(this=super().number_to_boolean(value), to=exp.DataType(this=exp.DataType.Type.BOOLEAN))
 
-    def build_round(self, value: Expression, digits: Expression, *, floating: bool) -> Optional[Expression]:
+    def build_round(
+        self, value: Expression, digits: Expression, *, floating: bool, integer: bool = False,
+    ) -> Optional[Expression]:
         """``round`` breaks a Float64 tie to even: a DOUBLE takes the exact-tie form; a number literal is exact,
         though ClickHouse reads it as a Float64."""
         known = literal_int(digits)
@@ -510,6 +527,27 @@ class ClickhouseDialect(SqlDialect):
         else:
             exact = anon(_to_decimal(width), lit(text), lit(digits + 1))
         return exp.Round(this=exact, decimals=lit(digits))
+
+    def exact_decimal_literal(self, literal: Expression, value: Decimal) -> Expression:
+        """A bare fractional literal is a Float64: the decimal is read from its text."""
+        return self.build_cast(lit(format(value, "f")), exp.DataType.build(_decimal_type_text(value)))
+
+    def build_decimal_arithmetic(self, op: DecimalArithmeticOp, operands: Sequence[Expression]) -> Optional[Expression]:
+        """A product is widened to Decimal256 (its scale kept), else it wraps silently; a remainder takes operands of
+        one scale (``14.34 % 3`` is 0 otherwise)."""
+        if op == "*" and len(operands) > 1:
+            product: Expression = exp.Cast(this=lit("1"), to=exp.DataType.build(f"Decimal({_DECIMAL256_DIGITS}, 0)"))
+            for operand in operands:
+                product = exp.Mul(this=product, expression=exp.Paren(this=operand))
+            return product
+        if op == "%" and len(operands) == 2:
+            left, right = (exp.Paren(this=o) for o in operands)
+            return exp.Mod(this=_same_scale(left, right), expression=_same_scale(right, left))
+        return None
+
+    def quotient_dividend_type(self, scale: int, *, dividend: Expression) -> exp.DataType:  # NOSONAR(S1172) — hook signature
+        """The widest decimal: a decimal divisor's scale multiplies the dividend first."""
+        return self.decimal_type(_DECIMAL256_DIGITS, scale)
 
     def cast_type_supported(self, data_type: exp.DataType) -> bool:
         """No zoned time-of-day type; a ``DECIMAL`` rounds through a guard digit past its precision, which

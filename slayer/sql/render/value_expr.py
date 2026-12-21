@@ -75,6 +75,7 @@ from slayer.sql.render.row_expr import (  # noqa: F401 — re-exported render su
     render_cast,
     render_in_predicate,
     render_list_set,
+    render_decimal_operation,
     render_modulo,
     render_null_safe,
     render_date_call,
@@ -427,6 +428,10 @@ def render_value_key(  # NOSONAR(S3776) — sequential dispatch over the closed 
             key.operands, [render_value_key(key=o, ctx=ctx) for o in key.operands], dialect=ctx.dialect,
         )
         operands = coerced_parts(key=key, parts=rendered, field_type=_known_field_types(ctx), dialect=ctx.dialect)
+        exact = render_decimal_operation(key=key, operands=operands, dialect=ctx.dialect,
+                                         field_type=_known_field_types(ctx))
+        if exact is not None:
+            return exact
         if key.op in NULL_SAFE_COMPARISON_OPS:
             return render_null_safe(op=key.op, operands=operands, dialect=ctx.dialect)
         op = key.op.lower()

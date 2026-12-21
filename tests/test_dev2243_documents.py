@@ -363,8 +363,7 @@ async def test_a_composite_primary_key_marks_every_member(tmp_path: Path) -> Non
     await store_document(storage, text)
     lines = await storage.get_dataset("lines", data_source=DS)
     assert lines is not None
-    flags = {f.name: (f.primary_key, f.unique) for f in lines.fields}
-    assert flags == {"order_id": (True, False), "line_number": (True, False), "sku": (False, False)}
+    assert (lines.primary_key, lines.unique_keys) == (["order_id", "line_number"], [])
 
 
 LINES = TableSpec(name="lines", columns=[("order_id", "TEXT"), ("line_number", "INT"), ("sku", "TEXT")],
@@ -388,33 +387,32 @@ async def test_a_reordered_composite_key_joins_on_its_declared_pairs() -> None:
     async with document_engine(documents=(text,), tables=[LINES, SHIPMENTS]) as engine:
         lines = await engine.storage.get_dataset("lines", data_source=DS)
         assert lines is not None
-        assert {f.name for f in lines.fields if f.primary_key} == {"order_id", "line_number"}
+        assert lines.primary_key == ["line_number", "order_id"]
         resp = await engine.execute({"dimensions": ["lines.sku"],
                                      "metrics": [{"metric": "sum(shipments.qty)", "alias": "q"}]})
         assert by(resp, "lines.sku", "q") == {"A": 17.0, "B": 7.0}
 
 
 @pytest.mark.parametrize("kind", STORAGES)
-async def test_a_one_field_unique_key_sets_unique(tmp_path: Path, kind: str) -> None:
+async def test_a_one_field_unique_key_is_a_unique_key(tmp_path: Path, kind: str) -> None:
     storage = make_storage(kind, tmp_path)
     text = document_text(datasets=[dataset("customers", fields=[field("customer_id"), field("region")],
                                            unique_keys=[["customer_id"]])])
     await store_document(storage, text)
     customers = await storage.get_dataset("customers", data_source=DS)
     assert customers is not None
-    assert {f.name: (f.unique, f.primary_key) for f in customers.fields} == {
-        "customer_id": (True, False), "region": (False, False)}
+    assert (customers.primary_key, customers.unique_keys) == ([], [["customer_id"]])
 
 
 @pytest.mark.parametrize("kind", STORAGES)
-async def test_a_multi_field_unique_key_is_kept_and_not_a_proof(tmp_path: Path, kind: str) -> None:
+async def test_a_multi_field_unique_key_is_a_unique_key(tmp_path: Path, kind: str) -> None:
     storage = make_storage(kind, tmp_path)
     text = document_text(datasets=[dataset("customers", fields=[field("region"), field("manager_id")],
                                            unique_keys=[["region", "manager_id"]])])
     await store_document(storage, text)
     customers = await storage.get_dataset("customers", data_source=DS)
     assert customers is not None
-    assert not any(f.unique or f.primary_key for f in customers.fields)
+    assert (customers.primary_key, customers.unique_keys) == ([], [["region", "manager_id"]])
     text = await storage.get_semantic_model_text("sales", data_source=DS)
     assert text is not None
     stored = yaml.safe_load(text)

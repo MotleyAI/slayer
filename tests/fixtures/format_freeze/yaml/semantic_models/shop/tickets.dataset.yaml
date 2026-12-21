@@ -139,7 +139,7 @@ dataset:
     data:
       version: 4
       entity: tickets
-      fingerprint: 6aa3b71bfaa0d97fd64a4500b2a581dc0f8d94400d5993323738070e861526a6
+      fingerprint: 41597b7c1e49b7675baaeeec9d06fed33dadd351a5b1943dbb891f7ea3b2b5cd
       kind: dataset
       source:
         sql_table: tickets
@@ -175,3 +175,6 @@ dataset:
       enforced_keys:
       - - ticket_id
         - status
+      unique_keys:
+      - - agent_team
+        - ticket_id

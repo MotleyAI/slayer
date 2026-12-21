@@ -155,7 +155,7 @@ class TestFieldZoneShape:
     def test_dataset_construction_names_the_field(self) -> None:
         with pytest.raises(ValueError) as info:
             SlayerDataset.model_validate({
-                "name": "orders", "sql_table": "orders", "data_source": DS,
+                "name": "orders", "source": "orders", "data_source": DS,
                 "fields": [{"name": "id", "datatype": "Integer"},
                            {"name": "paid_at", "datatype": "DateTimeTz", "time_zone": "UTC"}],
             })
@@ -302,7 +302,7 @@ class TestUndeclaredWarning:
 # Ossie Layer 3 refuses a zone
 # ---------------------------------------------------------------------------
 
-STRICT = "ossie-l3"
+STRICT = "ossie"
 REVENUE = DatasetMetric(name="revenue", expression="sum(amount)")
 BY_DAY = {"dimensions": ["orders.order_day"], "metrics": ["orders.revenue"]}
 

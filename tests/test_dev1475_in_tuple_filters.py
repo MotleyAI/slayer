@@ -186,35 +186,35 @@ class TestParserGuards:
 def _make_orders_with_status() -> SlayerDataset:
     return SlayerDataset(
         name="orders",
-        sql_table="orders",
+        source="orders",
         data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
 def _make_orders_joined_to_stores() -> tuple[SlayerDataset, SlayerDataset]:
     stores = SlayerDataset(
         name="stores",
-        sql_table="stores",
+        source="stores",
         data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="name", expression="name", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
     orders = SlayerDataset(
         name="orders",
-        sql_table="orders",
+        source="orders",
         data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="store_id", expression="store_id", datatype=DataType.INTEGER),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[
             DatasetRelationship(
                 to="stores",

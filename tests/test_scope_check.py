@@ -578,7 +578,8 @@ FROM (
 
 class TestSpellingMismatch:
     def test_a_quoted_definition_read_unquoted_is_a_leak_on_snowflake(self) -> None:
-        result = check_scope_closed(SQL_WINDOW_LAYER.format(read="__slayer_w_0"), dialect="snowflake")
+        result = check_scope_closed(SQL_WINDOW_LAYER.format(read="__slayer_w_0"), dialect="snowflake",
+                                    minted_columns=frozenset({"__slayer_w_0"}))
         assert [leak.kind for leak in result.leaks] == ["unprojected_column"]
 
     def test_a_quoted_definition_read_quoted_is_closed_on_snowflake(self) -> None:
@@ -593,9 +594,10 @@ class TestSpellingMismatch:
 
 
 # --------------------------------------------------------------------------- #
-# A star exports a reserved ``__slayer_`` name only through a source that projects it.
+# A star exports a name the statement minted only through a source that projects it.
 # --------------------------------------------------------------------------- #
 W = "__slayer_w_0"
+MINTED = frozenset({W})
 
 
 class TestReservedNameThroughStar:
@@ -613,7 +615,7 @@ class TestReservedNameThroughStar:
     ], ids=["physical", "unqualified_physical", "derived_over_physical", "derived", "cte", "set_operation",
             "unqualified_several", "lateral", "unnest_list", "column_list"])
     def test_a_source_not_projecting_it_is_a_leak(self, sql: str) -> None:
-        result = check_scope_closed(sql)
+        result = check_scope_closed(sql, minted_columns=MINTED)
         assert [(leak.kind, leak.reference) for leak in result.leaks] == [("unprojected_column", f"o.{W}")]
 
     @pytest.mark.parametrize("sql", [
@@ -629,24 +631,28 @@ class TestReservedNameThroughStar:
     ], ids=["derived", "cte", "set_operation", "nested_derived", "unqualified_several", "lateral", "unnest_list",
             "unnest_no_list", "column_list"])
     def test_a_source_projecting_it_is_closed(self, sql: str) -> None:
-        assert check_scope_closed(sql).closed is True
+        assert check_scope_closed(sql, minted_columns=MINTED).closed is True
 
     def test_a_plain_name_through_a_physical_star_stays_unverifiable(self) -> None:
-        assert check_scope_closed("SELECT o.amount FROM (SELECT q.* FROM orders AS q) AS o").closed is True
+        assert check_scope_closed("SELECT o.amount FROM (SELECT q.* FROM orders AS q) AS o", minted_columns=MINTED).closed is True
+
+    def test_a_name_the_statement_did_not_mint_is_read_by_no_spelling(self) -> None:
+        """A declared ``__slayer_`` column through a physical star is a plain name: unverifiable, never a leak."""
+        assert check_scope_closed(f"SELECT o.{W} FROM (SELECT q.* FROM orders AS q) AS o").closed is True
 
     # Snowflake ``RENAME``, probed live: the star exports the new name, not the old one.
     def test_a_star_renaming_a_column_to_it_is_closed(self) -> None:
         sql = f'SELECT o."{W}" FROM (SELECT d.* RENAME (x AS "{W}") FROM (SELECT 1 AS x) AS d) AS o'
-        assert check_scope_closed(sql, dialect="snowflake").closed is True
+        assert check_scope_closed(sql, dialect="snowflake", minted_columns=MINTED).closed is True
 
     def test_a_star_renaming_it_away_is_a_leak(self) -> None:
         sql = f'SELECT o."{W}" FROM (SELECT d.* RENAME ("{W}" AS y) FROM (SELECT 1 AS "{W}") AS d) AS o'
-        result = check_scope_closed(sql, dialect="snowflake")
+        result = check_scope_closed(sql, dialect="snowflake", minted_columns=MINTED)
         assert [leak.kind for leak in result.leaks] == ["unprojected_column"]
 
     def test_a_star_renaming_an_excluded_column_to_it_is_a_leak(self) -> None:
         sql = f'SELECT o."{W}" FROM (SELECT d.* EXCLUDE (x) RENAME (x AS "{W}") FROM (SELECT 1 AS x) AS d) AS o'
-        result = check_scope_closed(sql, dialect="snowflake")
+        result = check_scope_closed(sql, dialect="snowflake", minted_columns=MINTED)
         assert [leak.kind for leak in result.leaks] == ["unprojected_column"]
 
 
@@ -708,9 +714,10 @@ def _alike(dialect: str, d: str, r: str) -> bool:
     return rule(*_spelled(d)) == rule(*_spelled(r))
 
 
-def _verdicts(template: str, spellings: list[str], dialect: str) -> dict[tuple[str, str], bool]:
+def _verdicts(template: str, spellings: list[str], dialect: str,
+              minted: frozenset[str] = frozenset()) -> dict[tuple[str, str], bool]:
     return {(d, r): check_scope_closed(sqlglot.transpile(template.format(d=d, r=r), read="duckdb", write=dialect)[0],
-                                       dialect=dialect).closed
+                                       dialect=dialect, minted_columns=minted).closed
             for d, r in _pairs(spellings, dialect)}
 
 
@@ -719,7 +726,8 @@ class TestDialectResolution:
     def test_a_reference_resolves_as_the_database_resolves_it(self, form: str, dialect: str) -> None:
         template, spellings, _ = FORMS[form]
         want = {(d, r): _alike(dialect, d, r) for d, r in _pairs(spellings, dialect)}
-        assert _verdicts(template, spellings, dialect) == want
+        minted = frozenset({"__slayer_w_0"}) if form == "star_reserved" else frozenset()
+        assert _verdicts(template, spellings, dialect, minted) == want
 
     @pytest.mark.parametrize("dialect", STAR_EXCEPT_DIALECTS)
     def test_a_star_excludes_a_name_as_the_database_resolves_it(self, dialect: str) -> None:

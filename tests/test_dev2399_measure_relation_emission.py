@@ -78,7 +78,7 @@ async def test_a_dataset_filter_wraps_the_measure_relation() -> None:
 
 async def test_a_dataset_without_a_primary_key_reads_the_measure_with_agg() -> None:
     base = native_orders()
-    keyless = base.model_copy(update={"fields": [f.model_copy(update={"primary_key": False}) for f in base.fields]})
+    keyless = base.model_copy(update={"primary_key": []})
     assert_reads_measure(await _sql({**BY_REGION, "metrics": ["orders.revenue", "cumsum(orders.revenue)"],
                                      "time_dimensions": MONTH}, datasets=(keyless,)))
 
@@ -249,9 +249,9 @@ DOUBLE_QUOTE_STRING_TYPES = {
 @pytest.mark.parametrize("ds_type", sorted(DOUBLE_QUOTE_STRING_TYPES))
 async def test_a_source_column_reader_is_a_column_on_every_dialect(ds_type: str) -> None:
     ds = DatasourceConfig(name="src", type=ds_type, connection_string=DOUBLE_QUOTE_STRING_TYPES[ds_type])
-    dataset = SlayerDataset(name="orders", sql_table="orders", data_source="src",
-                            fields=[DatasetField(name="id", primary_key=True), DatasetField(name="region"),
-                                    DatasetField(name="amount", datatype=DataType.FLOAT)],
+    dataset = SlayerDataset(name="orders", source="orders", data_source="src",
+                            fields=[DatasetField(name="id"), DatasetField(name="region"),
+                                    DatasetField(name="amount", datatype=DataType.FLOAT)], primary_key=['id'],
                             metrics=[DatasetMetric(name="paid", expression="SUM(source.amount)")])
     async with catalog_engine(datasets=(dataset,), datasource=ds) as (engine, _):
         response = await engine.execute({"population": "orders", "dimensions": ["orders.region"],

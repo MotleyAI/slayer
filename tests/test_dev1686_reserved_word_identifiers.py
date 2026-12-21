@@ -50,6 +50,7 @@ from slayer.sql.reserved_keywords import (
 )
 
 from tests._engine_helpers import _engine_generate
+from tests._ossie_gate import TIER1_DIALECTS, sqlglot_name
 from tests._reserved_alias_probe import keyword_universe, unquoted_alias_failures
 
 
@@ -79,26 +80,22 @@ async def _gen(
 
 
 def _assert_parses(sql: str, dialect: str = "postgres") -> None:
-    stmts = sqlglot.parse(sql, dialect=dialect)
+    stmts = sqlglot.parse(sql, dialect=sqlglot_name(dialect))
     assert stmts, f"expected 1 parseable statement:\n{sql}"
     assert len(stmts) == 1, f"expected 1 parseable statement:\n{sql}"
 
 
-# Dialects whose byte-level emission we assert (Tier-1). Each has a quote char.
-_QUOTE_CHAR = {
-    "postgres": '"', "sqlite": '"', "duckdb": '"', "snowflake": '"',
-    "clickhouse": '"', "mysql": "`", "bigquery": "`", "tsql": "[",
-}
-_EMIT_DIALECTS = list(_QUOTE_CHAR)
+# Dialects whose byte-level emission we assert.
+_EMIT_DIALECTS = TIER1_DIALECTS
 
 
 def _q(name: str, dialect: str) -> str:
-    return sqlglot.exp.Identifier(this=name, quoted=True).sql(dialect=dialect)
+    return sqlglot.exp.Identifier(this=name, quoted=True).sql(dialect=sqlglot_name(dialect))
 
 
 def _grant_dataset(*, with_relationship: bool = False, extra_cols=()) -> SlayerDataset:
     cols = [
-        DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+        DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
         DatasetField(name="namespace", expression="namespace", datatype=DataType.STRING),
         DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
         DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
@@ -107,18 +104,18 @@ def _grant_dataset(*, with_relationship: bool = False, extra_cols=()) -> SlayerD
     ]
     joins = [DatasetRelationship(to="merchant", from_columns=["merchantId"], to_columns=["id"])] if with_relationship else []
     return SlayerDataset(
-        name="grant", sql_table='"Grant"', data_source="api",
-        default_time_dimension="created_at", fields=cols, relationships=joins,
+        name="grant", source='"Grant"', data_source="api",
+        default_time_dimension="created_at", fields=cols, primary_key=['id'], relationships=joins,
     )
 
 
 def _merchant_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="merchant", sql_table='"Merchant"', data_source="api",
+        name="merchant", source='"Merchant"', data_source="api",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="name", expression="name", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -193,6 +190,20 @@ class TestDialectReservedKeywords:
     def test_snowflake_live_probed_words_are_quoted(self, word: str) -> None:
         assert exp.to_identifier(word).sql(dialect="snowflake") == f'"{word}"'
 
+    @pytest.mark.parametrize("word", ["anti", "semi", "minus"])
+    def test_spark_live_probed_words_are_quoted(self, word: str) -> None:
+        """Each fails as a bare table alias on Spark 3.5 and on Spark 4."""
+        assert exp.to_identifier(word).sql(dialect="spark") == f"`{word}`"
+
+    @pytest.mark.parametrize("word", ["anti", "mask", "minus", "semi"])
+    def test_databricks_documented_alias_words_are_quoted(self, word: str) -> None:
+        """Databricks' reserved-word list requires backticks for each as a table alias."""
+        assert exp.to_identifier(word).sql(dialect="databricks") == f"`{word}`"
+
+    def test_spark_4_live_probed_word_is_quoted(self) -> None:
+        """``varbyte`` fails as a bare table alias on Spark 4.3."""
+        assert exp.to_identifier("varbyte").sql(dialect="spark") == "`varbyte`"
+
     def test_dialect_words_stay_bare_elsewhere(self) -> None:
         assert exp.to_identifier("index").sql(dialect="postgres") == "index"
 
@@ -235,11 +246,11 @@ class TestReservedAliasQuoting:
     async def test_other_reserved_model_names(self, name: str) -> None:
         install_reserved_keywords(SQLGLOT_NAMES)
         model = SlayerDataset(
-            name=name, sql_table=f'"{name.capitalize()}"', data_source="api",
+            name=name, source=f'"{name.capitalize()}"', data_source="api",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="label", expression="label", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         )
         q = SlayerQuery.model_validate({"population": name, "dimensions": [f"{name}.label"], "metrics": [f"count({name}.*)"]})
         sql = await _gen(q, model, dialect="postgres")
@@ -250,11 +261,11 @@ class TestReservedAliasQuoting:
     async def test_mixed_case_reserved_name_consistent(self) -> None:
         install_reserved_keywords(SQLGLOT_NAMES)
         model = SlayerDataset(
-            name="Order", sql_table='"Order"', data_source="api",
+            name="Order", source='"Order"', data_source="api",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="label", expression="label", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         )
         q = SlayerQuery.model_validate({"population": "Order", "dimensions": ["Order.label"], "metrics": ["count(Order.*)"]})
         sql = _norm(await _gen(q, model, dialect="postgres"))
@@ -266,11 +277,11 @@ class TestReservedAliasQuoting:
     async def test_non_reserved_names_stay_bare(self) -> None:
         install_reserved_keywords(SQLGLOT_NAMES)
         model = SlayerDataset(
-            name="orders", sql_table="orders", data_source="api",
+            name="orders", source="orders", data_source="api",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         q = SlayerQuery.model_validate({"population": "orders", "dimensions": ["orders.revenue"], "metrics": ["count(orders.*)"]})
         sql = _norm(await _gen(q, model, dialect="postgres"))
@@ -281,11 +292,11 @@ class TestReservedAliasQuoting:
     async def test_physical_reserved_word_column_quoted(self) -> None:
         install_reserved_keywords(SQLGLOT_NAMES)
         model = SlayerDataset(
-            name="events", sql_table="events", data_source="api",
+            name="events", source="events", data_source="api",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="order", expression="order", datatype=DataType.STRING),  # reserved column
-            ],
+            ], primary_key=['id'],
         )
         q = SlayerQuery.model_validate({"population": "events", "dimensions": ["events.order"], "metrics": ["count(events.*)"]})
         sql = _norm(await _gen(q, model, dialect="postgres"))
@@ -425,23 +436,23 @@ def _orders_joined_to_grant() -> tuple[SlayerDataset, SlayerDataset]:
     """`orders` (non-reserved root) joined to the reserved `grant` dataset.
     Returns ``(orders, grant)`` — the root first, its relationship target second."""
     grant = SlayerDataset(
-        name="grant", sql_table='"Grant"', data_source="api",
+        name="grant", source='"Grant"', data_source="api",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
             DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         default_time_dimension="created_at",
     )
     orders = SlayerDataset(
-        name="orders", sql_table="orders", data_source="api",
+        name="orders", source="orders", data_source="api",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="grant_id", expression="grant_id", datatype=DataType.INTEGER),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
         default_time_dimension="created_at",
         relationships=[DatasetRelationship(to="grant", from_columns=["grant_id"], to_columns=["id"])],
     )
@@ -559,21 +570,21 @@ def _orders_derived_grant_datasets() -> tuple[SlayerDataset, SlayerDataset]:
     """`orders` (non-reserved root) with a derived field ``bumped = grant.amount
     + 1`` joined to the reserved `grant` dataset. Returns ``(orders, grant)``."""
     grant = SlayerDataset(
-        name="grant", sql_table='"Grant"', data_source="api",
+        name="grant", source='"Grant"', data_source="api",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
     orders = SlayerDataset(
-        name="orders", sql_table="orders", data_source="api",
+        name="orders", source="orders", data_source="api",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="grant_id", expression="grant_id", datatype=DataType.INTEGER),
             DatasetField(name="bumped", expression=ExpressionObject(nonportable_dialects=[
                 DialectEntry(dialect=d, expression="grant.amount + 1")
                 for d in ("POSTGRES", "MYSQL", "BIGQUERY", "TSQL", "SQLITE", "DUCKDB")]), datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="grant", from_columns=["grant_id"], to_columns=["id"], trusted=True)],
     )
     return orders, grant

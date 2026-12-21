@@ -193,9 +193,9 @@ async def test_delete_model_cascades_subtree_embeddings(
     await storage.save_datasource(ds)
     model = SlayerDataset(
         name="orders",
-        sql_table="public.orders",
+        source="public.orders",
         data_source="dsx",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'],
         metrics=[DatasetMetric(name="rev", expression="sum(id)")],
         aggregations=[Aggregation(name="custom_agg", expression="SUM({x})")],
     )

@@ -42,6 +42,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from slayer.core.models import SlayerDataset
+from slayer.core.names import entity_reference, spelled_name
 from slayer.memories.models import MEMORY_CANONICAL_PREFIX as _MEMORY_PREFIX
 from slayer.storage.base import StorageBackend
 from slayer.storage.document_loading import DocumentLoadFailures
@@ -197,7 +198,7 @@ def _insert_dataset_child_nodes(conn: Any, canonical_dataset: str, dataset: Slay
             "id: $id, name: $name, data_type: $dt, description: $descr"
             "})",
             {
-                "id": f"{canonical_dataset}.{col.name}",
+                "id": f"{canonical_dataset}.{spelled_name(col.name)}",
                 "name": col.name,
                 "dt": col.datatype.value if col.datatype is not None else "",
                 "descr": col.description or "",
@@ -209,7 +210,7 @@ def _insert_dataset_child_nodes(conn: Any, canonical_dataset: str, dataset: Slay
         conn.execute(
             "CREATE (:Metric {id: $id, name: $name, description: $descr})",
             {
-                "id": f"{canonical_dataset}.{metric.name}",
+                "id": f"{canonical_dataset}.{spelled_name(metric.name)}",
                 "name": metric.name,
                 "descr": metric.description or "",
             },
@@ -218,7 +219,7 @@ def _insert_dataset_child_nodes(conn: Any, canonical_dataset: str, dataset: Slay
         conn.execute(
             "CREATE (:Aggregation {id: $id, name: $name, description: $descr})",
             {
-                "id": f"{canonical_dataset}.{agg.name}",
+                "id": f"{canonical_dataset}.{spelled_name(agg.name)}",
                 "name": agg.name,
                 "descr": agg.description or "",
             },
@@ -252,7 +253,7 @@ def _insert_nodes(
         )
 
     for canonical_dataset, dataset in visible_datasets.items():
-        _, dataset_name = canonical_dataset.split(".", 1)
+        dataset_name = dataset.name
         conn.execute(
             "CREATE (:Dataset {id: $id, name: $name, description: $descr})",
             {
@@ -282,7 +283,7 @@ def _insert_contains_edges(
     """Insert CONTAINS edges: Datasource→Dataset and Dataset→{DatasetField/Metric/Agg}."""
     ds_set = set(datasource_names)
     for canonical_dataset, dataset in visible_datasets.items():
-        ds = canonical_dataset.split(".", 1)[0]
+        ds = dataset.data_source
         if ds in ds_set:
             conn.execute(
                 "MATCH (d:Datasource {id: $ds}), (m:Dataset {id: $dataset}) "
@@ -293,7 +294,7 @@ def _insert_contains_edges(
             conn.execute(
                 "MATCH (m:Dataset {id: $dataset}), (c:DatasetField {id: $field}) "
                 "CREATE (m)-[:CONTAINS]->(c)",
-                {"dataset": canonical_dataset, "field": f"{canonical_dataset}.{col.name}"},
+                {"dataset": canonical_dataset, "field": f"{canonical_dataset}.{spelled_name(col.name)}"},
             )
         for metric in dataset.listed_metrics:
             if not metric.name:
@@ -301,22 +302,22 @@ def _insert_contains_edges(
             conn.execute(
                 "MATCH (m:Dataset {id: $dataset}), (ms:Metric {id: $ms}) "
                 "CREATE (m)-[:CONTAINS]->(ms)",
-                {"dataset": canonical_dataset, "ms": f"{canonical_dataset}.{metric.name}"},
+                {"dataset": canonical_dataset, "ms": f"{canonical_dataset}.{spelled_name(metric.name)}"},
             )
         for agg in dataset.aggregations:
             conn.execute(
                 "MATCH (m:Dataset {id: $dataset}), (a:Aggregation {id: $agg}) "
                 "CREATE (m)-[:CONTAINS]->(a)",
-                {"dataset": canonical_dataset, "agg": f"{canonical_dataset}.{agg.name}"},
+                {"dataset": canonical_dataset, "agg": f"{canonical_dataset}.{spelled_name(agg.name)}"},
             )
 
 
 def _insert_relationships_edges(conn: Any, visible_datasets: dict[str, SlayerDataset]) -> None:
     """Insert RELATIONSHIPS edges: Dataset→Dataset (via dataset.relationships). Missing targets silently skipped."""
     for canonical_dataset, dataset in visible_datasets.items():
-        ds = canonical_dataset.split(".", 1)[0]
+        ds = dataset.data_source
         for relationship in dataset.relationships:
-            target_canonical = f"{ds}.{relationship.to}"
+            target_canonical = entity_reference(ds, relationship.to)
             if target_canonical not in visible_datasets:
                 continue
             conn.execute(
@@ -390,12 +391,12 @@ def _build_valid_entity_sets(
     valid_aggs: set[str] = set()
     for canonical_dataset, dataset in visible_datasets.items():
         for col in dataset.listed_fields:
-            valid_fields.add(f"{canonical_dataset}.{col.name}")
+            valid_fields.add(f"{canonical_dataset}.{spelled_name(col.name)}")
         for metric in dataset.listed_metrics:
             if metric.name:
-                valid_metrics.add(f"{canonical_dataset}.{metric.name}")
+                valid_metrics.add(f"{canonical_dataset}.{spelled_name(metric.name)}")
         for agg in dataset.aggregations:
-            valid_aggs.add(f"{canonical_dataset}.{agg.name}")
+            valid_aggs.add(f"{canonical_dataset}.{spelled_name(agg.name)}")
     valid_memory_canonicals = {f"{_MEMORY_PREFIX}{m.id}" for m in memories}
     return valid_fields, valid_metrics, valid_aggs, valid_memory_canonicals
 
@@ -415,12 +416,18 @@ def _insert_mentions_edges(
 
     for mem in memories:
         src = f"{_MEMORY_PREFIX}{mem.id}"
-        for entity in mem.entities:
+        for entity in mem.effective_entities:
             _connect_entity_mention(
                 conn, src, entity,
                 ds_set, valid_datasets, valid_fields, valid_metrics, valid_aggs,
                 valid_memory_canonicals,
             )
+
+
+#: Per-graph caps, far above a catalog's graph: LadybugDB's defaults reserve 8 TB of address space per graph (about 15
+#: fit in one process).
+GRAPH_MAX_DB_BYTES = 256 << 20
+GRAPH_BUFFER_POOL_BYTES = 64 << 20
 
 
 async def build_graph(storage: StorageBackend, *, failures: DocumentLoadFailures | None = None) -> tuple[Any, Any]:
@@ -430,16 +437,15 @@ async def build_graph(storage: StorageBackend, *, failures: DocumentLoadFailures
     Memory canonical IDs are stored in ``memory:<id>`` form.
     """
     mod = _import_graph_module()
-    # No-argument Database() creates an ephemeral in-memory instance;
-    # no files are written to the working directory.
-    db = mod.Database()
+    # No path: an ephemeral in-memory instance, no files written.
+    db = mod.Database(max_db_size=GRAPH_MAX_DB_BYTES, buffer_pool_size=GRAPH_BUFFER_POOL_BYTES)
     conn = mod.Connection(db)
     _create_schema(conn)
 
     datasource_names = await storage.list_datasources()
     failures = failures or DocumentLoadFailures()
     visible_datasets: dict[str, SlayerDataset] = {
-        f"{m.data_source}.{m.name}": m
+        entity_reference(m.data_source, m.name): m
         for m in failures.skip(await storage.load_datasets()) if not m.hidden
     }
 
@@ -475,6 +481,8 @@ async def build_graph(storage: StorageBackend, *, failures: DocumentLoadFailures
 
 #: Wall-clock limit on one ``cypher_filter``, set on each cached connection when it is created.
 CYPHER_FILTER_TIMEOUT_MS = 10_000
+#: Stores whose graphs stay open, least recently searched evicted first.
+MAX_CACHED_GRAPHS = 8
 
 
 class _GraphCache(BaseModel):
@@ -536,16 +544,16 @@ async def _get_or_rebuild(
     # Fast path: no lock needed when cache is warm and fingerprint matches.
     cached = _cache.get(key)
     if cached is not None and current_fp is not None and cached.fingerprint == current_fp:
-        return cached
+        return _touched(key, cached)
 
     lock = _get_lock(key)
     async with lock:
         # Double-check under the lock so only one rebuild fires.
         cached = _cache.get(key)
         if cached is not None and current_fp is not None and cached.fingerprint == current_fp:
-            return cached
+            return _touched(key, cached)
 
-        old = _cache.get(key)
+        old = _cache.pop(key, None)
         db, conn = await build_graph(storage, failures=failures)
         conn.set_query_timeout(CYPHER_FILTER_TIMEOUT_MS)
         if old is not None:
@@ -555,7 +563,25 @@ async def _get_or_rebuild(
             db=db, conn=conn, lock=threading.Lock(),
         )
         _cache[key] = entry
+        await _evict_beyond_bound()
         return entry
+
+
+def _touched(key: Hashable, entry: _GraphCache) -> _GraphCache:
+    """``entry``, moved to the most recently searched end of the cache."""
+    if _cache.get(key) is entry:
+        _cache[key] = _cache.pop(key)
+    return entry
+
+
+async def _evict_beyond_bound() -> None:
+    """Close the least recently searched graphs past ``MAX_CACHED_GRAPHS``; a filter on one retries on a rebuild."""
+    while len(_cache) > MAX_CACHED_GRAPHS:
+        key = next(iter(_cache))
+        evicted = _cache.pop(key)
+        if (lock := _locks.get(key)) is not None and not lock.locked():
+            del _locks[key]
+        await asyncio.to_thread(_close_entry, evicted)
 
 
 def _run_filter(entry: _GraphCache, cypher: str, limit_ms: int) -> frozenset[str] | None:

@@ -49,6 +49,7 @@ nav = [
   { "Agent context" = [
     { "Memories" = "concepts/memories.md" },
     { "Search" = "concepts/search.md" },
+    { "Search configuration" = "configuration/search.md" },
   ]},
   { "Import and export" = [
     { "Import from dbt" = "dbt/dbt_import.md" },
@@ -64,6 +65,7 @@ nav = [
       { "To 2.0" = "upgrading/2.0.md" },
       { "To the Ossie stored format" = "upgrading/stored-format.md" },
       { "The SQL interfaces" = "upgrading/sql-interfaces.md" },
+      { "Help topics and search" = "upgrading/help-and-search.md" },
     ]},
   ]},
   { "Build with Python" = [

@@ -31,6 +31,7 @@ from slayer.storage.yaml_storage import YAMLStorage
 from tests import _emitted_reparse_law as emitted_reparse_law
 from tests._dev1965_fixtures import cumsum_chain, gen, outer_order, parse
 from tests._engine_helpers import _engine_generate
+from tests._name_encoding import encoded_sql
 
 
 # Registry / scalar config
@@ -113,17 +114,23 @@ def test_bigquery_build_date_trunc_non_week_delegates_to_base() -> None:
     assert "WEEK(SUNDAY)" not in out.sql(dialect="bigquery")
 
 
-def test_bigquery_week_sunday_survives_rewrite_emitted_sql() -> None:
-    """``rewrite_emitted_sql`` leaves ``WEEK(SUNDAY)`` untouched."""
-    d = BigqueryDialect()
-    sql = (
-        "SELECT DATE_TRUNC(`orders`.`ordered_at`, WEEK(SUNDAY)) "
-        "AS `orders.ordered_at` FROM `orders`"
-    )
-    out = d.rewrite_emitted_sql(sql)
-    assert "WEEK(SUNDAY)" in out
-    # The dotted alias is still mangled as usual.
-    assert "`orders___ordered_at`" in out
+async def test_bigquery_week_sunday_survives_rewrite_emitted_sql() -> None:
+    """Emission leaves ``WEEK(SUNDAY)`` untouched and encodes the dotted alias."""
+    with tempfile.TemporaryDirectory() as tmp:
+        storage = YAMLStorage(base_dir=tmp)
+        await storage.save_datasource(DatasourceConfig(name="bq", type="bigquery", database="proj.dataset"))
+        await storage.save_dataset(SlayerDataset(name="orders", source="proj.dataset.orders_t", data_source="bq", primary_key=["id"], fields=[
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
+            DatasetField(name="ordered_at", expression="ordered_at", datatype=DataType.DATE)]))
+        engine = SlayerQueryEngine(storage=storage)
+        try:
+            response = await engine.execute(SlayerQuery(population="orders", time_dimensions=[
+                TimeDimension(field="orders.ordered_at", granularity=TimeGranularity.WEEK_SUNDAY)]), dry_run=True)
+        finally:
+            await engine.aclose()
+    assert response.sql is not None
+    assert "WEEK(SUNDAY)" in response.sql
+    assert "`orders___ordered_at`" in response.sql
 
 
 # rewrite_emitted_sql — write-side hook
@@ -133,7 +140,7 @@ def test_rewrite_emitted_sql_mangles_dotted_alias() -> None:
     """A single dot inside a backticked alias is mangled to ``___``."""
     d = BigqueryDialect()
     sql = "SELECT 1 AS `orders.count`"
-    out = d.rewrite_emitted_sql(sql)
+    out = encoded_sql(d, sql)
     assert "`orders___count`" in out
     # The dotted form must NOT appear in any backticked identifier.
     assert "`orders.count`" not in out
@@ -143,7 +150,7 @@ def test_rewrite_emitted_sql_multi_hop_alias() -> None:
     """Multi-hop aliases like ``orders.products.category`` are fully mangled."""
     d = BigqueryDialect()
     sql = "SELECT 1 AS `orders.products.category`"
-    out = d.rewrite_emitted_sql(sql)
+    out = encoded_sql(d, sql)
     assert "`orders___products___category`" in out
 
 
@@ -162,15 +169,10 @@ def test_rewrite_emitted_sql_leaves_segmented_fq_table_refs_untouched() -> None:
 
 
 def test_rewrite_emitted_sql_false_positive_on_single_backticked_dotted_path() -> None:
-    """Characterization: a single-backticked dotted table path of word-only segments DOES false-positive mangle."""
+    """A single-backticked dotted table path names a physical table: it is read as written."""
     d = BigqueryDialect()
     sql = "SELECT 1 FROM `my_dataset.my_table`"
-    # Known false positive — the regex matches dot-bearing backticked text
-    # regardless of position. Users must avoid this form in DatasetField.sql.
-    out = d.rewrite_emitted_sql(sql)
-    assert out == "SELECT 1 FROM `my_dataset___my_table`", (
-        f"Documented constraint changed (now safer or different shape?): {out}"
-    )
+    assert encoded_sql(d, sql) == sql
 
 
 def test_rewrite_emitted_sql_idempotent_on_already_mangled() -> None:
@@ -228,7 +230,7 @@ def test_round_trip_preserves_legitimate_underscores(original: str) -> None:
     """Encode/decode is a bijection on SLayer's dotted alias space."""
     d = BigqueryDialect()
     sql = f"SELECT 1 AS `{original}`"
-    mangled = d.rewrite_emitted_sql(sql)
+    mangled = encoded_sql(d, sql)
     m = re.search(r"AS `([^`]+)`", mangled)
     assert m is not None, f"could not find alias in mangled SQL: {mangled}"
     decoded = d.decode_result_keys([{m.group(1): 1}])
@@ -267,12 +269,12 @@ def _minimal_orders_dataset() -> SlayerDataset:
     """Helper: the two-field dataset the generator-dispatch test renders."""
     return SlayerDataset(
         name="orders",
-        sql_table="public.orders",
+        source="public.orders",
         data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -307,12 +309,12 @@ async def test_engine_dispatches_through_decode_result_keys_hook() -> None:
         await storage.save_datasource(ds)
         model = SlayerDataset(
             name="orders",
-            sql_table="orders_t",
+            source="orders_t",
             data_source="pg",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         )
         await storage.save_dataset(model)
         engine = SlayerQueryEngine(storage=storage)
@@ -364,12 +366,12 @@ async def _build_bigquery_engine(rows: list[dict]) -> tuple[SlayerQueryEngine, t
     await storage.save_datasource(ds)
     model = SlayerDataset(
         name="orders",
-        sql_table="proj.dataset.orders_t",
+        source="proj.dataset.orders_t",
         data_source="bq",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
     await storage.save_dataset(model)
     engine = SlayerQueryEngine(storage=storage)
@@ -501,12 +503,12 @@ async def _build_labeled_bigquery_engine(
     await storage.save_datasource(ds)
     model = SlayerDataset(
         name="orders",
-        sql_table="proj.dataset.orders_t",
+        source="proj.dataset.orders_t",
         data_source="bq",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="status", expression="status", datatype=DataType.STRING, label="Order Status"),
-        ],
+        ], primary_key=['id'],
     )
     await storage.save_dataset(model)
     engine = SlayerQueryEngine(storage=storage)
@@ -554,12 +556,12 @@ async def test_get_result_column_types_decodes_bigquery_mangled_probe_keys() -> 
         await storage.save_datasource(ds)
         model = SlayerDataset(
             name="orders",
-            sql_table="proj.dataset.orders_t",
+            source="proj.dataset.orders_t",
             data_source="bq",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         await storage.save_dataset(model)
         engine = SlayerQueryEngine(storage=storage)
@@ -589,7 +591,7 @@ async def test_virtual_model_wrapped_refs_match_mangled_inner_bigquery() -> None
             dataset=model,
             runtime_kwarg=None,
         )
-        wrapped = vmodel.sql
+        wrapped = vmodel.source_query()
         # No ANSI-quoted dotted identifier survives (would be a string literal
         # on BigQuery and reference a non-existent column).
         assert '"orders.' not in wrapped, f"ANSI dotted ref leaked:\n{wrapped}"
@@ -848,15 +850,15 @@ async def test_bigquery_computed_measure_with_order_by_resolves() -> None:
     """A computed metric ordered by time renders a valid BigQuery outer wrap."""
     model = SlayerDataset(
         name="orders",
-        sql_table="orders",
+        source="orders",
         data_source="bq",
         default_time_dimension="created_at",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
             DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT),
             DatasetField(name="quantity", expression="quantity", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
     query = SlayerQuery(
         population="orders",

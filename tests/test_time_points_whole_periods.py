@@ -140,13 +140,13 @@ _SPELLING_TABLES = [
               rows=[("O1", "C1", 1.0), ("O2", "C2", 10.0), ("O3", "C3", 100.0)]),
 ]
 _SPELLING_DATASETS = [
-    SlayerDataset(name="customers", sql_table="customers", data_source="test", fields=[
-        DatasetField(name="customer_id", datatype=DataType.STRING, primary_key=True),
-        DatasetField(name="created_at", datatype=DataType.DATE)]),
-    SlayerDataset(name="orders", sql_table="orders", data_source="test", fields=[
-        DatasetField(name="order_id", datatype=DataType.STRING, primary_key=True),
+    SlayerDataset(name="customers", source="customers", data_source="test", fields=[
         DatasetField(name="customer_id", datatype=DataType.STRING),
-        DatasetField(name="amount", datatype=DataType.FLOAT)],
+        DatasetField(name="created_at", datatype=DataType.DATE)], primary_key=['customer_id']),
+    SlayerDataset(name="orders", source="orders", data_source="test", fields=[
+        DatasetField(name="order_id", datatype=DataType.STRING),
+        DatasetField(name="customer_id", datatype=DataType.STRING),
+        DatasetField(name="amount", datatype=DataType.FLOAT)], primary_key=['order_id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["customer_id"],
                                            cardinality=RelationshipCardinality.MANY_TO_ONE)]),
 ]

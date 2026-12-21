@@ -147,7 +147,7 @@
    },
    "new": {
     "name": "tagged",
-    "sql": "SELECT id, tags FROM t",
+    "source": "SELECT id, tags FROM t",
     "data_source": "sf",
     "fields": [
      {

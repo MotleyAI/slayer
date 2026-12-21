@@ -40,7 +40,7 @@ from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from tests._dev1737_fixtures import TableSpec, seed_backend
 from tests._engine_helpers import _engine_generate, seeded_exec_engine
 from tests._time_points_fixtures import PinnedClock
-from tests._ossie_gate import TIER1 as TIER1  # re-exported: the one Tier-1 list
+from tests._ossie_gate import TIER1_DIALECTS as TIER1_DIALECTS  # re-exported: the one Tier-1 dialect list
 
 BACKENDS = ["sqlite", "duckdb"]
 NOW = datetime(2026, 9, 29, 12, 0, 0)
@@ -126,9 +126,9 @@ CREATED_MONTH_COUNT = {"2024-12": 1, "2025-01": 2, "2025-02": 2, "2025-03": 1}
 # --------------------------------------------------------------------------- #
 def orders_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source="test", default_time_dimension="created_at",
+        name="orders", source="orders", data_source="test", default_time_dimension="created_at",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="region", datatype=DataType.STRING),
             DatasetField(name="city", datatype=DataType.STRING),
@@ -142,7 +142,7 @@ def orders_dataset() -> SlayerDataset:
             DatasetField(name="refunded_at", datatype=DataType.DATETIME),
             DatasetField(name="created_txt", datatype=DataType.STRING),
             DatasetField(name="eff", datatype=DataType.DATETIME, expression="COALESCE(shipped_at, created_at)"),
-        ],
+        ], primary_key=['id'],
         relationships=[
             DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"]),
             DatasetRelationship(to="regions", from_columns=["region"], to_columns=["code"]),
@@ -152,9 +152,9 @@ def orders_dataset() -> SlayerDataset:
 
 def customers_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="customers", sql_table="customers", data_source="test",
+        name="customers", source="customers", data_source="test",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING),
             DatasetField(name="region", datatype=DataType.STRING),
             DatasetField(name="tier", datatype=DataType.STRING),
@@ -162,20 +162,20 @@ def customers_dataset() -> SlayerDataset:
             DatasetField(name="updated_at", datatype=DataType.DATETIME),
             DatasetField(name="discount", datatype=DataType.FLOAT),
             DatasetField(name="spend", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
 def accounts_dataset() -> SlayerDataset:
     """The ``customers`` table with a declared one-to-many hop to ``orders``."""
     return SlayerDataset(
-        name="accounts", sql_table="customers", data_source="test",
+        name="accounts", source="customers", data_source="test",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="signup_ts", datatype=DataType.DATETIME),
             DatasetField(name="updated_at", datatype=DataType.DATETIME),
             DatasetField(name="spend", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="orders", from_columns=["id"], to_columns=["customer_id"],
                          cardinality=RelationshipCardinality.ONE_TO_MANY)],
     )
@@ -183,25 +183,25 @@ def accounts_dataset() -> SlayerDataset:
 
 def balances_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="balances", sql_table="balances", data_source="test",
+        name="balances", source="balances", data_source="test",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="balance", datatype=DataType.FLOAT),
             DatasetField(name="updated_at", datatype=DataType.DATETIME),
             DatasetField(name="created_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
     )
 
 
 def regions_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="regions", sql_table="regions", data_source="test",
+        name="regions", source="regions", data_source="test",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="code", datatype=DataType.STRING),
             DatasetField(name="manager", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
 
 

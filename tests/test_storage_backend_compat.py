@@ -281,8 +281,8 @@ def _self_building_backend() -> SelfBuildingBackend:
     """A fresh instance holding datasource ``shop``, dataset ``shop.orders`` and memory ``1``."""
     backend = SelfBuildingBackend()
     backend.datasources["shop"] = _valid()
-    model = SlayerDataset.model_validate({"name": "orders", "data_source": "shop", "sql_table": "orders",
-                                        "fields": [{"name": "id", "datatype": "Integer", "primary_key": True}]})
+    model = SlayerDataset.model_validate({"name": "orders", "data_source": "shop", "source": "orders",
+                                        "fields": [{"name": "id", "datatype": "Integer"}], "primary_key": ['id']})
     backend.raw_datasets[("shop", "orders")] = model.model_dump(mode="json", exclude_none=True)
     memory = Memory.model_validate({"id": "1", "learning": "note", "entities": ["shop.orders"]})
     backend.memories["1"] = memory.model_dump(mode="json")

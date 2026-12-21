@@ -8,6 +8,7 @@ on the ``CubeConversionReport``.
 import logging
 import re
 from collections import defaultdict
+from collections.abc import Iterator
 from typing import Any
 
 import sqlglot
@@ -20,9 +21,11 @@ from slayer.core.enums import DataType, JoinType, NUMERIC_DATATYPES, Relationshi
 from slayer.core.format import NumberFormat, NumberFormatType
 from slayer.core.field_expression import ExpressionObject
 from slayer.core.models import DatasetField, DatasetRelationship, DatasetMetric, SlayerDataset
+from slayer.core.vocabulary import query_source
 from slayer.core.query import render_probe_text
 from slayer.core.syntax import metric_dependency_problems
-from slayer.core.refs import IDENTIFIER_RE, functional_agg_text
+from slayer.core.names import IDENTIFIER_RE
+from slayer.core.refs import functional_agg_text
 from slayer.cube.extends import flatten_cube_extends, flatten_view_extends
 from slayer.cube.fold import fold_cube
 from slayer.cube.filter_params import (
@@ -31,13 +34,16 @@ from slayer.cube.filter_params import (
 )
 from slayer.cube.models import (
     CubeCube,
+    CubeSegment,
     CubeDimension,
     CubeFilterParamRef,
     CubeMeasure,
     CubeView,
     CubeViewCubeRef,
 )
-from slayer.cube.refs import CubeSql, ForeignRef, JoinSide, classify_cube_refs, parse_join_keys, translate_cube_refs
+from slayer.cube.refs import (
+    CubeSql, ForeignRef, JoinSide, MarkerPrefixes, classify_cube_refs, parse_join_keys, translate_cube_refs,
+)
 from slayer.cube.report import (
     CubeConversionIssue,
     CubeConversionReport,
@@ -61,7 +67,6 @@ from slayer.importers.metrics import metric_problems, unreachable_fields
 from slayer.importers.physical import (
     PhysicalIndex,
     UndecidableIdentifierCaseError,
-    finished_field,
     finished_fields,
     physical_identifier,
     raw_name,
@@ -69,6 +74,7 @@ from slayer.importers.physical import (
 )
 from slayer.database.client import SqlClient
 from slayer.sql.dialects import SqlDialect, dialect_for_ds_type
+from slayer.sql.ossie_source import ossie_source
 from slayer.sql.root_scope import respelled_qualifier, root_scope_field_ids
 
 logger = logging.getLogger(__name__)
@@ -86,6 +92,19 @@ _FORMAT_MAP = {
 _DURATION_UNITS = {"day": "d", "month": "m", "week": "w", "year": "y",
                    "hour": "h", "minute": "min", "second": "s"}
 _CUBE_INFRA_FIELDS = ("refresh_key", "calendar", "hierarchies", "access_policy", "sql_alias")
+
+
+def _strings(value: object) -> Iterator[str]:
+    """Every string of a dumped model, keys included, as decoded."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            yield from _strings(k)
+            yield from _strings(v)
+    elif isinstance(value, (list, tuple)):
+        for v in value:
+            yield from _strings(v)
 
 
 def _windowed(agg: str, window: str | None) -> str:
@@ -302,8 +321,12 @@ class _CubeBuild(BaseModel):
     segment_names: dict[str, str]
     offline: str | None = None  # why types are not checked against the database
     fields: list[DatasetField] = Field(default_factory=list)
+    #: The fields of the cube's primary-key dimensions.
+    primary_key: list[str] = Field(default_factory=list)
     metrics: list[DatasetMetric] = Field(default_factory=list)
     info: dict[str, _MeasureInfo] = Field(default_factory=dict)
+    #: The prefixes of its markers, none beginning a word of the cube's SQL.
+    prefixes: MarkerPrefixes
     markers: dict[str, str] = Field(default_factory=dict)  # marker -> source member
     foreign: dict[str, ForeignRef] = Field(default_factory=dict)  # marker -> a joined cube's physical column
     foreign_sql: dict[str, str] = Field(default_factory=dict)  # marker -> `other.column`
@@ -445,6 +468,7 @@ class CubeToSlayerConverter:
         meta, unmapped = self._build_meta_and_unmapped(cube, refs, report)
         dims, measure_names, segment_names = self._reserve_names(cube)
         build = _CubeBuild(cube=cube, names=_Names(), emitted={**segment_names, **measure_names, **dims},
+                           prefixes=MarkerPrefixes.of(_strings(cube.model_dump())),
                            measure_names=measure_names, segment_names=segment_names, source=source, meta=meta,
                            unmapped=unmapped, fp_refs=refs, fp_required=self._active_required)
         build.names.used.update([*dims.values(), *measure_names.values(), *segment_names.values()])
@@ -480,7 +504,8 @@ class CubeToSlayerConverter:
                 name=cube.name, data_source=self.data_source,
                 hidden=not cube.public, description=cube.description,
                 meta=meta or None, fields=fields, metrics=metrics, relationships=[],
-                sql_table=source.get("sql_table"), sql=source.get("sql"),
+                source=self._source_text(source),
+                primary_key=[f.name for f in fields if f.name in build.primary_key],
             )
         # Illegal dataset name etc. → report, don't crash the run.
         except Exception as exc:  # noqa: BLE001
@@ -503,6 +528,12 @@ class CubeToSlayerConverter:
         measures = {m.name: names.take(m.name, suffix="_measure") for m in cube.measures}
         segments = {s.name: names.take(s.name, suffix="_seg") for s in cube.segments}
         return dims, measures, segments
+
+    def _source_text(self, source: dict) -> str | None:
+        """The dataset ``source`` of a cube's table or query (``_source``)."""
+        if source.get("sql_table"):
+            return ossie_source(source["sql_table"], dialect=self._sql_dialect)
+        return query_source(source["sql"]) if source.get("sql") else None
 
     def _live_source(self, source: dict) -> LiveSource | str:
         """The cube's live schema, or why its types are not checked against the database."""
@@ -736,7 +767,7 @@ class CubeToSlayerConverter:
 
     def _refs(self, build: _CubeBuild, text: str) -> CubeSql:
         """``text``'s Cube refs classified, its markers recorded on ``build``."""
-        found = classify_cube_refs(text, cube=build.cube.name, members=build.emitted,
+        found = classify_cube_refs(text, cube=build.cube.name, members=build.emitted, prefixes=build.prefixes,
                                    start=len(build.markers) + len(build.foreign))
         build.markers.update(found.members)
         build.foreign.update(found.foreign)
@@ -792,9 +823,10 @@ class CubeToSlayerConverter:
         build.dimensions.add(name)
         if "type" in dim.model_fields_set:
             build.declared[name] = (declared, None)
+        if dim.primary_key:
+            build.primary_key.append(name)
         build.fields.append(DatasetField(
-            name=name, expression=sql, datatype=declared,
-            primary_key=dim.primary_key, hidden=not dim.public,
+            name=name, expression=sql, datatype=declared, hidden=not dim.public,
             label=dim.title, description=dim.description, meta=dim.meta,
             format=_map_format(dim.format, report, cube=cube.name, member=dim.name),
         ))
@@ -811,7 +843,7 @@ class CubeToSlayerConverter:
 
     # ── segments ───────────────────────────────────────────────────────────
 
-    def _convert_segment(self, build: _CubeBuild, seg, report) -> None:
+    def _convert_segment(self, build: _CubeBuild, seg: CubeSegment, report) -> None:
         name = build.segment_names[seg.name]
         build.fixed.add(name)
         build.fields.append(DatasetField(
@@ -1367,8 +1399,7 @@ class CubeToSlayerConverter:
                 name=view.name, data_source=self.data_source,
                 hidden=not view.public, description=view.description, meta=meta,
                 fields=fields, metrics=metrics, relationships=relationships, filters=filters,
-                sql_table=root_dataset.sql_table or None,
-                sql=None if root_dataset.sql_table else root_dataset.sql,
+                source=root_dataset.source,
             )
         except Exception as exc:  # noqa: BLE001
             report.add(CubeConversionIssue(
@@ -1484,8 +1515,7 @@ class CubeToSlayerConverter:
         field = DatasetField(name=exported, datatype=col.datatype, label=col.label, description=col.description,
                              format=col.format)
         if not is_root:
-            fields.append(finished_field(field.model_copy(update={"expression": f"{cube.name}.{col.name}"}),
-                                         token=self._token))
+            fields.append(field.model_copy(update={"expression": f"{cube.name}.{col.name}"}))
             return
         definition = self._facade_definition(col, cube=cube.name, view=view.name)
         if definition["expression"] is None and definition["sql"] is None and exported != col.name:

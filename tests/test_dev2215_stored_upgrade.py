@@ -294,7 +294,7 @@ class TestDeprecatedSpellings:
         with recorded_warnings() as caught:
             resp = await run(storage, {"population": "orders", "metrics": ["orders.ok"]})
         assert float(resp.data[0]["orders.ok"]) == 80.0
-        assert future_warnings(caught) == []
+        assert future_warnings(caught) == future_warnings(caught, "pre-2.0 format")
 
 
 # --------------------------------------------------------------------------- #

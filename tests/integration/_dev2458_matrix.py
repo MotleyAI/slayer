@@ -19,6 +19,7 @@ from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
 from slayer.core.query import QueryMetric, SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from slayer.storage.base import StorageBackend
+from tests._dev1737_fixtures import SPARK_TABLE
 from tests._engine_helpers import owned_query_engine
 
 Row = tuple[Any, ...]
@@ -59,11 +60,14 @@ _TYPES: dict[str, tuple[str, str, str, str]] = {
     "mysql": ("INTEGER", "VARCHAR(16)", "DECIMAL(10,2)", "DATE"),
     "tsql": ("INT", "VARCHAR(16)", "DECIMAL(10,2)", "DATE"),
     "trino": ("INTEGER", "VARCHAR", "DECIMAL(10,2)", "DATE"),
+    "presto": ("INTEGER", "VARCHAR", "DECIMAL(10,2)", "DATE"),
     "bigquery": ("INT64", "STRING", "NUMERIC", "DATE"),
     "snowflake": ("NUMBER(38,0)", "VARCHAR", "NUMBER(10,2)", "DATE"),
     "clickhouse": ("Nullable(Int32)", "Nullable(String)", "Nullable(Decimal(10,2))", "Nullable(Date)"),
+    "duckdb": ("INTEGER", "VARCHAR", "DECIMAL(10,2)", "DATE"),
+    "spark": ("INT", "STRING", "DECIMAL(10,2)", "DATE"),
 }
-_SUFFIX = {"clickhouse": " ENGINE = MergeTree ORDER BY id"}
+_SUFFIX = {"clickhouse": " ENGINE = MergeTree ORDER BY id", "spark": SPARK_TABLE}
 
 #: The ClickHouse group past the 8192-row reservoir of ``quantile``.
 BIG_ROWS = 10_000
@@ -130,7 +134,7 @@ def _literal(value: Any, *, kind: str, dialect: str) -> str:
     if kind == "text":
         return "'" + str(value).replace("'", "''") + "'"
     if kind == "date":
-        return f"DATE '{value}'" if dialect in ("trino", "bigquery") else f"'{value}'"
+        return f"DATE '{value}'" if dialect in ("trino", "presto", "bigquery", "spark") else f"'{value}'"
     if kind == "decimal" and dialect == "bigquery":
         return f"NUMERIC '{value}'"
     return str(value)
@@ -176,7 +180,7 @@ def _fields(specs: Sequence[tuple[str, DataType]], *, explicit_sql: bool) -> lis
 
 def datasets(*, data_source: str, explicit_sql: bool = False, prefix: str = "") -> list[SlayerDataset]:
     pq = SlayerDataset(
-        name="pq", sql_table=f"{prefix}pq", data_source=data_source,
+        name="pq", source=f"{prefix}pq", data_source=data_source,
         fields=_fields([("id", DataType.INTEGER), ("grp", DataType.STRING), ("grp2", DataType.STRING),
                         ("amount", DataType.INTEGER), ("price", DataType.DECIMAL), ("label", DataType.STRING),
                         ("sold_on", DataType.DATE)], explicit_sql=explicit_sql),
@@ -184,7 +188,7 @@ def datasets(*, data_source: str, explicit_sql: bool = False, prefix: str = "") 
                                            cardinality=RelationshipCardinality.ONE_TO_MANY)],
     )
     items = SlayerDataset(
-        name="pq_items", sql_table=f"{prefix}pq_items", data_source=data_source,
+        name="pq_items", source=f"{prefix}pq_items", data_source=data_source,
         fields=_fields([("id", DataType.INTEGER), ("pq_id", DataType.INTEGER), ("product", DataType.STRING)],
                        explicit_sql=explicit_sql),
     )
@@ -192,12 +196,12 @@ def datasets(*, data_source: str, explicit_sql: bool = False, prefix: str = "") 
 
 
 def clickhouse_datasets(*, data_source: str) -> list[SlayerDataset]:
-    big = SlayerDataset(name="pq_big", sql_table="pq_big", data_source=data_source, fields=_fields(
+    big = SlayerDataset(name="pq_big", source="pq_big", data_source=data_source, fields=_fields(
         [("id", DataType.INTEGER), ("g", DataType.INTEGER), ("x", DataType.FLOAT)], explicit_sql=False))
-    nulls = SlayerDataset(name="pq_nulls", sql_table="pq_nulls", data_source=data_source, fields=_fields(
+    nulls = SlayerDataset(name="pq_nulls", source="pq_nulls", data_source=data_source, fields=_fields(
         [("id", DataType.INTEGER), ("n", DataType.FLOAT), ("m", DataType.FLOAT), ("d", DataType.DATE),
          ("dd", DataType.DATE), ("t", DataType.DATETIME), ("tt", DataType.DATETIME)], explicit_sql=False))
-    wide = SlayerDataset(name="pq_wide", sql_table="pq_wide", data_source=data_source, fields=_fields(
+    wide = SlayerDataset(name="pq_wide", source="pq_wide", data_source=data_source, fields=_fields(
         [("id", DataType.INTEGER), ("w", DataType.INTEGER), ("u", DataType.INTEGER)], explicit_sql=False))
     return [big, nulls, wide]
 

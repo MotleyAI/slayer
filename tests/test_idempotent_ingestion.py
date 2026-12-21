@@ -187,24 +187,24 @@ class TestAdditive:
         await storage.save_dataset(
             SlayerDataset(
                 name="customers",
-                sql_table="customers",
+                source="customers",
                 data_source="ds",
                 fields=[
                     DatasetField(
-                        name="id", expression="id", datatype=DataType.FLOAT, primary_key=True
+                        name="id", expression="id", datatype=DataType.FLOAT
                     ),
                     DatasetField(name="region", expression="region", datatype=DataType.STRING),
-                ],
+                ], primary_key=['id'],
             )
         )
         await storage.save_dataset(
             SlayerDataset(
                 name="orders",
-                sql_table="orders",
+                source="orders",
                 data_source="ds",
                 fields=[
                     DatasetField(
-                        name="id", expression="id", datatype=DataType.FLOAT, primary_key=True
+                        name="id", expression="id", datatype=DataType.FLOAT
                     ),
                     DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
                     DatasetField(
@@ -212,7 +212,7 @@ class TestAdditive:
                         expression="customer_id",
                         datatype=DataType.FLOAT,
                     ),
-                ],
+                ], primary_key=['id'],
                 relationships=[],
             )
         )
@@ -279,21 +279,21 @@ class TestSkipNonSqlTableModes:
         await storage.save_dataset(
             SlayerDataset(
                 name="custom_orders",
-                sql="SELECT id, amount FROM orders WHERE amount > 0",
+                source="SELECT id, amount FROM orders WHERE amount > 0",
                 data_source="ds",
                 fields=[
                     DatasetField(
-                        name="id", expression="id", datatype=DataType.FLOAT, primary_key=True
+                        name="id", expression="id", datatype=DataType.FLOAT
                     ),
                     DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-                ],
+                ], primary_key=['id'],
             )
         )
         result = await _ingest(datasource=ds, storage=storage)
         # custom_orders is sql-mode — additive pass must not touch it.
         loaded = await storage.get_dataset("custom_orders", data_source="ds")
         assert loaded is not None
-        assert loaded.sql is not None
+        assert loaded.source_query() is not None
         assert _addition_for("custom_orders", result.additions) is None
 
     async def test_query_backed_model_skipped(self, workspace: Path) -> None:
@@ -710,14 +710,14 @@ async def _persist_int_dataset(
     await storage.save_dataset(
         SlayerDataset(
             name=table,
-            sql_table=table,
+            source=table,
             data_source=ds_name,
             fields=[
                 DatasetField(
-                    name="id", expression="id", datatype=DataType.INTEGER, primary_key=True,
+                    name="id", expression="id", datatype=DataType.INTEGER,
                 ),
                 DatasetField(**col_kwargs),
-            ],
+            ], primary_key=['id'],
         )
     )
 
@@ -781,11 +781,11 @@ class TestSqliteProbeWideningOnReingest:
         await storage.save_dataset(
             SlayerDataset(
                 name="sensordata",
-                sql_table="sensordata",
+                source="sensordata",
                 data_source="ds",
                 fields=[
                     DatasetField(
-                        name="id", expression="id", datatype=DataType.INTEGER, primary_key=True,
+                        name="id", expression="id", datatype=DataType.INTEGER,
                     ),
                     DatasetField(
                         name="tempstabidx",
@@ -798,7 +798,7 @@ class TestSqliteProbeWideningOnReingest:
                         allowed_aggregations=["sum", "avg"],
                         filter="tempstabidx IS NOT NULL",
                     ),
-                ],
+                ], primary_key=['id'],
             )
         )
 
@@ -931,17 +931,17 @@ class TestSqliteProbeWideningOnReingest:
         await storage.save_dataset(
             SlayerDataset(
                 name="sensordata",
-                sql_table="sensordata",
+                source="sensordata",
                 data_source="ds",
                 fields=[
                     DatasetField(
-                        name="id", expression="id", datatype=DataType.INTEGER, primary_key=True,
+                        name="id", expression="id", datatype=DataType.INTEGER,
                     ),
                     DatasetField(
                         name="qty", expression="qty", datatype=DataType.FLOAT,
                         format=NumberFormat(type=NumberFormatType.FLOAT),
                     ),
-                ],
+                ], primary_key=['id'],
             )
         )
 

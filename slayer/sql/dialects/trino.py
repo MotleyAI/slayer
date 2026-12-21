@@ -29,7 +29,7 @@ from slayer.sql.dialects.base import (
 )
 from slayer.sql.dialects._ordered_set_split import ranked_percentiles, split_percentile_selects
 from slayer.sql.dialects.patterns import JAVA, RegexFlavour
-from slayer.sql.dialects.reflection import NameEquality, TableLocation
+from slayer.sql.dialects.reflection import CatalogConnection, NameEquality, TableLocation
 
 if TYPE_CHECKING:
     from slayer.core.models import DatasourceConfig
@@ -83,6 +83,9 @@ Trino.Generator.TRANSFORMS.pop(exp.AtTimeZone, None)
 class PrestoFamilyDialect(SqlDialect):
     """Grammar and portable library shared by Trino, Presto and Athena."""
     enforces_unique_keys: ClassVar[bool] = False
+    round_keeps_scale: ClassVar[bool] = True
+    decimal_text_exponent: ClassVar[bool] = False
+    name_equality: ClassVar[NameEquality] = NameEquality.uniform("lower")
     system_schemas_any_case: ClassVar[frozenset[str]] = frozenset({"information_schema"})
 
     sqlglot_name: str = "presto"
@@ -108,8 +111,9 @@ class PrestoFamilyDialect(SqlDialect):
         return text_try_cast(value, to)
 
     def text_repeat(self, value: Expression, count: Expression) -> Expression:
-        """``repeat`` builds an array here."""
-        return anon("ARRAY_JOIN", anon("REPEAT", value, count), lit(""))
+        """``repeat`` builds an array here, its count an INTEGER (Presto takes no BIGINT)."""
+        times = exp.Cast(this=count.copy(), to=exp.DataType.build("INTEGER"))
+        return anon("ARRAY_JOIN", anon("REPEAT", value, times), lit(""))
 
     def first_code_point(self, s: Expression) -> Expression:
         first = exp.Cast(this=anon("SUBSTR", s, lit(1), lit(1)), to=exp.DataType.build("VARCHAR(1)"))
@@ -154,6 +158,23 @@ class PrestoFamilyDialect(SqlDialect):
     def information_schema_catalog(self, location: TableLocation) -> exp.Identifier | None:
         """Each catalog has its own INFORMATION_SCHEMA, holding only its own tables."""
         return exp.to_identifier(location.catalog) if location.catalog else None
+
+    def reflect_table_exists(
+        self, *, connection: CatalogConnection | None, inspector: Any, location: TableLocation,
+    ) -> bool:
+        """Whether ``location`` is a listed table or view, its schema and name compared by the engine's name equality
+        (``has_table`` and the listings take a schema as spelled)."""
+        schema_location = location.schema_location
+        if schema_location is not None:
+            schema_location = self.reflect_listed_location(connection=connection, inspector=inspector,
+                                                           location=schema_location, equality=self.name_equality)
+            if schema_location is None:
+                return False
+        listing = self.reflect_schema_objects(connection=connection, inspector=inspector, location=schema_location)
+        schema = self.inspector_schema(schema_location)
+        key = self.name_equality.table_key(location.name, schema=schema)
+        return any(self.name_equality.table_key(name, schema=schema) == key
+                   for name in (*listing.tables, *listing.views, *listing.materialized_views))
 
     def list_length(self, values: Expression) -> Expression:
         return anon("CARDINALITY", values)
@@ -277,10 +298,8 @@ class PrestoFamilyDialect(SqlDialect):
 
 class TrinoDialect(PrestoFamilyDialect):
     enforces_unique_keys: ClassVar[bool] = False
-    name_equality: ClassVar[NameEquality] = NameEquality.uniform("lower")
     set_all_native: ClassVar[bool] = True
     sqlglot_name: str = "trino"
-    decimal_text_exponent: ClassVar[bool] = False
     number_cast_rounds: ClassVar[bool] = True
     ds_type_aliases: frozenset[str] = frozenset({"trino"})
     sa_backend_names: frozenset[str] = frozenset({"trino"})

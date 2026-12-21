@@ -13,18 +13,18 @@ from slayer.core.models import DatasetField, SlayerDataset
 from slayer.core.query import SlayerQuery
 from tests._dev2120_fixtures import patch_profile
 from tests._engine_helpers import _engine_generate
-from tests._ossie_gate import TIER1
+from tests._ossie_gate import TIER1_DIALECTS, sqlglot_name
 
 #: Dialects emulating ``INTERSECT ALL`` / ``EXCEPT ALL`` over row numbers. ClickHouse has both, but with set-membership
 #: semantics (25.12: ``INTERSECT ALL`` keeps every matching left row, ``EXCEPT ALL`` drops every one), not SQL's counts.
-EMULATED = ("sqlite", "tsql", "snowflake", "bigquery", "clickhouse")
+EMULATED = ("sqlite", "tsql", "snowflake", "bigquery", "clickhouse", "presto")
 #: Dialects that run both natively.
 NATIVE = ("duckdb", "postgres", "trino")
 #: Native from this server version, emulated below it and when the version is unknown.
-VERSION_GATED = {"mysql": (8, 0, 31)}
+VERSION_GATED = {"mysql": (8, 0, 31), "mariadb": (10, 5, 0)}
 OPERATIONS = {"intersect": exp.Intersect, "except": exp.Except}
 
-T = SlayerDataset(name="t", sql_table="t", data_source="shop", fields=[
+T = SlayerDataset(name="t", source="t", data_source="shop", fields=[
     DatasetField(name="k", datatype=DataType.INTEGER), DatasetField(name="v", datatype=DataType.STRING)])
 
 
@@ -36,7 +36,7 @@ def _set_query(operation: str) -> list[SlayerQuery | dict]:
 
 async def _tree(dialect: str, operation: str) -> exp.Expr:
     sql = await _engine_generate(query=_set_query(operation), dataset=T, dialect=dialect)
-    return sqlglot.parse_one(sql, read=dialect)
+    return sqlglot.parse_one(sql, read=sqlglot_name(dialect))
 
 
 def _native_all(tree: exp.Expr, operation: str) -> bool:
@@ -54,7 +54,7 @@ def _row_numbered_by_every_column(tree: exp.Expr) -> bool:
 
 
 def test_every_tier1_dialect_is_classified() -> None:
-    assert sorted((*EMULATED, *NATIVE, *VERSION_GATED)) == sorted(TIER1)
+    assert sorted((*EMULATED, *NATIVE, *VERSION_GATED)) == sorted(TIER1_DIALECTS)
 
 
 @pytest.mark.parametrize("operation", sorted(OPERATIONS))

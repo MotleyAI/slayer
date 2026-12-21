@@ -14,6 +14,7 @@ from slayer.core.enums import DataType, TypeKind
 _KIND_TO_JDBC: dict[TypeKind, str] = {
     TypeKind.TEXT: "VARCHAR",
     TypeKind.INT: "BIGINT",
+    TypeKind.DECIMAL: "DECIMAL",
     TypeKind.DOUBLE: "DOUBLE",
     TypeKind.BOOLEAN: "BOOLEAN",
     TypeKind.DATE: "DATE",

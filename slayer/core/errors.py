@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, List, Literal, Self, Sequence, Tuple
 from pydantic import BaseModel
 from typing_extensions import deprecated
 
+from slayer.core import value_codec  # a module reference: value_codec imports this module
 from slayer.core.enums import StrEnum, TimeGranularity
 
 if TYPE_CHECKING:
@@ -23,10 +24,6 @@ class SlayerError(ValueError):
     slayer failure is caught by ``except ValueError`` / REST-400 call sites and by
     tests that pin a mode/typing refusal as a ``ValueError`` — the per-error
     ``(SlayerError, ValueError)`` classes remain valid (redundant but harmless)."""
-
-
-class ReservedQueryVariableError(SlayerError):
-    """A saved dataset's query variable starts with the reserved ``__slayer_`` prefix."""
 
 
 class AmbiguousDatasetError(SlayerError):
@@ -88,6 +85,22 @@ class QueryExtensionError(SlayerError):
 
 class EntityResolutionError(SlayerError):
     """An entity ref can't resolve to canonical ``<datasource>.<dataset>[.<leaf>]`` form; distinct from ``AmbiguousDatasetError`` (the dataset leg of bare-name resolution)."""
+
+
+class MemoryLinkError(SlayerError):
+    """A memory text's link does not resolve, resolves ambiguously, or names an unknown anchor."""
+
+    def __init__(self, link: str, reason: str) -> None:
+        self.link = link
+        super().__init__(f"memory link '{link}': {reason}")
+
+
+class DocumentIndexError(SlayerError):
+    """A dataset's document index names a field the dataset lacks, or has no id to use."""
+
+    def __init__(self, dataset: str, reason: str) -> None:
+        self.dataset = dataset
+        super().__init__(f"dataset '{dataset}' document index: {reason}")
 
 
 class DatasetNotFoundError(SlayerError):
@@ -363,6 +376,10 @@ class ExplainUnsupportedError(SlayerError):
     """An EXPLAIN its dialect, or the client serving it, cannot run."""
 
 
+class UnreadableResultValueError(SlayerError):
+    """A result cell the database sent in a form SLayer cannot read as the value it stands for."""
+
+
 class DatasetSqlValidationError(SlayerError, ValueError):
     """Raw-``sql`` dataset source rejected by its reachable datasource at save time.
 
@@ -517,18 +534,19 @@ class OssieQueryError(SlayerError):
 
 
 class UnknownConformanceError(SlayerError):
-    """A conformance the door does not take: ``slayer`` or its ``other`` one."""
+    """A conformance the door does not take; ``statement`` marks a SLayer SQL door, which notes that Layer 3 is no
+    SQL."""
 
-    def __init__(self, value: Any, other: str = "ossie-l3") -> None:
+    def __init__(self, value: Any, *, statement: bool = False) -> None:
         self.value = value
-        self.other = other
-        layer3 = other == "ossie-l2" and str(value).strip().lower() == "ossie-l3"
+        self.statement = statement
+        layer3 = statement and str(value).strip().lower() == "ossie-l3"
         note = (" Ossie Layer 3 has no SQL query representation: the REST API, MCP, the Python client and the CLI "
-                "take conformance 'ossie-l3'.") if layer3 else ""
-        super().__init__(f"Unknown conformance {value!r}: use 'slayer' (the default) or {other!r}.{note}")
+                "take it as a native query under conformance 'ossie'.") if layer3 else ""
+        super().__init__(f"Unknown conformance {value!r}: use 'slayer' (the default) or 'ossie'.{note}")
 
     def __reduce__(self):
-        return type(self), (self.value, self.other)
+        return _rebuild_query_type_error, (type(self), self.args, self.__dict__)
 
 
 class ResultBindingError(SlayerError):
@@ -538,8 +556,8 @@ class ResultBindingError(SlayerError):
         self.value = value
         self.misplaced = misplaced
         if misplaced:
-            message = (f"result_binding {value!r} applies only under conformance 'ossie-l3'; drop it, or run the "
-                       "query with conformance 'ossie-l3'.")
+            message = (f"result_binding {value!r} applies only under conformance 'ossie'; drop it, or run the "
+                       "query with conformance 'ossie'.")
         else:
             message = f"Unknown result binding {value!r}: use 'json' (the default) or 'sql'."
         super().__init__(message)
@@ -736,6 +754,32 @@ class TimeOfDayValueError(SlayerError):
         )
 
 
+class ResultCellError(SlayerError):
+    """A result cell the driver returned as text that does not read as its column's type."""
+
+    def __init__(self, *, column: str, value: str, type_name: str, database: str) -> None:
+        self.column = column
+        self.value = value
+        super().__init__(
+            f"{type(self).__name__}: column {column!r} is {type_name} on {database}, but the driver returned "
+            f"{value!r}, which does not read as one."
+        )
+
+
+class WireDecimalRangeError(SlayerError):
+    """A ``Decimal`` result cell too wide for a wire's fixed decimal type, or not finite (``integer_digits`` None)."""
+
+    def __init__(self, *, column: str, value: str, wire: str, integer_digits: int | None) -> None:
+        self.column = column
+        self.value = value
+        reason = ("is not a finite number" if integer_digits is None
+                  else f"has more than {integer_digits} integer digits")
+        super().__init__(
+            f"{type(self).__name__}: column {column!r} holds {value}, which {reason} and does not fit {wire}. "
+            f"Read it over another surface, or cast it to text."
+        )
+
+
 class UnreachableDefinitionError(SlayerError, ValueError):
     """A stored ``DatasetField.sql`` / ``DatasetField.filter`` / dataset filter naming a dataset no relationship path reaches from its dataset."""
 
@@ -868,15 +912,44 @@ def _rebuild_field_text(where: str, value: Any) -> FieldTextError:
 
 
 class DefaultTimeDimensionTypeError(SlayerError):
-    """A dataset's declared ``default_time_dimension`` names a field of a non-temporal type."""
+    """A dataset's declared ``default_time_dimension`` names a field that is no axis candidate."""
 
-    def __init__(self, *, dataset: str, field: str, field_type: str) -> None:
+    def __init__(self, *, dataset: str, field: str, field_type: str, reason: str | None = None) -> None:
         self.dataset = dataset
         self.field = field
+        self.field_type = field_type
+        self.reason = reason
         super().__init__(
-            f"Dataset {dataset!r}: default_time_dimension {field!r} has type {field_type}; "
-            f"it must name a date or time field."
+            f"Dataset {dataset!r}: default_time_dimension {field!r} "
+            + (reason or f"has type {field_type}; it must name a date or time field.")
         )
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return _rebuild_default_time_dimension_error, (self.dataset, self.field, self.field_type, self.reason)
+
+
+def _rebuild_default_time_dimension_error(dataset: str, field: str, field_type: str,
+                                          reason: str | None) -> DefaultTimeDimensionTypeError:
+    return DefaultTimeDimensionTypeError(dataset=dataset, field=field, field_type=field_type, reason=reason)
+
+
+class AIContextError(SlayerError):
+    """An entity's ``ai_context`` is neither a string nor ``{instructions, synonyms, examples}``."""
+
+    def __init__(self, *, owner: str, detail: str) -> None:
+        self.owner = owner
+        self.detail = detail
+        super().__init__(
+            f"{owner}: ai_context must be a string or an object with instructions (a string), synonyms and examples "
+            f"(lists of strings); {detail}"
+        )
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return _rebuild_ai_context_error, (self.owner, self.detail)
+
+
+def _rebuild_ai_context_error(owner: str, detail: str) -> AIContextError:
+    return AIContextError(owner=owner, detail=detail)
 
 
 class EnforcedKeyError(SlayerError):
@@ -1831,6 +1904,52 @@ class RelationshipKeyError(SlayerError, ValueError):
         ))
 
 
+class DatasetKeyError(SlayerError, ValueError):
+    """A dataset key (``key``: ``primary_key`` or ``unique_keys[i]``) that does not name its fields once each."""
+
+    def __init__(self, *, dataset: str, key: str, members: list[str], reason: str,
+                 suggestion: str = "list each member once, by the name of a field the dataset declares") -> None:
+        self.dataset = dataset
+        self.key = key
+        self.members = members
+        self.reason = reason
+        self.suggestion = suggestion
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__,
+            summary=f"dataset {dataset!r}: key {key} {members!r} is refused: {reason}",
+            suggestion=suggestion,
+        ))
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return _rebuild_dataset_key_error, (self.dataset, self.key, self.members, self.reason, self.suggestion)
+
+
+def _rebuild_dataset_key_error(dataset: str, key: str, members: list[str], reason: str,
+                               suggestion: str | None = None) -> DatasetKeyError:
+    if suggestion is None:
+        return DatasetKeyError(dataset=dataset, key=key, members=members, reason=reason)
+    return DatasetKeyError(dataset=dataset, key=key, members=members, reason=reason, suggestion=suggestion)
+
+
+class GivenEntryError(SlayerError, ValueError):
+    """A dataset given to a dataset surface whose ``SLAYER`` entry cannot be read as a document load reads it."""
+
+    def __init__(self, *, dataset: str, reason: str) -> None:
+        self.dataset = dataset
+        self.reason = reason
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__, summary=f"dataset {dataset!r}: its SLAYER entry {reason}",
+            suggestion="pass the entity as exported, or drop its SLAYER entry and give its settings as keys",
+        ))
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return _rebuild_given_entry_error, (self.dataset, self.reason)
+
+
+def _rebuild_given_entry_error(dataset: str, reason: str) -> GivenEntryError:
+    return GivenEntryError(dataset=dataset, reason=reason)
+
+
 class LegacyDunderAliasError(SlayerError, ValueError):
     """A ``__``-delimited Mode-A relationship qualifier that is no longer accepted (``.`` is now the only chain separator) — the legacy split-alias spelling."""
 
@@ -2332,6 +2451,36 @@ if TYPE_CHECKING:
 
 
 from slayer.core import deprecation, vocabulary  # noqa: E402  # ALLOW(import-not-top): circular — vocabulary imports errors
+
+
+def encode_error(error: BaseException) -> dict[str, Any]:
+    """REST's body for a SLayer error: its message, class name and public attributes, never its cause."""
+    attributes = {k: value_codec.json_value(v) for k, v in vars(error).items()
+                  if not k.startswith("_") and not isinstance(v, BaseException)}
+    return {"detail": str(error), "error": type(error).__name__, "attributes": attributes}
+
+
+def _error_classes(cls: type[SlayerError]) -> list[type[SlayerError]]:
+    found = [cls]
+    for sub in cls.__subclasses__():
+        found += _error_classes(sub)
+    return found
+
+
+def decode_error(body: dict[str, Any]) -> SlayerError:
+    """The SLayer error ``body`` names (``encode_error``'s form), without re-running its constructor; a
+    ``SlayerError`` when SLayer has no class of that name."""
+    name, detail = body.get("error"), str(body.get("detail", ""))
+    cls = next((c for c in _error_classes(SlayerError) if isinstance(name, str) and c.__name__ == name
+                and not name.startswith("_") and c.__module__.startswith("slayer.")), SlayerError)
+    if cls is SlayerError:
+        return SlayerError(detail)
+    error = cls.__new__(cls)
+    Exception.__init__(error, detail)
+    attributes = body.get("attributes")
+    if isinstance(attributes, dict):
+        error.__dict__.update({k: v for k, v in attributes.items() if isinstance(k, str) and not k.startswith("_")})
+    return error
 
 
 _RETIRED_CLASSES = frozenset({"CanonicalAliasShadowsFieldError", "CanonicalAliasShadowsColumnError"})

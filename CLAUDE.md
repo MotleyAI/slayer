@@ -32,6 +32,7 @@ poetry install -E all                                # install with all extras
 poetry run pytest -m "not integration"               # unit tests (excludes integration)
 poetry run pytest tests/ -m "integration and not metabase_e2e and not superset_e2e" -n logical --dist loadscope \
   --ignore=tests/integration/test_integration_mysql.py \
+  --ignore=tests/integration/test_integration_mariadb.py \
   --ignore=tests/integration/test_integration_clickhouse.py \
   --ignore=tests/integration/test_integration_sqlserver.py \
   --ignore=tests/integration/test_integration_trino.py \
@@ -75,16 +76,17 @@ What CI runs on which push (tiers, tested-tree keys) and how to change it safely
 
 Backends runnable locally: SQLite and DuckDB (in-process); Postgres via `pytest-postgresql`
 (`factories.postgresql_proc(port=None)` spawns a throwaway server from the local
-`/usr/lib/postgresql/<ver>/bin/pg_ctl` — no Docker); MySQL, ClickHouse, Trino, Oracle,
+`/usr/lib/postgresql/<ver>/bin/pg_ctl` — no Docker); MySQL, MariaDB, ClickHouse, Trino, Oracle,
 Presto and Spark via testcontainers (Docker). SQL Server also needs `ODBC Driver 18` (skips without it);
 BigQuery / Snowflake / Databricks / Athena need credentials, so only emission tests run locally. MySQL /
 ClickHouse / SQL Server / Trino run in CI only in their path-gated `integration-<db>.yml` workflows;
-Oracle / Presto / Spark run there nightly on main, and by hand.
+MariaDB / Oracle / Presto / Spark run there nightly on main, and by hand.
 
 ```bash
 poetry run pytest -m "not integration"                        # unit only
 poetry run pytest tests/ -m "integration and not metabase_e2e and not superset_e2e" -n logical --dist loadscope \
   --ignore=tests/integration/test_integration_mysql.py \
+  --ignore=tests/integration/test_integration_mariadb.py \
   --ignore=tests/integration/test_integration_clickhouse.py \
   --ignore=tests/integration/test_integration_sqlserver.py \
   --ignore=tests/integration/test_integration_trino.py \

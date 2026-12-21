@@ -16,6 +16,7 @@ from slayer.core.errors import SlayerError
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
+from tests._dev1737_fixtures import SPARK_TABLE
 from tests._dev2120_fixtures import (
     LIST_STORAGE,
     ListStorage,
@@ -39,16 +40,16 @@ EXTRA = (ASSIGNMENTS_DDL, ASSIGNMENTS_INSERT, TWINS_DDL, TWINS_INSERT)
 
 def assignments_dataset(*, data_source: str = "test", sql_table: str = "assignments") -> SlayerDataset:
     return SlayerDataset(
-        name="assignments", sql_table=sql_table, data_source=data_source,
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                 DatasetField(name="contractor_id", datatype=DataType.INTEGER)],
+        name="assignments", source=sql_table, data_source=data_source,
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                 DatasetField(name="contractor_id", datatype=DataType.INTEGER)], primary_key=['id'],
         relationships=[DatasetRelationship(to="contractors", from_columns=["contractor_id"], to_columns=["id"])],
     )
 
 
 def twins_dataset(*, data_source: str = "test") -> SlayerDataset:
     return SlayerDataset(
-        name="twins", sql_table="twins", data_source=data_source,
+        name="twins", source="twins", data_source=data_source,
         fields=[DatasetField(name="name", datatype=DataType.STRING),
                  DatasetField(name="skills", datatype=DataType.ARRAY, element_type=DataType.STRING)],
     )
@@ -252,7 +253,7 @@ async def check_lists(
 def assignments_statements(*, dialect: str, prefix: str = "") -> list[str]:
     """CREATE + INSERT of ``assignments`` on a server backend."""
     int_type = {"clickhouse": "Int32", "bigquery": "INT64", "snowflake": "NUMBER(38,0)"}.get(dialect, "INTEGER")
-    suffix = " ENGINE = MergeTree ORDER BY tuple()" if dialect == "clickhouse" else ""
+    suffix = {"clickhouse": " ENGINE = MergeTree ORDER BY tuple()", "spark": SPARK_TABLE}.get(dialect, "")
     name = f"{prefix}assignments"
     values = ", ".join(f"({a}, {c})" for a, c in ASSIGNMENTS)
     return [f"CREATE TABLE {name} (id {int_type}, contractor_id {int_type}){suffix}",

@@ -65,7 +65,7 @@
    },
    "new": {
     "name": "items",
-    "sql_table": "items",
+    "source": "items",
     "data_source": "live",
     "fields": [
      {

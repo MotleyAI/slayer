@@ -474,9 +474,8 @@ class TestPerIdFieldsAcrossList:
             # A dataset literally named "shared" living in datasource "other" —
             # makes the bare name "shared" both a datasource and a dataset.
             await st.save_dataset(SlayerDataset(
-                name="shared", sql_table="shared", data_source="other",
-                fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER,
-                                primary_key=True)],
+                name="shared", source="shared", data_source="other",
+                fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER)], primary_key=['id'],
             ))
             await st.set_datasource_priority(["shared", "other"])
             svc = InspectService(storage=st)

@@ -54,8 +54,9 @@ def _orders(**overrides) -> SlayerDataset:
         data_source="test",
         sql_table="orders",
         default_time_dimension="created_at",
+        primary_key=["id"],
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="status", datatype=DataType.STRING),
             DatasetField(name="region", datatype=DataType.STRING),
@@ -92,11 +93,11 @@ def _customers() -> SlayerDataset:
     return SlayerDataset(
         name="customers",
         data_source="test",
-        sql_table="customers",
+        source="customers",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="discount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 

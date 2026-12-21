@@ -38,11 +38,11 @@ def _field(name: str, datatype: DataType, **extra: object) -> DatasetField:
 
 
 DATASETS = [
-    SlayerDataset(name="customers", sql_table="customers", data_source=DS, fields=[
+    SlayerDataset(name="customers", source="customers", data_source=DS, fields=[
         _field("customer_id", DataType.STRING, primary_key=True), _field("region", DataType.STRING),
     ]),
     SlayerDataset(
-        name="orders", sql_table="orders", data_source=DS,
+        name="orders", source="orders", data_source=DS,
         fields=[
             _field("order_id", DataType.STRING, primary_key=True), _field("customer_id", DataType.STRING),
             _field("status", DataType.STRING), _field("amount", DataType.INTEGER), _field("order_date", DataType.DATE),
@@ -290,7 +290,7 @@ def test_every_grammar_refusal_has_a_filter() -> None:
 @pytest.mark.parametrize("filter_text", list(GRAMMAR_REFUSALS.values()), ids=list(GRAMMAR_REFUSALS))
 async def test_each_grammar_refusal_holds_before_sql_runs(engine: SlayerQueryEngine, monkeypatch: pytest.MonkeyPatch,
                                                           filter_text: str) -> None:
-    """Spec scenario: Each refusal holds in an ossie-l3 filter."""
+    """Spec scenario: Each refusal holds in an ossie filter."""
     executed: list[str] = []
     real = SlayerSQLClient.execute
     monkeypatch.setattr(SlayerSQLClient, "execute", lambda self, sql, *a, **kw: executed.append(sql) or real(self, sql, *a, **kw))

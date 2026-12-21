@@ -98,9 +98,9 @@ CREATE TABLE orders (id INTEGER PRIMARY KEY, amount INTEGER);
 INSERT INTO orders SELECT i, 10 FROM range(100) t(i);
 INSERT INTO orders VALUES (1000, 20);
 """
-ORDERS_ONLY = SlayerDataset(name="orders", sql_table="orders", data_source=DS, fields=[
-    DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-    DatasetField(name="amount", datatype=DataType.INTEGER)])
+ORDERS_ONLY = SlayerDataset(name="orders", source="orders", data_source=DS, fields=[
+    DatasetField(name="id", datatype=DataType.INTEGER),
+    DatasetField(name="amount", datatype=DataType.INTEGER)], primary_key=['id'])
 
 
 @pytest.mark.parametrize(("key", "expected"), [
@@ -162,16 +162,16 @@ CREATE TABLE orders (id VARCHAR PRIMARY KEY, customer_id VARCHAR);
 INSERT INTO orders VALUES ('O1', 'C1'), ('O2', 'C2');
 """
     datasets = [
-        SlayerDataset(name="regions", sql_table="regions", data_source=DS, fields=[
-            DatasetField(name="id", datatype=DataType.STRING, primary_key=True),
-            DatasetField(name="score", datatype=DataType.INTEGER)]),
-        SlayerDataset(name="customers", sql_table="customers", data_source=DS, fields=[
-            DatasetField(name="id", datatype=DataType.STRING, primary_key=True),
-            DatasetField(name="region_id", datatype=DataType.STRING)],
+        SlayerDataset(name="regions", source="regions", data_source=DS, fields=[
+            DatasetField(name="id", datatype=DataType.STRING),
+            DatasetField(name="score", datatype=DataType.INTEGER)], primary_key=['id']),
+        SlayerDataset(name="customers", source="customers", data_source=DS, fields=[
+            DatasetField(name="id", datatype=DataType.STRING),
+            DatasetField(name="region_id", datatype=DataType.STRING)], primary_key=['id'],
             relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])]),
-        SlayerDataset(name="orders", sql_table="orders", data_source=DS, fields=[
-            DatasetField(name="id", datatype=DataType.STRING, primary_key=True),
-            DatasetField(name="customer_id", datatype=DataType.STRING)],
+        SlayerDataset(name="orders", source="orders", data_source=DS, fields=[
+            DatasetField(name="id", datatype=DataType.STRING),
+            DatasetField(name="customer_id", datatype=DataType.STRING)], primary_key=['id'],
             relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])]),
     ]
     async with sql_engine(tmp_path, sql=sql, datasets=datasets) as engine:
@@ -183,9 +183,9 @@ INSERT INTO orders VALUES ('O1', 'C1'), ('O2', 'C2');
 
 
 async def test_a_qualified_order_key_is_the_field_beside_count_star(tmp_path: Path) -> None:
-    tallies = SlayerDataset(name="orders", sql_table="orders", data_source=DS, fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-        DatasetField(name="count", datatype=DataType.INTEGER)])
+    tallies = SlayerDataset(name="orders", source="orders", data_source=DS, fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER),
+        DatasetField(name="count", datatype=DataType.INTEGER)], primary_key=['id'])
     sql = 'CREATE TABLE orders (id INTEGER PRIMARY KEY, "count" INTEGER);\n' \
           "INSERT INTO orders VALUES (1, 1), (2, 1), (3, 1), (4, 5);"
     async with sql_engine(tmp_path, sql=sql, datasets=[tallies]) as engine:

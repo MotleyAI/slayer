@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -14,7 +15,7 @@ from pydantic import BaseModel, ConfigDict, PrivateAttr
 from sqlglot import exp
 from sqlglot.expressions.core import Expression
 
-from slayer.core.direction import normalize_direction
+from slayer.core.direction import normalize_direction, spells_direction
 from slayer.core.time_spine import TIME_SPINE_DATASET
 from slayer.core.enums import (
     BUILTIN_AGGREGATION_PARAM_ORDER,
@@ -26,6 +27,8 @@ from slayer.core.enums import (
 from slayer.core.errors import IdentifierCollisionError
 from slayer.core.granularity import CustomGranularity
 from slayer.core.keys import (
+    PathToken,
+    KeyPath,
     VALUE_KEY_TYPES,
     display_token,
     AggregateKey,
@@ -53,8 +56,10 @@ from slayer.core.keys import (
     source_anchor_path,
     unmasked,
 )
-from slayer.core.models import DatasetField, JoinedColumns, SlayerDataset, aggregation_definition
-from slayer.core.names import match_name
+from slayer.core.minting import mint
+from slayer.sql.minted_columns import record_minted
+from slayer.core.models import DatasetField, FieldRole, JoinedColumns, SlayerDataset, aggregation_definition, declared_columns
+from slayer.core.names import match_name, qualified_reference
 from slayer.core.syntax import (
     SUBQUERY_NODES,
     AggCall,
@@ -82,10 +87,12 @@ from slayer.core.syntax import (
     WINDOW_FUNCTION_ARITIES,
     WindowCall,
     _BaseNode,
+    name_segments,
     walk_references,
 )
 from slayer.core.relationship_walker import walk_terminal
 from slayer.core.syntax import Literal as SyntaxLiteral
+from slayer.core.syntax import RankSortKeys, is_sort_item, order_by_items
 from slayer.sql._identifier_fit import fit_identifier
 from slayer.sql.dialects import SQLGLOT_NAMES, SqlDialect, get_dialect
 from slayer.sql.dialects.base import LIST_POSITION
@@ -127,7 +134,7 @@ class AliasAllocator(BaseModel):
     _val_seq: int = PrivateAttr(default=0)  # NOSONAR(S5890)
     _scope_seq: int = PrivateAttr(default=0)  # NOSONAR(S5890)
     # Join-alias registry memoized by (root, path); keyed by root so scopes are independent.
-    _join_alias_memo: dict[Tuple[str, Tuple[str, ...]], str] = PrivateAttr(default_factory=dict)  # NOSONAR(S5890)
+    _join_alias_memo: dict[Tuple[str, KeyPath], str] = PrivateAttr(default_factory=dict)  # NOSONAR(S5890)
     _join_alias_used: dict[str, set[str]] = PrivateAttr(default_factory=dict)  # NOSONAR(S5890)
 
     def _fold(self, name: str) -> str:
@@ -161,7 +168,7 @@ class AliasAllocator(BaseModel):
         return self.allocate(preferred)
 
     def alias_for(
-        self, *, root: str, path: Tuple[str, ...], limit: Optional[int] = None,
+        self, *, root: str, path: KeyPath, limit: Optional[int] = None,
     ) -> str:
         """JOIN alias for cumulative ``path`` under ``root``, memoized so a chain leaf
         (``("a","b")``→``a__b``) stays distinct from a dataset literally named ``a__b``."""
@@ -196,18 +203,13 @@ class AliasAllocator(BaseModel):
 # Final-stage keys are DOTTED; inner-stage bind names are ``__``-joined; these owners keep them apart.
 
 
-def result_key(*, source_relation: str, path: Tuple[str, ...] = (), leaf: str) -> str:
-    """Dotted final-stage key ``source_relation`` . ``path`` . ``leaf`` (``leaf`` has no dot); the
+def result_key(*, source_relation: str, path: KeyPath = (), leaf: str) -> str:
+    """Final-stage key ``source_relation`` . ``path`` . ``leaf``, each name spelled as a reference segment; the
     shared time axis keys from the spine itself."""
-    if "." in leaf:
-        raise ValueError(
-            f"result_key leaf must not contain '.': {leaf!r}. Pass hops via "
-            f"`path`, or use result_key_from_alias for a canonical dotted alias."
-        )
     path = tuple(display_token(t) for t in path)
     if path and path[0] == TIME_SPINE_DATASET:
-        return ".".join((*path, leaf))
-    return ".".join((source_relation, *path, leaf))
+        return qualified_reference(*path, leaf)
+    return qualified_reference(source_relation, *path, leaf)
 
 
 def result_key_from_alias(*, source_relation: str, alias: str) -> str:
@@ -225,7 +227,7 @@ def internal_result_key(*, source_relation: str, name: str) -> str:
 def time_trunc_result_key(
     *,
     source_relation: str,
-    path: Tuple[str, ...],
+    path: KeyPath,
     leaf: str,
     granularity: object,
     declared_name: str,
@@ -238,7 +240,7 @@ def time_trunc_result_key(
     return f"{base}{suffix}" if declared_name.endswith(suffix) else base
 
 
-def _joined_row_path(slot: "ValueSlot") -> Optional[Tuple[Tuple[str, ...], str]]:
+def _joined_row_path(slot: "ValueSlot") -> Optional[Tuple[KeyPath, str]]:
     """``(path, leaf)`` of a ROW slot reading a joined field, else ``None``."""
     if slot.phase != Phase.ROW:
         return None
@@ -289,25 +291,23 @@ def next_slot_result_key(
 
 
 def flat_name(dotted: str, *, strip_relation: Optional[str] = None, aliases: Iterable[str] = ()) -> str:
-    """Flatten a dotted name to its ``__``-joined bind name; ``strip_relation`` removes an exact ``f"{strip_relation}."`` prefix first,
-    as does a joined population's alias of ``aliases`` (SQL names its column by the field alone)."""
-    remainder = dotted
-    head = dotted.split(".", 1)[0]
-    if "." in dotted and head in set(aliases):
-        strip_relation = head
-    if strip_relation is not None:
-        prefix = f"{strip_relation}."
-        if remainder.startswith(prefix):
-            remainder = remainder[len(prefix):]
-    return remainder.replace(".", "__")
+    """Flatten a key to its ``__``-joined bind name, each name unquoted and kept as written; ``strip_relation`` removes
+    a leading segment naming it first, as does a joined population's alias of ``aliases`` (SQL names its column by the
+    field alone)."""
+    segments = name_segments(dotted)
+    if len(segments) > 1 and segments[0] in set(aliases):
+        strip_relation = segments[0]
+    if strip_relation is not None and len(segments) > 1 and segments[0] == strip_relation:
+        segments = segments[1:]
+    return "__".join(segments)
 
 
 # Structural aliases taken as constants: each scopes a derived table its own pass creates.
 
 OUTER_WRAP_ALIAS = "_outer"
 STAGE_INNER_ALIAS = "_stage_inner"
-#: A keyless association home's per-query row number (``__slayer_`` is reserved at save time: no dataset field collides).
-ROW_IDENTITY_FIELD = "__slayer_row_id"
+#: The row number's name on a dataset none of whose columns takes it.
+ROW_IDENTITY_FIELD = mint("row_id", taken=())
 #: The shortest identifier ceiling of the dialects, so a materialised column's name fits every one.
 _WINDOWED_COLUMN_BYTES = 63
 
@@ -339,46 +339,72 @@ def joined_columns(alias: str, fields: Sequence[str], *, taken: set[str]) -> Joi
                          identity=_joined_column(alias, identity_token(fields), taken=taken))
 
 
-def windowed_column(field: str) -> str:
-    """The column a windowed field is materialised as in its dataset's relation (reserved ``__slayer_`` prefix)."""
-    return fit_identifier(f"__slayer_w_{field}", limit=_WINDOWED_COLUMN_BYTES)
+def windowed_column(field: str, *, dataset: SlayerDataset) -> str:
+    """The column a windowed field is materialised as in ``dataset``'s relation: distinct from its fields' columns
+    and from each other's."""
+    taken = declared_columns(dataset)
+    for f in dataset.fields:
+        if f.windowed:
+            name = _windowed_name(f.name, taken=taken)
+            if f.name == field:
+                return record_minted(name)
+            taken.add(name)
+    return record_minted(_windowed_name(field, taken=taken))
 
 
-def layer_window_column(i: int) -> str:
-    """The ``i``-th query window's column in the layer beneath its plan."""
-    return f"__slayer_w_{i}"
+def _windowed_name(field: str, *, taken: set[str]) -> str:
+    return mint(f"w_{field}", taken=taken, fit=functools.partial(fit_identifier, limit=_WINDOWED_COLUMN_BYTES))
 
 
-def nested_window_column(i: int) -> str:
-    """The ``i``-th nested query window's column in that layer."""
-    return f"__slayer_wn_{i}"
+def layer_window_columns(n: int, *, population: SlayerDataset) -> list[str]:
+    """The columns of ``n`` query windows in the layer beneath their plan, distinct from ``population``'s columns."""
+    return _minted_series("w_", n, taken=declared_columns(population))
 
 
-def producer_identity_name(i: int) -> str:
-    """The ``i``-th identity column of a window producer."""
-    return f"__slayer_id_{i}"
+def nested_window_columns(n: int, *, taken: Iterable[str]) -> list[str]:
+    """The columns of ``n`` nested query windows in that layer, distinct from ``taken``."""
+    return _minted_series("wn_", n, taken=set(taken))
 
 
-def producer_window_name(i: int) -> str:
-    """The ``i``-th window column of a window producer."""
-    return f"__slayer_w_{i}"
+def producer_column_names(identities: int, windows: int, *, home: SlayerDataset) -> list[str]:
+    """A window producer's identity then window columns, distinct from ``home``'s columns."""
+    taken = declared_columns(home)
+    ids = _minted_series("id_", identities, taken=taken)
+    return [*ids, *_minted_series("w_", windows, taken=taken | set(ids))]
+
+
+def _minted_series(prefix: str, n: int, *, taken: set[str]) -> list[str]:
+    out: list[str] = []
+    for i in range(n):
+        out.append(record_minted(mint(f"{prefix}{i}", taken=taken)))
+        taken = taken | {out[-1]}
+    return out
+
+
+def row_identity_field(dataset: SlayerDataset) -> str:
+    """The name of ``dataset``'s per-query row number: its own, else distinct from every column its fields take."""
+    own = next((f for f in dataset.fields if f.role is not None and f.role.kind == "row_identity"), None)
+    return own.name if own is not None else mint("row_id", taken=declared_columns(dataset))
 
 
 def with_row_identity(dataset: SlayerDataset) -> SlayerDataset:
     """``dataset`` keyed by its per-query row number, which the relation door mints."""
-    row_id = DatasetField.model_construct(name=ROW_IDENTITY_FIELD, datatype=DataType.INTEGER, primary_key=True)
-    numbered = dataset.model_copy(update={"fields": [*dataset.fields, row_id]})
-    return numbered.with_constructed_keys([*dataset.constructed_keys, [ROW_IDENTITY_FIELD]])
-
-
-def is_row_identity(key: ValueKey) -> bool:
-    return isinstance(key, FieldKey) and not key.path and key.leaf == ROW_IDENTITY_FIELD
+    name = row_identity_field(dataset)
+    if dataset.get_field(name, exact=True) is not None:
+        return dataset
+    row_id = DatasetField.model_construct(name=name, datatype=DataType.INTEGER).with_role(
+        FieldRole(kind="row_identity"))
+    numbered = dataset.model_copy(update={"fields": [*dataset.fields, row_id],
+                                          "primary_key": [*dataset.primary_key, name]})
+    return numbered.with_constructed_keys([*dataset.constructed_keys, [name]])
 
 
 def with_list_position(child: SlayerDataset) -> SlayerDataset:
     """List child ``child`` with each element's position in its list, which its positioned relation emits."""
-    position = DatasetField.model_construct(name=LIST_POSITION, datatype=DataType.INTEGER, primary_key=True)
-    return child.model_copy(update={"fields": [*child.fields, position]})
+    position = DatasetField.model_construct(name=LIST_POSITION, datatype=DataType.INTEGER).with_role(
+        FieldRole(kind="list_position"))
+    return child.model_copy(update={"fields": [*child.fields, position],
+                                    "primary_key": [*child.primary_key, LIST_POSITION]})
 
 
 def identified_datasets(
@@ -388,13 +414,14 @@ def identified_datasets(
     ``entity_keys`` read; the parent is listed only when numbered."""
     reads = {(tuple(k.path), k.leaf) for k in entity_keys if isinstance(k, FieldKey)}
     if root.list_of is None:
-        return (with_row_identity(root) if ((), ROW_IDENTITY_FIELD) in reads else root), []
+        return (with_row_identity(root) if ((), row_identity_field(root)) in reads else root), []
     parent_name, list_field = root.list_of
     if ((), LIST_POSITION) in reads:
         root = with_list_position(root)
-    if ((list_field,), ROW_IDENTITY_FIELD) not in reads:
+    parent = datasets_by_name[parent_name]
+    if ((list_field,), row_identity_field(parent)) not in reads:
         return root, []
-    return root, [with_row_identity(datasets_by_name[parent_name])]
+    return root, [with_row_identity(parent)]
 
 
 # Written out, not ``\W``: Python's ``\W`` is Unicode-aware and would let non-ASCII letters into a bare ASCII identifier.
@@ -482,6 +509,8 @@ class NameTransform(BaseModel):
     named: Tuple[Tuple[str, "NameNode"], ...] = ()
     partition: Tuple["NameNode", ...] = ()
     direction: Optional[str] = None
+    #: A rank's later sort keys, each with its direction.
+    later: Tuple[Tuple["NameNode", str], ...] = ()
 
 
 class NameBucket(BaseModel):
@@ -504,10 +533,25 @@ for _tree_kind in (NameAggregate, NameTransform, NameBucket, NameExpression):
     _tree_kind.model_rebuild()
 
 
-def _guarded(name: str) -> str:
+def _guarded(name: str, *, node: NameNode) -> str:
+    """``name``, ``expr`` when empty; a leading digit guarded unless a declared name leads it."""
     if not name:
         return "expr"
-    return f"e_{name}" if name[0].isdigit() else name
+    return f"e_{name}" if name[0].isdigit() and not _leads_with_name(node) else name
+
+
+def _leads_with_name(node: NameNode) -> bool:
+    """Whether ``node``'s composed name starts with a declared name."""
+    if isinstance(node, (NameField, NameStar)):
+        return True
+    if isinstance(node, NameAggregate):
+        return _leads_with_name(node.source)
+    if isinstance(node, NameBucket):
+        return _leads_with_name(node.source)
+    if isinstance(node, NameExpression):
+        first = next((p for p in node.parts if not isinstance(p, str) or _sanitised(p).strip("_")), None)
+        return first is not None and not isinstance(first, str) and _leads_with_name(first)
+    return False
 
 
 def _operand(node: NameNode) -> str:
@@ -529,9 +573,9 @@ def _partition(keys: Sequence[NameNode]) -> List[str]:
 
 def _compose(node: NameNode) -> str:  # NOSONAR(S3776) — explicit dispatch over the name-tree kinds, fail-closed tail.
     if isinstance(node, NameField):
-        return "_".join(_NON_WORD_RE.sub("_", p) for p in node.parts)
+        return "_".join(node.parts)
     if isinstance(node, NameStar):
-        return "_".join(_NON_WORD_RE.sub("_", p) for p in node.path)
+        return "_".join(node.path)
     if isinstance(node, NameLiteral):
         return _sanitised(node.text.lower()).strip("_")
     if isinstance(node, NameAggregate):
@@ -551,18 +595,19 @@ def _compose(node: NameNode) -> str:  # NOSONAR(S3776) — explicit dispatch ove
         parts = [node.op, name_of(node.input), *_params(node.positionals, node.named)]
         if node.partition:
             parts += _partition(node.partition)
-        return _joined([*parts, node.direction or ""])
+        return _joined([*parts, node.direction or "", *(p for v, d in node.later for p in (name_of(v), d))])
     if isinstance(node, NameBucket):
         return _joined([name_of(node.source), node.granularity])
     if isinstance(node, NameExpression):
-        text = " ".join(p if isinstance(p, str) else _operand(p) for p in node.parts)
-        return _sanitised(text).strip("_")
+        pieces = (_sanitised(p) if isinstance(p, str) else _operand(p)
+                  for p in node.parts)
+        return _joined(piece.strip("_") for piece in pieces)
     raise TypeError(f"The namer has no rule for {type(node).__name__}")
 
 
 def name_of(node: NameNode) -> str:
     """The composed (unfolded) name of a name-tree node."""
-    return _guarded(_compose(node))
+    return _guarded(_compose(node), node=node)
 
 
 def fold_name(name: str) -> str:
@@ -647,15 +692,25 @@ def _aggregate_tree(key: AggregateKey) -> NameAggregate:
 
 def _transform_tree(key: TransformKey) -> NameTransform:
     kwargs = dict(key.kwargs)
-    direction = kwargs.pop("direction", None)
     order = TRANSFORM_POSITIONAL_KWARGS.get(key.op, ())
     positionals = [*map(_value_tree, key.args), *(_value_tree(kwargs.pop(k)) for k in order if k in kwargs)]
+    first = key.descending[:1]
     return NameTransform(
         op=key.op, input=key_tree(key.input), positionals=tuple(positionals),
         named=tuple((k, _value_tree(v)) for k, v in kwargs.items()),
         partition=tuple(key_tree(k) for k in key.partition_keys),
-        direction=None if direction is None else normalize_direction(direction) or _scalar_text(direction),
+        direction=_spelled_direction(key.op, descending=first[0]) if first else None,
+        later=tuple((key_tree(o), _direction_word(d)) for o, d in zip(key.order, key.descending[1:], strict=True)),
     )
+
+
+def _direction_word(descending: bool) -> str:
+    return "desc" if descending else "asc"
+
+
+def _spelled_direction(op: str, *, descending: bool) -> Optional[str]:
+    """A rank's first-key direction in its name: left out for an ``ntile`` / ``percent_rank`` ``asc``."""
+    return _direction_word(descending) if spells_direction(op=op, descending=descending) else None
 
 
 def _order_item_parts(value: NameNode, *, descending: bool, nulls_first: bool) -> List[str | NameNode]:
@@ -755,14 +810,14 @@ def name_of_key(key: ValueKey) -> str:
 
 #: An aggregation's declared parameter names, when its definition is known (``None``: unknown).
 #: Called with the aggregation and its source's written route.
-AggParams = Callable[[str, Tuple[str, ...]], Optional[Sequence[str]]]
+AggParams = Callable[[str, KeyPath], Optional[Sequence[str]]]
 
 
-def _no_custom_params(_agg: str, _route: Tuple[str, ...]) -> Optional[Sequence[str]]:
+def _no_custom_params(_agg: str, _route: KeyPath) -> Optional[Sequence[str]]:
     return None
 
 
-def _source_route(source: object) -> Tuple[str, ...]:
+def _source_route(source: object) -> KeyPath:
     """The written route of ``source``'s first reference (``()``: bare or none)."""
     if isinstance(source, DottedRef):
         return tuple(source.parts[:-1])
@@ -789,7 +844,7 @@ def _param_tree(value: object, *, agg_params: AggParams) -> NameNode:
 
 
 def _agg_parameters(
-    agg: str, *, route: Tuple[str, ...], agg_params: AggParams,
+    agg: str, *, route: KeyPath, agg_params: AggParams,
 ) -> Tuple[Optional[List[str]], List[str]]:
     """``agg``'s keyword names (``None``: any) and its positional parameter names."""
     if agg in BUILTIN_AGGREGATIONS:
@@ -844,11 +899,13 @@ def _parsed_aggregate(call: AggCall, *, agg_params: AggParams) -> NameAggregate:
 
 
 def _parsed_transform(call: TransformCall, *, agg_params: AggParams) -> NameTransform:
+    op = call.op.lower()
+    sort = _written_sort_keys(call)
     positionals: List[NameNode] = []
     named: List[Tuple[str, NameNode]] = []
     partition: Tuple[NameNode, ...] = ()
     direction: Optional[str] = None
-    items = [*call.args, *(NamedArg(name=k, value=v) for k, v in call.kwargs)]
+    items = [*((call.input,) if sort is not None else ()), *call.args, *(NamedArg(name=k, value=v) for k, v in call.kwargs)]
     for item in items:
         keyword = item.name.lower() if isinstance(item, NamedArg) else None
         if not isinstance(item, NamedArg):
@@ -856,11 +913,27 @@ def _parsed_transform(call: TransformCall, *, agg_params: AggParams) -> NameTran
         elif keyword == "partition_by":
             partition = _value_list(item.value, agg_params=agg_params)
         elif keyword == "direction" and isinstance(item.value, SyntaxLiteral):
-            direction = normalize_direction(item.value.value) or _literal_text(item.value)
-        else:
+            normalized = normalize_direction(item.value.value)
+            direction = _literal_text(item.value) if normalized is None else _spelled_direction(
+                op, descending=normalized == "desc")
+        elif keyword != "order_by" or sort is None:
             named.append((item.name, _param_tree(item.value, agg_params=agg_params)))
-    return NameTransform(op=call.op.lower(), input=parsed_tree(call.input, agg_params=agg_params),
-                         positionals=tuple(positionals), named=tuple(named), partition=partition, direction=direction)
+    if sort is None:
+        return NameTransform(op=op, input=parsed_tree(call.input, agg_params=agg_params), positionals=tuple(positionals),
+                             named=tuple(named), partition=partition, direction=direction)
+    direction = _spelled_direction(op, descending=sort.descending[0])
+    later = tuple((parsed_tree(v, agg_params=agg_params), _direction_word(d))
+                  for v, d in zip(sort.values[1:], sort.descending[1:], strict=True))
+    return NameTransform(op=op, input=parsed_tree(sort.values[0], agg_params=agg_params), positionals=tuple(positionals),
+                         named=tuple(named), partition=partition, direction=direction, later=later)
+
+
+def _written_sort_keys(call: TransformCall) -> Optional[RankSortKeys]:
+    """A rank-family call's written ``order_by=`` sort keys; ``None`` for any other call, or a malformed one."""
+    items = order_by_items(call)
+    if not items or not all(is_sort_item(i) for i in items):
+        return None
+    return RankSortKeys(values=tuple(i.source for i in items), descending=tuple(i.agg.lower() == "desc" for i in items))
 
 
 def _joined_expression(op: str, operands: Iterable[NameNode]) -> NameExpression:
@@ -948,9 +1021,9 @@ def name_of_parsed(parsed: object, *, agg_params: AggParams = _no_custom_params)
     return name_of(parsed_tree(parsed, agg_params=agg_params))
 
 
-def _route_owner(route: Sequence[str], datasets_by_name: Dict[str, SlayerDataset]) -> Optional[SlayerDataset]:
+def _route_owner(route: Sequence[PathToken], datasets_by_name: Dict[str, SlayerDataset]) -> Optional[SlayerDataset]:
     """The dataset ``route`` (an anchor, then relationships) reaches; ``None`` when it does not resolve."""
-    root = datasets_by_name.get(route[0]) if route else None
+    root = datasets_by_name.get(route[0]) if route and isinstance(route[0], str) else None
     if root is None:
         return None
     try:
@@ -966,7 +1039,7 @@ def dataset_agg_params(datasets: Iterable[SlayerDataset], *, prefix: Sequence[st
     owners = list(datasets)
     by_name = {d.name: d for d in reversed(owners)}
 
-    def params(agg: str, route: Tuple[str, ...]) -> Optional[Sequence[str]]:
+    def params(agg: str, route: KeyPath) -> Optional[Sequence[str]]:
         owner = _route_owner((*prefix, *route), by_name)
         for candidate in [owner] if owner is not None else owners:
             definition = aggregation_definition(owner=candidate, agg=agg)
@@ -1007,12 +1080,13 @@ def with_partition_aliases(parsed: object, aliases: Mapping[str, object]) -> obj
 
 def name_of_text(text: str) -> str:
     """The composed name of a formula read only as text (a template whose variables the parser cannot keep)."""
-    return _guarded(_sanitised(text.lower()).strip("_"))
+    return _guarded(_sanitised(text.lower()).strip("_"), node=NameLiteral(text=text))
 
 
 def derived_key(*, prefix: Sequence[str], name: str) -> str:
-    """An unnamed entry's result key: its references' common anchored prefix, then its folded name."""
-    return ".".join((*prefix, fold_name(name)))
+    """An unnamed entry's result key: its references' common anchored prefix, then its folded name, each spelled as a
+    reference segment."""
+    return qualified_reference(*prefix, fold_name(name))
 
 
 # The four alias-derivation profiles, named so impossible combinations can't be built.
@@ -1030,7 +1104,7 @@ AggAliasProfile = Literal[
 _PROFILES_WITHOUT_RELATION = ("cte_schema", "declared_name", "stage_expression")
 
 
-def _strip_anchor(key: ValueKey, anchor: Tuple[str, ...]) -> ValueKey:
+def _strip_anchor(key: ValueKey, anchor: KeyPath) -> ValueKey:
     """``key`` with ``anchor`` removed from its row-level field paths; attached constituents untouched."""
     if isinstance(key, (AggregateKey, TransformKey)):
         return key
@@ -1078,7 +1152,7 @@ def canonical_aggregate_alias(
     # A source's anchor carries its relationship path, so ``count(customers.*)`` keeps the hop.
     path: Tuple[str, ...] = tuple(display_token(t) for t in anchor)
     if profile == "stage_expression":
-        return ".".join((*path, canonical))
+        return qualified_reference(*path, canonical)
     assert source_relation is not None  # guaranteed by the validation above
     return result_key(source_relation=source_relation, path=path, leaf=canonical)
 

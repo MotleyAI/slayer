@@ -1,7 +1,8 @@
 """Pure, DB-free cardinality-inference helpers."""
 
 from slayer.core.enums import DataType, RelationshipCardinality
-from slayer.core.models import DatasetField, is_key_set_unique
+from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset, is_key_set_unique
+from slayer.core.relationship_walker import provably_to_one
 from slayer.engine.cardinality.inference import (
     classify_cardinality,
     declares_solo_unique,
@@ -131,30 +132,38 @@ def test_structural_target_not_verified_returns_none() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _c(name: str, *, pk: bool = False, unique: bool = False) -> DatasetField:
-    return DatasetField(name=name, datatype=DataType.INTEGER, primary_key=pk, unique=unique)
+def _c(name: str) -> DatasetField:
+    return DatasetField(name=name, datatype=DataType.INTEGER)
+
+
+def _items(*names: str, primary_key: list[str], unique_keys: list[list[str]] | None = None) -> SlayerDataset:
+    return SlayerDataset(name="items", data_source="ds", source="items", fields=[_c(n) for n in names],
+                         primary_key=primary_key, unique_keys=unique_keys or [])
 
 
 def test_solo_pk_column_declares_uniqueness() -> None:
-    cols = [_c("id", pk=True), _c("amount")]
-    assert declares_solo_unique(fields=cols, field=cols[0]) is True
+    dataset = _items("id", "amount", primary_key=["id"])
+    assert declares_solo_unique(dataset=dataset, field=dataset.fields[0]) is True
+
+
+def _unique_by_keys(dataset: SlayerDataset, field: str) -> bool:
+    """Does an undeclared-cardinality hop onto ``field`` alone reach one row of ``dataset``?"""
+    return provably_to_one(edge=DatasetRelationship(to=dataset.name, from_columns=["k"], to_columns=[field]),
+                           target_dataset=dataset)
 
 
 def test_composite_pk_member_does_not_declare_uniqueness() -> None:
-    # PK (id, sku): every member is stamped primary_key, but neither is unique
-    # alone — the same subset rule is_key_set_unique applies.
-    cols = [_c("id", pk=True), _c("sku", pk=True), _c("cost")]
-    assert declares_solo_unique(fields=cols, field=cols[0]) is False
-    assert declares_solo_unique(fields=cols, field=cols[1]) is False
+    # PK (id, sku): neither member is unique alone.
+    dataset = _items("id", "sku", "cost", primary_key=["id", "sku"])
+    assert _unique_by_keys(dataset, "id") is False
+    assert _unique_by_keys(dataset, "sku") is False
 
 
-def test_explicit_unique_flag_declares_uniqueness_even_with_composite_pk() -> None:
-    # `unique` is single-field by definition, so it stands on its own
-    # regardless of how many PK fields the dataset has.
-    cols = [_c("id", pk=True), _c("sku", pk=True), _c("email", unique=True)]
-    assert declares_solo_unique(fields=cols, field=cols[2]) is True
+def test_one_field_unique_key_declares_uniqueness_even_with_composite_pk() -> None:
+    dataset = _items("id", "sku", "email", primary_key=["id", "sku"], unique_keys=[["email"]])
+    assert _unique_by_keys(dataset, "email") is True
 
 
 def test_plain_column_declares_nothing() -> None:
-    cols = [_c("id", pk=True), _c("amount")]
-    assert declares_solo_unique(fields=cols, field=cols[1]) is False
+    dataset = _items("id", "amount", primary_key=["id"])
+    assert declares_solo_unique(dataset=dataset, field=dataset.fields[1]) is False

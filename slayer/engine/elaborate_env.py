@@ -64,6 +64,7 @@ from slayer.core.errors import (
 from slayer.core.granularity import CustomGranularity, Granularity, nests_into, unknown_granularity_message
 from slayer.core.window_duration import parse_window_duration
 from slayer.core.keys import (
+    Hop,
     Phase,
     filters_rows,
     is_row_leaf,
@@ -126,6 +127,7 @@ from slayer.core.keys import (
     unit_word,
     value_type,
     source_anchor_path,
+    operands_grain,
     transform_operand_grain,
     walk_value_keys,
     list_set_key,
@@ -160,6 +162,7 @@ from slayer.ir.terms import (
     StoredDataset,
     Transform,
 )
+
 
 def home_dataset(*, dataset: Optional[SlayerDataset]) -> Optional[DatasetT]:
     """The query's root dataset."""
@@ -331,7 +334,8 @@ def row_refs_off_grain(cj: ValueKey, dim_keys: frozenset) -> List[ValueKey]:
             blockers.append(k)
             return
         if isinstance(k, TransformKey):
-            _walk(k.input)  # partition/time keys are transform machinery, not refs
+            for o in k.operands:  # partition/time keys are transform machinery, not refs
+                _walk(o)
             return
         if is_transform(k):
             return  # its keys and operands are judged against its operand grain
@@ -957,7 +961,7 @@ def check_computed_dimension(*, name, bound, distinct_dimension_values, location
     transforms = [k for k in all_keys if isinstance(k, TransformKey)]
     for tk in transforms:
         inner_aggs = [
-            k for k in walk_value_keys(tk.input) if isinstance(k, AggregateKey)
+            k for o in tk.operands for k in walk_value_keys(o) if isinstance(k, AggregateKey)
         ]
         # Two permanent type rules (closure-axiom typed residue), not deferrals.
         if not inner_aggs:
@@ -1128,7 +1132,10 @@ def _unrelated_read_remedy(field: ValueKey, *, ref: str, population: SlayerDatas
     aggregate = f"Aggregate it, e.g. max({ref})."
     if not isinstance(field, (FieldKey, FieldSqlKey)):
         return aggregate
-    flat = peek_dataset_field(dataset=population, name="__".join((*field_path(field), field_leaf(field))))
+    path = field_path(field)
+    if any(isinstance(t, Hop) for t in path):
+        return aggregate
+    flat = peek_dataset_field(dataset=population, name="__".join((*map(display_token, path), field_leaf(field))))
     if flat is None:
         return aggregate
     return f"Read the population's field {flat.name!r}, or aggregate it, e.g. max({ref})."
@@ -1253,8 +1260,16 @@ def check_time_dimension_field(
     is_expression: bool = False,
     zone: Optional[str] = None,
     bucketed_zones: Sequence[Tuple[str, str]] = (),
+    time_role: bool = False,
 ) -> None:
     """A time dimension must be temporal (DATE / TIMESTAMP); every bucketed leaf — stage, query-backed cache, or hand-set ``DatasetField.granularity`` — re-buckets only to the same or a nesting-coarser granularity (closure Axiom 9). One message for all three origins."""
+    if field_type not in TEMPORAL_DATATYPES and time_role and not is_expression:
+        raise TimeDimensionFieldError(
+            summary=f"Field {name!r} has the time role (dimension.is_time) but no calendar type ({field_type}); a time "
+            f"dimension needs a Date or DateTime field.",
+            location=f"time dimension {name!r}",
+            suggestion=f"Define a Date field over {name!r} (e.g. an expression building the date) and bucket that.",
+        )
     if field_type not in TEMPORAL_DATATYPES:
         kind = "expression" if is_expression else "field"
         raise TimeDimensionFieldError(
@@ -1623,7 +1638,7 @@ def _binding_variables(variables: DateVariables, *, key: TimePointCmpKey, field:
     quoted = [False] * len(field)
     wanted = (normal_op(key.op), key.point.strip(), key.literal_on_left)
     names = {n for (parts, *rest), bound in variables.items() if tuple(rest) == wanted
-             and match_path(parts=field, declared=[".".join(parts)], quoted=quoted) is not None for n in bound}
+             and match_path(parts=field, declared=[parts], quoted=quoted) is not None for n in bound}
     return tuple(sorted(names))
 
 
@@ -2067,7 +2082,8 @@ _WRITTEN_OPS: Mapping[str, str] = MappingProxyType({"==": "=", "!=": "<>"})
 #: The aggregations a list-valued source takes.
 _LIST_SOURCE_AGGREGATIONS = frozenset({"count", "count_distinct"})
 _KIND_FAMILIES: Mapping[TypeKind, str] = MappingProxyType({
-    TypeKind.TEXT: "text", TypeKind.INT: "number", TypeKind.DOUBLE: "number", TypeKind.BOOLEAN: "boolean",
+    TypeKind.TEXT: "text", TypeKind.INT: "number", TypeKind.DECIMAL: "number", TypeKind.DOUBLE: "number",
+    TypeKind.BOOLEAN: "boolean",
     TypeKind.DATE: "time", TypeKind.TIMESTAMP: "time",
 })
 _TYPE_FAMILIES: Mapping[DataType, str] = MappingProxyType({
@@ -2107,7 +2123,7 @@ def _check_native_lists(key: ValueKey, *, typing: ListTyping) -> None:
         raise ListTypeError(
             summary=f"{construct} needs a database with native lists; {typing.database} has none.",
             suggestion="Run the query on a database with list fields (Postgres, DuckDB, BigQuery, Snowflake, "
-            "ClickHouse, Trino or Presto).",
+            "ClickHouse, Trino, Presto, Spark or Databricks).",
         )
 
 
@@ -2316,7 +2332,7 @@ def check_list_dimension(*, name: str, key: ValueKey, typing: ListTyping, will_g
             summary=f"Grouping by the list dimension {name!r} needs a database with native lists; "
             f"{typing.database} has none.",
             suggestion="Run the query on a database with list fields (Postgres, DuckDB, BigQuery, Snowflake, "
-            "ClickHouse, Trino or Presto).",
+            "ClickHouse, Trino, Presto, Spark or Databricks).",
         )
     _check_known_elements(key, typing=typing, reading="grouped on")
 
@@ -2355,13 +2371,14 @@ def canonical_list_dimension(key: ValueKey, *, typing: ListTyping, will_group_by
 
 
 def _numbers_as_doubles(left: ValueKey, right: ValueKey, *, typing: ListTyping) -> Tuple[ValueKey, ValueKey]:
-    """An INT list compared with a DOUBLE list is read as a DOUBLE list."""
+    """An INT or DECIMAL list compared with a DOUBLE list is read as a DOUBLE list."""
     types = typing.element(left), typing.element(right)
-    if {kind_of(t) for t in types} != {TypeKind.INT, TypeKind.DOUBLE}:
+    kinds = {kind_of(t) for t in types}
+    if len(kinds) != 2 or TypeKind.DOUBLE not in kinds or not kinds <= {TypeKind.INT, TypeKind.DECIMAL, TypeKind.DOUBLE}:
         return left, right
     widened = [
         CastKey(source=k, type_text="DOUBLE[]", data_type=DataType.ARRAY, element_type=DataType.FLOAT)
-        if t is DataType.INTEGER else k
+        if kind_of(t) is not TypeKind.DOUBLE else k
         for k, t in zip((left, right), types)
     ]
     return widened[0], widened[1]
@@ -2423,7 +2440,7 @@ def _time_search_children(key: ValueKey) -> List[ValueKey]:
                 v, (AggregateKey, TransformKey, WindowKey, ArithmeticKey, ScalarCallKey, CastKey))],
         ]
     if isinstance(key, TransformKey):
-        return [key.input]
+        return list(key.operands)
     if isinstance(key, WindowKey):
         return list(key.children())
     if isinstance(key, ArithmeticKey):
@@ -2494,7 +2511,8 @@ def _first_row_leaf(key: ValueKey, *, exempt: frozenset) -> Optional[ValueKey]:
     """First row-level leaf of ``key`` (a transform: of its input) not in
     ``exempt``, or None. Aggregates and nested transforms are opaque."""
     if isinstance(key, TransformKey):
-        return _first_opaque_row_leaf(key.input, exempt=exempt)
+        return next((leaf for o in key.operands if (leaf := _first_opaque_row_leaf(o, exempt=exempt)) is not None),
+                    None)
     return _first_opaque_row_leaf(key, exempt=exempt)
 
 
@@ -2601,9 +2619,7 @@ def check_transform_partition_keys_in_operand_grain(
         for k in walk_value_keys(root):
             if not (isinstance(k, TransformKey) and k.op in RANK_FAMILY_TRANSFORMS):
                 continue
-            operand = transform_operand_grain(
-                k.input, query_grain=query_grain, active_bucket=active_bucket,
-            )
+            operand = operands_grain(k.operands, query_grain=query_grain, active_bucket=active_bucket)
             for pk in k.partition_keys:
                 if witness(pk, operand) is None:
                     continue
@@ -2645,7 +2661,7 @@ def _check_window_operands(k: WindowKey, *, grain: Grain, root: Optional[str], w
 def _window_operand_display(c: ValueKey, *, root: Optional[str]) -> str:
     """``c`` spelled from its anchor, else qualified by the query root."""
     if isinstance(c, (FieldKey, FieldSqlKey)) and c.anchor is not None:
-        return ".".join((*c.anchor, field_leaf(c)))
+        return ".".join((*map(display_token, c.anchor), field_leaf(c)))
     if root is not None and isinstance(c, (FieldKey, FieldSqlKey)) and not c.path:
         return f"{root}.{dotted_key_display(c)}"
     return dotted_key_display(c)

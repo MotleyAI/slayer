@@ -33,14 +33,14 @@ REL: dict[str, Any] = {"to": "customers", "from_columns": ["customer_id"], "to_c
 def composite_pair() -> tuple[SlayerDataset, SlayerDataset]:
     """``lines`` → ``parts`` on the composite key ``(a, b) = (x, y)``."""
     parts = SlayerDataset.model_validate({
-        "name": "parts", "sql_table": "parts", "data_source": "ds",
-        "fields": [{"name": "x", "datatype": "Integer", "primary_key": True},
-                   {"name": "y", "datatype": "Integer", "primary_key": True},
-                   {"name": "label", "datatype": "String"}]})
+        "name": "parts", "source": "parts", "data_source": "ds",
+        "fields": [{"name": "x", "datatype": "Integer"},
+                   {"name": "y", "datatype": "Integer"},
+                   {"name": "label", "datatype": "String"}], "primary_key": ['x', 'y']})
     lines = SlayerDataset.model_validate({
-        "name": "lines", "sql_table": "lines", "data_source": "ds",
-        "fields": [{"name": "id", "datatype": "Integer", "primary_key": True},
-                   {"name": "a", "datatype": "Integer"}, {"name": "b", "datatype": "Integer"}],
+        "name": "lines", "source": "lines", "data_source": "ds",
+        "fields": [{"name": "id", "datatype": "Integer"},
+                   {"name": "a", "datatype": "Integer"}, {"name": "b", "datatype": "Integer"}], "primary_key": ['id'],
         "relationships": [{"to": "parts", "from_columns": ["a", "b"], "to_columns": ["x", "y"]}]})
     return lines, parts
 

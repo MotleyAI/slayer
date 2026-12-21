@@ -67,7 +67,7 @@ from slayer.core.models import (
 from slayer.core.query import QueryDimension, QueryMetric, SlayerQuery, TimeDimension
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.ir.source_bundle import ResolvedSourceBundle
-from slayer.sql.dialects import get_dialect
+from slayer.sql.dialects import dialect_for_ds_type, get_dialect
 from slayer.sql.generator import SQLGenerator
 from slayer.sql.naming import AliasAllocator
 from slayer.sql.render.aggregates import (
@@ -89,6 +89,7 @@ from slayer.sql.render.value_expr import (
 from slayer.sql.scope import ScopeFrame
 from slayer.storage.yaml_storage import YAMLStorage
 from slayer.storage.sqlite_conn import transaction
+from tests._ossie_gate import TIER1_DIALECTS, sqlglot_name
 
 
 # ===========================================================================
@@ -98,38 +99,38 @@ from slayer.storage.sqlite_conn import transaction
 
 def _regions() -> SlayerDataset:
     return SlayerDataset(
-        name="regions", sql_table="regions", data_source="test",
+        name="regions", source="regions", data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="name", expression="name", datatype=DataType.STRING),
             DatasetField(name="population", expression="population", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
 def _customers() -> SlayerDataset:
     return SlayerDataset(
-        name="customers", sql_table="customers", data_source="test",
+        name="customers", source="customers", data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="region_id", expression="region_id", datatype=DataType.FLOAT),
             DatasetField(name="balance", expression="balance", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
     )
 
 
 def _orders() -> SlayerDataset:
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source="test",
+        name="orders", source="orders", data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             DatasetField(name="label", expression="label", datatype=DataType.STRING),
             DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
             DatasetField(name="net", expression="amount - 1", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
     )
 
@@ -1035,18 +1036,18 @@ async def _e2e_engine(*, base_dir: str, dialect: str = "sqlite") -> SlayerQueryE
     await storage.save_dataset(
         SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="prod",
             # first/last needs a resolvable ranking time field.
             default_time_dimension="created_at",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="status", datatype=DataType.STRING),
                 DatasetField(name="amount", datatype=DataType.FLOAT),
                 DatasetField(name="disc", datatype=DataType.FLOAT),
                 DatasetField(name="qty", datatype=DataType.FLOAT),
                 DatasetField(name="created_at", datatype=DataType.DATETIME),
-            ],
+            ], primary_key=['id'],
             # Exercises the expression-template dispatch mechanism through the
             # registry — a CUSTOM aggregation, not a builtin.
             aggregations=[
@@ -1209,19 +1210,19 @@ class TestOuterWrapperAndShiftedCteFamilies:
         )
         await storage.save_dataset(
             SlayerDataset(
-                name="regions", sql_table="regions", data_source="prod",
+                name="regions", source="regions", data_source="prod",
                 fields=[
-                    DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                    DatasetField(name="id", datatype=DataType.INTEGER),
                     DatasetField(name="tier", datatype=DataType.STRING),
-                ],
+                ], primary_key=['id'],
             )
         )
         await storage.save_dataset(
             SlayerDataset(
-                name="orders", sql_table="orders", data_source="prod",
+                name="orders", source="orders", data_source="prod",
                 default_time_dimension="created_at",
                 fields=[
-                    DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                    DatasetField(name="id", datatype=DataType.INTEGER),
                     DatasetField(name="region_id", datatype=DataType.INTEGER),
                     DatasetField(name="status", datatype=DataType.STRING),
                     DatasetField(name="amount", datatype=DataType.FLOAT),
@@ -1234,7 +1235,7 @@ class TestOuterWrapperAndShiftedCteFamilies:
                         datatype=DataType.FLOAT,
                         filter="regions.tier = 'gold'",
                     ),
-                ],
+                ], primary_key=['id'],
                 relationships=[
                     DatasetRelationship(
                         to="regions",
@@ -1841,11 +1842,7 @@ class TestNewlyAdmittedScalars:
             render_scalar_call(name=name, args=args, dialect=dialect)
 
     @pytest.mark.parametrize("name", NEW)
-    @pytest.mark.parametrize(
-        "dialect",
-        ["sqlite", "postgres", "duckdb", "mysql", "clickhouse",
-         "tsql", "bigquery", "snowflake"],
-    )
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     def test_every_tier1_dialect_emits_and_keeps_every_argument(
         self, name, dialect,
     ) -> None:
@@ -1854,8 +1851,8 @@ class TestNewlyAdmittedScalars:
         argc = 2 if name == "substring" else 1
         args = [exp.column(f"c{i}") for i in range(argc)]
         out = render_scalar_call(
-            name=name, args=args, dialect=get_dialect(dialect),
-        ).sql(dialect=dialect)
+            name=name, args=args, dialect=dialect_for_ds_type(dialect),
+        ).sql(dialect=sqlglot_name(dialect))
         for i in range(argc):
             assert f"c{i}" in out, f"{name} dropped c{i} on {dialect}: {out}"
 

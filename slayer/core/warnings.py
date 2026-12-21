@@ -366,17 +366,16 @@ class UnloadableDocumentWarning(SlayerWarning):
 
 
 class IgnoredStoredEntityWarning(SlayerWarning):
-    """A stored entity loads inert: ``entity_kind`` ``name`` of ``data_source`` is kept as written but not read."""
+    """A stored dataset document ``name`` of ``data_source`` is kept as written but not read."""
 
     kind: Literal["ignored_stored_entity"] = "ignored_stored_entity"
-    entity_kind: Literal["dataset_document", "dataset", "field", "metric", "relationship"]
+    entity_kind: Literal["dataset_document"] = "dataset_document"
     data_source: str
     name: str
     reason: str
 
     def human_message(self) -> str:
-        what = "dataset document" if self.entity_kind == "dataset_document" else self.entity_kind
-        return _single_line(f"stored {what} {self.name!r} of datasource {self.data_source!r} is ignored: "
+        return _single_line(f"stored dataset document {self.name!r} of datasource {self.data_source!r} is ignored: "
                             f"{self.reason}")
 
 
@@ -388,9 +387,15 @@ class StoredUpgradeNeededWarning(SlayerWarning):
     document_kind: Literal["dataset", "semantic_model", "ontology", "memory", "datasource"]
     data_source: Optional[str] = None
     name: str
+    #: The version dropping this upgrade path, for a pre-2.0 form.
+    removal: Optional[str] = None
 
     def human_message(self) -> str:
         document = f"{self.data_source}.{self.name}" if self.data_source is not None else self.name
+        if self.removal is not None:
+            return (f"stored {self.document_kind.replace('_', ' ')} {document!r} is in a pre-2.0 format, upgraded in "
+                    f"memory on every load; this upgrade path is deprecated and removed in SLayer {self.removal}: "
+                    f"run `slayer storage upgrade` to store it in the current format")
         return (f"stored {self.document_kind.replace('_', ' ')} {document!r} is in an older format, upgraded in memory "
                 f"on every load; "
                 f"run `slayer storage upgrade` to store it in the current format")
@@ -525,6 +530,17 @@ class DeprecatedInputWarning(SlayerWarning):
         return f"{self.old} is deprecated and will be removed in SLayer {self.removal}; use {self.new} instead"
 
 
+class IgnoredArgumentWarning(SlayerWarning):
+    """A call's ``argument`` that does not apply to it, ignored; ``reason`` says why."""
+
+    kind: Literal["ignored_argument"] = "ignored_argument"
+    argument: str
+    reason: str
+
+    def human_message(self) -> str:
+        return f"the argument {self.argument!r} was ignored: {self.reason}"
+
+
 class NameCollisionWarning(SlayerWarning):
     """Stored dataset ``dataset`` holds ``names`` in one ``namespace``, differing only in case; each resolves only when
     spelled exactly (or double-quoted)."""
@@ -585,6 +601,19 @@ class BuiltinAggregationCaseWarning(SlayerWarning):
         return (f"dataset {self.dataset!r}: the aggregation {self.aggregation!r} differs from the built-in "
                 f"{self.builtin!r} only in case, so every surface runs the built-in {self.builtin!r} under that name, "
                 f"never this definition; rename it to use it")
+
+
+class RestatedKeyWarning(SlayerWarning):
+    """Dataset ``dataset``'s unique key ``key`` names the same fields as its key ``restates``; both are kept."""
+
+    kind: Literal["restated_key"] = "restated_key"
+    dataset: str
+    key: List[str]
+    restates: List[str]
+
+    def human_message(self) -> str:
+        return (f"dataset {self.dataset!r}: the unique key ({', '.join(self.key)}) names the same fields as its key "
+                f"({', '.join(self.restates)}); drop one")
 
 
 class SpineRelationshipDroppedWarning(SlayerWarning):
@@ -781,9 +810,11 @@ AnySlayerWarning = Annotated[
         WholeListWarning,
         DeprecatedInputWarning,
         DeprecatedSpellingWarning,
+        IgnoredArgumentWarning,
         NameCollisionWarning,
         GraphQLNameWarning,
         BuiltinAggregationCaseWarning,
+        RestatedKeyWarning,
         SpineRelationshipDroppedWarning,
         UnknownStoredKeyWarning,
         DateOnlyMidnightWarning,
@@ -1002,6 +1033,17 @@ class SlayerGraphQLNameWarning(UserWarning):
     """Carrier ``UserWarning`` for a ``GraphQLNameWarning`` payload — one wording on both channels."""
 
     def __init__(self, payload: GraphQLNameWarning) -> None:
+        super().__init__(payload)
+        self.payload = payload
+
+    def __str__(self) -> str:
+        return self.payload.human_message()
+
+
+class SlayerRestatedKeyWarning(UserWarning):
+    """Carrier ``UserWarning`` for a ``RestatedKeyWarning`` payload — one wording on both channels."""
+
+    def __init__(self, payload: RestatedKeyWarning) -> None:
         super().__init__(payload)
         self.payload = payload
 

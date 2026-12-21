@@ -25,10 +25,13 @@ from slayer.core.errors import (
     UnknownReferenceError,
 )
 from slayer.core.format import NumberFormat
-from slayer.core.names import match_name, match_path
+from slayer.core.names import match_name, match_path, qualified_reference
 from slayer.core.time_spine import TIME_SPINE_FIELD, TIME_SPINE_DATASET, is_spine, is_spine_query
 from slayer.core.relationship_walker import follow, reaches_spine, resolve_hop, resolved_terminal, walk_terminal
 from slayer.core.keys import (
+    PathToken,
+    display_token,
+    KeyPath,
     anchor_token,
     token_anchor,
     AggregateKey,
@@ -154,6 +157,7 @@ from slayer.engine.key_metadata import (
     value_field,
 )
 from slayer.core.syntax import (
+    name_segments,
     AggCall,
     Filtered,
     Cmp,
@@ -247,7 +251,7 @@ def _expr_has_metric_ref(
         return _binds_to_aggregate(node, scope=scope, bundle=bundle)
     # A dotted leaf resolving to a saved metric on the terminal dataset is a metric ref too.
     if isinstance(node, DottedRef) and _resolve_saved_metric_ref(
-        scope=scope, bundle=bundle, expression=".".join(node.parts),
+        scope=scope, bundle=bundle, expression=qualified_reference(*node.parts),
     ) is not None:
         return _binds_to_aggregate(node, scope=scope, bundle=bundle)
     return any(
@@ -483,11 +487,13 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
         bf = _bind_inner_restriction(restriction, scope=scope, bundle=bundle)
         if not any(existing.value_key == bf.value_key for existing in bound_filters):
             bound_filters.append(bf)
-            bound_filter_texts.append(".".join(restriction.parts) + " is not null")
+            bound_filter_texts.append(qualified_reference(*restriction.parts) + " is not null")
 
     order_specs = []
     _td_buckets = [(td, dm.bound) for td, dm in zip(query.time_dimensions or [], _td_alias_dms)]
     written_population = _written_population(query, scope=scope)
+    query_aliases = frozenset(e.alias for e in [*(query.dimensions or []), *(query.time_dimensions or []),
+                                                *(query.metrics or [])] if e.alias)
     host = scope.population
     members = [] if host is None else [*(f.name for f in host.fields), *(m.name for m in host.metrics or [] if m.name)]
     for i, o in enumerate(query.order or []):
@@ -526,7 +532,8 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
                 order_specs.append(OrderSpec(bound=matching_td, direction=o.direction, nulls=o.nulls or "default"))
                 continue
             entry_read = _result_key_read(order_ref, declared_metrics=declared_metrics, column_reads=column_reads,
-                                          roots=(query.population_name, written_population), members=members)
+                                          roots=(query.population_name, written_population), members=members,
+                                          aliases=query_aliases)
             if entry_read is not None:
                 order_specs.append(OrderSpec(bound=entry_read, direction=o.direction, nulls=o.nulls or "default"))
                 continue
@@ -905,7 +912,7 @@ def _row_default_key_resolver(
     if host is None:
         return lambda _agg: None
 
-    def determined(key: ValueKey, *, path: Tuple[str, ...], home: SlayerDataset) -> bool:
+    def determined(key: ValueKey, *, path: KeyPath, home: SlayerDataset) -> bool:
         try:
             return grain_member_attributable(
                 key=key, target_path=path, root_dataset=home, datasets_by_name=bundle.datasets_by_name, bundle=bundle,
@@ -1038,9 +1045,10 @@ def _follow_homed(key: ValueKey, *, homed: Dict[ValueKey, ValueKey]) -> ValueKey
 
 
 def _format_for_dimension(*, scope: DatasetScope, full_name: str) -> Optional[NumberFormat]:
-    if scope.population is None or "." in full_name:
+    *path, leaf = name_segments(full_name)
+    if scope.population is None or path:
         return None
-    col = scope.population.get_field(full_name)
+    col = scope.population.get_field(leaf)
     return col.format if col is not None else None
 
 
@@ -1202,7 +1210,7 @@ def _retyped_after_coercion(
 def _joined_field_type(
     *, source_dataset: SlayerDataset, full_name: str, bundle: ResolvedSourceBundle,
 ) -> Optional[DataType]:
-    *hops, leaf = drop_root_qualifier(full_name.split("."), source_dataset.spelling, quoted=())
+    *hops, leaf = drop_root_qualifier(name_segments(full_name), source_dataset.spelling, quoted=())
     current = resolved_terminal(
         root=source_dataset, path=tuple(hops),
         datasets_by_name=bundle.datasets_by_name,
@@ -1221,11 +1229,12 @@ def _type_for_dimension(
 ) -> Optional[DataType]:
     if scope.population is None:
         return None
-    if "." in full_name:
+    *path, leaf = name_segments(full_name)
+    if path:
         return _joined_field_type(
             source_dataset=scope.population, full_name=full_name, bundle=bundle,
         )
-    col = scope.population.get_field(full_name)
+    col = scope.population.get_field(leaf)
     return col.datatype if col is not None else None
 
 
@@ -1235,17 +1244,19 @@ def _result_key_read(
     column_reads: Dict[ValueKey, ValueKey],
     roots: Tuple[Optional[str], ...],
     members: Sequence[str],
+    aliases: FrozenSet[str],
 ) -> Optional[BoundExpr]:
     """The column an order key spelling an entry's result key, or its flattened column name, sorts by; ``None`` when
     it spells none, or several entries' (queries/references › A bare name is a metric). A column name qualified by
-    the population is a member of the population first."""
+    the population is a member of the population first; an alias is one name."""
     if ref is None:
         return None
-    spellings: Dict[str, List[DeclaredMetric]] = {}
+    spellings: Dict[Tuple[str, ...], List[DeclaredMetric]] = {}
     for dm in declared_metrics:
         qualified = not _is_member(dm.declared_name, members=members)
-        flat = [dm.declared_name, *(f"{root}.{dm.declared_name}" for root in roots if root and qualified)]
-        for spelling in dict.fromkeys(s for s in (dm.public_name, *flat) if s):
+        flat = [(dm.declared_name,), *((root, dm.declared_name) for root in roots if root and qualified)]
+        public = [_public_spelling(dm.public_name, aliases=aliases)] if dm.public_name else []
+        for spelling in dict.fromkeys(s for s in (*public, *flat) if all(s)):
             spellings.setdefault(spelling, []).append(dm)
     try:
         hit = match_path(parts=ref.parts, declared=spellings, quoted=ref.quoted or [False] * len(ref.parts))
@@ -1256,6 +1267,11 @@ def _result_key_read(
     return _column_read(entries[0], column_reads) if len(reads) == 1 else None
 
 
+def _public_spelling(public_name: str, *, aliases: FrozenSet[str]) -> Tuple[str, ...]:
+    """The segments an order key spells ``public_name`` with: an alias is one name, a result key a reference."""
+    return (public_name,) if public_name in aliases else name_segments(public_name)
+
+
 def _is_member(name: str, *, members: Sequence[str]) -> bool:
     try:
         return match_name(name=name, declared=members, quoted=False) is not None
@@ -1264,8 +1280,8 @@ def _is_member(name: str, *, members: Sequence[str]) -> bool:
 
 
 def _walk_dotted(
-    *, source_dataset: SlayerDataset, hops: List[str], bundle: ResolvedSourceBundle, via: Tuple[str, ...] = (),
-) -> Optional[Tuple[SlayerDataset, Tuple[str, ...]]]:
+    *, source_dataset: SlayerDataset, hops: Sequence[PathToken], bundle: ResolvedSourceBundle, via: KeyPath = (),
+) -> Optional[Tuple[SlayerDataset, KeyPath]]:
     """``(terminal_dataset, canonical hops)`` of ``hops`` from ``source_dataset`` after its canonical route ``via``
     (None on a missing/circular/ambiguous hop)."""
     try:
@@ -1304,7 +1320,7 @@ def _route_short_form_saved_metric(
     if walked is None:
         return None
     terminal, canonical = walked
-    return terminal, ".".join([*canonical, leaf])
+    return terminal, qualified_reference(*[*canonical, leaf])
 
 
 def _resolve_saved_metric_ref(
@@ -1331,7 +1347,7 @@ def _resolve_saved_metric_ref(
     parts = drop_root_qualifier(
         (node.name,) if isinstance(node, Ref) else node.parts, host.spelling, quoted=dotted_quoting(node),
     )
-    text = ".".join(parts)
+    text = qualified_reference(*parts)
     *hops, leaf = parts
     located = (
         _locate_dotted_saved_metric(
@@ -1380,10 +1396,10 @@ def _reader_spelling(
     try:
         reached = anchor_route(reader=host, anchor=anchor, datasets_by_name=bundle.datasets_by_name, rest=parts[1:])
     except UnresolvableDimensionRelationshipError:
-        return ".".join(parts)
+        return qualified_reference(*parts)
     via = tuple(reached.route)
     walked = _walk_dotted(source_dataset=host, hops=rest, bundle=bundle, via=via) if via or rest else (host, ())
-    return ".".join(parts) if walked is None else ".".join((*walked[1], leaf))
+    return qualified_reference(*parts) if walked is None else qualified_reference(*map(display_token, walked[1]), leaf)
 
 
 def _locate_dotted_saved_metric(
@@ -1402,7 +1418,7 @@ def _locate_dotted_saved_metric(
         )
     terminal, canonical = walked
     return terminal, (
-        text if canonical == tuple(hops) else ".".join((*canonical, leaf))
+        text if canonical == tuple(hops) else qualified_reference(*map(display_token, canonical), leaf)
     )
 
 
@@ -1705,11 +1721,13 @@ def _merged_metrics(bound: List[_BoundMetric]) -> List[DeclaredMetric]:
 
 
 def _entry_reads(entries: List[EntryNames]) -> List[List[int]]:
-    """Per entry, the other entries whose names its text reads (a dotted name possibly a field: read too)."""
+    """Per entry, the other entries whose names its text reads (a dotted name possibly a field: read too); a name
+    spelling a reference its own entry reads names that reference, not the entry."""
     spellings = [_reference_spellings(e.text) for e in entries]
+    names = [tuple(n for n in e.segments if n not in {parts for parts, _ in spellings[j]}) for j, e in enumerate(entries)]
     return [
-        [j for j, other in enumerate(entries) if j != i and other.names and any(
-            _reads_name(parts, quoted=quoted, names=other.names) for parts, quoted in spellings[i])]
+        [j for j in range(len(entries)) if j != i and names[j] and any(
+            _reads_name(parts, quoted=quoted, names=names[j]) for parts, quoted in spellings[i])]
         for i in range(len(entries))
     ]
 
@@ -1732,7 +1750,7 @@ def _reference_spellings(text: str) -> List[Tuple[Tuple[str, ...], Tuple[bool, .
     return [*spellings, *(s for arg in quoted_args for s in _reference_spellings(cast(str, arg.value)))]
 
 
-def _reads_name(parts: Tuple[str, ...], *, quoted: Tuple[bool, ...], names: Tuple[str, ...]) -> bool:
+def _reads_name(parts: Tuple[str, ...], *, quoted: Tuple[bool, ...], names: Tuple[Tuple[str, ...], ...]) -> bool:
     try:
         return match_path(parts=parts, declared=names, quoted=quoted) is not None
     except AmbiguousReferenceError:
@@ -1775,6 +1793,25 @@ def _entry_label(entry: EntryNames, *, query: SlayerQuery) -> str:
     return f"the {entry.kind} {entry.text!r}"
 
 
+def _bind_entry(
+    e: EntryNames, *, item: Any, query: SlayerQuery, scope: DatasetScope, bundle: ResolvedSourceBundle,
+    names: QueryNames, aliases: Mapping[str, ParsedExpr], dims: Dict[int, Any], tds: Dict[int, "_BoundTimeDimension"],
+    metrics: Dict[int, "_BoundMetric"],
+) -> ValueKey:
+    """Entry ``e`` (the query's input ``item``) bound into its kind's table; the value it reads."""
+    if e.kind == "dimension":
+        dims[e.index] = _declared_dimension(e.index, item, query=query, scope=scope, bundle=bundle, names=names,
+                                            aliases=aliases)
+        return dims[e.index][0].bound.value_key
+    if e.kind == "time_dimension":
+        tds[e.index] = _bound_time_dimension(e.index, item, query=query, scope=scope, bundle=bundle, names=names,
+                                             aliases=aliases)
+        return tds[e.index].bound.value_key
+    metrics[e.index] = _bound_metric(e.index, item, query=query, scope=scope, bundle=bundle, names=names,
+                                     aliases=aliases)
+    return metrics[e.index].declared.bound.value_key
+
+
 def _declared_metrics_from_query(
     *,
     query: SlayerQuery,
@@ -1792,34 +1829,27 @@ def _declared_metrics_from_query(
     tds: Dict[int, _BoundTimeDimension] = {}
     metrics: Dict[int, _BoundMetric] = {}
     declarations: Dict[int, Tuple[EntryNames, str, Any]] = {}
+    inputs: Dict[str, List[Any]] = {"dimension": list(query.dimensions or ()), "metric": list(query.metrics or ()),
+                                     "time_dimension": list(query.time_dimensions or ())}
     for k in _binding_order(entries, _entry_reads(entries)):
         e = entries[k]
         aliases = cast(Mapping[str, ParsedExpr], naming.get((e.kind, e.index), {}))
-        if e.kind == "dimension":
-            dims[e.index] = _declared_dimension(e.index, (query.dimensions or [])[e.index], query=query, scope=scope,
-                                                bundle=bundle, names=names, aliases=aliases)
-            value = dims[e.index][0].bound.value_key
-        elif e.kind == "time_dimension":
-            tds[e.index] = _bound_time_dimension(e.index, (query.time_dimensions or [])[e.index], query=query,
-                                                 scope=scope, bundle=bundle, names=names, aliases=aliases)
-            value = tds[e.index].bound.value_key
-        else:
-            metrics[e.index] = _bound_metric(e.index, (query.metrics or [])[e.index], query=query, scope=scope,
-                                             bundle=bundle, names=names, aliases=aliases)
-            value = metrics[e.index].declared.bound.value_key
+        value = _bind_entry(e, item=inputs[e.kind][e.index], query=query, scope=scope, bundle=bundle, names=names,
+                            aliases=aliases, dims=dims, tds=tds, metrics=metrics)
         label = _entry_label(e, query=query)
-        names = names.with_entry(e.names, entry=label, value=value)
+        names = names.with_entry(e.segments, entry=label, value=value)
         declarations[k] = (e, label, value)
     # Two distinct projected names can flatten to one downstream name; detect it before interning.
-    seen_flat: Dict[str, str] = {}
+    seen_flat: Dict[str, Tuple[str, str]] = {}
 
-    def guard(*, flat_name: str, origin: str) -> None:
+    def guard(*, flat_name: str, origin: str, written: Optional[str] = None) -> None:
         prior = seen_flat.get(flat_name)
-        check_stage_flatten_collision(flat_name=flat_name, collides=prior is not None and prior != origin)
-        seen_flat[flat_name] = origin
+        check_stage_flatten_collision(flat_name=flat_name, collides=prior is not None and prior[0] != origin,
+                                      entries=(prior[1], written or origin) if prior is not None else ())
+        seen_flat[flat_name] = (origin, written or origin)
 
     for i in sorted(dims):
-        guard(flat_name=dims[i][1], origin=dims[i][2])
+        guard(flat_name=dims[i][1], origin=dims[i][2], written=(query.dimensions or [])[i].field)
     _claim_result_names([
         *(dims[i][3] for i in sorted(dims)), *(tds[i].claim for i in sorted(tds)),
         *(metrics[i].claim for i in sorted(metrics)),
@@ -1835,7 +1865,7 @@ def _declared_metrics_from_query(
         e, label, value = declarations[k]
         read = (_column_read(metrics[e.index].declared, column_reads).value_key if e.kind == "metric"
                 else _home_reading(value, scope=scope, bundle=bundle))
-        positions = positions.with_entry(e.names, entry=label, value=read)
+        positions = positions.with_entry(e.segments, entry=label, value=read)
     return declared, positions
 
 
@@ -1859,6 +1889,12 @@ def _written_population(query: SlayerQuery, *, scope: DatasetScope) -> Optional[
 def _relation_spelling(name: str, *, bundle: ResolvedSourceBundle) -> str:
     dataset = bundle.datasets_by_name.get(name)
     return dataset.spelling if dataset is not None else name
+
+
+def _names(path: Sequence[PathToken]) -> Optional[Tuple[str, ...]]:
+    """``path`` when every hop of it is a name, else ``None``."""
+    names = tuple(t for t in path if isinstance(t, str))
+    return names if len(names) == len(path) else None
 
 
 class _Respeller:
@@ -1886,21 +1922,31 @@ class _Respeller:
             i += n
         return tuple(out)
 
-    def located(self, path: Tuple[str, ...], leaf: str, anchor: Optional[Tuple[str, ...]],
-                ) -> Optional[Tuple[Tuple[str, ...], str, Optional[Tuple[str, ...]]]]:
-        """A read's route, leaf and anchor as written."""
-        columns = self.spellings.columns
+    def located(self, path: KeyPath, leaf: str, anchor: Optional[KeyPath],
+                ) -> Optional[Tuple[KeyPath, str, Optional[KeyPath]]]:
+        """A read's route, leaf and anchor as written; ``None`` for one through a generated hop it does not hold."""
         head = token_anchor(path[0]) if path else None
         if head is not None:
-            found = columns.get((_relation_spelling(head, bundle=self.bundle), path[1:], leaf))
+            rest = _names(path[1:])
+            found = None if rest is None else self.spellings.columns.get(
+                (_relation_spelling(head, bundle=self.bundle), rest, leaf))
             return None if found is None else ((anchor_token(found[0]), *found[1]), found[2], None)
+        names = _names(path)
         if not anchor:
-            found = columns.get((self.root, tuple(path), leaf))
+            found = None if names is None else self.spellings.columns.get((self.root, names, leaf))
             return None if found is None else (found[1], found[2], None)
-        own = tuple(anchor[1:])
-        relation = _relation_spelling(anchor[0], bundle=self.bundle)
+        return self._located_anchored(names, leaf, anchor)
+
+    def _located_anchored(self, names: Optional[Tuple[str, ...]], leaf: str, anchor: KeyPath,
+                          ) -> Optional[Tuple[KeyPath, str, Optional[KeyPath]]]:
+        """:meth:`located` of an anchored read whose route spells ``names``."""
+        columns = self.spellings.columns
+        own, written = _names(anchor[1:]), anchor[0]
+        if names is None or own is None or not isinstance(written, str):
+            return None
+        relation = _relation_spelling(written, bundle=self.bundle)
         found = columns.get((relation, own, leaf))
-        lead = path[:len(path) - len(own)]
+        lead = names[:len(names) - len(own)]
         # A relation no relationship reaches is walked to by its own name.
         routed = (found[0],) if found is not None and lead == (relation,) else self.route(lead)
         if found is None or routed is None:
@@ -1946,7 +1992,7 @@ def _written_names(kind: str, *, written: Written, declared: DeclaredMetric, sco
 def _written_flat(key: ValueKey, *, text: str, root: Optional[str]) -> str:
     """A written reference's stage column name: its route and leaf, without the population."""
     if isinstance(key, FieldKey) and key.anchor is None:
-        return "__".join((*key.path, key.leaf))
+        return "__".join((*map(display_token, key.path), key.leaf))
     return _flatten_dotted(text, strip_relation=root)
 
 
@@ -1976,12 +2022,12 @@ def _reference_key(parsed: ParsedExpr, *, value_key: ValueKey, scope: DatasetSco
         return None
     key = value_key.source if isinstance(value_key, TimeTruncKey) else value_key
     saved = None if written_root is not None else _resolve_saved_metric_ref(
-        scope=scope, bundle=bundle, expression=".".join(parsed.parts))
+        scope=scope, bundle=bundle, expression=qualified_reference(*parsed.parts))
     if isinstance(key, (FieldKey, FieldSqlKey)) and saved is None:
         leaf = _operand_leaf(key, scope=scope) or field_leaf(key)
     else:
         leaf = saved[1].name if saved is not None else parsed.parts[-1]
-    return ".".join((*found[0][1].parts, leaf))
+    return qualified_reference(*map(display_token, found[0][1].parts), leaf)
 
 
 def _operand_leaf(key: FieldKey | FieldSqlKey, *, scope: DatasetScope) -> Optional[str]:
@@ -2405,7 +2451,7 @@ def _reads_spine(source: ValueKey, *, scope: DatasetScope, bundle: ResolvedSourc
     """Whether ``source`` reads ``time_spine.timestamp``."""
     host = scope.population
 
-    def spine_path(path: Tuple[str, ...]) -> bool:
+    def spine_path(path: KeyPath) -> bool:
         if host is None:
             return path[-1:] == (TIME_SPINE_DATASET,)
         return reaches_spine(root=host, path=path, datasets_by_name=bundle.datasets_by_name) if path else is_spine(host)
@@ -2438,6 +2484,7 @@ def _check_time_dimension(
         is_expression=btd.is_expression,
         zone=bundle.time_zone,
         bucketed_zones=btd.bucketed_zones,
+        time_role=btd.time_role,
     )
     assert field_type is not None  # the checker refuses a non-temporal one
     return field_type

@@ -54,9 +54,9 @@ def shifts_columns(backend: str) -> str:
 def shifts_dataset(*, data_source: str = "test", extra_fields: Iterable[DatasetField] = (),
                    **extra: Any) -> SlayerDataset:
     return SlayerDataset.model_validate({
-        "name": "shifts", "sql_table": "shifts", "data_source": data_source,
+        "name": "shifts", "source": "shifts", "data_source": data_source, "primary_key": ["id"],
         "fields": [
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="starts_at", datatype=DataType.TIME),
             DatasetField(name="ends_at", datatype=DataType.TIME),
             DatasetField(name="created_at", datatype=DataType.DATETIME),

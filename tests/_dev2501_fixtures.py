@@ -92,16 +92,16 @@ IDS = Table(name="ids", columns=(("id", "INT"), ("deptno", "INT")), rows=((1, 10
 
 def extra_datasets() -> list[SlayerDataset]:
     return [
-        SlayerDataset(name="bonus2", sql_table="bonus2", data_source=QUERY_DS, fields=[
-            DatasetField(name="ename", datatype=DataType.STRING, primary_key=True),
-            DatasetField(name="job", datatype=DataType.STRING, primary_key=True),
-            DatasetField(name="sal", datatype=DataType.DECIMAL, primary_key=True),
-            DatasetField(name="comm", datatype=DataType.DECIMAL, primary_key=True)],
+        SlayerDataset(name="bonus2", source="bonus2", data_source=QUERY_DS, fields=[
+            DatasetField(name="ename", datatype=DataType.STRING),
+            DatasetField(name="job", datatype=DataType.STRING),
+            DatasetField(name="sal", datatype=DataType.DECIMAL),
+            DatasetField(name="comm", datatype=DataType.DECIMAL)], primary_key=['ename', 'job', 'sal', 'comm'],
             metrics=[DatasetMetric(name="bonus_count", expression="count(*)")]),
-        SlayerDataset(name="dup", sql_table="dup", data_source=QUERY_DS,
+        SlayerDataset(name="dup", source="dup", data_source=QUERY_DS,
                       fields=[DatasetField(name="k", datatype=DataType.INTEGER)],
                       metrics=[DatasetMetric(name="n", expression="count(*)")]),
-        SlayerDataset(name="ids", sql_table="ids", data_source=QUERY_DS,
-                      fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                              DatasetField(name="deptno", datatype=DataType.INTEGER)]),
+        SlayerDataset(name="ids", source="ids", data_source=QUERY_DS,
+                      fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                              DatasetField(name="deptno", datatype=DataType.INTEGER)], primary_key=['id']),
     ]

@@ -12,7 +12,6 @@ import contextlib
 import copy
 from collections.abc import Callable
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import duckdb
@@ -24,13 +23,15 @@ from slayer.core import slayer_extension as ext
 from slayer.core.enums import DataType
 from slayer.core.format import NumberFormat, NumberFormatType
 from slayer.core.models import DatasetMetric, DatasourceConfig
+from slayer.core.ossie_content import AIContextObject
 from slayer.core.ossie_expression import OSIExpression
 from slayer.core.query import SetQuery, SlayerQuery
 from slayer.osi.exporter import export_osi
 from slayer.osi.importer import import_osi
 from slayer.storage import document_mapping
 from slayer.sql.ossie_dialects import expression_digest, source_digest
-from slayer.storage.semantic_models import decompose, with_ossie_meta
+from slayer.storage.semantic_models import decompose
+from tests._dev2698_fixtures import ai
 from tests._engine_helpers import owned_query_engine
 from tests._stored_format_fixtures import (
     DS, STORAGES, dataset_documents, link, make_storage, model_documents, recorded, reopen, slayer_entry, snapshot,
@@ -433,7 +434,7 @@ async def test_a_query_backed_datasets_core_source_is_its_name(tmp_path: Path, k
     await storage.save_datasource(DatasourceConfig(name=DS, type="duckdb", database=str(tmp_path / "absent.duckdb")))
     await storage.save_dataset(table_dataset("orders", fields=["id", "status"]), _validate=False)
     backed = table_dataset("open_orders", fields=["id"]).model_copy(update={
-        "sql_table": None, "source_queries": [{"population": "orders", "dimensions": ["orders.id"]}]})
+        "source": None, "source_queries": [{"population": "orders", "dimensions": ["orders.id"]}]})
     await storage.save_dataset(backed, _validate=False)
     stored = stored_dataset(kind, tmp_path, "open_orders")
     assert stored["source"] == "open_orders"
@@ -447,7 +448,7 @@ async def test_a_set_query_stage_is_stored_unversioned_and_loads_as_one(tmp_path
     await storage.save_datasource(DatasourceConfig(name=DS, type="duckdb", database=str(tmp_path / "absent.duckdb")))
     await storage.save_dataset(table_dataset("orders", fields=["id"]), _validate=False)
     union = {"operation": "union", "inputs": ["low", "high"]}
-    backed = table_dataset("both", fields=["id"]).model_copy(update={"sql_table": None, "source_queries": [
+    backed = table_dataset("both", fields=["id"]).model_copy(update={"source": None, "source_queries": [
         *(SlayerQuery.model_validate({"name": n, "population": "orders", "dimensions": ["orders.id"]})
           for n in ("low", "high")),
         SetQuery.model_validate(union)]})
@@ -691,9 +692,20 @@ def test_a_failed_datasets_restored_metrics_do_not_fail_the_model() -> None:
     assert [(m.name, m.expression) for m in customers.metrics] == [("orders_n", "COUNT(*)")]
 
 
-def test_a_stash_that_is_no_list_reads_as_empty() -> None:
-    entity = SimpleNamespace(ai_context=None, nonportable_extensions=None)
-    assert with_ossie_meta({"osi_nonportable_extensions": 5, "owner": "x"}, entity) == {"owner": "x"}
+@pytest.mark.parametrize("kind", STORAGES)
+async def test_a_stash_that_is_no_list_reads_as_empty(tmp_path: Path, kind: str) -> None:
+    entry = ext.encode(ext.FieldPayload(entity="code", field=ext.FieldContent(
+        meta={"osi_nonportable_extensions": 5, "owner": "x"})), ossie=expression_digest(OSIExpression(sql="code")))
+    doc = {"version": "0.3.0.dev0", "name": SALES, "datasets": [
+        {"name": "orders", "source": "orders", "fields": [_f("code", nonportable_extensions=[entry])]}]}
+    storage = await store_with_datasource(kind, tmp_path)
+    await storage.save_semantic_model_text(data_source=DS, name=SALES, text=yaml.safe_dump(doc, sort_keys=False))
+    loaded = await storage.get_dataset("orders", data_source=DS)
+    assert loaded is not None
+    code = loaded.get_field("code")
+    assert code is not None
+    assert not code.nonportable_extensions
+    assert code.meta == {"owner": "x"}
 
 
 @pytest.mark.parametrize("kind", STORAGES)
@@ -702,10 +714,9 @@ async def test_slayer_only_members_keep_their_ossie_content(tmp_path: Path, kind
     await storage.save_dataset(table_dataset("customers", fields=["code", "segment"], primary_key=["code"]))
     orders = table_dataset("orders", fields=["id", "code", "seg"], primary_key=["id"]).model_copy(update={
         "relationships": [link("customers", from_columns=["code"], to_columns=["code"])],
-        "metrics": [DatasetMetric(name="running", expression="cumsum(count(*))",
-                                  meta={"osi_ai_context": "Running count."})]})
-    context = {"osi_ai_context": {"synonyms": ["tier"]}}
-    await storage.save_dataset(_with_field(orders, "seg", expression="customers.segment", meta=context),
+        "metrics": [DatasetMetric(name="running", expression="cumsum(count(*))", ai_context="Running count.")]})
+    context = AIContextObject(synonyms=["tier"])
+    await storage.save_dataset(_with_field(orders, "seg", expression="customers.segment", ai_context=context),
                                _validate=False)
     stored = stored_dataset(kind, tmp_path, "orders")
     assert "seg" not in [f["name"] for f in stored["fields"]]
@@ -714,8 +725,10 @@ async def test_slayer_only_members_keep_their_ossie_content(tmp_path: Path, kind
     assert loaded is not None
     seg = loaded.get_field("seg")
     assert seg is not None
-    assert seg.meta == context
-    assert [m.meta for m in loaded.metrics] == [{"osi_ai_context": "Running count."}]
+    assert ai(seg) == {"synonyms": ["tier"]}
+    assert "osi_ai_context" not in (seg.meta or {})
+    assert [ai(m) for m in loaded.metrics] == ["Running count."]
+    assert all("osi_ai_context" not in (m.meta or {}) for m in loaded.metrics)
 
 
 @pytest.mark.parametrize("kind", STORAGES)
@@ -724,7 +737,7 @@ async def test_a_key_field_leaving_core_takes_its_key_out_of_core(tmp_path: Path
     await storage.save_dataset(table_dataset("customers", fields=["code", "segment"], primary_key=["code"]))
     orders = table_dataset("orders", fields=["id", "code", "seg"], primary_key=["id"]).model_copy(update={
         "relationships": [link("customers", from_columns=["code"], to_columns=["code"])]})
-    await storage.save_dataset(_with_field(orders, "seg", unique=True), _validate=False)
+    await storage.save_dataset(orders.model_copy(update={"unique_keys": [["seg"]]}), _validate=False)
     assert stored_dataset(kind, tmp_path, "orders").get("unique_keys") == [["seg"]]
     loaded = await storage.get_dataset("orders", data_source=DS)
     assert loaded is not None
@@ -733,6 +746,10 @@ async def test_a_key_field_leaving_core_takes_its_key_out_of_core(tmp_path: Path
     assert "seg" not in [f["name"] for f in stored["fields"]]
     assert not stored.get("unique_keys")
     assert stored["primary_key"] == ["id"]
+    assert (slayer_entry(stored) or {}).get("unique_keys") == [["seg"]]
+    reloaded = await reopen(kind, tmp_path).get_dataset("orders", data_source=DS)
+    assert reloaded is not None
+    assert reloaded.unique_keys == [["seg"]]
 
 
 @pytest.mark.parametrize("kind", STORAGES)

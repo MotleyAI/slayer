@@ -115,36 +115,38 @@ def _seed(db_path: str, *, dialect: str) -> None:
             cur.executemany(f"INSERT INTO {table} VALUES ({marks})", rows)
 
 
-def _cols(*spec: tuple[str, DataType], pk: str | None = "id") -> list[DatasetField]:
-    return [DatasetField(name=n, datatype=t, primary_key=n == pk) for n, t in spec]
+def _cols(*spec: tuple[str, DataType]) -> list[DatasetField]:
+    return [DatasetField(name=n, datatype=t) for n, t in spec]
 
 
 _INT, _TEXT, _DOUBLE = DataType.INTEGER, DataType.STRING, DataType.FLOAT
 
 
 def countries() -> SlayerDataset:
-    return SlayerDataset(name="countries", data_source=DS, sql_table="countries",
+    return SlayerDataset(name="countries", data_source=DS, source="countries", primary_key=["id"],
                        fields=_cols(("id", _INT), ("name", _TEXT)))
 
 
 def regions() -> SlayerDataset:
-    return SlayerDataset(name="regions", data_source=DS, sql_table="regions", fields=_cols(
+    return SlayerDataset(name="regions", data_source=DS, source="regions", primary_key=["id"], fields=_cols(
         ("id", _INT), ("name", _TEXT), ("country_id", _INT), ("manager_id", _INT)))
 
 
 def customers(*relationships: DatasetRelationship) -> SlayerDataset:
-    return SlayerDataset(name="customers", data_source=DS, sql_table="customers", relationships=list(relationships), fields=_cols(
+    return SlayerDataset(name="customers", data_source=DS, source="customers", relationships=list(relationships),
+                         primary_key=["id"], fields=_cols(
         ("id", _INT), ("name", _TEXT), ("tier", _TEXT), ("credit", _DOUBLE), ("region_id", _INT),
         ("home_address_id", _INT)))
 
 
 def vip_list(*, filters: list[str] | None = None) -> SlayerDataset:
-    return SlayerDataset(name="vip_list", data_source=DS, sql_table="vip_list", filters=filters or [],
-                       fields=_cols(("customer_id", _INT), ("note", _TEXT), ("active", _INT), pk=None))
+    return SlayerDataset(name="vip_list", data_source=DS, source="vip_list", filters=filters or [],
+                       fields=_cols(("customer_id", _INT), ("note", _TEXT), ("active", _INT)))
 
 
 def addresses(*relationships: DatasetRelationship) -> SlayerDataset:
-    return SlayerDataset(name="addresses", data_source=DS, sql_table="addresses", relationships=list(relationships), fields=_cols(
+    return SlayerDataset(name="addresses", data_source=DS, source="addresses", relationships=list(relationships),
+                         primary_key=["id"], fields=_cols(
         ("id", _INT), ("city", _TEXT), ("customer_id", _INT), ("region_id", _INT)))
 
 
@@ -155,7 +157,7 @@ SHIPPING_PAIRS = [["shipping_address_id", "id"]]
 
 def orders() -> SlayerDataset:
     return SlayerDataset(
-        name="orders", data_source=DS, sql_table="orders",
+        name="orders", data_source=DS, source="orders", primary_key=["id"],
         fields=_cols(
             ("id", _INT), ("customer_id", _INT), ("status", _TEXT), ("amount", _DOUBLE),
             ("billing_address_id", _INT), ("shipping_address_id", _INT), ("referrer_id", _INT),
@@ -172,7 +174,8 @@ def orders() -> SlayerDataset:
 
 
 def _plain(name: str, *spec: tuple[str, DataType], pk: str | None = None, relationships: Iterable[DatasetRelationship] = ()) -> SlayerDataset:
-    return SlayerDataset(name=name, data_source=DS, sql_table=name, fields=_cols(*spec, pk=pk), relationships=list(relationships))
+    return SlayerDataset(name=name, data_source=DS, source=name, fields=_cols(*spec), primary_key=[pk] if pk else [],
+                         relationships=list(relationships))
 
 
 PART_PAIRS = [["pa", "ka"], ["pb", "kb"]]

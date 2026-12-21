@@ -12,7 +12,6 @@ from slayer.core.enums import DataType
 from slayer.core.models import DatasetField, DatasetRelationship, DatasourceConfig, SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine
-from slayer.memories.help_seed import seed_help_memories
 from slayer.memories.service import MemoryService
 from slayer.storage.base import StorageBackend
 from slayer.storage.sqlite_conn import open_connection, transaction
@@ -66,17 +65,17 @@ def read_only(kind: str, path: Path) -> StorageBackend:
 
 def unsampled_customers() -> SlayerDataset:
     return SlayerDataset(
-        name="customers", sql_table="customers", data_source=DS,
+        name="customers", source="customers", data_source=DS,
         fields=[
-            DatasetField(name="customer_id", datatype=DataType.STRING, primary_key=True),
+            DatasetField(name="customer_id", datatype=DataType.STRING),
             DatasetField(name="name", datatype=DataType.STRING),
-        ],
+        ], primary_key=['customer_id'],
     )
 
 
-async def seed_store(kind: str, base: Path, *, help_topics: bool = False) -> Path:
+async def seed_store(kind: str, base: Path) -> Path:
     """A store over a live SQLite file: table-backed, query-backed and document datasets, none sampled, an ontology
-    with a mapping, a spare ontology, a memory and a priority list; ``help_topics`` seeds the bundled help too."""
+    with a mapping, a spare ontology, a memory and a priority list."""
     db = base / "shop.db"
     seed_database(db)
     path = store_path(kind, base)
@@ -84,12 +83,12 @@ async def seed_store(kind: str, base: Path, *, help_topics: bool = False) -> Pat
     storage = writable(kind, path)
     await storage.save_datasource(DatasourceConfig(name=DS, type="sqlite", database=str(db)))
     await storage.save_dataset(SlayerDataset(
-        name="orders", sql_table="orders", data_source=DS,
+        name="orders", source="orders", data_source=DS,
         fields=[
-            DatasetField(name="order_id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="order_id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.STRING),
             DatasetField(name="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['order_id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["customer_id"])],
     ))
     await storage.save_dataset(unsampled_customers())
@@ -114,8 +113,6 @@ async def seed_store(kind: str, base: Path, *, help_topics: bool = False) -> Pat
         learning="orders.amount is in USD", linked_entities=["orders.amount"], id=MEMORY_ID,
     )
     await storage.set_datasource_priority([DS])
-    if help_topics:
-        await seed_help_memories(storage)
     return path
 
 
@@ -172,7 +169,7 @@ READ_REQUESTS: list[tuple[str, str, dict[str, Any] | None]] = [
     ("POST", "/recommend-root-model", _RECOMMEND),
     ("POST", "/graphql", {"query": "{ __typename }"}),
     ("POST", "/search", {"question": "customer names"}),
-    ("POST", "/inspect", {"reference": "memory:help.intro", "entity_type": "memory"}),
+    ("POST", "/inspect", {"reference": "help:intro", "entity_type": "help"}),
     ("POST", "/inspect", {"reference": f"{DS}.customers.name", "entity_type": "field", "compact": False}),
 ]
 

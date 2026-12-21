@@ -80,13 +80,13 @@ DS_FIELDS = {"granularities": [FISCAL_YEAR]}
 
 def customers_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="customers", sql_table="customers", data_source="test", default_time_dimension="signup_at",
+        name="customers", source="customers", data_source="test", default_time_dimension="signup_at",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING),
             DatasetField(name="credit", datatype=DataType.FLOAT),
             DatasetField(name="signup_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -94,16 +94,16 @@ def orders_dataset(
     *, metrics: Sequence[DatasetMetric] = (), aggregations: Sequence[Aggregation] = (),
 ) -> SlayerDataset:
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source="test", default_time_dimension="created_at",
+        name="orders", source="orders", data_source="test", default_time_dimension="created_at",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="region", datatype=DataType.STRING),
             DatasetField(name="status", datatype=DataType.STRING),
             DatasetField(name="amount", datatype=DataType.FLOAT),
             DatasetField(name="created_at", datatype=DataType.DATETIME),
             DatasetField(name="shipped_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
         metrics=list(metrics),
         aggregations=list(aggregations),
         relationships=[
@@ -118,27 +118,27 @@ def orders_dataset(
 
 def order_items_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="order_items", sql_table="order_items", data_source="test", default_time_dimension="created_at",
+        name="order_items", source="order_items", data_source="test", default_time_dimension="created_at",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="order_id", datatype=DataType.INTEGER),
             DatasetField(name="product_id", datatype=DataType.INTEGER),
             DatasetField(name="price", datatype=DataType.FLOAT),
             DatasetField(name="qty", datatype=DataType.FLOAT),
             DatasetField(name="created_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="products", from_columns=["product_id"], to_columns=["id"])],
     )
 
 
 def products_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="products", sql_table="products", data_source="test",
+        name="products", source="products", data_source="test",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="category", datatype=DataType.STRING),
             DatasetField(name="list_price", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 

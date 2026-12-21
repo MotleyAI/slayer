@@ -98,25 +98,25 @@ def calendar_datasets() -> list[SlayerDataset]:
     """``[orders, ticks]``."""
     return [
         SlayerDataset(
-            name="orders", data_source="test", sql_table="orders",
+            name="orders", data_source="test", source="orders",
             default_time_dimension="order_date",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="customer_id", datatype=DataType.INTEGER),
                 DatasetField(name="amount", datatype=DataType.FLOAT),
                 DatasetField(name="status", datatype=DataType.STRING),
                 DatasetField(name="order_date", datatype=DataType.DATETIME),
-            ],
+            ], primary_key=['id'],
         ),
         SlayerDataset(
-            name="ticks", data_source="test", sql_table="ticks",
+            name="ticks", data_source="test", source="ticks",
             default_time_dimension="ts",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="series", datatype=DataType.STRING),
                 DatasetField(name="amount", datatype=DataType.FLOAT),
                 DatasetField(name="ts", datatype=DataType.DATETIME),
-            ],
+            ], primary_key=['id'],
         ),
     ]
 

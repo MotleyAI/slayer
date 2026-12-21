@@ -18,7 +18,10 @@ end). When the references share no anchor, the key SHALL be that name with every
 prefix. The query's population SHALL NOT enter the
 key. The SQL projection alias SHALL use the same derived name. A rank-family `direction`
 SHALL appear as its bare normalised
-value (`asc` / `desc`), never as `direction=...`.
+value (`asc` / `desc`), never as `direction=...`, with an `ntile` / `percent_rank` ascending direction left out. A
+rank-family transform's name SHALL be derived from its sort keys whatever their spelling (`direction=` or
+`order_by=`): the first key named as the positional value, then each later key's name followed by its direction,
+always spelled, so a one-key name is the same in either spelling.
 
 #### Scenario: Arithmetic composite
 
@@ -38,6 +41,15 @@ value (`asc` / `desc`), never as `direction=...`.
 - **THEN** their result keys are `o.rank_a_sum_desc`, `o.rank_a_sum_asc` and
   `o.rank_a_sum_partition_by_r_asc`, while `ntile(sum(o.a), n=4)` keeps
   `o.ntile_a_sum_n_4`
+
+#### Scenario: Rank-family sort keys spelled with their directions
+
+- **WHEN** the unaliased metrics `rank(order_by=[desc(sum(o.a))])`,
+  `rank(order_by=[desc(sum(o.a)), asc(o.b)], partition_by=o.r)`, `ntile(sum(o.a), n=4, direction='desc')`,
+  `ntile(sum(o.a), n=4, direction='asc')` and `ntile(n=4, order_by=[asc(sum(o.a)), desc(o.b)])` are queried
+- **THEN** their result keys are `o.rank_a_sum_desc`, `o.rank_a_sum_partition_by_r_desc_b_asc`,
+  `o.ntile_a_sum_n_4_desc`, `o.ntile_a_sum_n_4` and `o.ntile_a_sum_n_4_b_desc`, and each is the same whether
+  derived from the written formula or from its bound value
 
 #### Scenario: Formatting-insensitive derivation
 
@@ -403,3 +415,34 @@ An aggregate entry SHALL run whatever fields its datasets have, including a fiel
 #### Scenario: The derived name of an aliased aggregate is no name of the query
 - **WHEN** `orders` has no field `amount_sum`, and a query with `population: "orders"` measures `sum(orders.amount)` aliased `total` and filters `amount_sum > 15`, or orders by `amount_sum`
 - **THEN** it fails as an unknown reference naming `amount_sum`
+
+### Requirement: Declared names enter a derived name as written
+Inside a derived name, a declared name (a dataset, relationship, field or metric) and a query alias SHALL be carried exactly as written: never sanitised, never guarded for a leading digit, and never altered by the collapsing of `_` runs. This SHALL take precedence over the sanitising that › One namer derives every name, at every depth applies to an expression's text, which SHALL keep applying to operators, literals and function names. A derived name SHALL be composed in full, folded once when it exceeds 48 characters (› Derived names fold once, at the end), and only then spelled as a reference segment: bare when the result is a regular identifier, else double-quoted with a double quote inside it written twice. Derived names over regular names SHALL equal their names before this change. Two entries whose composed names differ SHALL never share an emitted name.
+
+#### Scenario: An aggregate over a non-regular field
+- **WHEN** unaliased metrics `sum("My Orders"."Order Total")` and `sum("My Orders"."Order_Total")` are queried
+- **THEN** their result keys are `"My Orders"."Order Total_sum"` and `"My Orders".Order_Total_sum`, and no error is raised
+
+#### Scenario: A leading digit is not guarded
+- **WHEN** an unaliased metric `max(orders."1st")` is queried
+- **THEN** its result key is `orders."1st_max"`
+
+#### Scenario: A formula over non-regular names
+- **WHEN** an unaliased metric `sum(o."Net Amt") / sum(o."x.y")` is queried
+- **THEN** its result key is `o."Net Amt_sum_x.y_sum"`
+
+#### Scenario: A name with a quote inside
+- **WHEN** an unaliased metric `count(orders."say ""hi""")` is queried
+- **THEN** its result key is `orders."say ""hi""_count"`
+
+#### Scenario: Literals keep their sanitising
+- **WHEN** an unaliased metric `time_shift(sum(mart."MRR EoP"), -1, 'year')` is queried
+- **THEN** its result key is `mart."time_shift_MRR EoP_sum_1_year"`
+
+#### Scenario: A long name folds before it is quoted
+- **WHEN** an unaliased metric over the field `Größe in cm` composes a name longer than 48 characters
+- **THEN** its key's derived segment is the 28-character head, the 8 hex digits and the 8-character tail of the composed name, double-quoted as one segment, and carries exactly one hash
+
+#### Scenario: Regular derived names are unchanged
+- **WHEN** an unaliased metric `sum(mart.logo_churn) / sum(mart.logo_bop)` is queried
+- **THEN** its result key is `mart.logo_churn_sum_logo_bop_sum`

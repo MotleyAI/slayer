@@ -499,9 +499,9 @@ ACCOUNTS = TableSpec(name="accounts", columns=[("customer_id", "TEXT"), ("tier",
 
 def _two_fact_datasets() -> list[SlayerDataset]:
     to_accounts = DatasetRelationship(to="accounts", from_columns=["customer_id"], to_columns=["customer_id"])
-    accounts = SlayerDataset(name="accounts", sql_table="accounts", data_source=DS, fields=[
-        DatasetField(name="customer_id", datatype=DataType.STRING, primary_key=True),
-        DatasetField(name="tier", datatype=DataType.STRING)])
+    accounts = SlayerDataset(name="accounts", source="accounts", data_source=DS, fields=[
+        DatasetField(name="customer_id", datatype=DataType.STRING),
+        DatasetField(name="tier", datatype=DataType.STRING)], primary_key=['customer_id'])
     return [d.model_copy(update={"relationships": [*d.relationships, to_accounts]}) if d.name in ("orders", "returns")
             else d for d in seed_datasets(extra=(accounts,))]
 

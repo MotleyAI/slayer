@@ -16,14 +16,14 @@ from slayer.core.errors import (
     UnqualifiedRowCountError,
     UnresolvableDimensionRelationshipError,
 )
-from slayer.core.keys import anchor_token
+from slayer.core.keys import PathToken, display_token, KeyPath, anchor_token
 from slayer.core.models import SlayerDataset
 from slayer.core.names import match_name, spelled_name
 from slayer.core.relationship_search import HopFilter, blocking_pairs, routes
 from slayer.core.scope import peek_dataset_member
 from slayer.core.relationship_walker import canonical_token, neighbors, product_token, spine_token, walk_terminal
 from slayer.core.syntax import (
-    DottedRef, Placeholder, Ref, StarSource, dotted_quoting, map_partition_keys, map_refs, parse_template,
+    DottedRef, Placeholder, Ref, dotted_quoting, map_partition_keys, map_refs, parse_template, rebased_ref, wildcard_ref,
     variable_names, walk_parsed, walk_references,
 )
 from slayer.sql.naming import dataset_agg_params, derived_key, name_of_parsed, name_of_text, with_partition_aliases
@@ -67,7 +67,7 @@ class Anchor(BaseModel):
 
     # Held as given: a stage's or a query-local frame's dataset is built without validation.
     dataset: InstanceOf[SlayerDataset]
-    route: Tuple[str, ...] = ()
+    route: KeyPath = ()
     unrelated: bool = False
 
 
@@ -106,7 +106,7 @@ def _matches(name: str, declared: Sequence[str], *, quoted: bool) -> bool:
 
 def anchor_route(
     *, reader: SlayerDataset, anchor: SlayerDataset, datasets_by_name: Mapping[str, SlayerDataset],
-    rest: Sequence[str] = (),
+    rest: Sequence[PathToken] = (),
 ) -> Anchor:
     """How ``reader`` reaches ``anchor``: over declared relationships, its only to-one path, else its only route; with
     none, over inherited ones too, a single relationship joining it to ``anchor`` first; with no route it is unrelated.
@@ -148,7 +148,7 @@ def _declared_graph(universe: Mapping[str, SlayerDataset]) -> dict[str, SlayerDa
 
 
 def _reach(
-    *, reader: SlayerDataset, anchor: SlayerDataset, universe: Mapping[str, SlayerDataset], rest: Sequence[str],
+    *, reader: SlayerDataset, anchor: SlayerDataset, universe: Mapping[str, SlayerDataset], rest: Sequence[PathToken],
 ) -> Optional[Anchor]:
     """``reader``'s only to-one path to ``anchor`` over ``universe``, else its only route; ``None`` when unreachable."""
     route, status = resolve_route(root=reader, target_dataset=anchor.name, datasets_by_name=dict(universe))
@@ -161,7 +161,7 @@ def _reach(
     remedy = (f"spell the path: {', '.join(repr(s) for s in spellings)}." if spellings else "; ".join(
         p.describe() for p in blocking_pairs(root=reader, target=anchor.name, datasets_by_name=dict(universe))) + ".")
     raise UnresolvableDimensionRelationshipError(
-        reference=".".join((anchor.spelling, *rest)),
+        reference=".".join((anchor.spelling, *map(display_token, rest))),
         root_dataset=reader.spelling,
         reason=f"{anchor.spelling!r} is reached by more than one path from {reader.spelling!r}; {remedy}",
         suggested_path=spellings[0] if spellings else None,
@@ -170,7 +170,7 @@ def _reach(
 
 def explicit_spellings(
     *, reader: SlayerDataset, anchor: SlayerDataset, datasets_by_name: Mapping[str, SlayerDataset],
-    rest: Sequence[str] = (),
+    rest: Sequence[PathToken] = (),
 ) -> list[str]:
     """Each executable explicit spelling of a path ``reader → anchor``: its to-one paths when it has several, else
     its routes; best first."""
@@ -179,7 +179,7 @@ def explicit_spellings(
                    cap=_SPELLINGS_CAP)
     if len(found) < 2:
         found = routes(root=reader, target=anchor.name, datasets_by_name=universe, cap=_SPELLINGS_CAP)
-    return [".".join((spelled_name(reader.spelling), *r.tokens, *rest)) for r in found]
+    return [".".join((spelled_name(reader.spelling), *map(display_token, (*r.tokens, *rest)))) for r in found]
 
 
 def edge_first_refusal(
@@ -242,7 +242,7 @@ def _determines(dataset: SlayerDataset, anchor: SlayerDataset, *, universe: dict
 
 def to_one_route(
     dataset: SlayerDataset, anchor: SlayerDataset, *, datasets_by_name: Mapping[str, SlayerDataset],
-) -> Tuple[str, ...]:
+) -> KeyPath:
     """The canonical tokens of ``dataset``'s only to-one path to ``anchor`` (``()`` when they are one)."""
     if dataset.name == anchor.name:
         return ()
@@ -306,8 +306,8 @@ class AnchoredSpelling(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    parts: Tuple[str, ...]
-    reach: Tuple[str, ...]
+    parts: KeyPath
+    reach: KeyPath
     #: The leaf as its dataset declares it (``None``: not a declared field or metric).
     leaf: Optional[str] = None
 
@@ -323,7 +323,7 @@ def anchored_spelling(
                              datasets_by_name=datasets_by_name)
         if anchor is None:
             return None
-        route: Tuple[str, ...] = ()
+        route: KeyPath = ()
         if is_spine(anchor):
             route = anchor_route(reader=reader, anchor=anchor, datasets_by_name=datasets_by_name, rest=parts[1:]).route
         elif anchor.name != reader.name:
@@ -364,9 +364,9 @@ def reference_spellings(
     return out
 
 
-def common_prefix(spellings: Sequence[Tuple[DottedRef, AnchoredSpelling]]) -> Tuple[str, ...]:
+def common_prefix(spellings: Sequence[Tuple[DottedRef, AnchoredSpelling]]) -> KeyPath:
     """The longest anchored prefix every spelling shares."""
-    prefix: Tuple[str, ...] = spellings[0][1].parts if spellings else ()
+    prefix: KeyPath = spellings[0][1].parts if spellings else ()
     for _node, spelling in spellings[1:]:
         n = 0
         while n < min(len(prefix), len(spelling.parts)) and prefix[n] == spelling.parts[n]:
@@ -376,7 +376,7 @@ def common_prefix(spellings: Sequence[Tuple[DottedRef, AnchoredSpelling]]) -> Tu
 
 
 def relative_to(parsed: Any, *, spellings: Sequence[Tuple[DottedRef, AnchoredSpelling]],
-                prefix: Tuple[str, ...]) -> Any:
+                prefix: KeyPath) -> Any:
     """``parsed`` with each reference spelled from ``prefix`` (its canonical route after it, then its leaf)."""
     by_id = {id(node): spelling for node, spelling in spellings}
 
@@ -384,11 +384,7 @@ def relative_to(parsed: Any, *, spellings: Sequence[Tuple[DottedRef, AnchoredSpe
         spelling = by_id.get(id(ref))
         if spelling is None or not isinstance(ref, DottedRef):
             return ref
-        rest = (*spelling.parts[len(prefix):], spelling.leaf or ref.parts[-1])
-        if rest == ("*",):
-            return StarSource()
-        return Ref(name=rest[0], evaluated=ref.evaluated) if len(rest) == 1 else DottedRef(
-            parts=rest, evaluated=ref.evaluated)
+        return rebased_ref(ref, (*map(display_token, spelling.parts[len(prefix):]), spelling.leaf or ref.parts[-1]))
 
     return map_refs(parsed, rebased)
 
@@ -402,7 +398,7 @@ def anchored_relative(
     if found is None:
         return None
     prefix = common_prefix(found)
-    return prefix, relative_to(parsed, spellings=found, prefix=prefix)
+    return tuple(map(display_token, prefix)), relative_to(parsed, spellings=found, prefix=prefix)
 
 
 def _written_relative(parsed: Any) -> Tuple[Tuple[str, ...], Any]:
@@ -416,13 +412,7 @@ def _written_relative(parsed: Any) -> Tuple[Tuple[str, ...], Any]:
         head = head[:n]
 
     def rebased(ref: Ref | DottedRef) -> Any:
-        if not isinstance(ref, DottedRef):
-            return ref
-        rest = ref.parts[len(head):]
-        if rest == ("*",):
-            return StarSource()
-        return Ref(name=rest[0], evaluated=ref.evaluated) if len(rest) == 1 else DottedRef(
-            parts=rest, evaluated=ref.evaluated)
+        return rebased_ref(ref, ref.parts[len(head):]) if isinstance(ref, DottedRef) else ref
 
     return head, map_refs(parsed, rebased) if head else parsed
 
@@ -445,7 +435,7 @@ def _dataset_key_star(key: Any, *, reader: Optional[SlayerDataset], datasets_by_
         member = None if reader is None else peek_dataset_member(dataset=reader, name=key.name, quoted=key.quoted)
         named = member is None and _named_dataset(key.name, quoted=key.quoted, datasets_by_name=datasets_by_name)
         return DottedRef(parts=(key.name, "*"), quoted_parts=(key.quoted, False), quoted=key.quoted) if named else key
-    if isinstance(key, DottedRef) and key.parts[-1] != "*" and _reaches_dataset(key, datasets_by_name=datasets_by_name):
+    if isinstance(key, DottedRef) and not wildcard_ref(key) and _reaches_dataset(key, datasets_by_name=datasets_by_name):
         quoted = dotted_quoting(key)
         return DottedRef(parts=(*key.parts, "*"), quoted_parts=(*quoted, False), quoted=any(quoted))
     return key

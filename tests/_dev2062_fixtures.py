@@ -47,15 +47,15 @@ CROSS_RATIO = "sum(orders.amount) / max(customers.score)"
 
 def orders_dataset(*, data_source: str = "test") -> SlayerDataset:
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source=data_source,
+        name="orders", source="orders", data_source=data_source,
         default_time_dimension="order_date",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="region", datatype=DataType.STRING),
             DatasetField(name="order_date", datatype=DataType.DATE),
             DatasetField(name="amount", datatype=DataType.INTEGER),
-        ],
+        ], primary_key=['id'],
         metrics=[DatasetMetric(name="aov", expression=AOV)],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
     )
@@ -63,12 +63,12 @@ def orders_dataset(*, data_source: str = "test") -> SlayerDataset:
 
 def customers_dataset(*, data_source: str = "test") -> SlayerDataset:
     return SlayerDataset(
-        name="customers", sql_table="customers", data_source=data_source,
+        name="customers", source="customers", data_source=data_source,
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING),
             DatasetField(name="score", datatype=DataType.INTEGER),
-        ],
+        ], primary_key=['id'],
     )
 
 

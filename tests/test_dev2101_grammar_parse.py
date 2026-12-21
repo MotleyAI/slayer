@@ -20,15 +20,15 @@ from slayer.ir.source_bundle import ResolvedSourceBundle
 
 def _orders() -> SlayerDataset:
     return SlayerDataset(
-        name="orders", data_source="prod", sql_table="orders",
+        name="orders", data_source="prod", source="orders",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT),
             DatasetField(name="price", datatype=DataType.FLOAT),
             DatasetField(name="quantity", datatype=DataType.FLOAT),
             DatasetField(name="region", datatype=DataType.STRING),
             DatasetField(name="status", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
         aggregations=[Aggregation(
             name="wsum", expression="SUM({value} * {weight})", params=[AggregationParam(name="weight", sql="1")],
         )],
@@ -206,7 +206,7 @@ class TestKeywordArguments:
         assert isinstance(parse_expr("rank(sum(amount), direction = 'desc')"), TransformCall)
         key = bound("rank(sum(amount), direction = 'desc')")
         assert isinstance(key, TransformKey)
-        assert dict(key.kwargs)["direction"] == "desc"
+        assert key.descending == (True,)
 
     def test_comparison_inside_scalar_call(self) -> None:
         parsed = parse_expr("sum(iif(status = 'paid', amount, 0))")
@@ -281,10 +281,16 @@ class TestIdentifiers:
     def test_quoted_identifier_as_aggregation_source(self) -> None:
         assert parse_expr('sum("order total")') == AggCall(source=Ref(name="order total"), agg="sum")
 
-    @pytest.mark.parametrize("text", ['"__slayer_x"', "__slayer_x", 'customers."__slayer_x"'])
-    def test_reserved_prefix_rejected_quoted_or_not(self, text: str) -> None:
-        with pytest.raises(ValueError):
-            parse_expr(text)
+    @pytest.mark.parametrize(("text", "parsed"), [
+        ('"__slayer_x"', Ref(name="__slayer_x")),
+        ("__slayer_x", Ref(name="__slayer_x")),
+        ('sum("__slayer_x")', AggCall(source=Ref(name="__slayer_x"), agg="sum")),
+    ])
+    def test_the_internal_prefix_parses_quoted_or_not(self, text: str, parsed: object) -> None:
+        assert parse_expr(text) == parsed
+
+    def test_a_dotted_reference_with_the_internal_prefix_parses(self) -> None:
+        assert parse_expr('customers."__slayer_x"') is not None
 
 
 class TestStrings:

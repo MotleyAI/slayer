@@ -32,8 +32,9 @@ from slayer.core.query import QueryMetric, SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from slayer.storage.sqlite_conn import transaction
 
+from tests._dev1737_fixtures import SPARK_TABLE, sql_literal
 from tests._engine_helpers import _engine_generate, seeded_exec_engine
-from tests._ossie_gate import TIER1 as TIER1  # re-exported: the one Tier-1 list
+from tests._ossie_gate import TIER1_DIALECTS as TIER1_DIALECTS  # re-exported: the one Tier-1 dialect list
 
 #: Tier-1 dialects whose emission every SQL form must survive.
 EXEC_BACKENDS = ["sqlite", "duckdb"]
@@ -45,10 +46,10 @@ ALL_IDS = frozenset({1, 2, 3, 4, 5})
 # --------------------------------------------------------------------------- #
 def orders_dataset(*, data_source: str = "test") -> SlayerDataset:
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source=data_source,
+        name="orders", source="orders", data_source=data_source,
         default_time_dimension="created_at",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="region", datatype=DataType.STRING),
             DatasetField(name="city", datatype=DataType.STRING),
@@ -66,7 +67,7 @@ def orders_dataset(*, data_source: str = "test") -> SlayerDataset:
             DatasetField(name="path", datatype=DataType.STRING),
             DatasetField(name="order total", expression="order_total", datatype=DataType.FLOAT),
             DatasetField(name="payload", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
         aggregations=[
             Aggregation(name="wsum", expression="SUM({value} * {weight})",
@@ -80,28 +81,28 @@ def orders_dataset(*, data_source: str = "test") -> SlayerDataset:
 
 def customers_dataset(*, data_source: str = "test") -> SlayerDataset:
     return SlayerDataset(
-        name="customers", sql_table="customers", data_source=data_source,
+        name="customers", source="customers", data_source=data_source,
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING),
             DatasetField(name="Region", datatype=DataType.STRING),
             DatasetField(name="tier", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
         aggregations=[Aggregation(name="rows", expression="COUNT(*)")],
     )
 
 
 def balances_dataset(*, data_source: str = "test") -> SlayerDataset:
     return SlayerDataset(
-        name="balances", sql_table="balances", data_source=data_source,
+        name="balances", source="balances", data_source=data_source,
         default_time_dimension="updated_at",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="balance", datatype=DataType.FLOAT),
             DatasetField(name="updated_at", datatype=DataType.DATETIME),
             DatasetField(name="status", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -153,7 +154,10 @@ _DDL_TYPES = {
     "postgres": ("TEXT", "DOUBLE PRECISION", "TIMESTAMP", '"'),
     "tsql": ("NVARCHAR(100)", "FLOAT", "DATETIME2", '"'),
     "mysql": ("VARCHAR(100)", "DOUBLE", "DATETIME", "`"),
+    "spark": ("STRING", "DOUBLE", "TIMESTAMP_NTZ", "`"),
 }
+#: Spark columns whose values are written as typed literals.
+_SPARK_TEMPORALS = {"created_at": "TIMESTAMP_NTZ", "updated_at": "TIMESTAMP_NTZ", "order_date": "DATE"}
 
 
 def ddl(dialect: str) -> list[str]:
@@ -383,6 +387,20 @@ async def check_null_ordering(engine: SlayerQueryEngine) -> None:
 # Server suites (Postgres, MySQL, SQL Server)
 # --------------------------------------------------------------------------- #
 _SERVER_PARAMS = {"postgres": ("%s", '"'), "mysql": ("%s", "`"), "tsql": ("?", '"')}
+
+
+def spark_statements() -> list[str]:
+    """Literal CREATE + INSERT statements for the three tables on Spark: no key constraints, no bind parameters."""
+    out = [stmt.replace(" PRIMARY KEY", "") + SPARK_TABLE for stmt in ddl("spark")]
+    for table, (columns, rows) in TABLES.items():
+        values = ", ".join(
+            "(" + ", ".join(
+                f"{_SPARK_TEMPORALS[c]} {sql_literal(v)}" if c in _SPARK_TEMPORALS and v is not None
+                else sql_literal(v, backslashes=True) for c, v in zip(columns, row)
+            ) + ")" for row in rows
+        )
+        out.append(f"INSERT INTO {table} VALUES {values}")
+    return out
 
 
 def seed_server(cursor: Any, *, dialect: str) -> None:

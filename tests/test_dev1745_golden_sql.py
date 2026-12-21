@@ -87,27 +87,27 @@ ALLOWED_DELTAS: dict[str, str] = {}
 # --------------------------------------------------------------------------- #
 def _regions() -> SlayerDataset:
     return SlayerDataset(
-        name="regions", data_source="test", sql_table="regions",
+        name="regions", data_source="test", source="regions",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="status", datatype=DataType.STRING),
             DatasetField(name="population", datatype=DataType.FLOAT),
             DatasetField(name="weight", datatype=DataType.FLOAT),
             # DatasetField.sql — derived on a two-hop target
             DatasetField(name="pop_x2", expression="population * 2", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
 def _customers() -> SlayerDataset:
     return SlayerDataset(
-        name="customers", data_source="test", sql_table="customers",
+        name="customers", data_source="test", source="customers",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="region_id", datatype=DataType.INTEGER),
             DatasetField(name="spend", datatype=DataType.FLOAT),
             DatasetField(name="tier", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
         aggregations=[
             Aggregation(
@@ -120,11 +120,11 @@ def _customers() -> SlayerDataset:
 
 def _orders() -> SlayerDataset:
     return SlayerDataset(
-        name="orders", data_source="test", sql_table="orders",
+        name="orders", data_source="test", source="orders",
         # SlayerModel.filters — a Mode-A always-applied WHERE
         filters=["amount >= 0"],
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT),
             DatasetField(name="created_at", datatype=DataType.DATETIME),
@@ -154,7 +154,7 @@ def _orders() -> SlayerDataset:
             DatasetField(name="multi_dataset",
                    expression="customers.spend + customers.regions.population",
                    datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(
             to="customers", from_columns=["customer_id"], to_columns=["id"],
         )],

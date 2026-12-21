@@ -46,7 +46,7 @@ from tests._dev2457_fixtures import (
     window_datasets,
     window_engine,
 )
-from tests._ossie_gate import TIER1
+from tests._ossie_gate import TIER1_DIALECTS, sqlglot_name
 
 MASK = "row_number() over (partition by region order by ordered_at) = 1"
 EVENT_DAY_RN = "ROW_NUMBER() OVER (PARTITION BY CAST(events.at AS DATE) ORDER BY events.id)"
@@ -146,12 +146,12 @@ def _is_whole_partition(spec: exp.WindowSpec) -> bool:
 async def _emitted_windows(dialect: str, expression: str, picks: Any) -> list[exp.Window]:
     sql = await emit(SlayerQuery.model_validate(raw("orders", expression)), dialect=dialect,
                      datasets=window_datasets())
-    windows = [w for w in sqlglot.parse_one(sql, dialect=dialect).find_all(exp.Window) if picks(w.this)]
+    windows = [w for w in sqlglot.parse_one(sql, dialect=sqlglot_name(dialect)).find_all(exp.Window) if picks(w.this)]
     assert windows, sql
     return windows
 
 
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 @pytest.mark.parametrize(("expression", "picks"), [
     (f"RANK() OVER (ORDER BY orders.amount {LAST_TWO})", lambda n: isinstance(n, exp.Rank)),
     (f"LAG(orders.amount) OVER (ORDER BY orders.amount {LAST_TWO})", _is_lag),
@@ -161,20 +161,20 @@ async def test_a_frame_on_a_ranking_or_offset_function_is_dropped(dialect, expre
         spec = window.args.get("spec")
         # ClickHouse's in-frame LAG needs the whole partition as its frame: that one is the rewrite's, not the query's.
         if spec is not None and dialect == "clickhouse" and _is_lag(window.this):
-            assert _is_whole_partition(spec), window.sql(dialect=dialect)
+            assert _is_whole_partition(spec), window.sql(dialect=sqlglot_name(dialect))
             continue
-        assert spec is None or not spec.args.get("kind"), window.sql(dialect=dialect)
+        assert spec is None or not spec.args.get("kind"), window.sql(dialect=sqlglot_name(dialect))
 
 
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 async def test_a_frame_on_an_aggregate_window_is_kept(dialect):
     windows = await _emitted_windows(dialect, f"SUM(orders.amount) OVER (ORDER BY orders.id {LAST_TWO})",
                                      lambda n: isinstance(n, exp.Sum))
     for window in windows:
         spec = window.args.get("spec")
-        assert spec is not None, window.sql(dialect=dialect)
+        assert spec is not None, window.sql(dialect=sqlglot_name(dialect))
         assert (spec.args.get("kind"), str(spec.args.get("start")), spec.args.get("start_side"),
-                spec.args.get("end")) == ("ROWS", "1", "PRECEDING", "CURRENT ROW"), window.sql(dialect=dialect)
+                spec.args.get("end")) == ("ROWS", "1", "PRECEDING", "CURRENT ROW"), window.sql(dialect=sqlglot_name(dialect))
 
 
 @pytest.mark.parametrize(("expression", "named"), [
@@ -294,13 +294,13 @@ def _chain() -> tuple[list[SlayerDataset], list[TableSpec]]:
     """``l1 → l2 → l3 → l4 → l5``: four to-one hops to ``l5.v``."""
     datasets, tables = [], []
     for i in range(1, 5):
-        datasets.append(SlayerDataset(name=f"l{i}", data_source="test", sql_table=f"l{i}", fields=[
+        datasets.append(SlayerDataset(name=f"l{i}", data_source="test", source=f"l{i}", fields=[
             col("id", primary_key=True), col("next_id")], relationships=[DatasetRelationship(
                 to=f"l{i + 1}", from_columns=["next_id"], to_columns=["id"],
                 cardinality=RelationshipCardinality.MANY_TO_ONE)]))
         rows = [(1, 1), (2, 1), (3, 2), (4, 2)] if i == 1 else [(1, 1), (2, 2)]
         tables.append(TableSpec(name=f"l{i}", columns=[("id", "INT"), ("next_id", "INT")], rows=rows))
-    datasets.append(SlayerDataset(name="l5", data_source="test", sql_table="l5",
+    datasets.append(SlayerDataset(name="l5", data_source="test", source="l5",
                                   fields=[col("id", primary_key=True), col("v", DataType.STRING)]))
     tables.append(TableSpec(name="l5", columns=[("id", "INT"), ("v", "TEXT")], rows=[(1, "x"), (2, "y")]))
     return datasets, tables
@@ -361,7 +361,7 @@ async def test_a_row_level_window_as_a_metric(engine):
 async def test_the_query_zone_applies_inside_the_window(backend, zone, expected):
     table = Table(name="events", columns=[("id", "INT"), ("happened_at", "TIMESTAMP")],
                   rows=[(1, "2024-01-01 22:30:00"), (2, "2024-01-01 23:30:00")])
-    events = SlayerDataset(name="events", sql_table="events", data_source=ZONED_DS, fields=[
+    events = SlayerDataset(name="events", source="events", data_source=ZONED_DS, fields=[
         col("id", primary_key=True), col("at", DataType.DATETIME, expression="happened_at")])
     extra = {} if zone is None else {"time_zone": zone}
     async with tz_engine(backend, datasets=[events], tables=[table], ds_zone="UTC") as zoned:
@@ -372,7 +372,7 @@ async def test_the_query_zone_applies_inside_the_window(backend, zone, expected)
 async def test_filters_beneath_the_window_see_stored_values(backend):
     table = Table(name="events", columns=[("id", "INT"), ("happened_at", "TIMESTAMP")],
                   rows=[(1, "2024-01-01 22:30:00"), (2, "2024-01-01 23:30:00"), (3, "2024-01-02 01:30:00")])
-    events = SlayerDataset(name="events", sql_table="events", data_source=ZONED_DS,
+    events = SlayerDataset(name="events", source="events", data_source=ZONED_DS,
                            filters=["events.at < '2024-01-02 00:00:00'"], fields=[
                                col("id", primary_key=True), col("at", DataType.DATETIME, expression="happened_at")])
     async with tz_engine(backend, datasets=[events], tables=[table], ds_zone="UTC") as zoned:

@@ -62,9 +62,9 @@ async def test_duplicate_slayer_payloads_are_reported_and_ignored(env) -> None:
     assert re.search(r"several|duplicate|more than one|\b2\b", text, re.IGNORECASE), text
 
 
-async def test_single_field_unique_key_marks_the_column_unique(env) -> None:
+async def test_unique_keys_import_as_the_datasets_unique_keys(env) -> None:
     doc = flat([ds("customers", fields=[f("id", "c_custkey"), f("email"), f("segment")], primary_key=["id"],
                    unique_keys=[["email"], ["segment", "email"]])])
     imported, _ = await reimport(env, doc)
     customers_ds = await stored(imported, "customers")
-    assert {c.name: c.unique for c in customers_ds.fields} == {"id": False, "email": True, "segment": False}
+    assert customers_ds.unique_keys == [["email"], ["segment", "email"]]

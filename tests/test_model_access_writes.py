@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import warnings
 
-import yaml
 from collections.abc import AsyncGenerator, Callable
 from pathlib import Path
 
@@ -88,8 +87,8 @@ async def test_save_warns_about_no_hidden_dependent_it_breaks(store: AccessStore
     extra = DatasetRelationship(to="pub", name="extra", from_columns=["id"], to_columns=["id"])
     await store.storage.save_dataset(pub_link.model_copy(update={"relationships": [*pub_link.relationships, extra]}), _validate=False)
     secret = SlayerDataset(
-        name="secret", sql_table="pub_items", data_source=DS, access_tags=["hr"],
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name="lbl", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="DUCKDB", expression="pub_link.extra.label"), DialectEntry(dialect="SQLITE", expression="pub_link.extra.label")]))],
+        name="secret", source="pub_items", data_source=DS, access_tags=["hr"],
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER), DatasetField(name="lbl", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="DUCKDB", expression="pub_link.extra.label"), DialectEntry(dialect="SQLITE", expression="pub_link.extra.label")]))], primary_key=['id'],
         relationships=[DatasetRelationship(to="pub_link", from_columns=["id"], to_columns=["id"])],
     )
     await store.storage.save_dataset(secret, _validate=False)
@@ -138,8 +137,8 @@ class TestMergedModelWrites:
 
 
 def _new_dataset_named_hr(_: SlayerDataset, __: SlayerDataset) -> SlayerDataset:
-    return SlayerDataset(name="hr", sql_table="pub_items", data_source=DS,
-                       fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)])
+    return SlayerDataset(name="hr", source="pub_items", data_source=DS,
+                       fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'])
 
 
 def _edge_named_like_pruned_edge(_: SlayerDataset, pub_link: SlayerDataset) -> SlayerDataset:
@@ -230,16 +229,16 @@ class TestAccessTags:
             await save(fin, conflicting, saver=saver)
 
     async def test_tagged_create_is_refused(self, store: AccessStore, saver: str) -> None:
-        fresh = SlayerDataset(name="fresh", sql_table="pub_items", data_source=DS, access_tags=["fin"],
-                            fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)])
+        fresh = SlayerDataset(name="fresh", source="pub_items", data_source=DS, access_tags=["fin"],
+                            fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'])
         fin = view(store, "fin")
         with pytest.raises(AccessTagsEditError):
             await save(fin, fresh, saver=saver)
         assert await store.storage.get_dataset("fresh", data_source=DS) is None
 
     async def test_tagged_copy_into_another_datasource_is_refused(self, store: AccessStore, saver: str) -> None:
-        ledger = SlayerDataset(name="ledger", sql_table="fin_ledger", data_source=DS, access_tags=["fin"],
-                             fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)])
+        ledger = SlayerDataset(name="ledger", source="fin_ledger", data_source=DS, access_tags=["fin"],
+                             fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'])
         await store.storage.save_dataset(ledger, _validate=False)
         ds = await store.storage.get_datasource(DS)
         assert ds is not None
@@ -437,21 +436,3 @@ class TestSplitModel:
         assert full is not None
         with pytest.raises(HiddenContentConflictError):
             await restricted.save_semantic_model_text(data_source=SHOP, name=SHOP, text=full)
-
-
-@pytest.mark.parametrize("kind", STORAGES)
-async def test_ignored_entities_name_no_hidden_dataset(tmp_path: Path, kind: str) -> None:
-    inner = await store_with_datasource(kind, tmp_path, data_source=SHOP)
-    fields = [{"name": "id", "expression": {"sql": "id"}}, {"name": "a.b", "expression": {"sql": "id"}}]
-    await inner.save_semantic_model_text(data_source=SHOP, name="staff", text=yaml.safe_dump({
-        "version": "0.3.0.dev0", "name": "staff", "datasets": [
-            {"name": "orders", "source": "orders", "fields": fields},
-            {"name": "salaries", "source": "salaries", "fields": fields}]}))
-    salaries = await inner.get_dataset("salaries", data_source=SHOP)
-    assert salaries is not None
-    await inner.save_dataset(salaries.model_copy(update={"access_tags": ["hr"]}), _validate=False)
-    full = await inner.ignored_entities(SHOP)
-    assert any("salaries" in m for m in full), full
-    seen = await AccessFilteredStorage(inner, tags=frozenset(), bypass=False).ignored_entities(SHOP)
-    assert any("orders" in m for m in seen), seen
-    assert not any("salaries" in m for m in seen), seen

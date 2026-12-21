@@ -23,6 +23,7 @@ from tests._ossie_gate import (
     logical_problem,
     multiset_problem,
     passes,
+    sqlglot_name,
 )
 from tests._ossie_gate_fixtures import (
     CUSTOMER,
@@ -181,11 +182,11 @@ def test_a_typed_fixture_value_reads() -> None:
 @pytest.mark.parametrize("engine", TIER1)
 def test_every_engine_emits_parseable_statements(engine: str) -> None:
     for statement in seed_statements(Placement(engine=engine, token="abc")):
-        assert sqlglot.parse_one(statement, read=engine) is not None, statement
+        assert sqlglot.parse_one(statement, read=sqlglot_name(engine)) is not None, statement
 
 
 @pytest.mark.parametrize(("engine", "quoted"), [
-    ("postgres", '"externalId"'), ("snowflake", '"externalId"'), ("mysql", "`externalId`"),
+    ("postgres", '"externalId"'), ("snowflake", '"externalId"'), ("mysql", "`externalId`"), ("mariadb", "`externalId`"),
     ("tsql", "[externalId]"), ("bigquery", "`externalId`"), ("clickhouse", '"externalId"'),
 ])
 def test_a_mixed_case_column_is_created_quoted(engine: str, quoted: str) -> None:

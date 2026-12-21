@@ -49,16 +49,16 @@ ORDERS = TableSpec(
           (3, 1, "open", 5.0, 2.0, "333", "2024-02-03 12:00:00")],
 )
 PLAIN: dict[str, Any] = {
-    "name": "orders", "sql_table": "orders", "data_source": DS,
+    "name": "orders", "source": "orders", "data_source": DS,
     "fields": [
-        {"name": "order_id", "datatype": "Integer", "primary_key": True},
+        {"name": "order_id", "datatype": "Integer"},
         {"name": "customer_id", "datatype": "Integer"},
         {"name": "status", "datatype": "String"},
         {"name": "amount", "datatype": "Float"},
         {"name": "refund", "datatype": "Float"},
         {"name": "ssn", "datatype": "String"},
         {"name": "ordered_at", "datatype": "DateTime"},
-    ],
+    ], "primary_key": ['order_id'],
     "metrics": [
         {"name": "revenue", "expression": "sum(amount)"},
         {"name": "refunds", "expression": "sum(refund)"},
@@ -488,7 +488,7 @@ async def test_a_hidden_field_and_a_labelled_metric_export_in_core(tmp_path: Pat
     spec = decorated({"ssn": {"hidden": True}},
                      {"revenue": {"label": "Revenue", "desired_direction": "higher_is_better"}})
     async with seeded(tmp_path) as engine:
-        reply = await mcp_text(engine.storage, "create_dataset", name="orders", sql_table="orders", data_source=DS,
+        reply = await mcp_text(engine.storage, "create_dataset", name="orders", source="orders", data_source=DS,
                                fields=spec["fields"], metrics=spec["metrics"])
         assert "rror" not in reply, reply
         exported = yaml.safe_load((await export_osi(engine=engine, datasource=DS)).text)

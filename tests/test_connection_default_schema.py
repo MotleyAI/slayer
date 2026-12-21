@@ -126,7 +126,7 @@ def _dataset(name: str, *, sql_table: str, fields: dict[str, DataType]) -> Slaye
     return SlayerDataset(
         name=name,
         data_source=_DS.name,
-        sql_table=sql_table,
+        source=sql_table,
         fields=[DatasetField(name=c, datatype=t) for c, t in fields.items()],
     )
 
@@ -281,7 +281,7 @@ async def test_reingest_with_the_url_dataset_heals_a_bare_model(bq_connection: M
         )
     stored = await storage.get_dataset("contractors", data_source=_DS.name)
     assert stored is not None
-    assert stored.sql_table == "contractors"
+    assert stored.source_table() == "contractors"
     assert result.skipped == []
 
 

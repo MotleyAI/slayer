@@ -42,30 +42,30 @@ class JoinedPopulation(BaseModel):
 
 def _identity(dataset: SlayerDataset) -> Tuple[str, ...]:
     """The fields identifying ``dataset``'s rows: its primary key, else a key unique by construction; empty when none."""
-    key = tuple(f.name for f in dataset.fields if f.primary_key)
+    key = tuple(dataset.primary_key)
     if key:
         return key
     return tuple(dataset.constructed_keys[0]) if dataset.constructed_keys else ()
 
 
-def _plain_field(field: DatasetField, *, name: str, primary_key: bool = False) -> DatasetField:
+def _plain_field(field: DatasetField, *, name: str) -> DatasetField:
     """``field`` as a plain field ``name`` of a derived relation."""
     return DatasetField(
         name="_plain", datatype=field.datatype, element_type=field.element_type, label=field.label,
         description=field.description, format=field.format, hidden=field.hidden,
         time_zone=field.time_zone if field.datatype is DataType.DATETIME else None,
-        allowed_aggregations=field.allowed_aggregations, primary_key=primary_key,
+        allowed_aggregations=field.allowed_aggregations,
     ).model_copy(update={"name": name}).exactly_spelled()
 
 
-def _identity_field(name: str, *, primary_key: bool = False) -> DatasetField:
-    return DatasetField(name="_identity", datatype=DataType.INTEGER, primary_key=primary_key).model_copy(
+def _identity_field(name: str) -> DatasetField:
+    return DatasetField(name="_identity", datatype=DataType.INTEGER).model_copy(
         update={"name": name}).exactly_spelled()
 
 
 def _readable(dataset: SlayerDataset) -> List[DatasetField]:
     """The fields of ``dataset`` a joined relation projects: all but internal ones and an alias's identity."""
-    return [f for f in dataset.fields if not f.name.startswith("__slayer_") and f.name != dataset.alias_key]
+    return [f for f in dataset.fields if f.role is None and f.name != dataset.alias_key]
 
 
 class _Builder:
@@ -295,9 +295,9 @@ def _host_dataset(*, name: str, operands: Dict[str, SlayerDataset], columns: Dic
             cardinality=RelationshipCardinality.MANY_TO_ONE, trusted=True,
         ).model_copy(update={"to": alias_datasets[alias].name, "from_columns": [held.identity],
                              "to_columns": [identity_token(held.fields)], "name": alias}))
-    dataset = SlayerDataset(name="_joined", data_source=data_source, sql_table="_joined")
+    dataset = SlayerDataset(name="_joined", data_source=data_source, source="_joined")
     return dataset.model_copy(update={
-        "name": name, "sql_table": name, "fields": fields, "relationships": relationships,
+        "name": name, "source": name, "fields": fields, "relationships": relationships,
     }).with_joined_columns(columns)
 
 
@@ -305,14 +305,15 @@ def _alias_dataset(alias: str, *, name: str, operand: SlayerDataset, data_source
     """One alias's distinct rows: its operand's fields as columns keyed by its identity, its metrics, and its edges
     (inherited, so a route back to the joined relation runs through the alias)."""
     readable = _readable(operand)
-    fields = [_identity_field(identity_token(f.name for f in readable), primary_key=True),
+    fields = [_identity_field(identity_token(f.name for f in readable)),
               *(_plain_field(f, name=f.name) for f in readable)]
-    dataset = SlayerDataset(name="_alias", data_source=data_source, sql_table="_alias")
+    dataset = SlayerDataset(name="_alias", data_source=data_source, source="_alias")
     edges = [j if j.inherited_from is not None else j.as_inherited(RelationshipOrigin(
         dataset=operand.name, dataset_spelling=operand.spelling, relationship=j.name or j.to, to=j.to, name=j.name,
         pairs=frozenset(zip(j.from_columns, j.to_columns)), forward=True)) for j in operand.relationships]
     out = dataset.model_copy(update={
-        "name": name, "sql_table": name, "fields": fields, "metrics": list(operand.metrics), "relationships": edges,
+        "name": name, "source": name, "fields": fields, "primary_key": [fields[0].name], "metrics": list(operand.metrics),
+        "relationships": edges,
         "default_time_dimension": operand.default_time_dimension,
     })
     return out.with_spelling(alias).with_alias_key(fields[0].name)

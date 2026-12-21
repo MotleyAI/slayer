@@ -3,7 +3,6 @@
 import re
 
 import pytest
-from pydantic import ValidationError
 
 from slayer.core.errors import DerivedFieldFanningError
 from slayer.core.enums import DataType
@@ -78,19 +77,11 @@ def test_entity_ref_expression_remedy() -> None:
     assert "field:agg" not in msg
 
 
-def test_colon_in_name_reason() -> None:
-    with pytest.raises(ValidationError) as ei:
-        DatasetField(name="a:b", expression="x")
-    msg = str(ei.value)
-    assert "legacy aggregation separator" in msg
-    assert "revenue:sum" not in msg
-
-
 @pytest.mark.parametrize("formula", ["customers.revenue", "cumsum(customers.revenue)"])
 def test_cross_model_bare_measure_remedy(formula: str) -> None:
     model = SlayerDataset(
-        name="orders", sql_table="orders", data_source="test",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name="customer_id", datatype=DataType.INTEGER)],
+        name="orders", source="orders", data_source="test",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER), DatasetField(name="customer_id", datatype=DataType.INTEGER)], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
         metrics=[DatasetMetric(name="m", expression=formula)],
     )

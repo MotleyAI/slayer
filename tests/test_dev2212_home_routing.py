@@ -42,9 +42,10 @@ def _rel(to: str, col: str) -> DatasetRelationship:
 
 
 def _ds(name: str, pk: str, *cols: str, rels: tuple[DatasetRelationship, ...] = (), **extra) -> SlayerDataset:
-    fields = [DatasetField(name=pk, datatype=DataType.STRING, primary_key=True),
+    fields = [DatasetField(name=pk, datatype=DataType.STRING),
               *(DatasetField(name=c, datatype=DataType.FLOAT if c == "amount" else DataType.STRING) for c in cols)]
-    return SlayerDataset(name=name, sql_table=name, data_source=DS, fields=fields, relationships=list(rels), **extra)
+    return SlayerDataset(name=name, source=name, data_source=DS, primary_key=[pk], fields=fields,
+                         relationships=list(rels), **extra)
 
 
 DATASETS = [

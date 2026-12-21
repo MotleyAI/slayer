@@ -56,7 +56,7 @@ class TestTheChild:
 
     def test_double_underscore_names_keep_distinct_children(self) -> None:
         def listed(name: str, column: str) -> SlayerDataset:
-            return SlayerDataset(name=name, sql_table=name, data_source="test", fields=[
+            return SlayerDataset(name=name, source=name, data_source="test", fields=[
                 DatasetField(name=column, datatype=DataType.ARRAY, element_type=DataType.STRING)])
 
         models = with_list_children({"a__b": listed("a__b", "c"), "a": listed("a", "b__c")})
@@ -66,17 +66,17 @@ class TestTheChild:
         parent = contractors_dataset()
         skills = parent.get_field("skills")
         assert skills is not None
-        assert list_child(parent=parent, field=skills) is list_child(parent=parent, field=skills)
+        assert list_child(parent=parent, field=skills, datasets_by_name={}) is list_child(parent=parent, field=skills, datasets_by_name={})
 
     def test_a_changed_parent_gets_a_fresh_child(self) -> None:
         parent = contractors_dataset()
         skills = parent.get_field("skills")
         assert skills is not None
-        first = list_child(parent=parent, field=skills)
+        first = list_child(parent=parent, field=skills, datasets_by_name={})
         retyped = skills.model_copy(update={"element_type": DataType.INTEGER})
         changed = parent.model_copy(update={
             "data_source": "other", "fields": [retyped if c is skills else c for c in parent.fields]})
-        child = list_child(parent=changed, field=retyped)
+        child = list_child(parent=changed, field=retyped, datasets_by_name={})
         assert child is not first
         value = child.get_field("value")
         assert value is not None
@@ -86,9 +86,9 @@ class TestTheChild:
         parent = contractors_dataset()
         skills = parent.get_field("skills")
         assert skills is not None
-        first = list_child(parent=parent, field=skills)
+        first = list_child(parent=parent, field=skills, datasets_by_name={})
         skills.element_type = DataType.INTEGER
-        child = list_child(parent=parent, field=skills)
+        child = list_child(parent=parent, field=skills, datasets_by_name={})
         value = child.get_field("value")
         assert child is not first
         assert value is not None
@@ -157,8 +157,8 @@ class TestKeylessAssociation:
         contractors = contractors_dataset(keyed=False).model_copy(update={"relationships": [DatasetRelationship(
             to="assignments", from_columns=["id"], to_columns=["contractor_id"],
             cardinality=RelationshipCardinality.ONE_TO_MANY)]})
-        assignments = SlayerDataset(name="assignments", sql_table="assignments", data_source="test", fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name="contractor_id", datatype=DataType.INTEGER)])
+        assignments = SlayerDataset(name="assignments", source="assignments", data_source="test", fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER), DatasetField(name="contractor_id", datatype=DataType.INTEGER)], primary_key=['id'])
         async with list_engine(datasets=[contractors, assignments, twins_dataset()]) as e:
             resp = await e.execute(query(dimensions=["contractors.skills.value", "assignments.id"],
                                          metrics=[metric("count(contractors.*)", "n")], to_many_handling="associate"))
@@ -201,8 +201,8 @@ class TestComposition:
         contractors = contractors_dataset().model_copy(update={"relationships": [DatasetRelationship(
             to="assignments", from_columns=["id"], to_columns=["contractor_id"],
             cardinality=RelationshipCardinality.ONE_TO_MANY)]})
-        assignments = SlayerDataset(name="assignments", sql_table="assignments", data_source="test", fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name="contractor_id", datatype=DataType.INTEGER)])
+        assignments = SlayerDataset(name="assignments", source="assignments", data_source="test", fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER), DatasetField(name="contractor_id", datatype=DataType.INTEGER)], primary_key=['id'])
         async with list_engine(datasets=[contractors, assignments, twins_dataset()]) as e:
             resp = await e.execute(query(dimensions=["contractors.team"], filters=["assignments.id = 1"], metrics=[
                 metric("count(contractors.skills.*)", "n"), metric("count_distinct(contractors.skills.value)", "d"),
@@ -231,8 +231,8 @@ def _cell(row: dict[str, Any], suffix: str) -> Any:
 # Save-time name collisions
 # --------------------------------------------------------------------------- #
 def _plain(name: str, *, relationships: list[DatasetRelationship] | None = None) -> SlayerDataset:
-    return SlayerDataset(name=name, sql_table=name, data_source="test", fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)], relationships=relationships or [])
+    return SlayerDataset(name=name, source=name, data_source="test", fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'], relationships=relationships or [])
 
 
 @pytest.fixture

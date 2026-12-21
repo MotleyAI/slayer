@@ -154,8 +154,8 @@ class TestSpineInAnyCase:
 # The reserved name and a grandfathered case variant
 # --------------------------------------------------------------------------- #
 def _variant(name: str = "Time_Spine", *, data_source: str = "test") -> SlayerDataset:
-    return SlayerDataset(name=name, sql_table="calendar", data_source=data_source,
-                       fields=[DatasetField(name="date", datatype=DataType.DATE, primary_key=True)])
+    return SlayerDataset(name=name, source="calendar", data_source=data_source,
+                       fields=[DatasetField(name="date", datatype=DataType.DATE)], primary_key=['date'])
 
 
 @pytest.fixture

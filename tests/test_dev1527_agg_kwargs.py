@@ -58,39 +58,39 @@ def _norm(s: str) -> str:
 # --------------------------------------------------------------------------- #
 def _regions() -> SlayerDataset:
     return SlayerDataset(
-        name="regions", sql_table="regions", data_source="test",
+        name="regions", source="regions", data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="weight", expression="weight", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
 def _customers() -> SlayerDataset:
     return SlayerDataset(
-        name="customers", sql_table="customers", data_source="test",
+        name="customers", source="customers", data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="region_id", expression="region_id", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
     )
 
 
 def _line_items() -> SlayerDataset:
     return SlayerDataset(
-        name="line_items", sql_table="line_items", data_source="test",
+        name="line_items", source="line_items", data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="order_id", expression="order_id", datatype=DataType.FLOAT),
             DatasetField(name="qty", expression="qty", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
 def _orders(*, extra=None, relationships_extra=None) -> SlayerDataset:
     cols = [
-        DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+        DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
         DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
         DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
         DatasetField(name="quantity", expression="quantity", datatype=DataType.FLOAT),
@@ -99,7 +99,7 @@ def _orders(*, extra=None, relationships_extra=None) -> SlayerDataset:
     joins = [DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])]
     joins += relationships_extra or []
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source="test", fields=cols, relationships=joins,
+        name="orders", source="orders", data_source="test", fields=cols, primary_key=['id'], relationships=joins,
     )
 
 
@@ -289,7 +289,7 @@ class TestDev1527KwargExpansion:
 # (widened Law-3 trigger); inside that CTE the kwarg's
 # relationship base-pulls with multiply-per-match semantics (F1 decision — 1:N
 # semantics unchanged, only the scope moved). SQL-shape pin; executed
-# multiply-per-match values live in tests/integration/test_integration_duckdb.py.
+# multiply-per-match values live in tests/_duckdb_family_suite.py.
 # --------------------------------------------------------------------------- #
 def _extract_cm_body(sql: str) -> str:
     """First `_cm_*` CTE body, balanced-paren walk (mirrors the helper in

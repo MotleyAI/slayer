@@ -18,8 +18,9 @@ from slayer.engine.binding import bind_expr
 from slayer.engine.key_metadata import SlotTyping
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.ir.source_bundle import ResolvedSourceBundle
+from slayer.sql.dialects import dialect_for_ds_type
 from tests._cast_fixtures import check_array_cast, duckdb_tags_engine
-from tests._dev2101_fixtures import TIER1, customers_dataset, emit, orders_dataset, q
+from tests._dev2101_fixtures import TIER1_DIALECTS, customers_dataset, emit, orders_dataset, q
 
 ORDERS = orders_dataset()
 
@@ -48,7 +49,7 @@ async def _refused(expr: str, *, dialect: str, needle: str) -> None:
         await emit(query, dialect=dialect)
     msg = str(info.value)
     assert needle.replace(" ", "").lower() in msg.replace(" ", "").lower(), msg
-    assert dialect in msg.lower(), msg
+    assert dialect_for_ds_type(dialect).database_name.lower() in msg.lower(), msg
 
 
 def _bind(text: str, *, dialect: str) -> ValueKey:
@@ -123,14 +124,12 @@ class TestLosslessRendering:
         sql = await emit(_dim("CAST(orders.amount AS DECIMAL(10,2) UNSIGNED)"), dialect="mysql")
         assert "DECIMAL(10,2)UNSIGNED" in _type_sql(sql, dialect="mysql"), sql
 
-    @pytest.mark.parametrize("dialect", [
-        "postgres", "duckdb", "sqlite", "trino", "snowflake", "bigquery", "tsql", "clickhouse",
-    ])
+    @pytest.mark.parametrize("dialect", [d for d in TIER1_DIALECTS if d not in ("mysql", "mariadb")])
     async def test_unsigned_decimal_refused_without_unsigned_types(self, dialect: str) -> None:
         await _refused("CAST(orders.amount AS DECIMAL(10,2) UNSIGNED)", dialect=dialect, needle="UNSIGNED")
 
     @pytest.mark.parametrize(("dialect", "type_text"), [
-        (d, t) for d in TIER1 if d not in ("sqlite", "duckdb", "clickhouse") for t in ("HUGEINT", "INT128", "INT256")
+        (d, t) for d in TIER1_DIALECTS if d not in ("sqlite", "duckdb", "clickhouse") for t in ("HUGEINT", "INT128", "INT256")
     ] + [("duckdb", "INT256")])
     async def test_wide_integer_refused_where_the_database_lacks_it(self, dialect: str, type_text: str) -> None:
         await _refused(f"CAST(orders.amount AS {type_text})", dialect=dialect, needle=type_text)
@@ -166,7 +165,7 @@ class TestLosslessRendering:
     @pytest.mark.parametrize("type_text", [
         "INT", "INTEGER", "BIGINT", "TEXT", "DOUBLE", "DOUBLE PRECISION", "DECIMAL(10,2)", "DATE", "TIMESTAMP",
     ])
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     async def test_common_types_stay_accepted_everywhere(self, dialect: str, type_text: str) -> None:
         await emit(_dim(f"CAST(orders.code AS {type_text})"), dialect=dialect)
 
@@ -190,7 +189,7 @@ class TestArrayCasts:
         with pytest.raises(CastTypeError):
             await emit(query, dialect=dialect)
 
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     async def test_try_cast_to_an_array_refused_everywhere(self, dialect: str) -> None:
         query = _dim("TRY_CAST(orders.code AS INT[])")
         with pytest.raises(CastTypeError):
@@ -231,8 +230,8 @@ class TestArrayTyping:
     def test_vendor_type_names(self, dialect: str, type_text: str, expected: DataType) -> None:
         assert _planned_type(f"CAST(amount AS {type_text})", dialect=dialect) is expected
 
-    def test_unsigned_decimal_is_a_double(self) -> None:
-        assert _planned_type("CAST(amount AS DECIMAL(10,2) UNSIGNED)", dialect="mysql") is DataType.FLOAT
+    def test_unsigned_decimal_is_a_decimal(self) -> None:
+        assert _planned_type("CAST(amount AS DECIMAL(10,2) UNSIGNED)", dialect="mysql") is DataType.DECIMAL
 
     def test_zoned_timestamp_is_a_timestamp(self) -> None:
         assert _planned_type("CAST(created_at AS TIMESTAMP(6) WITH TIME ZONE)", dialect="postgres") \

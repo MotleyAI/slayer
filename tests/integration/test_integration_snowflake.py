@@ -82,6 +82,16 @@ from tests._dev2018_fixtures import (
 )
 from tests._dev2137_fixtures import assignments_dataset, assignments_statements, check_lists
 from tests._list_mixed_numbers import check_mixed_numbers, mixed_numbers_dataset, mixed_numbers_statements
+from tests.integration._dollar_names import (
+    DOLLAR_SCHEMA_ROWS,
+    EXACT_ROWS,
+    FOLDED_ROWS,
+    DollarSeed,
+    check_dollar_default_schema,
+    check_dollar_schema,
+    check_dollar_table,
+    check_quoted_dollar_name,
+)
 from tests.integration._json_cells import check_json_cells
 from tests.integration._one_request import MARKERS, PATHS, assert_one_request_each, run_three
 from tests.integration import _dev2458_matrix as dev2458
@@ -320,17 +330,17 @@ def sf_storage_with_datasets(sf_datasource: DatasourceConfig, tmp_path):
 
     orders = SlayerDataset(
         name="orders",
-        sql_table="orders",
+        source="orders",
         data_source="sf_test",
         default_time_dimension="created_at",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", expression="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="product_id", expression="product_id", datatype=DataType.INTEGER),
             DatasetField(name="quantity", expression="quantity", datatype=DataType.INTEGER),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
             DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
         relationships=[
             DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"]),
             DatasetRelationship(to="products", from_columns=["product_id"], to_columns=["id"]),
@@ -338,37 +348,37 @@ def sf_storage_with_datasets(sf_datasource: DatasourceConfig, tmp_path):
     )
     customers = SlayerDataset(
         name="customers",
-        sql_table="customers",
+        source="customers",
         data_source="sf_test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="name", expression="name", datatype=DataType.STRING),
             DatasetField(name="email", expression="email", datatype=DataType.STRING),
             DatasetField(name="region_id", expression="region_id", datatype=DataType.INTEGER),
-        ],
+        ], primary_key=['id'],
         relationships=[
             DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"]),
         ],
     )
     products = SlayerDataset(
         name="products",
-        sql_table="products",
+        source="products",
         data_source="sf_test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="name", expression="name", datatype=DataType.STRING),
             DatasetField(name="category", expression="category", datatype=DataType.STRING),
             DatasetField(name="price", expression="price", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
     regions = SlayerDataset(
         name="regions",
-        sql_table="regions",
+        source="regions",
         data_source="sf_test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="name", expression="name", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
     for m in (orders, customers, products, regions):
         run_sync(storage.save_dataset(m))
@@ -787,7 +797,7 @@ def test_a_declared_primary_key_is_not_enforced(sf_datasource, sf_transient_sche
     """Spec: models/fk-ingestion › A Snowflake primary key is not enforced."""
     models = run_sync(_ingest(sf_datasource, schema=sf_transient_schema))
     customers = next(m for m in models if m.name.lower() == "customers")
-    assert [f.name.lower() for f in customers.fields if f.primary_key] == ["id"]
+    assert [f.name.lower() for f in customers.fields if f.name in customers.primary_key] == ["id"]
     assert getattr(customers, "enforced_keys") == []
 
 
@@ -967,14 +977,14 @@ def sf_dev1645_storage(sf_transient_schema: str, sf_datasource: DatasourceConfig
         run_sync(storage.save_datasource(sf_datasource))
         model = SlayerDataset(
             name="dev1645_accounts",
-            sql_table="dev1645_accounts",
+            source="dev1645_accounts",
             data_source="sf_test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 # Written UNQUOTED — the fix must emit "StateFlag".
                 DatasetField(name="is_inactive", datatype=DataType.BOOLEAN,
                        expression="CASE WHEN StateFlag = 'Dormant' THEN TRUE ELSE FALSE END"),
-            ],
+            ], primary_key=['id'],
         )
         run_sync(storage.save_dataset(model))
         yield storage
@@ -1376,7 +1386,7 @@ def test_quoted_lowercase_table_ingests_types_and_queries(sf_datasource, sf_engi
                            include_tables=["lower_items"])
         model = run_sync(storage.get_dataset("lower_items"))
         assert model is not None
-        assert model.sql_table == f'{sf_transient_schema.lower()}."lower_items"'
+        assert model.source_table() == f'{sf_transient_schema.lower()}."lower_items"'
         tags = model.get_field("tags")
         assert tags is not None
         assert tags.element_type is DataType.INTEGER
@@ -1563,7 +1573,7 @@ class TestSnowflakeDottedSchema(DottedSchemaChecks):
         async with sql_client(ds) as sql:
             assert str(await sql.default_schema()) == _DOTTED_SEED.schema_name
         orders = _DOTTED_SEED.orders
-        bare = SlayerDataset(name="orders", sql_table=orders, data_source=ds.name,
+        bare = SlayerDataset(name="orders", source=orders, data_source=ds.name,
                              fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER)])
         storage = YAMLStorage(base_dir=str(tmp_path))
         async with owned_query_engine(storage=storage, datasources=[ds]) as engine:
@@ -1587,6 +1597,77 @@ async def test_all_schemas_leaves_out_information_schema(sf_datasource: Datasour
     in_scope = {ctx.identity(ref.location)[1] for ref in scope.schemas}
     assert ctx.identity(SchemaLocation(name=sf_transient_schema))[1] in in_scope
     assert "INFORMATION_SCHEMA" not in in_scope
+
+
+# ---------------------------------------------------------------------------
+# A live name holding ``$`` (spec: models/table-names)
+# ---------------------------------------------------------------------------
+
+#: Unique on the shared account; the prefixed table never collides with another schema's under ``all_schemas``.
+_DOLLAR = DollarSeed(sales=f"SALES_{_SUFFIX.upper()}", archive=f"ARCHIVE_{_SUFFIX.upper()}",
+                     dollar_schema=f"APP${_SUFFIX.upper()}", orders=f"D{_SUFFIX.upper()}_ORDERS")
+
+
+def _dollar_ddl(seed: DollarSeed) -> list[str]:
+    def table(name: str, n: int) -> list[str]:
+        values = ", ".join(f"({i})" for i in range(1, n + 1))
+        return [f"CREATE TABLE {name} (id NUMBER(38,0) PRIMARY KEY)", f"INSERT INTO {name} VALUES {values}"]
+
+    return [
+        f"CREATE TRANSIENT SCHEMA {seed.sales}",
+        f"CREATE TRANSIENT SCHEMA {seed.archive}",
+        f"CREATE TRANSIENT SCHEMA {seed.dollar_schema}",
+        *table(f"{seed.sales}.ORDERS$HIST", FOLDED_ROWS),
+        *table(f'{seed.archive}."orders$hist"', EXACT_ROWS),
+        *table(f"{seed.dollar_schema}.{seed.orders}", DOLLAR_SCHEMA_ROWS),
+    ]
+
+
+@pytest.fixture(scope="module")
+def dollar_ds(sf_transient_schema: str):
+    """A datasource on a server holding ``_DOLLAR``'s schemas and tables."""
+    profile = _profile_or_skip()
+    conn = snowflake.connector.connect(connection_name=_CONNECTION_NAME)
+    cur = conn.cursor()
+    try:
+        if profile.get("database"):
+            cur.execute(f"USE DATABASE {profile['database']}")
+        for statement in _dollar_ddl(_DOLLAR):
+            cur.execute(statement)
+        yield DatasourceConfig(name="sf_test", type="snowflake", connection_name=_CONNECTION_NAME,
+                               schema_name=sf_transient_schema)
+    finally:
+        try:
+            for schema in (_DOLLAR.sales, _DOLLAR.archive, _DOLLAR.dollar_schema):
+                cur.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
+        finally:
+            cur.close()
+            conn.close()
+
+
+async def test_a_table_name_holding_a_dollar_sign(dollar_ds: DatasourceConfig, tmp_path) -> None:
+    """Spec: models/table-names › A table name holding a dollar sign."""
+    await check_dollar_table(dollar_ds, path=str(tmp_path), seed=_DOLLAR)
+
+
+async def test_a_quoted_lower_case_dollar_name_stays_exact(dollar_ds: DatasourceConfig, tmp_path) -> None:
+    """Spec: models/table-names › A quoted lower-case name holding a dollar sign stays exact."""
+    await check_quoted_dollar_name(dollar_ds, path=str(tmp_path), seed=_DOLLAR)
+
+
+async def test_a_schema_name_holding_a_dollar_sign(dollar_ds: DatasourceConfig, tmp_path) -> None:
+    """Spec: models/table-names › A schema name holding a dollar sign."""
+    await check_dollar_schema(dollar_ds, path=str(tmp_path), seed=_DOLLAR)
+
+
+async def test_a_persisted_default_schema_holding_a_dollar_sign(dollar_ds: DatasourceConfig, tmp_path) -> None:
+    """Spec: models/table-names › A persisted default schema holding a dollar sign."""
+    ds = dollar_ds.model_copy(update={"name": "sf_dollar_default", "schema_name": _DOLLAR.dollar_schema.lower()})
+    engine_factory.invalidate_engine(ds)
+    try:
+        await check_dollar_default_schema(ds, path=str(tmp_path), seed=_DOLLAR)
+    finally:
+        engine_factory.invalidate_engine(ds)
 
 
 # ---------------------------------------------------------------------------
@@ -1617,7 +1698,7 @@ def sf_ignoring_case(sf_datasource: DatasourceConfig):
 
 def _mixed_orders(schema: str, ds: DatasourceConfig) -> SlayerDataset:
     """``orders`` of ``schema`` (stored upper-case), spelled ``"Mixed".orders``."""
-    return SlayerDataset(name="orders", sql_table=f'"{schema.capitalize()}".orders', data_source=ds.name, fields=[
+    return SlayerDataset(name="orders", source=f'"{schema.capitalize()}".orders', data_source=ds.name, fields=[
         DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
         DatasetField(name="quantity", expression="quantity", datatype=DataType.INTEGER),
     ])

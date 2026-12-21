@@ -140,8 +140,8 @@ async def stored_datasets(storage: YAMLStorage, *, ds: DatasourceConfig) -> list
 
 async def dotted_orders(storage: YAMLStorage, *, ds: DatasourceConfig, seed: Seed = SEED) -> SlayerDataset:
     datasets = await stored_datasets(storage, ds=ds)
-    found = [d for d in datasets if is_dotted_orders(d.sql_table, ds=ds, seed=seed)]
-    assert len(found) == 1, [(d.name, d.sql_table) for d in datasets]
+    found = [d for d in datasets if is_dotted_orders(d.source_table(), ds=ds, seed=seed)]
+    assert len(found) == 1, [(d.name, d.source_table()) for d in datasets]
     return found[0]
 
 

@@ -37,8 +37,8 @@ HOME_STORE = ext("accounts", relationships=[relationship_to(
     "stores", [["home_store_id", "id"]], name="home_store", cardinality="many_to_one")])
 
 
-def _field(name: str, datatype: DataType, *, pk: bool = False) -> DatasetField:
-    return DatasetField(name=name, datatype=datatype, primary_key=pk)
+def _field(name: str, datatype: DataType) -> DatasetField:
+    return DatasetField(name=name, datatype=datatype)
 
 
 def _edge(to: str, src: str, tgt: str, cardinality: RelationshipCardinality, name: str | None = None) -> DatasetRelationship:
@@ -49,15 +49,15 @@ def _datasets(*, account_holder: RelationshipCardinality = RelationshipCardinali
     i, s = DataType.INTEGER, DataType.STRING
     m2o = RelationshipCardinality.MANY_TO_ONE
     return [
-        SlayerDataset(name="customers", data_source=DS, sql_table="customers",
-                      fields=[_field("id", i, pk=True), _field("name", s)]),
-        SlayerDataset(name="stores", data_source=DS, sql_table="stores",
-                      fields=[_field("id", i, pk=True), _field("name", s)]),
-        SlayerDataset(name="orders", data_source=DS, sql_table="orders",
-                      fields=[_field("id", i, pk=True), _field("customer_id", i), _field("store_id", i)],
+        SlayerDataset(name="customers", data_source=DS, source="customers",
+                      primary_key=["id"], fields=[_field("id", i), _field("name", s)]),
+        SlayerDataset(name="stores", data_source=DS, source="stores",
+                      primary_key=["id"], fields=[_field("id", i), _field("name", s)]),
+        SlayerDataset(name="orders", data_source=DS, source="orders",
+                      primary_key=["id"], fields=[_field("id", i), _field("customer_id", i), _field("store_id", i)],
                       relationships=[_edge("customers", "customer_id", "id", m2o), _edge("stores", "store_id", "id", m2o)]),
-        SlayerDataset(name="accounts", data_source=DS, sql_table="accounts",
-                      fields=[_field("customer_id", i, pk=True), _field("tier", s), _field("referrer_id", i),
+        SlayerDataset(name="accounts", data_source=DS, source="accounts",
+                      primary_key=["customer_id"], fields=[_field("customer_id", i), _field("tier", s), _field("referrer_id", i),
                               _field("home_store_id", i)],
                       relationships=[_edge("customers", "customer_id", "id", account_holder, name="customer"),
                                      _edge("customers", "referrer_id", "id", m2o, name="referrer")]),

@@ -11,7 +11,7 @@ from sqlalchemy.engine.url import URL, make_url
 from sqlglot import exp
 from sqlglot.expressions.core import Expression
 
-from slayer.sql.dialects.schema_names import listing_has, persisted_schema_location
+from slayer.sql.dialects.schema_names import listing_has, needs_quotes, persisted_schema_location
 from slayer.sql import connection_policy
 from slayer.sql.dialects.base import (
     SET_TRANSACTION_READ_ONLY,
@@ -41,7 +41,7 @@ _DN_MATCH_ON = frozenset({"on", "yes", "true"})
 _PROTOCOL = re.compile(r"PROTOCOL\s*=\s*([^)\s]*)", re.IGNORECASE)
 #: A name Oracle reads unquoted, upper-casing it: a letter of any script, then letters, digits, ``_``, ``$``, ``#``.
 _PLAIN_IDENTIFIER = re.compile(r"[^\W\d_][\w$#]*")
-_CURRENT_SCHEMA_SQL = "SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') FROM dual"
+_CURRENT_SCHEMA_SQL = "SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') FROM SYS.DUAL"
 
 
 def _over_tcps(url: URL) -> bool:
@@ -86,6 +86,9 @@ class OracleDialect(SqlDialect):
     extremum_propagates_null: ClassVar[bool] = True
     ds_type_aliases: frozenset[str] = frozenset({"oracle"})
     identifier_folding: ClassVar[IdentifierFolding] = "upper"
+    unquoted_name: ClassVar[re.Pattern[str] | None] = _PLAIN_IDENTIFIER
+    # Before 23ai.
+    select_needs_from: ClassVar[bool] = True
     system_schemas: ClassVar[frozenset[str]] = frozenset({"SYS", "SYSTEM"})
     sa_backend_names: frozenset[str] = frozenset({"oracle"})
     url_scheme: str | None = "oracle+oracledb"
@@ -177,8 +180,7 @@ class OracleDialect(SqlDialect):
         if location is None:
             return
         name = location.name
-        exact = getattr(name, "quote", None) is True or not _PLAIN_IDENTIFIER.fullmatch(name)
-        schema = exp.to_identifier(str(name), quoted=exact).sql(dialect=self.sqlglot_name)
+        schema = exp.to_identifier(str(name), quoted=needs_quotes(name, dialect=self)).sql(dialect=self.sqlglot_name)
         # sqlglot has no ALTER SESSION node: a Command around the rendered identifier.
         statement = exp.Command(this="ALTER", expression=f"SESSION SET CURRENT_SCHEMA = {schema}")
         try:

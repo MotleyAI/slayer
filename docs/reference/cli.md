@@ -40,9 +40,10 @@ slayer ingest --datasource my_pg --storage slayer.db
 **Conceptual help**
 
 ```bash
-# SLayer's concepts ship as help memories — read them with inspect:
-slayer inspect memory:help.intro --type memory
-slayer search --question "how do transforms work"
+# SLayer's concepts ship as help topics — list and read them with inspect:
+slayer inspect --type help
+slayer inspect help:intro --type help
+slayer search --question "how do transforms work" --kind help
 ```
 
 ## Common options
@@ -370,7 +371,7 @@ slayer ontology-mappings delete <name> --datasource <value>
 Execute a query from JSON.
 
 ```text
-slayer query <query-json> [options]
+slayer query [<query-json>] [options]
 ```
 
 ```bash
@@ -393,17 +394,27 @@ slayer query @query.json --format json
 slayer query monthly_revenue --refine '{"dimensions": ["orders.status"]}'
 
 # Run an Ossie Layer 3 query under the strict binding
-slayer query '{"dimensions": ["customers.region"], "metrics": ["orders.total_revenue"]}' --conformance ossie-l3
+slayer query '{"dimensions": ["customers.region"], "metrics": ["orders.total_revenue"]}' --conformance ossie
+
+# Run a SLayer SQL statement, its positional placeholders bound to --parameters
+slayer query --sql 'SELECT deptno, AGG(sum_sal) AS s FROM scott_model.emp WHERE deptno = $1 GROUP BY deptno'       --parameters '[10]'
+
+# A statement from a file, or from standard input
+slayer query --sql @statement.sql
+cat statement.sql | slayer query --sql -
 ```
 
 | Argument or option | Description |
 | --- | --- |
-| <span style="white-space: nowrap">`<query-json>`</span> | A query as JSON (e.g. '{"population": ...}'), @file.json to read one from a file, or the name of a saved query to run it. |
+| <span style="white-space: nowrap">`[<query-json>]`</span> | A query as JSON (e.g. '{"population": ...}'), @file.json to read one from a file, or the name of a saved query to run it. Omit it with `--sql`. |
+| <span style="white-space: nowrap">`--sql <STATEMENT or @file or ->`</span> | A SLayer SQL statement instead of the positional query: its text, @file, or - for standard input. |
+| <span style="white-space: nowrap">`--parameters <JSON or @file>`</span> | With `--sql`: a JSON array of the values of its $1, $2, … (or ?) placeholders, each a JSON scalar or {"type": "date"\|"time"\|"timestamp"\|"timestamptz"\|"decimal", "value": "&lt;text&gt;"}. |
+| <span style="white-space: nowrap">`--data-source <value>`</span> | With `--sql`: the datasource the statement's names resolve in. |
 | <span style="white-space: nowrap">`--format <value>`</span> | Output format. One of `json`, `table`. Default: `table`. |
 | <span style="white-space: nowrap">`--dry-run`</span> | Generate SQL without executing. |
 | <span style="white-space: nowrap">`--explain`</span> | Run the database's EXPLAIN on the query. |
-| <span style="white-space: nowrap">`--conformance <value>`</span> | slayer (default) or ossie-l3: accept only Ossie Layer 3 queries, with Ossie's error codes and result names. One of `slayer`, `ossie-l3`. Default: `slayer`. |
-| <span style="white-space: nowrap">`--result-binding <value>`</span> | Under ossie-l3: json (default; columns named by whole reference) or sql (names may repeat). One of `json`, `sql`. |
+| <span style="white-space: nowrap">`--conformance <value>`</span> | slayer (default) or ossie: accept only Ossie queries (Layer 3 for a query, Layer 2 for `--sql`), with Ossie's error codes and result names; ossie-l3 (a query) and ossie-l2 (`--sql`) are deprecated spellings of ossie. One of `slayer`, `ossie`, `ossie-l3`, `ossie-l2`. Default: `slayer`. |
+| <span style="white-space: nowrap">`--result-binding <value>`</span> | A query under ossie: json (default; columns named by whole reference) or sql (names may repeat). One of `json`, `sql`. |
 | <span style="white-space: nowrap">`--refine <JSON or @file>`</span> | With a saved query's name only: clauses such as dimensions, metrics, filters, order or limit, added to its last stage. |
 | <span style="white-space: nowrap">`--variables <KEY=VALUE>`</span> | Set a runtime variable (repeatable). Overrides query.variables and `dataset.query_variables`. Example: `--variables` threshold=100 `--variables` region=US. |
 | <span style="white-space: nowrap">`--variables-json <value>`</span> | Set runtime variables from a JSON object string. Mutually exclusive with `--variables`. |
@@ -419,7 +430,7 @@ slayer inspect [<reference>...] --type <value> [options]
 | Argument or option | Description |
 | --- | --- |
 | <span style="white-space: nowrap">`[<reference>...]`</span> | What to show: a full name (mydb.orders.amount), a bare name, a relationship path, or `memory:<id>`. Pass several of the same kind under one `--type`. Omit to list every dataset or datasource. |
-| <span style="white-space: nowrap">`--type <value>`</span> | **Required.** Required. The entity kind to inspect. One of `datasource`, `dataset`, `field`, `metric`, `aggregation`, `memory`, `semantic_model`, `ontology`, `ontology_mapping`. |
+| <span style="white-space: nowrap">`--type <value>`</span> | **Required.** Required. The entity kind to inspect. One of `datasource`, `dataset`, `field`, `metric`, `aggregation`, `memory`, `semantic_model`, `ontology`, `ontology_mapping`, `help`. |
 | <span style="white-space: nowrap">`--no-compact`</span> | Show everything instead of the short description. |
 | <span style="white-space: nowrap">`--format <value>`</span> | Output format. One of `markdown`, `json`. Default: `markdown`. |
 | <span style="white-space: nowrap">`--num-rows <int>`</span> | Sample rows to show, for a dataset. Default: `3`. |
@@ -451,7 +462,8 @@ slayer search "paid revenue" --entity mydb.orders.amount_paid
 | <span style="white-space: nowrap">`--question <value>`</span> | The question to search for, in your own words (same as the positional question). |
 | <span style="white-space: nowrap">`--datasource <value>`</span> | Keep only hits from this datasource. A memory is kept when any name it is linked to is in this datasource. |
 | <span style="white-space: nowrap">`--max-results <int>`</span> | Maximum total number of hits to return. Default: `10`. |
-| <span style="white-space: nowrap">`--cypher-filter <value>`</span> | An openCypher query that returns '… AS id'. Search ranks only those ids. Without the `advanced_search` extra, only a kind filter works: MATCH (n:Label1:Label2) RETURN n.id AS id keeps any of the kinds named. Labels: Memory, Datasource, Dataset, Field, Metric, Aggregation. |
+| <span style="white-space: nowrap">`--kind <value>`</span> | Return only hits of this kind (repeatable): datasource, dataset, field, metric, aggregation, `semantic_model`, memory, help. Default: every kind but help. |
+| <span style="white-space: nowrap">`--cypher-filter <value>`</span> | Deprecated: use `--kind`. |
 | <span style="white-space: nowrap">`--format <value>`</span> | Output format. One of `json`, `text`. Default: `text`. |
 | <span style="white-space: nowrap">`--verbose`</span> | Show each hit in full. By default a hit shows only its one-line description: a memory's description or first paragraph, or an item's own description. |
 
@@ -508,7 +520,7 @@ slayer memory save --learning <value>
 | Option | Description |
 | --- | --- |
 | <span style="white-space: nowrap">`--learning <value>`</span> | **Required.** The note, in plain text or Markdown. |
-| <span style="white-space: nowrap">`--entities <value>`</span> | Comma-separated names the note is about (e.g. mydb.orders.amount). Give this or `--query`. |
+| <span style="white-space: nowrap">`--entities <value>`</span> | Comma-separated names the note is about (e.g. mydb.orders.amount). Optional when the note links a name with a Markdown link. |
 | <span style="white-space: nowrap">`--query <value>`</span> | An example query, as JSON or @file.json. It is saved with the note, and its names link the note. Give this or `--entities`. |
 | <span style="white-space: nowrap">`--id <value>`</span> | A name for the memory, e.g. 'kb.policy.42'. Any non-empty text without ':', '/', '?', '#' or spaces. Without it, the memory gets the next number. Saving with an existing id replaces that memory. |
 | <span style="white-space: nowrap">`--description <value>`</span> | A short preview of at most 500 characters. `slayer search` and `slayer inspect` show it instead of the whole note. Without it, they show the first paragraph of `--learning`. |

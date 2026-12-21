@@ -24,7 +24,7 @@ from slayer.sql.naming import AliasAllocator
 from tests._dev1737_fixtures import TableSpec
 from tests._dev2212_fixtures import BACKENDS, DS, q, rows, run, seed_datasets, seed_engine, table
 from tests._engine_helpers import _engine_generate
-from tests._ossie_gate import TIER1
+from tests._ossie_gate import TIER1_DIALECTS, sqlglot_name
 
 REGION = "customers.region"
 BAND_STATUS = "CASE WHEN sum(orders.amount, partition_by=orders.status) > 250 THEN 1 ELSE 0 END"
@@ -140,15 +140,15 @@ SPINE_NAMED_TABLES = (
 
 
 def _spine_named_datasets() -> list[SlayerDataset]:
-    members = SlayerDataset(name="members", sql_table="members", data_source=DS, fields=[
-        DatasetField(name=SPINE_NAMED_KEY, datatype=DataType.STRING, primary_key=True),
-        DatasetField(name="region", datatype=DataType.STRING)])
+    members = SlayerDataset(name="members", source="members", data_source=DS, fields=[
+        DatasetField(name=SPINE_NAMED_KEY, datatype=DataType.STRING),
+        DatasetField(name="region", datatype=DataType.STRING)], primary_key=[SPINE_NAMED_KEY])
     purchases = SlayerDataset(
-        name="purchases", sql_table="purchases", data_source=DS,
-        fields=[DatasetField(name="purchase_id", datatype=DataType.STRING, primary_key=True),
+        name="purchases", source="purchases", data_source=DS,
+        fields=[DatasetField(name="purchase_id", datatype=DataType.STRING),
                 DatasetField(name=SPINE_NAMED_KEY, datatype=DataType.STRING),
                 DatasetField(name="amount", datatype=DataType.FLOAT),
-                DatasetField(name="status", datatype=DataType.STRING)],
+                DatasetField(name="status", datatype=DataType.STRING)], primary_key=['purchase_id'],
         relationships=[DatasetRelationship(to="members", from_columns=[SPINE_NAMED_KEY],
                                            to_columns=[SPINE_NAMED_KEY],
                                            cardinality=RelationshipCardinality.MANY_TO_ONE)])
@@ -171,13 +171,13 @@ def _attach_joins(subquery: exp.Expr) -> list[exp.Join]:
             if isinstance(j.this, exp.Table) and j.this.name.lower().startswith("_cm_")]
 
 
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", [d for d in TIER1_DIALECTS if d != "mariadb"])  # MariaDB's shape: test_mariadb_semi_join_spine
 async def test_no_attachment_join_in_the_subquery_reads_the_outer_row(
     dialect: str, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(SlayerSQLClient, "server_profile", _correlating)
     sql = await _emit(dialect, dimensions=[REGION], metrics=["returns.total_returns"], filters=[ABOVE_REGION_AVG])
-    subqueries = [e.this for e in sqlglot.parse_one(sql, read=dialect).find_all(exp.Exists)]
+    subqueries = [e.this for e in sqlglot.parse_one(sql, read=sqlglot_name(dialect)).find_all(exp.Exists)]
     joins = [j for sub in subqueries for j in _attach_joins(sub)]
     assert joins, sql
     for join in joins:

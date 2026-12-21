@@ -26,7 +26,9 @@ from tests._stored_format_fixtures import (
     DS, STORAGES, Interrupted, file_ops, parse, recorded, reopen, sqlite_path, store_with_datasource, stored_dataset,
     texts, upgrade_warning_names,
 )
-from tests.test_stored_format_upgrade import legacy_store, place_2_0_document, seeded_db, store_root, stored_state
+from tests.test_stored_format_upgrade import (
+    _legacy_dataset, _legacy_field, legacy_store, place_2_0_document, seeded_db, store_root, stored_state,
+)
 
 #: The version ``slayer storage upgrade`` stamps: every gated document upgrade stored.
 UPGRADED_VERSION = 6
@@ -269,15 +271,21 @@ async def test_the_first_write_after_the_release_persists_the_copy(tmp_path: Pat
 
 
 def _labelled_orders() -> SlayerDataset:
-    return SlayerDataset(name="orders", data_source=DS, sql_table="orders", fields=[
-        DatasetField(name="order_id", datatype=DataType.INTEGER, primary_key=True),
-        DatasetField(name="amount", datatype=DataType.FLOAT, label="Order Total")])
+    return SlayerDataset(name="orders", data_source=DS, source="orders", fields=[
+        DatasetField(name="order_id", datatype=DataType.INTEGER),
+        DatasetField(name="amount", datatype=DataType.FLOAT, label="Order Total")], primary_key=['order_id'])
+
+
+def _labelled_orders_2_0() -> dict[str, Any]:
+    """``_labelled_orders()`` as 2.0 stored it standalone."""
+    return _legacy_dataset("orders", sql_table="orders", fields=[
+        _legacy_field("order_id", "Integer", primary_key=True), _legacy_field("amount", "Float", label="Order Total")])
 
 
 @pytest.mark.parametrize("route", ["storage upgrade", "save"])
 @pytest.mark.parametrize("kind", STORAGES)
 async def test_a_released_standalone_dataset_stores_display_name_only(tmp_path: Path, kind: str, route: str) -> None:
-    storage = await legacy_store(kind, tmp_path, _labelled_orders())
+    storage = await legacy_store(kind, tmp_path, _labelled_orders_2_0())
     if route == "save":
         orders = await storage.get_dataset("orders", data_source=DS)
         assert orders is not None

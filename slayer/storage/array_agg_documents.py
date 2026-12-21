@@ -7,16 +7,16 @@ Pure: the storage gates it on the stored config version."""
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
 from pydantic import BaseModel
 
 from slayer.core import slayer_extension as ext
 from slayer.core.field_expression import portable_text
-from slayer.core.models import DatasetMetric, name_problem
+from slayer.core.models import DatasetMetric
 from slayer.core.ossie_expression import OSIExpression
 from slayer.core.semantic_model import OssieExpression
+from slayer.core.syntax import text_references
 from slayer.storage.array_agg_migration import upgraded_expression
 from slayer.storage.document_keys import CURRENT_KEYS
 from slayer.storage.document_mapping import runnable_field, set_slayer, slayer_data
@@ -29,9 +29,6 @@ __all__ = ["ARRAY_AGG_HOLD_VERSION", "held_collect_write", "held_collects"]
 
 #: The first datasource config version whose documents' ``ARRAY_AGG`` has SQL's meaning.
 ARRAY_AGG_HOLD_VERSION = 6
-
-_QUALIFIER = re.compile(r"([A-Za-z_]\w*)\s*\.")
-
 
 def _rewritten(expression: Any) -> Any:
     """``expression`` (text, a model or its dict) with each Mode-B text's ``ARRAY_AGG(DISTINCT x)`` as ``collect(x)``;
@@ -112,8 +109,6 @@ def _held_metric(metric: dict[str, Any], *, home: str, target: str, aggregations
         if problem is not None or text is None or distinct_array_aggs_as_collect(text) == text:
             return metric
         name = str(metric.get("name"))
-        if name_problem("metric", name) is not None:  # loaded inert, so it holds nothing
-            return metric
         held = ext.MetricPayload(entity=name, dataset=home,
                                  metric=DatasetMetric(name=name, expression=distinct_array_aggs_as_collect(text)))
     out = dict(metric)
@@ -176,10 +171,11 @@ def _held_dataset(dataset: Any, *, reader: str, target: str) -> Any:
 def _model_home(metric: dict[str, Any], *, datasets: list[str]) -> str:
     """The dataset a model-scoped metric's override names: the first it qualifies a name by, else the first one."""
     expression = metric.get("expression")
-    text = " ".join(str(v) for v in (expression.values() if isinstance(expression, dict) else [expression]))
+    texts = [str(expression.get("sql") or ""), *(str(e.get("expression")) for e in expression.get(
+        "nonportable_dialects") or [] if isinstance(e, dict))] if isinstance(expression, dict) else [str(expression)]
     named = {n.casefold(): n for n in datasets}
-    return next((named[q.casefold()] for q in _QUALIFIER.findall(text) if q.casefold() in named),
-                datasets[0] if datasets else "")
+    heads = (parts[0] for t in texts for parts, _ in text_references(t) if len(parts) > 1)
+    return next((named[q.casefold()] for q in heads if q.casefold() in named), datasets[0] if datasets else "")
 
 
 def _held_document_payload(doc: dict[str, Any]) -> dict[str, Any]:

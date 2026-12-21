@@ -135,6 +135,12 @@ ROWS: Tuple[LedgerRow, ...] = (
          + SUGGEST + "…",
          category="checker", family="positions", user=True, owner="checker"),
     _row(module=_EE, function="check_time_dimension_field", exc="TimeDimensionFieldError",
+         message="Field … has the time role (dimension.is_time) but no calendar type (…); a time dimension needs a Date"
+         " or DateTime field."
+         + AT + "time dimension …"
+         + SUGGEST + "Define a Date field over … (e.g. an expression building the date) and bucket that.",
+         category="checker", family="time-axis", user=True, owner="checker"),
+    _row(module=_EE, function="check_time_dimension_field", exc="TimeDimensionFieldError",
          message="A time dimension must reference a temporal … (DATE / TIMESTAMP); got … type …."
          + AT + "time dimension …" + SUGGEST + "…",
          category="checker", family="time-axis", user=True, owner="checker"),
@@ -534,7 +540,7 @@ ROWS: Tuple[LedgerRow, ...] = (
          category='checker', family='lists', user=True, owner='checker'),
     _row(module=_EE, function='_check_native_lists', exc='ListTypeError',
          message='… needs a database with native lists; … has none.'
-         + SUGGEST + 'Run the query on a database with list fields (Postgres, DuckDB, BigQuery, Snowflake, ClickHouse, Trino or Presto).',
+         + SUGGEST + 'Run the query on a database with list fields (Postgres, DuckDB, BigQuery, Snowflake, ClickHouse, Trino, Presto, Spark or Databricks).',
          category='checker', family='lists', user=True, owner='checker'),
     _row(module=_EE, function='_check_list_literal', exc='ListTypeError',
          message="The list literal … holds a NULL element; a list's elements are its non-NULL elements."
@@ -594,7 +600,7 @@ ROWS: Tuple[LedgerRow, ...] = (
          category='checker', family='lists', user=True, owner='checker'),
     _row(module=_EE, function='check_list_dimension', exc='ListTypeError',
          message='Grouping by the list dimension … needs a database with native lists; … has none.'
-         + SUGGEST + 'Run the query on a database with list fields (Postgres, DuckDB, BigQuery, Snowflake, ClickHouse, Trino or Presto).',
+         + SUGGEST + 'Run the query on a database with list fields (Postgres, DuckDB, BigQuery, Snowflake, ClickHouse, Trino, Presto, Spark or Databricks).',
          category='checker', family='lists', user=True, owner='checker'),
     _row(module=_EE, function='check_list_order_key', exc='ListTypeError',
          message='Order key … is a list, which has no sort order.'

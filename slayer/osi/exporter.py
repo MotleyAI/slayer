@@ -202,9 +202,19 @@ class _Exporter(OssieRenderer):
         return self._admissions[name]
 
     def _report_members(self, name: str, entity: dict[str, Any]) -> None:
-        """Report a stored dataset's SLayer-only fields and metrics, which travel in its stored entry."""
+        """Report a stored dataset's SLayer-only fields and metrics, which travel in its stored entry, and each key of
+        its entry over core fields, which Ossie cannot hold."""
         payload = _payload_of(entity)
-        if not isinstance(payload, ext.DatasetPayload) or not (payload.fields or payload.metrics):
+        if not isinstance(payload, ext.DatasetPayload):
+            return
+        core = {str(f.get("name")) for f in entity.get("fields") or []}
+        keys = [("primary key", list(payload.primary_key))] if payload.primary_key else []
+        for kind, key in [*keys, *(("unique key", list(k)) for k in payload.unique_keys)]:
+            if set(key) <= core:
+                self._report(f"The {kind} {key} of {name!r} names fields that are not plain, unfiltered fields; "
+                             f"not exported.", severity="dropped", category="key",
+                             suggestion="Key on plain, unfiltered fields of the dataset.", dataset=name)
+        if not (payload.fields or payload.metrics):
             return
         members = {f.name for f in payload.fields} | {m.name for m in payload.metrics}
         self.notes += [n for n in self._admission(name).notes

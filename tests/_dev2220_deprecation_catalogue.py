@@ -45,6 +45,9 @@ from slayer.core.warnings import (
 from slayer.database.client import schema_locations_of
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.engine.response_meta import FieldMetadata, ResponseAttributes
+from slayer.help import set_default_catalog
+from slayer.memories.help_rows import without_help_rows
+from slayer.memories.help_seed import HELP_TOPICS, seed_help_memories, with_bundled_help
 from slayer.search import graph as search_graph
 from slayer.search.service import SearchService
 from slayer.sql.dialects import get_dialect
@@ -54,6 +57,7 @@ from slayer.storage.base import StorageBackend
 from slayer.storage.migrations import CURRENT_VERSIONS
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._cli_inprocess import run_cli_in_process
+from tests import _pre_2_0_stores as pre_2_0
 from tests._dataset_access_fixtures import mcp_text
 from tests._mcp_http_helpers import served_here
 from tests._ossie_vocabulary_fixtures import SAVED_QUERY, normal, shop_customers, shop_orders, shop_store
@@ -69,15 +73,29 @@ MIDNIGHT = ("slayer/engine/elaborate_env.py", "midnight")
 BEFORE_2_0 = ("slayer/engine/binding.py", "before 2.0")
 READ_PATH = ("slayer/engine/population/home_reading.py", "it used to read it along")
 RETIRED_ERROR = ("slayer/core/errors.py", "never raised")
+STORED_DOCUMENT = ("slayer/storage/base.py", "")
+#: Each pre-2.0 store-opening move's pinned site, by its ``tests/_pre_2_0_stores.py`` id.
+OPENING_MOVES = {
+    "yaml flat layout": ("slayer/storage/yaml_storage.py", "pre-v4 flat layout"),
+    "yaml memories.yaml": ("slayer/storage/yaml_storage.py", "memories.yaml"),
+    "yaml embeddings.yaml": ("slayer/storage/yaml_storage.py", ".legacy"),
+    "yaml counters.yaml": ("slayer/storage/yaml_storage.py", ".legacy"),
+    "sqlite pre-v4 schema": ("slayer/storage/sqlite_storage.py", "pre-v4 schema"),
+    "sqlite integer memory ids": ("slayer/storage/sqlite_storage.py", "integer ids"),
+}
+V1_EMBEDDINGS = ("slayer/storage/sidecar_embedding_store.py", "")
 SPELLINGS = "slayer/core/legacy_spellings.py"
 
 Surface = Literal[
     "dataset key", "query key", "refinement key", "extension key", "datatype value", "root-relative reference",
     "REST route", "CLI", "MCP argument", "search vocabulary", "environment", "Python name", "attribute", "method",
     "error", "storage hook", "Mode-B spelling", "strict", "source_model extension", "field sql", "broadcast",
-    "notice", "stored", "expression key", "SLayer SQL", "schema spelling", "MCP transport",
+    "notice", "stored", "expression key", "SLayer SQL", "schema spelling", "MCP transport", "search argument",
+    "help seeding",
 ]
-Kind = Literal["deprecated_input", "deprecated_spelling", "notice", "silent"]
+#: ``stored_upgrade``: a pre-2.0 document's stored-upgrade warning as a ``FutureWarning``; ``store_opening``: one
+#: ``FutureWarning`` for a pre-2.0 store-opening move or embedding conversion.
+Kind = Literal["deprecated_input", "deprecated_spelling", "notice", "silent", "stored_upgrade", "store_opening"]
 #: ``python``: a ``FutureWarning`` per conversion; ``stderr``: the CLI prints it as one ``Deprecated: …`` line.
 Channel = Literal["python", "stderr"]
 
@@ -191,7 +209,7 @@ DATASET_KEYS: tuple[Case, ...] = (
     _dataset_case("joins", old=_respelled(orders_doc(), key="relationships", old="joins"), new=orders_doc()),
     _dataset_case("field.type",
                   old=_first_entry(orders_doc(), key="fields",
-                                   entry={"name": "order_id", "type": "Integer", "primary_key": True}),
+                                   entry={"name": "order_id", "type": "Integer"}),
                   new=orders_doc()),
     _dataset_case("metric.type", old=orders_doc(metrics=[{"name": "revenue", "expression": "sum(amount)", "type": "Float"}]),
                   new=orders_doc(metrics=[_METRIC])),
@@ -540,8 +558,8 @@ _EDIT = {"data_source": DS}
 _NEW_FIELD = [{"name": "big", "expression": "amount > 30", "datatype": "Boolean"}]
 _NEW_METRIC = [{"name": "n", "expression": "count(*)"}]
 _NEW_REL = [{"to": "customers", "from_columns": ["customer_id"], "to_columns": ["id"], "name": "buyer"}]
-_CREATE = {"name": "orders2", "sql_table": "orders", "data_source": DS, "fields": shop_orders()["fields"],
-           "metrics": shop_orders()["metrics"]}
+_CREATE = {"name": "orders2", "source": "orders", "data_source": DS, "fields": shop_orders()["fields"],
+           "primary_key": shop_orders()["primary_key"], "metrics": shop_orders()["metrics"]}
 
 
 def _edit(name: str, **arguments: Any) -> Case:
@@ -596,9 +614,9 @@ MCP: tuple[Case, ...] = (
                new={"entity_type": "dataset", "reference": _SHOP_ORDERS, "compact": False, "sections": [new]})
       for old, new in (("columns", "fields"), ("measures", "metrics"), ("joins", "relationships"))),
     *(_inspect(f"help {old}", old={"entity_type": "memory", "reference": old, "compact": False},
-               new={"entity_type": "memory", "reference": new, "compact": False})
-      for old, new in (("memory:help.models", "memory:help.datasets"),
-                       ("memory:help.joins", "memory:help.relationships"))),
+               new={"entity_type": "help", "reference": new, "compact": False})
+      for old, new in (("memory:help.models", "help:datasets"),
+                       ("memory:help.joins", "help:relationships"))),
 )
 
 _QUESTION = "orders amount paid revenue customers email"
@@ -613,7 +631,7 @@ async def _search_agrees(ctx: Ctx, *, old: str, new: str, naive: bool = True) ->
     converted = await service.search(question=_QUESTION, max_results=50, cypher_filter=old)
     assert expected.results
     assert sorted(h.id for h in converted.results) == sorted(h.id for h in expected.results)
-    return Observed(warnings=[w for w in converted.warnings if "3.0" in w])
+    return Observed(warnings=[w for w in converted.warnings if "3.0" in w and "cypher_filter" not in w])
 
 
 def _label(old: str, new: str) -> Case:
@@ -630,6 +648,62 @@ SEARCH: tuple[Case, ...] = (
          surfaced=True, check=partial(_search_agrees, naive=False,
                                       old="MATCH (a:Dataset)-[:JOINS]->(n:Dataset) RETURN n.id AS id",
                                       new="MATCH (a:Dataset)-[:RELATIONSHIPS]->(n:Dataset) RETURN n.id AS id")),
+)
+
+_FIELD_CYPHER = "MATCH (n:DatasetField) RETURN n.id AS id"
+
+
+async def _cypher_filter_reads_as_kinds(ctx: Ctx) -> Observed:
+    """``cypher_filter`` keeps working and is reported, against the ``kinds`` that replace it."""
+    ctx.monkeypatch.setattr(search_graph, "is_available", lambda: False)
+    service = SearchService(storage=ctx.env.search)
+    expected = await service.search(question=_QUESTION, max_results=50, kinds=["field"])
+    converted = await service.search(question=_QUESTION, max_results=50, cypher_filter=_FIELD_CYPHER)
+    assert expected.results
+    assert [h.id for h in converted.results] == [h.id for h in expected.results]
+    return Observed(warnings=[w for w in converted.warnings if "3.0" in w])
+
+
+SEARCH_ARGUMENTS: tuple[Case, ...] = (
+    Case(id="search argument:cypher_filter", pinned=("slayer/search/service.py", "cypher_filter"),
+         surface="search argument", kind="deprecated_input", surfaced=True, check=_cypher_filter_reads_as_kinds),
+    Case(id="CLI:--cypher-filter", pinned=("slayer/cli.py", "--cypher-filter"), surface="CLI",
+         kind="deprecated_input", channel="stderr",
+         check=partial(_cli_agrees, old=["search", _QUESTION, "--cypher-filter", _FIELD_CYPHER],
+                       new=["search", _QUESTION, "--kind", "field"])),
+)
+
+
+async def _seeding_writes_nothing(ctx: Ctx) -> Observed:
+    storage = YAMLStorage(base_dir=str(ctx.tmp_path / "seeded"))
+    try:
+        assert await seed_help_memories(storage, topics=HELP_TOPICS) == 0
+    finally:
+        set_default_catalog(None)
+    assert await storage.list_memories() == []
+    return Observed()
+
+
+async def _bundled_help_is_the_storage(ctx: Ctx) -> Observed:  # NOSONAR(S7503) — a catalogue check is async
+    storage = YAMLStorage(base_dir=str(ctx.tmp_path / "bundled"))
+    assert with_bundled_help(storage) is storage
+    return Observed()
+
+
+async def _help_row_id_is_refused(ctx: Ctx) -> Observed:
+    storage = without_help_rows(YAMLStorage(base_dir=str(ctx.tmp_path / "reserved")))
+    with pytest.raises(ValueError, match="reserved until 3.0"):
+        await storage.save_memory(id="help.time", learning="Mine.", entities=[])
+    return Observed()
+
+
+HELP_SEEDING: tuple[Case, ...] = (
+    Case(id="help seeding:reserved help-row ids", pinned=("slayer/memories/help_rows.py", "is reserved until 3.0"),
+         surface="help seeding", kind="silent", check=_help_row_id_is_refused),
+    Case(id="help seeding:seed_help_memories", pinned=("slayer/memories/help_seed.py", "seed_help_memories"),
+         surface="help seeding", kind="deprecated_spelling", check=_seeding_writes_nothing),
+    Case(id="help seeding:with_bundled_help", pinned=("slayer/memories/help_seed.py", "with_bundled_help"),
+         surface="help seeding", kind="deprecated_spelling", check=_bundled_help_is_the_storage),
 )
 
 _OLD_DEPTH = "SLAYER_MEASURE_EXPANSION_DEPTH"
@@ -1144,9 +1218,61 @@ STORED: tuple[Case, ...] = (
 )
 
 
+async def _pre_2_0_document_loads(ctx: Ctx, *, kind: str) -> Observed:
+    """One pre-2.0 document of ``kind`` loads from a store whose other documents are 2.x forms."""
+    pre_2_0.warehouse_documents(ctx.tmp_path, backend="yaml", datasets=("customers",) if kind == "dataset" else (),
+                                datasource_version=2 if kind == "datasource" else 3,
+                                memories=(pre_2_0.QUERYLESS_MEMORY,) if kind == "memory" else ())
+    storage = pre_2_0.open_store(ctx.tmp_path, backend="yaml")
+    if kind == "dataset":
+        assert await storage.get_dataset("customers", data_source=pre_2_0.DATA_SOURCE) is not None
+    elif kind == "memory":
+        assert await storage.get_memory(pre_2_0.QUERYLESS_MEMORY["id"]) is not None
+    else:
+        assert await storage.get_datasource(pre_2_0.DATA_SOURCE) is not None
+    return Observed()
+
+
+async def _pre_2_0_store_opens(ctx: Ctx, *, move: str) -> Observed:
+    found = pre_2_0.OPENING_MOVE_IDS[move]
+    found.build(ctx.tmp_path)
+    pre_2_0.open_store(ctx.tmp_path, backend=found.backend)
+    assert found.done(ctx.tmp_path)
+    return Observed()
+
+
+async def _v1_embeddings_read(ctx: Ctx) -> Observed:
+    pre_2_0.warehouse_documents(ctx.tmp_path, backend="yaml", datasets=(), memories=(), datasource_version=3)
+    pre_2_0.add_v1_embeddings(pre_2_0.embeddings_file(ctx.tmp_path, backend="yaml"))
+    storage = pre_2_0.open_store(ctx.tmp_path, backend="yaml", read_only=True)
+    listed = await storage.list_embeddings(embedding_model_name=pre_2_0.EMBEDDER)
+    assert {e.canonical_id: e.entity_kind for e in listed} == {
+        cid: pre_2_0.CURRENT_KIND[kind] for cid, kind in pre_2_0.V1_EMBEDDINGS}
+    return Observed()
+
+
+STORED_PRE_2_0: tuple[Case, ...] = (
+    *(Case(id=f"stored:pre-2.0 {kind}", pinned=STORED_DOCUMENT, surface="stored", kind="stored_upgrade",
+           check=partial(_pre_2_0_document_loads, kind=kind)) for kind in ("dataset", "memory", "datasource")),
+    *(Case(id=f"stored:{move}", pinned=pinned, surface="stored", kind="store_opening",
+           check=partial(_pre_2_0_store_opens, move=move)) for move, pinned in OPENING_MOVES.items()),
+    Case(id="stored:v1 embeddings", pinned=V1_EMBEDDINGS, surface="stored", kind="store_opening",
+         check=_v1_embeddings_read),
+)
+
+
 async def _statements_agree(ctx: Ctx, *, old: str, new: str) -> Observed:
     expected = await ctx.env.vocab.execute_slayer_sql(new)
     converted = await ctx.env.vocab.execute_slayer_sql(old)
+    assert converted.data == expected.data
+    return Observed(warnings=list(converted.warnings or []))
+
+
+async def _conformance_agrees(ctx: Ctx, *, old: str) -> Observed:
+    """A statement under the deprecated conformance spelling ``old`` answers as under ``ossie``."""
+    statement = "SELECT AGG(revenue) AS r FROM orders"
+    expected = await ctx.env.vocab.execute_slayer_sql(statement, conformance="ossie")
+    converted = await ctx.env.vocab.execute_slayer_sql(statement, conformance=old)
     assert converted.data == expected.data
     return Observed(warnings=list(converted.warnings or []))
 
@@ -1156,6 +1282,9 @@ SLAYER_SQL: tuple[Case, ...] = (
          kind="deprecated_input", surfaced=True, check=partial(
              _statements_agree, old="SELECT AGG(s) AS s FROM (SELECT SUM(amount) TO MEASURE AS s FROM orders) AS t",
              new="SELECT AGG(s) AS s FROM (SELECT METRIC(SUM(amount)) AS s FROM orders) AS t")),
+    Case(id="SLayer SQL:conformance ossie-l2", pinned=("slayer/core/ossie_conformance.py", "conformance"),
+         surface="SLayer SQL", kind="deprecated_input", surfaced=True,
+         check=partial(_conformance_agrees, old="ossie-l2")),
 )
 
 
@@ -1207,5 +1336,6 @@ MCP_TRANSPORTS: tuple[Case, ...] = (
 CASES: tuple[Case, ...] = (
     *DATASET_KEYS, *DATATYPE_VALUES, *QUERY_KEYS, *REST_ROUTES, *CLI, *MCP, *SEARCH, *ENVIRONMENT, *PYTHON_NAMES,
     *ERRORS, *METHODS, *ATTRIBUTES, *STORAGE_HOOKS, *MODE_B, *STRICT_CASES, *ROOT_EXTENSIONS, *FIELD_SQL, *EXPRESSION_KEYS,
-    *ROOT_RELATIVE, *BROADCAST_CASES, *NOTICES, *STORED, *SLAYER_SQL, *SCHEMA_FORMS, *MCP_TRANSPORTS,
+    *ROOT_RELATIVE, *BROADCAST_CASES, *NOTICES, *STORED, *STORED_PRE_2_0, *SLAYER_SQL, *SCHEMA_FORMS, *MCP_TRANSPORTS,
+    *SEARCH_ARGUMENTS, *HELP_SEEDING,
 )

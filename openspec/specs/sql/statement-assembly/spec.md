@@ -254,8 +254,11 @@ distinct projection) and for trusted ones (a flat join).
 ### Requirement: A producer is emitted once per statement
 
 A producer — an aggregate that needs its own rows, compiled as one planned body over one set of rows — SHALL be
-emitted once per statement and read from every plan that reads it, wherever that plan is rooted. Sharing it SHALL
-NOT change any result.
+emitted once per statement and read from every plan that reads it, wherever that plan is rooted. Its identity SHALL
+NOT depend on how the field filters it inherits were written — a `date_range`, one filter string joining conjuncts
+with `AND`, or separate filters — nor on which plan handed them to it. A row restriction written on an aggregate
+(`FILTER (WHERE c)`) SHALL stay that aggregate's own, never merged with an equal query filter. Sharing a producer
+SHALL NOT change any result.
 
 #### Scenario: Read by the outer plan and by a producer inside it
 
@@ -275,9 +278,42 @@ NOT change any result.
 - **THEN** the statement holds exactly one CTE computing `sum(orders.amount)` by `customers.region`
 - **AND** executing it returns the same rows as before this change
 
+#### Scenario: A partitioned aggregate in a dimension beside a cross-dataset metric
+
+- **WHEN** over the shop seed (`orders`, `customers`, model metric `revenue_per_customer`) a query without a population
+  has dimension `iif(sum(orders.amount, partition_by=orders.status) > 100, 'h', 'l')`, time dimension
+  `orders.created_at` by day with `date_range` `["2024-02"]`, metric `revenue_per_customer`, and an `inner`
+  extension relationship from `orders.customer_id` to `customers.id`, compiled on SQLite and on DuckDB
+- **THEN** the statement holds exactly one CTE computing `sum(orders.amount)` by `orders.status`, and no two CTEs
+  with the same definition
+- **AND** executing it returns `h`, 2024-02-14, 120 and `l`, 2024-02-02, 12
+
+#### Scenario: The range written three ways
+
+- **WHEN** the same query runs without the extension relationship, with its range written as the `date_range`, as
+  the one filter string `orders.created_at >= '2024-02-01' and orders.created_at < '2024-03-01'`, and as those two
+  bounds in separate filters
+- **THEN** each statement holds exactly one CTE computing `sum(orders.amount)` by `orders.status`
+- **AND** the three return the same rows
+
+#### Scenario: Read through another producer route
+
+- **WHEN** `sum(orders.amount, partition_by=orders.status)` is read by a dimension and also by an order key, by a
+  windowed metric, or by a time-shifted metric of the same filtered query
+- **THEN** each statement holds exactly one CTE computing it over one set of rows
+
+#### Scenario: A FILTER restriction equal to a query filter
+
+- **WHEN** a query filters `orders.status = 'paid'` and measures an aggregate carrying
+  `FILTER (WHERE orders.status = 'paid')` beside a partitioned aggregate without one
+- **THEN** the restricted aggregate keeps its restriction, the other reads every row the query filter keeps, and
+  every value equals the one before this change
+
 ### Requirement: Each distinct relation is emitted once per statement
 A generated statement SHALL hold no two CTEs with the same definition — the same body, column list and quoting, once
-the CTEs each reads are themselves shared. Every place that needs such a relation SHALL read the one CTE emitted for it:
+the CTEs each reads are themselves shared. Definitions SHALL be compared as the built statement holds them — the
+statement handed to rendering, the type probe and EXPLAIN — so every rewrite of a CTE body made while building it
+precedes the comparison. Every place that needs such a relation SHALL read the one CTE emitted for it:
 the other CTEs and the final select alike. A relation's references SHALL be rebound by SQL scoping, so a derived table,
 alias or nested definition that shadows a CTE name is never redirected. A recursive CTE is never shared. A stage
 relation survives in place of a non-stage twin. Sharing SHALL NOT change any executed value, response warning,
@@ -322,3 +358,153 @@ reported stage or result key.
 #### Scenario: The final select reads a shared relation
 - **WHEN** the final select reads a relation whose equal twin was emitted earlier
 - **THEN** the final select reads the twin, and no dropped name is bound anywhere in the statement
+
+#### Scenario: Relations equal only once an untrusted hop is read through its distinct projection
+- **WHEN** two CTEs of one statement differ only in how they spell a restriction to rows matched across an untrusted
+  hop, and reading that hop through its distinct projection gives both the same body
+- **THEN** the built statement holds one of them, read by every place that read either
+
+### Requirement: A MariaDB server returns what a MySQL server returns
+
+On a `mariadb` datasource every query SHALL return the rows the same query returns on a MySQL 8.0 server holding the
+same data, by logical type, or SHALL fail at plan time where MySQL does, naming MariaDB; SQL that MariaDB rejects or
+evaluates differently SHALL never be emitted. This SHALL hold on MariaDB 10.6 and later. SLayer SHALL read a MariaDB
+server's version only to decide set operations: `INTERSECT` and `EXCEPT`, `ALL` included, SHALL run natively from
+10.5 and SHALL be computed by SLayer's emulation on an older server or one whose version cannot be read.
+
+Scenarios use `orders(id, region, amount DECIMAL(10, 2), customer_id, status)` with rows `(1, EU, 10, 2, ok)`,
+`(2, EU, 20, 3, bad)`, `(3, EU, 30, 3, bad)`, `(4, US, NULL, 3, bad)`, and `customers(id, tier)` with rows
+`(1, gold)`, `(2, silver)`, `(3, silver)`, `orders` joining `customers` many-to-one on `customer_id`.
+
+#### Scenario: An offset function with a default
+- **WHEN** a raw-row query on MariaDB lists `orders.id`, `LAG(orders.amount, 1, 0) OVER (ORDER BY orders.id)` and
+  `LEAD(orders.amount, 2, -1) OVER (ORDER BY orders.id)`
+- **THEN** orders `1` to `4` carry `0, 10, 20, 30` and `30, NULL, -1, -1`
+
+#### Scenario: An aggregate ordered with its NULL placement
+- **WHEN** a query on MariaDB groups by `orders.region` with the metric `sum(orders.amount)` ordered ascending, and
+  NULL placed last
+- **THEN** it returns `EU, 60` then `US, NULL`
+
+#### Scenario: Exact variance over an exact numeric
+- **WHEN** a query on MariaDB has the metrics `stddev_pop(orders.amount)` and `var_pop(orders.amount)`, and a raw-row
+  query lists `VAR_POP(orders.amount) OVER (PARTITION BY orders.region)`
+- **THEN** they are `8.16496580927726` and `66.66666666666667` within 1e-12, on the EU rows of the window too, never
+  values rounded to six decimal places
+
+#### Scenario: A spine of more than a thousand buckets
+- **WHEN** a spine query on MariaDB at day granularity spans 1,500 days
+- **THEN** it returns 1,500 rows
+
+#### Scenario: A filter that holds on a null-extended related row
+- **WHEN** a query on MariaDB rooted at `customers` filters on `tier = 'gold' or orders.status = 'ok'` and counts
+  customers
+- **THEN** it returns 2: the gold customer with no orders and the silver customer with an `ok` order
+
+#### Scenario: Set operations by server version
+- **WHEN** an `INTERSECT ALL` statement is planned for MariaDB servers reporting 10.4, 10.5 and an unreadable version
+- **THEN** the 10.5 server gets the native operator and the others SLayer's emulation, all returning the same rows
+
+### Requirement: An emitted identifier is one the database reads
+
+Every identifier in SQL that SLayer emits for a database that declares the names it reads unquoted — a column, a
+qualifier, a table, derived-table or CTE alias, or a CTE name, whether SLayer minted it or a user wrote it — SHALL be
+one that database reads. A name that database cannot read unquoted SHALL be emitted quoted, exactly as written, at every occurrence in the statement, so its
+definition and every read of it name the same object. This holds on every render path: the query statement and
+every statement SLayer runs besides it (type probes, validation wraps, column-type probes, row and distinct counts).
+
+Oracle declares its rule: a name is read unquoted only when it starts with a letter of any script and continues with
+letters, digits, `_`, `$` or `#`; every other name SHALL be quoted on Oracle. A database that declares no rule keeps
+sqlglot's quoting. A name a database reads unquoted SHALL be emitted as it is today, and no dialect's emitted SQL SHALL change other than by quoting a name that database cannot read unquoted, or as the requirement "A SELECT without a FROM reads the database's one-row table" states.
+
+#### Scenario: A grouped query ordered by a window runs on Oracle
+
+- **WHEN** a query with population `orders` groups by `status` and orders by a window over its measure, on Oracle
+- **THEN** every SLayer-minted identifier starting with `_` in the emitted SQL (the `_cm_<dataset>_windows` CTE name,
+  the `_stage_inner` and `_outer` aliases, the `__slayer_id_<i>` and `__slayer_w_<i>` columns) is quoted at every
+  occurrence
+- **AND** the statement runs on Oracle 23 Free and 21 XE and returns the expected rows in the expected order
+
+#### Scenario: A semi-join under a filter runs on Oracle
+
+- **WHEN** a query with population `orders` filters on a field of a related dataset through a semi-join, on Oracle
+- **THEN** no identifier in the emitted SQL is unquoted unless Oracle reads it unquoted
+- **AND** the statement runs on Oracle 23 Free and 21 XE and returns the expected rows
+
+#### Scenario: A multi-stage query runs on Oracle
+
+- **WHEN** a query reads a previous stage's results (a `__slayer_stage_<name>` relation), on Oracle
+- **THEN** the stage relation's name and every minted alias and column reading it are quoted at every occurrence
+- **AND** the statement runs on Oracle 23 Free and 21 XE and returns the expected rows
+
+#### Scenario: A first/last ranked pick runs on Oracle
+
+- **WHEN** a query has a `first` or `last` aggregation compiled as a ranked subquery, on Oracle
+- **THEN** the ranked subquery's minted aliases and columns are quoted at every occurrence
+- **AND** the statement runs on Oracle 23 Free and 21 XE and returns the expected value
+
+#### Scenario: A statement run besides the query quotes its minted names
+
+- **WHEN** SLayer renders, for Oracle, a statement other than the query statement whose syntax holds a minted name
+  starting with `_` (a type probe over a sample, a validation wrap)
+- **THEN** that name is quoted at every occurrence
+
+#### Scenario: Every name Oracle cannot read unquoted is quoted as written
+
+- **WHEN** a statement for Oracle holds identifiers named `_x`, `__X`, `$x`, `#x` and `1x`, each as a column, a
+  qualifier, a table alias, a derived-table alias and a CTE name
+- **THEN** each is emitted quoted, with its case and characters exactly as written, at every occurrence
+
+#### Scenario: A name Oracle reads unquoted is emitted as today
+
+- **WHEN** a statement for Oracle holds identifiers named `a`, `Ab`, `x$y`, `x#y` and `ünï`, and an already-quoted
+  `"_x"`
+- **THEN** each is emitted exactly as it is today: the plain names unquoted, the quoted one quoted
+
+#### Scenario: Other dialects are unchanged
+
+- **WHEN** the same statements, with names starting with `_`, are rendered for every other dialect SLayer targets
+- **THEN** the emitted SQL is byte-identical to what it is without this requirement
+
+### Requirement: A SELECT without a FROM reads the database's one-row table
+
+A `SELECT` SLayer emits with no `FROM` clause, for a database that requires one, SHALL read a one-row table whose only
+column is a name SLayer mints, distinct from every name in the statement, on every render path, so a name it reads
+from an enclosing query keeps its binding. Oracle requires one before 23ai, so on Oracle every such `SELECT` SHALL read
+`FROM (SELECT 1 AS "__slayer_one" FROM SYS.DUAL)`, qualified so that no CTE or table named `dual` captures it, the
+column taking the minting door's numeric suffix when the statement already holds that name, at any depth (the statement, a CTE body, a set operation's branch, a subquery). A `SELECT`
+with a `FROM`, and every other database's SQL, SHALL be unchanged.
+
+#### Scenario: A semi-join query's placeholder runs on Oracle 21
+
+- **WHEN** a query with population `orders` whose only metric is on a related dataset, filtered through a semi-join, is
+  emitted for Oracle
+- **THEN** its `_base` placeholder reads that one-row source on `SYS.DUAL`
+- **AND** the statement runs on Oracle 21 XE and returns the expected rows
+
+#### Scenario: Every SELECT without a FROM reads dual on Oracle
+
+- **WHEN** a statement for Oracle holds a `SELECT` with no `FROM` as the statement, a CTE body, a set operation's branch
+  and a scalar subquery
+- **THEN** each reads that one-row source on `SYS.DUAL`, and a `SELECT` with a `FROM` is unchanged
+
+#### Scenario: A CTE named dual does not capture the one-row source on Oracle
+
+- **WHEN** a statement for Oracle holds a CTE named `dual` and a `SELECT` with no `FROM`
+- **THEN** that `SELECT` reads its one-row source on `SYS.DUAL`
+
+#### Scenario: An outer column keeps its binding on Oracle
+
+- **WHEN** a from-less scalar subquery reads an unqualified `dummy`, or a quoted `"1"`, from its enclosing query,
+  emitted for Oracle
+- **THEN** it returns the enclosing query's value, on Oracle 23 and 21 XE
+
+#### Scenario: The one-row column avoids the statement's names
+
+- **WHEN** the statement already holds `__slayer_one`
+- **THEN** the column reads `__slayer_one_1`
+
+#### Scenario: Other dialects keep a SELECT without a FROM
+
+- **WHEN** the same statements are rendered for every other dialect SLayer targets
+- **THEN** the emitted SQL is byte-identical to what it is without this requirement

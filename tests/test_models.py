@@ -81,10 +81,10 @@ class TestColumnRef:
         assert ref.name == "name"
         assert ref.full_name == "customers.regions.name"
 
-    def test_invalid_name_part_rejected(self) -> None:
-        """Name parts must match identifier pattern."""
-        with pytest.raises(ValueError):
-            FieldRef(name="123invalid")
+    def test_a_non_identifier_name_is_one_segment(self) -> None:
+        ref = FieldRef(name="123invalid")
+        assert ref.name == "123invalid"
+        assert ref.dataset is None
 
 
 class TestOrderItem:
@@ -382,7 +382,7 @@ class TestSlayerModel:
     def test_get_dimension(self) -> None:
         model = SlayerDataset(
             name="test",
-            sql_table="t",
+            source="t",
             data_source="test",
             fields=[DatasetField(name="x", datatype=DataType.STRING)],
         )
@@ -393,7 +393,7 @@ class TestSlayerModel:
         """``get_metric`` returns a DatasetMetric by name."""
         model = SlayerDataset(
             name="test",
-            sql_table="t",
+            source="t",
             data_source="test",
             metrics=[DatasetMetric(name="aov", expression="sum(revenue) / count(*)")],
         )
@@ -411,7 +411,7 @@ class TestSlayerModel:
     def test_filter_bare_column_allowed(self) -> None:
         """Bare field names in dataset filters are valid."""
         model = SlayerDataset(
-            name="test", sql_table="t", data_source="test",
+            name="test", source="t", data_source="test",
             filters=["status == 'active'", "amount > 100"],
         )
         assert model.filters == ["status == 'active'", "amount > 100"]
@@ -419,7 +419,7 @@ class TestSlayerModel:
     def test_filter_single_dot_allowed(self) -> None:
         """Single-dot (table.column) references in dataset filters are valid SQL."""
         model = SlayerDataset(
-            name="test", sql_table="t", data_source="test",
+            name="test", source="t", data_source="test",
             filters=["customers.region == 'US'"],
         )
         assert model.filters == ["customers.region == 'US'"]
@@ -427,7 +427,7 @@ class TestSlayerModel:
     def test_filter_double_underscore_allowed(self) -> None:
         """Double-underscore alias references in dataset filters are valid."""
         model = SlayerDataset(
-            name="test", sql_table="t", data_source="test",
+            name="test", source="t", data_source="test",
             filters=["customers__regions.name == 'US'"],
         )
         assert model.filters == ["customers__regions.name == 'US'"]
@@ -435,7 +435,7 @@ class TestSlayerModel:
     def test_filter_string_literal_dots_not_converted(self) -> None:
         """Dots inside string literals are not converted."""
         model = SlayerDataset(
-            name="test", sql_table="t", data_source="test",
+            name="test", source="t", data_source="test",
             filters=["name == 'foo.bar.baz'"],
         )
         assert model.filters == ["name == 'foo.bar.baz'"]
@@ -453,12 +453,11 @@ class TestSlayerModel:
     def test_model_name_allows_double_underscore(self) -> None:
         # `__` is legal in dataset names (the dotted-canonical flip
         # made relationship-path ambiguity structurally impossible).
-        model = SlayerDataset(name="my__dataset", sql_table="t", data_source="test")
+        model = SlayerDataset(name="my__dataset", source="t", data_source="test")
         assert model.name == "my__dataset"
 
-    def test_model_name_rejects_reserved_slayer_prefix(self) -> None:
-        with pytest.raises(ValueError, match="__slayer_"):
-            SlayerDataset(name="__slayer_x", sql_table="t", data_source="test")
+    def test_model_name_accepts_the_slayer_prefix(self) -> None:
+        assert SlayerDataset(name="__slayer_x", source="t", data_source="test").name == "__slayer_x"
 
     def test_dimension_name_allows_double_underscore(self) -> None:
         """__ is allowed in dimension names — used for flattened relationship paths in virtual datasets."""
@@ -475,27 +474,24 @@ class TestSlayerModel:
         q = SlayerQuery(name="my__query", population="orders")
         assert q.name == "my__query"
 
-    def test_query_name_rejects_reserved_slayer_prefix(self) -> None:
-        with pytest.raises(ValueError, match="__slayer_"):
-            SlayerQuery(name="__slayer_x", population="orders")
+    def test_query_name_accepts_the_slayer_prefix(self) -> None:
+        assert SlayerQuery(name="__slayer_x", population="orders").name == "__slayer_x"
 
     def test_model_name_single_underscore_allowed(self) -> None:
-        model = SlayerDataset(name="my_dataset", sql_table="t", data_source="test")
+        model = SlayerDataset(name="my_dataset", source="t", data_source="test")
         assert model.name == "my_dataset"
 
     def test_dimension_name_single_underscore_allowed(self) -> None:
         dim = DatasetField(name="customer_name")
         assert dim.name == "customer_name"
 
-    def test_dimension_name_rejects_dot(self) -> None:
-        """Dots are path syntax, not allowed in dimension names."""
-        with pytest.raises(ValueError, match=r"must not contain '\.'"):
-            DatasetField(name="customers.name")
+    def test_dimension_name_accepts_dot(self) -> None:
+        """A dotted name is one name; references quote it."""
+        assert DatasetField(name="customers.name").name == "customers.name"
 
-    def test_measure_name_rejects_dot(self) -> None:
-        """Dots are path syntax, not allowed in metric names."""
-        with pytest.raises(ValueError, match=r"must not contain '\.'"):
-            DatasetField(name="customers.name_sum", expression="name", datatype=DataType.FLOAT)
+    def test_measure_name_accepts_dot(self) -> None:
+        dotted = DatasetField(name="customers.name_sum", expression="name", datatype=DataType.FLOAT)
+        assert dotted.name == "customers.name_sum"
 
     def test_dimension_name_without_dot_allowed(self) -> None:
         dim = DatasetField(name="region_name")
@@ -510,7 +506,7 @@ class TestSlayerModel:
         ``prod.legacy`` collide with cascade-delete of ``prod``."""
         with pytest.raises(ValueError, match=r"must not contain '\.'"):
             SlayerDataset(
-                name="orders", sql_table="t", data_source="prod.legacy",
+                name="orders", source="t", data_source="prod.legacy",
             )
 
     def test_datasource_name_rejects_dot(self) -> None:
@@ -546,33 +542,19 @@ class TestSlayerModel:
         """A dataset's ``data_source`` shares the same canonical-id
         namespace constraints as ``DatasourceConfig.name``."""
         with pytest.raises(ValueError, match="must not contain ':'"):
-            SlayerDataset(name="orders", sql_table="t", data_source="memory:42")
+            SlayerDataset(name="orders", source="t", data_source="memory:42")
 
-    def test_model_name_rejects_colon(self) -> None:
-        """Colon is reserved as the DSL aggregation separator
-        (``revenue:sum``) — dataset names sharing the shape would collide
-        with expression parsing."""
-        with pytest.raises(ValueError, match="must not contain ':'"):
-            SlayerDataset(name="rev:sum", sql_table="t", data_source="ds")
+    def test_model_name_accepts_colon(self) -> None:
+        assert SlayerDataset(name="rev:sum", source="t", data_source="ds").name == "rev:sum"
 
-    def test_query_name_rejects_colon(self) -> None:
-        """SlayerQuery names share the same naming space as SlayerDataset
-        names (a query can be persisted as a query-backed dataset), so the
-        same rejection rules apply."""
-        with pytest.raises(ValueError, match="must not contain ':'"):
-            SlayerQuery(name="rev:sum", population="orders")
+    def test_query_name_accepts_colon(self) -> None:
+        assert SlayerQuery(name="rev:sum", population="orders").name == "rev:sum"
 
-    def test_query_name_rejects_dot(self) -> None:
-        """Dotted SlayerQuery names would collide with the dotted-path
-        reference syntax used in queries."""
-        with pytest.raises(ValueError, match=r"must not contain '\.'"):
-            SlayerQuery(name="prod.summary", population="orders")
+    def test_query_name_accepts_dot(self) -> None:
+        assert SlayerQuery(name="prod.summary", population="orders").name == "prod.summary"
 
-    def test_column_name_rejects_colon(self) -> None:
-        """Field names containing ``:`` would collide with the
-        aggregation colon syntax (``revenue:sum``)."""
-        with pytest.raises(ValueError, match="must not contain ':'"):
-            DatasetField(name="rev:sum")
+    def test_column_name_accepts_colon(self) -> None:
+        assert DatasetField(name="rev:sum").name == "rev:sum"
 
 
 class TestWithinListDuplicateNames:
@@ -591,7 +573,7 @@ class TestWithinListDuplicateNames:
         with pytest.raises(ValueError, match="duplicate.*field|field.*duplicate"):
             SlayerDataset(
                 name="orders",
-                sql_table="t",
+                source="t",
                 data_source="test",
                 fields=columns,
             )
@@ -605,7 +587,7 @@ class TestWithinListDuplicateNames:
         with pytest.raises(ValueError, match="duplicate.*metric|metric.*duplicate"):
             SlayerDataset(
                 name="orders",
-                sql_table="t",
+                source="t",
                 data_source="test",
                 fields=columns,
                 metrics=measures,
@@ -613,7 +595,7 @@ class TestWithinListDuplicateNames:
 
     def test_unnamed_model_measure_rejected(self) -> None:
         """A dataset metric must have a name."""
-        raw = {"name": "orders", "sql_table": "t", "data_source": "test",
+        raw = {"name": "orders", "source": "t", "data_source": "test",
                "fields": [{"name": "amount", "expression": "amount", "datatype": "Float"}],
                "metrics": [{"expression": "sum(amount)"}]}
         with pytest.raises(ValueError, match="must have a name"):
@@ -622,7 +604,7 @@ class TestWithinListDuplicateNames:
     def test_unique_names_accepted(self) -> None:
         model = SlayerDataset(
             name="orders",
-            sql_table="t",
+            source="t",
             data_source="test",
             fields=[
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
@@ -643,15 +625,15 @@ class TestSourceModeExclusivity:
     """
 
     def test_accepts_sql_table_only(self) -> None:
-        m = SlayerDataset(name="orders", sql_table="orders_t", data_source="ds")
-        assert m.sql_table == "orders_t"
-        assert m.sql is None
+        m = SlayerDataset(name="orders", source="orders_t", data_source="ds")
+        assert m.source_table() == "orders_t"
+        assert m.source_query() is None
         assert m.source_queries is None
 
     def test_accepts_sql_only(self) -> None:
-        m = SlayerDataset(name="orders", sql="SELECT 1 AS x", data_source="ds")
-        assert m.sql == "SELECT 1 AS x"
-        assert m.sql_table is None
+        m = SlayerDataset(name="orders", source="SELECT 1 AS x", data_source="ds")
+        assert m.source_query() == "SELECT 1 AS x"
+        assert m.source_table() is None
 
     def test_accepts_source_queries_only(self) -> None:
         m = SlayerDataset(
@@ -668,16 +650,14 @@ class TestSourceModeExclusivity:
 
     def test_rejects_sql_table_plus_sql(self) -> None:
         with pytest.raises(ValueError, match="exactly one source"):
-            SlayerDataset(
-                name="orders", sql_table="t", sql="SELECT 1", data_source="ds"
-            )
+            SlayerDataset.model_validate({"name": "orders", "sql_table": "t", "sql": "SELECT 1", "data_source": "ds"})
 
     def test_rejects_sql_table_plus_source_queries(self) -> None:
         source_queries = [SlayerQuery(population="orders")]
         with pytest.raises(ValueError, match="exactly one source"):
             SlayerDataset(
                 name="orders",
-                sql_table="t",
+                source="t",
                 source_queries=source_queries,
                 data_source="ds",
             )
@@ -687,7 +667,7 @@ class TestSourceModeExclusivity:
         with pytest.raises(ValueError, match="exactly one source"):
             SlayerDataset(
                 name="orders",
-                sql="SELECT 1",
+                source="SELECT 1",
                 source_queries=source_queries,
                 data_source="ds",
             )
@@ -695,13 +675,8 @@ class TestSourceModeExclusivity:
     def test_rejects_all_three(self) -> None:
         source_queries = [SlayerQuery(population="orders")]
         with pytest.raises(ValueError, match="exactly one source"):
-            SlayerDataset(
-                name="orders",
-                sql_table="t",
-                sql="SELECT 1",
-                source_queries=source_queries,
-                data_source="ds",
-            )
+            SlayerDataset.model_validate({"name": "orders", "sql_table": "t", "sql": "SELECT 1",
+                                          "source_queries": source_queries, "data_source": "ds"})
 
     def test_rejects_empty_source_queries_list(self) -> None:
         with pytest.raises(ValueError, match="cannot be an empty list"):
@@ -713,14 +688,14 @@ class TestSelfRelationshipAccepted:
 
     def test_self_relationship_constructs_and_its_hop_is_refused(self) -> None:
         columns = [
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="manager_id", datatype=DataType.INTEGER),
         ]
         joins = [DatasetRelationship(to="staff", name="manager",
                            from_columns=["manager_id"], to_columns=["id"])]
         staff = SlayerDataset(
-            name="staff", data_source="ds", sql_table="staff",
-            fields=columns, relationships=joins,
+            name="staff", data_source="ds", source="staff",
+            fields=columns, primary_key=['id'], relationships=joins,
         )
         assert staff.relationships[0].to == "staff"
         with pytest.raises(getattr(core_errors, "SelfRelationshipTraversalError"),
@@ -729,7 +704,7 @@ class TestSelfRelationshipAccepted:
 
     def test_distinct_target_still_accepted(self) -> None:
         m = SlayerDataset(
-            name="staff", data_source="ds", sql_table="staff",
+            name="staff", data_source="ds", source="staff",
             fields=[DatasetField(name="team_id", datatype=DataType.INTEGER)],
             relationships=[DatasetRelationship(to="teams",
                              from_columns=["team_id"], to_columns=["id"])],
@@ -836,7 +811,7 @@ class TestQueryVariablesAndCacheFields:
     """``query_variables`` defaults and shape."""
 
     def test_query_variables_default_is_empty_dict(self) -> None:
-        m = SlayerDataset(name="orders", sql_table="t", data_source="ds")
+        m = SlayerDataset(name="orders", source="t", data_source="ds")
         assert m.query_variables == {}
 
     def test_query_variables_persists_user_value(self) -> None:
@@ -865,31 +840,29 @@ class TestAllowedAggregationsBuildTimeValidation:
             DatasetField(
                 name="id",
                 datatype=DataType.FLOAT,
-                primary_key=True,
                 allowed_aggregations=["sum"],
             ),
         ]
         with pytest.raises(ValueError, match="primary[- ]key|count"):
             SlayerDataset(
                 name="orders",
-                sql_table="t",
+                source="t",
                 data_source="test",
-                fields=columns,
+                fields=columns, primary_key=['id'],
             )
 
     def test_pk_column_with_count_only_whitelist_accepted(self) -> None:
         model = SlayerDataset(
             name="orders",
-            sql_table="t",
+            source="t",
             data_source="test",
             fields=[
                 DatasetField(
                     name="id",
                     datatype=DataType.FLOAT,
-                    primary_key=True,
                     allowed_aggregations=["count", "count_distinct"],
                 ),
-            ],
+            ], primary_key=['id'],
         )
         assert model.fields[0].allowed_aggregations == ["count", "count_distinct"]
 
@@ -904,7 +877,7 @@ class TestAllowedAggregationsBuildTimeValidation:
         with pytest.raises(ValueError, match="not applicable|string"):
             SlayerDataset(
                 name="orders",
-                sql_table="t",
+                source="t",
                 data_source="test",
                 fields=columns,
             )
@@ -913,7 +886,7 @@ class TestAllowedAggregationsBuildTimeValidation:
         """String ``min``/``max`` are intentionally type-eligible."""
         model = SlayerDataset(
             name="orders",
-            sql_table="t",
+            source="t",
             data_source="test",
             fields=[
                 DatasetField(
@@ -929,7 +902,7 @@ class TestAllowedAggregationsBuildTimeValidation:
     def test_date_column_with_min_max_accepted(self) -> None:
         model = SlayerDataset(
             name="orders",
-            sql_table="t",
+            source="t",
             data_source="test",
             fields=[
                 DatasetField(
@@ -944,7 +917,7 @@ class TestAllowedAggregationsBuildTimeValidation:
     def test_timestamp_column_with_min_max_accepted(self) -> None:
         model = SlayerDataset(
             name="orders",
-            sql_table="t",
+            source="t",
             data_source="test",
             fields=[
                 DatasetField(
@@ -962,7 +935,7 @@ class TestAllowedAggregationsBuildTimeValidation:
         """
         model = SlayerDataset(
             name="orders",
-            sql_table="t",
+            source="t",
             data_source="test",
             aggregations=[
                 Aggregation(
@@ -992,7 +965,7 @@ class TestAllowedAggregationsBuildTimeValidation:
         with pytest.raises(ValueError, match="not a built-in aggregation"):
             SlayerDataset(
                 name="orders",
-                sql_table="t",
+                source="t",
                 data_source="test",
                 fields=columns,
             )
@@ -1016,7 +989,7 @@ class TestAllowedAggregationsBuildTimeValidation:
         with pytest.raises(ValueError, match="not applicable|string"):
             SlayerDataset(
                 name="orders",
-                sql_table="t",
+                source="t",
                 data_source="test",
                 aggregations=aggregations,
                 fields=columns,
@@ -1033,17 +1006,16 @@ class TestAllowedAggregationsBuildTimeValidation:
             DatasetField(
                 name="id",
                 datatype=DataType.FLOAT,
-                primary_key=True,
                 allowed_aggregations=["custom_sum"],
             ),
         ]
         with pytest.raises(ValueError, match="primary[- ]key|count"):
             SlayerDataset(
                 name="orders",
-                sql_table="t",
+                source="t",
                 data_source="test",
                 aggregations=aggregations,
-                fields=columns,
+                fields=columns, primary_key=['id'],
             )
 
 
@@ -1697,29 +1669,29 @@ class TestSubstituteVariables:
 def _prefix_datasets() -> list[SlayerDataset]:
     return [
         SlayerDataset(
-            name="orders", sql_table="orders", data_source="test",
+            name="orders", source="orders", data_source="test",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="status", datatype=DataType.STRING),
                 DatasetField(name="created_at", datatype=DataType.DATETIME),
                 DatasetField(name="customer_id", datatype=DataType.INTEGER),
                 DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
         ),
         SlayerDataset(
-            name="customers", sql_table="customers", data_source="test",
+            name="customers", source="customers", data_source="test",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="name", datatype=DataType.STRING),
                 DatasetField(name="score", datatype=DataType.FLOAT),
                 DatasetField(name="region_id", datatype=DataType.INTEGER),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
         ),
         SlayerDataset(
-            name="regions", sql_table="regions", data_source="test",
-            fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name="name", datatype=DataType.STRING)],
+            name="regions", source="regions", data_source="test",
+            fields=[DatasetField(name="id", datatype=DataType.INTEGER), DatasetField(name="name", datatype=DataType.STRING)], primary_key=['id'],
         ),
     ]
 
@@ -1891,7 +1863,7 @@ class TestOpaqueColumn:
         with pytest.raises(ValidationError) as exc_info:
             SlayerDataset(
                 name="places",
-                sql_table="places",
+                source="places",
                 data_source="ds",
                 fields=[opaque_col],
             )
@@ -1903,7 +1875,7 @@ class TestOpaqueColumn:
     def test_opaque_column_without_allowed_aggregations_is_valid(self) -> None:
         model = SlayerDataset(
             name="places",
-            sql_table="places",
+            source="places",
             data_source="ds",
             fields=[DatasetField(name="loc", datatype=DataType.OPAQUE, db_type="point")],
         )
@@ -2018,5 +1990,5 @@ class TestSlayerModelVersionBump:
 
     def test_slayer_model_version_matches_current(self) -> None:
 
-        m = SlayerDataset(name="orders", sql_table="orders", data_source="ds")
+        m = SlayerDataset(name="orders", source="orders", data_source="ds")
         assert m.version == CURRENT_VERSIONS["SlayerModel"]

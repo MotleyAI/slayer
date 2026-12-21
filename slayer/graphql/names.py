@@ -17,11 +17,10 @@ from slayer.core.aggregation_eligibility import (
     offered_aggregations,
     parameter_fields,
 )
-from slayer.core.enums import TEMPORAL_DATATYPES
 from slayer.core.errors import SlayerError
 from slayer.core.granularity import CustomGranularity
 from slayer.core.models import SlayerDataset
-from slayer.core.query import extract_dataset_variables, extract_variable_refs, reserved_query_variable
+from slayer.core.query import extract_dataset_variables, extract_variable_refs
 from slayer.core.relationship_search import addressable_hops, unaddressable_pairs
 from slayer.core.relationship_walker import OrientedRelationship, canonical_token
 from slayer.core.spine_names import TIME_SPINE_DATASET
@@ -180,12 +179,20 @@ def graphql_hops(
 ) -> list[OrientedRelationship]:
     """The relationship hops that become fields of ``dataset``'s types, reverse hops included: those the engine
     addresses among every dataset of the ``universe``, to an ``exposed`` dataset."""
-    return [edge for edge in addressable_hops(dataset=dataset, datasets_by_name=universe) if edge.to in exposed]
+    return [edge for edge in addressable_hops(dataset=dataset, datasets_by_name=universe)
+            if edge.to in exposed and isinstance(canonical_token(edge), str)]
+
+
+def hop_token(edge: OrientedRelationship) -> str:
+    """A GraphQL hop's token: always a name (``graphql_hops`` keeps no generated hop)."""
+    token = canonical_token(edge)
+    assert isinstance(token, str)
+    return token
 
 
 def hop_field_name(edge: OrientedRelationship) -> str:
     """A hop's field name: its token, or the far dataset's GraphQL name when the token is that dataset's name."""
-    token = canonical_token(edge)
+    token = hop_token(edge)
     return adjusted_name(token) if token == edge.to else token
 
 
@@ -201,7 +208,7 @@ def unexposed_members(
     named: list[tuple[str, str, MemberKind]] = [
         *((f.name, f.name, "field") for f in dataset.listed_fields),
         *((m.name, m.name, "metric") for m in dataset.listed_metrics if m.name is not None),
-        *((canonical_token(e), hop_field_name(e), "relationship")
+        *((hop_token(e), hop_field_name(e), "relationship")
           for e in graphql_hops(dataset, universe=universe, exposed=exposed)),
     ]
     needs = {**{("field", f): v for f, v in needing.items()},
@@ -333,9 +340,9 @@ def parameter_collisions(
 
 
 def time_fields(dataset: SlayerDataset, *, left_out: set[tuple[str, str]]) -> list[str]:
-    """The exposed fields that are time objects: a date or a timestamp."""
+    """The exposed fields that are time objects: a date or a timestamp with the time role."""
     return [f.name for f in dataset.fields
-            if not f.hidden and f.datatype in TEMPORAL_DATATYPES and ("field", f.name) not in left_out]
+            if not f.hidden and f.axis_candidate and ("field", f.name) not in left_out]
 
 
 def namespace_type_name(namespace: str) -> str:
@@ -387,11 +394,8 @@ def nameable_variable(name: str) -> bool:
 
 
 def _variable_problem(dataset: SlayerDataset) -> tuple[SkipReason, str] | None:
-    """Why a GraphQL query cannot run on ``dataset``: a reserved query variable, or one with no default that a
-    GraphQL client cannot name and that its SQL, a filter or a field reads (a saved metric's is a member skip)."""
-    reserved = reserved_query_variable(dataset)
-    if reserved is not None:
-        return _RESERVED_NAME, f"its query variable {reserved!r} starts with the reserved '__slayer_'"
+    """Why a GraphQL query cannot run on ``dataset``: a query variable with no default that a GraphQL client cannot
+    name and that its SQL, a filter or a field reads (a saved metric's is a member skip)."""
     surfaces = dataset.model_copy(update={"metrics": []})
     required = [name for name in extract_dataset_variables(surfaces, fields=False).required
                 if not nameable_variable(name)]

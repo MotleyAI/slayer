@@ -1,4 +1,4 @@
-"""Windows under the two conformances: native evaluates them, ``ossie-l3`` keeps Ossie's two refusals.
+"""Windows under the two conformances: native evaluates them, ``ossie`` keeps Ossie's two refusals.
 
 Spec: queries/ossie-l3-binding › The filter is an Ossie expression (scenario "The native binding still refuses a
 window in the filter"); › Model-scoped metrics are judged by their components.

@@ -6,9 +6,9 @@ The decisive test is that the plan's mask list is AUTHORITATIVE: clear it, and
 the outer WHERE disappears. A generator that re-walked the filters on its own
 would keep emitting it and the test fails — exactly the coupling removed.
 
-``frame_bound_columns`` and the windowed ``_src`` residuals
-(``SrcFilterRewrite``) are already plan-side; the guards here pin that so the
-migration does not quietly re-introduce a render-time derivation.
+``frame_bound_columns`` and the windowed ``_src`` filter ids are already
+plan-side; the guards here pin that so the migration does not quietly
+re-introduce a render-time derivation.
 """
 
 from __future__ import annotations
@@ -35,26 +35,26 @@ from tests._engine_helpers import _engine_generate, _outer_select
 # --------------------------------------------------------------------------- #
 def _customers() -> SlayerDataset:
     return SlayerDataset(
-        name="customers", data_source="test", sql_table="customers",
+        name="customers", data_source="test", source="customers",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="tier", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
 
 
 def _orders() -> SlayerDataset:
     return SlayerDataset(
-        name="orders", data_source="test", sql_table="orders",
+        name="orders", data_source="test", source="orders",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="status", datatype=DataType.STRING),
             DatasetField(name="amount", datatype=DataType.FLOAT),
             DatasetField(name="created_at", datatype=DataType.DATETIME),
             DatasetField(name="eu_amount", expression="amount",
                    filter="customers.tier = 'eu'", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(
             to="customers", from_columns=["customer_id"], to_columns=["id"],
         )],

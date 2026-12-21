@@ -105,34 +105,34 @@ async def rls_storage(tmp_path):
     await storage.save_dataset(
         SlayerDataset(
             name="customers",
-            sql_table="customers",
+            source="customers",
             data_source="rls_sqlite",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="organization_uuid", expression="organization_uuid", datatype=DataType.STRING),
                 DatasetField(name="name", expression="name", datatype=DataType.STRING),
                 DatasetField(name="region", expression="region", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         )
     )
     await storage.save_dataset(
         SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="rls_sqlite",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="organization_uuid", expression="organization_uuid", datatype=DataType.STRING),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
                 DatasetField(name="customer_id", expression="customer_id", datatype=DataType.INTEGER),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
         )
     )
     await storage.save_dataset(
         SlayerDataset(
             name="exchange_rates",
-            sql_table="exchange_rates",
+            source="exchange_rates",
             data_source="rls_sqlite",
             fields=[
                 DatasetField(name="day", expression="day", datatype=DataType.STRING),
@@ -406,44 +406,44 @@ async def rls_join_storage(tmp_path):
     await storage.save_dataset(
         SlayerDataset(
             name="customers",
-            sql_table="customers",
+            source="customers",
             data_source="rls_sqlite",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="organization_uuid", expression="organization_uuid", datatype=DataType.STRING),
                 DatasetField(name="name", expression="name", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         )
     )
     # orders / line_items deliberately have NO organization_uuid column
     await storage.save_dataset(
         SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="rls_sqlite",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="customer_id", expression="customer_id", datatype=DataType.INTEGER),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
     )
     await storage.save_dataset(
         SlayerDataset(
             name="line_items",
-            sql_table="line_items",
+            source="line_items",
             data_source="rls_sqlite",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="order_id", expression="order_id", datatype=DataType.INTEGER),
                 DatasetField(name="qty", expression="qty", datatype=DataType.INTEGER),
-            ],
+            ], primary_key=['id'],
         )
     )
     await storage.save_dataset(
         SlayerDataset(
             name="exchange_rates",
-            sql_table="exchange_rates",
+            source="exchange_rates",
             data_source="rls_sqlite",
             fields=[
                 DatasetField(name="day", expression="day", datatype=DataType.STRING),

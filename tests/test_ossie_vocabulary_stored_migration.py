@@ -16,6 +16,7 @@ import pytest
 from slayer.core.enums import DataType
 from slayer.core.models import SlayerDataset
 from slayer.core.query import QueryDimension, SlayerQuery, query_stages
+from slayer.core.warnings import SlayerStoredUpgradeNeededWarning
 from slayer.memories.models import Memory
 from slayer.storage.migrations import CURRENT_VERSIONS
 from tests._deprecated_input_helpers import recorded
@@ -32,7 +33,7 @@ from tests._stored_upgrade_fixtures import (
 from tests._upgrade_corpus import Corpus, load_all, offline, release_param
 
 PRE = {"SlayerModel": 25, "SlayerQuery": 15, "Memory": 11, "Embedding": 1}
-CURRENT = {"SlayerModel": 35, "SlayerQuery": 24, "Memory": 18, "Embedding": 2}
+CURRENT = {"SlayerModel": 36, "SlayerQuery": 25, "Memory": 19, "Embedding": 2}
 CORPORA = {
     "v0_10_2": Corpus.load(release="v0_10_2", datasources=("shop", "cube", "lite"),
                            data_files=("data.duckdb", "data.sqlite")),
@@ -41,7 +42,8 @@ CORPORA = {
 
 
 def future(caught: list[Any]) -> list[Any]:
-    return [w for w in caught if issubclass(w.category, FutureWarning)]
+    return [w for w in caught if issubclass(w.category, FutureWarning)
+        and not isinstance(w.message, SlayerStoredUpgradeNeededWarning)]
 
 
 def stored_query(**extra: Any) -> dict[str, Any]:

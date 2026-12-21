@@ -22,7 +22,7 @@ from tests._doc_mode_b_examples import SKIP_MARKER, extract_markdown, extract_ya
 
 _ROOT = Path(__file__).resolve().parents[1]
 _DOCS = _ROOT / "docs"
-_HELP = _ROOT / "slayer" / "memories" / "help_content"
+_HELP = _ROOT / "slayer" / "help" / "content"
 
 #: Pages deliberately outside the nav.
 NAV_EXEMPT = frozenset({"CLAUDE.md", "api_gaps.md"})
@@ -205,13 +205,14 @@ NAV_SECTIONS: dict[str, set[str]] = {
         "concepts/queries.md", "concepts/expressions.md", "concepts/time.md", "concepts/filters.md",
         "concepts/cross-dataset-queries.md", "concepts/saved-and-multistage-queries.md", "concepts/references.md",
     },
-    "Agent context": {"concepts/memories.md", "concepts/search.md"},
+    "Agent context": {"concepts/memories.md", "concepts/search.md", "configuration/search.md"},
     "Import and export": {
         "dbt/dbt_import.md", "dbt/slayer_vs_dbt.md", "cube/cube_import.md", "osi/osi_import.md", "osi/osi_export.md",
     },
     "Operate": {
         "configuration/storage.md", "reference/opentelemetry.md",
         "upgrading/2.0.md", "upgrading/stored-format.md", "upgrading/sql-interfaces.md",
+        "upgrading/help-and-search.md",
     },
     "Build with Python": {
         "reference/python-client.md", "concepts/row-level-security.md", "concepts/query-cache.md",
@@ -656,7 +657,7 @@ def test_stage_lists_and_refinements() -> None:
 
 def test_datasets_keep_only_metric_expressions() -> None:
     dataset = {
-        "name": "orders", "sql_table": "orders", "data_source": "db",
+        "name": "orders", "source": "orders", "data_source": "db",
         "filters": ["deleted_at IS NULL"],
         "fields": [{"name": "net", "expression": "amount - tax", "filter": "status = 'paid'", "datatype": "Float"}],
         "metrics": [{"name": "aov", "expression": "sum(amount) / count(*)"}],

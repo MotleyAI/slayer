@@ -44,15 +44,15 @@ def _seed(db_path: str) -> None:
 
 def _datasets() -> list[SlayerDataset]:
     customers = SlayerDataset(
-        name="customers", data_source="test", sql_table="customers",
-        fields=[DatasetField(name="customer_key", datatype=DataType.INTEGER, primary_key=True),
+        name="customers", data_source="test", source="customers",
+        fields=[DatasetField(name="customer_key", datatype=DataType.INTEGER),
                 DatasetField(name="credit", datatype=DataType.FLOAT),
                 DatasetField(name="cone", datatype=DataType.INTEGER, expression="1"),
                 DatasetField(name="ca", datatype=DataType.INTEGER, expression="cb + 1"),
-                DatasetField(name="cb", datatype=DataType.INTEGER, expression="ca + 1")])
+                DatasetField(name="cb", datatype=DataType.INTEGER, expression="ca + 1")], primary_key=['customer_key'])
     orders = SlayerDataset(
-        name="orders", data_source="test", sql_table="orders",
-        fields=[DatasetField(name="order_key", datatype=DataType.INTEGER, primary_key=True),
+        name="orders", data_source="test", source="orders",
+        fields=[DatasetField(name="order_key", datatype=DataType.INTEGER),
                 DatasetField(name="customer_key", datatype=DataType.INTEGER),
                 DatasetField(name="shop_key", datatype=DataType.INTEGER),
                 DatasetField(name="status", datatype=DataType.STRING),
@@ -60,16 +60,16 @@ def _datasets() -> list[SlayerDataset]:
                 DatasetField(name="kst", datatype=DataType.STRING, expression="'k'"),
                 DatasetField(name="ustatus", datatype=DataType.STRING, expression="upper(status)"),
                 DatasetField(name="slabel", datatype=DataType.STRING, expression="shop.label"),
-                DatasetField(name="ccred", datatype=DataType.FLOAT, expression="customer.credit")],
+                DatasetField(name="ccred", datatype=DataType.FLOAT, expression="customer.credit")], primary_key=['order_key'],
         relationships=[
             DatasetRelationship(name="customer", to="customers", from_columns=["customer_key"],
                                 to_columns=["customer_key"], cardinality=RelationshipCardinality.MANY_TO_ONE),
             DatasetRelationship(name="shop", to="shops", from_columns=["shop_key"], to_columns=["shop_key"],
                                 cardinality=RelationshipCardinality.MANY_TO_ONE)])
     shops = SlayerDataset(
-        name="shops", data_source="test", sql_table="shops",
-        fields=[DatasetField(name="shop_key", datatype=DataType.INTEGER, primary_key=True),
-                DatasetField(name="label", datatype=DataType.STRING)])
+        name="shops", data_source="test", source="shops",
+        fields=[DatasetField(name="shop_key", datatype=DataType.INTEGER),
+                DatasetField(name="label", datatype=DataType.STRING)], primary_key=['shop_key'])
     return [customers, orders, shops]
 
 

@@ -16,8 +16,8 @@ from slayer.sql.dialects.reflection import ResultColumnType
 def _payments(*, datatype: str | None = "Float", **extra: Any) -> SlayerDataset:
     total: dict[str, Any] = {"name": "total", "expression": '"amount"', "datatype": datatype}  # null: undeclared
     return SlayerDataset.model_validate({
-        "name": "payments", "sql": "SELECT id, amount FROM raw_payments", "data_source": "warehouse",
-        "fields": [{"name": "id", "datatype": "Integer", "primary_key": True}, total],
+        "name": "payments", "source": "SELECT id, amount FROM raw_payments", "data_source": "warehouse",
+        "fields": [{"name": "id", "datatype": "Integer"}, total], "primary_key": ['id'],
         "metrics": [{"name": "revenue", "expression": "sum(total)"}],
         **extra,
     })

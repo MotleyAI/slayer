@@ -16,7 +16,7 @@ from slayer.core.enums import DataType
 from slayer.graphql.names import graphql_names
 from slayer.core.models import Aggregation, DatasetField, DatasetRelationship, DatasourceConfig, SlayerDataset
 from slayer.storage.yaml_storage import YAMLStorage
-from tests._graphql_fixtures import build_shop, customers_dataset, gql, orders_dataset, serving
+from tests._graphql_fixtures import build_shop, customers_dataset, gql, orders_dataset, rebuilt, serving
 
 
 def _meta(client: TestClient) -> list[dict[str, Any]]:
@@ -60,9 +60,9 @@ def test_a_datasource_with_nothing_to_show(tmp_path: Path) -> None:
 
 def _pair(*, x_to_y: str, y_to_x: str) -> dict[str, list[SlayerDataset]]:
     def dataset(name: str, *, key: str, to: str) -> SlayerDataset:
-        return SlayerDataset(name=name, sql_table=name, data_source="d", fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name=key, datatype=DataType.INTEGER)],
+        return SlayerDataset(name=name, source=name, data_source="d", fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER),
+            DatasetField(name=key, datatype=DataType.INTEGER)], primary_key=['id'],
             relationships=[DatasetRelationship(to=to, from_columns=[key], to_columns=["id"])])
 
     return {"d": [dataset("x", key=x_to_y, to="y"), dataset("y", key=y_to_x, to="x")]}
@@ -153,9 +153,9 @@ def test_a_dataset_name_holding_a_newline_is_adjusted_and_logged_on_one_line(tmp
 
 def _order_items(*, relationship: DatasetRelationship) -> SlayerDataset:
     """``order-items``, one per order over the orders table, related to ``orders`` by ``relationship``."""
-    return SlayerDataset(name="order-items", sql_table="orders", data_source="shop", fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-        DatasetField(name="order_id", datatype=DataType.INTEGER, expression="id")], relationships=[relationship])
+    return SlayerDataset(name="order-items", source="orders", data_source="shop", fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER),
+        DatasetField(name="order_id", datatype=DataType.INTEGER, expression="id")], primary_key=['id'], relationships=[relationship])
 
 
 _TO_ORDERS = DatasetRelationship(to="orders", from_columns=["order_id"], to_columns=["id"])
@@ -195,8 +195,8 @@ def test_a_relationship_to_a_dataset_with_an_adjusted_name(tmp_path: Path) -> No
 def test_a_hidden_dataset_edge_that_takes_a_relationship_token(tmp_path: Path) -> None:
     storage = build_shop(tmp_path)
     asyncio.run(storage.save_dataset(SlayerDataset(
-        name="legacy_customers", sql_table="customers", data_source="shop", hidden=True,
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
+        name="legacy_customers", source="customers", data_source="shop", hidden=True,
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'],
         relationships=[DatasetRelationship(name="customers", to="orders", from_columns=["id"],
                                            to_columns=["customer_id"])])))
     client = serving(create_app(storage=storage))
@@ -218,26 +218,29 @@ def test_a_named_relationship_with_an_invalid_name(tmp_path: Path) -> None:
     assert {"datasource": "shop", "dataset": "orders", "member": "line-items", "reason": "invalid name"} in _meta(client)
 
 
-def test_a_stored_dataset_with_a_reserved_variable(tmp_path: Path) -> None:
+@pytest.mark.parametrize("default", [True, False], ids=["with-default", "without-default"])
+def test_a_stored_dataset_with_a_reserved_variable(tmp_path: Path, default: bool) -> None:
+    """Spec scenario (title kept): a ``__slayer_`` variable is read as any other variable starting with ``__``."""
     storage = build_shop(tmp_path)
-    asyncio.run(storage.save_dataset(SlayerDataset(
-        name="recent", data_source="shop", fields=orders_dataset().fields,
-        sql="SELECT * FROM orders WHERE status <> '{__slayer_w0}'", query_variables={"__slayer_w0": "open"})))
     client = serving(create_app(storage=storage))
-    assert "recent" not in _type_fields(client, "Namespace_shop")
-    assert {"datasource": "shop", "dataset": "recent", "member": None, "reason": "reserved name"} in _meta(client)
-    rest = client.post("/query", json={"population": "recent", "dimensions": ["recent.id"]})
+    rebuilt(client)  # the startup build ends before the save, so the next build reads the saved dataset
+    saved = client.put("/datasets/recent", json=SlayerDataset(
+        name="recent", data_source="shop", fields=orders_dataset().fields,
+        source="SELECT * FROM orders WHERE status <> '{__slayer_w0}'",
+        query_variables={"__slayer_w0": "open"} if default else {}).model_dump(mode="json", exclude_none=True))
+    assert saved.status_code == 200, saved.text
+    rebuilt(client)
+    recent = [s["reason"] for s in _meta(client) if s["dataset"] == "recent"]
+    if default:
+        assert "recent" in _type_fields(client, "Namespace_shop")
+        assert recent == []
+    else:
+        assert "recent" not in _type_fields(client, "Namespace_shop")
+        assert recent == ["needs a variable"]
+    body: dict[str, Any] = {"population": "recent", "dimensions": ["recent.id"]}
+    rest = client.post("/query", json=body if default else {**body, "variables": {"__slayer_w0": "open"}})
     assert rest.status_code == 200, rest.text
     assert len(rest.json()["data"]) == 4
-
-
-def test_a_reserved_variable_is_named_before_a_missing_one(tmp_path: Path) -> None:
-    storage = build_shop(tmp_path)
-    asyncio.run(storage.save_dataset(SlayerDataset(
-        name="recent", data_source="shop", fields=orders_dataset().fields,
-        sql="SELECT * FROM orders WHERE status <> '{__slayer_w0}'")))
-    client = serving(create_app(storage=storage))
-    assert [s["reason"] for s in _meta(client) if s["dataset"] == "recent"] == ["reserved name"]
 
 
 def test_a_dataset_that_failed_to_build_has_no_adjusted_entry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -22,10 +22,10 @@ DS = "shop"
 
 
 def _datasets() -> list[SlayerDataset]:
-    orders = SlayerDataset(name="orders", data_source=DS, sql_table="orders", fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+    orders = SlayerDataset(name="orders", data_source=DS, source="orders", fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER),
         DatasetField(name="status", datatype=DataType.STRING),
-        DatasetField(name="amount", datatype=DataType.INTEGER)])
+        DatasetField(name="amount", datatype=DataType.INTEGER)], primary_key=['id'])
     paid = SlayerDataset(name="paid_by_status", data_source=DS, source_queries=[SlayerQuery.model_validate({
         "population": "orders", "dimensions": ["orders.status"],
         "metrics": [{"metric": "sum(orders.amount)", "alias": "total"}], "filter": ["orders.status = 'paid'"]})])

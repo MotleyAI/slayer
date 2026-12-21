@@ -29,8 +29,8 @@ _BOTH_KEYS = _OLD_KEY + _OLD_KEY.replace("dialects:", "nonportable_dialects:")
 
 
 def test_the_versions_this_change_introduces() -> None:
-    # SlayerModel 33 renames derived names; 34 is this change's; 35 is ``ARRAY_AGG``'s.
-    assert (ext.PAYLOAD_VERSION, CURRENT_VERSIONS["SlayerModel"]) == (4, 35)
+    # SlayerModel 33 renames derived names; 34 is this change's; 35 is ``ARRAY_AGG``'s; 36 quotes names.
+    assert (ext.PAYLOAD_VERSION, CURRENT_VERSIONS["SlayerModel"]) == (4, 36)
 
 
 def test_a_dataset_stored_after_the_derived_names_step_is_respelled() -> None:

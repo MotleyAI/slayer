@@ -29,8 +29,8 @@ from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.storage.sqlite_conn import transaction
 
 from tests._engine_helpers import _engine_generate, seeded_exec_engine
-
-TIER1 = ["postgres", "sqlite", "duckdb", "mysql", "clickhouse", "tsql", "snowflake", "bigquery"]
+from tests._ossie_gate import TIER1_DIALECTS as TIER1_DIALECTS  # re-exported: the one Tier-1 dialect list
+from tests._ossie_gate import sqlglot_name
 OUTER_ALIAS = "_outer"
 
 ORDERS_ROWS = [
@@ -47,16 +47,16 @@ CUMSUM_BY_MONTH = {"2024-01": 30.0, "2024-02": 100.0, "2024-03": 210.0, "2024-04
 
 def orders_dataset(*, filters: Optional[list[str]] = None) -> SlayerDataset:
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source="test",
+        name="orders", source="orders", data_source="test",
         default_time_dimension="created_at", filters=filters or [],
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
             DatasetField(name="region", expression="region", datatype=DataType.STRING),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             DatasetField(name="qty", expression="qty", datatype=DataType.FLOAT),
             DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -136,7 +136,7 @@ def month_key(value) -> str:
 # Statement-shape helpers.
 # --------------------------------------------------------------------------- #
 def parse(sql: str, dialect: str) -> exp.Select:
-    tree = sqlglot.parse_one(sql, dialect=dialect)
+    tree = sqlglot.parse_one(sql, dialect=sqlglot_name(dialect))
     assert isinstance(tree, exp.Select), sql
     return tree
 
@@ -187,7 +187,7 @@ def post_filter_where(sql: str, dialect: str = "postgres") -> str:
     assert from_name(final) == names[-1], sql
     where = where_of(final)
     assert where is not None, f"no post-phase WHERE on the chain's final select:\n{sql}"
-    return where.sql(dialect=dialect)
+    return where.sql(dialect=sqlglot_name(dialect))
 
 
 def outer_order(sql: str, dialect: str) -> list[tuple[str, str, bool]]:
@@ -208,7 +208,7 @@ def split_chain(sql: str) -> tuple[str, str]:
 
 
 __all__ = [
-    "CUMSUM_BY_MONTH", "MODE_A_OR", "ORDERS_ROWS", "OUTER_ALIAS", "TIER1",
+    "CUMSUM_BY_MONTH", "MODE_A_OR", "ORDERS_ROWS", "OUTER_ALIAS", "TIER1_DIALECTS",
     "assert_single_top_level_with", "cte_names", "cumsum_chain", "exec_engine",
     "from_name", "gen", "month_key", "month_td", "orders_dataset", "outer_derived",
     "outer_order", "parse", "post_filter_where", "q", "split_chain", "where_having_query", "where_of",

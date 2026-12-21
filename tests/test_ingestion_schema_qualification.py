@@ -298,7 +298,7 @@ async def _idempotent(*, datasource: DatasourceConfig, storage: YAMLStorage, **k
 
 
 def _sql_tables(report: IngestionScanReport) -> dict[str, str | None]:
-    return {m.name: m.sql_table for m in report.datasets}
+    return {m.name: m.source_table() for m in report.datasets}
 
 
 def _skip_labels(report) -> list[str]:
@@ -354,8 +354,10 @@ class TestReportedRegression:
         )
         in_default = await storage.get_dataset("in_default", data_source="ds")
         reports = await storage.get_dataset("reports", data_source="ds")
-        assert in_default.sql_table == "in_default"
-        assert reports.sql_table == "openfda_rest.reports"
+        assert in_default is not None
+        assert reports is not None
+        assert in_default.source_table() == "in_default"
+        assert reports.source_table() == "openfda_rest.reports"
         assert await _query_count(storage, "in_default") == 1
         assert await _query_count(storage, "reports") == 2
 
@@ -377,7 +379,7 @@ class TestColumnCorruption:
         report = await _report(_ds(same_name_db), schemas=["s2"])
         reports = next(m for m in report.datasets if m.name == "reports")
         assert {c.name for c in reports.fields} == {"b", "c"}
-        assert reports.sql_table == "s2.reports"
+        assert reports.source_table() == "s2.reports"
 
 
 # ===========================================================================
@@ -515,7 +517,7 @@ class TestAttachedCatalogs:
                 ref=None, data_source="ds",
             )
             assert {c.name for c in model.fields} == {"m"}
-            assert model.sql_table == "shared"      # default stays bare
+            assert model.source_table() == "shared"      # default stays bare
 
     async def test_introspect_table_schema_none_never_unions_a_bare_result(
         self, attached_paths, monkeypatch: pytest.MonkeyPatch
@@ -683,7 +685,7 @@ class TestCollisions:
     async def test_non_default_collision_picks_the_lower_schema(self, same_name_db) -> None:
         report = await _report(_ds(same_name_db), schemas=["s2", "s3"])
         reports = next(m for m in report.datasets if m.name == "reports")
-        assert reports.sql_table == "s2.reports"                  # s2 < s3
+        assert reports.source_table() == "s2.reports"                  # s2 < s3
         assert "s3.reports" in _skip_labels(report)
 
     async def test_collision_winner_is_independent_of_discovery_order(
@@ -777,7 +779,7 @@ class TestForeignKeysAreSchemaAware:
         report = await _report(_ds(fk_db), schemas=["ofr"])
         models = {m.name: m for m in report.datasets}
         child = models["child"]
-        assert child.sql_table == "ofr.child"
+        assert child.source_table() == "ofr.child"
         assert [j.to for j in child.relationships] == ["parent"]
         assert child.relationships[0].column_pairs == [("parent_id", "id")]
 
@@ -790,7 +792,7 @@ class TestForeignKeysAreSchemaAware:
 class TestSelfHeal:
     async def _persist_bare(self, storage: StorageBackend, ds, fields, *, extra=None):
         model = SlayerDataset(
-            name="reports", sql_table="reports", data_source="ds",
+            name="reports", source="reports", data_source="ds",
             fields=fields,
         )
         if extra:
@@ -809,7 +811,8 @@ class TestSelfHeal:
             datasource=ds, storage=storage, schemas=["openfda_rest"]
         )
         healed = await storage.get_dataset("reports", data_source="ds")
-        assert healed.sql_table == "openfda_rest.reports"
+        assert healed is not None
+        assert healed.source_table() == "openfda_rest.reports"
         # Hand-authored metadata survives the heal.
         assert healed.description == "hand table"
         assert next(c for c in healed.fields if c.name == "id").description == "hand id"
@@ -821,7 +824,7 @@ class TestSelfHeal:
         storage = YAMLStorage(base_dir=str(tmp_path / "store"))
         ds = _ds(basic_db)
         model = SlayerDataset(
-            name="reports", sql_table="prod.reports", data_source="ds",
+            name="reports", source="prod.reports", data_source="ds",
             fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER)],
         )
         await storage.save_datasource(ds)
@@ -830,7 +833,8 @@ class TestSelfHeal:
             datasource=ds, storage=storage, schemas=["openfda_rest"]
         )
         kept = await storage.get_dataset("reports", data_source="ds")
-        assert kept.sql_table == "prod.reports"
+        assert kept is not None
+        assert kept.source_table() == "prod.reports"
 
     async def test_qualifier_repair_alone_triggers_a_save(self, basic_db, tmp_path) -> None:
         """Isolate the short-circuit: persist a dataset whose fields/description
@@ -842,7 +846,7 @@ class TestSelfHeal:
         await storage.save_datasource(ds)
         # openfda_rest.reports is (id INT, val INT); mirror it exactly but bare.
         await storage.save_dataset(SlayerDataset(
-            name="reports", sql_table="reports", data_source="ds",
+            name="reports", source="reports", data_source="ds",
             fields=[
                 DatasetField(name="id", expression="id", datatype=DataType.INTEGER,
                        format={"type": "integer"}),
@@ -854,7 +858,8 @@ class TestSelfHeal:
             datasource=ds, storage=storage, schemas=["openfda_rest"]
         )
         healed = await storage.get_dataset("reports", data_source="ds")
-        assert healed.sql_table == "openfda_rest.reports"        # saved
+        assert healed is not None
+        assert healed.source_table() == "openfda_rest.reports"        # saved
         assert any(getattr(a, "sql_table_change", None)
                    == "reports → openfda_rest.reports"
                    for a in result.additions)                    # reported
@@ -869,14 +874,15 @@ class TestSelfHeal:
         ds = _ds(same_name_db)
         await storage.save_datasource(ds)
         await storage.save_dataset(SlayerDataset(
-            name="reports", sql_table="reports", data_source="ds",
+            name="reports", source="reports", data_source="ds",
             fields=[DatasetField(name="a", expression="a", datatype=DataType.INTEGER)],
         ))
         await _idempotent(
             datasource=ds, storage=storage, schemas=["main"],   # verbatim → main.reports
         )
         healed = await storage.get_dataset("reports", data_source="ds")
-        assert healed.sql_table == "reports"
+        assert healed is not None
+        assert healed.source_table() == "reports"
         assert {c.name for c in healed.fields} == {"a"}         # still main's table
 
 
@@ -909,14 +915,15 @@ class TestCrossSchemaMergeGuard:
         ds = _ds(same_name_db)
         await storage.save_datasource(ds)
         await storage.save_dataset(SlayerDataset(
-            name="reports", sql_table="reports", data_source="ds",
+            name="reports", source="reports", data_source="ds",
             fields=[DatasetField(name="a", expression="a", datatype=DataType.INTEGER)],
         ))
         result = await _idempotent(
             datasource=ds, storage=storage, schemas=["s2"]
         )
         kept = await storage.get_dataset("reports", data_source="ds")
-        assert kept.sql_table == "reports"
+        assert kept is not None
+        assert kept.source_table() == "reports"
         assert {c.name for c in kept.fields} == {"a"}
         assert any("reports" in s.table_name for s in result.skipped)
 
@@ -930,7 +937,7 @@ class TestCrossSchemaMergeGuard:
         ds = _ds(same_name_db)
         await storage.save_datasource(ds)
         await storage.save_dataset(SlayerDataset(
-            name="reports", sql_table="reports", data_source="ds",
+            name="reports", source="reports", data_source="ds",
             fields=[DatasetField(name="a", expression="a", datatype=DataType.INTEGER)],
         ))
 
@@ -947,7 +954,8 @@ class TestCrossSchemaMergeGuard:
             datasource=ds, storage=storage, schemas=["s2"]
         )
         kept = await storage.get_dataset("reports", data_source="ds")
-        assert kept.sql_table == "reports"
+        assert kept is not None
+        assert kept.source_table() == "reports"
         assert {c.name for c in kept.fields} == {"a"}
 
 
@@ -987,7 +995,7 @@ class TestValidateModels:
         ds = _ds(legacy_db)
         await storage.save_datasource(ds)
         model = SlayerDataset(
-            name="orders", sql_table="orders", data_source="ds",
+            name="orders", source="orders", data_source="ds",
             fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER)],
         )
         await storage.save_dataset(model)
@@ -1008,7 +1016,7 @@ class TestValidateModels:
         ds = _ds(path)
         await storage.save_datasource(ds)
         model = SlayerDataset(
-            name="orders", sql_table="analytics.orders", data_source="ds",
+            name="orders", source="analytics.orders", data_source="ds",
             fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER)],
         )
         await storage.save_dataset(model)
@@ -1026,7 +1034,7 @@ class TestValidateModels:
         ds = _ds(basic_db)
         await storage.save_datasource(ds)
         model = SlayerDataset(
-            name="reports", sql_table="openfda_rest.reports", data_source="ds",
+            name="reports", source="openfda_rest.reports", data_source="ds",
             fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER)],
         )
         await storage.save_dataset(model)
@@ -1052,7 +1060,7 @@ class TestValidateModels:
         ds = _ds(same_name_db)
         await storage.save_datasource(ds)
         model = SlayerDataset(
-            name="reports", sql_table="s2.reports", data_source="ds",
+            name="reports", source="s2.reports", data_source="ds",
             fields=[
                 DatasetField(name="b", expression="b", datatype=DataType.INTEGER),
                 DatasetField(name="c", expression="c", datatype=DataType.INTEGER),
@@ -1070,7 +1078,7 @@ class TestValidateModels:
         ds = _ds(legacy_db, schema_name="main")
         await storage.save_datasource(ds)
         model = SlayerDataset(
-            name="analytics_orders", sql_table="analytics.orders",
+            name="analytics_orders", source="analytics.orders",
             data_source="ds",
             fields=[
                 DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
@@ -1090,7 +1098,7 @@ class TestValidateModels:
         ds = _ds(legacy_db, schema_name="main")
         await storage.save_datasource(ds)
         model = SlayerDataset(
-            name="orders", sql_table="orders", data_source="ds",
+            name="orders", source="orders", data_source="ds",
             fields=[
                 DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="ghost", expression="ghost", datatype=DataType.INTEGER),  # not live
@@ -1116,7 +1124,7 @@ class TestValidateModels:
         ds = _ds(legacy_db, schema_name="main")
         await storage.save_datasource(ds)
         model = SlayerDataset(
-            name="analytics_orders", sql_table="analytics.orders",
+            name="analytics_orders", source="analytics.orders",
             data_source="ds",
             fields=[
                 DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
@@ -1149,12 +1157,12 @@ class TestValidateModels:
         ds = _ds(path)
         await storage.save_datasource(ds)
         models = [
-            SlayerDataset(name="orders", sql_table="orders", data_source="ds",
+            SlayerDataset(name="orders", source="orders", data_source="ds",
                         fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER)]),
-            SlayerDataset(name="customers", sql_table="cat.main.customers",
+            SlayerDataset(name="customers", source="cat.main.customers",
                         data_source="ds",
                         fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER)]),
-            SlayerDataset(name="foo", sql_table="analytics.foo", data_source="ds",
+            SlayerDataset(name="foo", source="analytics.foo", data_source="ds",
                         fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER)]),
         ]
         for m in models:
@@ -1472,7 +1480,7 @@ class TestRestParity:
             assert ok.status_code == 200, ok.text
             reports = await storage.get_dataset("reports", data_source="ds")
             assert reports is not None
-            assert reports.sql_table == "openfda_rest.reports"
+            assert reports.source_table() == "openfda_rest.reports"
 
             bad = await client.post("/ingest", json={
                 "datasource": "ds", "schema_name": "a", "schemas": ["b"],
@@ -1496,7 +1504,7 @@ class TestMcpParity:
                          {"datasource_name": "ds", "schemas": "openfda_rest"})
         reports = await storage.get_dataset("reports", data_source="ds")
         assert reports is not None
-        assert reports.sql_table == "openfda_rest.reports"
+        assert reports.source_table() == "openfda_rest.reports"
 
     async def test_ingest_tool_reports_conflicting_scope(self, basic_db, tmp_path) -> None:
         storage = YAMLStorage(base_dir=str(tmp_path / "store"))
@@ -1518,7 +1526,7 @@ class TestMcpParity:
         assert stored.schema_name == "openfda_rest"
         reports = await storage.get_dataset("reports", data_source="ds")
         assert reports is not None
-        assert reports.sql_table == "openfda_rest.reports"
+        assert reports.source_table() == "openfda_rest.reports"
 
     async def test_create_datasource_validates_before_persisting(self, basic_db, tmp_path) -> None:
         """A conflicting scope is rejected as an error string AND the datasource

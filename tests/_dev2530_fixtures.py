@@ -45,8 +45,8 @@ def server_statements(backend: str, *, prefix: str = "") -> list[str]:
 
 def server_datasets(*, data_source: str) -> list[SlayerDataset]:
     return [orders_dataset(data_source=data_source, sql_table="w_orders", relationships=[]),
-            scores_dataset(data_source=data_source).model_copy(update={"sql_table": "w_scores"}),
-            ties_dataset(data_source=data_source).model_copy(update={"sql_table": "w_ties"})]
+            scores_dataset(data_source=data_source).model_copy(update={"source": "w_scores"}),
+            ties_dataset(data_source=data_source).model_copy(update={"source": "w_ties"})]
 
 
 async def check_snowflake_value_functions(engine: SlayerQueryEngine) -> None:

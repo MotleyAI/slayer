@@ -33,16 +33,22 @@ from pydantic import BaseModel
 from typing_extensions import deprecated
 
 from slayer.core.field_expression import Expression, ExpressionObject, portable_text
+from slayer.core.enums import TIME_ROLE_DATATYPES
 from slayer.core.models import (
     Aggregation,
     DatasetField,
     DatasetMetric,
     SlayerDataset,
+    checked_ai_context,
     field_type_text,
     listed,
 )
-from slayer.core.semantic_model import AIContext, AIContextObject, ModelScopedMetric
+from slayer.core.ossie_content import AIContext, AIContextObject, ai_instructions
+from slayer.core.markdown import markdown_sections, section_anchors
+from slayer.core.semantic_model import ModelScopedMetric
 from slayer.core.vocabulary import name_twins
+from slayer.core.names import entity_reference, spelled_name
+from slayer.help import HelpTopic
 from slayer.memories.models import Memory
 from slayer.ontology.use import Annotations
 from slayer.search.concepts import dataset_concept_lines, field_concept_lines
@@ -66,6 +72,13 @@ class RenderedEntity(BaseModel):
     kind: str
     text: str
     description: str | None = None
+    #: The entity's ``ai_context`` synonyms, indexed with their own weight.
+    synonyms: list[str] = []
+    #: The entity's ``ai_context`` instructions, carried on its search hit.
+    instructions: str | None = None
+    #: The memory or help topic a section document belongs to, and the section's place in its text.
+    owner: str | None = None
+    order: int = 0
 
 
 def _named_children_csv(items: list[tuple[str, str]]) -> str:
@@ -138,6 +151,19 @@ def render_datasource_pair(
 # ---------------------------------------------------------------------------
 
 
+def _source_and_key_lines(dataset: SlayerDataset) -> list[str]:
+    lines: list[str] = []
+    if dataset.source_table() is not None:
+        lines.append(f"source: {dataset.source}")
+    if (query := dataset.source_query()) is not None:
+        # Non-named child: the SQL block in full.
+        lines.append(f"SQL block: {query}")
+    if dataset.primary_key:
+        lines.append(f"Primary key: {', '.join(dataset.primary_key)}")
+    lines += [f"Unique key: {', '.join(key)}" for key in dataset.unique_keys]
+    return lines
+
+
 def render_dataset_text(*, dataset: SlayerDataset, concepts: Annotations | None = None) -> str:
     """Dataset doc: own metadata, non-named children in full, named children
     by name + kind only, then its ontology concepts."""
@@ -146,13 +172,8 @@ def render_dataset_text(*, dataset: SlayerDataset, concepts: Annotations | None 
     ]
     if dataset.description:
         lines.append(f"Description: {dataset.description}")
-    if ai := meta_ai_context_text(dataset.meta):
-        lines.append(f"AI context: {ai}")
-    if dataset.sql_table:
-        lines.append(f"sql_table: {dataset.sql_table}")
-    if dataset.sql:
-        # Non-named child: the SQL block in full.
-        lines.append(f"SQL block: {dataset.sql}")
+    lines.extend(ai_context_lines(dataset.ai_context))
+    lines += _source_and_key_lines(dataset)
     if dataset.source_queries:
         # Non-named child: stage names so a search for the stage name
         # surfaces the parent.
@@ -198,6 +219,7 @@ def render_dataset_text(*, dataset: SlayerDataset, concepts: Annotations | None 
         for j in dataset.relationships:
             pairs = "; ".join(f"{src}={tgt}" for src, tgt in j.column_pairs)
             lines.append(f"Relationship keys to {j.to}: {pairs}")
+            lines.extend(f"Relationship {j.name or j.to} {line}" for line in ai_context_lines(j.ai_context))
     lines.extend(dataset_concept_lines(concepts, dataset=dataset))
     return "\n".join(lines)
 
@@ -244,8 +266,9 @@ def render_field_text(*, dataset: SlayerDataset, field: DatasetField, concepts: 
     ]
     if field.description:
         lines.append(f"Description: {field.description}")
-    if ai := meta_ai_context_text(field.meta):
-        lines.append(f"AI context: {ai}")
+    lines.extend(ai_context_lines(field.ai_context))
+    if role := time_role_text(field):
+        lines.append(f"Time role: {role}")
     lines.extend(label_lines(field))
     lines.extend(presentation_lines(field))
     if field.format:
@@ -258,7 +281,7 @@ def render_field_text(*, dataset: SlayerDataset, field: DatasetField, concepts: 
     if field.filter:
         lines.append(f"Filter: {field.filter}")
     lines.extend(_sample_lines(field))
-    if field.primary_key:
+    if field.name in dataset.primary_key:
         lines.append("Primary key: yes")
     if field.load_warning:
         lines.append(f"Load warning: {field.load_warning}")
@@ -271,7 +294,8 @@ def render_field_text(*, dataset: SlayerDataset, field: DatasetField, concepts: 
 # ---------------------------------------------------------------------------
 
 
-def render_metric_text(*, dataset: SlayerDataset, metric: DatasetMetric) -> str:
+def render_metric_text(*, dataset: SlayerDataset, metric: DatasetMetric, compact: bool = False) -> str:
+    """Metric doc; ``compact`` shows only the instructions of its ``ai_context``."""
     name = metric.name or ""
     lines: list[str] = [
         f"Metric: {dataset.data_source}.{dataset.name}.{name}",
@@ -279,8 +303,7 @@ def render_metric_text(*, dataset: SlayerDataset, metric: DatasetMetric) -> str:
     ]
     if metric.description:
         lines.append(f"Description: {metric.description}")
-    if ai := meta_ai_context_text(metric.meta):
-        lines.append(f"AI context: {ai}")
+    lines.extend(instruction_lines(metric.ai_context) if compact else ai_context_lines(metric.ai_context))
     if metric.label:
         lines.append(f"Label: {metric.label}")
     lines.extend(presentation_lines(metric))
@@ -297,37 +320,62 @@ def expression_text(expression: Expression | None) -> str:
     return "; ".join(f"{e.dialect}: {e.expression}" for e in expression.nonportable_dialects or [])
 
 
-def ai_context_text(ai_context: AIContext | dict[str, Any] | None) -> str:
-    """An Ossie ``ai_context`` (or its raw mapping) as one line."""
-    if isinstance(ai_context, dict):
-        ai_context = AIContextObject.model_validate(ai_context)
-    if ai_context is None or isinstance(ai_context, str):
-        return ai_context or ""
-    parts = [ai_context.instructions or "",
-             *(f"{label}: {', '.join(items)}" for label, items in
-               (("synonyms", ai_context.synonyms), ("examples", ai_context.examples)) if items)]
-    return "; ".join(p for p in parts if p)
-
-
-def meta_ai_context_text(meta: dict[str, Any] | None) -> str:
-    """The Ossie ``ai_context`` a load recorded in ``meta`` as one line; empty when none or malformed."""
+def document_ai_context(document: dict[str, Any]) -> AIContext | None:
+    """A semantic-model document's root ``ai_context``; ``None`` when unset or malformed."""
     try:
-        return ai_context_text((meta or {}).get("osi_ai_context"))
+        return checked_ai_context(document.get("ai_context"), owner="semantic model")
     except ValueError:
-        return ""
+        return None
+
+
+def document_description(document: dict[str, Any]) -> str | None:
+    """A semantic-model document's ``description``; ``None`` when unset or not a string."""
+    description = document.get("description")
+    return description if isinstance(description, str) else None
+
+
+def ai_context_lines(ai_context: AIContext | None) -> list[str]:
+    """An ``ai_context`` on labelled lines: ``AI context`` for the string form, else ``Instructions``, ``Synonyms``
+    and ``Examples``, each when set."""
+    if ai_context is None or isinstance(ai_context, str):
+        return [f"AI context: {ai_context}"] if ai_context else []
+    out = [f"Instructions: {ai_context.instructions}"] if ai_context.instructions else []
+    if ai_context.synonyms:
+        out.append("Synonyms: " + ", ".join(ai_context.synonyms))
+    if ai_context.examples:
+        out.append("Examples: " + "; ".join(ai_context.examples))
+    return out
+
+
+def instruction_lines(ai_context: AIContext | None) -> list[str]:
+    """The ``Instructions`` line of an ``ai_context`` (its string form whole), when it has instructions."""
+    instructions = ai_instructions(ai_context)
+    return [f"Instructions: {instructions}"] if instructions else []
+
+
+def ai_synonyms(ai_context: AIContext | None) -> list[str]:
+    return list(ai_context.synonyms or []) if isinstance(ai_context, AIContextObject) else []
+
+
+def time_role_text(field: DatasetField) -> str | None:
+    """The field's time role, when it differs from Ossie's default for its datatype."""
+    if field.time_role == (field.datatype in TIME_ROLE_DATATYPES):
+        return None
+    return "time dimension" if field.time_role else "not a time dimension"
 
 
 def render_semantic_model_text(*, data_source: str, name: str, document: dict[str, Any]) -> str:
     """A semantic-model document: its name, description and ``ai_context``."""
     lines = [f"Semantic model: {data_source}.{name}"]
-    if document.get("description"):
-        lines.append(f"Description: {document['description']}")
-    if ai := ai_context_text(document.get("ai_context")):
-        lines.append(f"AI context: {ai}")
+    description = document_description(document)
+    if description:
+        lines.append(f"Description: {description}")
+    lines.extend(ai_context_lines(document_ai_context(document)))
     return "\n".join(lines)
 
 
-def render_model_scoped_metric_text(*, metric: ModelScopedMetric) -> str:
+def render_model_scoped_metric_text(*, metric: ModelScopedMetric, compact: bool = False) -> str:
+    """Model-scoped metric doc; ``compact`` shows only the instructions of its ``ai_context``."""
     lines: list[str] = [
         f"Metric: {metric.name} (model-scoped, semantic model {metric.semantic_model!r} "
         f"of datasource {metric.data_source!r})",
@@ -338,8 +386,7 @@ def render_model_scoped_metric_text(*, metric: ModelScopedMetric) -> str:
     if metric.label:
         lines.append(f"Label: {metric.label}")
     lines.extend(presentation_lines(metric))
-    if ai := ai_context_text(metric.ai_context):
-        lines.append(f"AI context: {ai}")
+    lines.extend(instruction_lines(metric.ai_context) if compact else ai_context_lines(metric.ai_context))
     if metric.load_warning:
         lines.append(f"Load warning: {metric.load_warning}")
     return "\n".join(lines)
@@ -428,6 +475,55 @@ def compact_description_from_learning(learning: str) -> str:
     return "\n".join(para)[:500]
 
 
+def section_entities(sections: list[SectionDocument], *, kind: str, description: str | None) -> list[RenderedEntity]:
+    """``sections`` as corpus documents of ``kind``."""
+    return [RenderedEntity(canonical_id=s.reference, kind=kind, text=s.lexical, description=description,
+                           owner=s.owner, order=s.order) for s in sections]
+
+
+class SectionDocument(BaseModel):
+    """One section of a memory or help topic as searched: its reference, its owner (``memory:<id>`` or
+    ``help:<topic>``), its place in the text, and the texts the lexical and embedding channels index."""
+
+    reference: str
+    owner: str
+    order: int
+    lexical: str
+    embedding: str
+
+
+def _section_documents(*, owner: str, text: str, description: str | None,
+                       tags: list[str] | None = None) -> list[SectionDocument]:
+    """One document per section; ``tags`` join only the lexical text, so a tag edit leaves embeddings unchanged."""
+    out: list[SectionDocument] = []
+    tagged = "Tagged entities: " + ", ".join(tags) if tags else ""
+    for order, section in enumerate(markdown_sections(text)):
+        body = "\n".join(p for p in (*section.heading_trail, section.text.strip(), description or "") if p)
+        reference = owner if section.anchor is None else f"{owner}#{section.anchor}"
+        lexical = "\n".join(p for p in (body, tagged) if p)
+        out.append(SectionDocument(reference=reference, owner=owner, order=order, lexical=lexical, embedding=body))
+    return out
+
+
+def memory_section_documents(memory: Memory) -> list[SectionDocument]:
+    """A memory's search documents: the whole memory when it has no headings, else one per section."""
+    owner = f"memory:{memory.id}"
+    if not section_anchors(memory.learning):
+        return [SectionDocument(reference=owner, owner=owner, order=0, lexical=render_memory_text(memory=memory),
+                                embedding=render_memory_text_for_embedding(memory=memory))]
+    return _section_documents(owner=owner, text=memory.learning, description=memory.description,
+                              tags=memory.entities)
+
+
+def help_section_documents(topic: HelpTopic) -> list[SectionDocument]:
+    """A help topic's search documents: the whole topic when it has no headings, else one per section."""
+    if not section_anchors(topic.body):
+        text = f"{topic.description}\n\n{topic.body}"
+        return [SectionDocument(reference=topic.reference, owner=topic.reference, order=0, lexical=text,
+                                embedding=text)]
+    return _section_documents(owner=topic.reference, text=topic.body, description=topic.description)
+
+
 def render_memory_text_for_embedding(*, memory: Memory) -> str:
     """Memory doc for embeddings: learning text + optional description.
 
@@ -476,34 +572,40 @@ def collect_dataset_entity_pairs(
     *which* entities exist and at which canonical id."""
     if dataset.hidden and not include_hidden:
         return []
-    qualifier = f"{dataset.data_source}.{dataset.name}"
+    qualifier = entity_reference(dataset.data_source, dataset.name)
     out: list[RenderedEntity] = [RenderedEntity(
         canonical_id=qualifier,
         kind="dataset",
         text=render_dataset_text(dataset=dataset, concepts=concepts),
         description=dataset.description,
+        synonyms=ai_synonyms(dataset.ai_context),
+        instructions=ai_instructions(dataset.ai_context),
     )]
     for field in dataset.fields:
         if not listed(field) and not include_hidden:
             continue
         out.append(RenderedEntity(
-            canonical_id=f"{qualifier}.{field.name}",
+            canonical_id=f"{qualifier}.{spelled_name(field.name)}",
             kind="field",
             text=render_field_text(dataset=dataset, field=field, concepts=concepts),
             description=field.description,
+            synonyms=ai_synonyms(field.ai_context),
+            instructions=ai_instructions(field.ai_context),
         ))
     for metric in dataset.metrics:
         if metric.name is None or (not listed(metric) and not include_hidden):
             continue
         out.append(RenderedEntity(
-            canonical_id=f"{qualifier}.{metric.name}",
+            canonical_id=f"{qualifier}.{spelled_name(metric.name)}",
             kind="metric",
             text=render_metric_text(dataset=dataset, metric=metric),
             description=metric.description,
+            synonyms=ai_synonyms(metric.ai_context),
+            instructions=ai_instructions(metric.ai_context),
         ))
     for aggregation in dataset.aggregations:
         out.append(RenderedEntity(
-            canonical_id=f"{qualifier}.{aggregation.name}",
+            canonical_id=f"{qualifier}.{spelled_name(aggregation.name)}",
             kind="aggregation",
             text=render_aggregation_text(dataset=dataset, aggregation=aggregation),
             description=aggregation.description,

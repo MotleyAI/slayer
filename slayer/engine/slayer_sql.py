@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 from collections.abc import Generator
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Sequence
 
 from pydantic import ValidationError
@@ -13,6 +14,7 @@ from slayer.core.errors import AmbiguousDatasetError, SlayerSqlValueError, Subqu
 from slayer.core.field_expression import portable_text
 from slayer.core.models import DatasetField, SlayerDataset
 from slayer.core.ossie_conformance import parse_sql_conformance
+from slayer.core.warnings import ResponseTruncationWarning
 from slayer.core.query import DatasetExtension, SlayerQuery, query_list_entry
 from slayer.core.syntax import (
     DottedRef, SqlDescribe, SqlQuery, bind_positionals, canonical_metric_text, parse_statement,
@@ -186,9 +188,10 @@ def _fields(dataset: SlayerDataset, *, datasets: Mapping[str, SlayerDataset]) ->
     return list(final_stage_names(dataset.source_queries, datasets=datasets, data_source=dataset.data_source).outputs)
 
 
-def _listed(field: DatasetField) -> CatalogField:
+def _listed(field: DatasetField, *, dataset: SlayerDataset) -> CatalogField:
     return CatalogField(name=field.name, datatype=field.datatype.value if field.datatype else None, label=field.label,
-                        description=field.description, hidden=field.hidden, primary_key=field.primary_key)
+                        description=field.description, hidden=field.hidden,
+                        primary_key=field.name in dataset.primary_key)
 
 
 def catalog_dataset(dataset: SlayerDataset, *, model: str, data_source: str, model_metrics: Sequence[str] = (),
@@ -199,8 +202,8 @@ def catalog_dataset(dataset: SlayerDataset, *, model: str, data_source: str, mod
     relationships = dataset.relationships or []
     return CatalogDataset(
         model=model, name=dataset.name, data_source=data_source, fields=_fields(dataset, datasets=datasets or {}),
-        listed=[_listed(f) for f in dataset.fields], description=dataset.description,
-        hidden=dataset.hidden, view=dataset.sql is not None,
+        listed=[_listed(f, dataset=dataset) for f in dataset.fields], description=dataset.description,
+        hidden=dataset.hidden, view=dataset.source_query() is not None,
         relationships=[CatalogRelationship(
             name=r.name or r.to, to=r.to, model=(targets or {}).get(r.to, model), from_columns=list(r.from_columns),
             to_columns=list(r.to_columns), cardinality=r.cardinality.value if r.cardinality else None,
@@ -218,6 +221,17 @@ def catalog_dataset(dataset: SlayerDataset, *, model: str, data_source: str, mod
 
 #: Receives the native query objects a statement converts to, before they run.
 Observer = Callable[[List[Dict[str, Any]]], None]
+_observer: ContextVar[Optional[Observer]] = ContextVar("slayer_sql_observer", default=None)
+
+
+@contextlib.contextmanager
+def observing(observe: Observer) -> Generator[None]:
+    """Within the block, every statement run hands ``observe`` its native queries (a surface's usage reporting)."""
+    token = _observer.set(observe)
+    try:
+        yield
+    finally:
+        _observer.reset(token)
 
 
 def _read(text: str, defaults: Mapping[str, str]) -> SqlQuery | SqlDescribe:
@@ -232,13 +246,19 @@ async def convert(engine: "SlayerQueryEngine", text: str, *, conformance: Any, d
                   catalog: Optional[CatalogResolver] = None, defaults: Optional[Mapping[str, str]] = None) -> Conversion:
     """``text`` read, its positional placeholders bound to ``parameters`` (read as NULL when ``unbound``) and
     lowered under ``conformance`` and the session ``defaults``, its names resolved in ``catalog`` (the engine's
-    storage when none is given); refused with a ``SlayerSqlError`` before any database is read."""
+    storage when none is given); refused with a ``SlayerSqlError`` before any database is read. A deprecated
+    conformance spelling adds its warning to the conversion's."""
     chosen = parse_sql_conformance(conformance)
+    deprecated = chosen.warnings()  # emitted before the statement is read, so a refused statement reports it too
     statement = _read(text, defaults or {})
     statement = unbound_positionals(statement) if unbound else bind_positionals(statement, parameters)
     resolver = catalog if catalog is not None else StorageCatalog(engine.storage, engine=engine)
     with _typed_values():
-        return await convert_statement(statement, resolver=resolver, conformance=chosen, data_source=data_source)
+        conversion = await convert_statement(statement, resolver=resolver, conformance=chosen.conformance,
+                                             data_source=data_source)
+    if not deprecated:
+        return conversion
+    return conversion.model_copy(update={"warnings": [*conversion.warnings, *deprecated]})
 
 
 @contextlib.contextmanager
@@ -267,7 +287,7 @@ async def describe_slayer_sql(engine: "SlayerQueryEngine", text: str, *, data_so
     """Statement ``text``'s result columns, typed; no database is read and no part of the statement runs. An unbound
     positional placeholder is read as a NULL of its type: the one in ``parameter_types``, else the one the
     statement gives it, else text."""
-    chosen = parse_sql_conformance(conformance)
+    chosen = parse_sql_conformance(conformance).conformance
     statement = _read(text, defaults or {})
     resolver = catalog if catalog is not None else StorageCatalog(engine.storage, engine=engine)
     inferred = await _parameter_types(engine, statement, resolver=resolver, conformance=chosen, data_source=data_source)
@@ -285,7 +305,7 @@ async def describe_slayer_sql_parameters(engine: "SlayerQueryEngine", text: str,
                                          defaults: Optional[Mapping[str, str]] = None) -> List[Optional[DataType]]:
     """The datatype of each positional placeholder of ``text``, in order: an integer for a row count, else the type
     of the value it is compared or combined with; ``None`` where the statement gives it none."""
-    chosen = parse_sql_conformance(conformance)
+    chosen = parse_sql_conformance(conformance).conformance
     resolver = catalog if catalog is not None else StorageCatalog(engine.storage, engine=engine)
     return await _parameter_types(engine, _read(text, defaults or {}), resolver=resolver, conformance=chosen,
                                   data_source=data_source)
@@ -325,22 +345,53 @@ async def _check_guards(engine: "SlayerQueryEngine", conversion: Conversion, *, 
             raise SubqueryCardinalityError(construct=guard.subquery)
 
 
+def _capped(conversion: Conversion, row_cap: Optional[int]) -> Optional[int]:
+    """The cap ``conversion``'s rows take: ``row_cap`` unless its final query sets its own row limit."""
+    if row_cap is None or conversion.rows is not None:
+        return row_cap
+    return None if conversion.queries[-1].get("limit") is not None else row_cap
+
+
+def _limited(conversion: Conversion, cap: Optional[int]) -> List[Dict[str, Any]]:
+    """``conversion``'s queries, the final one limited to ``cap + 1`` rows so a cut is seen without reading more."""
+    queries = list(conversion.queries)
+    if cap is not None:
+        queries[-1] = {**queries[-1], "limit": cap + 1}
+    return queries
+
+
+def _cut(response: "SlayerResponse", cap: Optional[int], *, dry_run: bool) -> "SlayerResponse":
+    """``response`` cut to ``cap`` rows, a cut carrying the truncation warning; a dry run is never cut."""
+    if cap is None or dry_run or len(response.data) <= cap:
+        return response
+    warning = ResponseTruncationWarning(returned_rows=cap, hint="add a LIMIT to the statement for more rows")
+    return response.model_copy(update={"data": response.data[:cap], "rows": response.rows[:cap],
+                                       "warnings": [*response.warnings, warning]})
+
+
 async def execute_slayer_sql(engine: "SlayerQueryEngine", text: str, *, variables: Optional[Dict[str, Any]],
                              parameters: Optional[Sequence[Any]], dry_run: bool, explain: bool,
                              data_source: Optional[str], conformance: Any,
                              catalog: Optional[CatalogResolver] = None,
-                             observe: Optional[Observer] = None, defaults: Optional[Mapping[str, str]] = None) -> "SlayerResponse":
+                             observe: Optional[Observer] = None, defaults: Optional[Mapping[str, str]] = None,
+                             row_cap: Optional[int] = None) -> "SlayerResponse":
     """Run statement ``text`` as its native query; the response carries the statement's result columns. Its names
-    resolve in ``catalog`` (the engine's storage when none is given), and ``observe`` is handed the native queries
-    before they run."""
+    resolve in ``catalog`` (the engine's storage when none is given), ``observe`` (else the ``observing`` one) is
+    handed the native queries before they run, and ``row_cap`` bounds the rows of a statement whose final query sets no row limit."""
     conversion = await convert(engine, text, conformance=conformance, data_source=data_source, parameters=parameters,
                                catalog=catalog, defaults=defaults)
+    cap = _capped(conversion, row_cap)
     if conversion.rows is not None:
-        return engine.rows_response(conversion.rows, columns={
+        answered = engine.rows_response(conversion.rows, columns={
             c.name: c.datatype or DataType.STRING for c in conversion.columns})
-    if observe is not None:
-        observe(list(conversion.queries))
-    queries: List[SlayerQuery | dict] = list(conversion.queries)
+        if conversion.warnings:
+            answered = answered.model_copy(update={"warnings": [*answered.warnings, *conversion.warnings]})
+        return _cut(answered, cap, dry_run=dry_run)
+    limited = _limited(conversion, cap)
+    observer = observe or _observer.get()
+    if observer is not None:
+        observer(list(limited))
+    queries: List[SlayerQuery | dict] = list(limited)
     source = conversion.data_source or data_source
     if not (dry_run or explain):
         await _check_guards(engine, conversion, variables=variables, data_source=source)
@@ -350,7 +401,13 @@ async def execute_slayer_sql(engine: "SlayerQueryEngine", text: str, *, variable
     if conversion.warnings:
         response = response.model_copy(update={"warnings": [*response.warnings, *conversion.warnings]})
     if explain:
-        return response
+        return _cut(response, cap, dry_run=dry_run)
+    return _cut(await _renamed(engine, conversion, response, data_source=data_source), cap, dry_run=dry_run)
+
+
+async def _renamed(engine: "SlayerQueryEngine", conversion: Conversion, response: "SlayerResponse", *,
+                   data_source: Optional[str]) -> "SlayerResponse":
+    """``response`` of the native queries, its columns, rows, attributes and types named as the statement's."""
     columns = [c.name for c in conversion.columns]
     native = list(response.columns or [])
     keys = {c.name: native[c.position] for c in conversion.columns}

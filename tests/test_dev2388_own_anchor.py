@@ -48,6 +48,7 @@ from slayer.core.models import (
     SlayerDataset,
 )
 from slayer.core.query import SlayerQuery
+from slayer.core.source_names import ossie_spelling
 from slayer.engine.query_engine import SlayerQueryEngine
 
 from tests._dev1737_fixtures import TableSpec, seed_backend
@@ -86,9 +87,10 @@ def _ds(name: str, pk: Optional[str], *cols: str, rels: tuple[DatasetRelationshi
         numeric: tuple[str, ...] = (), **extra: Any) -> SlayerDataset:
     def dtype(c: str) -> DataType:
         return DataType.DATE if c == "ordered_at" else DataType.FLOAT if c in numeric else DataType.STRING
-    fields = [*([DatasetField(name=pk, datatype=DataType.STRING, primary_key=True)] if pk else []),
+    fields = [*([DatasetField(name=pk, datatype=DataType.STRING)] if pk else []),
               *(DatasetField(name=c, datatype=dtype(c)) for c in cols)]
-    return SlayerDataset(name=name, sql_table=name, data_source=DS, fields=fields, relationships=list(rels), **extra)
+    return SlayerDataset(name=name, source=ossie_spelling(name, read=None), data_source=DS,
+                         primary_key=[pk] if pk else [], fields=fields, relationships=list(rels), **extra)
 
 
 @contextlib.asynccontextmanager
@@ -484,7 +486,7 @@ MA_DATASETS = [
         rels=(_rel("orders", "order_id"), _rel("products", "product_id"))),
     _ds("Tickets", "ticket_id", "customer_id", "manager_id",
         rels=(_rel("customers", "customer_id"), _rel("managers", "manager_id"))).model_copy(
-        update={"sql_table": "tickets"}),
+        update={"source": "tickets"}),
     _ds("widgets", "widget_id", "weight", numeric=("weight",)),
 ]
 

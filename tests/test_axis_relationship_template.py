@@ -15,9 +15,9 @@ from slayer.core.spine_names import TIME_SPINE_DATASET, TIME_SPINE_FIELD
 
 def _dataset(axis: str) -> SlayerDataset:
     return SlayerDataset(
-        name="events", sql_table="events", data_source="ds", default_time_dimension=axis,
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                DatasetField(name=axis, datatype=DataType.DATETIME)],
+        name="events", source="events", data_source="ds", default_time_dimension=axis,
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                DatasetField(name=axis, datatype=DataType.DATETIME)], primary_key=['id'],
     )
 
 

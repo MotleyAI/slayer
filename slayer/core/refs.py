@@ -2,16 +2,17 @@
 of truth). Depends only on ``slayer.core.keys`` so dataset/query validators avoid circular imports."""
 from __future__ import annotations
 
-import re
 from decimal import Decimal
 from operator import attrgetter
 from typing import Any, Callable, cast
 
+from slayer.core.direction import spells_direction
 from slayer.core.enums import GRANULARITY_NAMES
 from slayer.core.granularity import CustomGranularity
 from slayer.core.keys import (
     REGROUP_LEAF_PREFIX,
     AttachedKey,
+    KeyPath,
     display_token,
     MIRRORED_TIME_POINT_OP,
     spelled_key_field,
@@ -35,15 +36,6 @@ from slayer.core.keys import (
     WindowKey,
     ValueKey,
 )
-
-# Identifier shapes
-
-# A bare SQL identifier; the dunder restriction is applied at user-input time.
-IDENTIFIER_RE = re.compile(r"^[a-zA-Z_]\w*$")
-
-# An identifier or dotted path; used to scan expression text for reference candidates.
-IDENT_OR_PATH_RE = re.compile(r"[a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)*")
-
 
 # The row-level ``ValueKey`` kinds an ``AggregateKey.source`` may take when it
 # is a same-dataset scalar EXPRESSION rather than a field / star.
@@ -206,8 +198,16 @@ def _aggregate_display(key: AggregateKey) -> str:
 
 
 def _transform_display(key: TransformKey) -> str:
-    args = [key_display(key.input), *(_scalar_display(a) for a in key.args)]
-    args.extend(f"{k}={_scalar_display(v)}" for k, v in key.kwargs)
+    kwargs = list(key.kwargs)
+    if key.order:
+        items = ", ".join(f"{'desc' if d else 'asc'}({key_display(o)})" for o, d in zip(key.operands, key.descending))
+        args = [f"order_by=[{items}]"]
+    else:
+        args = [key_display(key.input)]
+        if key.descending and spells_direction(op=key.op, descending=key.descending[0]):
+            kwargs = sorted([*kwargs, ("direction", "desc" if key.descending[0] else "asc")], key=lambda kv: kv[0])
+    args.extend(_scalar_display(a) for a in key.args)
+    args.extend(f"{k}={_scalar_display(v)}" for k, v in kwargs)
     if key.partition_keys:
         args.append(f"partition_by={_grain_display_list(key.partition_keys)}")
     return _call_display(key.op, args)
@@ -265,7 +265,7 @@ def _fragment_display(key: SqlFragmentKey) -> str:
     return text
 
 
-def field_display(path: tuple[str, ...], leaf: str) -> str:
+def field_display(path: KeyPath, leaf: str) -> str:
     """A field reference as written: its path then its leaf."""
     return ".".join((*map(display_token, path), leaf))
 

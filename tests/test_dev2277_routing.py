@@ -12,11 +12,12 @@ from typing import Any
 
 import pytest
 
+from slayer.core.keys import KeyPath
 from slayer.core.enums import DataType, RelationshipCardinality
 from slayer.core.errors import PopulationInferenceError, SlayerError, UnresolvableDimensionRelationshipError
 from slayer.core.models import DatasetField, DatasetMetric, DatasetRelationship, RelationshipOrigin, SlayerDataset
 from slayer.core.query import SlayerQuery
-from slayer.core.relationship_walker import PRODUCT_TOKEN_PREFIX
+from slayer.core.relationship_walker import product_token
 from slayer.engine.population.anchors import anchor_route
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 
@@ -70,7 +71,7 @@ _CHAIN_TABLES = [
 
 
 def _fields(*spec: tuple[str, DataType]) -> list[DatasetField]:
-    return [DatasetField(name=n, datatype=t, primary_key=(n == "id")) for n, t in spec]
+    return [DatasetField(name=n, datatype=t) for n, t in spec]
 
 
 def _to(target: str, field: str) -> DatasetRelationship:
@@ -83,21 +84,21 @@ def _chain_datasets(*, direct_customer: bool = False) -> list[SlayerDataset]:
     if direct_customer:
         invoice_rels.append(_to("Customer", "customerId"))
     return [
-        SlayerDataset(name="Consumer", sql_table="Consumer", data_source="test",
-                      fields=_fields(("id", i), ("name", s), ("amount", f)),
+        SlayerDataset(name="Consumer", source='"Consumer"', data_source="test",
+                      primary_key=["id"], fields=_fields(("id", i), ("name", s), ("amount", f)),
                       metrics=[DatasetMetric(name="aov", expression="sum(amount) / count(*)", datatype=DataType.FLOAT)]),
-        SlayerDataset(name="Customer", sql_table="Customer", data_source="test",
-                      fields=_fields(("id", i), ("consumerId", i), ("name", s)),
+        SlayerDataset(name="Customer", source='"Customer"', data_source="test",
+                      primary_key=["id"], fields=_fields(("id", i), ("consumerId", i), ("name", s)),
                       relationships=[_to("Consumer", "consumerId")]),
-        SlayerDataset(name="Subscription", sql_table="Subscription", data_source="test",
-                      fields=_fields(("id", i), ("customerId", i)), relationships=[_to("Customer", "customerId")]),
-        SlayerDataset(name="Invoice", sql_table="Invoice", data_source="test",
-                      fields=_fields(("id", i), ("subscriptionId", i), ("customerId", i), ("amount", f)),
+        SlayerDataset(name="Subscription", source='"Subscription"', data_source="test",
+                      primary_key=["id"], fields=_fields(("id", i), ("customerId", i)), relationships=[_to("Customer", "customerId")]),
+        SlayerDataset(name="Invoice", source='"Invoice"', data_source="test",
+                      primary_key=["id"], fields=_fields(("id", i), ("subscriptionId", i), ("customerId", i), ("amount", f)),
                       relationships=invoice_rels),
-        SlayerDataset(name="Payment", sql_table="Payment", data_source="test",
-                      fields=_fields(("id", i), ("invoiceId", i), ("methodId", i)),
+        SlayerDataset(name="Payment", source='"Payment"', data_source="test",
+                      primary_key=["id"], fields=_fields(("id", i), ("invoiceId", i), ("methodId", i)),
                       relationships=[_to("Invoice", "invoiceId"), _to("Method", "methodId")]),
-        SlayerDataset(name="Method", sql_table="Method", data_source="test", fields=_fields(("id", i), ("kind", s))),
+        SlayerDataset(name="Method", source='"Method"', data_source="test", primary_key=["id"], fields=_fields(("id", i), ("kind", s))),
     ]
 
 
@@ -205,8 +206,8 @@ _EVENTS = TableSpec(name="events", columns=[("id", "INT")], rows=[(1,), (2,), (3
 
 class TestAnchors:
     async def test_no_route_makes_the_anchor_unrelated(self, backend: str) -> None:
-        events = SlayerDataset(name="events", sql_table="events", data_source="test",
-                               fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)])
+        events = SlayerDataset(name="events", source="events", data_source="test",
+                               fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'])
         tables = [CUSTOMERS, ORDERS, RETURNS, _EVENTS]
         datasets = [customers_dataset(), orders_dataset(), returns_dataset(), events]
         async with seeded_exec_engine(dialect=backend, seed=lambda p: seed_backend(backend, p, tables),
@@ -409,8 +410,8 @@ class TestUnrelatedDatasetKeys:
 # Inherited relationships: declared ones decide; inherited ones reach only where declared ones give no route
 # --------------------------------------------------------------------------- #
 def _dataset(name: str, *relationships: DatasetRelationship) -> SlayerDataset:
-    return SlayerDataset(name=name, data_source="test", sql_table=name, relationships=list(relationships),
-                         fields=_fields(("id", DataType.INTEGER), ("customer_id", DataType.INTEGER)))
+    return SlayerDataset(name=name, data_source="test", source=name, relationships=list(relationships),
+                         primary_key=["id"], fields=_fields(("id", DataType.INTEGER), ("customer_id", DataType.INTEGER)))
 
 
 def _inherited(relationship: DatasetRelationship, *, origin: str) -> DatasetRelationship:
@@ -424,7 +425,7 @@ def _by_name(*datasets: SlayerDataset) -> dict[str, SlayerDataset]:
     return {d.name: d for d in datasets}
 
 
-def _route(datasets: dict[str, SlayerDataset], *, reader: str, anchor: str) -> tuple[str, ...]:
+def _route(datasets: dict[str, SlayerDataset], *, reader: str, anchor: str) -> KeyPath:
     return anchor_route(reader=datasets[reader], anchor=datasets[anchor], datasets_by_name=datasets).route
 
 
@@ -505,7 +506,9 @@ class TestUnrelatedAnchorSpelledLikeARelationship:
         )
         reached = anchor_route(reader=datasets["orders"], anchor=datasets["ship_region"], datasets_by_name=datasets)
         assert reached.unrelated
-        assert reached.route == (f"{PRODUCT_TOKEN_PREFIX}ship_region",)
+        hop = product_token(source=datasets["orders"], target=datasets["ship_region"], datasets_by_name=datasets)
+        assert reached.route == (hop,)
+        assert hop != "ship_region"
 
     def test_without_a_same_spelled_relationship_the_hop_is_the_spelling(self) -> None:
         datasets = _by_name(_dataset("orders"), _dataset("ship_region"))
