@@ -271,6 +271,17 @@ column and types the field `Float` or `String` when the values do not fit.
 A later run widens a stored `Integer` field the same way, and prints `Updated: <dataset> (widened: <column>)`. Other
 databases enforce their types, so they skip this check.
 
+## SQLite primary keys that allow NULL
+
+SQLite lets most primary-key columns hold NULL. Ingestion lists such a key in `unique_keys`, not as the `primary_key`,
+so rows with a NULL key still count.
+
+A key stays the `primary_key` when SQLite keeps it non-NULL: every column is `NOT NULL`, the table is `WITHOUT ROWID`
+or `STRICT`, or the key aliases the table's rowid, as `id INTEGER PRIMARY KEY` does. `id INTEGER PRIMARY KEY DESC`
+does not, so it becomes a unique key.
+
+A dataset you already stored keeps its `primary_key`. To drop it, edit the dataset, or delete it and ingest again.
+
 ## Ingesting at startup
 
 `--ingest-on-startup` ingests every datasource when the server starts:
