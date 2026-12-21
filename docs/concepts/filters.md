@@ -219,6 +219,20 @@ functions and `.value` skip NULL elements.
 | `collect(x)` | Aggregates `x` into a sorted list of its distinct values, without NULLs. |
 | `ARRAY_AGG(x)` | SQL's list aggregation, which keeps repeats and NULLs. Takes `DISTINCT`, `ORDER BY` and `FILTER (WHERE …)`. |
 
+`collect` builds a list. This query lists the product names of each type:
+
+```json
+{
+  "dimensions": ["products.type"],
+  "metrics": [{"metric": "collect(products.name)", "alias": "product_names"}]
+}
+```
+
+| products.type | product_names |
+|---------------|---------------|
+| beverage | `["adele-ade", "chai and mighty", "for richer or pourover ", "tangaroo", "vanilla ice"]` |
+| jaffle | `["doctor stew", "flame impala", "mel-bun", "nutellaphone who dis?", "the krautback"]` |
+
 A list can also be a dimension. Grouping by a whole list returns a `whole_list` warning. Grouping by
 `orders.item_skus.value` counts each order once under each of its products.
 
@@ -283,3 +297,4 @@ passed at run time wins over the query's `variables`. Those win over the dataset
 - [Expressions](expressions.md): metrics and transforms you can filter on.
 - [Time](time.md): dates, periods and time bounds.
 - [Cross-dataset queries](cross-dataset-queries.md): how SLayer joins related datasets.
+- [List fields notebook](https://github.com/MotleyAI/slayer/blob/main/docs/examples/16_list_fields/list_fields_nb.ipynb): list filters and `collect`, run from Python.

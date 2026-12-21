@@ -67,7 +67,27 @@ the model pages.
 - Use the same demo query on every intro page.
 - No internals, no class names, no feature lists, no arguments against a named tool.
 
-## Upgrade pages
+## Tutorials
+
+A tutorial earns a page only when it does one of two things:
+
+- it reaches a goal that takes several concepts, such as "find the stores whose revenue fell"
+- it uses data other than the demo, or another tool, such as a dbt project or a CSV file
+
+A walk through one concept's features is not a tutorial. It repeats that concept page's examples, and the two copies
+drift apart. Put the example on the concept page.
+
+Name a tutorial by what the reader does: "Query a CSV file with DuckDB", not "DuckDB".
+
+A tutorial has one or two sentences on what the reader will do and have at the end. Then numbered steps, each with at
+most two short sentences, the snippet and what the reader should see. Then where to go next.
+
+## Notebooks
+
+Notebooks are not in the nav, because the site cannot render them. Link each one from the page it belongs to, by its
+GitHub URL: `https://github.com/MotleyAI/slayer/blob/main/docs/examples/...`. A relative link would make the reader
+download the file. `tests/test_docs_guards.py` checks that every notebook is linked, or listed there as not ready.
+
 
 `docs/upgrading/stored-format.md` is the model page. The reader has an older SLayer and wants to know what to do.
 

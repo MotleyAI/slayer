@@ -1,10 +1,10 @@
-# From dbt MetricFlow to SLayer
+# Move a dbt project to SLayer
 
 In this tutorial, you turn a real dbt [MetricFlow](https://docs.getdbt.com/docs/build/about-metricflow) project into
 SLayer datasets, then answer two of its questions. At the end, both answers match the project's own reference SQL.
 
 The project is the [ACME Insurance benchmark](https://github.com/dbt-labs/semantic-layer-llm-benchmarking) from
-dbt Labs. The [notebook](dbt_metricflow_nb.ipynb) runs every step in Python. Its first run needs network access to
+dbt Labs. The [notebook](https://github.com/MotleyAI/slayer/blob/main/docs/examples/11_dbt_metricflow/dbt_metricflow_nb.ipynb) runs every step in Python. Its first run needs network access to
 fetch a few MB.
 
 ## 1. Get the data

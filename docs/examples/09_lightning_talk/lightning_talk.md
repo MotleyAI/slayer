@@ -3,7 +3,7 @@
 In ten minutes, you see what an AI agent gets from SLayer: a map of your data, trusted metrics, complex queries, and
 business notes it can find again. You run six short steps on the demo, from the terminal.
 
-The [notebook](lightning_talk_nb.ipynb) runs the same steps in Python, as a talk.
+The [notebook](https://github.com/MotleyAI/slayer/blob/main/docs/examples/09_lightning_talk/lightning_talk_nb.ipynb) runs the same steps in Python, as a talk.
 
 ## Before you start
 

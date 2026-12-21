@@ -149,7 +149,7 @@ FROM (
 
 Pass `policy=` when you build the engine, once per tenant session. The [Python client](../reference/python-client.md)
 covers the rest of the client. The
-[row-level security notebook](../examples/10_row_level_security/row_level_security_nb.ipynb) walks through both rules
+[row-level security notebook](https://github.com/MotleyAI/slayer/blob/main/docs/examples/10_row_level_security/row_level_security_nb.ipynb) walks through both rules
 on the demo.
 
 ```python
@@ -222,4 +222,4 @@ anchor appears only at one end, never in the middle. Names are database table an
 
 - [Python client](../reference/python-client.md): building a client and running queries.
 - [Access-filtered storage](../configuration/storage-in-python.md#access-filtered-storage): hides whole datasets from a caller.
-- [Row-level security notebook](../examples/10_row_level_security/row_level_security_nb.ipynb).
+- [Row-level security notebook](https://github.com/MotleyAI/slayer/blob/main/docs/examples/10_row_level_security/row_level_security_nb.ipynb).

@@ -28,7 +28,7 @@ again, such as a dashboard that reloads or an agent tool that repeats a question
     engine.cache_size                                 # 1
     ```
 
-> **See it run:** the [Query Cache notebook](../examples/12_query_cache/query_cache_nb.ipynb) shows hits, expiry,
+> **See it run:** the [Query Cache notebook](https://github.com/MotleyAI/slayer/blob/main/docs/examples/12_query_cache/query_cache_nb.ipynb) shows hits, expiry,
 > refresh and eviction on a small live database.
 
 ## The parts of the cache
@@ -168,4 +168,4 @@ wrap it in `MAX`.
 
 - [The query engine](../reference/python-client.md#the-query-engine): building a query engine in Python.
 - [Queries](queries.md): what you can cache.
-- [Query Cache notebook](../examples/12_query_cache/query_cache_nb.ipynb).
+- [Query Cache notebook](https://github.com/MotleyAI/slayer/blob/main/docs/examples/12_query_cache/query_cache_nb.ipynb).

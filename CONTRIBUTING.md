@@ -139,7 +139,7 @@ zensical serve   # http://localhost:8000, live reload
 
 - **Style rule:** use JSON/dict syntax in all docs and examples, not Python class constructors. Write `{"name": "status"}`, not `ColumnRef(name="status")`. This keeps examples portable across Python, the REST API and MCP (see `docs/CLAUDE.md`).
 - **Navigation:** every page under `docs/` must be linked from the `nav` block in `zensical.toml`. The exceptions are `docs/CLAUDE.md` and `docs/api_gaps.md`.
-- **Notebooks:** `.ipynb` files are listed by their `docs/`-relative path. Zensical can't render them inline, so the docs sync rewrites them to GitHub links, and local `zensical serve` shows them as plain links.
+- **Notebooks:** `.ipynb` files are not in the `nav`, because Zensical can't render them. Link each one from the page it belongs to, by its GitHub URL (`https://github.com/MotleyAI/slayer/blob/main/docs/...`), where it opens rendered.
 - **User-facing changes** update `docs/`. New database dialects follow "Adding a new dialect" in `docs/database-support.md`.
 
 ## Scope-closure validation

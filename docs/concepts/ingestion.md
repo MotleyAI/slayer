@@ -380,5 +380,4 @@ Where the type loses detail, the field also keeps the database's own type in `db
 
 - [Datasets](datasets.md): what to add to the draft.
 - [Schema drift](schema-drift.md): what happens when the database changes.
-- [Auto-ingest example](../examples/03_auto_ingest/auto_ingest.md).
 - [dbt import](../dbt/dbt_import.md): start from a dbt project instead.

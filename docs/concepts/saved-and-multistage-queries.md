@@ -305,4 +305,4 @@ stay as they are.
 - [Queries](queries.md): the fields every stage can use.
 - [Query-backed datasets](datasets.md#query-backed-datasets): saving a query as a dataset.
 - [Variables](filters.md#variables): `{placeholders}` and their values.
-- [Multistage queries tutorial](../examples/06_multistage_queries/multistage_queries.md).
+- [Multistage queries notebook](https://github.com/MotleyAI/slayer/blob/main/docs/examples/06_multistage_queries/multistage_queries_nb.ipynb): these queries, run from Python.

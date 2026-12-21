@@ -1,4 +1,4 @@
-# Schema drift: a worked example
+# Fix schema drift
 
 Schema drift is a change in your database that your datasets do not know about. In this example you break the demo
 database on purpose, then find and fix the drift with a few commands.

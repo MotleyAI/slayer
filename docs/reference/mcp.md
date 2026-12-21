@@ -457,3 +457,5 @@ SLayer ships its help as memories. Your agent reads them with `inspect`, such as
 - [Queries](../concepts/queries.md): what goes in the `query` argument.
 - [Search](../concepts/search.md) and [Memories](../concepts/memories.md): how your agent finds its way.
 - [REST API](rest-api.md), [Python client](python-client.md) and [CLI](cli.md): the same features for apps and people.
+- [MCP introspection notebook](https://github.com/MotleyAI/slayer/blob/main/docs/examples/08_mcp_introspect/mcp_introspect_nb.ipynb): `describe_datasource` and
+  `inspect`, called from Python.

@@ -1,4 +1,4 @@
-# Time: compare periods
+# Compare revenue over time
 
 In this tutorial you compare revenue over time: with the month before, with last year, and with the latest quarter.
 At the end you can find the stores whose revenue fell last quarter, with one query.
@@ -135,5 +135,4 @@ one before.
 
 - [Time](../../concepts/time.md): periods such as `2025-Q1`, relative ranges, time zones and custom granularities.
 - [Expressions](../../concepts/expressions.md#transform-functions): every transform, such as `cumsum` and `rank`.
-- [Make it dynamic](../01_dynamic/dynamic.md): other ways a query shapes its own answer.
-- [The companion notebook](time_nb.ipynb) runs these steps in Python.
+- [The companion notebook](https://github.com/MotleyAI/slayer/blob/main/docs/examples/04_time/time_nb.ipynb) runs these steps in Python.

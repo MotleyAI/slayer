@@ -49,7 +49,7 @@ Side by side, here's LLM-generated SQL and the equivalent SLayer query.
 
 In a traditional semantic layer, every metric and its aggregation must be defined before it can be queried, which works fine for dashboards. Agents often need to query something that was not predefined: a ratio of two metrics, a comparison with last year, an average instead of a sum. In a traditional semantic layer, each of these would require a model change.
 
-- SLayer is **expressive**: define a field `revenue` once and query it with [expressions](https://docs.motley.ai/slayer/concepts/expressions/) like `sum(revenue)`, `avg(revenue)`, `sum(revenue) / count(*)` or `time_shift(sum(revenue), -1, 'year')`. [Multi-stage queries](https://docs.motley.ai/slayer/examples/06_multistage_queries/multistage_queries/) are supported too.
+- SLayer is **expressive**: define a field `revenue` once and query it with [expressions](https://docs.motley.ai/slayer/concepts/expressions/) like `sum(revenue)`, `avg(revenue)`, `sum(revenue) / count(*)` or `time_shift(sum(revenue), -1, 'year')`. [Multi-stage queries](https://docs.motley.ai/slayer/concepts/saved-and-multistage-queries/) are supported too.
 - **Datasets can change at runtime.** An agent or a person, if allowed, can create and edit datasets through MCP, the API or YAML files; changes are live instantly.
 - [Auto-ingestion](https://docs.motley.ai/slayer/concepts/ingestion/) reads the schema and generates datasets and relationships, so you don't have to write the first version by hand.
 

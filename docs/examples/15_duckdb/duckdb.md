@@ -1,10 +1,11 @@
-# DuckDB and SLayer
+# Query a CSV file with DuckDB
 
 In this tutorial, you put a semantic layer over a CSV file on the web, from the terminal. At the end,
 one short query groups months by their weather and ranks them by rainfall.
 
 DuckDB reads the file straight from its URL, and SLayer reads DuckDB. Nothing is copied to your disk. Two notebooks run
-the same steps: [from the command line](duckdb_cli_nb.ipynb) and [in Python](duckdb_python_nb.ipynb).
+the same steps: [from the command line](https://github.com/MotleyAI/slayer/blob/main/docs/examples/15_duckdb/duckdb_cli_nb.ipynb) and
+[in Python](https://github.com/MotleyAI/slayer/blob/main/docs/examples/15_duckdb/duckdb_python_nb.ipynb).
 
 ## 1. Install the DuckDB command line
 

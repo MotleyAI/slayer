@@ -1,10 +1,10 @@
-# From Cube to SLayer
+# Move a Cube project to SLayer
 
 In this tutorial, you import a small [Cube](https://cube.dev) project into SLayer and query it. At the end, you have
 queried a Cube view and passed the values of Cube's `FILTER_PARAMS` as variables.
 
 The project is in the `cube_project/` folder next to this page: two cubes and a view in YAML, and one cube in
-JavaScript. The [notebook](cube_import_nb.ipynb) runs the same steps,
+JavaScript. The [notebook](https://github.com/MotleyAI/slayer/blob/main/docs/examples/17_cube_import/cube_import_nb.ipynb) runs the same steps,
 offline.
 
 ## 1. Get the data
@@ -107,5 +107,5 @@ Pass a list, or a single value:
 ## Next
 
 - [Import from Cube](../../cube/cube_import.md): what each part of a Cube project becomes, and the report.
-- [Variable substitution](../14_variable_substitution/variable_substitution.md): how variables work in a dataset's
-  SQL.
+- [Variables in dataset SQL](../../concepts/datasets.md#variables-in-dataset-sql): how variables work in a
+  dataset's SQL.

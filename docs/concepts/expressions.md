@@ -457,3 +457,4 @@ gives NULL.
 - [Filters](filters.md): the same language in conditions.
 - [SQL and query expressions](references.md): names, paths and the function library.
 - [Time](time.md) and [Cross-dataset queries](cross-dataset-queries.md).
+- [Aggregations notebook](https://github.com/MotleyAI/slayer/blob/main/docs/examples/07_aggregations/aggregations_nb.ipynb): every aggregation, run from Python.

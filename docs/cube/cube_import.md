@@ -206,5 +206,5 @@ The report is JSON. It has `issues`, `dataset_count`, `hidden_count` and `view_c
 
 - [From Cube to SLayer](../examples/17_cube_import/cube_import.md): the tutorial, with a notebook that runs offline.
 - [Datasets](../concepts/datasets.md): what the import writes.
-- [Variable substitution](../examples/14_variable_substitution/variable_substitution.md): how variables fill in SQL.
+- [Variables in dataset SQL](../concepts/datasets.md#variables-in-dataset-sql): how variables fill in SQL.
 - [CLI reference](../reference/cli.md#slayer-import-cube).

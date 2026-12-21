@@ -466,4 +466,3 @@ it literal.
 - [Expressions](expressions.md): aggregations, transforms and arithmetic in metrics.
 - [Filters](filters.md) and [Time](time.md): conditions and dates.
 - [Database support](../database-support.md#portable-library-support): which database runs which function.
-- [SQL vs DSL](../examples/02_sql_vs_dsl/sql_vs_dsl.md): a worked example of the two kinds.

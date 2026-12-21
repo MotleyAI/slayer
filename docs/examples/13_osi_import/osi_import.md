@@ -1,4 +1,4 @@
-# From Ossie to SLayer
+# Load an Ossie document
 
 In this tutorial, you import an [Ossie](https://github.com/apache/ossie) document into SLayer and query its metrics.
 At the end, your agent can query them through MCP. Ossie, also called OSI, is the open standard for semantic models.
@@ -6,9 +6,9 @@ At the end, your agent can query them through MCP. Ossie, also called OSI, is th
 You use [`shop.osi.yaml`](shop.osi.yaml), a small document about a retail shop, and a small DuckDB file that holds the
 shop's data. Two notebooks run the same steps:
 
-- [`osi_import_agent_nb.ipynb`](osi_import_agent_nb.ipynb): the commands on this page, then the MCP tools an agent
+- [`osi_import_agent_nb.ipynb`](https://github.com/MotleyAI/slayer/blob/main/docs/examples/13_osi_import/osi_import_agent_nb.ipynb): the commands on this page, then the MCP tools an agent
   calls.
-- [`osi_import_nb.ipynb`](osi_import_nb.ipynb): the same steps from Python.
+- [`osi_import_nb.ipynb`](https://github.com/MotleyAI/slayer/blob/main/docs/examples/13_osi_import/osi_import_nb.ipynb): the same steps from Python.
 
 Both run offline.
 
