@@ -5153,7 +5153,7 @@
    "cells": {
     "slayer": {
      "verdict": "yes",
-     "text": "9 engines tested live; Databricks, Oracle, Athena, Presto, Spark, MotherDuck and Redshift code-covered, all but Redshift with typed connections and a live smoke suite."
+     "text": "14 databases tested live: SQLite, DuckDB, Postgres, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto, Snowflake, BigQuery, MotherDuck, Oracle and Redshift. Athena, Databricks and Spark are code-covered, Spark also passing the Tier-1 live suite."
     },
     "malloy": {
      "verdict": "yes",
@@ -5400,8 +5400,8 @@
    "cells": {
     "slayer": {
      "verdict": "yes",
-     "text": "One library (strings, math, regex, JSON, dates, TEXT-vs-number coercion) plus <code>sum_distinct</code>, <code>percentile_disc</code> and <code>percentile_approx</code>, one meaning on every Tier-1 engine, verified per engine.",
-     "caveat": "Postgres 16+ for NULL-on-error JSON reads and TRY_CAST; SQL Server 2025+ for regex; Redshift, Databricks, Spark and Oracle translate only a few functions."
+     "text": "One library (strings, math, regex, JSON, dates, TEXT-vs-number coercion) plus <code>sum_distinct</code>, <code>percentile_disc</code> and <code>percentile_approx</code>, with one meaning on every Tier-1 database, checked live on each.",
+     "caveat": "Postgres 16+ for NULL-on-error JSON reads and TRY_CAST; SQL Server 2025+ for regex; Oracle reads an empty string as NULL. Spark translates the whole library, Athena as Presto, Databricks by emission only."
     },
     "malloy": {
      "verdict": "yes",
@@ -6326,7 +6326,7 @@
      "verdict": "yes",
      "how": "<code>slayer export-osi</code>",
      "text": "Stores models as Ossie 0.3.0 documents; <code>export-osi</code> writes one that re-imports unedited to the same datasets (verified); imports Ossie (ontologies and mappings too), dbt and Cube.",
-     "caveat": "Ossie Layers 1–3 certified on the nine Tier-1 databases. What Ossie can't express (transforms, windowed and multi-dataset metrics) travels in a SLayer extension and is reported (verified)."
+     "caveat": "Ossie Layers 1–3 certified on every Tier-1 database. What Ossie can't express (transforms, windowed and multi-dataset metrics) travels in a SLayer extension and is reported (verified)."
     },
     "malloy": {
      "verdict": "no",
