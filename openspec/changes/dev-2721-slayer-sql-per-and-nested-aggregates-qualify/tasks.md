@@ -24,7 +24,7 @@
 
 ## 5. Native `unnest` operand
 
-- [ ] 5.1 `RelationJoin` takes `unnest` (`slayer/core/query.py`): construction refusals, `check_joined_population` and save-time path checks, storage round trip; verify the `queries/joined-relations` construction and saved-operand tests.
+- [x] 5.1 `RelationJoin` takes `unnest` (`slayer/core/query.py`): construction refusals, `check_joined_population` and save-time path checks, storage round trip; verify the `queries/joined-relations` construction and saved-operand tests.
 - [ ] 5.2 Planning and SQL in `slayer/engine/joined.py`: a relationship path as a join on its key, a list as the list child's lateral expansion (reusing list-children emission), row identity per spec, dialect capability; verify the joined-relation execution tests on every in-process engine and the Tier-1 live suites.
 
 ## 6. Printer (`slayer/lang/printer.py`)
@@ -33,5 +33,5 @@
 
 ## 7. Docs and gates
 
-- [ ] 7.1 Update `docs/interfaces/slayer-sql.md` (Measures, Relations, PER / WITH FILL / EXCLUDING / QUALIFY / UNNEST, Conformances table, Extensions, "Not supported yet") and the joined-relation docs for the `unnest` operand; verify `tests/test_doc_examples.py` and every page linked in `zensical.toml`.
+- [x] 7.1 Update `docs/interfaces/slayer-sql.md` (Measures, Relations, PER / WITH FILL / EXCLUDING / QUALIFY / UNNEST, Conformances table, Extensions, "Not supported yet") and the joined-relation docs for the `unnest` operand; verify `tests/test_doc_examples.py` and every page linked in `zensical.toml`.
 - [ ] 7.2 Run the local test scope, `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors) and the enforcement bundle (`la-arch-check`, `npx -y likec4@1.47.0 validate architecture`); verify all green.
