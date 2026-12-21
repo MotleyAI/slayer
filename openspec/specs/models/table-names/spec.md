@@ -19,7 +19,7 @@ Each part of a stored `sql_table` SHALL denote: a quoted part, exactly its text;
 
 ### Requirement: Every writer stores a table name that reads back as its live table
 
-When ingestion or an importer stores the `sql_table` of a live table, each part SHALL be the live name, quoted whenever it is not a plain identifier — it holds a space, a dot or a quote, starts with a digit, or is a reserved word — so that reading it back by "A stored table name reads with SLayer's identifier rule" names the same live table.
+When ingestion or an importer stores the `sql_table` of a live table, each part SHALL be the live name, quoted whenever it is not a plain identifier of the database — a name the database reads unquoted, not a reserved word: on Oracle a letter, then letters, digits, `_`, `$` or `#`; on Snowflake an ASCII letter or `_`, then ASCII letters, digits, `_` or `$`; on every other database a letter or `_`, then letters, digits or `_` — so that reading it back by "A stored table name reads with SLayer's identifier rule" names the same live table. A live name the database reports folded SHALL be read as the name the database holds whenever it is a plain identifier of the database.
 
 #### Scenario: Table name with a space
 - **WHEN** a Postgres schema `sales` holds a table `order items` and the datasource is ingested
@@ -32,6 +32,22 @@ When ingestion or an importer stores the `sql_table` of a live table, each part 
 #### Scenario: Mixed-case live name
 - **WHEN** a Postgres table `"OrderItems"` is ingested
 - **THEN** a query on its model reads the table named exactly `OrderItems`
+
+#### Scenario: A table name holding a dollar sign
+- **WHEN** on Oracle or Snowflake a schema `SALES` holds a table `ORDERS$HIST` and the datasource is ingested
+- **THEN** the model's `sql_table` is `sales.orders$hist`, a query on the model returns the table's rows, `validate_datasets` reports no drift for it, and re-ingesting changes nothing
+
+#### Scenario: A quoted lower-case name holding a dollar sign stays exact
+- **WHEN** on Oracle or Snowflake a schema `ARCHIVE` holds a table `"orders$hist"` and no table `ORDERS$HIST`, and the datasource is ingested
+- **THEN** the model's `sql_table` is `archive."orders$hist"` and a query on the model returns that table's rows
+
+#### Scenario: A schema name holding a dollar sign
+- **WHEN** on Oracle a user, or on Snowflake a schema, `APP$DATA` holds a table `ORDERS`, and the datasource is ingested with `all_schemas=True`, then again with `schemas=['app$data']`
+- **THEN** both ingests store the table's `sql_table` as `app$data.orders`, a query on the model returns the table's rows, and no schema is reported skipped
+
+#### Scenario: A name Oracle reads only quoted
+- **WHEN** on Oracle a schema `SALES` holds a table created as `"_X"` and the datasource is ingested
+- **THEN** the model's `sql_table` is `sales."_X"` and a query on the model returns the table's rows
 
 ### Requirement: A document source reads by Ossie's identifier rule
 A stored document dataset's table-form `source` SHALL be read with the datasource dialect's identifier rule, as Ossie defines it: a quoted part denotes exactly its text, and an unquoted part is a regular identifier that denotes the name the database folds it to, whatever its case. Parts SHALL be separated only by a dot outside quotes.
@@ -90,6 +106,10 @@ Every schema spelling SLayer reads — the CLI `--schema`, the REST and MCP `sch
 #### Scenario: A catalog-qualified spelling on Presto
 - **WHEN** a Presto datasource connecting to catalog `memory`, by typed fields or by a `connection_string` alone, is ingested with `schemas=['memory."sales.v1"']`
 - **THEN** schema `sales.v1` is ingested without a warning, as the same request spelled `'"sales.v1"'` is
+
+#### Scenario: A persisted default schema holding a dollar sign
+- **WHEN** an Oracle or Snowflake datasource's `schema_name` is `app$data` and schema `APP$DATA` holds a table `ORDERS`
+- **THEN** the connection's current schema is `APP$DATA`, and a query on a model whose `sql_table` is `orders` reads that schema's table
 
 ### Requirement: A schema whose name holds a dot is ingested, listed and qualified on every database that allows one
 
