@@ -197,6 +197,12 @@ class TestFillFromValues:
         assert DataType.INTEGER.value.lower() in text, text
         assert DataType.DATE.value.lower() in text, text
 
+    @pytest.mark.parametrize("values", ["sum(orders.amount)", "orders.amount + 1"])
+    async def test_a_fill_set_is_a_field(self, engine, values: str) -> None:
+        bad = f"avg(sum(orders.amount, partition_by=plus(fill(orders.customer_id, {values}))))"
+        err = await refused(engine, query(bad, time_dimensions=[MONTH_TD]), error=PartitionKeyError)
+        assert "no field" in str(err)
+
     @pytest.mark.parametrize("position", ["measure", "dimension"])
     async def test_a_fill_outside_an_inner_level_is_refused(self, engine, position: str) -> None:
         q = {

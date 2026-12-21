@@ -72,7 +72,7 @@ from slayer.core.ossie_validity import distinct_source_agg
 from slayer.core.source_measures import catalog_measure
 from slayer.core.keys import display_token, KeyPath, FieldTypeFn, AttachedKey, aggregate_frame, split_top_level_and, unanchored_leaves, unframed_aggregate, without_condition, present_rows, substitute_value_keys, anchor_token, compose_frame, framed_aggregate, interior_unanchored, filters_rows, input_masked, is_ranked, source_anchor_path, DATE_ADD_COUNT_ARG, DATE_OPERAND_ARGS, DIGITS_SCALARS, MIRRORED_TIME_POINT_OP, SCALAR_FUNCTIONS, cast_type_parts, check_scalar_arity, type_date_values, AggregateKey, AggregateSource, ArithmeticKey, ArrayLiteralKey, CastKey, FieldKey, FieldSqlKey, Grain, InKey, LiteralKey, ScalarCallKey, SqlFragmentKey, StarKey, TimePointCmpKey, TimePointOp, TimeTruncKey, TransformKey, VALUE_KEY_TYPES, ValueKey, boolean_valued, field_leaf, field_path, is_attached_source, normalize_scalar, temporal_type, walk_value_keys, TEXT_RESULT_SCALARS, integer_text_valued, integer_valued, list_valued, numeric_valued, WindowFrameSpec, WindowKey, SPINE_TOKEN, value_type, SourceMeasureKey, Phase, RelativeGrainKey, FillMemberKey
 from slayer.engine.relative_grains import (
-    check_relative_value, check_window_partition, misplaced_fill_error, misplaced_relative_error,
+    check_relative_value, check_window_partition, fill_values_error, misplaced_fill_error, misplaced_relative_error,
 )
 from slayer.core.relationship_walker import (
     canonical_token,
@@ -1992,6 +1992,8 @@ def _partition_member(
         raise misplaced_fill_error(elem)
     values = _bind(parsed=elem.values, scope=scope, bundle=bundle, in_filter=False, metric_ctx=metric_ctx,
                    names=names)
+    if not isinstance(values, (FieldKey, FieldSqlKey)):
+        raise fill_values_error(elem)
     return [FillMemberKey(member=members[0], values=values)]
 
 

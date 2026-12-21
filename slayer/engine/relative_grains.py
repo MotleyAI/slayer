@@ -72,6 +72,14 @@ def misplaced_fill_error(node: FillKey) -> PartitionKeyError:
     )
 
 
+def fill_values_error(node: FillKey) -> PartitionKeyError:
+    return PartitionKeyError(
+        summary=f"`{canonical_metric_text(node)}`: a fill set is the values of one field, a dataset's or a query "
+        f"stage's; `{canonical_metric_text(node.values)}` is no field.",
+        suggestion="Fill from a field, e.g. fill(orders.customer_id, customers.id).",
+    )
+
+
 def _malformed(node: Any, *, problem: str) -> PartitionKeyError:
     text = (f"[{', '.join(canonical_metric_text(n) for n in node)}]" if isinstance(node, tuple)
             else canonical_metric_text(node))
