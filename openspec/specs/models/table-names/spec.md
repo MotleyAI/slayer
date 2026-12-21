@@ -113,7 +113,7 @@ Every schema spelling SLayer reads — the CLI `--schema`, the REST and MCP `sch
 
 ### Requirement: A schema whose name holds a dot is ingested, listed and qualified on every database that allows one
 
-On DuckDB, SQLite, Postgres, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto and Snowflake, a schema whose name holds a dot SHALL be ingested, listed and qualified as one schema: `all_schemas` includes it, a request names it, its tables' `sql_table`s name it as one quoted part, and re-ingesting changes nothing. A user schema whose name holds a dot SHALL NOT be taken for a system schema because of a part of its name (`"temp.x"`, `"information_schema.x"`).
+On DuckDB, SQLite, Postgres, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto, Snowflake and Oracle, a schema whose name holds a dot SHALL be ingested, listed and qualified as one schema: `all_schemas` includes it, a request names it, its tables' `sql_table`s name it as one quoted part, and re-ingesting changes nothing. A user schema whose name holds a dot SHALL NOT be taken for a system schema because of a part of its name (`"temp.x"`, `"information_schema.x"`).
 
 #### Scenario: All schemas includes a dotted schema
 - **WHEN** a DuckDB database holds schemas `main` and `"sales.v1"`, each with a table, and the datasource is ingested with `all_schemas=True`
@@ -140,7 +140,7 @@ On DuckDB, SQLite, Postgres, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Pres
 - **THEN** that schema's tables are ingested
 
 #### Scenario: Every Tier-1 database that allows a dotted schema
-- **WHEN** schema `sales.v1` holding table `orders` exists on SQLite (an attached database), Postgres, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto or Snowflake, and the datasource is ingested with `all_schemas=True`, then again with the schema requested by its quoted spelling
+- **WHEN** schema `sales.v1` holding table `orders` exists on SQLite (an attached database), Postgres, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto, Snowflake or Oracle (a user named `"sales.v1"`), and the datasource is ingested with `all_schemas=True`, then again with the schema requested by its quoted spelling
 - **THEN** both ingests produce a model reading `orders` from that schema whose query returns its rows, and a following `validate_datasets` reports no drift for it
 
 ### Requirement: Live names compare by the database's own name equality
