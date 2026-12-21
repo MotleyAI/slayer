@@ -12,6 +12,8 @@ from slayer.core.granularity import CustomGranularity
 from slayer.core.keys import (
     REGROUP_LEAF_PREFIX,
     AttachedKey,
+    FillMemberKey,
+    RelativeGrainKey,
     KeyPath,
     display_token,
     MIRRORED_TIME_POINT_OP,
@@ -333,6 +335,10 @@ def key_display(key: ValueKey) -> str:
         return _time_point_cmp_display(key)
     if isinstance(key, SqlFragmentKey):
         return _fragment_display(key)
+    if isinstance(key, RelativeGrainKey):
+        return _call_display(key.op, [key_display(k) for k in key.keys])
+    if isinstance(key, FillMemberKey):
+        return _call_display("fill", [key_display(key.member), key_display(key.values)])
     raise TypeError(f"key_display has no rule for {type(key).__name__}")
 
 

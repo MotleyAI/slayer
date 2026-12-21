@@ -10,7 +10,7 @@ from functools import partial
 from collections.abc import Mapping, Sequence
 from typing import Any, Callable, Dict, FrozenSet, List, Optional, Tuple, cast
 
-from slayer.core.enums import BUILTIN_AGGREGATIONS, DataType, TimeGranularity, normalize_aggregation_name, TIME_TRANSFORMS
+from slayer.core.enums import BUILTIN_AGGREGATIONS, DataType, TimeGranularity, normalize_aggregation_name
 from pydantic import BaseModel
 
 from slayer.core.errors import (
@@ -64,7 +64,6 @@ from slayer.core.keys import (
     transform_operand_grain,
     value_grain,
     walk_value_keys,
-    window_kwarg_of,
 )
 from slayer.core.models import WINDOW_PARAM, DatasetField, DatasetMetric, SlayerDataset
 from slayer.core.written import Written
@@ -145,6 +144,7 @@ from slayer.engine.cardinality.relationship_safety import (
 )
 from slayer.engine.population.home import as_home_field
 from slayer.engine.ranked_planner import temporal_row_dimension_key
+from slayer.engine.relative_grains import attach_time_axes, normalized_fills, resolve_relative_grains
 from slayer.engine.key_metadata import (
     SlotTyping,
     bundle_dialect,
@@ -198,25 +198,6 @@ __all__ = [
 ]
 
 
-
-
-# Transform ops needing a resolvable time dimension for their OVER ORDER BY.
-_TIME_NEEDING_TRANSFORM_OPS = TIME_TRANSFORMS
-
-
-def _attach_time_keys(key: ValueKey, *, td_key: TimeTruncKey) -> ValueKey:
-    """Set ``time_key=td_key`` on every time-needing TransformKey with a null one, and rank an unkeyed ``first`` /
-    ``last`` over an aggregate by it (identity-preserving)."""
-    rebuilt = cast(ValueKey, key.map_children(lambda c: _attach_time_keys(c, td_key=td_key)))
-    if (
-        isinstance(rebuilt, TransformKey)
-        and rebuilt.op in _TIME_NEEDING_TRANSFORM_OPS
-        and rebuilt.time_key is None
-    ):
-        return rebuilt.model_copy(update={"time_key": td_key})
-    if is_ranked_over_cells(rebuilt) and not rebuilt.args and window_kwarg_of(rebuilt) is None:
-        return rebuilt.model_copy(update={"args": (td_key,)})
-    return rebuilt
 
 
 def _iter_expr_children(node):
@@ -392,6 +373,24 @@ def _map_bound_keys(
     return new_metrics, new_filters, new_specs
 
 
+def _resolved_relative_grains(
+    declared_metrics: List[DeclaredMetric], *, bound_filters: List[BoundFilter], order_specs: List[OrderSpec],
+    n_grain: int,
+) -> Tuple[List[DeclaredMetric], List[BoundFilter], List[OrderSpec]]:
+    """Every relative grain resolved against its context grain; a dimension's context is none (semantics Axiom 5)."""
+    query_grain = Grain.of(dm.bound.value_key for dm in declared_metrics[:n_grain])
+    dims = [
+        _rekeyed(dm, resolve_relative_grains(dm.bound.value_key, context=None, query_grain=query_grain,
+                                              location=f"dimension {dm.declared_name!r}"))
+        for dm in declared_metrics[:n_grain]
+    ]
+    rest, bound_filters, order_specs = _map_bound_keys(
+        lambda vk: resolve_relative_grains(vk, context=query_grain, query_grain=query_grain),
+        declared_metrics=declared_metrics[n_grain:], bound_filters=bound_filters, order_specs=order_specs,
+    )
+    return [*dims, *rest], bound_filters, order_specs
+
+
 def _bind_inner_restriction(
     restriction: InnerRestriction, *, scope: DatasetScope, bundle: ResolvedSourceBundle,
 ) -> BoundFilter:
@@ -545,6 +544,19 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
             bo = bind_expr(parsed=order_parsed, scope=scope, bundle=bundle, names=names)
             order_specs.append(OrderSpec(bound=bo, direction=o.direction, nulls=o.nulls or "default"))
 
+    declared_metrics, bound_filters, order_specs = _resolved_relative_grains(
+        declared_metrics, bound_filters=bound_filters, order_specs=order_specs, n_grain=n_dims + n_tds,
+    )
+    _fill_grain = Grain.of(dm.bound.value_key for dm in declared_metrics[:n_dims + n_tds])
+    _fill_types = scope_field_type(scope=scope, bundle=bundle)
+    declared_metrics, bound_filters, order_specs = _map_bound_keys(
+        lambda vk: normalized_fills(vk, query_grain=_fill_grain, field_type=_fill_types),
+        declared_metrics=declared_metrics, bound_filters=bound_filters, order_specs=order_specs,
+    )
+    column_reads = _uncoerced_column_reads(declared_metrics)
+    _, _, _agg_dms = partition_declared_metrics(
+        declared_metrics=declared_metrics, n_dims=n_dims, n_time_dimensions=n_tds,
+    )
     bound_filters, order_specs = _read_coerced_columns(
         declared_metrics=_agg_dms, bound_filters=bound_filters, order_specs=order_specs, column_reads=column_reads,
     )
@@ -657,13 +669,13 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
         assert isinstance(atd_key, TimeTruncKey)
         active_td_key = atd_key
 
-    if active_td_key is not None:
-        declared_metrics, bound_filters, order_specs = _map_bound_keys(
-            lambda vk: _attach_time_keys(vk, td_key=active_td_key),
-            declared_metrics=declared_metrics,
-            bound_filters=bound_filters,
-            order_specs=order_specs,
-        )
+    _context = Grain.of(dm.bound.value_key for dm in declared_metrics[:n_dims + n_tds])
+    declared_metrics, bound_filters, order_specs = _map_bound_keys(
+        lambda vk: attach_time_axes(vk, context=_context, query_grain=_context, active=active_td_key),
+        declared_metrics=declared_metrics,
+        bound_filters=bound_filters,
+        order_specs=order_specs,
+    )
 
     # Any time-needing transform still at time_key=None means no resolvable TD.
     check_time_transforms_resolved(roots=[
@@ -766,7 +778,7 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
                 label=label, pk=pk, is_query_dim=is_query_dim,
                 ambiguous=pk in _td_ambiguous_sources,
                 maps_to_bucket=bucket is not None, lenient=lenient,
-                available_dims=_available_dims,
+                available_dims=_available_dims, inner_level=key in _reagg_operand_keys,
             )
             # td source col -> bucket; else the key itself (query dim / td bucket, or lenient finer-grain producer key)
             new_pks.append(bucket if not is_query_dim and bucket is not None else pk)
