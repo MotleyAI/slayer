@@ -14,6 +14,8 @@
 site_name = "SLayer"
 site_description = "A lightweight semantic layer for AI agents"
 site_url = "https://docs.motley.ai/slayer/"
+# Keeps example boxes at the page's text size. The combined site must load this file too.
+extra_css = ["stylesheets/extra.css"]
 
 nav = [
   { "Home" = "index.md" },
