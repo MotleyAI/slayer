@@ -4324,11 +4324,11 @@ class SlayerQueryEngine:
         loaded = await self._preload_relationship_targets(dataset, failures=failures)
         ds = await self.storage.get_datasource(dataset.data_source) if dataset.data_source else None
         dataset, resolved = await self._resolved_for_save(dataset, datasource=ds, loaded=loaded)
+        notices.extend(saved_date_only_notices(dataset, datasets_by_name=loaded))
+        _validate_relationship_keys(dataset=resolved, loaded=loaded)
         check_relative_keys_bind(resolved, datasets=[d for d in loaded.values() if d is not None],
                                  dialect=dialect_for_ds_type(ds.type if ds else None).sqlglot_name,
                                  granularities=ds.granularity_definitions if ds else {})
-        notices.extend(saved_date_only_notices(dataset, datasets_by_name=loaded))
-        _validate_relationship_keys(dataset=resolved, loaded=loaded)
         check_placeholders(mode_a_texts(dataset), dialect=dialect_for_ds_type(ds.type if ds else None))
         await self._validate_mode_a_relationship_paths(resolved, loaded=loaded)
         await self.validate_sql_dataset_source(dataset)
