@@ -15,11 +15,8 @@ from slayer.database.client import SlayerSQLClient
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.sql.dialects.reflection import TableKeys, TableLocation
 from slayer.storage.sqlite_conn import transaction
-from slayer.storage.yaml_storage import YAMLStorage
 from tests._dev2216_fixtures import cells, kinds, metric, query
-from tests._engine_helpers import owned_query_engine
-
-SHOP = "shop"
+from tests._shop_ingest import SHOP, ingest, shop_engine, stored
 
 SALES = (
     "CREATE TABLE sales (source_ref TEXT PRIMARY KEY, tag_id INTEGER, amount INTEGER)",
@@ -78,23 +75,6 @@ def _datasource(tmp_path: Path, statements: Sequence[str]) -> DatasourceConfig:
     return DatasourceConfig(name=SHOP, type="sqlite", database=str(path))
 
 
-@contextlib.asynccontextmanager
-async def _engine(tmp_path: Path, ds: DatasourceConfig) -> AsyncGenerator[SlayerQueryEngine]:
-    async with owned_query_engine(storage=YAMLStorage(base_dir=str(tmp_path / "store")), datasources=[ds]) as eng:
-        yield eng
-
-
-async def _ingest(eng: SlayerQueryEngine, ds: DatasourceConfig) -> None:
-    result = await eng.ingest_idempotent(ds)
-    assert not result.errors, result.errors
-
-
-async def _stored(eng: SlayerQueryEngine, name: str) -> SlayerDataset:
-    dataset = await eng.storage.get_dataset(name, data_source=SHOP)
-    assert dataset is not None
-    return dataset
-
-
 def _edge(dataset: SlayerDataset, to: str) -> DatasetRelationship:
     return next(r for r in dataset.relationships if r.to == to)
 
@@ -135,9 +115,9 @@ async def test_an_associated_aggregate_over_a_nullable_primary_key_counts_every_
 ) -> None:
     """Scenario: An associated aggregate over a nullable SQLite primary key counts every row."""
     ds = _datasource(tmp_path, SALES)
-    async with _engine(tmp_path, ds) as eng:
-        await _ingest(eng, ds)
-        sales = await _stored(eng, "sales")
+    async with shop_engine(tmp_path, ds) as eng:
+        await ingest(eng, ds)
+        sales = await stored(eng, "sales")
         sales.relationships = [DatasetRelationship(to="tags", from_columns=["tag_id"], to_columns=["tag_id"])]
         await eng.storage.save_dataset(sales, _validate=False)
         resp = await eng.execute(query(
@@ -154,9 +134,9 @@ async def test_a_primary_key_sqlite_keeps_non_null_is_declared_the_primary_key(t
     """Scenario: A SQLite primary key SQLite keeps non-NULL is declared the primary key."""
     ddl, key = CLAIMED[table]
     ds = _datasource(tmp_path, (ddl,))
-    async with _engine(tmp_path, ds) as eng:
-        await _ingest(eng, ds)
-        dataset = await _stored(eng, table)
+    async with shop_engine(tmp_path, ds) as eng:
+        await ingest(eng, ds)
+        dataset = await stored(eng, table)
     assert dataset.primary_key == key
     assert key not in dataset.unique_keys
     assert key in dataset.enforced_keys
@@ -167,10 +147,10 @@ async def test_a_primary_key_that_admits_nulls_is_declared_a_unique_key(tmp_path
     """Scenario: A SQLite primary key that admits NULLs is declared a unique key."""
     ddl, key = DEMOTED[table]
     ds = _datasource(tmp_path, (ddl, _child(table, key)))
-    async with _engine(tmp_path, ds) as eng:
-        await _ingest(eng, ds)
-        dataset = await _stored(eng, table)
-        child = await _stored(eng, f"child_{table}")
+    async with shop_engine(tmp_path, ds) as eng:
+        await ingest(eng, ds)
+        dataset = await stored(eng, table)
+        child = await stored(eng, f"child_{table}")
         sql = await _points_by(eng, child=f"child_{table}", parent=table, dimension="v")
     assert dataset.primary_key == []
     assert dataset.unique_keys == [key]
@@ -183,10 +163,10 @@ async def test_a_primary_key_that_admits_nulls_is_declared_a_unique_key(tmp_path
 async def test_a_foreign_key_naming_no_parent_columns_refers_to_a_demoted_primary_key(tmp_path: Path) -> None:
     """Scenario: A foreign key naming no parent columns refers to a demoted primary key."""
     ds = _datasource(tmp_path, PARENT)
-    async with _engine(tmp_path, ds) as eng:
-        await _ingest(eng, ds)
-        parent = await _stored(eng, "parent")
-        child = await _stored(eng, "child")
+    async with shop_engine(tmp_path, ds) as eng:
+        await ingest(eng, ds)
+        parent = await stored(eng, "parent")
+        child = await stored(eng, "child")
         sql = await _points_by(eng, child="child", parent="parent", dimension="label")
     assert parent.primary_key == []
     edge = _edge(child, "parent")
@@ -198,19 +178,19 @@ async def test_a_foreign_key_naming_no_parent_columns_refers_to_a_demoted_primar
 async def test_a_dataset_stored_with_a_nullable_primary_key_keeps_it(tmp_path: Path) -> None:
     """Scenario: A dataset stored with a nullable SQLite primary key keeps it."""
     ds = _datasource(tmp_path, SALES)
-    async with _engine(tmp_path, ds) as eng:
-        await _ingest(eng, ds)
-        fresh = await _stored(eng, "sales")
+    async with shop_engine(tmp_path, ds) as eng:
+        await ingest(eng, ds)
+        fresh = await stored(eng, "sales")
         assert (fresh.primary_key, fresh.unique_keys) == ([], [["source_ref"]])
-        stored = fresh.model_copy(update={
+        authored = fresh.model_copy(update={
             "primary_key": ["source_ref"], "unique_keys": [], "enforced_keys": [["source_ref"]],
         })
-        await eng.storage.save_dataset(stored, _validate=False)
-        await _ingest(eng, ds)
+        await eng.storage.save_dataset(authored, _validate=False)
+        await ingest(eng, ds)
         entries = [e for e in await eng.validate_datasets(data_source=SHOP) if e.dataset_name == "sales"]
         result = await eng.apply_drift_deletes(entries)
         assert not result.errors, result.errors
-        sales = await _stored(eng, "sales")
+        sales = await stored(eng, "sales")
     assert entries == []
     assert sales.primary_key == ["source_ref"]
     assert sales.unique_keys == []
