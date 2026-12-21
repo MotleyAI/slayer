@@ -39,24 +39,24 @@ Calibration (design.md › Probe facts): the failing cell today is
 
 ## 3. Implementation
 
-- [ ] 3.1 `SparkFamilyDialect.list_relation` (`slayer/sql/dialects/spark.py`): the generator in the SELECT list
+- [x] 3.1 `SparkFamilyDialect.list_relation` (`slayer/sql/dialects/spark.py`): the generator in the SELECT list
       for the plain, positioned and leading forms, as `build_integer_sequence` already does; verify tasks 1.1 and
       1.2 pass and `tests/test_dev2189_statement_consumers.py` passes on Spark
-- [ ] 3.2 Run the Spark live suite's list, `collect`, `ARRAY_AGG` and list-filter tests on both images
+- [x] 3.2 Run the Spark live suite's list, `collect`, `ARRAY_AGG` and list-filter tests on both images
       (`tests/integration/test_integration_spark.py -k "List or ArrayAgg or collect"`); verify green
 
 ## 4. CI, docs, gates
 
-- [ ] 4.1 `ossie-compliance.yml`: Spark in the server matrix, one job per image, `SLAYER_SPARK_IMAGE` set from
+- [x] 4.1 `ossie-compliance.yml`: Spark in the server matrix, one job per image, `SLAYER_SPARK_IMAGE` set from
       the matrix; `engine-setup`: `spark` in the engine list and an import check of `testcontainers.core` and
       `impala.dbapi`; `.github/workflows/README.md`; verify task 2.6's workflow check passes
-- [ ] 4.2 `docs/interfaces/ossie-compliance.md`: Spark in the Tier-1 sentence ("all thirteen"), the three claim
+- [x] 4.2 `docs/interfaces/ossie-compliance.md`: Spark in the Tier-1 sentence ("all thirteen"), the three claim
       rows, both count tables (229 / 0 / 0 and 62 / 0 / 0) and "Spark on 3.5 and 4.3"; verify task 2.6's page
       check passes
-- [ ] 4.3 `docs/database-support.md`: a Spark row in the Tier-1 table (Docker example "—"); Spark leaves the
+- [x] 4.3 `docs/database-support.md`: a Spark row in the Tier-1 table (Docker example "—"); Spark leaves the
       Tier-2 section, whose sentences keep Databricks as Tier 2 generating Spark's SQL; the time-of-day sentence
       naming "every other Tier-2 database but Spark"; `docs/configuration/datasources.md`: Spark in the
       first-class table; `docs/concepts/time.md`; grep the docs for any other Tier-2 claim about Spark; verify the
       docs checks pass
-- [ ] 4.4 Run the gate on Spark live on both images (`SLAYER_GATE_ENGINES=spark`); verify 798 passed on each;
+- [x] 4.4 Run the gate on Spark live on both images (`SLAYER_GATE_ENGINES=spark`); verify 798 passed on each;
       then the local test scope, ruff, basedpyright and `la-arch-check`

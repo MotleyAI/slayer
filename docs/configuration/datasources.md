@@ -51,8 +51,8 @@ SLayer uses [sqlglot](https://github.com/tobymao/sqlglot) for dialect-aware SQL 
 
 #### First-class support
 
-These databases are verified by integration tests and, except Presto and MotherDuck (a managed service), runnable
-Docker examples. Regressions are caught in CI. MotherDuck connects from typed fields (see
+These databases are verified by integration tests and, except Presto, Spark and MotherDuck (a managed service), runnable
+Docker examples. Regressions are caught in CI. MotherDuck and Spark connect from typed fields (see
 [Typed-field connections](#typed-field-connections)) or a `connection_string`.
 
 | Type | Install Extra | Connection String |
@@ -68,6 +68,7 @@ Docker examples. Regressions are caught in CI. MotherDuck connects from typed fi
 | `trino` | `motley-slayer[trino]` | `trino://user@host:8080/catalog/schema` |
 | `presto` | `motley-slayer[presto]` (PyHive) | `presto://user@host:8080/catalog/schema`, or typed fields (see [Typed-field connections](#typed-field-connections)) |
 | `motherduck` | `motley-slayer[postgres]` (psycopg, the only driver) | `postgresql://postgres:TOKEN@pg.eu-central-1-aws.motherduck.com:5432/db?sslmode=verify-full` |
+| `spark` | `motley-slayer[spark]` (impyla) | `impala://host:10000/database` (a Thrift server of Spark 3.5 or Spark 4) |
 
 A `connection_string` naming no driver (`postgresql://`, `mysql://`) uses the type's default driver (psycopg for Postgres, pymysql for MySQL/MariaDB); name one explicitly to use another.
 SLayer runs every statement and metadata read on the driver your `connection_string` names, and the extras install only the default driver, so install any other (psycopg2, asyncpg, aiomysql) yourself.
@@ -82,15 +83,13 @@ with `database: ":memory:"` is; it creates no file.
 
 #### Tier 2 with an install extra
 
-SQL generation is covered by unit tests; Oracle also has a connection smoke test against a live server, and Spark
-runs the full live suite on Spark 3.5 and Spark 4. Each connects from typed fields (see [Typed-field connections](#typed-field-connections)) or a `connection_string`.
+SQL generation is covered by unit tests; Oracle also has a connection smoke test against a live server. Each connects from typed fields (see [Typed-field connections](#typed-field-connections)) or a `connection_string`.
 
 | Type | Install Extra | Connection String |
 |------|---------------|-------------------|
 | `databricks` | `motley-slayer[databricks]` (databricks-sqlalchemy, databricks-sdk) | `databricks://token:dapi…@adb-123.azuredatabricks.net?http_path=/sql/1.0/warehouses/abc&catalog=main&schema=sales` |
 | `oracle` | `motley-slayer[oracle]` (oracledb, thin mode: no Oracle client) | `oracle+oracledb://user:pass@host:1521/?service_name=svc` |
 | `athena` | `motley-slayer[athena]` (PyAthena) | `awsathena+rest://KEY_ID:SECRET@athena.eu-west-1.amazonaws.com:443/schema?s3_staging_dir=s3%3A%2F%2Fbucket%2F` |
-| `spark` | `motley-slayer[spark]` (impyla) | `impala://host:10000/database` |
 
 #### Additional support
 

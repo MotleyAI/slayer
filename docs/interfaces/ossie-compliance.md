@@ -5,16 +5,16 @@ claim is measured against Ossie 0.3.0, the frozen specification vendored in SLay
 `225f0d1b666db3e32137b899aff8777097f5d960` (15 December 2026, no release tag yet). Each claim names the tests that back
 it.
 The Tier-1 databases are SQLite, DuckDB, PostgreSQL, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto,
-Snowflake, BigQuery and MotherDuck. The compliance gate runs on SQLite and DuckDB on every pull request
-(`tests/test_ossie_gate.py`), and on all twelve nightly on the vendored corpus
+Snowflake, BigQuery, MotherDuck and Spark. The compliance gate runs on SQLite and DuckDB on every pull request
+(`tests/test_ossie_gate.py`), and on all thirteen nightly on the vendored corpus
 (`tests/integration/test_integration_ossie_gate.py` for the server databases). The corpus moves only when SLayer
-re-vendors at a new Ossie release. ClickHouse is measured on server 25.12, MariaDB on 11.8.
+re-vendors at a new Ossie release. ClickHouse is measured on server 25.12, MariaDB on 11.8, Spark on 3.5 and 4.3.
 
 | Layer | Claim | Certified on |
 |---|---|---|
-| 1. Expression language | sound: every expression SLayer accepts has Ossie's meaning; some constructs are refused or planned | SQLite, DuckDB, PostgreSQL, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto, Snowflake, BigQuery, MotherDuck |
-| 2. SQL queries | full, under `conformance="ossie"` | SQLite, DuckDB, PostgreSQL, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto, Snowflake, BigQuery, MotherDuck |
-| 3. Wide-table queries | full, under `conformance="ossie"` | SQLite, DuckDB, PostgreSQL, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto, Snowflake, BigQuery, MotherDuck |
+| 1. Expression language | sound: every expression SLayer accepts has Ossie's meaning; some constructs are refused or planned | SQLite, DuckDB, PostgreSQL, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto, Snowflake, BigQuery, MotherDuck, Spark |
+| 2. SQL queries | full, under `conformance="ossie"` | SQLite, DuckDB, PostgreSQL, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto, Snowflake, BigQuery, MotherDuck, Spark |
+| 3. Wide-table queries | full, under `conformance="ossie"` | SQLite, DuckDB, PostgreSQL, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto, Snowflake, BigQuery, MotherDuck, Spark |
 | 4. Ontologies and mappings | not claimed: Ossie defines no Layer 4 compliance suite | — |
 | Semantic-model format | the vendored corpus loads, round-trips and grades portable, except the two `DateTimeTz` behaviours listed below | DuckDB |
 
@@ -47,6 +47,7 @@ cases are:
 | Snowflake | 229 | 0 | 0 |
 | BigQuery | 229 | 0 | 0 |
 | MotherDuck | 229 | 0 | 0 |
+| Spark | 229 | 0 | 0 |
 
 | Construct | Example | Status |
 |---|---|---|
@@ -101,6 +102,7 @@ are:
 | Snowflake | 62 | 0 | 0 |
 | BigQuery | 62 | 0 | 0 |
 | MotherDuck | 62 | 0 | 0 |
+| Spark | 62 | 0 | 0 |
 
 ## Layer 3: wide-table queries
 

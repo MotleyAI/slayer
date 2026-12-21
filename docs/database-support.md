@@ -25,6 +25,7 @@ against the live service in CI when they are.
 | **Snowflake** | `tests/integration/test_integration_snowflake.py` (skips without `~/.snowflake/connections.toml`; profile name overridable via `$SLAYER_SNOWFLAKE_CONNECTION`) | `examples/snowflake/` (no Docker) |
 | **BigQuery** | `tests/integration/test_integration_bigquery.py` (live ingestion against a temp dataset in the billing project; skips without `GCP_PROJECT_ID` + ADC) plus `examples/bigquery/verify.py` driven by CI against `bigquery-public-data.thelook_ecommerce` (gated on `GCP_PROJECT_ID` / `GCP_SA_KEY_B64` repo secrets) | `examples/bigquery/` (no Docker — managed service) |
 | **MotherDuck** | `tests/integration/test_integration_motherduck.py` (DuckDB's suite over the Postgres endpoint, in a database of the run's own; skips without `SLAYER_MOTHERDUCK_TOKEN`, `SLAYER_MOTHERDUCK_REGION` and `SLAYER_MOTHERDUCK_DATABASE`) | — (managed service) |
+| **Spark** | `tests/integration/test_integration_spark.py` (`testcontainers`, a Thrift server of Spark 3.5 and of the newest Spark 4; nightly on `main`; see [Spark caveats](#spark-caveats)) | — |
 
 A filter whose predicate can hold on a null-extended related row (`customers.tier = 'gold'
 or orders.status = 'ok'`) renders its semi-join from a one-row derived table
@@ -54,12 +55,12 @@ On ClickHouse, an element filter on a list reached through a relationship, like 
 
 ## Tier 2 — code-covered
 
-Code-covered; Oracle also has a connection smoke test, and Spark runs the live suite every Tier-1 database runs (see [Spark caveats](#spark-caveats)).
+Code-covered; Oracle also has a connection smoke test.
 
-Redshift, Athena (its own type, generating Presto's SQL), Databricks, Spark, Oracle. Every one
+Redshift, Athena (its own type, generating Presto's SQL), Databricks (generating Spark's SQL), Oracle. Every one
 but Redshift connects from typed fields with an install extra; see [Datasources](configuration/datasources.md#tier-2-with-an-install-extra).
 
-Athena translates the portable library as Presto does; Spark translates the whole library, and Databricks generates Spark's SQL (tested by emission only) without `current_time()`; Redshift and Oracle translate only `LIKE` / `ILIKE`, `trim` / `ltrim` / `rtrim`, `replace`, `strpos` / `instr`, `greatest` and `least` (see [below](#portable-library-support)), and on Oracle an empty string is NULL, so these functions read `''` as NULL there.
+Athena translates the portable library as Presto does; Databricks generates Spark's SQL (tested by emission only) without `current_time()`; Redshift and Oracle translate only `LIKE` / `ILIKE`, `trim` / `ltrim` / `rtrim`, `replace`, `strpos` / `instr`, `greatest` and `least` (see [below](#portable-library-support)), and on Oracle an empty string is NULL, so these functions read `''` as NULL there.
 
 On Oracle, every name in the emitted SQL that Oracle cannot read unquoted, such as `_outer`, is quoted exactly as written, and a `SELECT` without a `FROM` reads `FROM (SELECT 1 AS "__slayer_one" FROM SYS.DUAL)`.
 
@@ -143,7 +144,7 @@ A [time of day](concepts/references.md#time-of-day) is the database's own micros
 
 On ClickHouse it needs server 25.6 or later: from 25.12 the query runs as written, on 25.6 to 25.11 SLayer sends `enable_time_time64_type = 1` with the statement (a `readonly = 1` user without that setting is refused), and an older or unknown server is refused before the query runs; computed values are `Time64(6)`.
 
-MariaDB behaves as MySQL; Redshift and Oracle keep the `TIME` cast for the literal and the cast, Athena behaves as Presto, and every other Tier-2 database but Spark refuses `current_time()` and the parts of a time of day (Databricks also refuses the literal and the cast).
+MariaDB behaves as MySQL; Redshift and Oracle keep the `TIME` cast for the literal and the cast, Athena behaves as Presto, and every other Tier-2 database refuses `current_time()` and the parts of a time of day (Databricks also refuses the literal and the cast).
 
 ## Exact decimals
 
