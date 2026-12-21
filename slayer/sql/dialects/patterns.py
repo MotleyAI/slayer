@@ -50,6 +50,8 @@ class RegexFlavour(BaseModel):
     replacement_ampersand: bool = False
     #: Whether a case-sensitive pattern clears ``i`` inline (``(?s-i)``), so a case-insensitive collation never decides.
     clears_case: bool = False
+    #: POSIX brackets: a backslash is literal there, so ``]`` goes first and ``-`` last instead of being escaped.
+    posix_brackets: bool = False
 
 
 POSTGRES = RegexFlavour(inline_flags=False)
@@ -59,6 +61,7 @@ ICU = RegexFlavour(end_anchor="\\z", group_ref="dollar")
 PCRE = RegexFlavour(end_anchor="\\z", clears_case=True)
 POSIX = RegexFlavour(inline_flags=False)
 PYTHON = RegexFlavour(inline_flags=False, end_anchor="\\Z")
+ORACLE = RegexFlavour(inline_flags=False, end_anchor="\\z", posix_brackets=True)
 
 
 class _Emitter:
@@ -96,6 +99,8 @@ class _Emitter:
 
     def bracket(self, negated: bool, ranges: List[List[Tuple[str, str]]]) -> str:
         flat = [r for group in ranges for r in group]
+        if self.flavour.posix_brackets:
+            return _posix_bracket(flat, negated=negated)
         return ("[^" if negated else "[") + _escaped_bracket(flat) + "]"
 
 
@@ -128,6 +133,37 @@ def _escaped_bracket(ranges: List[Tuple[str, str]]) -> str:
     def one(ch: str) -> str:
         return "\\" + ch if ch in _BRACKET_SPECIALS else ch
     return "".join(one(lo) if lo == hi else f"{one(lo)}-{one(hi)}" for lo, hi in ranges)
+
+
+_POSIX_SPECIALS = "]^-["
+
+
+def _posix_ranges(ranges: List[Tuple[str, str]]) -> List[Tuple[str, str]]:
+    """``ranges`` with each special range endpoint split off as a single character."""
+    out: List[Tuple[str, str]] = []
+    for lo, hi in ranges:
+        while lo < hi and lo in _POSIX_SPECIALS:
+            out.append((lo, lo))
+            lo = chr(ord(lo) + 1)
+        while lo < hi and hi in _POSIX_SPECIALS:
+            out.append((hi, hi))
+            hi = chr(ord(hi) - 1)
+        out.append((lo, hi))
+    return out
+
+
+def _posix_bracket(ranges: List[Tuple[str, str]], *, negated: bool) -> str:
+    """A bracket expression without escapes: ``]`` first, ``[`` then ``^`` then ``-`` last; a lone ``^`` outside."""
+    ranges = _posix_ranges(ranges)
+    singles = {lo for lo, hi in ranges if lo == hi}
+    rest = [r for r in ranges if not (r[0] == r[1] and r[0] in "]^-[")]
+    body = "".join(lo if lo == hi else f"{lo}-{hi}" for lo, hi in rest)
+    tail = "".join(c for c in "[^-" if c in singles)
+    if not negated and not body and "]" not in singles and tail == "^":
+        return "\\^"
+    if not body and "]" not in singles and tail.startswith("^"):
+        tail = tail[1:] + "^"
+    return ("[^" if negated else "[") + ("]" if "]" in singles else "") + body + tail + "]"
 
 
 def emit_regex(
@@ -201,6 +237,6 @@ def like_expression(pattern: Expression, *, brackets: bool = False) -> Expressio
 
 
 __all__ = [
-    "ICU", "JAVA", "PCRE", "POSIX", "POSTGRES", "PYTHON", "RE2", "RegexFlavour", "emit_regex", "emit_replacement",
+    "ICU", "JAVA", "ORACLE", "PCRE", "POSIX", "POSTGRES", "PYTHON", "RE2", "RegexFlavour", "emit_regex", "emit_replacement",
     "like_expression", "like_text",
 ]

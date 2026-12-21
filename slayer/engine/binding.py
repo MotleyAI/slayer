@@ -997,6 +997,9 @@ def _bind_cast(
     data_type, element_type = cast_slayer_type(parsed.type_text, dialect=dialect)
     field_type = scope_field_type(scope=scope, bundle=bundle)
     temporal_source = _time_cast_source(parsed, source=source, data_type=data_type, field_type=field_type)
+    if temporal_source is None and data_type in (DataType.DATE, DataType.DATETIME):
+        source_type = value_type(source, field_type=field_type)
+        temporal_source = source_type if source_type in _MOMENT_SOURCES else None
     if parsed.try_ and data_type in NUMERIC_DATATYPES and boolean_valued(source, field_type=field_type):
         source = CastKey(source=source, type_text="INT", data_type=DataType.INTEGER)  # a boolean reads as its 1 / 0
     return CastKey(
@@ -1007,6 +1010,8 @@ def _bind_cast(
     )
 
 
+#: The date and timestamp sources a cast to a date or timestamp records (``CastKey.temporal_source``).
+_MOMENT_SOURCES = frozenset({DataType.DATE, DataType.DATETIME, DataType.DATETIME_TZ})
 #: What converts to a time of day: text (or an untyped value), a timestamp, a time of day.
 _TIME_CAST_SOURCES = frozenset({DataType.STRING, DataType.DATETIME, DataType.DATETIME_TZ, DataType.TIME, DataType.OPAQUE})
 

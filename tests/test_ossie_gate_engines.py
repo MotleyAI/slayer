@@ -25,7 +25,7 @@ TOKEN = "t0ken1"
 def test_motherduck_is_a_tier1_server_engine() -> None:
     assert "motherduck" in gate.SERVER
     assert "motherduck" not in gate.IN_PROCESS
-    assert len(gate.TIER1) == 13
+    assert len(gate.TIER1) == 14
     assert gate.DISPLAY["motherduck"] == "MotherDuck"
 
 
@@ -37,7 +37,7 @@ def test_each_engine_maps_to_its_dialect() -> None:
 def test_duckdbs_dialect_counts_once() -> None:
     """Spec scenario: DuckDB's dialect compiles once."""
     assert gate.TIER1_DIALECTS == tuple(dict.fromkeys(gate.dialect_of(e) for e in gate.TIER1))
-    assert len(gate.TIER1_DIALECTS) == 12
+    assert len(gate.TIER1_DIALECTS) == 13
     assert gate.TIER1_DIALECTS.count("duckdb") == 1
     assert "motherduck" not in gate.TIER1_DIALECTS
 

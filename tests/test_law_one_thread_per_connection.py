@@ -200,6 +200,10 @@ def _config(ds_type: str, directory: Path) -> DatasourceConfig:
         return DatasourceConfig(
             name="d", type=ds_type, connection_string="bigquery://proj/dset", oauth_credentials_json=json.dumps(grant),
         )
+    if ds_type == "oracle":
+        return DatasourceConfig(
+            name="d", type=ds_type, host="pool.invalid", port=1234, service_name="d", username="u", password="p",
+        )
     if ds_type == "motherduck":
         return DatasourceConfig(name="d", type=ds_type, region="us-east-1", password="p", database="d")  # NOSONAR(S2068) — placeholder token
     if ds_type == "presto":

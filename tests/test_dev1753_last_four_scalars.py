@@ -122,6 +122,7 @@ _GREATEST_EXPECTED = {
     "presto": "GREATEST(a, b)",
     "snowflake": "GREATEST(a, b)",
     "bigquery": "GREATEST(a, b)",
+    "oracle": "GREATEST(a, b)",
     "spark": _CASE.format("GREATEST"),
 }
 _LEAST_EXPECTED = {
@@ -136,6 +137,7 @@ _LEAST_EXPECTED = {
     "presto": "LEAST(a, b)",
     "snowflake": "LEAST(a, b)",
     "bigquery": "LEAST(a, b)",
+    "oracle": "LEAST(a, b)",
     "spark": _CASE.format("LEAST"),
 }
 _TRUNC_EXPECTED = {
@@ -151,6 +153,7 @@ _TRUNC_EXPECTED = {
     "presto": "TRUNCATE(x)",
     "snowflake": "TRUNC(x)",
     "bigquery": "TRUNC(x)",
+    "oracle": "TRUNC(x)",
     # Spark's ``trunc`` takes a date.
     "spark": "CAST(x AS BIGINT)",
 }
@@ -182,7 +185,7 @@ class TestPerDialectEmission:
     @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     def test_mod_emits_percent_or_bigquery_func(self, dialect) -> None:
         out = _emit("mod", [exp.column("a"), exp.column("b")], dialect)
-        expected = "MOD(a, b)" if dialect == "bigquery" else "a % b"
+        expected = "MOD(a, b)" if dialect in ("bigquery", "oracle") else "a % b"
         assert out == expected
 
 
