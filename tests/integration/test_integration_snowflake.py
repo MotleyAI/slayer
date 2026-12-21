@@ -52,6 +52,7 @@ from tests._array_agg_fixtures import check_array_agg
 from tests._array_agg_fixtures import orders_dataset as array_agg_orders
 from tests._array_agg_fixtures import orders_statements as array_agg_statements
 from tests._cast_fixtures import check_author_casts, check_try_cast_targets
+from tests._non_null_ingestion import NonNullIngestionChecks, non_null_ddl
 from tests._dotted_schema import (
     ORDER_ROWS,
     TABLE_COMMENT,
@@ -1743,3 +1744,30 @@ def test_json_column_cells_are_the_servers_json_text(sf_datasource: DatasourceCo
         sf_datasource,
         "SELECT PARSE_JSON('{\"a\":1}') AS o, PARSE_JSON('null') AS jn, NULL::VARIANT AS sn",
     )
+
+
+# ---------------------------------------------------------------------------
+# Reflected nullability and enforced non-null key members (spec: models/fk-ingestion)
+# ---------------------------------------------------------------------------
+@pytest.fixture(scope="module")
+def non_null_ds(sf_transient_schema: str):
+    profile = _profile_or_skip()
+    conn = snowflake.connector.connect(connection_name=_CONNECTION_NAME)
+    cur = conn.cursor()
+    table = f"{sf_transient_schema}.nn_people"
+    try:
+        if profile.get("database"):
+            cur.execute(f"USE DATABASE {profile['database']}")
+        cur.execute(non_null_ddl(table, text="VARCHAR"))
+        yield DatasourceConfig(name="sf_test", type="snowflake", connection_name=_CONNECTION_NAME,
+                               schema_name=sf_transient_schema)
+    finally:
+        try:
+            cur.execute(f"DROP TABLE IF EXISTS {table}")
+        finally:
+            cur.close()
+            conn.close()
+
+
+class TestSnowflakeNonNullIngestion(NonNullIngestionChecks):
+    pass

@@ -35,6 +35,7 @@ from tests.integration._presto_family_suite import (  # ALLOW(import-not-top): i
     DistinctAndPercentilesChecks,
     Family,
     FamilyDottedSchemaChecks,
+    FamilyNonNullIngestionChecks,
     FederationChecks,
     IngestionChecks,
     InvariantsChecks,
@@ -68,6 +69,7 @@ from tests.integration._presto_family_suite import (  # ALLOW(import-not-top): i
     dev2120_storage,
     dev2458_storage,
     dotted_ds,
+    non_null_ds,
     epoch_env,
     esc_storage,
     federation_env,
@@ -239,6 +241,10 @@ class TestTrinoResultCells(ResultCellsChecks):
 
 
 class TestTrinoDottedSchema(FamilyDottedSchemaChecks):
+    pass
+
+
+class TestTrinoNonNullIngestion(FamilyNonNullIngestionChecks):
     pass
 
 

@@ -68,6 +68,7 @@ from tests._dev2243_fixtures import metric as dev2243_metric
 from tests._dev2243_fixtures import store_document
 from tests._dataset_access_fixtures import mcp_text
 from tests._engine_helpers import owned_query_engine
+from tests._non_null_ingestion import NonNullIngestionChecks, NonNullSeed
 from tests._reserved_alias_probe import (
     BIGQUERY_KEYWORDS,
     keyword_universe,
@@ -905,3 +906,20 @@ def test_json_column_cells_are_the_servers_json_text(bq_dataset) -> None:
         _ds_config(dataset_id),
         "SELECT JSON '{\"a\":1}' AS o, JSON 'null' AS jn, CAST(NULL AS JSON) AS sn",
     )
+
+
+# ---------------------------------------------------------------------------
+# Reflected nullability (spec: models/fk-ingestion; BigQuery holds no unique key, so nothing is recorded)
+# ---------------------------------------------------------------------------
+@pytest.fixture(scope="module")
+def non_null_ds(bq_dataset) -> DatasourceConfig:
+    client, dataset_id = bq_dataset
+    client.create_table(bigquery.Table(f"{_PROJECT}.{dataset_id}.nn_people", schema=[
+        bigquery.SchemaField("id", "INTEGER"), bigquery.SchemaField("email", "STRING", mode="REQUIRED"),
+        bigquery.SchemaField("phone", "STRING")]))
+    return _ds_config(dataset_id, name="bq_non_null").model_copy(update={"schema_name": dataset_id})
+
+
+@pytest.mark.integration
+class TestBigQueryNonNullIngestion(NonNullIngestionChecks):
+    seed = NonNullSeed(keys=False)

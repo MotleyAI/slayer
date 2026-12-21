@@ -11,6 +11,7 @@ from tests._duckdb_family_shared import (
     LogicalTypeChecks, PercentileChecks, RepeatedOrderChecks, ReservedAliasChecks, SqlModeRetypeChecks,
     TimeSpineChecks, TimeZoneChecks, WindowChecks, WindowFrameChecks,
 )
+from tests._non_null_ingestion import NonNullFamilyChecks
 from tests._duckdb_family_suite import (
     CrossJoinFirstLastChecks, DerivedChainChecks, DerivedSharedGrainChecks, GreatestLeastNullChecks,
     IngestCommentChecks, IngestionChecks, MedianPercentileChecks, QueryChecks, SchemaDriftChecks,
@@ -25,7 +26,7 @@ CHECKS: tuple[type, ...] = (
     TimeZoneChecks, LogicalTypeChecks, BooleanAggregationChecks, GrammarChecks, PercentileChecks, LibraryChecks,
     ListChecks, ArrayAggChecks, SqlModeRetypeChecks, WindowChecks, WindowFrameChecks, TimeSpineChecks,
     ConsecutivePeriodChecks, RepeatedOrderChecks, DottedSchemaFamilyChecks, ExactDecimalChecks, ReservedAliasChecks,
-    JsonCellChecks,
+    JsonCellChecks, NonNullFamilyChecks,
 )
 
 
