@@ -58,10 +58,15 @@ async def test_an_orderless_framed_aggregate_runs_over_the_whole_partition() -> 
     if not keys:
         assert spec is None, window.sql(dialect="oracle")
         return
-    # A constant order makes every row a peer: only a RANGE frame from the partition's start then spans it all.
+    # A constant order makes every row a peer: only a RANGE frame from the partition's start through the peers
+    # (or the partition's end), excluding nothing, then spans it all.
     assert all(not list(k.find_all(exp.Column)) for k in keys), window.sql(dialect="oracle")
-    assert spec is None or (spec.args.get("kind") == "RANGE" and spec.args.get("start") == "UNBOUNDED"), (
-        window.sql(dialect="oracle"))
+    assert spec is None or (
+        spec.args.get("kind") == "RANGE"
+        and (spec.args.get("start"), spec.args.get("start_side")) == ("UNBOUNDED", "PRECEDING")
+        and (spec.args.get("end"), spec.args.get("end_side")) in ((None, None), ("CURRENT ROW", None), ("UNBOUNDED", "FOLLOWING"))
+        and not spec.args.get("exclude")
+    ), window.sql(dialect="oracle")
 
 
 @pytest.mark.parametrize("expression", [
