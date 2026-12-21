@@ -18,7 +18,7 @@
 ## 4. Conversion (`slayer/lang`)
 
 - [x] 4.1 Binding: nested aggregates, `AGG` and bare measures inside aggregates read natively under `slayer` and as `ossie` refusals (`bind.py`); verify the `lang/measures` and `lang/conformance` tests.
-- [ ] 4.2 `PER` → `partition_by=plus(…)` on each aggregate of its expression, measure definitions expanded, explicit grains kept; `WITH FILL` → `fill(…)` (subquery → stage); `EXCLUDING` → `except(…)`; verify the `lang/extensions` tests.
+- [x] 4.2 `PER` → `partition_by=plus(…)` on each aggregate of its expression, measure definitions expanded, explicit grains kept; `WITH FILL` → `fill(…)` (subquery → stage); `EXCLUDING` → `except(…)`; verify the `lang/extensions` tests.
 - [x] 4.3 `QUALIFY` → native filters; the final-groups stage when a window over aggregates or `QUALIFY` meets `HAVING` or several grouping sets; verify the `lang/query-results` and `QUALIFY` tests.
 - [x] 4.4 `UNNEST` → the native `unnest` join operand, in joins and as a subquery's `FROM`; verify the `lang/relations` tests.
 
