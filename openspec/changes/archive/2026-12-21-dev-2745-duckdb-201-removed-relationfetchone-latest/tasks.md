@@ -24,5 +24,5 @@
   and the DuckDB-touching files `la-affected-tests` prints all pass.
 - [x] 4.2 Same files with `duckdb==2.0.1` overlaid in the Poetry venv (`poetry run pip install duckdb==2.0.1`), then
   restore with `poetry install -E all` and confirm `duckdb.__version__ == "1.5.2"`.
-- [ ] 4.3 CI: the regular unit tier passes with the guard on 1.5.2 (any further relation read it surfaces is fixed the
+- [x] 4.3 CI: the regular unit tier passes with the guard on 1.5.2 (any further relation read it surfaces is fixed the
   same way); latest-deps dispatched on the PR branch (`workflow_dispatch`) passes on DuckDB 2.0.1.
