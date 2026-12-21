@@ -277,6 +277,8 @@ TYPES: dict[str, dict[Kind, str]] = {
                   "TIMESTAMP": "TIMESTAMP_NTZ", "DECIMAL": "NUMBER(18,4)"},
     "bigquery": {"INT": "INT64", "DOUBLE": "FLOAT64", "TEXT": "STRING", "BOOLEAN": "BOOL", "DATE": "DATE",
                  "TIMESTAMP": "DATETIME", "DECIMAL": "NUMERIC(18,4)"},
+    "redshift": {"INT": "INTEGER", "DOUBLE": "DOUBLE PRECISION", "TEXT": "VARCHAR(65535)", "BOOLEAN": "BOOLEAN",
+                 "DATE": "DATE", "TIMESTAMP": "TIMESTAMP", "DECIMAL": "NUMERIC(18,4)"},
     # Before 23ai a boolean is NUMBER(1): see ``column_type``.
     "oracle": {"INT": "NUMBER(19)", "DOUBLE": "BINARY_DOUBLE", "TEXT": "VARCHAR2(4000)", "BOOLEAN": "BOOLEAN",
                "DATE": "DATE", "TIMESTAMP": "TIMESTAMP", "DECIMAL": "NUMBER(18,4)"},
@@ -290,7 +292,7 @@ ORACLE_SCHEMA_PASSWORD = "Gate_schema_pw1"  # NOSONAR(S2068) — testcontainer c
 #: Rows per Oracle ``INSERT ALL`` statement.
 _ORACLE_INSERT_ROWS = 100
 _PLAIN = re.compile(r"^[a-z_][a-z0-9_]*$")
-_BACKSLASH_ESCAPES = frozenset({"mysql", "mariadb", "clickhouse", "snowflake", "bigquery", "spark"})
+_BACKSLASH_ESCAPES = frozenset({"mysql", "mariadb", "clickhouse", "snowflake", "bigquery", "redshift", "spark"})
 #: Engines writing a quote as ``\'``: Spark 3.5 and 4.0 read ``'a''b'`` as ``ab``.
 _BACKSLASH_QUOTES = frozenset({"bigquery", "spark"})
 #: Engines reading a temporal column's ISO text without a typed literal.

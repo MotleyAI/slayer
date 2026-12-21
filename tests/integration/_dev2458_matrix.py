@@ -64,6 +64,7 @@ _TYPES: dict[str, tuple[str, str, str, str]] = {
     "presto": ("INTEGER", "VARCHAR", "DECIMAL(10,2)", "DATE"),
     "bigquery": ("INT64", "STRING", "NUMERIC", "DATE"),
     "snowflake": ("NUMBER(38,0)", "VARCHAR", "NUMBER(10,2)", "DATE"),
+    "redshift": ("INTEGER", "VARCHAR(16)", "DECIMAL(10,2)", "DATE"),
     "clickhouse": ("Nullable(Int32)", "Nullable(String)", "Nullable(Decimal(10,2))", "Nullable(Date)"),
     "oracle": ("NUMBER(10)", "VARCHAR2(16)", "NUMBER(10,2)", "DATE"),
     "duckdb": ("INTEGER", "VARCHAR", "DECIMAL(10,2)", "DATE"),

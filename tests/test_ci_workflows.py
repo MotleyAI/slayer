@@ -36,6 +36,7 @@ EXPECTED_PR_WORKFLOWS = {
     "examples.yml",
     "integration-clickhouse.yml",
     "integration-mysql.yml",
+    "integration-redshift.yml",
     "integration-snowflake.yml",
     "integration-sqlserver.yml",
     "integration-trino.yml",
@@ -57,6 +58,7 @@ BILLED_GATES = {
     ("integration-snowflake.yml", "snowflake-gate"),
     ("integration-athena.yml", "athena-gate"),
     ("integration-databricks.yml", "databricks-gate"),
+    ("integration-redshift.yml", "redshift-gate"),
 }
 HEAD_REPO_GUARD = "github.event.pull_request.head.repo.full_name == github.repository"
 STATUS_FUNCTIONS = ("always()", "cancelled()", "failure()", "success()")
@@ -607,7 +609,7 @@ def all_record_jobs() -> list[tuple[str, str, dict[str, Any]]]:
 def test_the_record_jobs_are_found() -> None:
     assert {name for name, _, _ in all_record_jobs()} == {
         "ci.yml", "nightly.yml", *DB_WORKFLOWS, "examples.yml", "graphql-core.yml", "latest-deps.yml",
-        "integration-snowflake.yml",
+        "integration-snowflake.yml", "integration-redshift.yml",
     }
 
 
@@ -865,6 +867,55 @@ def test_snowflake_runs_nightly_in_the_ossie_nightly_slot_and_on_demand() -> Non
     assert hour.isdigit(), ossie_crons[0]
     assert rest == ["*", "*", "*"], ossie_crons[0]
     assert "workflow_dispatch" in on
+
+
+# --- Redshift ------------------------------------------------------------------------------------------------------
+
+REDSHIFT = "integration-redshift.yml"
+REDSHIFT_SECRETS = {f"SLAYER_REDSHIFT_{k}": f"${{{{ secrets.REDSHIFT_{k} }}}}" for k in ("HOST", "USER", "PASSWORD")}
+REDSHIFT_SKIP = "steps.gate.outputs.skip != 'true'"
+
+
+def test_redshift_runs_on_main_and_pull_requests_for_its_paths() -> None:
+    on = triggers(load(REDSHIFT))
+    assert on["push"]["branches"] == ["main"]
+    assert on["pull_request"]["branches"] == ["**"]
+    assert {"slayer/sql/dialects/redshift.py", "tests/integration/test_integration_redshift.py",
+            f".github/workflows/{REDSHIFT}"} <= set(on["pull_request"]["paths"])
+    assert on["push"]["paths"] == on["pull_request"]["paths"]
+
+
+def test_redshift_runs_nightly_in_the_ossie_nightly_slot_and_on_demand() -> None:
+    on = triggers(load(REDSHIFT))
+    ossie_crons = [entry["cron"] for entry in triggers(load("ossie-compliance.yml"))["schedule"]]
+    assert [entry["cron"] for entry in on["schedule"]] == [ossie_crons[0]]
+    assert "workflow_dispatch" in on
+
+
+def test_redshift_is_gated_as_a_billed_workflow() -> None:
+    jobs = load(REDSHIFT)["jobs"]
+    assert jobs["redshift-gate"]["with"] == {"workflow": REDSHIFT, "jobs": "redshift-integration"}
+    suite = jobs["redshift-integration"]
+    assert "redshift-gate" in needs(suite)
+    condition = bare(str(suite["if"]))
+    assert "needs.redshift-gate.outputs.run == 'true'" in condition
+    assert HEAD_REPO_GUARD in condition
+
+
+def test_redshift_skips_without_its_secrets_and_requires_them_when_present() -> None:
+    steps = load(REDSHIFT)["jobs"]["redshift-integration"]["steps"]
+    [gate] = [step for step in steps if step.get("id") == "gate"]
+    assert gate["env"] == REDSHIFT_SECRETS
+    assert "skip=true" in gate["run"]
+    assert "skip=false" in gate["run"]
+    [install] = [step for step in steps if step.get("uses") == POETRY_ENV]
+    assert install["if"] == REDSHIFT_SKIP
+    assert install["with"]["install-args"] == "-E redshift"
+    [suite] = [step for step in steps if "pytest" in step.get("run", "")]
+    assert suite["if"] == REDSHIFT_SKIP
+    assert suite["env"] == {**REDSHIFT_SECRETS, "SLAYER_REDSHIFT_REQUIRED": "1"}
+    assert "tests/integration/test_integration_redshift.py" in suite["run"]
+    assert "-m integration" in suite["run"]
 
 
 # --- MotherDuck --------------------------------------------------------------------------------------------------
@@ -1225,6 +1276,7 @@ def test_lint_and_type_check_record_their_own_pass(job_id: str) -> None:
 BILLED_KEYED = [
     ("ci.yml", "bigquery-example", "bigquery-gate", "bigquery-example"),
     ("integration-snowflake.yml", "snowflake-integration", "snowflake-gate", "integration-snowflake.yml"),
+    ("integration-redshift.yml", "redshift-integration", "redshift-gate", "integration-redshift.yml"),
 ]
 
 
@@ -1494,7 +1546,7 @@ def test_the_law_finds_the_jobs_a_passed_tree_still_runs() -> None:
 OUTSIDE_INPUT_JOBS = [
     ("examples.yml", "verify-example"), ("graphql-core.yml", "graphql-core"), ("latest-deps.yml", "unit-test-latest-deps"),
     ("ci.yml", "bigquery-example"), ("integration-snowflake.yml", "snowflake-integration"),
-    ("nightly.yml", "sqlglot-latest"),
+    ("integration-redshift.yml", "redshift-integration"), ("nightly.yml", "sqlglot-latest"),
 ]
 
 

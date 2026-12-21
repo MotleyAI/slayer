@@ -177,7 +177,7 @@ The engine clock SHALL be read once per execution as an instant; a naive reading
 
 ### Requirement: DST resolves by the Postgres rule
 
-Converting a naive value from a zone SHALL read a wall-clock time skipped by a forward transition with the offset before the transition, and a wall-clock time repeated by a backward transition as its later occurrence. This SHALL hold on SQLite, DuckDB, Postgres and Oracle; on BigQuery, Snowflake, SQL Server, Trino and Presto the engine's own rule applies.
+Converting a naive value from a zone SHALL read a wall-clock time skipped by a forward transition with the offset before the transition, and a wall-clock time repeated by a backward transition as its later occurrence. This SHALL hold on SQLite, DuckDB, Postgres, Oracle and Redshift; on BigQuery, Snowflake, SQL Server, Trino and Presto the engine's own rule applies.
 
 #### Scenario: A skipped time
 - **WHEN** a `DateTime` field with `time_zone: America/New_York` holds 2025-03-09 02:30 and a query with `time_zone: UTC` lists it

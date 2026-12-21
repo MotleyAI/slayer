@@ -235,7 +235,7 @@ class TestInputForms:
         with pytest.raises(SlayerError):
             await emit_lib(JSON_VALUE_Q, dialect="postgres", datasets=models)
 
-    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
+    @pytest.mark.parametrize("dialect", [d for d in TIER1_DIALECTS if d != "redshift"])  # JSON text refused there
     async def test_returning_types_emit(self, dialect: str) -> None:
         for target in ("INT", "DOUBLE", "BOOLEAN", "DATE", "TIMESTAMP", "TEXT"):
             await emit_lib(lib_query(f"json_value(lib.payload, '$.a' RETURNING {target})"), dialect=dialect)

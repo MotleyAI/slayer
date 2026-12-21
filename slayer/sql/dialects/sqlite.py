@@ -676,26 +676,26 @@ def _compiled(pattern: str, flags: str) -> "re.Pattern[str]":
     return re.compile(pattern, re.DOTALL | (re.IGNORECASE if "i" in flags else 0))
 
 
-def _regexp_like(value, pattern, flags):
+def python_regexp_like(value, pattern, flags):
     if value is None or pattern is None:
         return None
     return int(_compiled(pattern, flags or "").search(str(value)) is not None)
 
 
-def _regexp_count(value, pattern, flags):
+def python_regexp_count(value, pattern, flags):
     if value is None or pattern is None:
         return None
     return sum(1 for _ in _compiled(pattern, flags or "").finditer(str(value)))
 
 
-def _regexp_extract(value, pattern, group):
+def python_regexp_extract(value, pattern, group):
     if value is None or pattern is None or group is None:
         return None
     match = _compiled(pattern, "").search(str(value))
     return None if match is None else match.group(int(group)) or ""
 
 
-def _regexp_replace(value, pattern, replacement, flags):
+def python_regexp_replace(value, pattern, replacement, flags):
     """``replacement`` is portable text: ``\\1``-``\\9`` insert a group, ``\\\\`` a backslash."""
     if value is None or pattern is None or replacement is None:
         return None
@@ -762,10 +762,10 @@ _TEXT_UDFS: dict = {
     "slayer_concat_ws": (-1, lambda sep, *args: None if sep is None else str(sep).join(
         str(a) for a in args if a is not None)),
     "slayer_like_glob": (1, like_to_glob),
-    "slayer_regexp_like": (3, _regexp_like),
-    "slayer_regexp_extract": (3, _regexp_extract),
-    "slayer_regexp_replace": (4, _regexp_replace),
-    "slayer_regexp_count": (3, _regexp_count),
+    "slayer_regexp_like": (3, python_regexp_like),
+    "slayer_regexp_extract": (3, python_regexp_extract),
+    "slayer_regexp_replace": (4, python_regexp_replace),
+    "slayer_regexp_count": (3, python_regexp_count),
     # SQLAlchemy's pysqlite registers ``floor`` as ``math.floor``, which fails on NULL.
     "floor": (1, _nulls(lambda x: float(math.floor(x)) if isinstance(x, float) else math.floor(x))),
     "slayer_fmod": (2, _fmod),

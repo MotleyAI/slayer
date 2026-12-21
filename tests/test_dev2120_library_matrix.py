@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import functools
+import re
 from collections.abc import Awaitable, Callable, Iterable
 from typing import TypeVar
 
@@ -142,8 +143,13 @@ async def test_executes(engine, case: Case) -> None:
     await run_case(engine, case)
 
 
+#: Spellings that read a function without naming it.
+_READS = {"json_value": r"\bjson_value\s*\(|->|\bjsonb?_extract\w*\s*\("}
+
+
 async def _emits(case: Case, *, dialect: str) -> None:
-    refused = REFUSED_FUNCTIONS.get(dialect, frozenset()) & set(case.covers)
+    refused = {f for f in REFUSED_FUNCTIONS.get(dialect, frozenset())
+               if f in case.covers or re.search(_READS.get(f, rf"\b{f}\s*\("), case.expr or "")}
     query = case.query()
     if not refused:
         await emit_lib(query, dialect=dialect)

@@ -92,12 +92,13 @@ class TestPatternLanguage:
 
 
 class TestEmission:
-    @pytest.mark.parametrize("dialect", [d for d in TIER1_DIALECTS if d not in ("sqlite", "clickhouse", "bigquery")])
+    @pytest.mark.parametrize("dialect", [d for d in TIER1_DIALECTS
+                                         if d not in ("sqlite", "clickhouse", "bigquery", "redshift")])
     async def test_escape_clause(self, dialect: str) -> None:
         sql = await emit_lib(lib_query(filters=["lib.code LIKE 'a%'"]), dialect=dialect)
         assert "ESCAPE" in sql.upper(), sql
 
-    @pytest.mark.parametrize("dialect", ["clickhouse", "bigquery"])
+    @pytest.mark.parametrize("dialect", ["clickhouse", "bigquery", "redshift"])
     async def test_native_backslash_escaping(self, dialect: str) -> None:
         sql = await emit_lib(lib_query(filters=["lib.code LIKE 'a%'"]), dialect=dialect)
         assert "ESCAPE" not in sql.upper(), sql

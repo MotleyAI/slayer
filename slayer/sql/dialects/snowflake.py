@@ -362,6 +362,7 @@ class SnowflakeDialect(SqlDialect):
     array_agg_drops_nulls: ClassVar[bool] = True
     system_schemas: ClassVar[frozenset[str]] = frozenset({"INFORMATION_SCHEMA"})
     native_lists: ClassVar[bool] = True
+    untyped_list_types: ClassVar[frozenset[str]] = frozenset({"ARRAY"})
     library_functions: ClassVar[frozenset[str]] = PORTABLE_LIBRARY
     time_of_day_parts: ClassVar[bool] = True
     # A bare ``TIME`` is ``TIME(9)`` here.

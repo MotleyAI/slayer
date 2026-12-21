@@ -28,6 +28,7 @@ def corpus_root() -> Path:
 
 IN_PROCESS = ("sqlite", "duckdb")
 SERVER = ("postgres", "mysql", "mariadb", "clickhouse", "tsql", "trino", "presto", "snowflake", "bigquery", "motherduck",
+          "redshift",
           "oracle", "spark")
 TIER1 = (*IN_PROCESS, *SERVER)
 #: Engines whose SQL dialect is another engine's; every other engine is its own dialect.
@@ -45,6 +46,7 @@ TIER1_DIALECTS = tuple(dict.fromkeys(dialect_of(e) for e in TIER1))
 DISPLAY = {"sqlite": "SQLite", "duckdb": "DuckDB", "postgres": "PostgreSQL", "mysql": "MySQL",
            "mariadb": "MariaDB", "clickhouse": "ClickHouse", "tsql": "SQL Server", "trino": "Trino",
            "presto": "Presto", "snowflake": "Snowflake", "bigquery": "BigQuery", "motherduck": "MotherDuck",
+           "redshift": "Redshift",
            "oracle": "Oracle", "spark": "Spark"}
 #: The Oracle release a run starts: ``18``, ``21`` or ``23``; 23ai when unset.
 ORACLE_RELEASE_ENV = "SLAYER_GATE_ORACLE_RELEASE"
