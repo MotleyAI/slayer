@@ -1,35 +1,73 @@
-# From dbt MetricFlow to SLayer
+# Move a dbt project to SLayer
 
-SLayer can ingest a dbt [MetricFlow](https://docs.getdbt.com/docs/build/about-metricflow) semantic layer — its `semantic_models` and `metrics` — and turn it into queryable SLayer datasets. This worked example runs the real [dbt-labs ACME Insurance benchmark](https://github.com/dbt-labs/semantic-layer-llm-benchmarking) through the converter end-to-end and answers two of its questions, checking each answer against the benchmark's gold SQL.
+In this tutorial, you turn a real dbt [MetricFlow](https://docs.getdbt.com/docs/build/about-metricflow) project into
+SLayer datasets, then answer two of its questions. At the end, both answers match the project's own reference SQL.
 
-The companion notebook ([`dbt_metricflow_nb.ipynb`](dbt_metricflow_nb.ipynb)) is self-contained — everything it generates lands in a gitignored `.cache/` directory next to it:
+The project is the [ACME Insurance benchmark](https://github.com/dbt-labs/semantic-layer-llm-benchmarking) from
+dbt Labs. The [notebook](https://github.com/MotleyAI/slayer/blob/main/docs/examples/11_dbt_metricflow/dbt_metricflow_nb.ipynb) runs every step in Python. Its first run needs network access to
+fetch a few MB.
 
-1. **Clone** the dbt project at a pinned commit (a shallow `git` fetch of a few MB; reused on later runs).
-2. **Load** its CSV data into a local DuckDB file.
-3. **Convert** the dbt MetricFlow definitions into SLayer datasets with [`DbtToSlayerConverter`](../../dbt/dbt_import.md).
-4. **Query** the converted datasets with hand-written SLayer queries — and verify against gold SQL.
+## 1. Get the data
 
-## What the conversion produces
+The notebook fetches the dbt project at a fixed commit and loads its CSV files into a local DuckDB file. Everything
+lands in a `.cache/` folder next to the notebook.
 
-Each dbt **semantic model** becomes a SLayer dataset; each dbt **metric** folds into a `DatasetMetric` expression on its source dataset. The second query showcases the metric types this conversion handles:
+You should see:
 
-- `loss_payment_amount` and `loss_reserve_amount` are **simple metrics with a filter** (`has_loss_payment = 1` / `has_loss_reserve = 1`). The converter pushes the filter down so each becomes a filtered aggregate.
-- `total_loss_amount` is a **derived metric** — `loss_payment_amount + loss_reserve_amount` — expressed as an expression over the two filtered metrics.
+```text
+Cloned dbt project @ e4bdee5baeaa and loaded ACME CSVs into DuckDB.
+```
 
-## The two queries
+## 2. Convert the dbt definitions
 
-| Question | SLayer query | Verified against |
-|----------|--------------|------------------|
-| How many claims do we have? | `{"population": "claim", "metrics": ["count(claim.*)"]}` | `SELECT COUNT(*) FROM claim` |
-| Total loss by claim number | `claim_amount.total_loss_amount` grouped by `claim.company_claim_number` | the benchmark's multi-join gold SQL |
+The notebook converts the project's `semantic_models` and `metrics`. Each semantic model becomes a dataset, and each
+metric becomes a metric on its dataset.
 
-The claim-number grouping reaches across a relationship that the converter inferred from the dbt entities — no manual SQL join is written. Both answers match the gold SQL exactly.
+```text
+Converted 28 SLayer datasets (0 metrics could not be converted).
+```
 
-## Gold checks run up front
+## 3. Count the claims
 
-SLayer opens the DuckDB file through a read-write engine, and DuckDB will not let a second raw connection share the file under a different configuration. The notebook therefore runs every gold SQL query **before** any SLayer query touches the file, caches the expected numbers, and compares afterwards.
+!!! note "Illustrative schema"
+    The `claim` dataset comes from the ACME project in step 2, not from the demo.
 
-## Further reading
+```json
+{"population": "claim", "metrics": ["count(claim.*)"]}
+```
 
-- [Importing dbt Semantic Layer definitions](../../dbt/dbt_import.md) — the full conversion reference, including what is converted exactly and what fails cleanly.
-- [SLayer vs dbt](../../dbt/slayer_vs_dbt.md) — how the two semantic layers compare.
+| claim._count |
+|--------------|
+| 2 |
+
+The reference SQL, `SELECT COUNT(*) FROM claim`, also returns 2.
+
+## 4. Total loss by claim number
+
+`total_loss_amount` adds two dbt metrics, and each of them has its own filter. The claim number lives on another
+dataset, and the relationship from dbt's entities reaches it.
+
+!!! note "Illustrative schema"
+    The `claim_amount` dataset comes from the ACME project in step 2, not from the demo.
+
+```json
+{
+  "population": "claim_amount",
+  "metrics": [{"metric": "claim_amount.total_loss_amount", "alias": "LossAmount"}],
+  "dimensions": ["claim_amount.claim.company_claim_number"],
+  "order": [{"field": "claim_amount.claim.company_claim_number"}]
+}
+```
+
+| claim_amount.claim.company_claim_number | LossAmount |
+|-----------------------------------------|------------|
+| 12312701 | 2200.0 |
+| 12312702 | 4400.0 |
+
+The benchmark's reference SQL needs four joins to get the same two rows.
+
+## Next
+
+- [Import from dbt](../../dbt/dbt_import.md): what each dbt part becomes, and `slayer import-dbt` for your own
+  project.
+- [SLayer vs dbt](../../dbt/slayer_vs_dbt.md): how the two compare.

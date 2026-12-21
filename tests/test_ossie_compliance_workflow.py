@@ -3,19 +3,24 @@ workflow's shape."""
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
 import sys
+from itertools import product
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-from tests._ossie_gate import CORPUS_ENV, SERVER, corpus_root
+from tests._ossie_gate import CORPUS_ENV, ENGINES_ENV, SERVER, corpus_root
+from tests.integration._spark_container import IMAGE_ENV, IMAGES
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = ROOT / ".github" / "workflows" / "ossie-compliance.yml"
+ENGINE_SETUP = ROOT / ".github" / "actions" / "engine-setup" / "action.yml"
+ORACLE_RELEASE_ENV = "SLAYER_GATE_ORACLE_RELEASE"
 #: The gate's in-process suites, which the nightly in-process job names.
 GATE_SUITES = frozenset({
     "tests/test_ossie_gate.py", "tests/test_ossie_gate_compile.py", "tests/test_dev2394_validity.py",
@@ -77,9 +82,39 @@ def test_every_run_requires_the_in_process_job() -> None:
     assert '[[ "$SERVER" == "success" ]]' in script
 
 
+def _gate_step() -> dict[str, Any]:
+    [gate] = [step for step in _workflow()["jobs"]["server"]["steps"] if "pytest" in step.get("run", "")]
+    return gate
+
+
 def test_the_server_matrix_is_every_server_engine() -> None:
-    assert _workflow()["jobs"]["server"]["strategy"]["matrix"]["engine"] == list(SERVER)
+    assert list(dict.fromkeys(combo["engine"] for combo in _server_combos())) == list(SERVER)
     assert "motherduck" in SERVER
+    once = [e for e in SERVER if e not in ("oracle", "spark")]
+    assert [combo["engine"] for combo in _server_combos() if combo["engine"] in once] == once
+
+
+def test_spark_runs_one_job_per_version() -> None:
+    """Spec scenario: Spark runs on both versions."""
+    spark = [job for job in _server_combos() if job["engine"] == "spark"]
+    assert len(spark) == len(IMAGES) == 2
+    [key] = {k for job in spark for k in job} - {"engine"}
+    assert [job[key] for job in spark] == list(IMAGES)
+    assert str(_gate_step()["env"][IMAGE_ENV]).replace(" ", "") == "${{matrix.%s}}" % key
+    assert _workflow()["jobs"]["server"]["strategy"]["fail-fast"] is False
+
+
+def test_a_spark_job_fails_rather_than_skips() -> None:
+    """Spec scenario: A Spark version that cannot start fails the run."""
+    assert str(_gate_step()["env"][ENGINES_ENV]).replace(" ", "") == "${{matrix.engine}}"
+    steps = yaml.safe_load(ENGINE_SETUP.read_text(encoding="utf-8"))["runs"]["steps"]
+    checks = [step for step in steps if "spark" in str(step.get("if", "")) and "import" in step.get("run", "")]
+    assert checks, "engine-setup has no import check for spark"
+    script = " ".join(step["run"] for step in checks)
+    assert "testcontainers.core" in script
+    assert "impala.dbapi" in script
+    setup = yaml.safe_load(ENGINE_SETUP.read_text(encoding="utf-8"))
+    assert "spark" in setup["inputs"]["engine"]["description"]
 
 
 def test_the_motherduck_job_gets_its_secret_and_settings() -> None:
@@ -95,6 +130,55 @@ def test_the_motherduck_job_gets_its_secret_and_settings() -> None:
 
 def test_the_server_job_runs_the_gate_module() -> None:
     assert re.findall(r"tests/\S+\.py", _run("server")) == ["tests/integration/test_integration_ossie_gate.py"]
+
+
+def _server_combos() -> list[dict[str, Any]]:
+    """The server job's matrix combinations, ``include`` applied as GitHub applies it."""
+    matrix = _workflow()["jobs"]["server"]["strategy"]["matrix"]
+    axes = {k: v for k, v in matrix.items() if k not in ("include", "exclude")}
+    original = [dict(zip(axes, values)) for values in product(*axes.values())]
+    added: list[dict[str, Any]] = []
+    for extra in matrix.get("include", []):
+        # Only the original combinations take an entry; one matching none is a combination of its own.
+        hits = [c for c in original if all(c[k] == v for k, v in extra.items() if k in axes)]
+        for combo in hits:
+            combo.update(extra)
+        if not hits:
+            added.append(dict(extra))
+    return original + added
+
+
+def _gate_env(combo: dict[str, Any]) -> dict[str, str]:
+    """The gate step's environment rendered for ``combo``; an empty value is unset."""
+    [step] = [s for s in _workflow()["jobs"]["server"]["steps"] if "pytest" in s.get("run", "")]
+    rendered = {k: re.sub(r"\$\{\{\s*matrix\.([\w-]+)\s*\}\}", lambda m: str(combo.get(m.group(1), "")), str(v))
+                for k, v in step.get("env", {}).items()}
+    return {k: v for k, v in rendered.items() if v}
+
+
+def test_the_server_matrix_runs_every_tier1_server_engine() -> None:
+    assert {combo["engine"] for combo in _server_combos()} == set(SERVER)
+
+
+def test_oracle_runs_once_per_release() -> None:
+    oracle = [combo for combo in _server_combos() if combo["engine"] == "oracle"]
+    assert sorted(_gate_env(combo).get(ORACLE_RELEASE_ENV, "") for combo in oracle) == ["18", "21", "23"]
+    assert all(_gate_env(combo)["SLAYER_GATE_ENGINES"] == "oracle" for combo in oracle)
+
+
+def test_no_other_engine_selects_an_oracle_release() -> None:
+    others = [combo for combo in _server_combos() if combo["engine"] != "oracle"]
+    assert {combo["engine"] for combo in others} == set(SERVER) - {"oracle"}
+    assert not [combo for combo in others if ORACLE_RELEASE_ENV in _gate_env(combo)]
+
+
+def test_engine_setup_verifies_the_oracle_extra() -> None:
+    action = yaml.safe_load(ENGINE_SETUP.read_text(encoding="utf-8"))
+    [step] = [s for s in action["runs"]["steps"] if s.get("name") == "Verify the testcontainers extra is importable"]
+    engines = re.search(r"fromJSON\('(\[.*?\])'\)", step["if"])
+    assert engines is not None
+    assert "oracle" in json.loads(engines.group(1))
+    assert "oracle" in action["inputs"]["engine"]["description"]
 
 
 def test_the_page_check_does_not_run_against_another_corpus() -> None:

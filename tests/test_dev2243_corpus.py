@@ -315,8 +315,10 @@ def _datasource(tmp: Path, dialect: str = "duckdb") -> DatasourceConfig:
     """A DuckDB file, or any other dialect's type alone (compiled with a dry run; Snowflake names a profile)."""
     if dialect == "snowflake":
         return DatasourceConfig(name=DS, type=dialect, connection_name="dry_run")
-    if dialect == "presto":
+    if dialect in ("presto", "spark"):
         return DatasourceConfig(name=DS, type=dialect, host="h", username="u")
+    if dialect == "oracle":
+        return DatasourceConfig(name=DS, type=dialect, host="h", username="u", password="p", service_name="s")
     if dialect != "duckdb":
         return DatasourceConfig(name=DS, type=dialect)
     return DatasourceConfig(name=DS, type="duckdb", database=str(tmp / "corpus.duckdb"))

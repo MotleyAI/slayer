@@ -238,7 +238,7 @@ from slayer.engine.stage_ordering import (
     localize_stages, set_stand_ins, stage_identities, topologically_order_stages, with_sets,
 )
 from slayer.engine.statement_reads import StatementReads, statement_reads, time_of_day_construct
-from slayer.engine.binding import collect_bind_records
+from slayer.engine.binding import check_relative_keys_bind, collect_bind_records
 from slayer.engine.elaborate_env import check_result_names_case, check_stage_flatten_collision, saved_date_only_notices
 from slayer.engine.concept_queries import read_dataset, rewritten
 from slayer.engine.extensions import with_own_extension
@@ -1533,7 +1533,9 @@ class SlayerQueryEngine:
         """The column presence facts the policy rewrite of ``statement`` asks for, read up front."""
         present = {
             check: await self._column_present(datasource=datasource, scoped_table=check[0], column=check[1])
-            for check in policy_column_checks(statement, policy=policy)
+            for check in policy_column_checks(
+                statement, sql_dialect=dialect_for_ds_type(datasource.type), policy=policy,
+            )
         }
         return lambda scoped, column: present.get((scoped, column))
 
@@ -1992,7 +1994,10 @@ class SlayerQueryEngine:
         )
         lists = list_columns(root_planned=root_planned)
         statement = get_dialect(dialect).result_statement(statement, lists=lists)
-        tables = [QueryCache._normalize_table_expr(t, dialect) for t in physical_tables(statement)]
+        tables = [
+            QueryCache._normalize_table_expr(t, dialect)
+            for t in physical_tables(statement, sql_dialect=get_dialect(dialect))
+        ]
         sql = built.model_copy(update={"statement": statement}).render(policy_scoped=self.policy is not None)
         logger.debug("Generated SQL:\n%s", sql)
 
@@ -2618,6 +2623,7 @@ class SlayerQueryEngine:
         rows = dialect.list_cells(rows, columns=prepared.list_columns)
         decimals = [c for c, t in prepared.column_types.items() if t is DataType.DECIMAL]
         rows = dialect.decimal_cells(time_of_day_cells(rows, columns=prepared.time_columns), columns=decimals)
+        rows = dialect.planned_cells(rows, column_types=prepared.column_types)
         return result.model_copy(update={"rows": rows})
 
     async def _scan_one_table_values(
@@ -4338,6 +4344,9 @@ class SlayerQueryEngine:
         dataset, resolved = await self._resolved_for_save(dataset, datasource=ds, loaded=loaded)
         notices.extend(saved_date_only_notices(dataset, datasets_by_name=loaded))
         _validate_relationship_keys(dataset=resolved, loaded=loaded)
+        check_relative_keys_bind(resolved, datasets=[d for d in loaded.values() if d is not None],
+                                 dialect=dialect_for_ds_type(ds.type if ds else None).sqlglot_name,
+                                 granularities=ds.granularity_definitions if ds else {})
         check_placeholders(mode_a_texts(dataset), dialect=dialect_for_ds_type(ds.type if ds else None))
         await self._validate_mode_a_relationship_paths(resolved, loaded=loaded)
         await self.validate_sql_dataset_source(dataset)

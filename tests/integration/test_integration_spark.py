@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import contextlib
 import math
-import os
 import re
 import statistics
 import tempfile
@@ -122,36 +121,37 @@ from tests.integration._dev2015_server import (
 )
 from tests.integration._live_env import skip_unavailable
 from tests.integration._one_request import PATHS, assert_one_request_each, run_three
+from tests.integration._spark_container import IMPORT_ERROR as _SPARK_IMPORT_ERROR
+from tests.integration._spark_container import PORT as _PORT
+from tests.integration._spark_container import Server
+from tests.integration._spark_container import images as _images
+from tests.integration._spark_container import run as _run
+from tests.integration._spark_container import started as _started
+from tests.integration._spark_container import thrift_server as _thrift_server
+from tests.integration._spark_container import version as _version
 from tests.integration._tier2_smoke import assert_fails_cleanly, ingest_and_aggregate
 
 try:
     import docker
-    from impala import dbapi as impala_dbapi
     from testcontainers.core.container import DockerContainer
     from testcontainers.core.network import Network
     from testcontainers.core.waiting_utils import wait_for_logs
 except ImportError as _missing:  # reported by ``_live_environment``, so a required environment fails the run
     _IMPORT_ERROR: ImportError | None = _missing
 else:
-    _IMPORT_ERROR = None
+    _IMPORT_ERROR = _SPARK_IMPORT_ERROR
 
 pytestmark = pytest.mark.integration
 
-_IMAGES = ("apache/spark:3.5.10", "apache/spark:4.3.0")
-#: One image of ``_IMAGES`` to run alone (a CI matrix job); unset runs both.
-_IMAGE_ENV = "SLAYER_SPARK_IMAGE"
 _LDAP_IMAGE = "osixia/openldap:1.5.0"
 _LDAP_PASSWORD = "ldap_admin_pw"
 _KEYSTORE = "/opt/spark/conf/keystore.p12"
 _KEYSTORE_PASSWORD = "changeit"
-_PORT = 10000
 _DS = "spark_live"
 _SESSION_ZONE = "Asia/Kolkata"
 _TIMEOUT_SETTING = "spark.sql.thriftServer.queryTimeout"
 _AMOUNTS = [100.0, 200.0, 50.0, 150.0, 75.0, 300.0]
 _CUSTOMER_IDS = [1.0, 1.0, 2.0, 2.0, 3.0, 3.0]
-
-Server = tuple[str, int]
 
 _SEED = [
     "CREATE DATABASE IF NOT EXISTS slayer",
@@ -161,14 +161,6 @@ _SEED = [
     "CREATE TABLE information_schema.events (id BIGINT, kind STRING, amount DECIMAL(12,2)) USING parquet",
     "INSERT INTO information_schema.events VALUES (1, 'click', 10.00), (2, 'view', 5.50)",
 ]
-
-
-def _images() -> tuple[str, ...]:
-    chosen = os.environ.get(_IMAGE_ENV)
-    if not chosen:
-        return _IMAGES
-    assert chosen in _IMAGES, f"{_IMAGE_ENV}={chosen!r} is not one of {_IMAGES}"
-    return (chosen,)
 
 
 # ---------------------------------------------------------------------------
@@ -186,23 +178,9 @@ def _live_environment() -> None:
         skip_unavailable(f"Docker not available: {exc}")
 
 
-@pytest.fixture(scope="module", params=_images(), ids=lambda image: image.rpartition(":")[2])
+@pytest.fixture(scope="module", params=_images(), ids=_version)
 def spark_image(request: pytest.FixtureRequest, _live_environment: None) -> str:
     return request.param
-
-
-def _thrift_server(image: str, *options: str, conf: Iterable[str] = ()) -> DockerContainer:
-    flags = " ".join([*(f"--hiveconf {c}" for c in options), *(f"--conf {c}" for c in conf)])
-    return (
-        DockerContainer(image)
-        .with_exposed_ports(_PORT)
-        .with_command(["/bin/bash", "-c", f"SPARK_NO_DAEMONIZE=true /opt/spark/sbin/start-thriftserver.sh {flags}"])
-    )
-
-
-def _started(container: DockerContainer) -> Server:
-    wait_for_logs(container, "HiveThriftServer2 started", timeout=240)
-    return container.get_container_host_ip(), int(container.get_exposed_port(_PORT))
 
 
 @pytest.fixture(autouse=True)
@@ -210,23 +188,6 @@ def _fresh_engines() -> Iterator[None]:
     engine_factory.reset_cache()
     yield
     engine_factory.reset_cache()
-
-
-def _run(server: Server, statements: Iterable[str], *, database: str | None = None) -> list[tuple[Any, ...]]:
-    """Run ``statements`` in order on a raw driver cursor; the last one's rows."""
-    host, port = server
-    rows: list[tuple[Any, ...]] = []
-    conn = impala_dbapi.connect(host=host, port=port, auth_mechanism="PLAIN", user="seed", password="x",
-                                database=database)
-    try:
-        cursor = conn.cursor()
-        for statement in statements:
-            cursor.execute(statement)
-            reads = statement.lstrip().upper().startswith(("SELECT", "SHOW"))  # a DDL's result set cannot be fetched
-            rows = [tuple(row) for row in cursor.fetchall()] if reads else []
-    finally:
-        conn.close()
-    return rows
 
 
 @pytest.fixture(scope="module")

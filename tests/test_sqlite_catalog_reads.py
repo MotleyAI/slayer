@@ -41,6 +41,8 @@ from tests._sqlite_catalog_corpus import (
 pytestmark = pytest.mark.filterwarnings("ignore::sqlalchemy.exc.SAWarning")
 
 _SCOPED = (TableLocation(name="comp_pk", schema_name=ATTACHED), TableLocation(name="tmp_keys", schema_name="temp"))
+#: Corpus tables whose primary key admits NULLs: SLayer reads it as a unique key set, the Inspector as the primary key.
+_NULLABLE_PK = frozenset({"comp_pk", "nullable_pk", "desc_pk", "partial_comp_pk"})
 
 
 @pytest.fixture(scope="module")
@@ -78,6 +80,8 @@ def _inspector_keys(insp: Any, name: str) -> TableKeys:
         *inspector_unique_constraints(insp, table=name, schema=None),
         *inspector_unique_indexes(insp, table=name, schema=None),
     ]
+    if name in _NULLABLE_PK:
+        pk, uniques = [], [pk, *uniques]
     return TableKeys(
         primary_key=pk, foreign_keys=inspector_foreign_keys(insp, table=name, schema=None),
         unique_key_sets=without_primary_key(pk, uniques),
@@ -164,7 +168,7 @@ class TestSchemaScoping:
         attached = await client.reflect_table_keys(TableLocation(name="comp_pk", schema_name=ATTACHED))
         main = await client.reflect_table_keys(TableLocation(name="comp_pk", schema_name="main"))
         assert (attached.primary_key, attached.unique_key_sets) == (["x"], [["b"]])
-        assert (main.primary_key, main.unique_key_sets) == (["a", "b"], [])
+        assert (main.primary_key, main.unique_key_sets) == ([], [["a", "b"]])
 
     async def test_each_location_has_its_own_columns(self, reader: tuple[SlayerSQLClient, sa.Engine]) -> None:
         client, _ = reader
@@ -207,7 +211,7 @@ class TestIngestion:
             report = await ingestion.ingest_datasource_report_async(corpus.datasource, client=client)
         assert failed == []
         models = _datasets(report.datasets)
-        assert _pk(models["comp_pk"]) == ["a", "b"]
+        assert (_pk(models["comp_pk"]), models["comp_pk"].unique_keys) == ([], [["a", "b"]])
         assert _pk(models["no_rowid"]) == ["k"]
         assert _relationships(models["implicit_child"])["parents"] == ([["parent_id", "id"]], RelationshipCardinality.MANY_TO_ONE)
         assert _relationships(models["comp_child"])["comp_pk"] == ([["ca", "a"], ["cb", "b"]], RelationshipCardinality.MANY_TO_ONE)

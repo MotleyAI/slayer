@@ -40,7 +40,7 @@ TENANT_VALUE = "a"
 
 EXECUTED_DIALECTS = ("sqlite", "duckdb", "postgres")
 EMITTED_DIALECTS = tuple(d for d in TIER1_DIALECTS if d not in EXECUTED_DIALECTS)
-NO_LIST_DIALECTS = frozenset({"sqlite", "mysql", "mariadb", "tsql"})
+NO_LIST_DIALECTS = frozenset({"sqlite", "mysql", "mariadb", "tsql", "oracle"})
 
 #: Tables carrying the tenant column; ``regions`` is shared reference data without it.
 TENANT_TABLES = frozenset({"customers", "orders", "items"})

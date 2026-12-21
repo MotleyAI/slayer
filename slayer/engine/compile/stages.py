@@ -34,7 +34,7 @@ from slayer.core.enums import DataType, RelationshipCardinality, JoinType
 from slayer.core.errors import (
     AmbiguousRelationshipPathError, UnresolvableDimensionRelationshipError,
 )
-from slayer.core.keys import Hop, hop_spelling, PathToken, KeyPath, EdgeRole, child_edges, map_child_edges, is_attached_source, present_rows, without_present_rows, AttachedKey, CastKey, TRANSFORM_KINDS, WINDOW_OP, WindowKey, is_transform, transform_operands, is_slot_composite, display_token, is_framed_path, is_ranked_over_cells, token_anchor, AggregateKey, SourceMeasureKey, AggregateSource, Grain, ArithmeticKey, FieldKey, FieldSqlKey, InKey, LiteralKey, Phase, PREDICATE_COMPARISON_OPS, StarKey, TimeTruncKey, TransformKey, ValueKey, field_leaf, effective_root_grain, constituent_grain, attached_parameter_grain, substitute_value_keys, substitute_consumer_keys, walk_value_keys, is_kernel_requiring, is_ranked, restricts_own_rows, input_masked, split_top_level_and, window_kwarg_of, is_row_attach_root, attached_inputs, value_grain, NULL_SAFE_COMPARISON_OPS, NON_IDENTITY_KEY_FIELDS, spelled_key_field, operand_aggregates, operand_constituents, parameter_row_leaves, source_anchor_path, source_row_leaves, shift_offset_of, value_type, VALUE_KEY_TYPES, unanchored_leaves, cell_read_keys, written_grained_aggregates, without_defaulted_keys, anchor_token, is_reaggregation_key, ScalarCallKey, is_query_window, reroot_value_key
+from slayer.core.keys import Hop, hop_spelling, PathToken, KeyPath, EdgeRole, child_edges, map_child_edges, is_attached_source, present_rows, without_present_rows, AttachedKey, CastKey, TRANSFORM_KINDS, WINDOW_OP, WindowKey, is_transform, transform_operands, is_slot_composite, display_token, is_framed_path, is_ranked_over_cells, token_anchor, AggregateKey, SourceMeasureKey, AggregateSource, Grain, ArithmeticKey, FieldKey, FieldSqlKey, InKey, LiteralKey, Phase, PREDICATE_COMPARISON_OPS, StarKey, TimeTruncKey, TransformKey, ValueKey, FillMemberKey, field_leaf, effective_root_grain, constituent_grain, attached_parameter_grain, substitute_value_keys, substitute_consumer_keys, walk_value_keys, is_kernel_requiring, is_ranked, restricts_own_rows, input_masked, split_top_level_and, window_kwarg_of, is_row_attach_root, attached_inputs, value_grain, NULL_SAFE_COMPARISON_OPS, NON_IDENTITY_KEY_FIELDS, spelled_key_field, operand_aggregates, operand_constituents, parameter_row_leaves, source_anchor_path, source_row_leaves, shift_offset_of, value_type, VALUE_KEY_TYPES, unanchored_leaves, cell_read_keys, written_grained_aggregates, without_defaulted_keys, anchor_token, is_reaggregation_key, ScalarCallKey, is_query_window, reroot_value_key
 from slayer.core.names import spelled_name
 from slayer.core.relationship_search import routes
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
@@ -96,6 +96,7 @@ from slayer.core.time_bounds import is_frame_bound, strip_frame_bounds
 from slayer.core.window_duration import parse_window_duration
 from slayer.core.scope import DatasetScope, PassThrough, StageField, StageSchema, host_dataset_name
 from slayer.engine.elaborate_env import (
+    misplaced_fill_key_error,
     check_keyless_window_anchor,
     check_reaggregation_in_one_group,
     consumer_roots,
@@ -134,6 +135,7 @@ from slayer.engine.population.home_reading import (
     home_reach, outside_aggregates, product_anchors, reads_the_spine,
 )
 from slayer.ir.planned import (
+    PlannedFill,
     AnswerSlot,
     AssociationProducerKernel,
     CellWindowTime,
@@ -453,10 +455,14 @@ def _producer_filters(inherited: Sequence[BoundFilter]) -> List[BoundFilter]:
     return out
 
 
-def _frame_bounds(filters: Sequence[BoundFilter], *, prebound: PreboundQuery) -> List[BoundFilter]:
-    """The conjuncts of ``filters`` bounding the query's frame: relational bounds on a time dimension's raw field."""
+def _frame_bounds(filters: Sequence[BoundFilter], *, prebound: PreboundQuery,
+                  spine: Optional[FieldKey] = None) -> List[BoundFilter]:
+    """The conjuncts of ``filters`` bounding the query's frame: relational bounds on a time dimension's raw field, or
+    on the ``spine``."""
     tds = prebound.declared_metrics[prebound.n_dims:prebound.n_dims + prebound.n_time_dimensions]
     fields = {dm.bound.value_key.source for dm in tds if isinstance(dm.bound.value_key, TimeTruncKey)}
+    if spine is not None:
+        fields.add(spine)
     return [bound_filter_from_key(cj) for bf in filters for cj in split_top_level_and(bf.value_key)
             if is_frame_bound(key=cj, time_fields=fields)]
 
@@ -2460,6 +2466,9 @@ class _HomeRooting(NamedTuple):
             "filter": None if k.filter is None else self.interior(k.filter),
             "order": tuple(self.interior(o) for o in k.order),
             "partition_keys": None if k.partition_keys is None else Grain.of(self.grain(p) for p in k.partition_keys),
+            # A fill's member is a grain member, its values read at the same root.
+            "fills": tuple(f.model_copy(update={"member": self.grain(f.member), "values": self.grain(f.values)})
+                           for f in k.fills),
         })
 
 
@@ -2875,12 +2884,12 @@ def _synthesize_cross_dataset_producer(  # NOSONAR(S3776) — one cohesive targe
         })
         cm_attach_kwargs["kernel"] = kernel
     if isinstance(kernel, TrailingWindowProducerKernel):
+        endpoints, endpoint_keys = _windowed_attach_endpoints(
+            context=context, agg=agg, home=home.name, home_path=target_path, ordered_pks=ordered_pks,
+            host_by_rerooted=host_by_rerooted, producer_registry=producer_registry,
+        )
         cm_attach_kwargs["kernel"] = kernel.model_copy(update={
-            "endpoints": _windowed_attach_endpoints(
-                context=context, home=home, ordered_pks=ordered_pks, host_by_rerooted=host_by_rerooted,
-                window_td_key=window_td_key, filters=inherited, producer_registry=producer_registry,
-            ),
-            "endpoint_keys": list(ordered_pks),
+            "endpoints": endpoints, "endpoint_keys": endpoint_keys,
         })
     return _minted(RegroupAttachPlan(
         producer_plan=producer_plan,
@@ -2960,44 +2969,108 @@ def _window_endpoints(
 
 
 def _windowed_attach_endpoints(
-    *, context: _ProducerSynthesisContext, home: SlayerDataset, ordered_pks: List[ValueKey],
-    host_by_rerooted: Dict[ValueKey, ValueKey], window_td_key: Optional[TimeTruncKey], filters: List[BoundFilter],
-    producer_registry: Optional[Dict[Hashable, PlannedQuery]],
-) -> Optional[PlannedQuery]:
-    """A windowed cross-dataset producer's cells: the population's; in a transform's domain its own (``None``), over
-    the spine its home's tuples × every bucket (Decision 17)."""
+    *, context: _ProducerSynthesisContext, agg: AggregateKey, home: str, home_path: KeyPath, ordered_pks: List[ValueKey],
+    host_by_rerooted: Dict[ValueKey, ValueKey], producer_registry: Optional[Dict[Hashable, PlannedQuery]],
+) -> Tuple[Optional[PlannedQuery], List[ValueKey]]:
+    """A windowed cross-dataset producer's cells and their keys in column order: the population's; in a transform's
+    domain its own (``None``), over the spine its home's as the row supply judges them."""
+    host_keys = [host_by_rerooted[rr] for rr in ordered_pks]
     if not context.own_window_cells:
         return _window_endpoints(
-            host_keys=[host_by_rerooted[rr] for rr in ordered_pks], source=context.endpoints_source(),
-            producer_registry=producer_registry,
-        )
-    active_td = context.prebound.main_time_key
-    host_spine = spine_field(context.host_dataset, bundle=context.bundle)
-    if host_spine is None or active_td is None:
+            host_keys=host_keys, source=context.endpoints_source(), producer_registry=producer_registry,
+        ), list(ordered_pks)
+    shifts = _enclosing_shifts(agg, roots=[dm.bound.value_key for dm in context.prebound.declared_metrics])
+    found = _witnessed_cells(
+        row_supply_rule.CellsSpec(home=home, keys=tuple(host_keys), path=home_path,
+                                  witnesses=(row_supply_rule.witness(agg, shifts=shifts),)),
+        context=context, producer_registry=producer_registry,
+    ) if spine_field(context.host_dataset, bundle=context.bundle) is not None else None
+    if found is None:
+        return None, []
+    plan, keys = found
+    rerooted = dict(zip(host_keys, ordered_pks))
+    return plan, [rerooted[k] for k in keys]
+
+
+def _windowed_outer_cells(
+    root: AggregateKey, *, constituents: Sequence[ValueKey], host_keys: List[ValueKey],
+    context: _ProducerSynthesisContext, producer_registry: Optional[Dict[Hashable, PlannedQuery]],
+) -> Optional[Tuple[PlannedQuery, List[ValueKey]]]:
+    """A windowed outer's own spine cells: its operand home's as the row supply judges them under ``root``'s window."""
+    if spine_field(context.host_dataset, bundle=context.bundle) is None:
         return None
-    factor = home.as_population_factor()
-    spine = spine_field(factor, bundle=context.bundle)
-    assert spine is not None
-    bucket = active_td.model_copy(update={"source": spine})
-    # The producer's (shifted) spine bounds, read on the home's spine hop; its other filters already are the home's.
-    bounds = [
-        bound_filter_from_key(substitute_value_keys(cj, {host_spine: spine}))
-        for bf in context.masks.filters for cj in split_top_level_and(bf.value_key)
-        if is_spine_bound(cj, spine=host_spine)
-    ]
-    source = _EndpointsSource(
-        # A population plan keeps the product hop a producer's rerooting drops.
-        host_dataset=factor, bundle=context.bundle.rerooted(factor).model_copy(update={"population": factor}),
-        scope=DatasetScope(population=factor),
-        stage_schemas=context.stage_schemas,
-        population=NoInheritedPopulation(reason="a windowed transform constituent's spine cells: its home's"),
-        population_filters=[*filters, *bounds], mode_policy=context.prebound.mode_policy,
-        ranking_candidates=(),
+    typing = _supply_typing(context)
+    paths = list(dict.fromkeys(p for c in constituents for p in row_supply_rule.home_paths(c, typing=typing)))
+    shifts = _enclosing_shifts(root, roots=[dm.bound.value_key for dm in context.prebound.declared_metrics])
+    specs: List[row_supply_rule.CellsSpec] = []
+    for p in paths:
+        home = walk_key_path(dataset=context.host_dataset, path=p, bundle=context.bundle)
+        if home is None:
+            return None
+        specs.append(row_supply_rule.CellsSpec(home=context.bundle.factor_free(home).name, keys=tuple(host_keys),
+                                               path=p, witnesses=(row_supply_rule.witness(root, shifts=shifts),)))
+    if not specs:
+        return None
+    if len(specs) == 1:
+        return _witnessed_cells(specs[0], context=context, producer_registry=producer_registry)
+    return _witnessed_union(specs, context=context, producer_registry=producer_registry)
+
+
+def _witnessed_union(
+    specs: Sequence[row_supply_rule.CellsSpec], *, context: _ProducerSynthesisContext,
+    producer_registry: Optional[Dict[Hashable, PlannedQuery]],
+) -> Tuple[PlannedQuery, List[ValueKey]]:
+    """The union of ``specs``' cells on their shared keys, each planned as ``_witnessed_cells`` plans it."""
+    keys = list(specs[0].keys)
+    names = {k: f"cell_{i}" for i, k in enumerate(keys)}
+    supply = row_supply_rule.planned_supply(
+        [row_supply_rule.SupplyBranch(cells=s) for s in specs], name=names.__getitem__,
+        plan_cells=functools.partial(_plan_operand_cells, name=names.__getitem__, context=context,
+                                     inherited=context.masks.filters, producer_registry=producer_registry))
+    host = context.host_dataset
+    prebound, _, _ = _regroup_producer_prebound(
+        pks=keys, aggs=[],
+        typing=_typing(scope=DatasetScope(population=host), bundle=context.bundle, producer_registry=producer_registry),
+        inherited=_frame_bounds(context.masks.filters, prebound=context.prebound), grain_name_by_key=names,
+        mode_policy=context.prebound.mode_policy, ranking_candidates=(),
     )
-    return _window_endpoints(
-        host_keys=[bucket if rr == window_td_key else rr for rr in ordered_pks], source=source,
-        producer_registry=producer_registry,
-    )
+    plan = compile_synthesized(
+        prebound=prebound, source_dataset=host.name, bundle=context.bundle, scope=context.scope,
+        stage_schemas=context.stage_schemas, producer_registry=producer_registry,
+        population=NoInheritedPopulation(reason="its rows are its cells' union"), row_supply=supply,
+    ).model_copy(update={"stage_bundle": context.bundle})
+    return plan, _projected_keys(plan, names=names)
+
+
+def _projected_keys(plan: PlannedQuery, *, names: Mapping[ValueKey, str]) -> List[ValueKey]:
+    """The keys ``names`` names, in ``plan``'s projection order."""
+    key_of = {n: k for k, n in names.items()}
+    slots = {s.id: s for s in plan.row_slots}
+    return [key_of[slots[sid].declared_name] for sid in plan.projection]
+
+
+def _enclosing_shifts(target: ValueKey, *, roots: Sequence[ValueKey]) -> Tuple[TransformKey, ...]:
+    """The ``time_shift``s enclosing ``target`` in the first of ``roots`` reading it, outermost first."""
+    def walk(k: ValueKey, shifts: Tuple[TransformKey, ...]) -> Optional[Tuple[TransformKey, ...]]:
+        if k == target:
+            return shifts
+        inner = (*shifts, k) if isinstance(k, TransformKey) and k.op == "time_shift" else shifts
+        return next((found for c in k.children() if (found := walk(c, inner)) is not None), None)
+
+    return next((found for r in roots if (found := walk(r, ())) is not None), ())
+
+
+def _witnessed_cells(
+    spec: row_supply_rule.CellsSpec, *, context: _ProducerSynthesisContext,
+    producer_registry: Optional[Dict[Hashable, PlannedQuery]],
+) -> Optional[Tuple[PlannedQuery, List[ValueKey]]]:
+    """``spec``'s cells under the plan's (moved) frame, as the row supply plans them, and its keys in column order."""
+    names = {k: f"cell_{i}" for i, k in enumerate(spec.keys)}
+    plan = _plan_operand_cells(spec, name=names.__getitem__, context=context, inherited=context.masks.filters,
+                               producer_registry=producer_registry)
+    if plan is None:
+        return None
+    return plan, _projected_keys(plan, names=names)
 
 
 def _param_values(agg: AggregateKey) -> List[Tuple[str, ValueKey]]:
@@ -3781,19 +3854,26 @@ def _synthesize_reaggregation_producer(  # NOSONAR(S3776) — one cohesive secon
     at_reader = degenerate and window_raw is None and not evaluation.operand
     reader_rows = supplied if at_reader and union_grain else None
     # Its outer producer reads the reader's own rows, else the host's cells; a keyless one the unit, its carrier's row.
+    # A spine bucket finer than the outer grain is filled: its cells are every in-frame bucket; a ``fill(k, V)``
+    # member, every value of ``V`` (Axiom 15).
+    filled_spine = row_supply_rule.filled_spine_buckets(
+        union_grain, outer=Grain.of(outer_grain), typing=_supply_typing(context))
+    fills = list(dict.fromkeys(f for c in source_constituents for f in _constituent_fills(c)
+                               if f.member in union_grain and f.member not in outer_grain))
     if at_reader:
         drives = reader_rows is not None or not union_grain
     else:
-        drives = bool(union_grain) and not _cells_are_the_carrier(
+        drives = bool(union_grain) and (bool(filled_spine) or bool(fills) or not _cells_are_the_carrier(
             carrier_grain=carrier_grain, union_grain=union_grain, outer_grain=outer_grain, constituents=constituents,
-            context=context)
+            context=context))
     carrier_rows_grain = carrier_grain if drives else union_grain
     # A degenerate one never reads its operand's cells in place of its reader's rows.
     carrier_rows: Optional[_RowsOn] = None
     if drives and union_grain:
         carrier_rows = reader_rows if at_reader else _operand_rows(
             carrier_grain=carrier_grain, union_grain=union_grain, constituents=source_constituents,
-            context=context, inherited=supply_filters, producer_registry=producer_registry,
+            context=context, inherited=supply_filters, producer_registry=producer_registry, filled=filled_spine,
+            fills=fills,
         )
     # The public metric names this re-aggregation reports under (D6): a standalone
     # root its own alias; a mixed constituent the row-attach roots consuming it.
@@ -3849,7 +3929,8 @@ def _synthesize_reaggregation_producer(  # NOSONAR(S3776) — one cohesive secon
         typing=_typing(scope=DatasetScope(population=host_dataset), bundle=bundle, producer_registry=producer_registry),
         # Over the population's rows, row filters define the cells the outer aggregate consumes; over the operand's
         # own cells, they restricted each constituent's supply already, and only the frame bounds stay.
-        inherited=_frame_bounds(inherited, prebound=prebound) if drives else inherited,
+        inherited=_frame_bounds(inherited, prebound=prebound, spine=spine_field(host_dataset, bundle=bundle))
+        if drives else inherited,
         # A clean producer field name (the placeholder-sourced key would leak the
         # reserved __regroup__ prefix into the emitted alias).
         public_alias_by_agg={outer_agg: alias},
@@ -3913,7 +3994,7 @@ def _synthesize_reaggregation_producer(  # NOSONAR(S3776) — one cohesive secon
     kernel: ProducerKernel = AssociationProducerKernel(
         entity_keys=entity_keys, null_safe=True, picked_params=reagg_picked_params, ranking_key=cell_ranking_key,
     ) if window_raw is None else _windowed_outer_kernel(
-        window_raw=window_raw, bucket=bucket, substitutions=substitutions,
+        root=root, constituents=source_constituents, window_raw=window_raw, bucket=bucket, substitutions=substitutions,
         outer_plan=outer_plan, host_keys=[original_by_pk.get(g, g) for g in ordered_outer],
         ordered_outer=ordered_outer, entity_keys=entity_keys, picked_params=reagg_picked_params,
         ranking_key=cell_ranking_key, ranked=is_ranked(outer_agg), drives=drives, context=context,
@@ -3948,6 +4029,7 @@ def _synthesize_reaggregation_producer(  # NOSONAR(S3776) — one cohesive secon
 
 def _windowed_outer_kernel(
     *,  # NOSONAR(S107) — the settled outer producer's parts, each distinct; a one-use context type would only relocate them
+    root: AggregateKey, constituents: Sequence[ValueKey],
     window_raw: Any, bucket: Optional[TimeTruncKey], substitutions: Mapping[ValueKey, ValueKey],
     outer_plan: PlannedQuery, host_keys: List[ValueKey], ordered_outer: List[ValueKey], entity_keys: List[ValueKey],
     picked_params: List[PickedParam], ranking_key: Optional[ValueKey], ranked: bool, drives: bool,
@@ -3963,16 +4045,24 @@ def _windowed_outer_kernel(
     src_ids = [] if drives else _plan_src_row_filters(producer_plan=outer_plan)
     # The endpoints' columns put the host's time buckets last; each outer key (an operand column) follows its host key.
     pairs = sorted(zip(host_keys, ordered_outer), key=lambda p: isinstance(p[0], TimeTruncKey))
-    endpoints = None if context.own_window_cells else _window_endpoints(
-        host_keys=[h for h, _ in pairs], source=context.endpoints_source(), producer_registry=producer_registry,
-    )
+    endpoints: Optional[PlannedQuery] = None
+    endpoint_keys: List[ValueKey] = []
+    if not context.own_window_cells:
+        endpoints = _window_endpoints(
+            host_keys=[h for h, _ in pairs], source=context.endpoints_source(), producer_registry=producer_registry,
+        )
+        endpoint_keys = [o for _, o in pairs] if endpoints is not None else []
+    elif (found := _windowed_outer_cells(root, constituents=constituents, host_keys=[h for h, _ in pairs],
+                                         context=context, producer_registry=producer_registry)) is not None:
+        outer_of = dict(pairs)
+        endpoints, endpoint_keys = found[0], [outer_of[k] for k in found[1]]
     return TrailingWindowProducerKernel(
         window_raw=window_raw, window_parts=parse_window_duration(window_raw), window_granularity=bucket.granularity,
         bucket_slot_id=bucket_sid, src_where_filter_ids=src_ids,
         # Over an aggregate a pick ranks by its explicit key, else the active bucket.
         ranking_time_key=(ranking_key or cell_time) if ranked else None,
         picked_params=picked_params,
-        endpoints=endpoints, endpoint_keys=[o for _, o in pairs] if endpoints is not None else [],
+        endpoints=endpoints, endpoint_keys=endpoint_keys,
         association=EntityDedup(entity_keys=entity_keys),
         cell_time=CellWindowTime(time=cell_time, bucket=bucket),
     )
@@ -4136,7 +4226,7 @@ class _CellsReader(BaseModel):
 def _cells_reader(spec: row_supply_rule.CellsSpec, *, context: _ProducerSynthesisContext) -> Optional[_CellsReader]:
     """The dataset ``spec``'s cells are read from (only the stage anchor's across its product hops), hosted as a
     spine query of its own when they keep a bucket."""
-    typing = _supply_typing(context)
+    typing = _supply_typing(context).with_buckets(spec.buckets)
     host = context.host_dataset
     product_rows = len(spec.anchor) > 1 and spec.home == host.name
     base = host if spec.anchor and spec.home == host.name else context.datasets_by_name.get(spec.home)
@@ -4360,18 +4450,102 @@ def _cell_name(key: ValueKey, *, names: Mapping[ValueKey, str]) -> str:
 def _operand_rows(
     *, carrier_grain: Grain, union_grain: Grain, constituents: Sequence[ValueKey],
     context: _ProducerSynthesisContext, inherited: Sequence[BoundFilter],
-    producer_registry: Optional[Dict[Hashable, PlannedQuery]],
+    producer_registry: Optional[Dict[Hashable, PlannedQuery]], filled: Tuple[ValueKey, ...] = (),
+    fills: Sequence[FillMemberKey] = (),
 ) -> _RowsOn:
-    """A second-order aggregation's operand rows (semantics Axiom 2.4, 12.3), read on a grain."""
+    """A second-order aggregation's operand rows (semantics Axiom 2.4, 12.3), read on a grain; each ``filled`` spine
+    bucket crossed with every in-frame bucket, each ``fills`` member with its fill set (Axiom 15)."""
     def rows_on(on: Sequence[ValueKey], name: Callable[[ValueKey], str]) -> PlannedRowSupply:
         branches = row_supply_rule.operand_branches(
             constituents, grain=union_grain, keys=_regroup_partition_order(carrier_grain),
-            typing=_supply_typing(context), on=on)
-        return row_supply_rule.planned_supply(branches, name=name, plan_cells=functools.partial(
+            typing=_supply_typing(context).with_buckets(filled), on=on)
+        supply = row_supply_rule.planned_supply(branches, name=name, plan_cells=functools.partial(
             _plan_operand_cells, name=name, context=context, inherited=inherited,
             producer_registry=producer_registry))
+        planned_fills = [PlannedFill(column=name(f.member), cells=_fill_cells(
+            f, context=context, inherited=inherited, name=name, producer_registry=producer_registry))
+            for f in fills if f.member in on]
+        return supply.model_copy(update={"fills": planned_fills}) if planned_fills else supply
 
     return rows_on
+
+
+def _constituent_fills(c: ValueKey) -> Iterator[FillMemberKey]:
+    """The fills of an operand constituent: an aggregate's own, a transform's inner aggregates'."""
+    if isinstance(c, AggregateKey):
+        yield from c.fills
+    elif is_transform(c):
+        for inner in row_supply_rule.inner_constituents(c):
+            yield from _constituent_fills(inner)
+
+
+def _filter_at_home(
+    conjunct: ValueKey, *, home: SlayerDataset, context: _ProducerSynthesisContext,
+) -> Optional[ValueKey]:
+    """``conjunct`` read from ``home`` when every field it reads lies on ``home`` or one ``home`` determines (its
+    to-one hops), else ``None``."""
+    leaves = list(dict.fromkeys(k for k in walk_value_keys(conjunct) if isinstance(k, (FieldKey, FieldSqlKey))))
+    mapping: Dict[ValueKey, ValueKey] = {}
+    for leaf in leaves:
+        at_home = _leaf_at_home(leaf, home=home, context=context)
+        if at_home is None:
+            return None
+        mapping[leaf] = at_home
+    return substitute_value_keys(conjunct, mapping) if mapping else None
+
+
+def _anchored_at(leaf: FieldKey | FieldSqlKey, *, home: SlayerDataset) -> ValueKey:
+    """``leaf`` (a path from ``home``) spelled from ``home`` whatever dataset reads it."""
+    return leaf.model_copy(update={"anchor": (home.name, *leaf.path)})
+
+
+def _leaf_at_home(
+    leaf: FieldKey | FieldSqlKey, *, home: SlayerDataset, context: _ProducerSynthesisContext,
+) -> Optional[ValueKey]:
+    """``leaf`` spelled from ``home``: the rest of its path after its last visit to ``home``, when ``home``
+    determines it."""
+    path = tuple(leaf.path)
+    datasets = {**context.datasets_by_name, home.name: home}
+    for i in range(len(path), -1, -1):
+        reached = walk_key_path(dataset=context.host_dataset, path=path[:i], bundle=context.bundle)
+        if reached is None or reached.name != home.name:
+            continue
+        rest = leaf.model_copy(update={"path": path[i:], "anchor": None})
+        determined = grain_member_attributable(
+            key=rest, target_path=(), root_dataset=home, datasets_by_name=datasets,
+            bundle=_hosted(context.bundle, home), host_dataset=home, host_name=home.name)
+        return _anchored_at(rest, home=home) if determined else None
+    return None
+
+
+def _fill_cells(
+    fill: FillMemberKey, *, context: _ProducerSynthesisContext, inherited: Sequence[BoundFilter],
+    name: Callable[[ValueKey], str], producer_registry: Optional[Dict[Hashable, PlannedQuery]],
+) -> PlannedQuery:
+    """``fill``'s fill set: the distinct non-NULL values of its fill field, bucketed as its member is, over the rows
+    of the field's dataset the filters reading that dataset keep (never by association, whatever the mode)."""
+    home = walk_key_path(dataset=context.host_dataset, path=source_anchor_path(fill.values), bundle=context.bundle)
+    if home is None:
+        raise misplaced_fill_key_error(fill)
+    # Read at its own dataset, whatever the route that reached it.
+    # Binding admits only a field as a fill set (``fill_values_error``).
+    field = cast("FieldKey | FieldSqlKey", fill.values)
+    at_home = _anchored_at(field.model_copy(update={"path": ()}), home=home)
+    values: ValueKey = at_home
+    if isinstance(fill.member, TimeTruncKey):
+        values = TimeTruncKey(source=values, granularity=fill.member.granularity)
+    unassociating = context.model_copy(update={"prebound": context.prebound.model_copy(
+        update={"mode_policy": ModePolicy(mode="error")})})
+    present = bound_filter_from_key(ArithmeticKey(op="is not", operands=(at_home, LiteralKey(value=None))))
+    own = [bound_filter_from_key(f) for bf in inherited for cj in split_top_level_and(bf.value_key)
+           if (f := _filter_at_home(cj, home=home, context=context)) is not None]
+    planned = _plan_operand_cells(
+        row_supply_rule.CellsSpec(home=home.name, keys=(values,)),
+        name=lambda k: name(fill.member) if k == values else name(k), context=unassociating,
+        inherited=[*own, present], producer_registry=producer_registry)
+    if planned is None:
+        raise misplaced_fill_key_error(fill)
+    return planned
 
 
 def _stage_supply(
@@ -6329,6 +6503,8 @@ def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projec
         pop_semi_join_groups, pushed_conjunct_keys = (
             population_filters.host_split(host_grain_paths)
         )
+        # Spine bounds decide which buckets exist and restrict the homes' cells, never the host's rows (Axiom 15).
+        pop_semi_join_groups = [g for g in pop_semi_join_groups if not all(h.to == TIME_SPINE_DATASET for h in g.hops)]
         # Backstop (D6): with a plain aggregate inline over the population, a
         # fanning conjunct always takes the EXISTS — its fanning dimension is
         # routed to a producer, never materialised on the base grain.

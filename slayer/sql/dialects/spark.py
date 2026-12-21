@@ -460,20 +460,18 @@ class SparkFamilyDialect(SqlDialect):
         self, values: Expression, *, alias: exp.Identifier, element: Optional[DataType], leading: bool,
         positioned: bool = False,
     ) -> ListRelation:
-        """``EXPLODE`` (``POSEXPLODE`` when positioned) of the non-NULL elements."""
-        unnested = exp.to_identifier(fresh_name("u", values))
+        """``EXPLODE`` (``POSEXPLODE`` when positioned) of the non-NULL elements, in a SELECT list: the statement
+        holds no table function."""
         kept = non_null_elements(values)
         if positioned:
             offset = mint("p", taken=(LIST_VALUE, LIST_POSITION))
-            source = exp.Table(this=anon("POSEXPLODE", kept), alias=exp.TableAlias(
-                this=unnested.copy(), columns=[exp.to_identifier(offset), exp.to_identifier(LIST_VALUE)]))
-            position = exp.Add(this=exp.column(offset, table=unnested.name), expression=lit(1))
-            rows = exp.select(exp.column(LIST_VALUE, table=unnested.name),
-                              position.as_(exp.to_identifier(LIST_POSITION))).from_(source)
+            exploded = exp.Aliases(this=anon("POSEXPLODE", kept),
+                                   expressions=[exp.to_identifier(offset), exp.to_identifier(LIST_VALUE)])
+            position = exp.Add(this=exp.column(offset), expression=lit(1))
+            rows = exp.select(exp.column(LIST_VALUE), position.as_(exp.to_identifier(LIST_POSITION))).from_(
+                exp.Subquery(this=exp.select(exploded)))
         else:
-            source = exp.Table(this=anon("EXPLODE", kept), alias=exp.TableAlias(
-                this=unnested.copy(), columns=[exp.to_identifier(LIST_VALUE)]))
-            rows = exp.select(exp.column(LIST_VALUE, table=unnested.name)).from_(source)
+            rows = exp.select(exp.alias_(anon("EXPLODE", kept), exp.to_identifier(LIST_VALUE)))
         table_alias = exp.TableAlias(this=alias.copy())
         if leading:
             return ListRelation(relation=exp.Subquery(this=rows, alias=table_alias))

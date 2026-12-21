@@ -240,12 +240,21 @@ def _trunc_function(dialect: str) -> str:
     return snippet.split("(", 1)[0]
 
 
+#: Text only a truncated count renders, where truncation is no function call: Spark casts the count to BIGINT.
+_TRUNC_MARKER = {"spark": "AS BIGINT)"}
+
+
 @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 async def test_computed_count_truncates_toward_zero(dialect: str) -> None:
     computed = await _generate_one("date_add(dt.d1, dt.n, 'day')", dialect)
     literal = await _generate_one("date_add(dt.d1, 3, 'day')", dialect)
     assert isinstance(computed, str)
     assert isinstance(literal, str)
+    if dialect in _TRUNC_MARKER:
+        assert _TRUNC_MARKER[dialect] in computed, computed
+        assert _TRUNC_MARKER[dialect] not in literal, literal
+        return
     fn = _trunc_function(dialect)
-    assert f"{fn}(" in computed, computed
-    assert f"{fn}(" not in literal, literal
+    # The count's own truncation: Oracle's TRUNC also truncates a DATE result to its day.
+    assert re.search(rf"{fn}\(\s*dt\.n\b", computed), computed
+    assert not re.search(rf"{fn}\(\s*(dt\.n|3)\b", literal), literal

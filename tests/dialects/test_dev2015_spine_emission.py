@@ -28,6 +28,9 @@ SEQUENCE = {
     "presto": r"UNNEST\s*\(\s*SEQUENCE\s*\(",
     "snowflake": r"GENERATOR\s*\(",
     "bigquery": r"GENERATE_ARRAY\s*\(",
+    # Oracle has no WITH RECURSIVE: a row generator or a recursive CTE without the keyword.
+    "oracle": r"^(?![\s\S]*\bWITH\s+RECURSIVE\b)[\s\S]*(\bCONNECT\s+BY\s+LEVEL\b|\b\w+\s*\(\s*\w+\s*\)\s+AS\s*\(\s*SELECT\b)",
+    "spark": r"EXPLODE\s*\(\s*SEQUENCE\s*\(",
 }
 
 

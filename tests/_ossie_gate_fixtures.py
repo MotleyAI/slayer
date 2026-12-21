@@ -277,12 +277,26 @@ TYPES: dict[str, dict[Kind, str]] = {
                   "TIMESTAMP": "TIMESTAMP_NTZ", "DECIMAL": "NUMBER(18,4)"},
     "bigquery": {"INT": "INT64", "DOUBLE": "FLOAT64", "TEXT": "STRING", "BOOLEAN": "BOOL", "DATE": "DATE",
                  "TIMESTAMP": "DATETIME", "DECIMAL": "NUMERIC(18,4)"},
+    # Before 23ai a boolean is NUMBER(1): see ``column_type``.
+    "oracle": {"INT": "NUMBER(19)", "DOUBLE": "BINARY_DOUBLE", "TEXT": "VARCHAR2(4000)", "BOOLEAN": "BOOLEAN",
+               "DATE": "DATE", "TIMESTAMP": "TIMESTAMP", "DECIMAL": "NUMBER(18,4)"},
+    "spark": {"INT": "INT", "DOUBLE": "DOUBLE", "TEXT": "STRING", "BOOLEAN": "BOOLEAN", "DATE": "DATE",
+              "TIMESTAMP": "TIMESTAMP_NTZ", "DECIMAL": "DECIMAL(18,4)"},
 }
+#: The first Oracle release with a BOOLEAN type.
+ORACLE_BOOLEAN_RELEASE = 23
+#: The password of each Oracle user the gate creates for a schema.
+ORACLE_SCHEMA_PASSWORD = "Gate_schema_pw1"  # NOSONAR(S2068) — testcontainer credentials, not real secrets
+#: Rows per Oracle ``INSERT ALL`` statement.
+_ORACLE_INSERT_ROWS = 100
 _PLAIN = re.compile(r"^[a-z_][a-z0-9_]*$")
-_BACKSLASH_ESCAPES = frozenset({"mysql", "mariadb", "clickhouse", "snowflake", "bigquery"})
+_BACKSLASH_ESCAPES = frozenset({"mysql", "mariadb", "clickhouse", "snowflake", "bigquery", "spark"})
+#: Engines writing a quote as ``\'``: Spark 3.5 and 4.0 read ``'a''b'`` as ``ab``.
+_BACKSLASH_QUOTES = frozenset({"bigquery", "spark"})
 #: Engines reading a temporal column's ISO text without a typed literal.
 _TEXT_TEMPORALS = frozenset({"sqlite", "mysql", "mariadb", "clickhouse", "snowflake"})
-_TEMPORAL_LITERAL = {"bigquery": {"DATE": "DATE", "TIMESTAMP": "DATETIME"}}
+_TEMPORAL_LITERAL = {"bigquery": {"DATE": "DATE", "TIMESTAMP": "DATETIME"},
+                     "spark": {"DATE": "DATE", "TIMESTAMP": "TIMESTAMP_NTZ"}}
 
 
 class Placement(BaseModel):
@@ -292,6 +306,13 @@ class Placement(BaseModel):
 
     engine: str
     token: str = ""
+    #: The server's major release, where it changes the emitted statements (Oracle).
+    release: Optional[int] = None
+
+    @property
+    def integer_booleans(self) -> bool:
+        """Oracle before 23ai holds a boolean as 1 / 0."""
+        return self.engine == "oracle" and self.release is not None and self.release < ORACLE_BOOLEAN_RELEASE
 
     @property
     def dialect(self) -> str:
@@ -316,12 +337,14 @@ class Placement(BaseModel):
         return f"{schema}__{name}" if self.dialect == "sqlite" else f"{self.schema(schema)}.{name}"
 
 
-def literal(value: Any, kind: Kind, engine: str) -> str:
+def literal(value: Any, kind: Kind, engine: str, *, integer_booleans: bool = False) -> str:
     engine = dialect_of(engine)
     if value is None:
         return "NULL"
     if isinstance(value, bool):
-        return ("1" if value else "0") if engine in ("sqlite", "tsql") else ("TRUE" if value else "FALSE")
+        if integer_booleans or engine in ("sqlite", "tsql"):
+            return "1" if value else "0"
+        return "TRUE" if value else "FALSE"
     if isinstance(value, (int, Decimal)):
         return str(value)
     if isinstance(value, float):
@@ -334,7 +357,7 @@ def literal(value: Any, kind: Kind, engine: str) -> str:
         text = str(value)
     if engine in _BACKSLASH_ESCAPES:
         text = text.replace("\\", "\\\\")
-    quoted = "'" + (text.replace("'", "\\'") if engine == "bigquery" else text.replace("'", "''")) + "'"
+    quoted = "'" + (text.replace("'", "\\'") if engine in _BACKSLASH_QUOTES else text.replace("'", "''")) + "'"
     if kind in ("DATE", "TIMESTAMP") and engine not in _TEXT_TEMPORALS:
         if engine == "tsql":
             return f"CAST({quoted} AS {TYPES['tsql'][kind]})"
@@ -342,9 +365,16 @@ def literal(value: Any, kind: Kind, engine: str) -> str:
     return f"N{quoted}" if engine == "tsql" else quoted
 
 
-def _stored_literal(table: Table, value: Any, kind: Kind, engine: str) -> str:
+def column_type(placement: Placement, kind: Kind) -> str:
+    """The column type ``placement``'s engine and release store ``kind`` as."""
+    return "NUMBER(1)" if kind == "BOOLEAN" and placement.integer_booleans else TYPES[placement.dialect][kind]
+
+
+def _stored_literal(table: Table, value: Any, kind: Kind, placement: Placement) -> str:
+    engine = placement.dialect
     stored = table.stored(kind, engine)
-    return literal(str(value) if stored != kind and value is not None else value, stored, engine)
+    return literal(str(value) if stored != kind and value is not None else value, stored, engine,
+                   integer_booleans=placement.integer_booleans)
 
 
 def read_back(table: Table, row: Sequence[Any], *, engine: str) -> tuple[Any, ...]:
@@ -357,22 +387,30 @@ def schema_statements(placement: Placement, name: str) -> list[str]:
     ident = placement.ident(placement.schema(name))
     if placement.dialect == "sqlite":
         return []
-    if placement.dialect in ("mysql", "mariadb", "clickhouse"):
+    if placement.dialect in ("mysql", "mariadb", "clickhouse", "spark"):
         return [f"CREATE DATABASE {ident}"]
     if placement.dialect in ("trino", "presto"):
         return [f"CREATE SCHEMA memory.{ident}"]
+    if placement.engine == "oracle":  # a schema is a user
+        return [f'CREATE USER {ident} IDENTIFIED BY "{ORACLE_SCHEMA_PASSWORD}" DEFAULT TABLESPACE USERS '
+                "QUOTA UNLIMITED ON USERS"]
     return [f"CREATE SCHEMA {ident}"]
 
 
 def table_statements(placement: Placement, table: Table) -> list[str]:
     engine = placement.dialect
-    columns = ", ".join(f"{placement.ident(c)} {TYPES[engine][table.stored(k, engine)]}" for c, k in table.columns)
-    suffix = " ENGINE = MergeTree ORDER BY tuple()" if engine == "clickhouse" else ""
+    columns = ", ".join(f"{placement.ident(c)} {column_type(placement, table.stored(k, engine))}"
+                        for c, k in table.columns)
+    suffix = {"clickhouse": " ENGINE = MergeTree ORDER BY tuple()", "spark": " USING parquet"}.get(engine, "")
     out = [f"CREATE TABLE {placement.ref(table)} ({columns}){suffix}"]
-    if table.rows:
-        values = ", ".join("(" + ", ".join(_stored_literal(table, v, k, engine) for v, (_, k) in zip(row, table.columns))
-                           + ")" for row in table.rows)
-        out.append(f"INSERT INTO {placement.ref(table)} VALUES {values}")
+    rows = ["(" + ", ".join(_stored_literal(table, v, k, placement) for v, (_, k) in zip(row, table.columns)) + ")"
+            for row in table.rows]
+    if engine == "oracle":  # multi-row VALUES needs 23ai
+        target = f"INTO {placement.ref(table)} VALUES "
+        out += ["INSERT ALL " + " ".join(target + r for r in rows[i:i + _ORACLE_INSERT_ROWS]) + " SELECT 1 FROM dual"
+                for i in range(0, len(rows), _ORACLE_INSERT_ROWS)]
+    elif rows:
+        out.append(f"INSERT INTO {placement.ref(table)} VALUES {', '.join(rows)}")
     return out
 
 

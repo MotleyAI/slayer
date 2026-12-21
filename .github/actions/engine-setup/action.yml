@@ -6,7 +6,7 @@ description: >-
 
 inputs:
   engine:
-    description: postgres, mysql, mariadb, clickhouse, tsql, trino, presto, snowflake, bigquery or motherduck.
+    description: postgres, mysql, mariadb, clickhouse, tsql, trino, presto, snowflake, bigquery, motherduck, oracle or spark.
     required: true
   python-version:
     description: Python version to set up.
@@ -52,7 +52,7 @@ runs:
         install-args: ${{ inputs.install-args }}
 
     - name: Verify the testcontainers extra is importable
-      if: contains(fromJSON('["mysql", "mariadb", "clickhouse", "tsql", "trino"]'), inputs.engine)
+      if: contains(fromJSON('["mysql", "mariadb", "clickhouse", "tsql", "trino", "oracle"]'), inputs.engine)
       shell: bash
       # A missing extra fails here rather than skipping the suite.
       env:
@@ -63,6 +63,11 @@ runs:
       if: inputs.engine == 'presto'
       shell: bash
       run: poetry run python -c "import testcontainers.core.container, pyhive.presto"
+
+    - name: Verify testcontainers and impyla are importable
+      if: inputs.engine == 'spark'
+      shell: bash
+      run: poetry run python -c "import testcontainers.core.container, impala.dbapi"
 
     - name: Verify ODBC Driver 18 is visible to pyodbc
       if: inputs.engine == 'tsql'

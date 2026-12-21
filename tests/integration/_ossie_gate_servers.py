@@ -1,9 +1,10 @@
 """A seeded database per server Tier-1 engine for the Ossie compliance gate.
 
-Postgres runs on the ``pytest-postgresql`` server; MySQL, MariaDB, ClickHouse, SQL Server, Trino and Presto in
-testcontainers; Snowflake through ``~/.snowflake/connections.toml``, BigQuery through Application Default Credentials
-and ``$GCP_PROJECT_ID``, MotherDuck in a database of the run's own through ``$SLAYER_MOTHERDUCK_*``. An engine
-``$SLAYER_GATE_ENGINES`` names fails the run when it cannot start; others skip.
+Postgres runs on the ``pytest-postgresql`` server; MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto, Oracle
+(the release ``$SLAYER_GATE_ORACLE_RELEASE`` selects) and Spark (once per image) in testcontainers; Snowflake through
+``~/.snowflake/connections.toml``, BigQuery through Application Default Credentials and ``$GCP_PROJECT_ID``, MotherDuck
+in a database of the run's own through ``$SLAYER_MOTHERDUCK_*``. An engine ``$SLAYER_GATE_ENGINES`` names fails the run
+when it is unavailable; others skip.
 """
 
 from __future__ import annotations
@@ -15,9 +16,10 @@ import tempfile
 import time
 import tomllib
 from collections.abc import Generator, Sequence
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 
 import docker
+import oracledb
 import psycopg
 import pyodbc
 import pytest
@@ -28,6 +30,7 @@ from pydantic import BaseModel, ConfigDict
 from testcontainers.clickhouse import ClickHouseContainer
 from testcontainers.mssql import SqlServerContainer
 from testcontainers.mysql import MySqlContainer
+from testcontainers.oracle import OracleDbContainer
 from testcontainers.trino import TrinoContainer
 
 from slayer.core.models import DatasourceConfig
@@ -36,9 +39,11 @@ from tests._duckdb_family import ENV_KEYS, missing_motherduck_env, motherduck_en
 from tests._duckdb_family import connect as motherduck_connect
 from tests._engine_helpers import disposable_engine
 from tests.integration._container_memory import TRINO_MEMORY
-from tests._ossie_gate import unavailable
-from tests._ossie_gate_fixtures import Placement, gate_schemas, run_token, seed_statements
+from tests._ossie_gate import oracle_release, release_problem, selected_servers, unavailable
+from tests._ossie_gate_fixtures import Placement, gate_schemas, run_token, seed_statements, select_statement
+from tests._ossie_gate_suite import seeded_tables
 from tests.integration import _presto_container as presto_container
+from tests.integration import _spark_container as spark_container
 
 #: The gate's SQL Server; 2025 adds the regular-expression functions.
 SQLSERVER_2022 = "mcr.microsoft.com/mssql/server:2022-latest"
@@ -49,6 +54,13 @@ _ODBC = "ODBC Driver 18 for SQL Server"
 _PRESTO_WORKER_WAIT = 120
 _SNOWFLAKE_TOML = pathlib.Path("~/.snowflake/connections.toml").expanduser()
 _SNOWFLAKE_CONNECTION = os.environ.get("SLAYER_SNOWFLAKE_CONNECTION", "slayer_test")
+#: Oracle release → (image, service name of its default pluggable database).
+ORACLE_IMAGES = {18: ("gvenzl/oracle-xe:18-slim-faststart", "XEPDB1"),
+                 21: ("gvenzl/oracle-xe:21-slim", "XEPDB1"),
+                 23: ("gvenzl/oracle-free:23-slim-faststart", "FREEPDB1")}
+_ORACLE_USER, _ORACLE_PASSWORD = "gate", "Gate_pw1"  # NOSONAR(S2068) — testcontainer credentials
+#: How long a read-only transaction may keep failing on a table created just before it (ORA-01466).
+_ORACLE_SNAPSHOT_WAIT_SECONDS = 60
 
 
 class ServerProvider(BaseModel):
@@ -59,6 +71,8 @@ class ServerProvider(BaseModel):
     placement: Placement
     fields: dict[str, Any]
     executor: Callable[[Sequence[str]], None]
+    #: The server's major release, where the gate runs several (Oracle).
+    release: int | None = None
 
     @property
     def engine(self) -> str:
@@ -223,6 +237,64 @@ def trino_provider() -> Generator[ServerProvider]:
         engine_factory.reset_cache()
 
 
+def _oracle_major(connect: dict[str, Any]) -> int:
+    connection = oracledb.connect(**connect)
+    try:
+        return int(str(connection.version).partition(".")[0])
+    finally:
+        connection.close()
+
+
+def _await_read_only_reads(provider: ServerProvider) -> None:
+    """Wait until a read-only transaction reads the last table seeded: one begun just after its DDL fails ORA-01466."""
+    deadline = time.monotonic() + _ORACLE_SNAPSHOT_WAIT_SECONDS
+    sql = select_statement(provider.placement, seeded_tables()[-1])
+    while True:
+        try:
+            provider.fetch(sql)
+            return
+        except Exception as exc:  # noqa: BLE001 — only ORA-01466 is waited out
+            if "ORA-01466" not in str(exc) or time.monotonic() > deadline:
+                raise
+            time.sleep(0.5)
+
+
+@contextlib.contextmanager
+def oracle_provider() -> Generator[ServerProvider]:
+    """The release ``$SLAYER_GATE_ORACLE_RELEASE`` selects; schemas are users, seeded as SYSTEM into the gate's."""
+    _require_docker("oracle")
+    release = oracle_release()
+    image, service_name = ORACLE_IMAGES[release]
+    token = run_token()
+    with OracleDbContainer(image, username=_ORACLE_USER, password=_ORACLE_PASSWORD) as container:
+        target = {"host": container.get_container_host_ip(), "port": int(container.get_exposed_port(1521)),
+                  "service_name": service_name}
+        system = {"user": "system", "password": container.oracle_password, **target}
+        started = _oracle_major(system)
+        problem = release_problem("oracle", started=started, selected=release)
+        if problem:
+            pytest.fail(problem)
+
+        def execute(statements: Sequence[str]) -> None:
+            connection = oracledb.connect(**system)
+            try:
+                with connection.cursor() as cursor:
+                    cursor.execute(f"ALTER SESSION SET CURRENT_SCHEMA = {_ORACLE_USER}")
+                    for statement in statements:
+                        cursor.execute(statement)
+                connection.commit()
+            finally:
+                connection.close()
+
+        execute([f"GRANT SELECT ANY TABLE TO {_ORACLE_USER}"])
+        fields = {"type": "oracle", "username": _ORACLE_USER, "password": _ORACLE_PASSWORD, **target}
+        provider = _seeded(ServerProvider(placement=Placement(engine="oracle", token=token, release=started),
+                                          fields=fields, executor=execute, release=started))
+        _await_read_only_reads(provider)
+        yield provider
+        engine_factory.reset_cache()
+
+
 @contextlib.contextmanager
 def presto_provider() -> Generator[ServerProvider]:
     _require_docker("presto")
@@ -362,14 +434,63 @@ def motherduck_provider() -> Generator[ServerProvider]:
 
 
 @contextlib.contextmanager
-def server_provider(engine: str, request: pytest.FixtureRequest) -> Generator[ServerProvider]:
-    """A seeded database on server ``engine``."""
+def spark_provider(image: str) -> Generator[ServerProvider]:
+    """A database of the run's own on ``image``'s Thrift server, and one per fixture schema."""
+    if spark_container.IMPORT_ERROR is not None:
+        unavailable("spark", f"testcontainers and impyla are needed: {spark_container.IMPORT_ERROR}")
+    _require_docker("spark")
+    token = run_token()
+    database = f"gate_{token}"
+    with spark_container.thrift_server(image) as container:
+        server = spark_container.started(container)
+        spark_container.run(server, [f"CREATE DATABASE {database}"])
+
+        def execute(statements: Sequence[str]) -> None:
+            spark_container.run(server, statements, database=database)
+
+        # A Spark datasource reads its database from ``schema_name``.
+        fields = {"type": "spark", "host": server[0], "port": server[1], "username": "slayer",
+                  "schema_name": database}
+        yield _seeded(ServerProvider(placement=Placement(engine="spark", token=token), fields=fields,
+                                     executor=execute))
+        engine_factory.reset_cache()
+
+
+class ServerRun(BaseModel):
+    """One run of the gate: a server engine, on ``image`` where the engine runs once per image."""
+
+    model_config = ConfigDict(frozen=True)
+
+    engine: str
+    image: Optional[str] = None
+
+    @property
+    def id(self) -> str:
+        return self.engine if self.image is None else f"{self.engine}-{spark_container.version(self.image)}"
+
+
+def server_runs() -> tuple[ServerRun, ...]:
+    """The selected server engines' runs: Spark once per selected image, every other engine once."""
+    return tuple(run for engine in selected_servers() for run in (
+        [ServerRun(engine=engine, image=image) for image in spark_container.images()] if engine == "spark"
+        else [ServerRun(engine=engine)]))
+
+
+@contextlib.contextmanager
+def server_provider(run: ServerRun, request: pytest.FixtureRequest) -> Generator[ServerProvider]:
+    """A seeded database for ``run``."""
+    engine = run.engine
+    if run.image is not None:
+        with spark_provider(run.image) as provider:
+            yield provider
+        return
     if engine == "postgres":
         with postgres_provider(request.getfixturevalue("postgresql_proc")) as provider:
             yield provider
         return
     providers = {"mysql": mysql_provider, "mariadb": mariadb_provider, "clickhouse": clickhouse_provider,
                  "tsql": sqlserver_provider, "trino": trino_provider, "presto": presto_provider,
-                 "snowflake": snowflake_provider, "bigquery": bigquery_provider, "motherduck": motherduck_provider}
+                 "snowflake": snowflake_provider, "bigquery": bigquery_provider, "motherduck": motherduck_provider,
+                 "oracle": oracle_provider}
     with providers[engine]() as provider:
         yield provider
