@@ -34,6 +34,7 @@ from slayer.core.keys import (
     ValueKey,
 )
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
+from slayer.core import syntax
 from slayer.core.scope import DatasetScope
 from slayer.core.syntax import (
     AggCall,
@@ -1098,3 +1099,48 @@ class TestFilterOperatorNormalization:
         assert first.left == Ref(name="status")
         assert first.right == Literal(value="paid")
         assert second == Literal(value=False)
+
+
+# ---------------------------------------------------------------------------
+# Relative partitions and fills (spec: queries/partitioned-aggregates › A relative partition_by is the context grain
+# with keys added or removed, › A filled inner level crosses its fill set with the other keys' tuples)
+# ---------------------------------------------------------------------------
+def _nodes(text: str, kind: str) -> list:
+    return [n for n in syntax.walk_parsed(parse_expr(text)) if type(n).__name__ == kind]
+
+
+def _no_call_named(text: str, *names: str) -> bool:
+    return not any(isinstance(n, AggCall) and n.agg in names for n in syntax.walk_parsed(parse_expr(text)))
+
+
+class TestRelativePartitionParse:
+    @pytest.mark.parametrize(("text", "op"), [
+        ("sum(x, partition_by=plus(a, b.c))", "plus"),
+        ("sum(x, partition_by=except(a, b.c))", "except"),
+        ("rank(sum(x), partition_by=except(a, b.c), direction='desc')", "except"),
+    ])
+    def test_a_relative_partition_value_is_its_own_node(self, text: str, op: str) -> None:
+        (rel,) = _nodes(text, "RelativeGrain")
+        assert isinstance(rel, syntax.RelativeGrain)
+        assert rel.op == op
+        assert rel.keys == (Ref(name="a"), parse_expr("b.c"))
+        assert _no_call_named(text, "plus", "except")
+
+    def test_a_fill_inside_a_relative_value(self) -> None:
+        text = "avg(sum(x, partition_by=plus(fill(a, c.d))))"
+        (rel,) = _nodes(text, "RelativeGrain")
+        (fill,) = rel.keys
+        assert isinstance(fill, syntax.FillKey)
+        assert (fill.key, fill.values) == (Ref(name="a"), parse_expr("c.d"))
+        assert _no_call_named(text, "plus", "fill")
+
+    def test_a_fill_inside_a_key_list(self) -> None:
+        text = "avg(sum(x, partition_by=[m, fill(date_trunc('day', t), c.d)]))"
+        (fill,) = _nodes(text, "FillKey")
+        assert fill.values == parse_expr("c.d")
+        assert _no_call_named(text, "fill")
+
+    @pytest.mark.parametrize("text", ["plus(a)", "coalesce(plus(a), 0)", "sum(x, weight=plus(a))"])
+    def test_other_positions_keep_todays_reading(self, text: str) -> None:
+        assert not _nodes(text, "RelativeGrain")
+        assert not _no_call_named(text, "plus")
