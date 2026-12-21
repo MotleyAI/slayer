@@ -69,7 +69,8 @@ async def test_a_temporal_try_cast_validates_an_iso_format(target: str) -> None:
     tree = await _tree(f"TRY_CAST(lib.num_txt AS {target})")
     sql = tree.sql(dialect="oracle")
     reads = calls(tree, "TO_TIMESTAMP") + list(tree.find_all(exp.StrToTime))
-    assert reads and all(any(lit.name in ("YYYY-MM-DD HH24:MI:SS.FF6", "%Y-%m-%d %H:%M:%S.%f")
+    assert reads, sql
+    assert all(any(lit.name in ("YYYY-MM-DD HH24:MI:SS.FF6", "%Y-%m-%d %H:%M:%S.%f")
                              for lit in r.find_all(exp.Literal)) for r in reads), sql
     assert calls(tree, "REGEXP_LIKE") or list(tree.find_all(exp.RegexpLike)), sql
     assert not [c for c in tree.find_all(exp.Cast) if c.to.this in _TEMPORAL and c.args.get("format") is None
@@ -169,7 +170,8 @@ def _null_tested(tree: Expression, column: str) -> bool:
 
 async def test_pipe_concatenation_propagates_null() -> None:
     tree = await _tree("lib.s || lib.p")
-    assert _null_tested(tree, "s") and _null_tested(tree, "p"), tree.sql(dialect="oracle")
+    assert _null_tested(tree, "s"), tree.sql(dialect="oracle")
+    assert _null_tested(tree, "p"), tree.sql(dialect="oracle")
 
 
 @pytest.mark.parametrize("expression", ["concat(lib.s, lib.p, lib.code)", "concat_ws('-', lib.s, lib.p, lib.code)"])
@@ -277,10 +279,12 @@ _LISTS = {
 @pytest.mark.parametrize("name", sorted(_LISTS))
 async def test_a_list_construct_is_refused_at_plan_time(name: str) -> None:
     build, mentions = _LISTS[name]
+    query, datasets = build(), all_datasets()
     with pytest.raises(ListTypeError) as info:
-        await emit(build(), dialect="oracle", datasets=all_datasets())
+        await emit(query, dialect="oracle", datasets=datasets)
     message = str(info.value)
-    assert "Oracle" in message and mentions in message, message
+    assert "Oracle" in message, message
+    assert mentions in message, message
 
 
 
@@ -291,7 +295,8 @@ async def test_a_list_construct_is_refused_at_plan_time(name: str) -> None:
                                         "sign(lib.x)"])
 async def test_no_sign_of_a_double_is_emitted(expression: str) -> None:
     tree = await _tree(expression)
-    assert not list(tree.find_all(exp.Sign)) and not calls(tree, "SIGN"), tree.sql(dialect="oracle")
+    assert not list(tree.find_all(exp.Sign)), tree.sql(dialect="oracle")
+    assert not calls(tree, "SIGN"), tree.sql(dialect="oracle")
 
 
 async def test_an_authors_sign_is_oracles_own() -> None:

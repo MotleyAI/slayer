@@ -129,8 +129,11 @@ def test_boolean_normalisation_follows_the_selected_release(monkeypatch: pytest.
 
 
 def test_other_engines_keep_their_boolean_representation() -> None:
-    assert int_booleans("sqlite") and int_booleans("mysql") and int_booleans("tsql")
-    assert not int_booleans("postgres") and not int_booleans("duckdb")
+    assert int_booleans("sqlite")
+    assert int_booleans("mysql")
+    assert int_booleans("tsql")
+    assert not int_booleans("postgres")
+    assert not int_booleans("duckdb")
 
 
 # --------------------------------------------------------------------------- #
@@ -152,7 +155,9 @@ def test_oracle_seeds_with_insert_all_on_every_release(release: int) -> None:
     assert insert.startswith("INSERT ALL INTO appendix_t.flags VALUES (1, ")
     assert insert.count("INTO appendix_t.flags VALUES") == 2
     assert insert.endswith(" SELECT 1 FROM dual")
-    assert "DATE '2024-01-31'" in insert and "TIMESTAMP '2024-01-15 10:30:00'" in insert and "'it''s'" in insert
+    assert "DATE '2024-01-31'" in insert
+    assert "TIMESTAMP '2024-01-15 10:30:00'" in insert
+    assert "'it''s'" in insert
 
 
 @pytest.mark.parametrize(("release", "column", "true"), [(18, "NUMBER(1)", "1"), (21, "NUMBER(1)", "1"),

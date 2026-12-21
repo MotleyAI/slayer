@@ -292,4 +292,5 @@ async def test_from_21c_a_filter_conversion_stays_bare(monkeypatch: pytest.Monke
     at_release(monkeypatch, release)
     tree = oracle_tree(await emit_lib(lib_query(filters=["lib.num_txt > 100"]), dialect="oracle"))
     casts = _filter_conversions(tree)
-    assert casts and not [c for c in casts if c.find_ancestor(exp.Subquery)], tree.sql(dialect="oracle")
+    assert casts, tree.sql(dialect="oracle")
+    assert not [c for c in casts if c.find_ancestor(exp.Subquery)], tree.sql(dialect="oracle")

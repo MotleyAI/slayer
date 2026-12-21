@@ -112,7 +112,8 @@ class TestDates:
     async def test_date_trunc_of_a_timestamp_stays_a_timestamp(self, unit: str) -> None:
         tree = await _lib(f"date_trunc('{unit}', lib.ts)")
         value = projection(tree)
-        assert isinstance(value, exp.Cast) and value.to.this is exp.DataType.Type.TIMESTAMP, tree.sql(dialect="oracle")
+        assert isinstance(value, exp.Cast), tree.sql(dialect="oracle")
+        assert value.to.this is exp.DataType.Type.TIMESTAMP, tree.sql(dialect="oracle")
         assert "SECOND" not in _masks(tree), tree.sql(dialect="oracle")
 
     async def test_second_truncation_drops_the_fraction_without_rounding(self) -> None:

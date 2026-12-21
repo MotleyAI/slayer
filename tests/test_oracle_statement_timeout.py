@@ -257,9 +257,10 @@ def test_the_type_probe_is_cancelled_by_the_client(server: fake.FakeServer, monk
     monkeypatch.setattr(client_module, "_TYPE_PROBE_TIMEOUT_SECONDS", 0.05)
     server.takes("_types", seconds=_FOREVER)
     client = SlayerSQLClient(datasource("ora_probe"))
+    probe = client.get_result_column_types(SQL)
     started = time.monotonic()
     with pytest.raises(StatementTimedOut) as raised:
-        asyncio.run(client.get_result_column_types(SQL))
+        asyncio.run(probe)
     assert time.monotonic() - started < _PROMPT
     assert "ora_probe" in str(raised.value)
     (cancel,) = server.cancels

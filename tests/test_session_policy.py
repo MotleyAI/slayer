@@ -411,8 +411,9 @@ def test_oracles_one_row_source_passed_through():
     ("SELECT * FROM other.sys.dual", "duckdb"),
 ])
 def test_a_table_merely_named_like_the_one_row_source_fails_closed(sql, dialect):
+    policy = _jpolicy()
     with pytest.raises(ForcedFilterError):
-        _apply(sql, dialect=dialect, policy=_jpolicy(), has_column=_boom_probe)
+        _apply(sql, dialect=dialect, policy=policy, has_column=_boom_probe)
 
 
 @pytest.mark.parametrize("sql", [

@@ -76,7 +76,8 @@ class TestLoweringOnEveryDialect:
             assert _int_cast(agg.this), f"{agg.sql(dialect=dialect)} takes a raw boolean"
             parent = agg.parent
             if dialect == "oracle":  # no BOOLEAN before 23ai: the 1 / 0 reads back as ``<> 0``
-                assert isinstance(parent, exp.NEQ) and parent.expression.name == "0", agg.sql(dialect=dialect)
+                assert isinstance(parent, exp.NEQ), agg.sql(dialect=dialect)
+                assert parent.expression.name == "0", agg.sql(dialect=dialect)
                 continue
             assert isinstance(parent, exp.Cast), f"{agg.sql(dialect=dialect)} not converted back to {bool_type}"
             assert parent.to.this == bool_type, f"{agg.sql(dialect=dialect)} not converted back to {bool_type}"

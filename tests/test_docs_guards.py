@@ -734,7 +734,8 @@ def test_oracle_is_out_of_the_tier2_section() -> None:
 
 def test_oracle_has_a_caveats_section_stating_its_empty_string_rule() -> None:
     body = _section(_SUPPORT.read_text(encoding="utf-8"), "### Oracle caveats")
-    assert "''" in body and "NULL" in body
+    assert "''" in body
+    assert "NULL" in body
 
 
 def test_the_exact_decimals_precision_cut_names_oracle() -> None:

@@ -240,7 +240,8 @@ class TestDecimalCells:
             resp = await engine.execute(SlayerQuery.model_validate(
                 {"population": "ledger", "metrics": [m("sum(ledger.amount)", "total")]}))
         [row] = resp.data
-        assert type(row["total"]) is Decimal and row["total"] == Decimal(37), row
+        assert type(row["total"]) is Decimal, row
+        assert row["total"] == Decimal(37), row
 
 
 class TestPlannedCells:
@@ -283,7 +284,8 @@ class TestTimeOfDayCells:
         async with _served(monkeypatch, {START: driver}, shifts_dataset()) as engine:
             with pytest.raises(SlayerError) as info:
                 await engine.execute(query)
-        assert START in str(info.value) and named in str(info.value), str(info.value)
+        assert START in str(info.value), str(info.value)
+        assert named in str(info.value), str(info.value)
 
     async def test_a_computed_time_cell(self, monkeypatch: pytest.MonkeyPatch) -> None:
         async with _served(monkeypatch, {"v": timedelta(hours=10, minutes=30)}, shifts_dataset()) as engine:
