@@ -24,6 +24,7 @@ from slayer.embeddings import client as embedding_client
 from slayer.database import engine_factory
 from slayer.storage.yaml_storage import YAMLStorage
 
+from tests import _duckdb_relation_readers as duckdb_relation_readers
 from tests import _emitted_reparse_law as emitted_reparse_law
 from tests import _one_relation_law as one_relation_law
 from tests import _statement_render_law as statement_render_law
@@ -40,6 +41,10 @@ pytest_plugins = [
     "tests._sharding", "tests._hang_watchdog", "tests._async_engine_release_law", "tests._sqlite_connection_law",
     "tests._slayer_sql_harvest", "tests._nightly_tier", "tests._docs_readers", "pytester",
 ]
+
+
+def pytest_configure() -> None:
+    duckdb_relation_readers.install()
 
 
 @pytest.fixture(scope="session")
