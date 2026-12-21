@@ -1,52 +1,138 @@
-# Time is the Hardest Dimension
+# Compare revenue over time
 
-A key property of a **well-designed semantic layer DSL** is being **expressive enough** to support all the **“natural”** queries and transforms, while remaining **as simple as possible**. 
+In this tutorial you compare revenue over time: with the month before, with last year, and with the latest quarter.
+At the end you can find the stores whose revenue fell last quarter, with one query.
+[Time](../../concepts/time.md) and [Expressions](../../concepts/expressions.md#transform-functions) explain each part.
 
-In this post I’ll discuss what I consider to be natural query operations specifically relating to time, and how they’re implemented in SLayer.
+You need the demo: run `slayer datasources create demo --ingest`. Run each query with `slayer query '<query>'`, or
+ask your agent to send it through the MCP `query` tool. The demo's dates follow the day you create it, so your
+months differ from the ones below.
 
-First of all, consider **time dimensions**. They are different from most other dimensions in two important respects: firstly, a time field is **naturally ordered**; secondly, to usefully aggregate by it, you need to supply an additional parameter, the **aggregation granularity:** do you want **daily, weekly, monthly etc buckets**? 
+## 1. Revenue by month
 
-From this we can already see some natural semantics that are special to queries with a time dimension. 
+A time dimension groups by a date cut to a period. `date_range` keeps the last six whole months.
 
-The first one is a **time-specific aggregation, “last”**. This works much like max or min, but orders by a time field instead of by the value itself. 
+```json
+{
+  "population": "orders",
+  "metrics": ["sum(orders.order_total)"],
+  "time_dimensions": [{"field": "orders.ordered_at", "granularity": "month", "date_range": "last 6 months"}]
+}
+```
 
-The next one is the **time shift: “same values, but for last year”**. This must be implemented as a sub-query that shifts the values of the time dimension by the desired amount before applying the granularity (after all, the shift value must not be an integer multiple of the granularity used, for example it’s perfectly valid to have a 3-day time shift while querying with weekly granularity). So we’re talking about a mildly intricate subquery to implement a semantically simple concept - clear usecase for a semantic layer, **implemented in SLayer as a time_shift transform**. 
+| orders.ordered_at | orders.order_total_sum |
+|-------------------|------------------------|
+| 2026-06-01 | $181.16K |
+| 2026-07-01 | $184.62K |
+| 2026-08-01 | $210.20K |
+| 2026-09-01 | $237.81K |
+| 2026-10-01 | $204.49K |
+| 2026-11-01 | $207.83K |
 
-You may think that at least in the case where the shift is an integer multiple of the granularity (for example, “previous week” for a weekly totals query) it could be easier to just query first, and then look up the respective value from the previous period in the query results. Sometimes that is indeed the case, and that is what ‘lag’ and ‘lead’ functions do. But the apparent simplicity and possible performance gain of that solution have a cost: the first period returned by the query doesn’t have a “previous” period, so the number of valid rows is reduced (eg 11 “previous” values for a one-year monthly query). It’s up to you to decide if that’s acceptable in your specific situation.
+## 2. Compare with the month before
 
-So now in the context of a query with a known time dimension and known granularity we have **a natural “previous” concept**. This means we also have a natural **“change”** concept, which in SLayer we can express as a **simple query-time change(x) transform** that needs no additional arguments, and just returns the change of its argument from one period (defined by the time dimension and granularity of the query) to the next one. 
-
-Here we see the power of dynamic expressions - compare that e.g. to the Cube.js syntax that would require us to define the time-shifted version as a separate pre-defined measure in a cube, that hard-wires the time dimension and shift amount, and then yet another pre-defined measure that uses that to calculate the “change” quantity we want (now have fun pre-defining these measures for all needed time dimension/granularity combinations, and once you’ve done so have even more fun squishing the resulting cube model into agent context). 
-
-The final time-related operation is **last()**, an aggregation over an aggregate: it picks the value of the latest time bucket. This is different from the transforms above because taking the last value (for every combination of other dimensions in the query) consumes the time dimension and so changes the cardinality, again needing a subquery that is joined to the rest of the query by the values of the remaining dimensions. 
-
-Again, **this needs no additional arguments because we already know the time dimension and granularity from the query**. So if you want to only show e.g. revenue by customer only for the customers whose MoM spending has decreased in the last month, you can just group by `customers.name` and filter by `last(change(sum(orders.order_total))) < 0`.
-
-Each of these concepts is very **simple and natural at the semantic level**, but requires **nontrivial SQL semantics** (typically via a subquery) to implement. **SLayer offloads the effort of creating these from the agent, saving tokens, reducing error risk, and freeing the agent’s cognitive capacity and context for tasks you care about.**
-
-Here is a complete example query on the demo for “monthly revenue for the last year by region, compared to the previous year, for regions whose cumulative revenue has passed $10,000”:
+`change` subtracts the previous month, and `change_pct` gives the change as a fraction. Both read the month from the
+time dimension.
 
 ```json
 {
   "population": "orders",
   "metrics": [
     "sum(orders.order_total)",
-    "time_shift(sum(orders.order_total), -1, 'year')"
+    {"metric": "change(sum(orders.order_total))", "alias": "change"},
+    {"metric": "change_pct(sum(orders.order_total))", "alias": "change_pct"}
   ],
-  "dimensions": ["stores.regions.name"],
-  "time_dimensions": [{
-    "field": "orders.ordered_at",
-    "granularity": "month",
-    "date_range": "last 12 months"
-  }],
-  "filters": ["last(cumsum(sum(orders.order_total))) > 10000"]
+  "time_dimensions": [{"field": "orders.ordered_at", "granularity": "month", "date_range": "last 6 months"}]
 }
 ```
 
-What would it take to define this in the semantic layer you’re currently using?
+| orders.ordered_at | orders.order_total_sum | change | change_pct |
+|-------------------|------------------------|--------|------------|
+| 2026-06-01 | $181.16K | -4877 | -0.026 |
+| 2026-07-01 | $184.62K | 3460 | 0.019 |
+| 2026-08-01 | $210.20K | 25.6K | 0.139 |
+| 2026-09-01 | $237.81K | 27.6K | 0.131 |
+| 2026-10-01 | $204.49K | -33.3K | -0.140 |
+| 2026-11-01 | $207.83K | 3338 | 0.016 |
 
-Time *bounds* are natural too: nobody should compute dates by hand to ask for "last quarter". A `date_range` or filter takes periods and relative tokens directly — `"date_range": "last 3 months"`, `"date_range": ["2025-Q1", null]`, `"filter": ["orders.created_at in 'this year'", "date_trunc('month', orders.shipped_at) = date_trunc('month', orders.created_at)"]` — each a half-open range resolved once per query, so trailing windows and `time_shift` still reach back past it; see [Time](../../concepts/time.md) for the full grammar.
+The first month has a change too: SLayer reads May, even though `date_range` leaves it out.
 
----
+## 3. Compare with last year
 
-See the [companion notebook](time_nb.ipynb) for runnable code demonstrating all time-related transforms.
+`time_shift` returns the value from another period, here one year back.
+
+```json
+{
+  "population": "orders",
+  "metrics": [
+    "sum(orders.order_total)",
+    {"metric": "time_shift(sum(orders.order_total), -1, 'year')", "alias": "last_year"}
+  ],
+  "time_dimensions": [{"field": "orders.ordered_at", "granularity": "month", "date_range": "last 6 months"}]
+}
+```
+
+| orders.ordered_at | orders.order_total_sum | last_year |
+|-------------------|------------------------|-----------|
+| 2026-06-01 | $181.16K | 55.5K |
+| 2026-07-01 | $184.62K | 93.6K |
+| 2026-08-01 | $210.20K | 96.3K |
+| 2026-09-01 | $237.81K | 105K |
+| 2026-10-01 | $204.49K | 99.0K |
+| 2026-11-01 | $207.83K | 99.6K |
+
+Use `change` and `time_shift` to compare calendar periods. Use `lag` only to read the previous row, whatever its date.
+
+## 4. Show the latest quarter on every row
+
+`last` over an aggregate picks the value of the latest period. It repeats that value on each of the store's rows.
+
+```json
+{
+  "population": "orders",
+  "metrics": [
+    "sum(orders.order_total)",
+    {"metric": "last(sum(orders.order_total))", "alias": "latest_quarter"}
+  ],
+  "dimensions": ["stores.name"],
+  "time_dimensions": [{"field": "orders.ordered_at", "granularity": "quarter", "date_range": "last 2 quarters"}]
+}
+```
+
+| stores.name | orders.ordered_at | orders.order_total_sum | latest_quarter |
+|-------------|-------------------|------------------------|----------------|
+| Brooklyn | 2026-04-01 | $330.40K | 334K |
+| Brooklyn | 2026-07-01 | $334.46K | 334K |
+| Chicago | 2026-07-01 | $51.76K | 51.8K |
+| Philadelphia | 2026-04-01 | $211.71K | 208K |
+| Philadelphia | 2026-07-01 | $208.42K | 208K |
+| San Francisco | 2026-07-01 | $37.99K | 38.0K |
+
+## 5. Keep the stores whose revenue fell
+
+Transforms nest, and filters can use them. This filter keeps each store whose latest quarter brought less than the
+one before.
+
+```json
+{
+  "population": "orders",
+  "metrics": [
+    "sum(orders.order_total)",
+    {"metric": "change(sum(orders.order_total))", "alias": "change"}
+  ],
+  "dimensions": ["stores.name"],
+  "time_dimensions": [{"field": "orders.ordered_at", "granularity": "quarter", "date_range": "last 2 quarters"}],
+  "filters": ["last(change(sum(orders.order_total))) < 0"]
+}
+```
+
+| stores.name | orders.ordered_at | orders.order_total_sum | change |
+|-------------|-------------------|------------------------|--------|
+| Philadelphia | 2026-04-01 | $211.71K | 11.6K |
+| Philadelphia | 2026-07-01 | $208.42K | -3289 |
+
+## Next
+
+- [Time](../../concepts/time.md): periods such as `2025-Q1`, relative ranges, time zones and custom granularities.
+- [Expressions](../../concepts/expressions.md#transform-functions): every transform, such as `cumsum` and `rank`.
+- [The companion notebook](https://github.com/MotleyAI/slayer/blob/main/docs/examples/04_time/time_nb.ipynb) runs these steps in Python.

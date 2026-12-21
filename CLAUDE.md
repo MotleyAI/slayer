@@ -121,3 +121,7 @@ Every page under `docs/` must be linked from the `nav` block in `zensical.toml` 
 root) — add or update the entry in the same commit as the page. Otherwise the page is
 still published, but as an orphan users cannot reach through site navigation.
 Intentional exceptions: `docs/CLAUDE.md` and `docs/api_gaps.md`.
+
+Notebooks (`.ipynb`) are not in the nav: the site cannot render them. Link each one
+from the page it belongs to, by its GitHub URL
+(`https://github.com/MotleyAI/slayer/blob/main/docs/...`), where it opens rendered.
