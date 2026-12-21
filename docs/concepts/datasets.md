@@ -1,14 +1,11 @@
 # Datasets
 
-A dataset in SLayer is a queryable table. It consists of columns, metrics on top of these columns, and how the
-dataset can be joined to other datasets.
+A dataset in SLayer is a queryable table. It has columns, metrics built on them, and relationships to other
+datasets.
 
-You write datasets, and your agent queries them. Queries are made to datasets, not to raw tables in your DB.
+You write datasets, and your agent queries them. Queries are made to datasets, not to raw tables in your database.
 
 !!! example "What it looks like"
-    Once you have a `sales` dataset, your agent can ask for revenue by customer,
-    and SLayer knows which columns to sum and which tables to join.
-
 
     ```yaml
     name: sales
@@ -25,7 +22,8 @@ You write datasets, and your agent queries them. Queries are made to datasets, n
       - {to: customers, from_columns: [customer_id], to_columns: [id]}
     ```
 
-    With this dataset, a [query](queries.md) can ask for `sales.revenue` by `customers.name`.
+    With this dataset, your agent's [query](queries.md) can ask for `sales.revenue` by `customers.name`. SLayer knows
+    which column to sum and which tables to join.
 
 ## The parts of a dataset
 

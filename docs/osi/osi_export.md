@@ -6,40 +6,42 @@ in SLayer. Ossie, also called OSI, is the open standard for semantic models.
 One command writes the datasets of one datasource to one YAML or JSON file. It also reports anything Ossie cannot
 hold. To bring the file back, [import it](osi_import.md).
 
-```bash
-slayer export-osi --datasource jaffle_shop --out jaffle_shop.osi.yaml
-```
+!!! example "How it works"
 
-```text
-Exported 10 datasets to jaffle_shop.osi.yaml
+    ```bash
+    slayer export-osi --datasource jaffle_shop --out jaffle_shop.osi.yaml
+    ```
 
-Export report:
-## extension_only (1)
-  - [info] customers: Field 'loyalty_tier' on 'customers' reads a joined dataset; it travels only in the SLAYER extension.
-      workaround: Re-import the document with `slayer import-osi` to restore it; other Ossie tools do not see it.
+    ```text
+    Exported 10 datasets to jaffle_shop.osi.yaml
 
-## relationship (1)
-  - [dropped] products: Relationship 'promotions' from 'products' to 'promotions' is many-to-many, which Ossie relationships cannot express; not exported.
-      workaround: Model the bridge as its own dataset with many-to-one relationships to both sides.
-```
+    Export report:
+    ## extension_only (1)
+      - [info] customers: Field 'loyalty_tier' on 'customers' reads a joined dataset; it travels only in the SLAYER extension.
+          workaround: Re-import the document with `slayer import-osi` to restore it; other Ossie tools do not see it.
 
-The file starts like this:
+    ## relationship (1)
+      - [dropped] products: Relationship 'promotions' from 'products' to 'promotions' is many-to-many, which Ossie relationships cannot express; not exported.
+          workaround: Model the bridge as its own dataset with many-to-one relationships to both sides.
+    ```
 
-```yaml
-version: '0.3.0.dev0'
-name: jaffle_shop
-description: Jaffle Shop demo (synthetic data via jafgen)
-datasets:
-- name: customers
-  source: customers
-  fields:
-  - name: id
-    expression:
-      sql: id
-    datatype: String
-    display_name: Customer ID
-  # ... more fields and datasets
-```
+    The file starts like this:
+
+    ```yaml
+    version: '0.3.0.dev0'
+    name: jaffle_shop
+    description: Jaffle Shop demo (synthetic data via jafgen)
+    datasets:
+    - name: customers
+      source: customers
+      fields:
+      - name: id
+        expression:
+          sql: id
+        datatype: String
+        display_name: Customer ID
+      # ... more fields and datasets
+    ```
 
 ## What the file holds
 

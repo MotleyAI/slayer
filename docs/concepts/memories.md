@@ -1,12 +1,13 @@
 # Memories
 
-A memory is a free-form note about your data, such as "order_total includes tax". It can be linked to datasets, fields or
-metrics.
+A memory is a free-form note about your data, such as "order_total includes tax". It can be linked to datasets,
+fields or metrics.
 
-Memories are useful for storing any context that doesn't fit in datasets. They can be added by you or by agents, if allowed.
-Memories are surfaced via [`search`](search.md), and `inspect` shows memories linked to the requested entity.
+Memories are useful for storing any context that doesn't fit in datasets. You or your agents add them, if allowed.
+Your agent finds them through [`search`](search.md). `inspect` on a dataset lists the memories linked to it and to
+its fields and metrics.
 
-!!! example "What it looks like"
+!!! example "How it works"
 
     Your agent saves a note about `orders.order_total`:
 

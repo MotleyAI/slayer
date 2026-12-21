@@ -6,18 +6,20 @@ on your database and returns the rows.
 Most queries come from AI agents. Your agent sends one through the MCP `query` tool whenever it needs data, and gets
 rows back. Apps send the same JSON through the REST API or the Python client, and you can run one from the CLI.
 
-```json
-{
-  "dimensions": ["orders.status"],
-  "metrics": ["count(orders.*)"]
-}
-```
+!!! example "What it looks like"
 
-| orders.status | orders._count |
-|---------------|---------------|
-| cancelled | 8300 |
-| completed | 247716 |
-| refunded | 19149 |
+    ```json
+    {
+      "dimensions": ["orders.status"],
+      "metrics": ["count(orders.*)"]
+    }
+    ```
+
+    | orders.status | orders._count |
+    |---------------|---------------|
+    | cancelled | 8300 |
+    | completed | 247716 |
+    | refunded | 19149 |
 
 ## The parts of a query
 

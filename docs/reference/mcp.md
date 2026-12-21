@@ -6,33 +6,35 @@ The MCP server gives an AI agent tools to find data, query it and save what it l
 Your agent calls `query` and gets rows back. To pick the right names, it reads dataset and field descriptions through
 `search` and `inspect`. It saves what it learns with `save_memory`, and the next session finds those notes.
 
-```bash
-claude mcp add slayer -- slayer mcp
-```
+!!! example "How it works"
 
-Your agent can now ask for orders by status. It sends these arguments to the `query` tool:
+    ```bash
+    claude mcp add slayer -- slayer mcp
+    ```
 
-```json
-{"query": {"dimensions": ["orders.status"], "metrics": ["count(orders.*)"]}}
-```
+    Your agent can now ask for orders by status. It sends these arguments to the `query` tool:
 
-It gets back a table, with notes on what the columns mean:
+    ```json
+    {"query": {"dimensions": ["orders.status"], "metrics": ["count(orders.*)"]}}
+    ```
 
-```text
-| orders.status | orders._count |
-| --- | --- |
-| cancelled | 8300 |
-| completed | 248K |
-| refunded | 19K |
+    It gets back a table, with notes on what the columns mean:
 
-Dimension attributes:
-  orders.status: label=Status
-Metric attributes:
-  orders._count: format=(type=integer)
+    ```text
+    | orders.status | orders._count |
+    | --- | --- |
+    | cancelled | 8300 |
+    | completed | 248K |
+    | refunded | 19K |
 
-Population: orders (inferred)
-Row sources: orders
-```
+    Dimension attributes:
+      orders.status: label=Status
+    Metric attributes:
+      orders._count: format=(type=integer)
+
+    Population: orders (inferred)
+    Row sources: orders
+    ```
 
 ## How your agent uses it
 

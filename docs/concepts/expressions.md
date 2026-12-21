@@ -1,10 +1,11 @@
 # Expressions
 
 An expression says how to compute a number, such as `sum(orders.order_total)`. For instance, it can add up a column,
-divide one total by another, or compare a month with the month before. SLayer turns it into SQL that runs in your database.
+divide one total by another, or compare a month with the month before. SLayer turns it into SQL that runs in your
+database.
 
-Expressions can be used in a query's `metrics` and in filters on metrics. They can also be saved into a dataset's
-metrics, and then reused by name.
+Your agent writes expressions in a query's `metrics` and in filters on metrics. You can also save them as a dataset's
+metrics, and your agent then reuses them by name.
 
 !!! example "What it looks like"
 

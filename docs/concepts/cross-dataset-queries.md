@@ -7,22 +7,24 @@ Your agent does not need to know the joins. It names what it wants, and gets one
 any related dataset, with metrics from any related dataset. Each metric is counted on its own rows, so nothing is
 counted twice.
 
-```json
-{
-  "population": "orders",
-  "dimensions": ["stores.regions.name"],
-  "metrics": ["sum(orders.order_total)", "count(items.*)"]
-}
-```
+!!! example "What it looks like"
 
-| stores.regions.name | orders.order_total_sum | items._count |
-|---------------------|------------------------|--------------|
-| Midwest | 149107.18 | 20057 |
-| Northeast | 2758620.34 | 370763 |
-| West | 121970.28 | 16157 |
+    ```json
+    {
+      "population": "orders",
+      "dimensions": ["stores.regions.name"],
+      "metrics": ["sum(orders.order_total)", "count(items.*)"]
+    }
+    ```
 
-An order has many items, but the revenue is not multiplied by them. `sum(orders.order_total)` is the same with or
-without `count(items.*)` next to it.
+    | stores.regions.name | orders.order_total_sum | items._count |
+    |---------------------|------------------------|--------------|
+    | Midwest | 149107.18 | 20057 |
+    | Northeast | 2758620.34 | 370763 |
+    | West | 121970.28 | 16157 |
+
+    An order has many items, but the revenue is not multiplied by them. `sum(orders.order_total)` is the same with or
+    without `count(items.*)` next to it.
 
 ## The parts
 

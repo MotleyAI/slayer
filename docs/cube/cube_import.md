@@ -6,20 +6,22 @@ metrics, and dimensions become fields.
 
 It reads models written in YAML or JavaScript. You also get a report of anything that did not convert.
 
-```bash
-slayer import-cube ./cube_project --datasource shop_cube --storage ./slayer_data
-```
+!!! example "How it works"
 
-```text
-Imported dataset: customers (3 fields, 0 metrics)
-Imported dataset: orders (5 fields, 2 metrics)
-Imported dataset: order_facts (5 fields, 2 metrics)
-Imported dataset: orders_overview (view) (4 fields, 2 metrics)
-  INFO [filter_params_variable/order_facts]: FILTER_PARAMS member 'region' → optional variable(s) ['region'].
-  INFO [filter_params_variable/order_facts]: FILTER_PARAMS member 'category' → required variable(s) ['category'].
+    ```bash
+    slayer import-cube ./cube_project --datasource shop_cube --storage ./slayer_data
+    ```
 
-Done: 4 of 4 datasets saved (0 hidden, 1 views), 2 report issues. Report: ./slayer_data/cube_import_report.json
-```
+    ```text
+    Imported dataset: customers (3 fields, 0 metrics)
+    Imported dataset: orders (5 fields, 2 metrics)
+    Imported dataset: order_facts (5 fields, 2 metrics)
+    Imported dataset: orders_overview (view) (4 fields, 2 metrics)
+      INFO [filter_params_variable/order_facts]: FILTER_PARAMS member 'region' → optional variable(s) ['region'].
+      INFO [filter_params_variable/order_facts]: FILTER_PARAMS member 'category' → required variable(s) ['category'].
+
+    Done: 4 of 4 datasets saved (0 hidden, 1 views), 2 report issues. Report: ./slayer_data/cube_import_report.json
+    ```
 
 ## Steps
 

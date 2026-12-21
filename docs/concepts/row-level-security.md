@@ -10,30 +10,32 @@ You need it when one SLayer serves many customers, such as an app with an agent 
 tenant's session, in Python. Your agent's queries through that engine return only that tenant's rows, whatever the
 agent writes. The agent cannot see, change or turn off the policy.
 
-The demo has no tenant column, so on this page `orders.store_id` stands in for one. This session sees only the
-Brooklyn store:
+!!! example "What it looks like"
 
-```python
-from slayer.client.slayer_client import SlayerClient
-from slayer.core.policy import ColumnFilterRuleset, SessionPolicy
-from slayer.storage.yaml_storage import YAMLStorage
+    The demo has no tenant column, so on this page `orders.store_id` stands in for one. This session sees only the
+    Brooklyn store:
 
-storage = YAMLStorage(base_dir="./slayer_data")
-BROOKLYN = "808d5c45-b1d0-44a1-8a96-a75a3bce983f"
+    ```python
+    from slayer.client.slayer_client import SlayerClient
+    from slayer.core.policy import ColumnFilterRuleset, SessionPolicy
+    from slayer.storage.yaml_storage import YAMLStorage
 
-policy = SessionPolicy(ruleset=ColumnFilterRuleset(column="store_id", value=BROOKLYN))
-client = SlayerClient(storage=storage, policy=policy)
+    storage = YAMLStorage(base_dir="./slayer_data")
+    BROOKLYN = "808d5c45-b1d0-44a1-8a96-a75a3bce983f"
 
-client.query_sync({"dimensions": ["orders.status"], "metrics": ["count(orders.*)"]}).data
-```
+    policy = SessionPolicy(ruleset=ColumnFilterRuleset(column="store_id", value=BROOKLYN))
+    client = SlayerClient(storage=storage, policy=policy)
 
-| orders.status | orders._count |
-|---------------|---------------|
-| cancelled | 3997 |
-| completed | 119582 |
-| refunded | 9251 |
+    client.query_sync({"dimensions": ["orders.status"], "metrics": ["count(orders.*)"]}).data
+    ```
 
-Without the policy, the same query counts every store: 8300 cancelled orders, not 3997.
+    | orders.status | orders._count |
+    |---------------|---------------|
+    | cancelled | 3997 |
+    | completed | 119582 |
+    | refunded | 9251 |
+
+    Without the policy, the same query counts every store: 8300 cancelled orders, not 3997.
 
 !!! warning "`slayer serve` and `slayer mcp` have no policy"
     The REST, GraphQL and MCP servers that the CLI starts run without a policy. Use them only for callers you trust

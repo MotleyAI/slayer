@@ -6,52 +6,54 @@ metrics ready for your agent to query through MCP. Ossie, also called OSI, is th
 SLayer stores each document as written, as a [semantic model](../concepts/semantic-models.md). It does not convert
 it, so its text stays as you wrote it, comments included.
 
-Here is a small document over the demo's `orders` table:
+!!! example "How it works"
 
-```yaml
-# shop.osi.yaml
-version: "0.3.0.dev0"
-name: shop
-datasets:
-  - name: shop_orders
-    source: orders
-    primary_key: [id]
-    fields:
-      - name: id
-        expression: {sql: id}
-      - name: status
-        expression: {sql: status}
-        datatype: String
-      - name: order_total
-        expression: {sql: order_total}
-        datatype: Decimal
-    metrics:
-      - name: revenue
-        expression: {sql: SUM(order_total)}
-```
+    Here is a small document over the demo's `orders` table:
 
-```bash
-slayer import-osi shop.osi.yaml --datasource jaffle_shop
-```
+    ```yaml
+    # shop.osi.yaml
+    version: "0.3.0.dev0"
+    name: shop
+    datasets:
+      - name: shop_orders
+        source: orders
+        primary_key: [id]
+        fields:
+          - name: id
+            expression: {sql: id}
+          - name: status
+            expression: {sql: status}
+            datatype: String
+          - name: order_total
+            expression: {sql: order_total}
+            datatype: Decimal
+        metrics:
+          - name: revenue
+            expression: {sql: SUM(order_total)}
+    ```
 
-```text
-Stored semantic model: shop
+    ```bash
+    slayer import-osi shop.osi.yaml --datasource jaffle_shop
+    ```
 
-Done: 1 stored, 0 refused
-```
+    ```text
+    Stored semantic model: shop
 
-Your agent can now query it like any other dataset:
+    Done: 1 stored, 0 refused
+    ```
 
-<!-- doc-check: needs-setup -->
-```json
-{"dimensions": ["shop_orders.status"], "metrics": ["shop_orders.revenue"]}
-```
+    Your agent can now query it like any other dataset:
 
-| shop_orders.status | shop_orders.revenue |
-|--------------------|---------------------|
-| cancelled | 92078.95 |
-| completed | 2725433.72 |
-| refunded | 212185.13 |
+    <!-- doc-check: needs-setup -->
+    ```json
+    {"dimensions": ["shop_orders.status"], "metrics": ["shop_orders.revenue"]}
+    ```
+
+    | shop_orders.status | shop_orders.revenue |
+    |--------------------|---------------------|
+    | cancelled | 92078.95 |
+    | completed | 2725433.72 |
+    | refunded | 212185.13 |
 
 ## Steps
 

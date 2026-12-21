@@ -7,9 +7,9 @@ The draft is often useful as a starting point. It has no metrics, and it knows n
 means. Edit it: add the metrics, descriptions and relationships for agents to see and use.
 
 Ingestion can be run through the MCP tool `ingest_datasource`, via CLI with `slayer ingest`, with
-`POST /ingest`, or automatically on server startup. The ingested datasets can be queried immediately.
+`POST /ingest`, or on server startup with `--ingest-on-startup`. The ingested datasets can be queried immediately.
 
-Ingestion is safe and idempotent. It adds what is new and keeps your edits.
+You can run ingestion again at any time. It adds what is new and keeps your edits.
 
 !!! example "How it works"
 

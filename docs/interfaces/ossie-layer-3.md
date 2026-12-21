@@ -7,22 +7,24 @@ SLayer answers Layer 3 queries through every interface, with Ossie's rows. By de
 that Ossie refuses. When your agent or tool needs Ossie's exact behaviour, run the query in strict mode, the
 `ossie-l3` conformance. It gets Ossie's rows, or Ossie's error code.
 
-Your agent sends this query through the MCP `query` tool, with `conformance` set to `ossie-l3`:
+!!! example "What it looks like"
 
-```json
-{
-  "dimensions": ["stores.name"],
-  "metrics": [{"metric": "orders.total_revenue", "alias": "revenue"}],
-  "filters": ["orders.status = 'completed'"]
-}
-```
+    Your agent sends this query through the MCP `query` tool, with `conformance` set to `ossie-l3`:
 
-| stores.name | revenue |
-|-------------|---------|
-| Brooklyn | 1309624.07 |
-| Chicago | 134984.22 |
-| Philadelphia | 1171292.62 |
-| San Francisco | 109532.81 |
+    ```json
+    {
+      "dimensions": ["stores.name"],
+      "metrics": [{"metric": "orders.total_revenue", "alias": "revenue"}],
+      "filters": ["orders.status = 'completed'"]
+    }
+    ```
+
+    | stores.name | revenue |
+    |-------------|---------|
+    | Brooklyn | 1309624.07 |
+    | Chicago | 134984.22 |
+    | Philadelphia | 1171292.62 |
+    | San Francisco | 109532.81 |
 
 ## What strict mode changes
 

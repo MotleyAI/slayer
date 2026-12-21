@@ -7,16 +7,18 @@ Your agent works from the store. Through MCP it reads the datasets, their descri
 to query, and it saves new memories back. You choose the store with `--storage` or the `SLAYER_STORAGE` environment
 variable, and every interface pointed at it sees the same definitions.
 
-```bash
-slayer mcp --storage ./slayer_data       # a folder of YAML files
-slayer serve --storage slayer.db         # one SQLite file
+!!! example "What it looks like"
 
-export SLAYER_STORAGE=./slayer_data      # the store for every command after this
-slayer mcp
-```
+    ```bash
+    slayer mcp --storage ./slayer_data       # a folder of YAML files
+    slayer serve --storage slayer.db         # one SQLite file
 
-Without either setting, SLayer uses a folder in your user data directory, so `slayer mcp` works with no flags.
-SLayer creates the store the first time you use it.
+    export SLAYER_STORAGE=./slayer_data      # the store for every command after this
+    slayer mcp
+    ```
+
+    Without either setting, SLayer uses a folder in your user data directory, so `slayer mcp` works with no flags.
+    SLayer creates the store the first time you use it.
 
 ## What a store holds
 

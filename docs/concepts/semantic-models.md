@@ -4,8 +4,8 @@ A semantic model is a group of datasets kept in one document. It also holds the 
 datasets, and metrics that span several of them. The document is in [Ossie](https://github.com/apache/ossie) format,
 an open standard for semantic models.
 
-Semantic models are not themselves referenced in queries. The model's datasets work as usual, and the model's metrics
-can be called by bare name, such as `revenue_per_buyer`. You get metrics that span datasets, and one file you can
+Queries do not name a semantic model. The model's datasets work as usual, and your agent calls the model's metrics
+by bare name, such as `revenue_per_buyer`. You get metrics that span datasets, and one file you can
 share with any Ossie tool.
 
 By default, if you don't organize your datasets into models, SLayer creates a model named after the datasource

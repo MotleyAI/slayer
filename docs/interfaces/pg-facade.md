@@ -7,25 +7,27 @@ Use it to connect BI tools and SQL clients: Metabase, Superset, Tableau, Power B
 send [SLayer SQL](slayer-sql.md) and get rows back over the standard Postgres protocol. Agents do not need it: they
 use [MCP](../getting-started/mcp.md).
 
-```bash
-slayer pg-serve --demo
-psql "host=127.0.0.1 port=5145 dbname=jaffle_shop user=me"
-```
+!!! example "How it works"
 
-```sql
-SELECT stores.name AS store, AGG(total_revenue) AS revenue
-FROM jaffle_shop.orders GROUP BY 1 ORDER BY 1;
-```
+    ```bash
+    slayer pg-serve --demo
+    psql "host=127.0.0.1 port=5145 dbname=jaffle_shop user=me"
+    ```
 
-| store | revenue |
-|-------|---------|
-| Brooklyn | 1454657.9 |
-| Chicago | 149107.18 |
-| Philadelphia | 1303962.44 |
-| San Francisco | 121970.28 |
+    ```sql
+    SELECT stores.name AS store, AGG(total_revenue) AS revenue
+    FROM jaffle_shop.orders GROUP BY 1 ORDER BY 1;
+    ```
 
-`total_revenue` is a metric saved on the `orders` dataset. `stores.name` follows the relationship from orders to
-stores, so you write no join.
+    | store | revenue |
+    |-------|---------|
+    | Brooklyn | 1454657.9 |
+    | Chicago | 149107.18 |
+    | Philadelphia | 1303962.44 |
+    | San Francisco | 121970.28 |
+
+    `total_revenue` is a metric saved on the `orders` dataset. `stores.name` follows the relationship from orders to
+    stores, so you write no join.
 
 ## How SLayer looks from a SQL tool
 

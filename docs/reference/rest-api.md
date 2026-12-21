@@ -6,30 +6,32 @@ Your app sends a query to `POST /query` and gets rows back as JSON. Other routes
 memories, and let an app search and inspect them. Your agent usually connects through [MCP](mcp.md) instead, which
 the same server serves at `/mcp`.
 
-```bash
-slayer serve --demo    # in one terminal
+!!! example "What it looks like"
 
-curl -X POST http://localhost:5143/query \
-  -H "Content-Type: application/json" \
-  -d '{"dimensions": ["orders.status"], "metrics": ["count(orders.*)"]}'
-```
+    ```bash
+    slayer serve --demo    # in one terminal
 
-The response, trimmed:
+    curl -X POST http://localhost:5143/query \
+      -H "Content-Type: application/json" \
+      -d '{"dimensions": ["orders.status"], "metrics": ["count(orders.*)"]}'
+    ```
 
-```json
-{
-  "data": [
-    {"orders.status": "cancelled", "orders._count": 8300},
-    {"orders.status": "completed", "orders._count": 247716},
-    {"orders.status": "refunded", "orders._count": 19149}
-  ],
-  "row_count": 3,
-  "columns": ["orders.status", "orders._count"],
-  "warnings": []
-}
-```
+    The response, trimmed:
 
-The body is a [query](../concepts/queries.md), the same JSON your agent sends through the MCP `query` tool.
+    ```json
+    {
+      "data": [
+        {"orders.status": "cancelled", "orders._count": 8300},
+        {"orders.status": "completed", "orders._count": 247716},
+        {"orders.status": "refunded", "orders._count": 19149}
+      ],
+      "row_count": 3,
+      "columns": ["orders.status", "orders._count"],
+      "warnings": []
+    }
+    ```
+
+    The body is a [query](../concepts/queries.md), the same JSON your agent sends through the MCP `query` tool.
 
 ## The parts
 

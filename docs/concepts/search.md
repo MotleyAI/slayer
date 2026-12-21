@@ -3,34 +3,24 @@
 Search finds the datasets, fields, metrics and memories that match a question or a list of names. It tells an agent
 what to query before it writes the query.
 
-Your agent typically calls the MCP `search` tool with a question, such as "revenue per order". It gets back a ranked list of
-hits, each with its kind, its name and a one-line description. The agent reads the hits it needs with `inspect`, then
-writes its [query](queries.md).
+Your agent typically calls the MCP `search` tool with a question, such as "revenue per order". It gets back a ranked
+list of hits, each with its kind, its name and a one-line description. The agent reads the hits it needs with
+`inspect`, then writes its [query](queries.md).
 
 Apps call `POST /search` or the Python client, and you can run `slayer search` from the CLI. They all take the same
 arguments and return the same hits.
 
 !!! example "What it looks like"
 
-    <!--
-    for review: this example is bad; it shows 2 internal help memories that are not relevant.
-    I understand this is taken from a real run; if so, we need to debug it.
-    tbh I thought we removed help.* memories as a class, and moved them to inspect instead
-    TODO: ask Egor about it
-    !!! DO NOT PUBLISH THIS VERSION !!!
-    -->
-
     ```json
-    {"question": "revenue per order", "max_results": 3}
+    {"question": "revenue per order", "datasource": "jaffle_shop", "max_results": 3}
     ```
 
     | kind | id | description |
     |------|----|-------------|
-    | memory | `help.datasets` | Read before creating or editing a dataset: fields, saved metrics, … |
     | metric | `jaffle_shop.orders.avg_order_value` | Revenue per order, in dollars. |
-    | memory | `help.aggregations` | Read when a metric needs an aggregation beyond sum/count, … |
-
-    The `help.*` hits are SLayer's built-in help. It is saved as [memories](memories.md), so it shows up in search too.
+    | metric | `jaffle_shop.orders.total_revenue` | Gross sales including tax, in dollars, … |
+    | dataset | `jaffle_shop.orders` | Customer orders — one row per order. … |
 
 ## What search finds
 
@@ -293,7 +283,8 @@ A name that SLayer cannot find is dropped with a warning. The search runs on the
 - **With no arguments, you get the newest memories**, with a warning.
 - **The CLI does not refresh samples.** MCP and REST refresh stale samples on the fields they return.
 - **`slayer datasources refresh-samples` skips** datasets built from SQL or from a saved query.
-- **A memory with no names drops out** whenever `datasource` is set. The built-in help is one.
+- **A memory with no names drops out** whenever `datasource` is set. SLayer's built-in help is stored as such
+  memories. Without `datasource`, help topics such as `help.datasets` appear among the hits.
 - **Changing `max_results` does not reorder hits.** A larger limit only adds hits at the end.
 
 ## See also

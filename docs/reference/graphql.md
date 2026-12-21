@@ -6,35 +6,37 @@ query, with its fields and metrics inside it. Each dataset field runs one SLayer
 Apps and front ends that speak GraphQL use it. They send a GraphQL query and get typed JSON back, one object per
 group. Your agent uses [MCP](mcp.md) instead. Both run the same queries and return the same numbers.
 
-```graphql
-{
-  jaffle_shop {
-    orders {
-      status
-      order_count
-      total_revenue
+!!! example "What it looks like"
+
+    ```graphql
+    {
+      jaffle_shop {
+        orders {
+          status
+          order_count
+          total_revenue
+        }
+      }
     }
-  }
-}
-```
+    ```
 
-```text
-{"data": {"jaffle_shop": {"orders": [
-  {"status": "cancelled", "order_count": 8300,   "total_revenue": 92078.95},
-  {"status": "completed", "order_count": 247716, "total_revenue": 2725433.72},
-  {"status": "refunded",  "order_count": 19149,  "total_revenue": 212185.13}
-]}}}
-```
+    ```text
+    {"data": {"jaffle_shop": {"orders": [
+      {"status": "cancelled", "order_count": 8300,   "total_revenue": 92078.95},
+      {"status": "completed", "order_count": 247716, "total_revenue": 2725433.72},
+      {"status": "refunded",  "order_count": 19149,  "total_revenue": 212185.13}
+    ]}}}
+    ```
 
-You get one object per status, not one per order. The field runs the same query as this `POST /query` body:
+    You get one object per status, not one per order. The field runs the same query as this `POST /query` body:
 
-```json
-{
-  "population": "orders",
-  "dimensions": ["orders.status"],
-  "metrics": ["orders.order_count", "orders.total_revenue"]
-}
-```
+    ```json
+    {
+      "population": "orders",
+      "dimensions": ["orders.status"],
+      "metrics": ["orders.order_count", "orders.total_revenue"]
+    }
+    ```
 
 ## Send a request
 

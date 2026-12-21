@@ -6,20 +6,22 @@ to query through MCP. Each dbt semantic model becomes one SLayer dataset, with i
 Your agent also gets dbt's descriptions, to read through `search` and `inspect`. Anything that does not convert
 exactly is listed in a report.
 
-```bash
-slayer import-dbt ./jaffle_dbt --datasource jaffle_shop
-```
+!!! example "How it works"
 
-```text
-Imported dataset: orders (7 fields, 4 metrics)
-Imported dataset: customers (2 fields, 0 metrics)
+    ```bash
+    slayer import-dbt ./jaffle_dbt --datasource jaffle_shop
+    ```
 
-Conversion report:
-## windowed_cumulative (1)
-  - [dropped] revenue_30d: Cumulative metric 'revenue_30d' has a rolling window; ...
+    ```text
+    Imported dataset: orders (7 fields, 4 metrics)
+    Imported dataset: customers (2 fields, 0 metrics)
 
-Done: 2 datasets, 0 hidden, 0 unconverted, 1 dropped
-```
+    Conversion report:
+    ## windowed_cumulative (1)
+      - [dropped] revenue_30d: Cumulative metric 'revenue_30d' has a rolling window; ...
+
+    Done: 2 datasets, 0 hidden, 0 unconverted, 1 dropped
+    ```
 
 ## What you get
 

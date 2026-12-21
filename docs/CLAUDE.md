@@ -31,11 +31,20 @@ reader uses. Do not make an "Advanced" section: sort by reader, not by difficult
 1. **What it is.** The first paragraph defines the concept in plain words, in two or three short sentences.
 2. **Who uses it, where, and what they get.** The second paragraph says it outright: "Your agent sends a query through
    MCP and gets rows back." Every concept page answers this before anything else.
-3. **One small example**, with its result when there is one.
+3. **One small example**, with its result when there is one. It goes in a box, as below.
 4. **The parts.** A short list naming the pieces of the concept, one line each.
 5. **Examples.** One per part or common task. A heading, at most two short sentences, the snippet.
 6. **Reference.** Tables for the whole surface: every key, parameter, function or flag. One short sentence per cell.
 7. **Worth knowing.** At most five bullets, only for behaviour that changes a result or would surprise a reader.
+
+The first example sits in an `!!! example` box, straight after the opening paragraphs. The title says what the box
+shows:
+
+- `!!! example "What it looks like"` shows a thing: a dataset, a query with its result, a filter, a document.
+- `!!! example "How it works"` shows steps in time order: a command, what it prints, what you can do next.
+
+"How it works" means what the reader sees happen. It never explains how SLayer works inside. Only the first example
+gets a box. Pages made of steps have none: Get started, the tutorials and the upgrade pages.
 
 Keep the concept apart from recipes. A concept page says what a thing is and how it behaves. How to create it, import
 it or generate it is a recipe: give it a short section near the end, or a link to the page that covers it. Never put a

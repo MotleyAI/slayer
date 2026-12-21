@@ -7,25 +7,27 @@ Use it from notebooks and data tools that read Arrow: an [ADBC](https://arrow.ap
 Go or Java, or the Arrow Flight SQL JDBC driver. They send [SLayer SQL](slayer-sql.md) and get Arrow tables back.
 Agents do not need it: they use [MCP](../getting-started/mcp.md).
 
-```bash
-pip install 'motley-slayer[flight]'
-slayer flight-serve --demo
-```
+!!! example "How it works"
 
-Connect to `grpc://127.0.0.1:5144` and send:
+    ```bash
+    pip install 'motley-slayer[flight]'
+    slayer flight-serve --demo
+    ```
 
-```sql
-SELECT status, AGG(total_revenue) AS revenue, COUNT(*) AS orders
-FROM jaffle_shop.orders GROUP BY status ORDER BY status
-```
+    Connect to `grpc://127.0.0.1:5144` and send:
 
-| status: string | revenue: double | orders: int64 |
-|----------------|-----------------|---------------|
-| cancelled | 92078.95 | 8300 |
-| completed | 2725433.72 | 247716 |
-| refunded | 212185.13 | 19149 |
+    ```sql
+    SELECT status, AGG(total_revenue) AS revenue, COUNT(*) AS orders
+    FROM jaffle_shop.orders GROUP BY status ORDER BY status
+    ```
 
-`total_revenue` is a metric saved on the `orders` dataset. `AGG` computes it for each group.
+    | status: string | revenue: double | orders: int64 |
+    |----------------|-----------------|---------------|
+    | cancelled | 92078.95 | 8300 |
+    | completed | 2725433.72 | 247716 |
+    | refunded | 212185.13 | 19149 |
+
+    `total_revenue` is a metric saved on the `orders` dataset. `AGG` computes it for each group.
 
 No Arrow driver? The [SQL API](pg-facade.md) takes the same statements over the Postgres protocol.
 

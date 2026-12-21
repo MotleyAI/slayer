@@ -6,28 +6,29 @@ You create one datasource per database, once. Each [dataset](../concepts/dataset
 `data_source`, and SLayer runs that dataset's queries there. Your agent asks for datasets and fields by name, and
 SLayer reads the data through the datasource.
 
-!!! note "Illustrative schema"
+!!! example "What it looks like"
+
     This example connects to a Postgres server. The bundled demo is a DuckDB datasource named `jaffle_shop`:
     `slayer datasources create demo` creates it.
 
-```yaml
-name: shop
-type: postgres
-host: db.example.com
-database: shop
-username: analyst
-password: ${DB_PASSWORD}
-```
+    ```yaml
+    name: shop
+    type: postgres
+    host: db.example.com
+    database: shop
+    username: analyst
+    password: ${DB_PASSWORD}
+    ```
 
-```bash
-slayer datasources test shop
-```
+    ```bash
+    slayer datasources test shop
+    ```
 
-```text
-OK — connected to 'shop' (postgres).
-```
+    ```text
+    OK — connected to 'shop' (postgres).
+    ```
 
-A dataset on this database says `data_source: shop`.
+    A dataset on this database says `data_source: shop`.
 
 ## The parts of a datasource
 

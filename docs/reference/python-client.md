@@ -6,24 +6,26 @@ Either way, you send it a query and get rows back.
 Use it in Python apps, scripts and notebooks. Your agent reaches SLayer through [MCP](mcp.md) instead. The client is
 also a quick way to check what your agent sees: `inspect` and `search` return what the agent reads.
 
-```python
-from slayer.client.slayer_client import SlayerClient
-from slayer.storage.yaml_storage import YAMLStorage
+!!! example "What it looks like"
 
-client = SlayerClient(storage=YAMLStorage(base_dir="./slayer_data"))
+    ```python
+    from slayer.client.slayer_client import SlayerClient
+    from slayer.storage.yaml_storage import YAMLStorage
 
-df = client.query_df({"dimensions": ["orders.status"], "metrics": ["count(orders.*)"]})
-print(df)
-```
+    client = SlayerClient(storage=YAMLStorage(base_dir="./slayer_data"))
 
-```text
-  orders.status  orders._count
-0     cancelled           8300
-1     completed         247716
-2      refunded          19149
-```
+    df = client.query_df({"dimensions": ["orders.status"], "metrics": ["count(orders.*)"]})
+    print(df)
+    ```
 
-`base_dir` is your SLayer store: the folder you pass to the CLI as `--storage`.
+    ```text
+      orders.status  orders._count
+    0     cancelled           8300
+    1     completed         247716
+    2      refunded          19149
+    ```
+
+    `base_dir` is your SLayer store: the folder you pass to the CLI as `--storage`.
 
 ## The parts
 

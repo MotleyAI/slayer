@@ -9,25 +9,27 @@ write, it is a field, a saved metric or a filter. SLayer turns each one into SQL
 In a query, every name starts with its dataset: `orders.status`. Inside a dataset, the dataset is understood, so
 you write `status`.
 
-```json
-{
-  "dimensions": [{"field": "upper(orders.status)", "alias": "status"}],
-  "metrics": ["sum(orders.order_total)"]
-}
-```
+!!! example "What it looks like"
 
-| status | orders.order_total_sum |
-|--------|------------------------|
-| CANCELLED | 92078.95 |
-| COMPLETED | 2725433.72 |
-| REFUNDED | 212185.13 |
+    ```json
+    {
+      "dimensions": [{"field": "upper(orders.status)", "alias": "status"}],
+      "metrics": ["sum(orders.order_total)"]
+    }
+    ```
 
-The same expression as a field of the `orders` dataset:
+    | status | orders.order_total_sum |
+    |--------|------------------------|
+    | CANCELLED | 92078.95 |
+    | COMPLETED | 2725433.72 |
+    | REFUNDED | 212185.13 |
 
-```yaml
-fields:
-  - {name: status_upper, expression: "upper(status)"}
-```
+    The same expression as a field of the `orders` dataset:
+
+    ```yaml
+    fields:
+      - {name: status_upper, expression: "upper(status)"}
+    ```
 
 Queries, saved metrics and fields call the [portable functions](#the-portable-function-library). They give the same
 result on every database. A dataset's `filters`, a field's `filter` and a field written for one database take your

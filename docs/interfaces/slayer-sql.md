@@ -7,20 +7,22 @@ BI tools and SQL clients send SLayer SQL and get rows back. They connect to [`sl
 the Postgres protocol, or to [`slayer flight-serve`](flight-sql.md) over Arrow Flight SQL. Agents do not need it: they
 send JSON [queries](../concepts/queries.md) through MCP.
 
-```sql
-SELECT status, AGG(total_revenue) AS revenue, COUNT(*) AS orders
-FROM jaffle_shop.orders
-GROUP BY status
-ORDER BY status;
-```
+!!! example "What it looks like"
 
-| status | revenue | orders |
-|--------|---------|--------|
-| cancelled | 92078.95 | 8300 |
-| completed | 2725433.72 | 247716 |
-| refunded | 212185.13 | 19149 |
+    ```sql
+    SELECT status, AGG(total_revenue) AS revenue, COUNT(*) AS orders
+    FROM jaffle_shop.orders
+    GROUP BY status
+    ORDER BY status;
+    ```
 
-`total_revenue` is a metric saved on the `orders` dataset. `AGG` computes it for each group.
+    | status | revenue | orders |
+    |--------|---------|--------|
+    | cancelled | 92078.95 | 8300 |
+    | completed | 2725433.72 | 247716 |
+    | refunded | 212185.13 | 19149 |
+
+    `total_revenue` is a metric saved on the `orders` dataset. `AGG` computes it for each group.
 
 ## The parts
 

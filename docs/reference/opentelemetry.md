@@ -7,24 +7,26 @@ You turn it on with environment variables. Then every query your agent runs show
 tool it called, each step SLayer took, and the database call with its time and row count. Metrics give you durations
 and counts for dashboards and alerts. No SQL text or data values leave SLayer unless you opt in.
 
-```bash
-pip install 'motley-slayer[otel]'
-export SLAYER_OTEL=on
-export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
-slayer mcp
-```
+!!! example "How it works"
 
-When your agent calls the MCP `query` tool, your backend gets this trace:
+    ```bash
+    pip install 'motley-slayer[otel]'
+    export SLAYER_OTEL=on
+    export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
+    slayer mcp
+    ```
 
-```text
-slayer.request              slayer.surface=mcp, gen_ai.tool.name=query
-└─ slayer.query             slayer.datasource.name=jaffle_shop
-   ├─ slayer.query.normalize
-   ├─ slayer.query.prepare
-   │  └─ slayer.query.policy
-   └─ slayer.query.run
-      └─ slayer.db.execute  db.system.name=postgresql, db.namespace=shop
-```
+    When your agent calls the MCP `query` tool, your backend gets this trace:
+
+    ```text
+    slayer.request              slayer.surface=mcp, gen_ai.tool.name=query
+    └─ slayer.query             slayer.datasource.name=jaffle_shop
+       ├─ slayer.query.normalize
+       ├─ slayer.query.prepare
+       │  └─ slayer.query.policy
+       └─ slayer.query.run
+          └─ slayer.db.execute  db.system.name=postgresql, db.namespace=shop
+    ```
 
 ## What SLayer sends
 

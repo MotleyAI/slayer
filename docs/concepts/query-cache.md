@@ -10,21 +10,23 @@ and does not touch the database.
 You turn it on in Python, on a query engine you build yourself. It helps when your code sends the same query again and
 again, such as a dashboard that reloads or an agent tool that repeats a question. You get the same response, faster.
 
-```python
-from slayer.engine.cache import CacheConfig
-from slayer.engine.query_engine import SlayerQueryEngine
-from slayer.storage.yaml_storage import YAMLStorage
+!!! example "How it works"
 
-engine = SlayerQueryEngine(
-    storage=YAMLStorage(base_dir="./slayer_data"),
-    cache_config=CacheConfig(ttl_seconds=300),
-)
-query = {"dimensions": ["orders.status"], "metrics": ["count(orders.*)"]}
+    ```python
+    from slayer.engine.cache import CacheConfig
+    from slayer.engine.query_engine import SlayerQueryEngine
+    from slayer.storage.yaml_storage import YAMLStorage
 
-first = await engine.execute(query, cache=True)   # runs on the database
-second = await engine.execute(query, cache=True)  # comes from the cache
-engine.cache_size                                 # 1
-```
+    engine = SlayerQueryEngine(
+        storage=YAMLStorage(base_dir="./slayer_data"),
+        cache_config=CacheConfig(ttl_seconds=300),
+    )
+    query = {"dimensions": ["orders.status"], "metrics": ["count(orders.*)"]}
+
+    first = await engine.execute(query, cache=True)   # runs on the database
+    second = await engine.execute(query, cache=True)  # comes from the cache
+    engine.cache_size                                 # 1
+    ```
 
 > **See it run:** the [Query Cache notebook](../examples/12_query_cache/query_cache_nb.ipynb) shows hits, expiry,
 > refresh and eviction on a small live database.

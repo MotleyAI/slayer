@@ -6,24 +6,26 @@ into the right SQL for your database. You use them to group rows by period and t
 Your agent groups by time with a [time dimension](queries.md#time-dimensions): a date field and a period, such as
 `month`. It picks dates with a `date_range` or a filter. It gets one row per period.
 
-```json
-{
-  "metrics": ["sum(orders.order_total)"],
-  "time_dimensions": [
-    {"field": "orders.ordered_at", "granularity": "month", "date_range": "last 3 months"}
-  ]
-}
-```
+!!! example "What it looks like"
 
-It returns rows like these. Your months and numbers depend on the day you built the demo.
+    ```json
+    {
+      "metrics": ["sum(orders.order_total)"],
+      "time_dimensions": [
+        {"field": "orders.ordered_at", "granularity": "month", "date_range": "last 3 months"}
+      ]
+    }
+    ```
 
-| orders.ordered_at | orders.order_total_sum |
-|-------------------|------------------------|
-| 2026-09-01 | 237808.85 |
-| 2026-10-01 | 204491.65 |
-| 2026-11-01 | 207829.19 |
+    It returns rows like these. Your months and numbers depend on the day you built the demo.
 
-Each row shows the first day of its month. `last 3 months` leaves out the current month.
+    | orders.ordered_at | orders.order_total_sum |
+    |-------------------|------------------------|
+    | 2026-09-01 | 237808.85 |
+    | 2026-10-01 | 204491.65 |
+    | 2026-11-01 | 207829.19 |
+
+    Each row shows the first day of its month. `last 3 months` leaves out the current month.
 
 ## The parts
 

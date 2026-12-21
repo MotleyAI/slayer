@@ -11,39 +11,41 @@ The default client connects with the datasource's own credentials. A Python app 
 Every database call SLayer makes then goes through your code, so you can send statements through your own gateway,
 or log and audit them.
 
-This client prints each statement, then runs it with the default client:
+!!! example "What it looks like"
 
-```python
-from slayer.core.models import DatasourceConfig
-from slayer.database.client import DelegatingSqlClient, ExecutionResult, SlayerSQLClient
-from slayer.engine.query_engine import SlayerQueryEngine
-from slayer.storage.yaml_storage import YAMLStorage
+    This client prints each statement, then runs it with the default client:
 
-
-class LoggingClient(DelegatingSqlClient):
-    async def execute(self, sql: str) -> ExecutionResult:
-        print(sql)
-        return await self.inner.execute(sql)
+    ```python
+    from slayer.core.models import DatasourceConfig
+    from slayer.database.client import DelegatingSqlClient, ExecutionResult, SlayerSQLClient
+    from slayer.engine.query_engine import SlayerQueryEngine
+    from slayer.storage.yaml_storage import YAMLStorage
 
 
-def client_factory(datasource: DatasourceConfig) -> LoggingClient:
-    return LoggingClient(inner=SlayerSQLClient(datasource=datasource))
+    class LoggingClient(DelegatingSqlClient):
+        async def execute(self, sql: str) -> ExecutionResult:
+            print(sql)
+            return await self.inner.execute(sql)
 
 
-engine = SlayerQueryEngine(storage=YAMLStorage(base_dir="./slayer_data"), client_factory=client_factory)
-engine.execute_sync({"dimensions": ["orders.status"], "metrics": ["count(orders.*)"]})
-```
+    def client_factory(datasource: DatasourceConfig) -> LoggingClient:
+        return LoggingClient(inner=SlayerSQLClient(datasource=datasource))
 
-```text
-SELECT
-  orders.status AS "orders.status",
-  COUNT(*) AS "orders._count"
-FROM orders AS orders
-GROUP BY
-  orders.status
-ORDER BY
-  "orders.status" ASC
-```
+
+    engine = SlayerQueryEngine(storage=YAMLStorage(base_dir="./slayer_data"), client_factory=client_factory)
+    engine.execute_sync({"dimensions": ["orders.status"], "metrics": ["count(orders.*)"]})
+    ```
+
+    ```text
+    SELECT
+      orders.status AS "orders.status",
+      COUNT(*) AS "orders._count"
+    FROM orders AS orders
+    GROUP BY
+      orders.status
+    ORDER BY
+      "orders.status" ASC
+    ```
 
 ## The parts
 
