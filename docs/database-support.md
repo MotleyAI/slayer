@@ -136,7 +136,8 @@ Each database runs a [portable library function](concepts/references.md) only wh
 | `trim` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | `try_cast` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — |
 
-`regexp_count` of a pattern that can match the empty string (`'x*'`) runs only on Postgres; elsewhere it fails at plan time. On Redshift `json_value` and the JSON operators read a `SUPER` column only: over JSON text they fail at plan time (see [Redshift caveats](#redshift-caveats)).
+`regexp_count` of a pattern that can match the empty string (`'x*'`) runs only on Postgres; elsewhere it fails at plan time. On Redshift `json_value` and the JSON operators read a `SUPER` column only: over JSON text, or by a key holding an upper-case letter, they fail at plan time (see
+[Redshift caveats](#redshift-caveats)).
 
 ## Time of day
 
@@ -500,7 +501,8 @@ DuckDB wherever this page names DuckDB, and its column on the tables on this pag
   a JSON field, which `json_value` and the JSON operators read. Re-ingest infers each `SUPER` column again: a JSON
   field whose values are now all arrays becomes a list field, and a list field never becomes JSON.
 - **JSON text is not read.** `json_value` and the JSON operators over a text column fail at plan time; store the
-  JSON as `SUPER`. A top-level JSON `null` reads as NULL, as Redshift stores it.
+  JSON as `SUPER`. A top-level JSON `null` reads as NULL, as Redshift stores it. Redshift folds a `SUPER` key to
+  lower case, so a `json_value` path key holding an upper-case letter (`$.orderId`) fails at plan time.
 - **Built lists hold 16,000,000 bytes.** `collect`, `ARRAY_AGG` and a list's element set are built with `LISTAGG`;
   a larger list fails with Redshift's error and is never truncated. DATE and TIMESTAMP elements travel as ISO text
   and read back as dates and timestamps.

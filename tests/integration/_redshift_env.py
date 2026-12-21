@@ -42,7 +42,8 @@ def _file_values() -> dict[str, str]:
 
 def credentials() -> Optional[RedshiftCredentials]:
     """The environment's credentials, else the file's; ``None`` when either lacks host, user or password."""
-    for source in (dict(os.environ), _file_values()):
+    for read in (lambda: dict(os.environ), _file_values):  # the file only when the environment lacks them
+        source = read()
         values = {k.lower(): source.get(f"SLAYER_REDSHIFT_{k}") for k in _KEYS}
         if values["host"] and values["user"] and values["password"]:
             return RedshiftCredentials.model_validate({k: v for k, v in values.items() if v})

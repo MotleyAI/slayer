@@ -290,6 +290,14 @@ def test_the_timeout_is_set_once_and_each_warm_statement_costs_one_request(monke
     assert not {ROLLBACK, COMMIT} & set(server.log)
 
 
+def test_the_connect_limit_bounds_connecting_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A statement may outlast the connect limit: the socket's read timeout is cleared once connected."""
+    server = fake.install(monkeypatch)
+    _run(SlayerSQLClient(datasource=raw(connect_timeout=5)), 120)
+    assert float(server.connect_kwargs[0]["timeout"]) == 5
+    assert [s.timeout for s in server.sockets] == [None]
+
+
 def test_a_changed_timeout_is_reset_once(monkeypatch: pytest.MonkeyPatch) -> None:
     server = fake.install(monkeypatch)
     _run(SlayerSQLClient(datasource=raw()), 120, 60, 120)

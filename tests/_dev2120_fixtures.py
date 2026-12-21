@@ -533,6 +533,8 @@ def _regex_cases() -> list[Case]:
         _f("regex|bounded-repeat", ["regexp_like"], "regexp_like(lib.code, '^[a-z]{1,2}[0-9]{2,}$')", [1, 2]),
         _f("regex|variable-pattern", ["regexp_like"], "regexp_like(lib.s, {p})", [9], variables={"p": "^a.c$"}),
         _v("regexp_extract|group", ["regexp_extract"], "regexp_extract(lib.tag, '@(.+)$', 1)", only({3: "x.org"})),
+        _v("regexp_extract|second-group", ["regexp_extract"], "regexp_extract(lib.code, '([a-z])([a-z]+)', 2)",
+           only({1: "b", 2: "b", 4: "bc", 6: "b", 9: "b"})),
         _v("regexp_extract|whole", ["regexp_extract"], "regexp_extract(lib.code, '[a-z]+')",
            only({1: "ab", 2: "ab", 3: "a", 4: "abc", 6: "ab", 7: "a", 8: "a", 9: "ab"})),
         _v("regexp_extract|non-participating-group", ["regexp_extract"], "regexp_extract(lib.code, '(x)?b', 1)",

@@ -64,7 +64,8 @@ def _needs_levels(window: exp.Window, *, database: str) -> bool:
         return False
     order = window.args.get("order")
     if order is None:
-        window.set("spec", None)  # every row is a peer: the frame is the partition
+        if _range_bounds(window, database=database) is not None:  # a ROWS frame bounds rows, not peers
+            window.set("spec", None)  # every row is a peer: the frame is the partition
         return False
     bounds = _range_bounds(window, database=database)
     if bounds == _WHOLE:

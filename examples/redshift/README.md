@@ -20,8 +20,9 @@ export RS_USER=<user> RS_PASSWORD=<password> RS_DATABASE=<database>
 python ../seed.py "redshift+redshift_connector://$RS_USER:$RS_PASSWORD@$RS_HOST:5439/$RS_DATABASE"
 ```
 
-This drops and recreates the four canonical tables (`regions`, `customers`, `products`, `orders`) in the user's
-default schema and inserts the standard fixture dataset. URL-encode a password holding `@`, `:` or `/`.
+This drops and recreates the four canonical tables (`regions`, `customers`, `products`, `orders`) in the first schema
+of the user's `search_path` (`public`, unless a schema named after the user exists; then use that schema below) and
+inserts the standard fixture dataset. URL-encode a password holding `@`, `:` or `/`.
 
 ## 3. Register the datasource and ingest
 

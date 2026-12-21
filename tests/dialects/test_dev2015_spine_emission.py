@@ -28,8 +28,8 @@ SEQUENCE = {
     "presto": r"UNNEST\s*\(\s*SEQUENCE\s*\(",
     "snowflake": r"GENERATOR\s*\(",
     "bigquery": r"GENERATE_ARRAY\s*\(",
-    # GENERATE_SERIES runs only on the leader node: any other in-SQL series.
-    "redshift": r"^(?![\s\S]*\bGENERATE_SERIES\b)[\s\S]*\bSELECT\b",
+    # GENERATE_SERIES runs only on the leader node: a recursive CTE.
+    "redshift": r"^(?![\s\S]*\bGENERATE_SERIES\b)[\s\S]*\bWITH\s+RECURSIVE\b",
 }
 
 

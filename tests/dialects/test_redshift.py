@@ -24,6 +24,7 @@ from slayer.core.errors import (
 )
 from slayer.core.models import DatasetField, SlayerDataset
 from slayer.core.query import SlayerQuery
+from slayer.core.regex_pattern import parse_regex
 from slayer.sql.dialects import _ALL_DIALECTS, _DS_TYPE_ONLY_DIALECTS
 from slayer.sql.dialects.redshift import RedshiftDialect
 from tests._array_agg_fixtures import body as array_agg_body
@@ -114,6 +115,16 @@ async def test_a_super_column_is_read_natively(expr: str) -> None:
 async def test_json_text_is_refused(expr: str) -> None:
     """Spec: queries/json › Redshift JSON text is refused."""
     query, datasets = lib_query(expr), [_json_dataset(None)]
+    with pytest.raises(UnsupportedServerFunctionError) as raised:
+        await emit_lib(query, dialect="redshift", datasets=datasets)
+    assert "json_value" in str(raised.value)
+    assert "Redshift" in str(raised.value)
+
+
+@pytest.mark.parametrize("expr", ["json_value(lib.payload, '$.orderId')", "json_value(lib.payload, '$.a.B')"])
+async def test_a_key_with_an_upper_case_letter_is_refused(expr: str) -> None:
+    """Redshift folds a SUPER key to lower case: the key would read NULL."""
+    query, datasets = lib_query(expr), [_json_dataset("SUPER")]
     with pytest.raises(UnsupportedServerFunctionError) as raised:
         await emit_lib(query, dialect="redshift", datasets=datasets)
     assert "json_value" in str(raised.value)
@@ -299,6 +310,19 @@ async def test_a_whole_partition_or_peer_frame_is_one_rows_window(expression: st
     sql = await emit(_row_window(expression), dialect="redshift")
     assert "RANGE" not in sql.upper(), sql
     assert "ROW_NUMBER()" not in sql.upper(), sql
+
+
+async def test_an_orderless_rows_frame_is_kept() -> None:
+    sql = await emit(_row_window("SUM(orders.amount) OVER (ROWS BETWEEN CURRENT ROW AND CURRENT ROW)"),
+                     dialect="redshift")
+    assert re.search(r"ROWS\s+BETWEEN\s+CURRENT\s+ROW\s+AND\s+CURRENT\s+ROW", sql, re.IGNORECASE), sql
+
+
+def test_regexp_extract_keeps_only_its_group_capturing() -> None:
+    """``REGEXP_SUBSTR``'s ``e`` reads the first capturing group: every other group stops capturing."""
+    sql = RedshiftDialect().build_regexp_extract(
+        sqlglot_exp.column("c"), parse_regex("(a)(b)"), 2, False).sql(dialect="redshift")
+    assert "(?:a)(b)" in sql, sql
 
 
 async def test_a_range_offset_is_refused() -> None:

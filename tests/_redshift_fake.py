@@ -63,9 +63,20 @@ class _Cursor:
         pass
 
 
+class Socket:
+    """The driver's socket, whose timeout ``redshift_connector`` sets to the connect limit."""
+
+    def __init__(self, timeout: Optional[float]) -> None:
+        self.timeout = timeout
+
+    def settimeout(self, timeout: Optional[float]) -> None:
+        self.timeout = timeout
+
+
 class _Connection:
-    def __init__(self, server: "FakeServer") -> None:
+    def __init__(self, server: "FakeServer", *, timeout: Optional[float]) -> None:
         self._server = server
+        self._usock = Socket(timeout)
         self.py_types: dict[Any, Any] = {str: object()}
         self.autocommit = False
 
@@ -88,6 +99,7 @@ class FakeServer:
     def __init__(self) -> None:
         self.log: list[str] = []
         self.connect_kwargs: list[dict[str, Any]] = []
+        self.sockets: list[Socket] = []
         self.reject_prefix: Optional[str] = None
         self.connect_error: Optional[BaseException] = None
         #: (text the statement contains, its result columns, its rows); the first match answers.
@@ -111,7 +123,9 @@ class FakeServer:
             raise self.connect_error
         self.connect_kwargs.append(kwargs)
         self.log.append(CONNECT)
-        return _Connection(self)
+        connection = _Connection(self, timeout=kwargs.get("timeout"))
+        self.sockets.append(connection._usock)
+        return connection
 
     def after_connect(self, n: int = 1) -> list[str]:
         """The statements of the ``n``-th connection (1-based)."""

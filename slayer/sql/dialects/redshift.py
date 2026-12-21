@@ -14,12 +14,18 @@ from zoneinfo import ZoneInfo
 
 import sqlalchemy as sa
 from pydantic import Field
+from sqlalchemy import event as sa_event
 from sqlalchemy.engine.url import URL, make_url
 from sqlglot import exp
 from sqlglot.expressions.core import Expr, Expression
 from sqlglot.expressions.datatypes import DType
 
-from slayer.core.errors import IdentifierCollisionError, ListTypeError, UnsupportedDriverError
+from slayer.core.errors import (
+    IdentifierCollisionError,
+    ListTypeError,
+    UnsupportedDriverError,
+    UnsupportedServerFunctionError,
+)
 from slayer.sql import connection_policy
 from slayer.sql.dialects._ordered_set_split import Columns, NodeColumns, ranked_percentiles, split_selects
 from slayer.sql.dialects._peer_windows import peer_windows
@@ -98,7 +104,8 @@ _VERIFY_FULL = "verify-full"
 _CONNECT_LIMIT_ARGUMENT = {_REDSHIFT_CONNECTOR: "timeout", _PSYCOPG2: "connect_timeout"}
 _READ_ONLY_SETTING = "default_transaction_read_only"
 _READ_ONLY_OPTION = f"-c {_READ_ONLY_SETTING}=on"
-_READ_ONLY_STATEMENT = f"SET {_READ_ONLY_SETTING} TO on"
+_READ_ONLY_STATEMENT = exp.Set(expressions=[exp.SetItem(this=exp.EQ(
+    this=exp.var(_READ_ONLY_SETTING), expression=exp.var("on")))]).sql(dialect=_BACKEND)
 _CASE_SENSITIVE = "enable_case_sensitive_identifier"
 _SUPER_OID = 4000
 _PLAIN_DECIMAL = r"^[+-]?([0-9]+[.]?[0-9]*|[.][0-9]+)$"
@@ -217,6 +224,11 @@ def _navigated(values: Expression) -> tuple[Expression, Optional[exp.Subquery]]:
         "column.",
         suggestion="Read the elements of a stored list column, or compute the list in an earlier stage.",
     )
+
+
+def _unbounded_reads(dbapi_connection: Any, _record: Any) -> None:
+    """``redshift_connector`` keeps its connect limit as the socket's timeout: once connected, reads wait."""
+    dbapi_connection._usock.settimeout(None)
 
 
 def _run(dbapi_connection: Any, sql: str) -> None:
@@ -577,12 +589,12 @@ class RedshiftDialect(SqlDialect):
         """A DOUBLE takes the exact-tie form: Redshift's own overflows past 1E306 and at large digits."""
         return self.exact_tie_round(value, digits) if floating else None
 
-    def _pcre(self, pattern: RegexPattern, case_insensitive: bool) -> Expression:
-        return self.regex_text(pattern, case_insensitive=case_insensitive)
+    def _pcre(self, pattern: RegexPattern, case_insensitive: bool, *, capture: Optional[int] = None) -> Expression:
+        return self.regex_text(pattern, case_insensitive=case_insensitive, capture=capture)
 
     @staticmethod
     def _regex_parameters(*, extract: bool = False) -> Expression:
-        """``p``: PCRE (flags travel inline); ``e``: the first group."""
+        """``p``: PCRE (flags travel inline); ``e``: the first capturing group."""
         return lit(("e" if extract else "") + "p")
 
     @staticmethod
@@ -608,8 +620,9 @@ class RedshiftDialect(SqlDialect):
     def build_regexp_extract(
         self, value: Expression, pattern: RegexPattern, group: int, case_insensitive: bool,
     ) -> Expression:
-        found = anon("REGEXP_SUBSTR", value, self._pcre(pattern, case_insensitive), lit(1), lit(1),
-                     self._regex_parameters(extract=group > 0))
+        """``e`` extracts the first capturing group: only ``group`` captures."""
+        found = anon("REGEXP_SUBSTR", value, self._pcre(pattern, case_insensitive, capture=group or None), lit(1),
+                     lit(1), self._regex_parameters(extract=group > 0))
         matched = self.build_regexp_like(value, pattern, case_insensitive)
         return self._on_empty(value, empty=python_regexp_extract("", self._python(pattern), group),
                               other=case((matched, exp.Coalesce(this=found, expressions=[lit("")]))))
@@ -627,9 +640,17 @@ class RedshiftDialect(SqlDialect):
         return self._on_empty(value, empty=python_regexp_count("", self._python(pattern), ""), other=count)
 
     def build_json_value(self, value: Expression, path: JsonPath, native: bool) -> Expression:
-        """A ``SUPER`` column by PartiQL navigation; JSON text has no navigable form here."""
+        """A ``SUPER`` column by PartiQL navigation; JSON text has no navigable form here. A key navigates folded to
+        lower case, so a key holding an upper-case letter is refused rather than read as NULL."""
         if not native:
             self.refuse("json_value")
+        cased = next((s for s in path.steps if isinstance(s, str) and s != s.lower()), None)
+        if cased is not None:
+            raise UnsupportedServerFunctionError(
+                summary=f"`json_value()` cannot read the key `{cased}` on {self.database_name}, which folds a SUPER key "
+                        "to lower case.",
+                suggestion="Read a lower-case key, or the value in the field's own SQL (DatasetField.sql).",
+            )
         found: Expression = value.copy()
         while isinstance(found, exp.Cast):  # navigation reads the column itself, never a cast of it
             found = found.this
@@ -820,9 +841,12 @@ class RedshiftDialect(SqlDialect):
         }
         if driver == _REDSHIFT_CONNECTOR:
             connect_args["max_prepared_statements"] = 0
-        return sa.create_engine(url, **connection_policy.engine_kwargs(
+        engine = sa.create_engine(url, **connection_policy.engine_kwargs(
             url=url, dialect=self, datasource=datasource, connect_args=connect_args,
         ))
+        if driver == _REDSHIFT_CONNECTOR:
+            sa_event.listen(engine, "connect", _unbounded_reads)
+        return engine
 
     # --- session ------------------------------------------------------------------------------------------------
 

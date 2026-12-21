@@ -34,6 +34,7 @@ from sqlalchemy.pool import QueuePool
 
 from slayer.async_utils import run_sync
 from slayer.core.enums import DataType, RelationshipCardinality, TimeGranularity
+from slayer.core.errors import UnsupportedServerFunctionError
 from slayer.core.models import DatasetField, DatasetMetric, DatasetRelationship, DatasourceConfig, SlayerDataset
 from slayer.core.query import QueryDimension, QueryMetric, SlayerQuery, TimeDimension
 from slayer.core.value_codec import JsonText, encode_json
@@ -93,10 +94,12 @@ from tests.integration import _dev2458_matrix as dev2458
 from tests.integration._one_request import MARKERS, PATHS, assert_one_request_each, run_three
 from tests.integration._redshift_env import RedshiftCredentials, credentials, required
 
-pytest.importorskip("redshift_connector")
-pytest.importorskip("sqlalchemy_redshift")
+if not required():  # a required run fails on a missing driver
+    pytest.importorskip("redshift_connector")
+    pytest.importorskip("sqlalchemy_redshift")
 
 import redshift_connector  # ALLOW(import-not-top): optional DB driver, gated by pytest.importorskip above
+import sqlalchemy_redshift  # noqa: F401  # ALLOW(import-not-top): optional DB driver, gated as above
 
 _CREDS = credentials()
 DS = "rs_test"
@@ -798,6 +801,29 @@ def test_a_non_array_super_column_reads_as_json(rs_lists: YAMLStorage, rs_dataso
         "population": "shapes", "dimensions": ["shapes.id", {"field": "json_value(shapes.nonarray, '$.a')",
                                                              "alias": "a"}]})))
     assert {int(r["shapes.id"]): r["a"] for r in response.data} == {0: None, 1: "1", 2: None}
+
+
+def test_a_json_key_with_an_upper_case_letter_is_refused(rs_lists: YAMLStorage, rs_seed: Callable[[list[str]], None],
+                                                          rs_datasource: DatasourceConfig) -> None:
+    """A SUPER key navigates folded to lower case: an upper-case key is refused, never read as NULL."""
+    rs_seed(["DROP TABLE IF EXISTS cased_keys", "CREATE TABLE cased_keys (id INTEGER, j SUPER)",
+             "INSERT INTO cased_keys VALUES (1, JSON_PARSE('{\"orderId\": 1, \"orderid\": 2}'))"])
+    try:
+        (model,) = run_sync(_ingest(rs_datasource, include_tables=["cased_keys"]))
+        run_sync(rs_lists.save_dataset(model))
+        engine = SlayerQueryEngine(storage=rs_lists)
+
+        def read(key: str) -> list[Any]:
+            response = run_sync(engine.execute(SlayerQuery.model_validate({
+                "population": "cased_keys",
+                "dimensions": [{"field": f"json_value(cased_keys.j, '$.{key}')", "alias": "v"}]})))
+            return [r["v"] for r in response.data]
+
+        assert read("orderid") == ["2"]
+        with pytest.raises(UnsupportedServerFunctionError, match="orderId"):
+            read("orderId")
+    finally:
+        rs_seed(["DROP TABLE IF EXISTS cased_keys"])
 
 
 def test_reingest_retypes_super_columns(rs_lists: YAMLStorage, rs_seed: Callable[[list[str]], None],

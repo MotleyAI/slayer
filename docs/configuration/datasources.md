@@ -172,8 +172,8 @@ Databricks, Oracle, Athena, Presto, Spark, MotherDuck and Redshift connect from 
 datasource is saved and again when it connects: a missing or conflicting field, or one the type does not read, is
 refused with an error naming the fields (never their values). With a `connection_string` the URL replaces the fields
 that form one; `connect_timeout` still applies, as do `ca_certificate` on Oracle, Presto, Spark and MotherDuck and `schema_name`
-on Oracle, MotherDuck and Redshift. Databricks and Athena do not read `ca_certificate` and refuse it with or without a
-`connection_string`. On every other type such a field only warns at save. `schema_name` is the default namespace on
+on Oracle, MotherDuck and Redshift. Databricks, Athena and Redshift do not read `ca_certificate` and refuse it with or
+without a `connection_string`. On every other type such a field only warns at save. `schema_name` is the default namespace on
 all seven.
 
 **Connect limit.** Establishing a connection, and each single exchange with an HTTP-based server, is bounded by 30
