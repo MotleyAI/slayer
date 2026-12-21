@@ -1,144 +1,171 @@
-# Query Cache
+# Query cache
 
-SLayer has an optional, in-memory, per-query result cache **local to a single
-`SlayerQueryEngine` instance**. It is opt-in per call via `cache=True`, modelled
-on [Cube's in-memory cache](https://cube.dev/docs/product/caching). This is a
-**Python-API-only** feature — there is no REST / MCP / CLI / Flight / SQL API
-surface, and no `SlayerClient` plumbing.
+!!! info "Build with Python"
+    This page is for Python apps that embed SLayer. MCP, REST, the CLI, the SQL interfaces and `SlayerClient`
+    do not use the cache.
 
-Two engines with different connection settings keep separate caches, so a cached
-result is never served across datasource identities.
+The query cache keeps the result of a query in memory. When the same query runs again, SLayer returns the kept result
+and does not touch the database.
 
-> **See it run:** the [Query Cache notebook](../examples/12_query_cache/query_cache_nb.ipynb)
-> walks through miss → hit, staleness, `refresh()`, TTL, and eviction on a tiny live database.
+You turn it on in Python, on a query engine you build yourself. It helps when your code sends the same query again and
+again, such as a dashboard that reloads or an agent tool that repeats a question. You get the same response, faster.
 
-## Enabling the cache
+!!! example "How it works"
 
-Construct the engine with a `CacheConfig`, then pass `cache=True` per call:
+    ```python
+    from slayer.engine.cache import CacheConfig
+    from slayer.engine.query_engine import SlayerQueryEngine
+    from slayer.storage.yaml_storage import YAMLStorage
+
+    engine = SlayerQueryEngine(
+        storage=YAMLStorage(base_dir="./slayer_data"),
+        cache_config=CacheConfig(ttl_seconds=300),
+    )
+    query = {"dimensions": ["orders.status"], "metrics": ["count(orders.*)"]}
+
+    first = await engine.execute(query, cache=True)   # runs on the database
+    second = await engine.execute(query, cache=True)  # comes from the cache
+    engine.cache_size                                 # 1
+    ```
+
+> **See it run:** the [Query Cache notebook](https://github.com/MotleyAI/slayer/blob/main/docs/examples/12_query_cache/query_cache_nb.ipynb) shows hits, expiry,
+> refresh and eviction on a small live database.
+
+## The parts of the cache
+
+- **`cache=True`** asks for the cache on one call. Without it, the query runs as usual.
+- **The key** is the query's SQL and the database connection. The same SQL on the same connection is the same entry.
+- **The TTL** ends an entry after a number of seconds.
+- **Refresh keys** are small checks on a table, such as `COUNT(*)`. `engine.refresh()` runs the queries again whose
+  checks changed.
+- **Eviction** drops one entry, or all of them.
+
+Variable values are part of the SQL, so different values are different entries.
+
+## Examples
+
+These examples run on the bundled demo, inside an `async` function. `storage` is the `YAMLStorage` from the first
+example.
+
+### Expire entries after five minutes
+
+An entry older than `ttl_seconds` counts as missing. The next call runs the query again and stores the new result.
 
 ```python
-from slayer.engine.cache import CacheConfig
-from slayer.engine.query_engine import SlayerQueryEngine
-
-engine = SlayerQueryEngine(
-    storage,
-    cache_config=CacheConfig(
-        ttl_seconds=300,
-        refresh_keys=[("public.orders", "MAX(updated_at)")],
-    ),
-)
-
-# Any input shape works — SlayerQuery / dict, a multi-stage list, or a
-# run-by-name string. Each funnels into one final SQL that is cached.
-resp = await engine.execute({"population": "orders",
-                             "metrics": ["sum(orders.amount)"]},
-                            cache=True)
+engine = SlayerQueryEngine(storage=storage, cache_config=CacheConfig(ttl_seconds=300))
 ```
 
-`cache_config` defaults to an empty `CacheConfig()` when not supplied.
-Reassigning `engine.cache_config = CacheConfig(...)` **clears the cache**.
+### Run queries again when a table changes
 
-`cache=True` is ignored (no caching, no error) when `dry_run` or `explain` is
-set, or when any stage of the query calls `now()` / `current_date()` / `current_time()` (a refresh drops such an entry).
+SLayer reads each refresh key when it stores an entry. `refresh()` reads it again and runs the query again if the
+value moved.
+
+```python
+engine = SlayerQueryEngine(
+    storage=storage,
+    cache_config=CacheConfig(refresh_keys=[("stores", "COUNT(*)")]),
+)
+await engine.execute({"metrics": ["count(stores.*)"]}, cache=True)   # 6 stores
+
+# A new row lands in the stores table.
+
+result = await engine.refresh()
+result.refreshed                                                     # the key of the entry that ran again
+await engine.execute({"metrics": ["count(stores.*)"]}, cache=True)   # 7 stores
+```
+
+### Drop entries
+
+`evict` takes the same query you ran and drops its entry. `clear_cache` drops every entry.
+
+```python
+await engine.evict({"metrics": ["count(stores.*)"]})   # True if the entry was there
+engine.clear_cache()
+```
+
+### Use it from synchronous code
+
+Scripts and notebooks can use the `_sync` versions.
+
+```python
+engine.execute_sync(query, cache=True)
+engine.refresh_sync()
+engine.evict_sync(query)
+```
+
+## Reference
 
 ### `CacheConfig`
 
-| Field | Meaning |
-| --- | --- |
-| `ttl_seconds: Optional[float]` | Wall-clock age bound. `None` (default) means no time-based expiry. |
-| `refresh_keys: List[Tuple[str, str]]` | Cube-style `(physical_table, select_expression)` pairs. The same table may repeat with different expressions. |
+Pass it to `SlayerQueryEngine(cache_config=...)`. Both fields are optional.
 
-An empty/default `CacheConfig` caches indefinitely with no automatic staleness —
-only `evict` / `clear_cache` / an explicit re-execution change an entry.
+| Field | Type | What it does |
+|-------|------|--------------|
+| `ttl_seconds` | float | How long an entry lives. Default `None`: entries do not expire. |
+| `refresh_keys` | list of `(table, expression)` | Checks for `refresh()`. Each one runs as `SELECT <expression> FROM <table>`. |
 
-## Cache key
+A table can have several refresh keys. A refresh key applies to an entry only if the entry's SQL reads its table.
 
-The key is `sha256(final_generated_sql + "|" + connection_string + "|" +
-runtime_fingerprint)`. Variables are already substituted into the SQL before the
-key is computed, so different variable sets produce different keys automatically.
-The datasource identity is the engine's SQL-client fingerprint (not the bare
-datasource name), so a config edit under the same name never serves the wrong
-rows.
+### Engine methods
 
-Because the key needs the SQL, the resolve → enrich → SQL-generation pipeline
-runs on **every** cached call (cheap, no DB hit). A cache hit skips only the DB
-execution and result decode.
+| Method | What it does |
+|--------|--------------|
+| `execute(query, cache=True)` | Returns the cached result, or runs the query and stores it. Any query input works, including a query list or a saved query's name. |
+| `execute_sync(query, cache=True)` | The same, for synchronous code. |
+| `refresh()` | Runs again every entry whose TTL ended or whose refresh key changed. Returns a `RefreshResult`. |
+| `refresh_sync()` | The same, for synchronous code. |
+| `evict(query, variables=None, data_source=None, refine=None)` | Drops one entry. Returns `True` if it was there. It does not touch the database. |
+| `evict_sync(...)` | The same, for synchronous code. |
+| `clear_cache()` | Drops every entry. |
+| `cache_size` | The number of entries. |
+| `cache_config` | The current `CacheConfig`. Setting a new one clears the cache. |
 
-## Staleness
+### `RefreshResult`
 
-Each entry has two independent staleness signals.
+| Field | What it holds |
+|-------|---------------|
+| `refreshed` | Keys of entries that ran again because a refresh key changed. |
+| `expired_refreshed` | Keys of entries that ran again because their TTL ended. |
+| `unchanged` | Keys of entries left as they were. |
+| `errors` | Each failure, with its `key`, `phase` and `message`. The entry stays as it was. |
 
-**TTL** is checked lazily on read: if an entry's age exceeds `ttl_seconds`, the
-read is treated as a miss and the entry is re-executed synchronously.
+`refresh()` runs each entry from its original query, so dataset edits apply. If the SQL changes, the entry gets a new
+key.
 
-**Refresh keys** are acted on only by an explicit `engine.refresh()`. For each
-entry, the *applicable* refresh keys are those whose table is referenced by the
-entry's SQL. A baseline value per applicable key is captured at cache-write time
-(scanned **before** the data query, so cached data always reflects a state at
-least as new as the baseline). `refresh()` re-evaluates each applicable key and
-re-executes the entry if any value differs.
+### Queries that are never cached
 
-Refresh-key sensitivity is your choice of expression:
+| Query | Why |
+|-------|-----|
+| A call with `dry_run` or `explain` | It returns SQL or a plan, not rows. |
+| A query with `now()` or `current_time()` | Its result changes every time. |
+| A query with `current_date()` and no `time_zone` | It reads the database's clock. |
 
-- `MAX(updated_at)` misses in-place updates that don't move the column, backfills
-  below the current max, and inserts with old timestamps.
-- A `COUNT(*)`-bearing expression additionally catches deletes.
-- A hash / concatenation (e.g. `MAX(updated_at) || '|' || COUNT(*)`) catches more.
+`cache=True` on such a call is not an error. The query just runs.
 
-`ttl_seconds` is the time-based backstop. SLayer evaluates each
-`select_expression` verbatim as `SELECT <select_expression> FROM <table>` — it is
-**not** wrapped in `MAX(...)`.
+### Choosing a refresh key
 
-## Management methods
+| Expression | Catches |
+|------------|---------|
+| `MAX(updated_at)` | New and updated rows that move the timestamp. |
+| `COUNT(*)` | New and deleted rows. |
+| `MAX(updated_at) \|\| '\|' \|\| COUNT(*)` | Both. |
 
-```python
-await engine.refresh()                 # -> RefreshResult   (+ engine.refresh_sync())
-await engine.evict(query)              # -> bool            (+ engine.evict_sync())
-engine.clear_cache()                   # drop all entries
-engine.cache_size                      # -> int (live entry count)
-```
+Write an expression that returns one value, such as `MAX(updated_at)`. SLayer runs it as you wrote it. It does not
+wrap it in `MAX`.
 
-`evict(query, variables=None, data_source=None)` accepts the same input union as
-`execute`, recomputes the SQL + datasource key (no DB execution), and removes
-that one entry. `refresh()` returns a `RefreshResult`:
+## Worth knowing
 
-```python
-class RefreshResult:
-    refreshed: List[str]          # re-run because a refresh-key value moved
-    expired_refreshed: List[str]  # re-run because the TTL lapsed
-    unchanged: List[str]
-    errors: List[RefreshError]    # continue-on-failure diagnostics
-```
+- **The cache lives in one engine's memory.** It is lost on restart and not shared between processes. It has no size
+  limit, so drop entries you no longer need.
+- **Without a TTL or refresh keys, an entry never goes stale.** It stays until you evict it or clear the cache.
+- **Refresh keys act only when you call `refresh()`.** The TTL is checked on every read.
+- **A relative date range becomes fixed dates in the SQL.** When `"last 6 months"` moves to a new month, the query
+  gets a new entry.
+- **After you change a datasource's connection or priority, call `clear_cache()`.** Otherwise `refresh()` keeps running
+  older entries on the old connection.
 
-`refresh()` re-prepares each stale entry from its **original input** through the
-full `execute` pipeline (not the frozen SQL), so `whole_periods_only` boundaries
-re-snap and dataset/schema edits are picked up. If the freshly-prepared SQL differs
-(a new period, an edited dataset), the entry is re-keyed under the new SQL hash.
-`refresh()` is continue-on-failure: a failed refresh-key scan or re-execution
-leaves the existing entry unchanged and records a `RefreshError`.
+## See also
 
-`refresh()` scans and re-executes each entry against the **datasource identity
-it was cached under** (its SQL-client fingerprint), reusing the client created
-at write time — so a `datasource`-priority change or a same-name connection edit
-between caching and `refresh()` can never migrate a table-backed entry or read
-from a different database. One residual: a run-by-name **query-backed** dataset
-resolves its inner `source_queries` metadata through the current datasource
-priority, so if the same backing-dataset name lives in two datasources and the
-priority changes between caching and `refresh()`, the inner SQL may be shaped
-from the other datasource. After repointing or re-prioritising a datasource
-while a cache is live, call `clear_cache()`.
-
-The synchronous wrappers `execute_sync(..., cache=True, data_source=...)`,
-`refresh_sync()`, and `evict_sync(...)` are available for CLI / notebook /
-script use.
-
-## Limitations
-
-- **In-memory, per-process.** The cache lives on the engine instance; it is not
-  persisted across restarts and is not shared across engines or processes.
-- **No request coalescing.** Concurrent identical misses both execute
-  (last-writer-wins on store).
-- **Unbounded.** There is no LRU or size cap; manage memory with `evict` /
-  `clear_cache`.
-- **Python API only.** No REST / MCP / CLI / Flight / SQL API / `SlayerClient`
-  surface.
+- [The query engine](../reference/python-client.md#the-query-engine): building a query engine in Python.
+- [Queries](queries.md): what you can cache.
+- [Query Cache notebook](https://github.com/MotleyAI/slayer/blob/main/docs/examples/12_query_cache/query_cache_nb.ipynb).
