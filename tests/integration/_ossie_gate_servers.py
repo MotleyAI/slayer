@@ -1,7 +1,7 @@
 """A seeded database per server Tier-1 engine for the Ossie compliance gate.
 
-Postgres runs on the ``pytest-postgresql`` server; MySQL, MariaDB, ClickHouse, SQL Server, Trino and Presto in
-testcontainers; Snowflake through ``~/.snowflake/connections.toml``, BigQuery through Application Default Credentials
+Postgres runs on the ``pytest-postgresql`` server; MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto and Spark
+(once per image) in testcontainers; Snowflake through ``~/.snowflake/connections.toml``, BigQuery through Application Default Credentials
 and ``$GCP_PROJECT_ID``, MotherDuck in a database of the run's own through ``$SLAYER_MOTHERDUCK_*``. An engine
 ``$SLAYER_GATE_ENGINES`` names fails the run when it cannot start; others skip.
 """
@@ -15,7 +15,7 @@ import tempfile
 import time
 import tomllib
 from collections.abc import Generator, Sequence
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 
 import docker
 import psycopg
@@ -36,9 +36,10 @@ from tests._duckdb_family import ENV_KEYS, missing_motherduck_env, motherduck_en
 from tests._duckdb_family import connect as motherduck_connect
 from tests._engine_helpers import disposable_engine
 from tests.integration._container_memory import TRINO_MEMORY
-from tests._ossie_gate import unavailable
+from tests._ossie_gate import selected_servers, unavailable
 from tests._ossie_gate_fixtures import Placement, gate_schemas, run_token, seed_statements
 from tests.integration import _presto_container as presto_container
+from tests.integration import _spark_container as spark_container
 
 #: The gate's SQL Server; 2025 adds the regular-expression functions.
 SQLSERVER_2022 = "mcr.microsoft.com/mssql/server:2022-latest"
@@ -362,8 +363,56 @@ def motherduck_provider() -> Generator[ServerProvider]:
 
 
 @contextlib.contextmanager
-def server_provider(engine: str, request: pytest.FixtureRequest) -> Generator[ServerProvider]:
-    """A seeded database on server ``engine``."""
+def spark_provider(image: str) -> Generator[ServerProvider]:
+    """A database of the run's own on ``image``'s Thrift server, and one per fixture schema."""
+    if spark_container.IMPORT_ERROR is not None:
+        unavailable("spark", f"testcontainers and impyla are needed: {spark_container.IMPORT_ERROR}")
+    _require_docker("spark")
+    token = run_token()
+    database = f"gate_{token}"
+    with spark_container.thrift_server(image) as container:
+        server = spark_container.started(container)
+        spark_container.run(server, [f"CREATE DATABASE {database}"])
+
+        def execute(statements: Sequence[str]) -> None:
+            spark_container.run(server, statements, database=database)
+
+        # A Spark datasource reads its database from ``schema_name``.
+        fields = {"type": "spark", "host": server[0], "port": server[1], "username": "slayer",
+                  "schema_name": database}
+        yield _seeded(ServerProvider(placement=Placement(engine="spark", token=token), fields=fields,
+                                     executor=execute))
+        engine_factory.reset_cache()
+
+
+class ServerRun(BaseModel):
+    """One run of the gate: a server engine, on ``image`` where the engine runs once per image."""
+
+    model_config = ConfigDict(frozen=True)
+
+    engine: str
+    image: Optional[str] = None
+
+    @property
+    def id(self) -> str:
+        return self.engine if self.image is None else f"{self.engine}-{spark_container.version(self.image)}"
+
+
+def server_runs() -> tuple[ServerRun, ...]:
+    """The selected server engines' runs: Spark once per selected image, every other engine once."""
+    return tuple(run for engine in selected_servers() for run in (
+        [ServerRun(engine=engine, image=image) for image in spark_container.images()] if engine == "spark"
+        else [ServerRun(engine=engine)]))
+
+
+@contextlib.contextmanager
+def server_provider(run: ServerRun, request: pytest.FixtureRequest) -> Generator[ServerProvider]:
+    """A seeded database for ``run``."""
+    engine = run.engine
+    if run.image is not None:
+        with spark_provider(run.image) as provider:
+            yield provider
+        return
     if engine == "postgres":
         with postgres_provider(request.getfixturevalue("postgresql_proc")) as provider:
             yield provider
