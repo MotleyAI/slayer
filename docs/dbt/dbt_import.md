@@ -1,313 +1,263 @@
-# Importing dbt Semantic Layer Definitions
+# Import from dbt
 
-SLayer can import dbt Semantic Layer definitions (semantic models and metrics) and convert them to SLayer datasets. This document describes the conversion process, output format, and limitations.
+If your metrics are already defined in dbt's semantic layer, MetricFlow, one command makes them ready for your agent
+to query through MCP. Each dbt semantic model becomes one SLayer dataset, with its fields, metrics and relationships.
 
-For a comparison of SLayer vs dbt expressiveness, see [SLayer vs dbt](slayer_vs_dbt.md).
+Your agent also gets dbt's descriptions, to read through `search` and `inspect`. Anything that does not convert
+exactly is listed in a report.
 
-## Quick Start
+!!! example "How it works"
 
-```bash
-slayer import-dbt ./my_dbt_project --datasource my_postgres --storage ./slayer_data
-```
+    ```bash
+    slayer import-dbt ./jaffle_dbt --datasource jaffle_shop
+    ```
 
-This reads all `.yaml`/`.yml` files in the project directory, extracts `semantic_models` and `metrics`, and writes SLayer dataset YAML files to the storage directory.
+    ```text
+    Imported dataset: orders (7 fields, 4 metrics)
+    Imported dataset: customers (2 fields, 0 metrics)
 
-## What Gets Converted
+    Conversion report:
+    ## windowed_cumulative (1)
+      - [dropped] revenue_30d: Cumulative metric 'revenue_30d' has a rolling window; ...
 
-### Semantic Models (1:1 mapping)
+    Done: 2 datasets, 0 hidden, 0 unconverted, 1 dropped
+    ```
 
-Each dbt semantic model becomes one SLayer dataset:
+## What you get
 
-| dbt field | SLayer field |
-|-----------|-------------|
-| `name` | `name` |
-| `model: ref('x')` | `source: x` |
-| `description` | `description` |
-| `defaults.agg_time_dimension` | `default_time_dimension` |
+- **A dataset per semantic model.** It reads the table the model builds.
+- **Fields** for the dimensions and for the columns the measures read.
+- **A saved metric** for each measure, and for each metric that adds something: a filter, a ratio, a formula or a
+  running total.
+- **Relationships** from the entities, so queries can join the datasets.
+- **A report** of what did not convert, and what to do instead.
 
-### Dimensions
+## Steps
 
-- `categorical` → `datatype: string`
-- `time` → `datatype: time`
-- `expr` → `expression`, the entry for the datasource's dialect (the shorthand for one column; omitted if same as name)
-- `label` and `description` preserved directly
-- an `expr` reads the physical columns whatever dimensions the model declares (`status: UPPER(status)` upper-cases the
-  physical `status`)
-- unquoted names in model SQL and member `expr`s are read as the datasource's database folds them (on Postgres,
-  Redshift, Snowflake and Oracle `OrderAmount` is stored as `orderamount`), relation names follow dbt's quoting policy
-  (the adapter default, overridden by `dbt_project.yml` `quoting:` for models and by a source's own `quoting:` for its
-  relations; per-model overrides are reported, not applied), `{{ source('s', 't') }}` reads the relation `sources:` declares for it, and an import whose
-  datasource is not configured is refused when a name's case cannot be determined
-- a field's type is the live database type when `--datasource` resolves (with or without
-  `--include-hidden-datasets`), else the `data_type` declared for it in `schema.yml` or the manifest (`array<string>`,
-  `text[]` and `ARRAY<INT64>` become lists of their element type), else the measure's aggregation; a `min`/`max`
-  measure over a column none of these sources types, or an aggregation SLayer refuses over a list, is dropped with a
-  report
+1. Create a [datasource](../configuration/datasources.md) for the database dbt builds into. The importer reads the
+   column types from it.
+2. Run `slayer import-dbt` with the project folder and the datasource name.
+3. Read the report. Most items come with a workaround.
+4. Check what your agent sees: `slayer inspect orders --type dataset`.
 
-### Entities → Primary Keys + Relationships
+The datasource does not have to be reachable. Without it, types come from `data_type` in the dbt YAML, then from each
+measure's aggregation.
 
-dbt entities are converted to two things:
-1. **Primary/unique entities** → the field reading it, a member of the dataset's `primary_key`
-2. **Foreign entities** → a `DatasetRelationship` to the dataset that owns the matching primary entity
+## Example
 
-The converter builds an entity registry by scanning all semantic models, then resolves foreign entity references to explicit SLayer relationships. For example:
+This small dbt project reads the demo's `orders` and `customers` tables. Save it as `jaffle_dbt/models/semantic.yml`
+and run the command above. It replaces the demo's own `orders` and `customers` datasets, so try it on a fresh demo.
 
 ```yaml
-# dbt: orders model has foreign entity customer_id
-# dbt: customers model has primary entity customer_id (expr: id)
+semantic_models:
+  - name: orders
+    description: One row per order.
+    model: ref('orders')
+    defaults: {agg_time_dimension: ordered_at}
+    entities:
+      - {name: order, type: primary, expr: id}
+      - {name: customer, type: foreign, expr: customer_id}
+    dimensions:
+      - {name: status, type: categorical}
+      - {name: ordered_at, type: time, type_params: {time_granularity: day}}
+    measures:
+      - {name: revenue, agg: sum, expr: order_total}
+      - {name: tax, agg: sum, expr: tax_paid}
+  - name: customers
+    model: ref('customers')
+    entities:
+      - {name: customer, type: primary, expr: id}
+    dimensions:
+      - {name: name, type: categorical}
 
-# SLayer output: orders dataset gets a relationship
+metrics:
+  - name: completed_revenue
+    type: simple
+    type_params: {measure: revenue}
+    filter: "{{ Dimension('order__status') }} = 'completed'"
+  - name: tax_rate
+    type: ratio
+    type_params: {numerator: {name: tax}, denominator: {name: revenue}}
+  - name: revenue_30d
+    type: cumulative
+    type_params: {measure: revenue, window: 30 days}
+```
+
+The `orders` dataset it writes, shortened. `revenue_30d` is in the report, because SLayer computes a trailing window
+in the query instead.
+
+```yaml
+name: orders
+source: orders
+description: One row per order.
+default_time_dimension: ordered_at
+primary_key: [id]
+fields:
+  - {name: id, datatype: String}
+  - {name: status, datatype: String}
+  - {name: ordered_at, datatype: Date}
+  - {name: order_total, datatype: Decimal}
+  - {name: tax_paid, datatype: Decimal}
+  - {name: customer_id, hidden: true}
+  - {name: revenue_filtered, expression: order_total, filter: "orders.status = 'completed'"}
+metrics:
+  - {name: revenue, expression: "sum(order_total)"}
+  - {name: tax, expression: "sum(tax_paid)"}
+  - {name: completed_revenue, expression: "sum(revenue_filtered)"}
+  - {name: tax_rate, expression: "tax / nullif(revenue, 0)"}
 relationships:
-  - to: customers
-    from_columns: ["customer_id"]
-    to_columns: ["id"]
-    cardinality: many_to_one
+  - {to: customers, from_columns: [customer_id], to_columns: [id], cardinality: many_to_one, join_type: inner}
 ```
 
-An entity's `expr` names a physical column, so each join key names the field that reads it: a dimension whose `expr` is that column, otherwise a new (hidden, for a foreign entity) field; when a field reading something else holds the column's name, a hidden field `<column>_raw` reads it (and carries the primary key).
+Your agent can now ask for the dbt metrics by name:
 
-Each generated relationship carries a [`cardinality`](../concepts/datasets.md#relationship-cardinality) read source→target: a foreign→primary entity reference is `many_to_one`, while a **peer** relationship (two datasets sharing the same primary/unique entity) is `one_to_one` and is declared once per pair — every edge traverses [in both directions](../concepts/datasets.md#bidirectional-traversal) automatically.
-
-### Measures — DatasetField + DatasetMetric Split
-
-dbt bakes aggregation into each measure (`agg: sum`). SLayer separates them — a row-level expression lives on a `DatasetField`, and the aggregation is named on a `DatasetMetric` expression.
-
-Each unique SQL expression among the dbt measures of a semantic model becomes one SLayer `DatasetField`; each dbt measure becomes one `DatasetMetric` whose expression references that field with its aggregation:
-
-```yaml
-# dbt: {name: revenue, agg: sum, expr: amount}
-# SLayer:
-fields:
-  - name: amount
-    datatype: number
-    format: {type: float}
-metrics:
-  - name: revenue
-    expression: sum(amount)
+<!-- doc-check: needs-setup -->
+```json
+{
+  "metrics": ["orders.revenue", "orders.completed_revenue", "orders.tax_rate"],
+  "time_dimensions": [{"field": "orders.ordered_at", "granularity": "month", "date_range": "last 3 months"}]
+}
 ```
 
-When the dbt expression is a SQL fragment rather than a bare identifier (e.g. `amount * quantity`), the field is named `<first_dbt_measure_name>_col`:
+It returns rows like these. Your months and numbers depend on the day you built the demo.
 
-```yaml
-# dbt: {name: line_total, agg: sum, expr: amount * quantity}
-fields:
-  - name: line_total_col
-    sql: amount * quantity
-    datatype: number
-    format: {type: float}
-metrics:
-  - name: line_total
-    expression: sum(line_total_col)
-```
+| orders.ordered_at | orders.revenue | orders.completed_revenue | orders.tax_rate |
+|-------------------|----------------|--------------------------|-----------------|
+| 2026-09-01 | 238188.38 | 214900.86 | 0.050 |
+| 2026-10-01 | 211528.52 | 190719.47 | 0.050 |
+| 2026-11-01 | 204262.47 | 184546.11 | 0.052 |
 
-If the natural field name would collide with a `DatasetMetric` name on the same dataset, the field is suffixed with `_col`. The dbt measure's `label` and `description` are written verbatim onto the `DatasetMetric` only — never onto the underlying `DatasetField`.
+## Reference
 
-### Measure Consolidation
+### Semantic models
 
-When multiple dbt measures share the same SQL expression but differ in aggregation, they collapse into a single SLayer field; each dbt measure still becomes its own DatasetMetric:
+| dbt | SLayer |
+|-----|--------|
+| Semantic model | A dataset with the same `name`. |
+| `model: ref('orders')` | `source: orders`. If the project has the model's `.sql` file, the dataset uses that SQL as its `source`. |
+| `{{ source('shop', 'orders') }}` in model SQL | The table the project's `sources:` names. |
+| `description` | `description`. |
+| `label`, `config.meta` | `meta`. |
+| `defaults.agg_time_dimension` | `default_time_dimension`. |
+| Categorical dimension | A field. |
+| Time dimension | A date field. |
+| Dimension `expr` | The field's `expression`. |
+| Dimension `label`, `description` | The field's `label` and `description`. |
 
-```yaml
-# dbt: {name: revenue_sum, agg: sum, expr: amount} + {name: revenue_avg, agg: average, expr: amount}
-fields:
-  - name: amount
-    datatype: number
-    format: {type: float}
-metrics:
-  - name: revenue_sum
-    expression: sum(amount)
-  - name: revenue_avg
-    expression: avg(amount)
-```
+### Entities
+
+| dbt | SLayer |
+|-----|--------|
+| Primary or unique entity | The field that reads its column goes in the dataset's `primary_key`. |
+| Foreign entity | A `many_to_one` relationship to the dataset that owns the entity, with an inner join. |
+| Two models with the same primary entity | One `one_to_one` relationship between them. |
+| An entity column no dimension reads | A new field for the column. It is hidden for a foreign entity. |
+
+### Measures
+
+Each measure becomes a field for its column and a saved metric that aggregates it. Measures that read the same column
+share one field.
+
+| dbt | SLayer |
+|-----|--------|
+| `expr: order_total` | A field named `order_total`. |
+| `expr: order_total - tax_paid` | A field named after the measure, with `_col`, such as `net_col`. |
+| `agg: sum`, `average`, `min`, `max`, `count`, `count_distinct`, `median` | `sum(...)`, `avg(...)`, `min(...)`, `max(...)`, `count(...)`, `count_distinct(...)`, `median(...)`. |
+| `agg: percentile` | `percentile(col, p=0.5)`. |
+| `agg: percentile` with `use_discrete_percentile` | `percentile_disc(col, p=0.5)`. |
+| `agg: percentile` with `use_approximate_percentile` | `percentile_approx(col, p=0.5)`. |
+| `agg: count_distinct_approx` | `count_distinct_approx(col)`. |
+| `agg: sum_boolean` | `sum` over an `Integer` field that is 1 where the condition holds. |
+| `label`, `description` | The metric's `label` and `description`. |
 
 ### Metrics
 
-dbt metrics fold into `DatasetMetric` expressions on their source semantic model. No separate query file is produced.
+A dbt metric becomes a saved metric on the dataset its measures come from.
 
-#### Simple metrics (with filter)
+| dbt | SLayer |
+|-----|--------|
+| Simple metric | Nothing new, and no name of its own. Query its measure, such as `orders.revenue`. |
+| Simple metric with a `filter` | A metric over a field that has the filter: `sum(revenue_filtered)`. |
+| `fill_nulls_with: 0` | `coalesce(..., 0)` around the metric. |
+| Ratio metric | `tax / nullif(revenue, 0)`. |
+| Derived metric | The same formula over the input metrics. |
+| Derived input with `offset_window: 1 month` | `time_shift(revenue, -1, 'month')`. |
+| Cumulative metric without a window | `cumsum(revenue)`. |
+| A filter written as a list | One filter, with the parts joined by `AND`. |
 
-Converted to a `DatasetField` carrying the filter (with no `allowed_aggregations` whitelist) plus a `DatasetMetric` referencing it:
+### Filters
 
-```yaml
-# dbt metric: loss_payment_amount (filter: has_loss_payment = 1)
-fields:
-  - name: loss_payment_amount_col
-    sql: claim_amount
-    datatype: number
-    format: {type: float}
-    filter: "has_loss_payment = 1"
-metrics:
-  - name: loss_payment_amount
-    expression: sum(loss_payment_amount_col)
-```
+dbt filters are Jinja. The importer rewrites them as plain SLayer filters.
 
-At query time, `loss_payment_amount` generates:
+| dbt | SLayer |
+|-----|--------|
+| `{{ Dimension('order__status') }}` on the model's own entity | `orders.status` |
+| `{{ Dimension('customer__name') }}` on a foreign entity | `customers.name` |
+| `{{ TimeDimension('ordered_at', 'day') }}` | `orders.ordered_at`. The query picks the period. |
+| `{{ Entity('customer') }}` | The entity's column, such as `customer_id`. |
 
-```sql
-SUM(CASE WHEN has_loss_payment = 1 THEN claim_amount END)
-```
+### Command
 
-#### Simple metrics (without filter)
+| Argument | What it does |
+|----------|--------------|
+| `dbt_project_path` | Required. The dbt project folder, or its `models` folder. |
+| `--datasource` | Required. The datasource the datasets read. |
+| `--storage` | Where to write the datasets: a folder, or a `.db` or `.sqlite` file. Default: `$SLAYER_STORAGE`, else the platform data folder. |
+| `--include-hidden-datasets` | Also import the dbt models that have no semantic model. See [below](#regular-dbt-models-hidden-import). |
+| `--debug` | Shows the full traceback when the command fails. |
 
-Nothing to add — the underlying measure is already directly queryable.
-
-#### Derived / ratio / cumulative metrics → `DatasetMetric`
-
-All three fold into a `DatasetMetric` on the source semantic model. Inputs are referenced by **bare DatasetMetric name**, so the expression parser resolves them locally:
-
-- **Derived**: `expression: "metric_a + metric_b"`. An `offset_window` on a single-aggregate input (a measure or simple metric) lowers to a `time_shift`: a `1 month` offset becomes `time_shift(metric_a, -1, 'month')`.
-- **Ratio**: `expression: "numerator / nullif(denominator, 0)"` — the denominator is NULL-guarded to prevent divide-by-zero.
-- **Cumulative (unbounded)**: `expression: "cumsum(measure_name)"`.
-
-#### Supported mappings
-
-Every legal dbt construct that reaches the importer is either represented exactly or [failed cleanly](#clean-fail-and-unsupported). Represented exactly:
-
-| dbt construct | SLayer representation |
-| --- | --- |
-| Measure `agg: sum/avg/min/max/count/count_distinct/median` | `DatasetMetric` `<agg>(col)` |
-| Measure `agg: percentile` (continuous) | `percentile(col, p=<value>)` |
-| Measure `agg: percentile` with `use_discrete_percentile` (with or without `use_approximate_percentile`) | `percentile_disc(col, p=<value>)` |
-| Measure `agg: percentile` with `use_approximate_percentile` | `percentile_approx(col, p=<value>)` |
-| Measure `agg: count_distinct_approx` | `count_distinct_approx(col)` (dialect-aware) |
-| Measure `agg: sum_boolean` | a field whose dialect entry is `CASE WHEN (<expr>) THEN 1 ELSE 0 END`, datatype `Integer`, `sum(col)` |
-| Metric-level / per-input `filter` | pushed down into a leaf `DatasetField.filter` (CASE-inside-aggregate) |
-| Filter as string **or** list (`WhereFilterIntersection`) | AND-joined into one filter |
-| Ratio metric | `num / nullif(den, 0)` |
-| Derived metric | `DatasetMetric` expression over inputs |
-| Derived input `offset_window` (single aggregate) | `time_shift(input, -<count>, '<grain>')` (plural grains normalized) |
-| Unbounded cumulative | `cumsum(measure)` |
-| `config.meta`, semantic-model `label` | carried onto the corresponding entity's `meta` |
-
-#### Clean-fail and unsupported
-
-Constructs that cannot be expressed exactly are **failed cleanly** — never converted to approximate or wrong SQL. Each is routed to the conversion report with a category, severity, and documented workaround, and the raw construct is stashed into the owning entity's `meta` so nothing is silently lost.
-
-| dbt construct | Why | Workaround |
-| --- | --- | --- |
-| Cumulative `window` (rolling) | Query-grain-dependent re-aggregation | Query with `window=` (e.g. `sum(measure, window='30d')`), or `cumsum(measure)` for an unbounded total |
-| Cumulative `grain_to_date` | Reset-at-grain can't bake into a saved metric | `cumsum(measure)` + put the grain dimension in the query |
-| Cumulative `period_agg` ≠ `first` | Only the default running total is exact | Use the default `period_agg` |
-| Derived input `offset_to_grain` | No truncate-to-grain shift transform | Use `cumsum(...)` + grain dimension |
-| `offset_window` on a ratio/derived input | Multi-aggregate offset isn't exactly expressible | Restructure as a multi-stage `source_queries` dataset |
-| Non-standard granularity (e.g. `fortnight`) | Not a SLayer granularity | Use day/week/month/quarter/year |
-| `non_additive_dimension` (semi-additive) | Not exactly expressible | `last(balance, <time>)` / `first(...)`, or a multi-stage query |
-| Conversion metrics (funnel) | Sequential-event SQL unsupported | Express the funnel as a multi-stage query |
-| Measure-less simple metric (`metric_aggregation_params`) | Unsupported shape | Define an explicit measure |
-| Cross-model filter on an unreachable model | No relationship from the source dataset | Add the required relationship, or filter locally |
-| Transform- or aggregation-name shadowing | A measure/metric named after a transform (`cumsum`, `lag`, `lead`, `change`, `change_pct`, `time_shift`, `rank`, `percent_rank`, `dense_rank`, `ntile`) or a built-in aggregation (`sum`, `first`, `last`, …) would shadow it | Rename the dbt measure/metric |
-
-A percentile/median measure is dropped with a report when the target datasource's dialect cannot compute it.
-
-#### Conversion report
-
-`ConversionResult.render_report()` groups every clean-fail and caveat by category, each with the entity, severity (`unconverted` / `dropped` / `info`), reason, and workaround. `slayer import-dbt` prints this report plus a final tally (`N datasets, M unconverted, K dropped`).
-
-## Filter Syntax Conversion
-
-dbt uses Jinja templates for filter references:
-
-```jinja
-{{ Dimension('claim_amount__has_loss_payment') }} = 1
-{{ TimeDimension('metric_time', 'day') }} >= '2024-01-01'
-{{ Entity('customer_id') }} IS NOT NULL
-```
-
-The converter resolves these to plain SLayer filter strings:
-
-- `Dimension('entity__dim')` → `dim` (if entity is the semantic model's own primary) or `target_dataset.dim` (if entity is foreign)
-- `TimeDimension('name', 'grain')` → `name` (granularity is query-time in SLayer)
-- `Entity('name')` → the entity's SQL expression field name
-
-A date compared in a filter keeps dbt's SQL meaning: `metric_time >= '2024-01-01'` and `metric_time <= '2024-12-31'` compare with the date's midnight, so the second leaves out the rest of Dec 31 (write `< '2025-01-01'` for the whole day).
-
-## Output
-
-The converter produces:
-1. **Dataset YAML files** (or rows in SQLite storage) — one per dbt semantic model. Every metric folds into a `DatasetMetric` on its source dataset.
-2. **Console report** — the [conversion report](#conversion-report) grouped by category, plus a final tally (`N datasets, M unconverted, K dropped`).
+The importer reads every `.yml` and `.yaml` file under the folder. It takes `semantic_models`, `metrics`, `models`
+and `sources`.
 
 ## Regular dbt Models (Hidden Import)
 
-By default, `import-dbt` ingests only dbt models that are wrapped by a `semantic_model`. Every other dbt model — staging tables, marts that never got a semantic layer, raw sources materialized as models — stays invisible to SLayer.
+By default, only models that have a semantic model become datasets. With `--include-hidden-datasets`, every other
+dbt model also becomes a dataset, read from its table in the database.
 
-Pass `--include-hidden-datasets` to change that. SLayer will use dbt's own parser to enumerate every regular model in the project, skip the ones already represented by a `semantic_model`, introspect the materialized tables via SQL, and register each one as a **hidden** SLayer dataset (`hidden: true`).
-
-Hidden datasets are queryable by name via the REST API, MCP, and SQL engine but are excluded from discovery surfaces (`slayer datasets list`, MCP `datasource_summary`, and the hidden fields/metrics of `GET /datasets/{name}`). Agents looking for what's available see only the curated semantic layer; agents that already know a table's name can still reach it.
-
-### Prerequisites
-
-Install the optional `dbt` extra so SLayer can invoke `dbt parse` and read `target/manifest.json`:
+These datasets are hidden. They are left out of listings, so your agent sees only the curated ones. It can still
+query a hidden dataset by name.
 
 ```bash
-pip install 'motley-slayer[dbt]'
-# or, with Poetry:
-poetry install -E dbt
+slayer import-dbt ./jaffle_dbt --datasource jaffle_shop --include-hidden-datasets
 ```
 
-The datasource passed to `--datasource` must be able to open a live connection — SQL introspection reads actual column types from the warehouse.
-
-### Usage
-
-```bash
-slayer import-dbt ./my_dbt_project \
-  --datasource my_warehouse \
-  --include-hidden-datasets
-```
-
-Each hidden dataset is printed with a `[hidden]` marker. The final line summarises how many are visible vs hidden.
-
-### Metadata Carried Over
-
-When the dbt manifest supplies column-level documentation, it is overlaid onto the introspected fields:
-
-- Model `description` → SlayerDataset `description`
-- Column `description` → matching `DatasetField.description` (only fills blanks — introspected values are not overwritten)
-
-Columns without a dbt description fall back to whatever SQL introspection produced.
-
-### Failure Semantics
-
-Hidden-dataset import is deliberately best-effort:
-
-- **dbt-core not installed**: logged once, the regular-model pass is skipped entirely, semantic-model import still runs.
-- **Table not materialized yet / connection error**: one warning per failed model, SLayer keeps going for the rest.
-- **Name collision**: if a regular model shares a name with a semantic model, the regular one is skipped — the visible semantic model wins.
-
-### Toggling Hidden Later
-
-The `hidden` flag lives on each SlayerDataset and DatasetField. You can flip it with the MCP `edit_dataset` tool:
-
-```json
-{"dataset_name": "raw_events", "hidden": false}
-```
-
-This lets you promote a silently imported table to first-class visibility once you have decided it belongs in the semantic layer.
+- The datasource must connect, because SLayer reads each table's columns.
+- Install the `dbt` extra: `pip install 'motley-slayer[dbt]'`. SLayer needs it to find these models, unless the
+  project already has `target/manifest.json`.
+- Each hidden dataset gets its model's schema, and the descriptions of the model and its columns, from dbt.
+- A model whose table cannot be read is skipped with a warning.
+- To show a hidden dataset, set `hidden: false` with the MCP `edit_dataset` tool.
 
 ## Limitations
 
-- **Non-additive dimensions** (`non_additive_dimension`): not converted. Use `last(balance, time_col)` for snapshot metrics, or multi-stage queries for complex patterns.
-- **Rolling-window cumulative**: not converted; express the trailing window at query time with `window=` (e.g. `sum(measure, window='30d')`).
-- **Grain-to-date cumulative**: not supported.
-- **Conversion metrics**: not supported.
-- **Per-measure `agg_time_dimension`**: SLayer has one `default_time_dimension` per dataset. Specify at query time.
-- **dbt `ref()` resolution**: the converter extracts the model name from `ref('name')` but does not resolve the full dbt DAG. The `source` is set to the bare model name — the actual table/view name in the database may differ if dbt uses custom schemas or aliases.
+<a id="clean-fail-and-unsupported"></a>The importer never writes an approximate metric. Each of these is left out and
+listed in the report. Most also keep their dbt definition in the dataset's `meta`, under `dbt_unconverted`.
 
-## CLI Reference
+| dbt | What to do in SLayer |
+|-----|----------------------|
+| Cumulative metric with a `window` | Query `sum(orders.order_total, window='30d')`. |
+| Cumulative metric with `grain_to_date` | No direct equivalent. |
+| Cumulative `period_agg` other than `first` | Use the default `period_agg`. |
+| `non_additive_dimension` | Take `last(balance, snapshot_date)` per account in a [query list](../concepts/saved-and-multistage-queries.md), then sum. |
+| Conversion metric | Build the funnel as a query list. |
+| `offset_to_grain` on a derived input | No direct equivalent. |
+| `offset_window` on a ratio or derived input | Build it as a query list. |
+| A filter on a derived metric itself | Put the filter on its inputs. |
+| A custom granularity, such as `fortnight` | Use `day`, `week`, `month`, `quarter` or `year`. |
+| A simple metric with no measure | Add a measure to the semantic model. |
+| A filter on a model the metric cannot join to | Add the missing relationship, or filter on the metric's own model. |
+| A ratio or derived metric over two semantic models | Write it in the query: `orders.revenue / customers.customer_total`. |
 
-```text
-slayer import-dbt <dbt_project_path> [options]
+## Worth knowing
 
-Arguments:
-  dbt_project_path          Path to dbt project root or models directory
+- **Joins from entities are inner joins.** Grouping orders by `customers.name` leaves out orders with no customer.
+- **A dimension and a measure with the same name stop the import.** In SLayer they would share one name. Rename one in
+  dbt.
+- **The import never builds tables.** Run dbt first, so the tables exist.
 
-Options:
-  --datasource NAME         SLayer datasource name for imported datasets (required)
-  --storage PATH            Storage directory for output (default: platform path, see Storage docs)
-  --include-hidden-datasets Also import regular dbt models (not wrapped by a
-                            semantic_model) as hidden SLayer datasets via SQL
-                            introspection. Requires the `dbt` extra.
-```
+## See also
 
-## Hard Failures
-
-The converter raises `DbtConversionError` (and aborts) when a dbt semantic model defines both a dimension and a measure with the same name. SLayer fields and named metrics share a single namespace per dataset, so the names must be disjoint — rename one side in the dbt project.
+- [SLayer vs dbt](slayer_vs_dbt.md): how the two compare.
+- [From dbt MetricFlow to SLayer](../examples/11_dbt_metricflow/dbt_metricflow.md): a worked example on a real dbt
+  project.
+- [Datasets](../concepts/datasets.md): what the import writes.
