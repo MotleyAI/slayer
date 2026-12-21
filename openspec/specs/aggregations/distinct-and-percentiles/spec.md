@@ -94,7 +94,7 @@ no rows, or rows whose values are all NULL, it SHALL be NULL.
 
 ### Requirement: Percentiles are exact on every Tier-1 database
 `percentile`, `median` and `percentile_disc` SHALL return the exact value their definition gives on every Tier-1
-database — SQLite, DuckDB, Postgres, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto, Snowflake, BigQuery and Spark — on groups of any
+database — SQLite, DuckDB, Postgres, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto, Snowflake, BigQuery, Spark and Redshift — on groups of any
 size, and NULL over no rows or all-NULL rows; where a database has no exact translation of one for an input type, the
 aggregation SHALL be refused with a typed error naming the aggregation and the database, never answered approximately.
 
