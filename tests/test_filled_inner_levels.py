@@ -203,6 +203,12 @@ class TestFillFromValues:
         err = await refused(engine, query(bad, time_dimensions=[MONTH_TD]), error=PartitionKeyError)
         assert "no field" in str(err)
 
+    @pytest.mark.parametrize("member", [MONTH, "date_trunc('year', orders.order_date)"], ids=["same", "coarser"])
+    async def test_a_fill_no_finer_than_its_consumer_is_refused(self, engine, member: str) -> None:
+        bad = f"avg(sum(orders.amount, partition_by=plus(fill({member}, calendar.date))))"
+        err = await refused(engine, query(bad, time_dimensions=[MONTH_TD]), error=PartitionKeyError)
+        assert "population" in str(err)
+
     @pytest.mark.parametrize("position", ["measure", "dimension"])
     async def test_a_fill_outside_an_inner_level_is_refused(self, engine, position: str) -> None:
         q = {

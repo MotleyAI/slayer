@@ -15,6 +15,7 @@ from slayer.core.keys import (
     TransformKey,
     ValueKey,
     WindowKey,
+    is_attached_source,
     is_ranked_over_cells,
     transform_operand_grain,
     window_kwarg_of,
@@ -216,18 +217,23 @@ class _Axes:
         return max(added, key=lambda b: sum(nests_into(b.granularity, o.granularity) for o in added))
 
 
-def normalized_fills(key: ValueKey, *, operands: frozenset, field_type: FieldTypeFn) -> ValueKey:
-    """``key`` with each filled member of a re-aggregation operand (in ``operands``) moved to its aggregate's
-    ``fills``, its member kept in the grain; a fill anywhere else, or over values of another kind, refused."""
+def normalized_fills(key: ValueKey, *, query_grain: Grain, field_type: FieldTypeFn,
+                     consumer: Optional[Grain] = None) -> ValueKey:
+    """``key`` with each filled member of a re-aggregation operand finer than its consumer's grain (``consumer``)
+    moved to its aggregate's ``fills``, its member kept in the grain; a fill anywhere else, or over values of
+    another kind, refused."""
+    inner = inner_context(key, context=consumer, query_grain=query_grain) \
+        if isinstance(key, AggregateKey) and is_attached_source(key.source) else (
+            None if isinstance(key, AggregateKey) else consumer)
     rebuilt = cast(ValueKey, key.map_children(
-        lambda c: normalized_fills(c, operands=operands, field_type=field_type)))
+        lambda c: normalized_fills(c, query_grain=query_grain, field_type=field_type, consumer=inner)))
     if isinstance(rebuilt, AggregateKey):
         fills = tuple(k for k in rebuilt.partition_keys or () if isinstance(k, FillMemberKey))
         if not fills:
             return rebuilt
-        if key not in operands:
-            raise misplaced_fill_key_error(fills[0])
         for f in fills:
+            if consumer is None or not _finer_than(f.member, consumer):
+                raise misplaced_fill_key_error(f)
             check_comparable_fill(f, field_type=field_type)
         grain = Grain.of(k.member if isinstance(k, FillMemberKey) else k for k in rebuilt.partition_keys or ())
         return rebuilt.model_copy(update={"partition_keys": grain, "fills": (*rebuilt.fills, *fills)})
@@ -240,4 +246,13 @@ def normalized_fills(key: ValueKey, *, operands: frozenset, field_type: FieldTyp
     if stray is not None:
         raise misplaced_fill_key_error(stray)
     return rebuilt
+
+
+def _finer_than(member: ValueKey, consumer: Grain) -> bool:
+    """``member`` is no key of ``consumer``, nor a bucket of a column ``consumer`` buckets as finely or finer."""
+    if member in consumer:
+        return False
+    return not (isinstance(member, TimeTruncKey) and any(
+        isinstance(k, TimeTruncKey) and k.source == member.source and nests_into(k.granularity, member.granularity)
+        for k in consumer))
 

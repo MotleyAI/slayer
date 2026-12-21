@@ -547,12 +547,10 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
     declared_metrics, bound_filters, order_specs = _resolved_relative_grains(
         declared_metrics, bound_filters=bound_filters, order_specs=order_specs, n_grain=n_dims + n_tds,
     )
-    _operands = attached_operand_keys([
-        *(dm.bound.value_key for dm in declared_metrics), *(bf.value_key for bf in bound_filters),
-        *(sp.bound.value_key for sp in order_specs)])
+    _fill_grain = Grain.of(dm.bound.value_key for dm in declared_metrics[:n_dims + n_tds])
     _fill_types = scope_field_type(scope=scope, bundle=bundle)
     declared_metrics, bound_filters, order_specs = _map_bound_keys(
-        lambda vk: normalized_fills(vk, operands=_operands, field_type=_fill_types),
+        lambda vk: normalized_fills(vk, query_grain=_fill_grain, field_type=_fill_types),
         declared_metrics=declared_metrics, bound_filters=bound_filters, order_specs=order_specs,
     )
     column_reads = _uncoerced_column_reads(declared_metrics)
