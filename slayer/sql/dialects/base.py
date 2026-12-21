@@ -1175,6 +1175,12 @@ class SqlDialect(BaseModel):
     #: A name the database reads unquoted (reserved words aside): a letter or ``_``, then letters, digits or ``_``.
     plain_identifier: ClassVar[re.Pattern[str]] = re.compile(r"[^\W\d]\w*")
 
+    # The names the database reads unquoted; any other is emitted quoted (``None``: sqlglot's quoting alone).
+    unquoted_name: ClassVar[re.Pattern[str] | None] = None
+
+    # Whether a ``SELECT`` needs a ``FROM``; one without reads the one-row ``dual``.
+    select_needs_from: ClassVar[bool] = False
+
     # How the database compares names, where no server or session setting decides it.
     name_equality: ClassVar[NameEquality] = NameEquality()
 
