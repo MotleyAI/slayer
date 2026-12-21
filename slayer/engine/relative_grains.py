@@ -7,6 +7,8 @@ from typing import Any, Optional, Tuple, cast
 from slayer.core.errors import ComputedDimensionError, PartitionKeyError, TimeAxisError, WindowFunctionError
 from slayer.core.keys import (
     AggregateKey,
+    FieldTypeFn,
+    FillMemberKey,
     Grain,
     RelativeGrainKey,
     TimeTruncKey,
@@ -15,8 +17,11 @@ from slayer.core.keys import (
     WindowKey,
     is_ranked_over_cells,
     transform_operand_grain,
+    value_type,
+    walk_value_keys,
     window_kwarg_of,
 )
+from slayer.core.refs import key_display
 from slayer.core.enums import TIME_TRANSFORMS
 from slayer.core.granularity import nests_into
 from slayer.core.syntax import FillKey, RelativeGrain, canonical_metric_text, walk_parsed
@@ -202,3 +207,51 @@ class _Axes:
         if not added:
             return self.active
         return max(added, key=lambda b: sum(nests_into(b.granularity, o.granularity) for o in added))
+
+
+def normalized_fills(key: ValueKey, *, operands: frozenset, field_type: FieldTypeFn) -> ValueKey:
+    """``key`` with each filled member of a re-aggregation operand (in ``operands``) moved to its aggregate's
+    ``fills``, its member kept in the grain; a fill anywhere else, or over values of another kind, refused."""
+    rebuilt = cast(ValueKey, key.map_children(
+        lambda c: normalized_fills(c, operands=operands, field_type=field_type)))
+    if isinstance(rebuilt, AggregateKey):
+        fills = tuple(k for k in rebuilt.partition_keys or () if isinstance(k, FillMemberKey))
+        if not fills:
+            return rebuilt
+        if key not in operands:
+            raise misplaced_fill_key_error(fills[0])
+        for f in fills:
+            _check_comparable(f, field_type=field_type)
+        grain = Grain.of(k.member if isinstance(k, FillMemberKey) else k for k in rebuilt.partition_keys or ())
+        return rebuilt.model_copy(update={"partition_keys": grain, "fills": (*rebuilt.fills, *fills)})
+    keys = (rebuilt.partition_keys if isinstance(rebuilt, TransformKey)
+            else rebuilt.partition if isinstance(rebuilt, WindowKey) else ())
+    stray = next((k for k in keys if isinstance(k, FillMemberKey)), None)
+    if stray is not None:
+        raise misplaced_fill_key_error(stray)
+    return rebuilt
+
+
+def misplaced_fill_key_error(fill: FillMemberKey) -> PartitionKeyError:
+    return PartitionKeyError(
+        summary=f"fill({key_display(fill.member)}, {key_display(fill.values)}) fills an inner level of a "
+        "re-aggregation: it stands only as a partition_by= member of an aggregation inside another aggregation.",
+        suggestion="To list every value as a query row, name a population, or use a spine time dimension.",
+    )
+
+
+def _check_comparable(fill: FillMemberKey, *, field_type: FieldTypeFn) -> None:
+    """A fill set's values meet its member's cells by typed equality: both of one kind (a DATE meets a TIMESTAMP)."""
+    member = value_type(fill.member, field_type=field_type)
+    values = value_type(fill.values, field_type=field_type)
+    if member is None or values is None or _kind(member) == _kind(values):
+        return
+    raise PartitionKeyError(
+        summary=f"fill({key_display(fill.member)}, {key_display(fill.values)}): its values are {values.value}, "
+        f"the member it fills is {member.value}; a fill set's values must compare with its member's.",
+        suggestion="Fill from a field of the member's type.",
+    )
+
+
+def _kind(t: Any) -> str:
+    return "temporal" if t.is_temporal else "number" if t.is_numeric else str(t.value)

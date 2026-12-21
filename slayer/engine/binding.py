@@ -130,6 +130,7 @@ from slayer.core.syntax import (
     wildcard_ref,
     map_partition_keys,
     AggCall,
+    FILL_CALL,
     FillKey,
     Filtered,
     RelativeGrain,
@@ -2237,6 +2238,9 @@ def _bind_agg_call(
     query's population."""
     if parsed.agg.lower() in SORT_ITEMS:
         raise sort_item_outside_order_by(written=canonical_metric_text(parsed))
+    if parsed.agg.lower() == FILL_CALL and len(parsed.args) == 1 and all(
+            aggregation_definition(owner=m, agg=parsed.agg) is None for m in _bundle_datasets(bundle)):
+        raise misplaced_fill_error(FillKey(key=parsed.source, values=parsed.args[0]))
     frame = _aggregation_frame(parsed, scope=scope, bundle=bundle, metric_ctx=metric_ctx)
     if frame is None:
         return _bind_agg_call_in(

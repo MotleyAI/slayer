@@ -82,6 +82,7 @@ from slayer.sql.zoned_reads import (
     source_zone, zone_setting,
 )
 from slayer.ir.planned import (
+    PlannedFill,
     plan_value_keys,
     JoinedOperand,
     JoinedTree,
@@ -4717,6 +4718,12 @@ class SQLGenerator:
         if spine_sids:
             union = self._spine_crossed(union=union, tuple_names=[key_names[sid] for sid in tuple_sids],
                                         buckets=[(key_names[sid], slots_by_id[sid].key) for sid in spine_sids])
+        if planned_query.row_supply.fills:
+            order = [*tuple_sids, *spine_sids] if spine_sids else dims
+            union = self._fill_crossed(
+                union=union, columns=[key_names[sid] for sid in order], fills=planned_query.row_supply.fills,
+                slot_of=lambda column: slots_by_id[names[column]], key_names=key_names, names=names,
+                bundle=bundle, hoisted=hoisted)
         series_ctes = [e.name for e in self._gen_spine_ctes[series_mark:]]
         host = allocator.allocate("_base_host")
         local = [
@@ -4871,6 +4878,35 @@ class SQLGenerator:
                 exp.Subquery(this=r_body, alias=exp.TableAlias(this=exp.to_identifier(r_alias))))
             select = select.where(exp.Exists(this=exists.where(on) if on is not None else exists))
         return select, columns
+
+    def _fill_crossed(
+        self, *, union: Expression, columns: List[str], fills: Sequence[PlannedFill], slot_of: Callable[[str], ValueSlot],
+        key_names: Dict[str, str], names: Dict[str, str], bundle: ResolvedSourceBundle, hoisted: List[CteEntry],
+    ) -> Expression:
+        """``union`` with each filled member's column crossed with its fill set's values, the other columns' distinct
+        tuples kept, each value cast to its member's type (semantics Axiom 15); ``union``'s own cells kept too."""
+        filled: Dict[str, Expression] = {}
+        sources: List[Expression] = []
+        for i, fill in enumerate(fills):
+            ctes, body = self._render_producer_split(producer=fill.cells, bundle=fill.cells.stage_bundle or bundle)
+            hoisted.extend(ctes)
+            alias = f"_fill{i}"
+            column = key_names[names[fill.column]]
+            value = relation_column(body.expressions[0].alias_or_name, relation=alias)
+            slot = slot_of(fill.column)
+            # A bucket member reads its values as its own bucket: one spelling of each instant (typed equality).
+            if isinstance(slot.key, TimeTruncKey):
+                value = self._build_date_trunc(col_expr=value, key=slot.key)
+            filled[column] = _wrap_cast_for_type(
+                dialect=self._dialect, expr=value, dt=self._dialect.declared_cast_type(slot.type))
+            sources.append(exp.Subquery(this=body, alias=exp.TableAlias(this=exp.to_identifier(alias))))
+        tuples = exp.Subquery(this=union.copy(), alias=exp.TableAlias(this=exp.to_identifier("_tuples")))
+        crossed = exp.Select().select(*(
+            (filled[c] if c in filled else relation_column(c, relation="_tuples")).as_(c, quoted=True)
+            for c in columns)).distinct().from_(tuples)
+        for source in sources:
+            crossed = crossed.join(source, join_type="CROSS")
+        return exp.union(union, crossed, distinct=True)
 
     def _spine_crossed(
         self, *, union: Expression, tuple_names: List[str], buckets: List[Tuple[str, Any]],

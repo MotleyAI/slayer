@@ -138,6 +138,8 @@ class AliasAllocator(BaseModel):
     # Join-alias registry memoized by (root, path); keyed by root so scopes are independent.
     _join_alias_memo: dict[Tuple[str, KeyPath], str] = PrivateAttr(default_factory=dict)  # NOSONAR(S5890)
     _join_alias_used: dict[str, set[str]] = PrivateAttr(default_factory=dict)  # NOSONAR(S5890)
+    # Each length-fitted CTE name's unfitted original: one original re-minted is a dedup, two a fitting collision.
+    _cte_originals: dict[str, str] = PrivateAttr(default_factory=dict)  # NOSONAR(S5890)
 
     def _fold(self, name: str) -> str:
         return name.lower() if self.folds_case else name
@@ -168,6 +170,19 @@ class AliasAllocator(BaseModel):
 
     def allocate_cte(self, preferred: str) -> str:
         return self.allocate(preferred)
+
+    def fitted_cte(self, original: str, *, limit: Optional[int]) -> Tuple[str, str]:
+        """``(preferred, allocated)`` CTE names for ``original`` fitted to ``limit``: a second CTE of one original
+        is numbered inside the limit; a different original fitting to a taken name keeps its overflowing number."""
+        preferred = fit_identifier(name=original, limit=limit)
+        name = self.allocate_cte(preferred)
+        n = 2
+        while (limit is not None and len(name.encode("utf-8")) > limit
+               and self._cte_originals.get(self._fold(preferred), original) == original):
+            name = self.allocate_cte(fit_identifier(name=f"{original}_{n}", limit=limit))
+            n += 1
+        self._cte_originals.setdefault(self._fold(preferred), original)
+        return preferred, name
 
     def alias_for(
         self, *, root: str, path: KeyPath, limit: Optional[int] = None,
@@ -442,8 +457,7 @@ def cte_name_from_alias(
     allocation so a deep name can't truncate and collide. Only a PREFERRED name (flatten
     + sanitise are lossy); dedup is the caller's decision on structural identity, not this."""
     sanitized = _NON_IDENT_CHAR_RE.sub("_", flat_name(alias))
-    preferred = fit_identifier(name=prefix + sanitized, limit=limit)
-    name = allocator.allocate_cte(preferred)
+    preferred, name = allocator.fitted_cte(prefix + sanitized, limit=limit)
     if limit is not None and len(name.encode("utf-8")) > limit:
         raise IdentifierCollisionError(
             first=preferred, second=name, emitted=name,
