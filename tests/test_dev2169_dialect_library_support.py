@@ -82,7 +82,13 @@ def declared(ds_type: str) -> frozenset[str]:
     return dialect_for_ds_type(ds_type).library_functions
 
 
+#: Library functions a database translates, but not over ``lib``'s text columns: Redshift reads only ``SUPER`` JSON.
+_NOT_OVER_TEXT = {("redshift", "json_value")}
+
+
 def supported(ds_type: str, name: str) -> bool:
+    if (ds_type, name) in _NOT_OVER_TEXT:
+        return False
     return name in (EXPECTED[ds_type] if ds_type in EXPECTED else declared(ds_type))
 
 
