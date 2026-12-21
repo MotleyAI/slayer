@@ -38,7 +38,7 @@ from slayer.sql.dialects import dialect_for_ds_type
 from slayer.sql.render.value_expr import render_arithmetic, render_scalar_call
 from slayer.storage.sqlite_conn import transaction
 from slayer.storage.yaml_storage import YAMLStorage
-from tests._ossie_gate import TIER1
+from tests._ossie_gate import TIER1_DIALECTS
 
 
 def _emit(name: str, args, dialect_name: str) -> str:
@@ -156,17 +156,17 @@ _TRUNC_EXPECTED = {
 
 
 class TestPerDialectEmission:
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     def test_greatest(self, dialect) -> None:
         args = [exp.column("a"), exp.column("b")]
         assert _emit("greatest", args, dialect).upper() == _GREATEST_EXPECTED[dialect].upper()
 
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     def test_least(self, dialect) -> None:
         args = [exp.column("a"), exp.column("b")]
         assert _emit("least", args, dialect).upper() == _LEAST_EXPECTED[dialect].upper()
 
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     def test_trunc(self, dialect) -> None:
         assert _emit("trunc", [exp.column("x")], dialect) == _TRUNC_EXPECTED[dialect]
 
@@ -178,7 +178,7 @@ class TestPerDialectEmission:
         assert out == "trunc(x)"
         assert "TRUNC(" not in out
 
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     def test_mod_emits_percent_or_bigquery_func(self, dialect) -> None:
         out = _emit("mod", [exp.column("a"), exp.column("b")], dialect)
         expected = "MOD(a, b)" if dialect == "bigquery" else "a % b"

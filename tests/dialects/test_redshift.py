@@ -4,15 +4,17 @@ results/value-encoding)."""
 
 from __future__ import annotations
 
+import datetime
 import re
 from decimal import Decimal
-from typing import Any
+from typing import Any, Optional
 
 import pytest
 from redshift_connector.utils.type_utils import numeric_in_binary
 from sqlglot import exp as sqlglot_exp
 
 from slayer.core.enums import DataType
+from slayer.core.format import JsonText
 from slayer.core.errors import (
     IdentifierCollisionError,
     ListTypeError,
@@ -334,3 +336,23 @@ def test_a_lower_cased_result_key_is_its_alias() -> None:
     assert d.decode_result_keys([{"Total_Qty": 1}], aliases=["Total_Qty"]) == [{"Total_Qty": 1}]
     with pytest.raises(IdentifierCollisionError):
         d.decode_result_keys([{"qty": 1}], aliases=["Qty", "QTY"])
+
+
+class TestListCells:
+    """A ``SUPER`` list cell's JSON text reads as its list, by its element type."""
+
+    @pytest.mark.parametrize(("element", "cell", "expected"), [
+        (DataType.STRING, JsonText('["go","sql"]'), ["go", "sql"]),
+        (DataType.INTEGER, JsonText("[]"), []),
+        (DataType.DATE, JsonText('["2024-01-02", null]'), [datetime.date(2024, 1, 2), None]),
+        (DataType.DATETIME, JsonText('["2024-01-02 03:04:05.5"]'), [datetime.datetime(2024, 1, 2, 3, 4, 5, 500000)]),
+        (DataType.DECIMAL, JsonText("[0.1, 2]"), [Decimal("0.1"), 2]),
+        (None, JsonText('[{"k": 1}]'), [{"k": 1}]),
+    ])
+    def test_json_text_reads_as_a_typed_list(self, element: Optional[DataType], cell: str, expected: list[Any]) -> None:
+        rows = RedshiftDialect().list_cells([{"c": cell, "o": "x"}], columns={"c": element})
+        assert rows == [{"c": expected, "o": "x"}]
+
+    def test_a_driver_list_and_null_are_kept(self) -> None:
+        rows = [{"c": ["a"]}, {"c": None}]
+        assert RedshiftDialect().list_cells(rows, columns={"c": DataType.STRING}) == rows

@@ -8,18 +8,16 @@ inferred (currency inheritance, count→integer), labels propagated.
 
 from __future__ import annotations
 
-import datetime
-from decimal import Decimal
 from typing import Any, Optional
 
 import pytest
 import sqlglot
 
 from slayer.core.enums import DataType
-from slayer.core.format import JsonText, NumberFormat, NumberFormatType
+from slayer.core.format import NumberFormat, NumberFormatType
 from slayer.core.models import Aggregation, DatasetField, DatasetMetric, DatasetRelationship, SlayerDataset
 from slayer.core.query import SlayerQuery
-from slayer.engine.response_meta import build_response_metadata, list_cells
+from slayer.engine.response_meta import build_response_metadata
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.engine.plan import plan_query
 from slayer.sql.generator import generate_from_planned
@@ -335,23 +333,3 @@ def test_saved_metric_labels_beside_a_labelled_formula():
         "orders.order_count": "Orders", "orders.total_revenue": "Total Revenue", "orders.unlabelled_rev": None,
         "orders.aov": "AOV", "n": "Query label",
     }
-
-
-
-class TestListCells:
-    """A list cell a database returns as JSON text (Redshift's SUPER) reads as its list, by its element type."""
-
-    @pytest.mark.parametrize(("element", "cell", "expected"), [
-        (DataType.STRING, JsonText('["go","sql"]'), ["go", "sql"]),
-        (DataType.INTEGER, JsonText("[]"), []),
-        (DataType.DATE, JsonText('["2024-01-02", null]'), [datetime.date(2024, 1, 2), None]),
-        (DataType.DATETIME, JsonText('["2024-01-02 03:04:05.5"]'), [datetime.datetime(2024, 1, 2, 3, 4, 5, 500000)]),
-        (DataType.DECIMAL, JsonText("[0.1, 2]"), [Decimal("0.1"), 2]),
-        (None, JsonText('[{"k": 1}]'), [{"k": 1}]),
-    ])
-    def test_json_text_reads_as_a_typed_list(self, element: Optional[DataType], cell: str, expected: list[Any]) -> None:
-        assert list_cells([{"c": cell, "o": "x"}], columns={"c": element}) == [{"c": expected, "o": "x"}]
-
-    def test_a_driver_list_and_null_are_kept(self) -> None:
-        rows = [{"c": ["a"]}, {"c": None}]
-        assert list_cells(rows, columns={"c": DataType.STRING}) == rows

@@ -5,9 +5,7 @@ Engine-import-free, so ``query_engine`` re-exports without a cycle.
 
 from __future__ import annotations
 
-import decimal
-import json
-from datetime import date, datetime, time, timedelta
+from datetime import datetime, time, timedelta
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from pydantic import BaseModel, Field as PydanticField, ModelWrapValidatorHandler, model_validator
@@ -139,35 +137,16 @@ def returned_column_types(
             for slot, _column, rk in _projected_columns(root_planned=root_planned)}
 
 
-def time_of_day_columns(*, root_planned: PlannedQuery) -> List[str]:
-    """The result keys whose planned type is a time of day, or a list of them."""
-    return [rk for slot, _column, rk in _projected_columns(root_planned=root_planned)
-            if slot.type is DataType.TIME or (slot.type is DataType.ARRAY and slot.element_type is DataType.TIME)]
-
-
 def list_columns(*, root_planned: PlannedQuery) -> Dict[str, Optional[DataType]]:
-    """The result keys planned as a list, with its element type."""
+    """The result keys whose planned type is a list, each with its element type."""
     return {rk: slot.element_type for slot, _column, rk in _projected_columns(root_planned=root_planned)
             if slot.type is DataType.ARRAY}
 
 
-_ISO_ELEMENTS = {DataType.DATE: date.fromisoformat, DataType.DATETIME: datetime.fromisoformat}
-
-
-def list_cells(rows: List[Dict[str, Any]], *, columns: Dict[str, Optional[DataType]]) -> List[Dict[str, Any]]:
-    """``rows`` with every list cell a database returned as JSON text read as its list (Redshift's ``SUPER``): a
-    DATE / TIMESTAMP element arrives as its ISO text, a DECIMAL one as an exact number."""
-    if not columns:
-        return rows
-
-    def read(value: Any, element: Optional[DataType]) -> Any:
-        if not isinstance(value, str):
-            return value
-        items = json.loads(value, parse_float=decimal.Decimal if element is DataType.DECIMAL else float)
-        parse = _ISO_ELEMENTS.get(element) if element is not None else None
-        return [parse(v) if parse is not None and isinstance(v, str) else v for v in items]
-
-    return [{**row, **{c: read(row[c], e) for c, e in columns.items() if c in row}} for row in rows]
+def time_of_day_columns(*, root_planned: PlannedQuery) -> List[str]:
+    """The result keys whose planned type is a time of day, or a list of them."""
+    return [rk for slot, _column, rk in _projected_columns(root_planned=root_planned)
+            if slot.type is DataType.TIME or (slot.type is DataType.ARRAY and slot.element_type is DataType.TIME)]
 
 
 def time_of_day_cells(rows: List[Dict[str, Any]], *, columns: Sequence[str]) -> List[Dict[str, Any]]:

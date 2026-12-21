@@ -13,7 +13,7 @@ from tests._dev2101_fixtures import (
     CITY_ORDER,
     DISCOUNT_ORDER,
     EXEC_BACKENDS,
-    TIER1,
+    TIER1_DIALECTS,
     check_null_ordering,
     discount_rows_query,
     emit,
@@ -105,7 +105,7 @@ def _null_policy_terms(sql: str, *, dialect: str) -> list[exp.Ordered]:
 
 
 class TestEmission:
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     @pytest.mark.parametrize(("direction", "nulls"), sorted(DISCOUNT_ORDER))
     async def test_policy_reaches_every_dialect(self, dialect: str, direction: str, nulls: str) -> None:
         for query in (discount_rows_query(direction=direction, nulls=nulls),

@@ -424,10 +424,10 @@ def _insert_mentions_edges(
             )
 
 
-#: Per-graph caps, both far above a metadata graph: uncapped, each graph reserves 8 TB of address space (about 15 fit
-#: in one process) and commits ~200 MB of memory up front.
-GRAPH_MAX_DB_BYTES = 8 << 30
-GRAPH_BUFFER_POOL_BYTES = 1 << 30
+#: Per-graph caps, far above a catalog's graph: LadybugDB's defaults reserve 8 TB of address space per graph (about 15
+#: fit in one process).
+GRAPH_MAX_DB_BYTES = 256 << 20
+GRAPH_BUFFER_POOL_BYTES = 64 << 20
 
 
 async def build_graph(storage: StorageBackend, *, failures: DocumentLoadFailures | None = None) -> tuple[Any, Any]:
@@ -481,8 +481,7 @@ async def build_graph(storage: StorageBackend, *, failures: DocumentLoadFailures
 
 #: Wall-clock limit on one ``cypher_filter``, set on each cached connection when it is created.
 CYPHER_FILTER_TIMEOUT_MS = 10_000
-#: Stores whose graphs stay open, least recently searched evicted first: each open graph reserves 8 TiB of address
-#: space, and a process holds about 15.
+#: Stores whose graphs stay open, least recently searched evicted first.
 MAX_CACHED_GRAPHS = 8
 
 

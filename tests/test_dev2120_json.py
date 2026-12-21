@@ -31,7 +31,7 @@ from slayer.storage.yaml_storage import YAMLStorage
 from tests._dev2120_fixtures import (
     DOCS_ROWS,
     EXEC_BACKENDS,
-    TIER1,
+    TIER1_DIALECTS,
     check_native_json,
     emit_lib,
     lib_engine,
@@ -235,7 +235,7 @@ class TestInputForms:
         with pytest.raises(SlayerError):
             await emit_lib(JSON_VALUE_Q, dialect="postgres", datasets=models)
 
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     async def test_returning_types_emit(self, dialect: str) -> None:
         for target in ("INT", "DOUBLE", "BOOLEAN", "DATE", "TIMESTAMP", "TEXT"):
             await emit_lib(lib_query(f"json_value(lib.payload, '$.a' RETURNING {target})"), dialect=dialect)

@@ -45,7 +45,7 @@ from tests._graphql_fixtures import (
     serving,
     variable_orders,
 )
-from tests._ossie_gate import TIER1
+from tests._ossie_gate import TIER1_DIALECTS
 
 
 def _save(storage: YAMLStorage, dataset: SlayerDataset) -> YAMLStorage:
@@ -454,7 +454,7 @@ def test_a_reserved_variable_gets_no_stand_in(tmp_path: Path) -> None:
         assert variables == {"max_amount": 0, "wanted": 0, "__slayer_region": 0}
 
 
-@pytest.mark.parametrize("database", TIER1)
+@pytest.mark.parametrize("database", TIER1_DIALECTS)
 def test_every_tier1_database(
     tmp_path: Path, caplog: pytest.LogCaptureFixture, database: str,
 ) -> None:

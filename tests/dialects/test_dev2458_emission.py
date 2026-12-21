@@ -16,7 +16,7 @@ from slayer.core.models import DatasetField, SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.sql.dialects import dialect_for_ds_type
 from tests._engine_helpers import _engine_generate
-from tests._ossie_gate import TIER1
+from tests._ossie_gate import TIER1_DIALECTS
 
 ORDERS = SlayerDataset(
     name="orders", source="orders", data_source="test",
@@ -69,7 +69,7 @@ def _without_output_alias(sql: str, *, dialect: str) -> str:
 # --------------------------------------------------------------------------- #
 # sum_distinct / avg_distinct / MIN-MAX(DISTINCT)
 # --------------------------------------------------------------------------- #
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 @pytest.mark.parametrize(("agg", "sql_agg"), [("sum_distinct", "SUM"), ("avg_distinct", "AVG")])
 async def test_distinct_aggregate_is_the_sql_distinct_form(dialect: str, agg: str, sql_agg: str) -> None:
     """DISTINCT sum and average: ``SUM/AVG(DISTINCT x)`` on every dialect."""
@@ -84,13 +84,13 @@ async def test_distinct_aggregate_is_the_sql_distinct_form(dialect: str, agg: st
     assert (f"CAST({expected} AS {exact[1]})" if exact else expected) in sql.upper().replace("`", "").replace('"', "")
 
 
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 async def test_sum_distinct_over_a_boolean_sums_distinct_values(dialect: str) -> None:
     """DISTINCT sum and average › Boolean input."""
     assert "SUM(DISTINCT" in (await _sql("sum_distinct(orders.is_paid)", dialect=dialect)).upper()
 
 
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 @pytest.mark.parametrize(("ossie", "native"), [
     ("SUM(DISTINCT orders.qty)", "sum_distinct(orders.qty)"),
     ("AVG(DISTINCT orders.qty)", "avg_distinct(orders.qty)"),
@@ -234,7 +234,7 @@ async def test_clickhouse_percentile_disc_is_null_guarded(column: str) -> None:
 # --------------------------------------------------------------------------- #
 # Positional p
 # --------------------------------------------------------------------------- #
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 @pytest.mark.parametrize("agg", ["percentile_disc", "percentile_approx"])
 async def test_positional_p_equals_named(dialect: str, agg: str) -> None:
     """Discrete percentile › Positional p equals named."""

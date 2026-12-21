@@ -209,6 +209,7 @@ carve_outs:
   - {name: reflect_columns, file: slayer/database/client.py, reason: "physical database or result-set column"}
   - {name: describe_measure_relation, file: slayer/database/client.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
   - {name: MeasureCatalogClient, file: slayer/database/client.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
+  - {name: column_types, file: slayer/database/client.py, reason: "physical database or result-set column"}
   - {name: _EXPECTED_ORDER_COLUMNS, file: slayer/database/conformance.py, reason: "physical database or result-set column"}
   - {name: column_comments, file: slayer/database/conformance.py, reason: "physical database or result-set column"}
   - {name: columns, file: slayer/database/conformance.py, reason: "physical database or result-set column"}
@@ -392,6 +393,7 @@ carve_outs:
   - {name: _measure_relation, file: slayer/engine/query_engine.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
   - {name: _read_measure_catalog, file: slayer/engine/query_engine.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
   - {name: _refuse_view_source_measures, file: slayer/engine/query_engine.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
+  - {name: list_columns, file: slayer/engine/query_engine.py, reason: "result-set column"}
   - {name: column, file: slayer/engine/response_meta.py, reason: "physical database or result-set column"}
   - {name: expected_columns, file: slayer/engine/response_meta.py, reason: "physical database or result-set column"}
   - {name: measures, file: slayer/engine/response_meta.py, reason: "deprecated twin until 3.0"}
@@ -402,6 +404,7 @@ carve_outs:
   - {name: result_column_types, file: slayer/engine/response_meta.py, reason: "result-set column"}
   - {name: returned_column_types, file: slayer/engine/response_meta.py, reason: "result-set column"}
   - {name: ResultColumn, file: slayer/engine/response_meta.py, reason: "result-set column"}
+  - {name: list_columns, file: slayer/engine/response_meta.py, reason: "result-set column"}
   - {name: columns, file: slayer/engine/slayer_sql.py, reason: "result-set column"}
   - {name: model, file: slayer/engine/slayer_sql.py, reason: "Ossie's semantic model (the document)"}
   - {name: model_metrics, file: slayer/engine/slayer_sql.py, reason: "Ossie's semantic model (the document)"}
@@ -603,6 +606,7 @@ carve_outs:
   - {name: measure_catalog_columns, file: slayer/sql/dialects/base.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
   - {name: measure_catalog_statement, file: slayer/sql/dialects/base.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
   - {name: measure_relation, file: slayer/sql/dialects/base.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
+  - {name: column_types, file: slayer/sql/dialects/base.py, reason: "physical database or result-set column"}
   - {name: _percentile_columns, file: slayer/sql/dialects/bigquery.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: column, file: slayer/sql/dialects/bigquery.py, reason: "physical database or result-set column"}
   - {name: columns, file: slayer/sql/dialects/bigquery.py, reason: "SQL column in a SQL AST, statement or wire surface"}
@@ -617,11 +621,14 @@ carve_outs:
   - {name: _system_columns, file: slayer/sql/dialects/clickhouse.py, reason: "physical database or result-set column"}
   - {name: column_comments_query, file: slayer/sql/dialects/clickhouse.py, reason: "physical database or result-set column"}
   - {name: joined_operand_column, file: slayer/sql/dialects/clickhouse.py, reason: "SQL column in a SQL AST, statement or wire surface"}
+  - {name: column_types, file: slayer/sql/dialects/clickhouse.py, reason: "physical database or result-set column"}
   - {name: _plain_index_columns, file: slayer/sql/dialects/duckdb.py, reason: "physical database or result-set column"}
   - {name: columns, file: slayer/sql/dialects/duckdb.py, reason: "physical database or result-set column"}
   - {name: describe_cursor_column, file: slayer/sql/dialects/duckdb.py, reason: "physical database or result-set column"}
   - {name: reflect_columns, file: slayer/sql/dialects/duckdb.py, reason: "physical database or result-set column"}
   - {name: describe_cursor_column, file: slayer/sql/dialects/motherduck.py, reason: "physical database or result-set column"}
+  - {name: column_types, file: slayer/sql/dialects/motherduck.py, reason: "physical database or result-set column"}
+  - {name: columns, file: slayer/sql/dialects/motherduck.py, reason: "physical database or result-set column"}
   - {name: column_comments_query, file: slayer/sql/dialects/mysql.py, reason: "physical database or result-set column"}
   - {name: describe_cursor_column, file: slayer/sql/dialects/mysql.py, reason: "physical database or result-set column"}
   - {name: emulates_full_join, file: slayer/sql/dialects/mysql.py, reason: "SQL JOIN as an operation"}
@@ -631,6 +638,7 @@ carve_outs:
   - {name: column_comments_query, file: slayer/sql/dialects/presto.py, reason: "physical database or result-set column"}
   - {name: columns, file: slayer/sql/dialects/presto.py, reason: "physical database or result-set column"}
   - {name: columns_from_inspector, file: slayer/sql/dialects/presto.py, reason: "physical database or result-set column"}
+  - {name: column_types, file: slayer/sql/dialects/presto.py, reason: "physical database or result-set column"}
   - {name: ReflectedColumn, file: slayer/sql/dialects/reflection.py, reason: "physical database or result-set column"}
   - {name: ResultColumnType, file: slayer/sql/dialects/reflection.py, reason: "physical database or result-set column"}
   - {name: column_from_sa_type, file: slayer/sql/dialects/reflection.py, reason: "physical database or result-set column"}
@@ -643,6 +651,12 @@ carve_outs:
   - {name: column, file: slayer/sql/dialects/snowflake.py, reason: "physical database or result-set column"}
   - {name: column_comments_query, file: slayer/sql/dialects/snowflake.py, reason: "physical database or result-set column"}
   - {name: describe_cursor_column, file: slayer/sql/dialects/snowflake.py, reason: "physical database or result-set column"}
+  - {name: column_types, file: slayer/sql/dialects/snowflake.py, reason: "physical database or result-set column"}
+  - {name: _described_columns, file: slayer/sql/dialects/spark.py, reason: "physical database or result-set column"}
+  - {name: column, file: slayer/sql/dialects/spark.py, reason: "physical database or result-set column"}
+  - {name: columns, file: slayer/sql/dialects/spark.py, reason: "physical database or result-set column"}
+  - {name: reflect_columns, file: slayer/sql/dialects/spark.py, reason: "physical database or result-set column"}
+  - {name: column_types, file: slayer/sql/dialects/spark.py, reason: "physical database or result-set column"}
   - {name: column, file: slayer/sql/dialects/sqlite.py, reason: "physical database or result-set column"}
   - {name: columns, file: slayer/sql/dialects/sqlite.py, reason: "physical database or result-set column"}
   - {name: referred_columns, file: slayer/sql/dialects/sqlite.py, reason: "physical database or result-set column"}

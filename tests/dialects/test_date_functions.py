@@ -19,7 +19,7 @@ from tests._dev1737_fixtures import PARTS, dt_dataset, matrix_cases
 from tests._engine_helpers import _engine_generate
 from tests._failure_accumulator import FailureAccumulator
 from tests._golden_harness import bind_golden_tests, record_raise
-from tests._ossie_gate import TIER1
+from tests._ossie_gate import TIER1_DIALECTS
 
 GOLDEN_PATH = Path(__file__).parent.parent / "golden" / "dev1737_date_functions.json"
 SUB_DAY = [TimeGranularity.SECOND, TimeGranularity.MINUTE, TimeGranularity.HOUR]
@@ -54,7 +54,7 @@ bind_golden_tests(
     namespace=globals(),
     golden_path=GOLDEN_PATH,
     cases=_cases,
-    dialects=TIER1,
+    dialects=TIER1_DIALECTS,
     allowed=ALLOWED_DELTAS,
     generate_one=_generate_one,
 )
@@ -151,7 +151,7 @@ def test_hook_checks_cover_every_combination() -> None:
     assert len(hook_checks("postgres")) == expected
 
 
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 async def test_hooks(dialect: str) -> None:
     acc = FailureAccumulator()
     for case_id, check in hook_checks(dialect).items():
@@ -240,7 +240,7 @@ def _trunc_function(dialect: str) -> str:
     return snippet.split("(", 1)[0]
 
 
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 async def test_computed_count_truncates_toward_zero(dialect: str) -> None:
     computed = await _generate_one("date_add(dt.d1, dt.n, 'day')", dialect)
     literal = await _generate_one("date_add(dt.d1, 3, 'day')", dialect)

@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import contextlib
 import decimal
+import json
 import math
 from collections.abc import Mapping, Sequence
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, ClassVar, Optional
 from zoneinfo import ZoneInfo
@@ -114,6 +115,17 @@ def _weakened_tls(url: URL) -> str | None:
     if url_flag(url, "ssl_insecure") is True:
         return "sets ssl_insecure"
     return None
+
+
+_ISO_ELEMENTS = {DataType.DATE: date.fromisoformat, DataType.DATETIME: datetime.fromisoformat}
+
+
+def _super_list(value: Any, element: Optional[DataType]) -> Any:
+    if not isinstance(value, str):
+        return value
+    items = json.loads(value, parse_float=Decimal if element is DataType.DECIMAL else float)
+    parse = _ISO_ELEMENTS.get(element) if element is not None else None
+    return [parse(v) if parse is not None and isinstance(v, str) else v for v in items]
 
 
 def _run(dbapi_connection: Any, sql: str) -> None:
@@ -273,6 +285,14 @@ class RedshiftDialect(SqlDialect):
             return owners[0] if owners else key
 
         return [self._rekey_row(row=row, mapping={}, fallback=decoded) for row in rows]
+
+    def list_cells(
+        self, rows: list[dict[str, Any]], *, columns: Mapping[str, Optional[DataType]],
+    ) -> list[dict[str, Any]]:
+        """Each ``SUPER`` list cell's JSON text as its list: DATE / TIMESTAMP elements from ISO text, DECIMAL exact."""
+        if not columns:
+            return rows
+        return [{**row, **{c: _super_list(row[c], e) for c, e in columns.items() if c in row}} for row in rows]
 
     def reflect_schema_objects(
         self, *, connection: CatalogConnection | None, inspector: Any, location: SchemaLocation | None,

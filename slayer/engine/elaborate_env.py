@@ -163,6 +163,7 @@ from slayer.ir.terms import (
     Transform,
 )
 
+
 def home_dataset(*, dataset: Optional[SlayerDataset]) -> Optional[DatasetT]:
     """The query's root dataset."""
     if dataset is not None:
@@ -2122,7 +2123,7 @@ def _check_native_lists(key: ValueKey, *, typing: ListTyping) -> None:
         raise ListTypeError(
             summary=f"{construct} needs a database with native lists; {typing.database} has none.",
             suggestion="Run the query on a database with list fields (Postgres, DuckDB, BigQuery, Snowflake, "
-            "ClickHouse, Trino or Presto).",
+            "ClickHouse, Trino, Presto, Spark or Databricks).",
         )
 
 
@@ -2331,7 +2332,7 @@ def check_list_dimension(*, name: str, key: ValueKey, typing: ListTyping, will_g
             summary=f"Grouping by the list dimension {name!r} needs a database with native lists; "
             f"{typing.database} has none.",
             suggestion="Run the query on a database with list fields (Postgres, DuckDB, BigQuery, Snowflake, "
-            "ClickHouse, Trino or Presto).",
+            "ClickHouse, Trino, Presto, Spark or Databricks).",
         )
     _check_known_elements(key, typing=typing, reading="grouped on")
 
