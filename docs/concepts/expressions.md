@@ -381,10 +381,10 @@ A **filled** inner level counts the empty cells too. Two kinds of key fill:
 | Key | The cells it fills |
 |-----|--------------------|
 | A [time spine](time.md#time-spine) bucket, such as `date_trunc('day', time_spine.timestamp)` | Every bucket from the spine's start to its end. |
-| `fill(k, V)` | Every distinct value of the field `V`, from a dataset or a stage. Filters on `V`'s dataset, and on datasets it reaches many-to-one, apply. |
+| `fill(k, V)` | Every distinct non-NULL value of the field `V`, from a dataset or a stage. Filters on `V`'s dataset, and on datasets it reaches many-to-one, apply. |
 
-`avg(coalesce(sum(orders.amount, partition_by=plus(fill(orders.customer_id, customers.id))), 0))` counts customers
-without orders as 0. An empty cell gets the inner aggregation's empty value: 0 for counts, `[]` for `collect`, NULL
+`avg(coalesce(sum(orders.amount, partition_by=plus(fill(orders.customer_id, customers.id))), 0))` averages the
+customer totals, a customer without orders counting as 0. An empty cell gets the inner aggregation's empty value: 0 for counts, `[]` for `collect`, NULL
 otherwise. A fill changes the metric's value, never the result's rows.
 
 `fill` works only on an inner level. To return every value as a row, name a `population` or use a spine time
@@ -438,8 +438,8 @@ time dimension. With several, set the query's `main_time_dimension`.
 
 Over an inner level with a finer time bucket, the transform steps along that bucket. By month,
 `max(change(coalesce(sum(orders.amount, partition_by=plus(date_trunc('day', time_spine.timestamp))), 0)))` steps by
-day. The bucket must be on the time dimension's field. With no time dimension, the operand must have only one time
-field.
+day. With a time dimension, the bucket must be on its field. With none, the operand must have only one time field,
+and that field supplies the steps.
 
 These time transforms run once per group of the other dimensions. Grouped by `orders.status`, `cumsum` keeps one
 running total per status.

@@ -278,8 +278,9 @@ for it.
   [`population`](queries.md#population) to return every group in every period.
 - You cannot aggregate over `time_spine` itself or list its rows.
 - A spine bucket inside an inner aggregation is a [filled inner level](expressions.md#finer-and-filled-inner-levels).
-  By region and bounded to January, `avg(coalesce(sum(orders.amount, partition_by=plus(date_trunc('day',
-  time_spine.timestamp))), 0))` averages over all 31 days. It needs no spine time dimension, only the start.
+  By region, with the filters `time_spine.timestamp >= '2025-01-01'` and `time_spine.timestamp < '2025-02-01'`,
+  `avg(coalesce(sum(orders.amount, partition_by=plus(date_trunc('day', time_spine.timestamp))), 0))` averages over
+  all 31 days. It needs no spine time dimension, only the start.
 
 ### Custom granularities
 
