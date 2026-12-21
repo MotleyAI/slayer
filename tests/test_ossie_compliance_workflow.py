@@ -12,10 +12,12 @@ from typing import Any
 
 import yaml
 
-from tests._ossie_gate import CORPUS_ENV, SERVER, corpus_root
+from tests._ossie_gate import CORPUS_ENV, ENGINES_ENV, SERVER, corpus_root
+from tests.integration._spark_container import IMAGE_ENV, IMAGES
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = ROOT / ".github" / "workflows" / "ossie-compliance.yml"
+ENGINE_SETUP = ROOT / ".github" / "actions" / "engine-setup" / "action.yml"
 #: The gate's in-process suites, which the nightly in-process job names.
 GATE_SUITES = frozenset({
     "tests/test_ossie_gate.py", "tests/test_ossie_gate_compile.py", "tests/test_dev2394_validity.py",
@@ -77,9 +79,44 @@ def test_every_run_requires_the_in_process_job() -> None:
     assert '[[ "$SERVER" == "success" ]]' in script
 
 
+def _server_jobs() -> list[dict[str, Any]]:
+    """The server job's matrix combinations: one per listed engine, then each ``include`` entry as its own."""
+    matrix = _workflow()["jobs"]["server"]["strategy"]["matrix"]
+    return [{"engine": engine} for engine in matrix["engine"]] + list(matrix.get("include", []))
+
+
+def _gate_step() -> dict[str, Any]:
+    [gate] = [step for step in _workflow()["jobs"]["server"]["steps"] if "pytest" in step.get("run", "")]
+    return gate
+
+
 def test_the_server_matrix_is_every_server_engine() -> None:
-    assert _workflow()["jobs"]["server"]["strategy"]["matrix"]["engine"] == list(SERVER)
+    assert list(dict.fromkeys(job["engine"] for job in _server_jobs())) == list(SERVER)
     assert "motherduck" in SERVER
+    assert [job["engine"] for job in _server_jobs() if job["engine"] != "spark"] == [e for e in SERVER if e != "spark"]
+
+
+def test_spark_runs_one_job_per_version() -> None:
+    """Spec scenario: Spark runs on both versions."""
+    spark = [job for job in _server_jobs() if job["engine"] == "spark"]
+    assert len(spark) == len(IMAGES) == 2
+    [key] = {k for job in spark for k in job} - {"engine"}
+    assert [job[key] for job in spark] == list(IMAGES)
+    assert str(_gate_step()["env"][IMAGE_ENV]).replace(" ", "") == "${{matrix.%s}}" % key
+    assert _workflow()["jobs"]["server"]["strategy"]["fail-fast"] is False
+
+
+def test_a_spark_job_fails_rather_than_skips() -> None:
+    """Spec scenario: A Spark version that cannot start fails the run."""
+    assert str(_gate_step()["env"][ENGINES_ENV]).replace(" ", "") == "${{matrix.engine}}"
+    steps = yaml.safe_load(ENGINE_SETUP.read_text(encoding="utf-8"))["runs"]["steps"]
+    checks = [step for step in steps if "spark" in str(step.get("if", "")) and "import" in step.get("run", "")]
+    assert checks, "engine-setup has no import check for spark"
+    script = " ".join(step["run"] for step in checks)
+    assert "testcontainers.core" in script
+    assert "impala.dbapi" in script
+    setup = yaml.safe_load(ENGINE_SETUP.read_text(encoding="utf-8"))
+    assert "spark" in setup["inputs"]["engine"]["description"]
 
 
 def test_the_motherduck_job_gets_its_secret_and_settings() -> None:

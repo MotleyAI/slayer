@@ -15,6 +15,7 @@ from slayer.core.errors import ScalarArgumentError, UnsupportedServerFunctionErr
 from slayer.core.models import DatasetField, SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.sql.dialects import dialect_for_ds_type
+from slayer.sql.dialects.base import LIST_POSITION, LIST_VALUE
 from tests._array_agg_fixtures import body as array_agg_body
 from tests._array_agg_fixtures import orders_dataset as array_agg_orders
 from tests._dev2015_fixtures import DS_GRANULARITIES, TWO_FACTS, spine_datasets, spine_td
@@ -79,6 +80,41 @@ def _truncs_dates_only(sql: str) -> bool:
 
 async def _lists(dialect: str, **body: Any) -> str:
     return await emit(SlayerQuery.model_validate(body), dialect=dialect, datasets=all_datasets())
+
+
+#: List queries by the relation they expand the list with: joined to its parent, and with each element's position.
+LIST_ELEMENT_QUERIES: dict[str, dict[str, Any]] = {
+    "joined": {"population": "contractors", "dimensions": ["contractors.skills.value"]},
+    "positioned": {"population": "assignments", "dimensions": ["assignments.id"],
+                   "metrics": [{"metric": "count(contractors.skills.*)", "alias": "n"}]},
+}
+
+
+def _generators(tree: exp.Expr) -> list[exp.Explode]:
+    return list(tree.find_all(exp.Explode))
+
+
+def _projecting_select(generator: exp.Explode) -> exp.Select | None:
+    """The SELECT whose list holds ``generator`` (under its alias), else None."""
+    node: exp.Expr = generator
+    while isinstance(node.parent, (exp.Alias, exp.Aliases)):
+        node = node.parent
+    parent = node.parent
+    return parent if isinstance(parent, exp.Select) and node.arg_key == "expressions" else None
+
+
+def _function_tables(tree: exp.Expr) -> list[str]:
+    return [t.sql() for t in tree.find_all(exp.Table) if isinstance(t.this, exp.Func)]
+
+
+def _list_relation(dialect: str, *, leading: bool, positioned: bool) -> exp.Expr:
+    """The dialect's list relation over ``orders.tags``, rendered and read back."""
+    relation = dialect_for_ds_type(dialect).list_relation(
+        exp.column("tags", table="orders"), alias=exp.to_identifier("t"), element=DataType.STRING, leading=leading,
+        positioned=positioned).relation
+    statement = exp.select(exp.Literal.number(1)).from_(relation) if leading else exp.select(
+        exp.column(LIST_VALUE, table="t")).from_("orders").join(relation, join_type="CROSS")
+    return sqlglot.parse_one(statement.sql(dialect=dialect), dialect=dialect)
 
 
 # --------------------------------------------------------------------------- #
@@ -256,6 +292,58 @@ class TestLists:
         sql = await _lists(dialect, population="contractors", dimensions=["contractors.skills.value"])
         assert "EXPLODE" in sql.upper(), sql
 
+    @pytest.mark.parametrize("shape", sorted(LIST_ELEMENT_QUERIES))
+    async def test_a_list_is_expanded_in_a_select_list(self, dialect: str, shape: str) -> None:
+        """Spec: sql/forced-filters › A list's elements are scoped on Spark."""
+        sql = await _lists(dialect, **LIST_ELEMENT_QUERIES[shape])
+        tree = sqlglot.parse_one(sql, dialect=dialect)
+        generators = _generators(tree)
+        assert generators, sql
+        assert all(_projecting_select(g) is not None for g in generators), sql
+        assert _function_tables(tree) == [], sql
+        assert any(isinstance(g, exp.Posexplode) for g in generators) == (shape == "positioned"), sql
+
+    @pytest.mark.parametrize("leading", [True, False], ids=["leading", "joined"])
+    def test_a_plain_list_relation_projects_explode_as_the_value(self, dialect: str, leading: bool) -> None:
+        tree = _list_relation(dialect, leading=leading, positioned=False)
+        [generator] = _generators(tree)
+        assert not isinstance(generator, exp.Posexplode)
+        assert _projecting_select(generator) is not None, tree.sql(dialect=dialect)
+        assert generator.parent is not None
+        assert generator.parent.alias == LIST_VALUE, tree.sql(dialect=dialect)
+        assert _function_tables(tree) == []
+
+    @pytest.mark.parametrize("leading", [True, False], ids=["leading", "joined"])
+    def test_a_positioned_list_relation_wraps_posexplode(self, dialect: str, leading: bool) -> None:
+        """``POSEXPLODE(…) AS (p, value)`` in an inner SELECT; its wrapper numbers the position from 1."""
+        tree = _list_relation(dialect, leading=leading, positioned=True)
+        [generator] = _generators(tree)
+        assert isinstance(generator, exp.Posexplode)
+        inner = _projecting_select(generator)
+        assert inner is not None, tree.sql(dialect=dialect)
+        aliases = generator.parent
+        assert isinstance(aliases, exp.Aliases), tree.sql(dialect=dialect)
+        assert [a.name for a in aliases.expressions][1] == LIST_VALUE
+        assert isinstance(inner.parent, exp.Subquery), tree.sql(dialect=dialect)
+        wrapper = inner.parent.parent_select
+        assert wrapper is not None, tree.sql(dialect=dialect)
+        assert set(wrapper.named_selects) == {LIST_VALUE, LIST_POSITION}, tree.sql(dialect=dialect)
+        position = next(e for e in wrapper.expressions if e.alias == LIST_POSITION).this
+        assert isinstance(position, exp.Add), tree.sql(dialect=dialect)
+        assert position.expression.sql() == "1"
+        assert _function_tables(tree) == []
+
+    @pytest.mark.parametrize("positioned", [False, True], ids=["plain", "positioned"])
+    def test_a_joined_list_relation_is_lateral_and_a_leading_one_is_not(self, dialect: str, positioned: bool) -> None:
+        assert list(_list_relation(dialect, leading=False, positioned=positioned).find_all(exp.Lateral))
+        assert not list(_list_relation(dialect, leading=True, positioned=positioned).find_all(exp.Lateral))
+
+    @pytest.mark.parametrize("positioned", [False, True], ids=["plain", "positioned"])
+    @pytest.mark.parametrize("leading", [True, False], ids=["leading", "joined"])
+    def test_a_list_relation_keeps_non_null_elements_only(self, dialect: str, leading: bool, positioned: bool) -> None:
+        [generator] = _generators(_list_relation(dialect, leading=leading, positioned=positioned))
+        assert generator.this.sql(dialect=dialect).upper().startswith("FILTER("), generator.sql(dialect=dialect)
+
     @pytest.mark.parametrize("expression", ["length(contractors.skills)", "length(['go', 'sql'])"])
     async def test_a_length_is_null_safe(self, dialect: str, expression: str) -> None:
         """Spec: queries/scalar-functions › An empty or NULL list's length."""
@@ -294,6 +382,12 @@ class TestLists:
         sql = await _lists(dialect, population="contractors", dimensions=["contractors.team"],
                            metrics=[{"metric": measure, "alias": "c"}])
         assert _calls(sql, "COLLECT_LIST", "ARRAY_AGG"), sql
+
+
+@pytest.mark.parametrize("shape", sorted(LIST_ELEMENT_QUERIES))
+async def test_databricks_renders_the_spark_list_expansion(shape: str) -> None:
+    body = LIST_ELEMENT_QUERIES[shape]
+    assert await _lists("databricks", **body) == await _lists("spark", **body)
 
 
 # --------------------------------------------------------------------------- #

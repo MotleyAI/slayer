@@ -1,7 +1,7 @@
 """Spec: compatibility/ossie-compliance › the gate on the server Tier-1 engines.
 
-Postgres, MySQL, ClickHouse, SQL Server, Trino, Presto, Snowflake and BigQuery; ``$SLAYER_GATE_ENGINES`` selects some and
-requires them. The in-process engines run the same checks in ``tests/test_ossie_gate.py``,
+Postgres, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto, Snowflake, BigQuery, MotherDuck and Spark (once per
+image); ``$SLAYER_GATE_ENGINES`` selects some and requires them. The in-process engines run the same checks in ``tests/test_ossie_gate.py``,
 ``tests/test_ossie_l2_differential.py`` and ``tests/test_ossie_l2_appendix.py``.
 """
 
@@ -30,7 +30,9 @@ from tests._ossie_gate_suite import (
     check_seeded, exact_aggregates_state, query_cases, row_cases, seeded_tables, WideCase,
 )
 from tests._ossie_l2_differential import GeneratedQuery, check_generated_and_closure, generated_queries, generated_state
-from tests.integration._ossie_gate_servers import SQLSERVER_2025, ServerProvider, server_provider, sqlserver_provider
+from tests.integration._ossie_gate_servers import (
+    SQLSERVER_2025, ServerProvider, server_provider, server_runs, sqlserver_provider,
+)
 
 #: The rows SQL Server refuses before 2025 for want of regular expressions.
 REGEX_ROWS = [r for r in ROWS if r.state(NO_REGEX).state == "refused" and r.admitted]
@@ -42,7 +44,7 @@ MODULE_LOOP = pytest.mark.asyncio(loop_scope="module")
 postgresql_proc = factories.postgresql_proc(port=None)
 
 
-@pytest.fixture(scope="module", params=selected_servers())
+@pytest.fixture(scope="module", params=server_runs(), ids=lambda run: run.id)
 def provider(request: pytest.FixtureRequest) -> Generator[ServerProvider]:
     with server_provider(request.param, request) as seeded:
         yield seeded
