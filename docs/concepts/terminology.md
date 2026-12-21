@@ -40,7 +40,7 @@ dataset, field, metric and memory. Each entry links to the page that explains it
 | Path | A dotted name that follows relationships, such as `stores.regions.name`. | [Cross-dataset queries](cross-dataset-queries.md) |
 | Period | The span of time one row covers, such as one month. | [Time](time.md) |
 | Population | The dataset you count. Each result row is a group of its rows. | [Queries](queries.md#population) |
-| Portable function | A function that gives the same result on every database that supports it, such as `date_diff`. | [SQL and query expressions](references.md#the-portable-function-library) |
+| Portable function | A function that gives the same result on every database that supports it, such as `date_diff`. | [Functions and operators](../reference/functions.md#scalar-functions) |
 | Query | A request for data. SLayer writes the SQL, runs it and returns the rows. | [Queries](queries.md) |
 | Query cache | Returns a repeated query's result without reading the database again. | [Query cache](query-cache.md) |
 | Query extension | Metrics or relationships added to a dataset for one query only. | [Queries](queries.md#query-extensions) |

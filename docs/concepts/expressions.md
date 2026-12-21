@@ -36,8 +36,9 @@ metrics, and your agent then reuses them by name.
 - **Transforms** read a metric's values in other rows of the result: `change`, `cumsum`, `rank`, `lag`.
 - **Conditionals** choose between values: `CASE WHEN … END` and `iif`.
 
-The parts nest: `round(change_pct(revenue) * 100, 1)`. Every field name starts with its dataset, as in
-[queries](queries.md).
+The parts nest: `round(change_pct(revenue) * 100, 1)`. In a query, every name starts with its dataset:
+`orders.order_total`. [Functions and operators](../reference/functions.md) lists how to write names, operators,
+conditionals and functions.
 
 ## Examples
 
@@ -195,7 +196,8 @@ An aggregation around another aggregation works on the group totals. This is eac
 
 ### Label each store
 
-`CASE` and `iif` choose a value by a condition.
+`CASE` and `iif` choose a value by a condition. [Conditionals](../reference/functions.md#conditionals-case-when-iif) has
+every form.
 
 ```json
 {
@@ -238,15 +240,16 @@ To save an expression under a name, add it to a dataset's [metrics](datasets.md#
 | Another metric of the same query, by name | `revenue` |
 | Number or string | `100`, `'completed'` |
 | Arithmetic | `sum(orders.order_total) / count(orders.*)` |
-| [Scalar function](#scalar-functions) | `round(sum(orders.order_total), 2)` |
-| [Conditional](#conditionals-case-when-iif) | `CASE WHEN … THEN … ELSE … END` |
+| [Scalar function](../reference/functions.md#scalar-functions) | `round(sum(orders.order_total), 2)` |
+| [Conditional](../reference/functions.md#conditionals-case-when-iif) | `CASE WHEN … THEN … ELSE … END` |
 | [Transform](#transform-functions) | `change(sum(orders.order_total))` |
 | [SQL window function](#sql-window-functions-over) | `RANK() OVER (ORDER BY sum(orders.order_total) DESC)` |
 
 Outside an aggregation, a metric can read a field only if that field is a dimension of the query.
 
-Without an `alias`, the column is named after the expression. `sum(orders.order_total)` becomes
-`orders.order_total_sum`.
+A result column is named after what you wrote: `sum(orders.order_total)` returns as `orders.order_total_sum`. A
+name that [needs quotes](../reference/functions.md#names) keeps them in the column name: `customers."Full Name"`. An
+`alias` replaces the name.
 
 ### Aggregations
 
@@ -270,7 +273,15 @@ Without an `alias`, the column is named after the expression. `sum(orders.order_
 | `collect(x)` | The distinct values as a sorted list. See [List fields](filters.md#list-fields). |
 | `ARRAY_AGG(x ORDER BY y)` | Every value as a list, NULLs included. |
 
-`stddev` means `stddev_samp`. `var` and `variance` mean `var_samp`.
+Aggregation names match in any case. These spellings work too:
+
+| Spelling | Means |
+|----------|-------|
+| `stddev` | `stddev_samp` |
+| `var`, `variance` | `var_samp` |
+| `countD`, `countDistinct` | `count_distinct` |
+| `approx_count_distinct`, `countDistinctApprox` | `count_distinct_approx` |
+| `approx_percentile`, `approx_quantile` | `percentile_approx` |
 
 Over no rows, the `count` aggregations return 0 and `collect` returns `[]`. The others return NULL.
 
@@ -279,19 +290,25 @@ limit the aggregations it accepts: see [Aggregation eligibility](datasets.md#agg
 
 ### Aggregation arguments
 
-| Argument | Works with | What it does |
-|----------|------------|--------------|
-| First argument | Every aggregation | The value: a field, or a calculation on one row. `orders.*` works with `count` only. |
-| `p=` | The percentiles | The fraction, from 0 to 1. |
-| `weight=` | `weighted_avg` | The weight: a field or a calculation on one row. |
-| `other=` | `corr`, `covar_samp`, `covar_pop` | The second value: a field or a calculation on one row. |
-| Second argument | `first`, `last` | What to order by, such as `orders.ordered_at`. Default: the query's date, then the dataset's `default_time_dimension`. |
-| `window='90d'` | Every aggregation | Reads a trailing period. See [Windowed aggregations](#windowed-aggregations). |
-| `partition_by=` | Every aggregation | Totals over fewer dimensions. See [`partition_by=`](#aggregate-at-a-coarser-grain-partition_by). |
-| `FILTER (WHERE c)` | Every aggregation | Written after the call. Reads only the rows where `c` holds. |
+<a id="aggregation-syntax"></a>An aggregation is a function call. It is written the same way wherever an aggregation
+is allowed.
+
+| Argument | Works with | Example | What it does |
+|----------|------------|---------|--------------|
+| First argument | Every aggregation | `sum(orders.order_total - orders.tax_paid)` | The value: a field, or a calculation on one row. `orders.*` works with `count` only. |
+| `p=` | The percentiles | `percentile(orders.order_total, p=0.9)` | The fraction, from 0 to 1. |
+| `weight=` | `weighted_avg` | `weighted_avg(orders.order_total, weight=orders.subtotal)` | The weight: a field or a calculation on one row. |
+| `other=` | `corr`, `covar_samp`, `covar_pop` | `corr(orders.order_total, other=orders.tax_paid)` | The second value: a field or a calculation on one row. |
+| Second argument | `first`, `last` | `last(orders.order_total, orders.ordered_at)` | What to order by. Default: the query's date, then the dataset's `default_time_dimension`. |
+| `window='90d'` | Every aggregation | `sum(orders.order_total, window='90d')` | Reads a trailing period. See [Windowed aggregations](#windowed-aggregations). |
+| `partition_by=` | Every aggregation | `sum(orders.order_total, partition_by=stores.name)` | Totals over fewer dimensions. See [`partition_by=`](#aggregate-at-a-coarser-grain-partition_by). |
+| `FILTER (WHERE c)` | Every aggregation | `sum(orders.order_total) FILTER (WHERE orders.status = 'completed')` | Written after the call. Reads only the rows where `c` holds. |
 
 `p`, `weight` and `other` are required unless the dataset sets a default. You can also pass them by position:
 `percentile(orders.order_total, 0.9)`.
+
+Inside a call, `name = value` is an argument when the call has a parameter called `name`. Otherwise it is a
+comparison: `sum(orders.status = 'completed')` counts the completed orders.
 
 `FILTER (WHERE c)` can also follow a saved metric or an expression in brackets. It then applies to every aggregation
 inside: `(sum(orders.order_total) / count(orders.*)) FILTER (WHERE orders.status = 'completed')`.
@@ -352,18 +369,6 @@ Each group counts once, whatever its size. `avg(sum(…))` is the average group 
 The inner aggregation can be `first` or `last`. `sum(last(orders.order_total, partition_by=[orders.customer_id,
 stores.name]))` adds up each customer's latest order at each store.
 
-### Operators
-
-| Operator | What it does |
-|----------|--------------|
-| `+`, `-`, `*` | Add, subtract, multiply. |
-| `/` | Divide. `5 / 2` is `2.5`. Division by zero gives NULL. |
-| `**` | Power. |
-| `%` | Remainder. It has the sign of the left side. |
-
-Precedence, tightest first: `::`, `**`, unary `-` and `+`, `*` `/` `%`, `+` `-`, `||` `->` `->>`, comparisons, `NOT`,
-`AND`, `OR`. [Filters](filters.md#comparison-operators) lists the comparisons.
-
 ### Transform functions
 
 A transform reads a metric's values in other rows of the result.
@@ -423,25 +428,6 @@ With no aggregation inside, it runs over the dataset's rows, after filters on fi
 Without `NULLS FIRST` or `NULLS LAST`, NULL sorts as the largest value. `COUNT(DISTINCT …)`, `MEDIAN` and
 `PERCENTILE_CONT` with `OVER` run only on some databases. See [Database support](../database-support.md#window-functions).
 
-### Conditionals (`CASE WHEN` / `iif`)
-
-| Form | Example |
-|------|---------|
-| `CASE WHEN … THEN … END` | `CASE WHEN sum(orders.order_total) >= 500000 THEN 'large' ELSE 'small' END` |
-| `CASE x WHEN … THEN … END` | `sum(CASE orders.status WHEN 'completed' THEN 1 ELSE 0 END)` |
-| `iif(condition, then, otherwise)` | `iif(count(orders.*) > 30000, 1, 0)` |
-
-Without an `ELSE`, a row that matches no branch gets NULL. All branches must return the same kind of value.
-
-### Scalar functions
-
-A scalar function works on one value, such as `round(x, 2)`. It can wrap an aggregation or any other part of an
-expression.
-
-Math, text and date functions are in the [portable function library](references.md#the-portable-function-library).
-Functions outside the library are not accepted. A value a function cannot take, such as a field value of 0 in `ln`,
-gives NULL.
-
 ## Worth knowing
 
 - **Transforms are computed before filters on metrics.** A filter removes rows but does not renumber the ranks of the
@@ -452,11 +438,16 @@ gives NULL.
   gets NULL and a month with no data is skipped.
 - **Time transforms restart for each group. Ranks do not**, unless you give them `partition_by=`.
 
+??? note "Sections that moved to other pages"
+    - <a id="operators"></a>[Operators](../reference/functions.md#operators-and-sql-forms)
+    - <a id="conditionals-case-when-iif"></a>[Conditionals (`CASE WHEN` / `iif`)](../reference/functions.md#conditionals-case-when-iif)
+    - <a id="scalar-functions"></a>[Scalar functions](../reference/functions.md#scalar-functions)
+
 ## See also
 
 - [Queries](queries.md): where metrics go.
 - [Datasets](datasets.md#metrics): saving an expression as a metric.
 - [Filters](filters.md): the same language in conditions.
-- [SQL and query expressions](references.md): names, paths and the function library.
+- [Functions and operators](../reference/functions.md): names, operators and every function.
 - [Time](time.md) and [Cross-dataset queries](cross-dataset-queries.md).
 - [Aggregations notebook](https://github.com/MotleyAI/slayer/blob/main/docs/examples/07_aggregations/aggregations_nb.ipynb): every aggregation, run from Python.

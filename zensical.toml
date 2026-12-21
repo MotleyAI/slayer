@@ -44,7 +44,6 @@ nav = [
     { "Filters" = "concepts/filters.md" },
     { "Cross-dataset queries" = "concepts/cross-dataset-queries.md" },
     { "Saved and multistage queries" = "concepts/saved-and-multistage-queries.md" },
-    { "SQL and query expressions" = "concepts/references.md" },
   ]},
   { "Agent context" = [
     { "Memories" = "concepts/memories.md" },
@@ -92,6 +91,7 @@ nav = [
     { "SQL API" = "interfaces/pg-facade.md" },
     { "Flight SQL" = "interfaces/flight-sql.md" },
     { "SLayer SQL" = "interfaces/slayer-sql.md" },
+    { "Functions and operators" = "reference/functions.md" },
     { "Ossie Layer 3" = "interfaces/ossie-layer-3.md" },
     { "Ossie compliance" = "interfaces/ossie-compliance.md" },
     { "Engine compliance" = "interfaces/engine-compliance.md" },
@@ -110,7 +110,7 @@ nav = [
 "examples/16_list_columns/list_columns.md" = "concepts/filters.md"
 # Tutorials that repeated a concept page: each old URL leads to that page.
 "examples/01_dynamic/dynamic.md" = "concepts/expressions.md"
-"examples/02_sql_vs_dsl/sql_vs_dsl.md" = "concepts/references.md"
+"examples/02_sql_vs_dsl/sql_vs_dsl.md" = "reference/functions.md"
 "examples/03_auto_ingest/auto_ingest.md" = "concepts/ingestion.md"
 "examples/05_relationships/relationships.md" = "concepts/cross-dataset-queries.md"
 "examples/05_joined_metrics/joined_metrics.md" = "concepts/cross-dataset-queries.md"
@@ -118,6 +118,8 @@ nav = [
 "examples/07_aggregations/aggregations.md" = "concepts/expressions.md"
 "examples/14_variable_substitution/variable_substitution.md" = "concepts/filters.md"
 "examples/16_list_fields/list_fields.md" = "concepts/filters.md"
+# Pages moved to the reference section.
+"concepts/references.md" = "reference/functions.md"
 
 [project.theme]
 features = [

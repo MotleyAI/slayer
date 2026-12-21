@@ -1,13 +1,11 @@
-# SQL and query expressions
+# Functions and operators
 
-An expression is a formula written like SQL, such as `upper(status)`. You write expressions in two places: in
-queries and in datasets. What changes is how you write names, and which functions you can call.
+This page lists what you can write inside an [expression](../concepts/expressions.md): names, operators,
+conditionals, casts and functions. Come here to check how to write something.
 
-In a query, which your agent writes, an expression is a metric, a dimension or a filter. In a dataset, which you
-write, it is a field, a saved metric or a filter. SLayer turns each one into SQL for your database and runs it.
-
-In a query, every name starts with its dataset: `orders.status`. Inside a dataset, the dataset is understood, so
-you write `status`.
+Your agent writes these in queries. You write them in datasets: in fields, saved metrics and filters. In a query,
+every name starts with its dataset: `orders.status`. Inside a dataset, the dataset is understood, so you write
+`status`.
 
 !!! example "What it looks like"
 
@@ -24,24 +22,16 @@ you write `status`.
     | COMPLETED | 2725433.72 |
     | REFUNDED | 212185.13 |
 
-    The same expression as a field of the `orders` dataset:
+    The same function in a field of the `orders` dataset:
 
     ```yaml
     fields:
       - {name: status_upper, expression: "upper(status)"}
     ```
 
-Queries, saved metrics and fields call the [portable functions](#the-portable-function-library). They give the same
-result on every database. A dataset's `filters`, a field's `filter` and a field written for one database take your
-database's own SQL instead.
-
-## The parts
-
-- **Names**: `orders.status` in a query, `status` inside a dataset.
-- **Operators**: `+`, `=`, `AND`, `LIKE`, `CASE`, `CAST` and the other SQL forms.
-- **Aggregations**: `sum(orders.order_total)`, `count(orders.*)`. [Expressions](expressions.md) lists them.
-- **Portable functions**: math, text, dates, lists, regular expressions and JSON.
-- **Database SQL**: any function your database has, in the places a dataset allows it.
+Queries, saved metrics and fields call the [portable functions](#scalar-functions). They give the same result on
+every database. A dataset's `filters`, a field's `filter` and a field written for one database take your database's
+own SQL instead.
 
 ## Examples
 
@@ -149,7 +139,7 @@ Save it with `slayer datasets create completed_orders.yaml`. Queries read it lik
 
 A field, a field's `filter` and a dataset's `filters` work on one row, so they cannot aggregate. Database SQL cannot
 use SLayer's transforms or saved metrics. Both kinds take `{variable}` placeholders: see
-[Variables](filters.md#variables) and [Variables in dataset SQL](datasets.md#variables-in-dataset-sql).
+[Variables](../concepts/filters.md#variables) and [Variables in dataset SQL](../concepts/datasets.md#variables-in-dataset-sql).
 
 ### Names
 
@@ -161,9 +151,9 @@ use SLayer's transforms or saved metrics. Both kinds take `{variable}` placehold
 | `orders.total_revenue` | A saved metric. |
 | `orders.*` | The rows, as in `count(orders.*)`. |
 | `stores.regions.name` | A field through relationships. Each step is a relationship name or the dataset it leads to. |
-| `revenue` | The alias of another entry in the query, or a [model-scoped metric](semantic-models.md#model-scoped-metrics). |
-| `per_store.revenue` | A column of an earlier query in a [query list](saved-and-multistage-queries.md#query-lists). |
-| `time_spine.timestamp` | The built-in [time spine](time.md#time-spine). |
+| `revenue` | The alias of another entry in the query, or a [model-scoped metric](../concepts/semantic-models.md#model-scoped-metrics). |
+| `per_store.revenue` | A column of an earlier query in a [query list](../concepts/saved-and-multistage-queries.md#query-lists). |
+| `time_spine.timestamp` | The built-in [time spine](../concepts/time.md#time-spine). |
 
 Inside a dataset, a name with a dot reads a field. It can be a related dataset's field, such as `customers.name`, or
 the dataset's own, such as `orders.status`. In a saved metric, it can also read a related dataset's metric.
@@ -172,42 +162,8 @@ the dataset's own, such as `orders.status`. In a saved metric, it can also read 
 - **Double quotes make a name, single quotes make a string**: `sum("order total")`, `'O''Brien'`. Quote any name
   that is not a plain word, such as one with a space or a dot: `customers."Full Name"`.
 - **Only dots separate steps.** `__` is an ordinary part of a name.
-- **A relationship works in [both directions](datasets.md#bidirectional-traversal).**
-- **An aggregation reads the dataset it names.** See [Cross-dataset metrics](cross-dataset-queries.md#cross-dataset-metrics).
-
-A result column is named after what you wrote: `sum(orders.order_total)` returns as `orders.order_total_sum`. A name
-that needs quotes keeps them in the column name: `customers."Full Name"`. An `alias` replaces the name.
-
-### Aggregation syntax
-
-An aggregation is a function call. It is written the same way wherever an aggregation is allowed.
-
-| Form | Example |
-|------|---------|
-| Field | `sum(orders.order_total)`, `count(orders.status)` |
-| Row count | `count(orders.*)` |
-| Row-level expression | `sum(orders.order_total - orders.tax_paid)` |
-| Named argument | `percentile(orders.order_total, p=0.9)`, `weighted_avg(orders.order_total, weight=orders.subtotal)` |
-| Positional argument | `percentile(orders.order_total, 0.9)` |
-| Ranking value of `first` and `last` | `last(orders.order_total, orders.ordered_at)` |
-| Trailing window | `sum(orders.order_total, window='90d')` |
-| Coarser grain | `sum(orders.order_total, partition_by=stores.name)` |
-| Row condition | `sum(orders.order_total) FILTER (WHERE orders.status = 'completed')` |
-| Distinct count | `count(distinct orders.customer_id)`, the same as `count_distinct(orders.customer_id)` |
-
-[Expressions](expressions.md) lists the aggregations and their arguments. A dataset's own aggregations are called
-the same way.
-
-Aggregation names match in any case. These spellings work too:
-
-| Spelling | Means |
-|----------|-------|
-| `countD`, `countDistinct` | `count_distinct` |
-| `approx_count_distinct` | `count_distinct_approx` |
-| `approx_percentile`, `approx_quantile` | `percentile_approx` |
-
-Inside a call, `name = value` is an argument when the call has a parameter called `name`. Otherwise it is a
-comparison: `sum(orders.status = 'completed')` counts the completed orders.
+- **A relationship works in [both directions](../concepts/datasets.md#bidirectional-traversal).**
+- **An aggregation reads the dataset it names.** See [Cross-dataset metrics](../concepts/cross-dataset-queries.md#cross-dataset-metrics).
 
 ### Operators and SQL forms
 
@@ -215,24 +171,36 @@ Keywords match in any case.
 
 | Group | Forms |
 |-------|-------|
-| Arithmetic | `+`, `-`, `*`, `/`, `%`, `**` (power), unary `-` |
+| Arithmetic | `+`, `-`, `*`, `/`, `%`, `**` (power), unary `-` and `+` |
 | Comparison | `=`, `<>`, `!=`, `<`, `<=`, `>`, `>=`, `[NOT] BETWEEN a AND b`, `[NOT] IN (…)`, `IS [NOT] NULL`, `IS [NOT] DISTINCT FROM`, `IS [NOT] TRUE`, `IS [NOT] FALSE` |
 | Boolean | `AND`, `OR`, `NOT` |
 | Text | `a \|\| b` (the same as `concat(a, b)`), `[NOT] LIKE`, `[NOT] ILIKE`, the regex operators `~`, `~*`, `!~`, `!~*` |
 | JSON | `x ->> 'key'`, `x -> 'a' ->> 'b'` |
-| Conditional | `CASE WHEN c THEN v … [ELSE d] END`, `CASE x WHEN v THEN r … END` |
+| Conditional | `CASE WHEN c THEN v … [ELSE d] END`, `CASE x WHEN v THEN r … END`. See [Conditionals](#conditionals-case-when-iif). |
 | Cast | `CAST(x AS type)`, `TRY_CAST(x AS type)`, `x::type` |
 | SQL call forms | `EXTRACT(part FROM ts)`, `POSITION(a IN b)`, `SUBSTRING(x FROM a FOR b)` |
 | Literals | `'text'`, numbers, `TRUE`, `FALSE`, `NULL`, `DATE '2025-01-31'`, `TIMESTAMP '2025-01-31 10:00:00'`, `TIME '10:30:00'`, `INTERVAL '7 days'`, the list `['a', 'b']` |
 | Clock keywords | `CURRENT_DATE`, `CURRENT_TIMESTAMP`, `CURRENT_TIME` |
-| After a call | `FILTER (WHERE …)` after an aggregation, `OVER (…)` for a [SQL window function](expressions.md#sql-window-functions-over) |
+| After a call | `FILTER (WHERE …)` after an aggregation, `OVER (…)` for a [SQL window function](../concepts/expressions.md#sql-window-functions-over) |
 | Comments | `--` to the end of the line, `/* … */` |
 
-[Filters](filters.md#comparison-operators) explains the comparisons, and [Expressions](expressions.md) explains
-arithmetic and `CASE`.
+Arithmetic works as in SQL, with two details: `5 / 2` is `2.5`, and `%` has the sign of the left side.
+
+Precedence, tightest first: `::`, `**`, unary `-` and `+`, `*` `/` `%`, `+` `-`, `||` `->` `->>`, comparisons, `NOT`,
+`AND`, `OR`. [Filters](../concepts/filters.md#comparison-operators) explains the comparisons.
 
 <a id="text-beside-a-number"></a>In a comparison or in arithmetic, text beside a number is read as a number: `'12' > 5` compares numerically. A number
 function or an aggregation over text still needs a `TRY_CAST`.
+
+### Conditionals (`CASE WHEN` / `iif`)
+
+| Form | Example |
+|------|---------|
+| `CASE WHEN … THEN … END` | `CASE WHEN sum(orders.order_total) >= 500000 THEN 'large' ELSE 'small' END` |
+| `CASE x WHEN … THEN … END` | `sum(CASE orders.status WHEN 'completed' THEN 1 ELSE 0 END)` |
+| `iif(condition, then, otherwise)` | `iif(count(orders.*) > 30000, 1, 0)` |
+
+Without an `ELSE`, a row that matches no branch gets NULL. All branches must return the same kind of value.
 
 ### Casts
 
@@ -251,11 +219,16 @@ type as in SQL.
 
 `TRY_CAST` needs a recent server on some databases. See [Database support](../database-support.md).
 
-### The portable function library
+### Scalar functions
 
-<a id="scalar-functions-and-dialect-semantics"></a>A portable function returns the same value on every database that
-runs it. Names match in any case. The [support table](../database-support.md#portable-library-support) shows which
-database runs which function.
+<a id="the-portable-function-library"></a><a id="scalar-functions-and-dialect-semantics"></a>A scalar function works
+on one value, such as `round(x, 2)`. It can wrap an aggregation or any other part of an expression.
+
+These are the portable functions. Each returns the same value on every database that runs it, and its name matches
+in any case. The [support table](../database-support.md#portable-library-support) shows which database runs which.
+
+A query, a saved metric and a field's `expression` accept only these functions. Your database's own functions work
+only where [Where each kind is written](#where-each-kind-is-written) allows them.
 
 #### NULLs and conditions
 
@@ -344,7 +317,7 @@ A path is `$` followed by `.key`, `."quoted key"` and `[n]` steps.
 | `length(list)` | The number of distinct elements. |
 
 `x not in list` negates `contains`. `array_contains` is another spelling of `contains`, and `cardinality` and
-`array_length` of `length`. [List fields](filters.md#list-fields) shows everything else a list can do.
+`array_length` of `length`. [List fields](../concepts/filters.md#list-fields) shows everything else a list can do.
 
 #### Ossie spellings
 
@@ -375,7 +348,7 @@ ISO format: `'YYYY-MM-DD'`, or `'YYYY-MM-DD HH24:MI:SS'` for `TO_TIMESTAMP`.
 | `date_part(part, ts)` | INT, or a number for `epoch` | Reads one part of a date. |
 | `date_diff(unit, start, end)` | INT | Counts the unit boundaries from `start` to `end`. Negative when `end` is earlier. |
 | `date_add(ts, n, unit)` | DATE or TIMESTAMP | Moves `ts` by `n` units. A day past the end of a month becomes its last day. |
-| `date_trunc(unit, ts)` | DATE or TIMESTAMP | The start of the period. `unit` can be any granularity, including [custom ones](time.md#custom-granularities). |
+| `date_trunc(unit, ts)` | DATE or TIMESTAMP | The start of the period. `unit` can be any granularity, including [custom ones](../concepts/time.md#custom-granularities). |
 | `current_date()` | DATE | Today. |
 | `now()` | TIMESTAMP | The current timestamp. |
 | `current_time()` | Time | The current [time of day](#time-of-day). |
@@ -417,14 +390,14 @@ A date argument must have a date type: a field typed as a date or a timestamp, a
 cast. A text field is not accepted. A string there must be an ISO date, `'2024-01-31'`, or timestamp,
 `'2024-01-31 10:00'`.
 
-Elsewhere, a string compared with a date is a [time point](time.md#time-points), such as `'last month'`.
+Elsewhere, a string compared with a date is a [time point](../concepts/time.md#time-points), such as `'last month'`.
 
 #### The clock
 
 Without a query `time_zone`, `now()`, `current_date()` and `current_time()` read the database's clock. With one, they
 read SLayer's clock in that zone. Relative time points such as `'last month'` always read SLayer's clock.
 
-A query that uses `now()` or `current_time()` is never [cached](query-cache.md). A query that uses `current_date()`
+A query that uses `now()` or `current_time()` is never [cached](../concepts/query-cache.md). A query that uses `current_date()`
 is cached only when it has a `time_zone`.
 
 #### Time of day
@@ -462,9 +435,12 @@ it literal.
 - <a id="null-inside-an-in-list"></a>**`NULL` is not allowed in an `in` list.** Test it on its own:
   `orders.status not in ('refunded', 'cancelled') and orders.status is not null`.
 
+??? note "Sections that moved to other pages"
+    - <a id="aggregation-syntax"></a>[Aggregation syntax](../concepts/expressions.md#aggregation-arguments)
+
 ## See also
 
-- [Queries](queries.md) and [Datasets](datasets.md): where you write expressions.
-- [Expressions](expressions.md): aggregations, transforms and arithmetic in metrics.
-- [Filters](filters.md) and [Time](time.md): conditions and dates.
+- [Expressions](../concepts/expressions.md): aggregations, transforms and how to compute a number.
+- [Queries](../concepts/queries.md) and [Datasets](../concepts/datasets.md): where you write expressions.
+- [Filters](../concepts/filters.md) and [Time](../concepts/time.md): conditions and dates.
 - [Database support](../database-support.md#portable-library-support): which database runs which function.

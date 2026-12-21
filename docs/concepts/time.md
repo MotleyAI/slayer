@@ -38,7 +38,7 @@ Your agent groups by time with a [time dimension](queries.md#time-dimensions): a
 - **Time zones** read timestamps on a zone's clock.
 
 Date functions such as `date_diff` and `now()` are in
-[SQL and query expressions](references.md#date-and-time-functions).
+[Functions and operators](../reference/functions.md#date-and-time-functions).
 
 ## Examples
 
@@ -176,7 +176,7 @@ A time point is a moment or a period. A period runs from its start up to the sta
 
 A string is a time point only when you compare it with a date or timestamp, or use it in a `date_range`. A `Date`
 field does not take a point finer than a day, such as `'last 6 hours'`. A `Time` field is a
-[time of day](references.md#time-of-day): it takes no granularity and no `date_range`.
+[time of day](../reference/functions.md#time-of-day): it takes no granularity and no `date_range`.
 
 ### Relative tokens
 
@@ -249,7 +249,7 @@ A date is its whole day here, so `["2025-01-01", "2025-12-31"]` includes 31 Dece
 
 The period of a date at `day` or coarser is a date. Any other period is a timestamp.
 
-`month(x)` and the other [extraction functions](references.md#date-and-time-functions) return a number, not a
+`month(x)` and the other [extraction functions](../reference/functions.md#date-and-time-functions) return a number, not a
 period: `month(orders.ordered_at)` is 1 to 12.
 
 ### `whole_periods_only`

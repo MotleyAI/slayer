@@ -176,7 +176,7 @@ so dropping one month does not change the next month's `change`.
 ### Scalar functions in filters
 
 A condition can call any function in the
-[portable function library](references.md#the-portable-function-library). Names are not case-sensitive.
+[portable function library](../reference/functions.md#scalar-functions). Names are not case-sensitive.
 
 | Family | Examples |
 |--------|----------|
@@ -186,7 +186,7 @@ A condition can call any function in the
 | Regular expressions | `regexp_like(orders.status, '^c')`, `orders.status ~ '^c'` |
 | JSON | `json_value(x, '$.plan')`, `x ->> 'plan'` |
 | Lists | `contains`, `contains_any`, `contains_all`, `length`. See [List fields](#list-fields). |
-| Dates | The [date and time functions](references.md#date-and-time-functions). |
+| Dates | The [date and time functions](../reference/functions.md#date-and-time-functions). |
 
 `a || b` joins two strings. A query cannot call a function outside the library. Put it in the dataset's SQL
 instead: a field's expression for your database, a field's `filter` or the dataset's `filters`.
@@ -237,7 +237,7 @@ A list can also be a dimension. Grouping by a whole list returns a `whole_list` 
 `orders.item_skus.value` counts each order once under each of its products.
 
 Lists do not work on every database. See [Database support](../database-support.md) and the
-[list functions](references.md#lists).
+[list functions](../reference/functions.md#lists).
 
 ### Window functions in filters
 

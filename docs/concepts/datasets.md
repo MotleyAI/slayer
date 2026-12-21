@@ -224,7 +224,7 @@ table. A dotted name is a field, such as `sales.is_large` or `customers.name`. S
 An expression cannot aggregate. Use a metric for that. It can use window functions, such as
 `ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY ordered_at)`.
 
-It uses SLayer's [portable functions](references.md#the-portable-function-library), so the same text works on every
+It uses SLayer's [portable functions](../reference/functions.md#scalar-functions), so the same text works on every
 database. To give one database its own SQL, use the object form:
 
 ```yaml
@@ -249,7 +249,7 @@ fields:
 | `Date` | A date. |
 | `DateTime` | A date and time. |
 | `DateTimeTz` | A date and time with a time zone. |
-| `Time` | A [time of day](references.md#time-of-day). |
+| `Time` | A [time of day](../reference/functions.md#time-of-day). |
 | `Array` | A list of values. See [List fields](filters.md#list-fields). |
 | `Opaque` | A value SLayer can show but not compute with, such as a map point. |
 

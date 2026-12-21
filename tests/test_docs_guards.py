@@ -56,7 +56,7 @@ MOVED_PAGES = {
     "examples/05_joined_measures/joined_measures.md": "concepts/cross-dataset-queries.md",
     "examples/16_list_columns/list_columns.md": "concepts/filters.md",
     "examples/01_dynamic/dynamic.md": "concepts/expressions.md",
-    "examples/02_sql_vs_dsl/sql_vs_dsl.md": "concepts/references.md",
+    "examples/02_sql_vs_dsl/sql_vs_dsl.md": "reference/functions.md",
     "examples/03_auto_ingest/auto_ingest.md": "concepts/ingestion.md",
     "examples/05_relationships/relationships.md": "concepts/cross-dataset-queries.md",
     "examples/05_joined_metrics/joined_metrics.md": "concepts/cross-dataset-queries.md",
@@ -64,6 +64,7 @@ MOVED_PAGES = {
     "examples/07_aggregations/aggregations.md": "concepts/expressions.md",
     "examples/14_variable_substitution/variable_substitution.md": "concepts/filters.md",
     "examples/16_list_fields/list_fields.md": "concepts/filters.md",
+    "concepts/references.md": "reference/functions.md",
 }
 #: Sections split out of ``concepts/queries.md``: old slug -> new ``page.md#slug`` (relative to ``concepts/``).
 MOVED_ANCHORS = {
@@ -203,7 +204,7 @@ NAV_SECTIONS: dict[str, set[str]] = {
     },
     "Query your data": {
         "concepts/queries.md", "concepts/expressions.md", "concepts/time.md", "concepts/filters.md",
-        "concepts/cross-dataset-queries.md", "concepts/saved-and-multistage-queries.md", "concepts/references.md",
+        "concepts/cross-dataset-queries.md", "concepts/saved-and-multistage-queries.md",
     },
     "Agent context": {"concepts/memories.md", "concepts/search.md", "configuration/search.md"},
     "Import and export": {
@@ -227,7 +228,7 @@ NAV_SECTIONS: dict[str, set[str]] = {
         "reference/mcp.md", "reference/rest-api.md", "reference/graphql.md", "reference/cli.md",
         "interfaces/pg-facade.md", "interfaces/flight-sql.md", "reference/usage-reporting.md",
         "concepts/terminology.md", "interfaces/ossie-layer-3.md", "interfaces/slayer-sql.md",
-        "interfaces/ossie-compliance.md", "interfaces/engine-compliance.md",
+        "interfaces/ossie-compliance.md", "interfaces/engine-compliance.md", "reference/functions.md",
     },
     "Contributing": {"development.md"},
 }

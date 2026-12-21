@@ -84,7 +84,7 @@ SLayer refuses a SQLite or DuckDB file that does not exist. It does not create o
 
 ## Portable library support
 
-A [portable library function](concepts/references.md) works on the databases marked ✓. Elsewhere the query fails
+A [portable library function](reference/functions.md) works on the databases marked ✓. Elsewhere the query fails
 before it runs. To run it anyway, give the field its own SQL for that database.
 
 | Function | Postgres | DuckDB | SQLite | MySQL | MariaDB | ClickHouse | SQL Server | Trino | Presto | Snowflake | BigQuery | Redshift | Databricks | Spark | Oracle |
@@ -141,7 +141,7 @@ before it runs. To run it anyway, give the field its own SQL for that database.
 
 ## Time of day
 
-A [time of day](concepts/references.md#time-of-day) works on every Tier 1 database, and on Athena and Spark.
+A [time of day](reference/functions.md#time-of-day) works on every Tier 1 database, and on Athena and Spark.
 
 - **Most Tier 1 databases** store it in their own time type, to the microsecond.
 - **Presto** and **Athena** store it to the millisecond.
