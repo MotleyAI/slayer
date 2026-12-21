@@ -3029,11 +3029,11 @@ def _witnessed_union(
         stage_schemas=context.stage_schemas, producer_registry=producer_registry,
         population=NoInheritedPopulation(reason="its rows are its cells' union"), row_supply=supply,
     ).model_copy(update={"stage_bundle": context.bundle})
-    return plan, _column_keys(plan, names=names)
+    return plan, _projected_keys(plan, names=names)
 
 
-def _column_keys(plan: PlannedQuery, *, names: Mapping[ValueKey, str]) -> List[ValueKey]:
-    """The keys ``names`` names, in ``plan``'s column order."""
+def _projected_keys(plan: PlannedQuery, *, names: Mapping[ValueKey, str]) -> List[ValueKey]:
+    """The keys ``names`` names, in ``plan``'s projection order."""
     key_of = {n: k for k, n in names.items()}
     slots = {s.id: s for s in plan.row_slots}
     return [key_of[slots[sid].declared_name] for sid in plan.projection]
@@ -3060,7 +3060,7 @@ def _witnessed_cells(
                                producer_registry=producer_registry)
     if plan is None:
         return None
-    return plan, _column_keys(plan, names=names)
+    return plan, _projected_keys(plan, names=names)
 
 
 def _param_values(agg: AggregateKey) -> List[Tuple[str, ValueKey]]:
