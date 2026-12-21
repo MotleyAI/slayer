@@ -136,3 +136,7 @@ Every schema spelling SLayer reads — the CLI `--schema`, the REST and MCP `sch
 #### Scenario: A catalog-qualified spelling on Presto
 - **WHEN** a Presto datasource connecting to catalog `memory`, by typed fields or by a `connection_string` alone, is ingested with `schemas=['memory."sales.v1"']`
 - **THEN** schema `sales.v1` is ingested without a warning, as the same request spelled `'"sales.v1"'` is
+
+#### Scenario: A persisted default schema holding a dollar sign
+- **WHEN** an Oracle or Snowflake datasource's `schema_name` is `app$data` and schema `APP$DATA` holds a table `ORDERS`
+- **THEN** the connection's current schema is `APP$DATA`, and a query on a model whose `sql_table` is `orders` reads that schema's table
