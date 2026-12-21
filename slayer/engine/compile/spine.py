@@ -136,13 +136,29 @@ def plan_spine(
     spine_tds = _checked_spine_time_dimensions(prebound=prebound, host=host, spine=spine, bundle=bundle)
     lowers, uppers = _spine_bounds(prebound=prebound, host=host, spine=spine, bundle=bundle)
     check_spine_lower_bound(has_lower=bool(lowers))
-    granularity = series_granularity([k.granularity for k in spine_tds] or [TimeGranularity.DAY])
+    filled = filled_spine_buckets(prebound, spine=spine)
+    granularity = series_granularity([k.granularity for k in [*spine_tds, *filled]] or [TimeGranularity.DAY])
     lower = max(lowers)
     upper = min(uppers) if uppers else add_units(floor_to(bundle.now, granularity), granularity, 1)
     return SpineFactor(
         granularity=granularity, lower=lower, upper=upper,
         size=_series_size(granularity=granularity, lower=lower, upper=upper), path=tuple(spine.path),
     )
+
+
+def filled_spine_buckets(prebound: PreboundQuery, *, spine: FieldKey) -> List[TimeTruncKey]:
+    """The spine buckets partitioning an aggregation inside another: filled inner levels (semantics Axiom 15)."""
+    roots = [dm.bound.value_key for dm in prebound.declared_metrics[prebound.n_dims + prebound.n_time_dimensions:]]
+    reaggregations = [k for r in roots for k in walk_value_keys(r)
+                      if isinstance(k, AggregateKey) and is_attached_source(k.source)]
+    found = (b for outer in reaggregations for inner in walk_value_keys(outer.source) if isinstance(inner, AggregateKey)
+             for b in _spine_members(inner, spine=spine, outer=outer))
+    return list(dict.fromkeys(found))
+
+
+def _spine_members(inner: AggregateKey, *, spine: FieldKey, outer: AggregateKey) -> List[TimeTruncKey]:
+    return [k for k in inner.partition_keys or () if isinstance(k, TimeTruncKey) and k.source == spine
+            and k not in (outer.partition_keys or ())]
 
 
 def spine_upper_bound(factor: SpineFactor, *, spine: FieldKey) -> BoundFilter:

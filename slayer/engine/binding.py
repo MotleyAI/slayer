@@ -72,7 +72,7 @@ from slayer.core.ossie_validity import distinct_source_agg
 from slayer.core.source_measures import catalog_measure
 from slayer.core.keys import display_token, KeyPath, FieldTypeFn, AttachedKey, aggregate_frame, split_top_level_and, unanchored_leaves, unframed_aggregate, without_condition, present_rows, substitute_value_keys, anchor_token, compose_frame, framed_aggregate, interior_unanchored, filters_rows, input_masked, is_ranked, source_anchor_path, DATE_ADD_COUNT_ARG, DATE_OPERAND_ARGS, DIGITS_SCALARS, MIRRORED_TIME_POINT_OP, SCALAR_FUNCTIONS, cast_type_parts, check_scalar_arity, type_date_values, AggregateKey, AggregateSource, ArithmeticKey, ArrayLiteralKey, CastKey, FieldKey, FieldSqlKey, Grain, InKey, LiteralKey, ScalarCallKey, SqlFragmentKey, StarKey, TimePointCmpKey, TimePointOp, TimeTruncKey, TransformKey, VALUE_KEY_TYPES, ValueKey, boolean_valued, field_leaf, field_path, is_attached_source, normalize_scalar, temporal_type, walk_value_keys, TEXT_RESULT_SCALARS, integer_text_valued, integer_valued, list_valued, numeric_valued, WindowFrameSpec, WindowKey, SPINE_TOKEN, value_type, SourceMeasureKey, Phase, RelativeGrainKey, FillMemberKey
 from slayer.engine.relative_grains import (
-    check_relative_value, check_window_partition, misplaced_fill_error, misplaced_relative_error,
+    check_relative_value, check_window_partition, fill_values_error, misplaced_fill_error, misplaced_relative_error,
 )
 from slayer.core.relationship_walker import (
     canonical_token,
@@ -130,6 +130,7 @@ from slayer.core.syntax import (
     wildcard_ref,
     map_partition_keys,
     AggCall,
+    FILL_CALL,
     FillKey,
     Filtered,
     RelativeGrain,
@@ -1991,6 +1992,8 @@ def _partition_member(
         raise misplaced_fill_error(elem)
     values = _bind(parsed=elem.values, scope=scope, bundle=bundle, in_filter=False, metric_ctx=metric_ctx,
                    names=names)
+    if not isinstance(values, (FieldKey, FieldSqlKey)):
+        raise fill_values_error(elem)
     return [FillMemberKey(member=members[0], values=values)]
 
 
@@ -2237,6 +2240,9 @@ def _bind_agg_call(
     query's population."""
     if parsed.agg.lower() in SORT_ITEMS:
         raise sort_item_outside_order_by(written=canonical_metric_text(parsed))
+    if parsed.agg.lower() == FILL_CALL and len(parsed.args) == 1 and all(
+            aggregation_definition(owner=m, agg=parsed.agg) is None for m in _bundle_datasets(bundle)):
+        raise misplaced_fill_error(FillKey(key=parsed.source, values=parsed.args[0]))
     frame = _aggregation_frame(parsed, scope=scope, bundle=bundle, metric_ctx=metric_ctx)
     if frame is None:
         return _bind_agg_call_in(
@@ -2536,7 +2542,7 @@ def _bind_agg_source(
     if isinstance(bound, (FieldKey, FieldSqlKey, StarKey)):
         return bound
     if _carries_aggregate(bound):
-        if isinstance(bound, (SqlFragmentKey, ArrayLiteralKey)):
+        if isinstance(bound, (SqlFragmentKey, ArrayLiteralKey, RelativeGrainKey, FillMemberKey)):
             raise _not_an_aggregation_source(bound, agg=parsed.agg)
         return bound
     # A row-level expression; a field carrying ``DatasetField.filter`` desugars to ``CASE WHEN``.

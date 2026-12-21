@@ -1051,10 +1051,20 @@ class PlannedRowBranch(BaseModel):
     extra: List[str] = Field(default_factory=list)
 
 
+class PlannedFill(BaseModel):
+    """A filled grain member's fill set (semantics Axiom 15): ``cells`` projects its values, one column, crossed with
+    the other members' tuples in the member's column ``column``."""
+
+    column: str
+    cells: PlannedQuery
+
+
 class PlannedRowSupply(BaseModel):
-    """The rows of an inferred stage: the null-safe union of its branches' cells (semantics 12.4)."""
+    """The rows of an inferred stage: the null-safe union of its branches' cells (semantics 12.4), each ``fills``
+    member crossed with every value of its fill set."""
 
     branches: List[PlannedRowBranch]
+    fills: List[PlannedFill] = Field(default_factory=list)
 
 
 class RowPlan(BaseModel):
@@ -1088,6 +1098,7 @@ TrailingWindowProducerKernel.model_rebuild()
 PopulationWindows.model_rebuild()
 PlannedQuery.model_rebuild()
 PlannedRowBranch.model_rebuild()
+PlannedFill.model_rebuild()
 
 
 def regroup_producer_identity(attach: RegroupAttachPlan) -> Hashable:

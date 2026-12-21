@@ -4,22 +4,27 @@ from __future__ import annotations
 
 from typing import Any, Optional, Tuple, cast
 
-from slayer.core.errors import ComputedDimensionError, PartitionKeyError, TimeAxisError, WindowFunctionError
+from slayer.core.errors import TimeAxisError
 from slayer.core.keys import (
     AggregateKey,
+    FieldTypeFn,
+    FillMemberKey,
     Grain,
     RelativeGrainKey,
     TimeTruncKey,
     TransformKey,
     ValueKey,
     WindowKey,
+    is_attached_source,
     is_ranked_over_cells,
     transform_operand_grain,
     window_kwarg_of,
 )
 from slayer.core.enums import TIME_TRANSFORMS
 from slayer.core.granularity import nests_into
+from slayer.core.errors import PartitionKeyError, WindowFunctionError
 from slayer.core.syntax import FillKey, RelativeGrain, canonical_metric_text, walk_parsed
+from slayer.engine.elaborate_env import check_comparable_fill, misplaced_fill_key_error, relative_dimension_error
 
 _FORMS = "partition_by=plus(k, …) / partition_by=except(k, …)"
 
@@ -65,6 +70,14 @@ def misplaced_fill_error(node: FillKey) -> PartitionKeyError:
         summary=f"`{canonical_metric_text(node)}` fills an inner level of a re-aggregation: it stands only as a "
         "partition_by= member of an aggregation inside another aggregation, finer than its consumer.",
         suggestion="To list every value as a query row, name a population, or use a spine time dimension.",
+    )
+
+
+def fill_values_error(node: FillKey) -> PartitionKeyError:
+    return PartitionKeyError(
+        summary=f"`{canonical_metric_text(node)}`: a fill set is the values of one field, a dataset's or a query "
+        f"stage's; `{canonical_metric_text(node.values)}` is no field.",
+        suggestion="Fill from a field, e.g. fill(orders.customer_id, customers.id).",
     )
 
 
@@ -115,24 +128,24 @@ class _Resolver:
         rel = relative_of(key.partition_keys)
         if rel is not None:
             key = key.model_copy(update={"partition_keys": self._resolved(rel, context=context)})
-        if is_ranked_over_cells(key):
-            inner = context
-        else:
-            inner = self.query_grain if key.partition_keys is None else key.partition_keys
+        inner = inner_context(key, context=context, query_grain=self.query_grain)
         return cast(ValueKey, key.map_children(lambda c: self.visit(c, context=inner)))
 
     def _resolved(self, rel: RelativeGrainKey, *, context: Optional[Grain]) -> Grain:
         if context is None:
-            raise ComputedDimensionError(
-                summary=f"The relative partition_by={rel.op}(…) inside the computed dimension has no context "
-                "grain: the query's own dimensions would include the dimension being defined. An aggregate in a "
-                "dimension must declare partition_by= explicitly.",
-                location=self.location,
-            )
+            raise relative_dimension_error(op=rel.op, location=self.location)
         written = [self.visit(k, context=context) for k in rel.keys]
         if rel.op == "plus":
             return context | frozenset(written)
         return Grain.of(m for m in context if not any(_removes(k, m) for k in written))
+
+
+def inner_context(key: AggregateKey, *, context: Optional[Grain], query_grain: Grain) -> Optional[Grain]:
+    """The context grain ``key`` gives its operands: its own grain (an ungrained one's the query grain); a
+    ``first`` / ``last`` over cells passes its own context through."""
+    if is_ranked_over_cells(key):
+        return context
+    return query_grain if key.partition_keys is None else key.partition_keys
 
 
 def _removes(written: ValueKey, member: ValueKey) -> bool:
@@ -159,8 +172,8 @@ class _Axes:
 
     def visit(self, key: ValueKey, *, context: Grain, nested: bool) -> ValueKey:
         if isinstance(key, AggregateKey):
-            inner = context if is_ranked_over_cells(key) else (
-                self.query_grain if key.partition_keys is None else key.partition_keys)
+            inner = inner_context(key, context=context, query_grain=self.query_grain)
+            assert inner is not None
             rebuilt = cast(AggregateKey, key.map_children(lambda c: self.visit(c, context=inner, nested=True)))
             if (self.active is not None and is_ranked_over_cells(rebuilt) and not rebuilt.args
                     and window_kwarg_of(rebuilt) is None):
@@ -202,3 +215,44 @@ class _Axes:
         if not added:
             return self.active
         return max(added, key=lambda b: sum(nests_into(b.granularity, o.granularity) for o in added))
+
+
+def normalized_fills(key: ValueKey, *, query_grain: Grain, field_type: FieldTypeFn,
+                     consumer: Optional[Grain] = None) -> ValueKey:
+    """``key`` with each filled member of a re-aggregation operand finer than its consumer's grain (``consumer``)
+    moved to its aggregate's ``fills``, its member kept in the grain; a fill anywhere else, or over values of
+    another kind, refused."""
+    inner = inner_context(key, context=consumer, query_grain=query_grain) \
+        if isinstance(key, AggregateKey) and is_attached_source(key.source) else (
+            None if isinstance(key, AggregateKey) else consumer)
+    rebuilt = cast(ValueKey, key.map_children(
+        lambda c: normalized_fills(c, query_grain=query_grain, field_type=field_type, consumer=inner)))
+    if isinstance(rebuilt, AggregateKey):
+        fills = tuple(k for k in rebuilt.partition_keys or () if isinstance(k, FillMemberKey))
+        if not fills:
+            return rebuilt
+        for f in fills:
+            if consumer is None or not _finer_than(f.member, consumer):
+                raise misplaced_fill_key_error(f)
+            check_comparable_fill(f, field_type=field_type)
+        grain = Grain.of(k.member if isinstance(k, FillMemberKey) else k for k in rebuilt.partition_keys or ())
+        return rebuilt.model_copy(update={"partition_keys": grain, "fills": (*rebuilt.fills, *fills)})
+    keys: Tuple[ValueKey, ...] = ()
+    if isinstance(rebuilt, TransformKey):
+        keys = tuple(rebuilt.partition_keys)
+    elif isinstance(rebuilt, WindowKey):
+        keys = rebuilt.partition
+    stray = next((k for k in keys if isinstance(k, FillMemberKey)), None)
+    if stray is not None:
+        raise misplaced_fill_key_error(stray)
+    return rebuilt
+
+
+def _finer_than(member: ValueKey, consumer: Grain) -> bool:
+    """``member`` is no key of ``consumer``, nor a bucket of a column ``consumer`` buckets as finely or finer."""
+    if member in consumer:
+        return False
+    return not (isinstance(member, TimeTruncKey) and any(
+        isinstance(k, TimeTruncKey) and k.source == member.source and nests_into(k.granularity, member.granularity)
+        for k in consumer))
+

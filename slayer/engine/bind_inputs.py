@@ -144,7 +144,7 @@ from slayer.engine.cardinality.relationship_safety import (
 )
 from slayer.engine.population.home import as_home_field
 from slayer.engine.ranked_planner import temporal_row_dimension_key
-from slayer.engine.relative_grains import attach_time_axes, resolve_relative_grains
+from slayer.engine.relative_grains import attach_time_axes, normalized_fills, resolve_relative_grains
 from slayer.engine.key_metadata import (
     SlotTyping,
     bundle_dialect,
@@ -546,6 +546,12 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
 
     declared_metrics, bound_filters, order_specs = _resolved_relative_grains(
         declared_metrics, bound_filters=bound_filters, order_specs=order_specs, n_grain=n_dims + n_tds,
+    )
+    _fill_grain = Grain.of(dm.bound.value_key for dm in declared_metrics[:n_dims + n_tds])
+    _fill_types = scope_field_type(scope=scope, bundle=bundle)
+    declared_metrics, bound_filters, order_specs = _map_bound_keys(
+        lambda vk: normalized_fills(vk, query_grain=_fill_grain, field_type=_fill_types),
+        declared_metrics=declared_metrics, bound_filters=bound_filters, order_specs=order_specs,
     )
     column_reads = _uncoerced_column_reads(declared_metrics)
     _, _, _agg_dms = partition_declared_metrics(

@@ -134,22 +134,22 @@ class TestFillFromValues:
         resp = await engine.execute([stage, main])
         assert cells(resp, by=["region"]) == {"N": 100 / 23, "S": 50 / 23}
 
-    async def test_a_filled_cell_takes_the_empty_value(self, engine) -> None:
+    async def test_a_filled_cell_takes_the_empty_value(self, engine, request: pytest.FixtureRequest) -> None:
         def over(inner: str) -> str:
             return inner.replace("KEYS", f"partition_by=plus({FILL_CUSTOMERS})")
-        got = await by_months(
-            engine,
+        metrics = [
             over("avg(sum(orders.amount, KEYS))"),
             over("avg(count(orders.*, KEYS))"),
             over("avg(count_distinct(orders.id, KEYS))"),
             over("avg(total(orders.amount, KEYS))"),
             over("avg(avg(orders.amount, KEYS))"),
-            over("count(collect(orders.amount, KEYS))"),
-        )
-        assert got == {
-            "2025-01": (75.0, 2 / 3, 2 / 3, 75.0, 75.0, 3.0),
-            "2025-02": (70.0, 1 / 3, 1 / 3, 70.0, 70.0, 3.0),
-        }
+        ]
+        want = {"2025-01": (75.0, 2 / 3, 2 / 3, 75.0, 75.0), "2025-02": (70.0, 1 / 3, 1 / 3, 70.0, 70.0)}
+        # SQLite has no native lists, so no collect().
+        if request.node.callspec.params["engine"] == "duckdb":
+            metrics.append(over("count(collect(orders.amount, KEYS))"))
+            want = {month: (*values, 3.0) for month, values in want.items()}
+        assert await by_months(engine, *metrics) == want
 
     async def test_a_fill_never_adds_a_query_row(self, engine) -> None:
         assert set(await by_regions(engine, ZERO_FILLED)) == {"N", "S"}
@@ -173,6 +173,10 @@ class TestFillFromValues:
         week = f"avg(coalesce(sum(orders.amount, partition_by=plus(fill(date_trunc('week', {OD}), calendar.date))), 0))"
         assert await by_regions(engine, week, filters=[JAN_ORDERS, JAN_CALENDAR]) == {"N": 20.0, "S": 10.0}
 
+    async def test_a_coarser_bucket_of_a_filled_column_is_derived_never_crossed(self, engine) -> None:
+        days = f"avg(coalesce(sum(orders.amount, partition_by=plus(fill({DAY}, calendar.date))), 0))"
+        assert await by_months(engine, days) == {"2025-01": 150 / 31, "2025-02": 70 / 28}
+
     async def test_a_filter_on_the_fill_dataset_restricts_the_fill_set(self, engine) -> None:
         got = await by_months(engine, ZERO_FILLED, filters=["customers.region != 'E'"])
         assert got == {"2025-01": 75.0, "2025-02": 35.0}
@@ -190,7 +194,20 @@ class TestFillFromValues:
         bad = "avg(sum(orders.amount, partition_by=plus(fill(orders.customer_id, calendar.date))))"
         err = await refused(engine, query(bad, time_dimensions=[MONTH_TD]))
         text = str(err).lower()
-        assert DataType.INTEGER.value.lower() in text and DataType.DATE.value.lower() in text, text
+        assert DataType.INTEGER.value.lower() in text, text
+        assert DataType.DATE.value.lower() in text, text
+
+    @pytest.mark.parametrize("values", ["sum(orders.amount)", "orders.amount + 1"])
+    async def test_a_fill_set_is_a_field(self, engine, values: str) -> None:
+        bad = f"avg(sum(orders.amount, partition_by=plus(fill(orders.customer_id, {values}))))"
+        err = await refused(engine, query(bad, time_dimensions=[MONTH_TD]), error=PartitionKeyError)
+        assert "no field" in str(err)
+
+    @pytest.mark.parametrize("member", [MONTH, "date_trunc('year', orders.order_date)"], ids=["same", "coarser"])
+    async def test_a_fill_no_finer_than_its_consumer_is_refused(self, engine, member: str) -> None:
+        bad = f"avg(sum(orders.amount, partition_by=plus(fill({member}, calendar.date))))"
+        err = await refused(engine, query(bad, time_dimensions=[MONTH_TD]), error=PartitionKeyError)
+        assert "population" in str(err)
 
     @pytest.mark.parametrize("position", ["measure", "dimension"])
     async def test_a_fill_outside_an_inner_level_is_refused(self, engine, position: str) -> None:

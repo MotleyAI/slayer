@@ -113,6 +113,8 @@ Without `population`, the rows are every bucket in range × the union of each me
 
 A dataset reaches the spine by its nearest axis over to-one hops; one with none reaches it by association across its nearest **fanning axis** — `count(customers.*)` by spine month counts the customers with an order that month (the `associated` warning). Equal-length routes, or two fanning axes at the same distance, are a typed error naming each route (`customers.orders.order_date`, `customers.returns.return_date`); the remedy is a time dimension on one of those fields instead of the spine. A dataset with no route to any axis meets every bucket.
 
+A spine bucket finer than its consumer inside a [re-aggregation](expressions.md#finer-and-filled-inner-levels) is a **filled inner level**, with or without spine time dimensions: `avg(coalesce(sum(orders.amount, partition_by=plus(date_trunc('day', time_spine.timestamp))), 0))` by region, bounded to January, averages over all 31 days. It needs a lower bound too, the upper defaulting to the current bucket at the finest spine granularity in the query; each bucket of the query keeps only its own inner buckets, the bounds restrict every dataset like a field filter, and a transform over the level steps over its filled buckets.
+
 A stage of a multi-stage query, or a saved query, can be a spine query too; later stages then see one row per bucket.
 
 A query reaches the spine in any case (`TIME_SPINE.timestamp`) unless quoted, `time_spine` in any case is reserved as a dataset name, and a dataset's `relationships` never target it, since it already joins each dataset through its axis.

@@ -678,6 +678,8 @@ class AggregateKey(_FrozenKey, frozen=True):
     builtin: bool = Field(default=True, repr=False)
     # ``partition_keys`` is the query grain the aggregate has by default, not one the query wrote; not part of identity.
     grain_defaulted: bool = Field(default=False, repr=False)
+    # Its filled grain members, each also in ``partition_keys`` (semantics Axiom 15).
+    fills: Tuple["FillMemberKey", ...] = ()
 
     @field_validator("kwargs", mode="before")
     @classmethod
@@ -716,6 +718,7 @@ class AggregateKey(_FrozenKey, frozen=True):
         if self.filter is not None:
             embedded.append(self.filter)
         embedded.extend(self.order)
+        embedded.extend(self.fills)
         return tuple(embedded)
 
     def map_children(
@@ -732,6 +735,7 @@ class AggregateKey(_FrozenKey, frozen=True):
             ),
             "filter": None if self.filter is None else m(self.filter),
             "order": tuple(m(o) for o in self.order),
+            "fills": tuple(m(f) for f in self.fills),
         }
         return self.model_copy(update=update) if m.changed else self
 
@@ -749,6 +753,7 @@ class AggregateKey(_FrozenKey, frozen=True):
             self.order,
             self.descending,
             self.nulls_first,
+            self.fills,
         ))
 
     def __eq__(self, other: object) -> bool:
@@ -764,6 +769,7 @@ class AggregateKey(_FrozenKey, frozen=True):
             and self.filter == other.filter
             and (self.distinct, self.order, self.descending, self.nulls_first)
             == (other.distinct, other.order, other.descending, other.nulls_first)
+            and self.fills == other.fills
         )
 
 
@@ -1275,7 +1281,8 @@ class RelativeGrainKey(_FrozenKey, frozen=True):
 
 class FillMemberKey(_FrozenKey, frozen=True):
     """A filled grain member ``fill(member, values)``: ``member``'s cells are the distinct non-NULL values of
-    ``values`` (semantics Axiom 15)."""
+    ``values`` (semantics Axiom 15). ``values`` is read at the query's own root, never an input of the aggregate
+    carrying it: no child."""
 
     member: "ValueKey"
     values: "ValueKey"
@@ -1285,12 +1292,12 @@ class FillMemberKey(_FrozenKey, frozen=True):
         return self.member.phase
 
     def children(self) -> Tuple["ValueKey", ...]:
-        return (self.member, self.values)
+        return (self.member,)
 
     def map_children(self, fn: Callable[["ValueKey"], "ValueKey"]) -> "FillMemberKey":
         m = _ChildMapper(fn)
-        member, values = m(self.member), m(self.values)
-        return self.model_copy(update={"member": member, "values": values}) if m.changed else self
+        member = m(self.member)
+        return self.model_copy(update={"member": member}) if m.changed else self
 
 
 ValueKey = Union[
@@ -1437,7 +1444,7 @@ VALUE_KEY_TYPES: Tuple[type, ...] = get_args(ValueKey)
 OPTIONAL_KEY_FIELDS = frozenset({"filter", "anchor"})
 #: Key fields spelled only when not their default, for the same reason: ``ARRAY_AGG``'s.
 DEFAULTED_KEY_FIELDS: Mapping[str, Any] = MappingProxyType({"distinct": False, "order": (), "descending": (),
-                                                            "nulls_first": ()})
+                                                            "nulls_first": (), "fills": ()})
 
 
 def spelled_key_field(name: str, value: Any) -> bool:

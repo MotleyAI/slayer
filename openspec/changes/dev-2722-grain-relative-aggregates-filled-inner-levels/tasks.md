@@ -8,30 +8,30 @@
 
 ## 2. Grammar and keys
 
-- [ ] 2.1 `core.syntax`: dedicated parse nodes for a relative partition value (`plus(…)` / `except(…)`, ≥1 key, whole value only) and for `fill(k, V)` inside a partition key list, in `partition_by=` and in a window's `PARTITION BY`; other positions keep today's reading; verify 1.4
-- [ ] 2.2 `core.keys`: a carrier for an unresolved relative grain on aggregate, rank-family and window keys, and a filled-member key kind (one key kind per meaning, `children()` / `map_children()` total); verify traversal tests and 1.4
+- [x] 2.1 `core.syntax`: dedicated parse nodes for a relative partition value (`plus(…)` / `except(…)`, ≥1 key, whole value only) and for `fill(k, V)` inside a partition key list, in `partition_by=` and in a window's `PARTITION BY`; other positions keep today's reading; verify 1.4
+- [x] 2.2 `core.keys`: a carrier for an unresolved relative grain on aggregate, rank-family and window keys, and a filled-member key kind (one key kind per meaning, `children()` / `map_children()` total); verify traversal tests and 1.4
 
 ## 3. Relative grains
 
-- [ ] 3.1 Binding keeps the relative node; one top-down grain-typing pass in `bind_inputs` after the query grain settles and before `default_nested_grains` / `settle_ranked_grains` resolves it against the context grain (design decisions 1, 3, 11, 18, 19, 24); verify 1.1
-- [ ] 3.2 Typed refusals in the checker (`elaborate_env`): listed/nested/empty relative forms, top-level dimension position, row-level windows; verify 1.1
-- [ ] 3.3 Saved metrics: stored verbatim; save-time binding of every relative key against the dataset; verify 1.1's save-time scenario
+- [x] 3.1 Binding keeps the relative node; one top-down grain-typing pass in `bind_inputs` after the query grain settles and before `default_nested_grains` / `settle_ranked_grains` resolves it against the context grain (design decisions 1, 3, 11, 18, 19, 24); verify 1.1
+- [x] 3.2 Typed refusals: listed/nested/empty relative forms and row-level windows where they are bound (`slayer/engine/relative_grains.py`; `binding` may not import the checker), top-level dimension position and misplaced or incomparable fills in the checker (`elaborate_env`); verify 1.1
+- [x] 3.3 Saved metrics: stored verbatim; save-time binding of every relative key against the dataset; verify 1.1's save-time scenario
 
 ## 4. Finer inner buckets and fills
 
-- [ ] 4.1 Lift the `TimeTruncKey` refusal in `check_partition_key_resolves` for re-aggregation operand keys only; verify 1.2's finer-bucket scenarios and regressions
-- [ ] 4.2 Planner: the operand dataset of a re-aggregation with filled members = fill sets × the other members' tuples, coarser buckets of a filled column derived; the outer's row supply = the unfilled operand's (row_supply / `_operand_rows` / carrier); verify 1.2
-- [ ] 4.3 `plan_spine` discovers filled spine members (finest granularity, lower-bound check, current-bucket upper bound, frame-bound spine filters without spine time dimensions, moved frames); verify the `queries/time-spine` scenarios of 1.2
-- [ ] 4.4 `fill(k, V)`: `V`'s distinct non-NULL values restricted only by field filters reading `V`'s dataset; typed equality in the query zone; bucketing to `k`'s granularity; incomparable types and misplaced `fill` refused (design decisions 14, 20, 22); verify 1.2
-- [ ] 4.5 SQL generation of the filled operand rows as sqlglot AST (system P4), reusing the spine crossing; verify 1.2 and 1.5
+- [x] 4.1 Lift the `TimeTruncKey` refusal in `check_partition_key_resolves` for re-aggregation operand keys only; verify 1.2's finer-bucket scenarios and regressions
+- [x] 4.2 Planner: the operand dataset of a re-aggregation with filled members = fill sets × the other members' tuples, coarser buckets of a filled column derived; the outer's row supply = the unfilled operand's (row_supply / `_operand_rows` / carrier); verify 1.2
+- [x] 4.3 `plan_spine` discovers filled spine members (finest granularity, lower-bound check, current-bucket upper bound, frame-bound spine filters without spine time dimensions, moved frames); verify the `queries/time-spine` scenarios of 1.2
+- [x] 4.4 `fill(k, V)`: `V`'s distinct non-NULL values restricted only by field filters reading `V`'s dataset; typed equality in the query zone; bucketing to `k`'s granularity; incomparable types and misplaced `fill` refused (design decisions 14, 20, 22); verify 1.2
+- [x] 4.5 SQL generation of the filled operand rows as sqlglot AST (system P4), reusing the spine crossing; verify 1.2 and 1.5
 
 ## 5. Inner time axis
 
-- [ ] 5.1 Resolve a time-ordered transform's axis per design decision 7 / approved Axiom 11.3; the `TimeAxisError` remedy names `main_time_dimension` for two time columns; verify 1.3
+- [x] 5.1 Resolve a time-ordered transform's axis per design decision 7 / approved Axiom 11.3; the `TimeAxisError` remedy names `main_time_dimension` for two time columns; verify 1.3
 
 ## 6. Harness, docs, hand-offs
 
-- [ ] 6.1 Apply the approved arc42 edits (design decision 10) verbatim to `architecture/semantics.arc42.md`; verify `la-arch-check` and `npx -y likec4@1.47.0 validate architecture`
-- [ ] 6.2 Docs: `docs/concepts/expressions.md` (partition_by, re-aggregation, rank family, `OVER`), `docs/concepts/time.md` (time spine: filled inner levels and their bounds), help topics `slayer/memories/help_content/03_aggregations.md` and `04_transforms.md`, the `partition_by` wording in `slayer/core/query.py` field descriptions; verify `tests/test_doc_examples.py`
-- [ ] 6.3 If any name, spelling or semantics of `plus` / `except` / `fill` changes from the plan, message the DEV-2721 session (`egor-dev-2721-slayer-sql-per-and-nested-75`), which lowers `PER` / `WITH FILL` / `PARTITION BY EXCLUDING` to these forms; verify by the sent message or "no change"
-- [ ] 6.4 Lint (`poetry run ruff check slayer/ tests/`), type check (`poetry run basedpyright`, no new errors vs the baseline) and the local test scope pass
+- [x] 6.1 Apply the approved arc42 edits (design decision 10) verbatim to `architecture/semantics.arc42.md`; verify `la-arch-check` and `npx -y likec4@1.47.0 validate architecture`
+- [x] 6.2 Docs: `docs/concepts/expressions.md` (partition_by, re-aggregation, rank family, `OVER`), `docs/concepts/time.md` (time spine: filled inner levels and their bounds), help topics `slayer/memories/help_content/03_aggregations.md` and `04_transforms.md`, the `partition_by` wording in `slayer/core/query.py` field descriptions; verify `tests/test_doc_examples.py`
+- [x] 6.3 If any name, spelling or semantics of `plus` / `except` / `fill` changes from the plan, message the DEV-2721 session (`egor-dev-2721-slayer-sql-per-and-nested-75`), which lowers `PER` / `WITH FILL` / `PARTITION BY EXCLUDING` to these forms; verify by the sent message or "no change"
+- [x] 6.4 Lint (`poetry run ruff check slayer/ tests/`), type check (`poetry run basedpyright`, no new errors vs the baseline) and the local test scope pass
