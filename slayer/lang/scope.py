@@ -20,6 +20,8 @@ class Measure(BaseModel):
     name: str
     definition: Any = None
     refused: Optional[Exception] = None
+    #: The dataset whose metric ``definition`` reads, where it is one: what ``PER`` writes it out from.
+    dataset: Optional[CatalogDataset] = None
 
     def evaluated(self) -> Any:
         if self.refused is not None:

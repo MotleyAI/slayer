@@ -186,6 +186,16 @@ class AggCall(_BaseNode):
     # ``ARRAY_AGG``'s leading ``DISTINCT`` and in-call ``ORDER BY``.
     distinct: bool = False
     order: Tuple["OrderItem", ...] = ()
+    #: A statement's ``PER (…)`` ending the argument.
+    per: Tuple["PerKey", ...] = ()
+
+
+class PerKey(_BaseNode):
+    """A statement's ``PER`` key: ``key [WITH FILL [FROM (query)]]``; ``values`` is the ``FROM`` subquery."""
+
+    key: Any
+    fill: bool = False
+    values: Any = None
 
 
 class TransformCall(_BaseNode):
@@ -313,6 +323,8 @@ class WindowCall(_BaseNode):
     partition: Tuple[Any, ...] = ()
     order: Tuple[OrderItem, ...] = ()
     frame: Optional[WindowFrame] = None
+    #: A statement's ``PARTITION BY EXCLUDING``: ``partition`` lists the keys left out.
+    excluding: bool = False
 
 
 class RelativeGrain(_BaseNode):
@@ -618,6 +630,14 @@ def _spelled_call(kind: str, node: Any) -> Any:
     return node
 
 
+class _Marker:
+    """A keyword read where its presence alone matters (``EXCLUDING``)."""
+
+
+def _in_statement() -> bool:
+    return _STATE.statement
+
+
 def _record_failure(_s: str, loc: int, _expr: Any, _err: Any) -> None:
     if loc > _STATE.farthest:
         _STATE.farthest = loc
@@ -869,8 +889,18 @@ _ORDER = _on(
     lambda toks: ("order", tuple(toks[0])),
 )
 
+_PER_FORM = "a PER key is <key> [WITH FILL [FROM (<query>)]]."
+_FILL = _on(pp.Suppress(_kw("with")) + _need(pp.Suppress(_kw("fill")), _PER_FORM)
+            + pp.Optional(pp.Suppress(_kw("from")) + _need(expr, _PER_FORM)),
+            lambda toks: ("fill", toks[0] if toks else None))
+_PER_KEY = _on(expr + pp.Optional(_FILL), lambda toks: PerKey(key=toks[0], fill=len(toks) > 1,
+                                                              values=toks[1][1] if len(toks) > 1 else None))
+# Read only in a statement: ``<aggregate>(<expr> PER (<key>, …))``.
+_PER = _on(pp.Suppress(_kw("per").add_condition(_in_statement) + pp.FollowedBy(LPAR)) + LPAR
+           + _need(pp.Group(pp.DelimitedList(_PER_KEY)), "PER needs a key.") + _need(RPAR, _PER_FORM),
+           lambda toks: ("per", tuple(toks[0])))
 _SCALAR_CALL = _PATH.copy().add_condition(_callee_is_scalar) + LPAR + _arg_list(_POSITIONAL_ARG, _POSITIONAL_ARG) + RPAR
-_OTHER_CALL = _PATH + LPAR + _arg_list(_ANY_ARG, _ANY_ARG) + pp.Optional(_ORDER) + RPAR
+_OTHER_CALL = _PATH + LPAR + _arg_list(_ANY_ARG, _ANY_ARG) + pp.Optional(_ORDER) + pp.Optional(_PER) + RPAR
 _CALL = _SCALAR_CALL | _OTHER_CALL
 
 
@@ -899,16 +929,18 @@ class _PendingCall:
     """A parsed call at ``text[start:end]``, dispatched once its postfix is known (a trailing ``OVER (`` rejects
     first, or picks a window function's reading)."""
 
-    __slots__ = ("words", "items", "start", "end", "order")
+    __slots__ = ("words", "items", "start", "end", "order", "per")
 
     def __init__(self, words: List[_Word], items: List[Any], start: int, end: int,
-                 order: Optional[Tuple[OrderItem, ...]] = None) -> None:
+                 order: Optional[Tuple[OrderItem, ...]] = None, per: Tuple[PerKey, ...] = ()) -> None:
         self.words = words
         self.items = items
         self.start = start
         self.end = end
         #: An in-call ``ORDER BY``, read only by ``ARRAY_AGG``.
         self.order = order
+        #: A statement's ``PER (…)``, read only by an aggregate.
+        self.per = per
 
 
 def _resolve(node: Any) -> Any:
@@ -928,7 +960,19 @@ def _is_array_agg(words: List[_Word]) -> bool:
     return len(words) == 1 and words[0].name.lower() == ARRAY_AGG
 
 
+_PER_ONLY = "PER ends the argument of an aggregate call, e.g. AVG(SUM(x) PER (k))"
+
+
 def _dispatch_pending(call: _PendingCall) -> Any:
+    node = _dispatched_pending(call)
+    if call.per:
+        if not isinstance(node, AggCall) or isinstance(node.source, StarSource):
+            raise _Problem(f"{_PER_ONLY}.")
+        node = node.model_copy(update={"per": call.per})
+    return node
+
+
+def _dispatched_pending(call: _PendingCall) -> Any:
     words = call.words
     name = words[-1].name
     args, kwargs, distinct = _split_args(call.items, call=name)
@@ -987,8 +1031,9 @@ def _differs_unrooted(key: Any, source: Any) -> bool:
 
 def _pending_call(toks: List[Any]) -> _PendingCall:
     words, items, *rest = toks[1]
+    tagged = dict(rest)
     return _PendingCall(words=list(words), items=list(items), start=toks[0], end=toks[2],
-                        order=rest[0][1] if rest else None)
+                        order=tagged.get("order"), per=tagged.get("per", ()))
 
 
 _CALL_ATOM = _on(pp.Located(_CALL), _pending_call)
@@ -1259,10 +1304,14 @@ _FILTER_CLAUSE = _on(pp.Located(
 
 _OVER = pp.Suppress(_kw("over") + pp.FollowedBy(LPAR))
 _WINDOW_FORM = "a window is OVER ([PARTITION BY …] [ORDER BY …] [ROWS|RANGE frame])."
+# ``EXCLUDING`` heads the keys only where a key follows it; else it is a field named excluding.
+_EXCLUDING = _on(_kw("excluding").add_condition(_in_statement)
+                 + ~pp.FollowedBy(_sym(r"[,)]", "',' or ')'") | _kw("order", "rows", "range")),
+                 lambda _toks: _Marker())
 _PARTITION = _on(
     pp.Suppress(_kw("partition")) + _need(pp.Suppress(_kw("by")), "PARTITION needs BY.")
-    + _need(pp.Group(pp.DelimitedList(expr)), "PARTITION BY needs a value."),
-    lambda toks: ("partition", tuple(toks[0])),
+    + pp.Optional(_EXCLUDING) + _need(pp.Group(pp.DelimitedList(expr)), "PARTITION BY needs a value."),
+    lambda toks: ("excluding" if isinstance(toks[0], _Marker) else "partition", tuple(toks[-1])),
 )
 
 
@@ -1297,11 +1346,12 @@ _FRAME = _on(
 class _Window:
     """A parsed ``OVER (…)`` clause, applied to its call in ``_primary_node``."""
 
-    __slots__ = ("partition", "order", "frame")
+    __slots__ = ("partition", "excluding", "order", "frame")
 
     def __init__(self, items: List[Any]) -> None:
         parts = {i[0]: i[1] for i in items if isinstance(i, tuple)}
-        self.partition: Tuple[Any, ...] = parts.get("partition", ())
+        self.excluding = "excluding" in parts
+        self.partition: Tuple[Any, ...] = parts.get("excluding", parts.get("partition", ()))
         self.order: Tuple[OrderItem, ...] = parts.get("order", ())
         self.frame = next((i for i in items if isinstance(i, WindowFrame)), None)
 
@@ -1334,7 +1384,7 @@ _PRIMARY = pp.Located(
 def _ordered_set(call: Any, within: _WithinGroup) -> AggCall:
     """SQL ``PERCENTILE_CONT|DISC(p) WITHIN GROUP (ORDER BY x)`` as ``percentile|percentile_disc(x, p=p)``."""
     name = call.words[0].name.lower() if isinstance(call, _PendingCall) and len(call.words) == 1 else None
-    if name not in _ORDERED_SET_CALLS or call.order is not None:
+    if name not in _ORDERED_SET_CALLS or call.order is not None or (isinstance(call, _PendingCall) and call.per):
         raise _Problem(f"{_ORDERED_SET_ONLY}.")
     try:
         args, _, distinct = _split_args(call.items, call=name)
@@ -1354,6 +1404,8 @@ def _window_function(call: _PendingCall) -> ScalarCall:
     """An Ossie ranking or offset call under ``OVER``, undispatched."""
     word = call.words[0]
     name = word.name.lower()
+    if call.per:
+        raise _Problem(f"{_PER_ONLY}.")
     if call.order is not None:
         raise _Problem(f"{_CALL_ORDER_ONLY}.")
     args, _, distinct = _split_args(call.items, call=word.name)
@@ -1443,7 +1495,8 @@ def _primary_tree(located: List[Any]) -> Any:
     if window.frame is not None:
         _check_frame(window.frame, order=window.order)
     partition = tuple(partition_member(p) for p in window.partition)
-    return WindowCall(function=node, partition=partition, order=window.order, frame=window.frame)
+    return WindowCall(function=node, partition=partition, order=window.order, frame=window.frame,
+                      excluding=window.excluding)
 
 
 def _with_filters(node: Any, clauses: List[Any], *, parenthesised: bool, start: int) -> Any:
@@ -4325,7 +4378,8 @@ def _window_text(parsed: WindowCall, *, style: _Style) -> str:
     head = _window_head_text(parsed.function, style=style)
     spec: List[str] = []
     if parsed.partition:
-        spec.append("PARTITION BY " + ", ".join(_render(v, style=style) for v in parsed.partition))
+        spec.append(("PARTITION BY EXCLUDING " if parsed.excluding else "PARTITION BY ")
+                    + ", ".join(_render(v, style=style) for v in parsed.partition))
     if parsed.order:
         spec.append("ORDER BY " + _order_items_text(parsed.order, style=style))
     if parsed.frame is not None:
@@ -4369,10 +4423,17 @@ def _canonical_agg_text(parsed: AggCall, *, style: _Style) -> str:
     parts += [f"{k}={_canonical_kwarg_text(v, style=style)}" for k, v in parsed.kwargs]
     head = "DISTINCT " if parsed.distinct else ""
     order = f" ORDER BY {_order_items_text(parsed.order, style=style)}" if parsed.order else ""
-    text = f"{parsed.agg}({head}{', '.join(parts)}{order})"
+    per = f" PER ({', '.join(_per_key_text(k, style=style) for k in parsed.per)})" if parsed.per else ""
+    text = f"{parsed.agg}({head}{', '.join(parts)}{order}{per})"
     if parsed.filter is not None:
         text += f" FILTER (WHERE {_render(parsed.filter, style=style)})"
     return text
+
+
+def _per_key_text(key: PerKey, *, style: _Style) -> str:
+    fill = "" if not key.fill else " WITH FILL" + (f" FROM {_render(key.values, style=style)}"
+                                                  if key.values is not None else "")
+    return _render(key.key, style=style) + fill
 
 
 def _functional_suffix_text(raw: str, *, agg: str) -> str:
@@ -4763,6 +4824,16 @@ class DerivedTable(_BaseNode):
     start: int = 0
 
 
+class UnnestTable(_BaseNode):
+    """``UNNEST(expr, …) [WITH ORDINALITY] [[AS] alias [(column, …)]]`` in ``FROM``."""
+
+    args: Tuple[SqlExpr, ...]
+    ordinality: bool = False
+    alias: Optional[SqlName] = None
+    columns: Tuple[SqlName, ...] = ()
+    start: int = 0
+
+
 class JoinedTable(_BaseNode):
     """Two relations joined: ``kind`` is ``inner``, ``left``, ``right``, ``full`` or ``cross``; its condition is
     ``condition`` (``ON``), ``using`` or ``natural``."""
@@ -4820,6 +4891,7 @@ class SqlSelect(_BaseNode):
     where: Optional[SqlExpr] = None
     group_by: Optional[GroupBy] = None
     having: Optional[SqlExpr] = None
+    qualify: Optional[SqlExpr] = None
     start: int = 0
 
 
@@ -4870,6 +4942,8 @@ _CLAUSE_WORDS = frozenset({
     "with",
 })
 _WITH_HINT = 'a name with is written in double quotes, "with"'
+#: Ends an expression only where a clause can begin: after a complete operand.
+_QUALIFY = "qualify"
 _VALUE_WORDS = {"true": True, "false": False, "null": None}
 _CALLABLE_CLAUSE_WORDS = frozenset({"left", "right"})
 _QUERY_START = frozenset({"select", "with"})
@@ -5147,7 +5221,8 @@ class _StatementParser:
         if self.take("as"):
             return self.name(_AN_ALIAS)
         token = self.peek()
-        if token is not None and (token.kind == "ident" or (token.kind == "word" and not self.is_clause_word(self.pos))):
+        if token is not None and (token.kind == "ident" or (
+                token.kind == "word" and not self.is_clause_word(self.pos) and token.word() != _QUALIFY)):
             return self.name(_AN_ALIAS)
         return None
 
@@ -5248,8 +5323,9 @@ class _StatementParser:
         where = self.expression("a WHERE condition") if self.take("where") else None
         group_by = self.group_by() if self.at("group") else None
         having = self.expression("a HAVING condition") if self.take("having") else None
+        qualify = self.expression("a QUALIFY condition") if self.take(_QUALIFY) else None
         return SqlSelect(distinct=distinct, items=tuple(items), source=source, where=where, group_by=group_by,
-                         having=having, start=start)
+                         having=having, qualify=qualify, start=start)
 
     def select_item(self) -> SelectItem:
         start = self.here()
@@ -5360,11 +5436,32 @@ class _StatementParser:
         if self.at_sym("("):
             query = self.parenthesised_query()
             return DerivedTable(query=query, alias=self.alias(), start=start)
+        if self.at("unnest") and self.at_sym("(", ahead=1):
+            return self.unnest(start)
         parts = [self.name("a relation")]
         while self.at_sym("."):
             self.pos += 1
             parts.append(self.name("a relation"))
         return TableName(parts=tuple(parts), alias=self.alias(), start=start)
+
+    def unnest(self, start: int) -> UnnestTable:
+        """``UNNEST(expr, …) [WITH ORDINALITY] [[AS] alias [(column, …)]]``."""
+        self.pos += 1
+        close = self.matching(self.pos)
+        self.pos += 1
+        args = [self.expression("an UNNEST argument")]
+        while self.at_sym(","):
+            self.pos += 1
+            args.append(self.expression("an UNNEST argument"))
+        if self.pos != close:
+            raise self.fail("expected ')' closing UNNEST")
+        self.pos += 1
+        ordinality = self.at("with") and self.at("ordinality", ahead=1)
+        if ordinality:
+            self.pos += 2
+        alias = self.alias()
+        columns = self.name_list() if alias is not None and self.at_sym("(") else ()
+        return UnnestTable(args=tuple(args), ordinality=ordinality, alias=alias, columns=columns, start=start)
 
     # ---- GROUP BY, ORDER BY, LIMIT -----------------------------------------------
     def group_by(self) -> GroupBy:
@@ -5623,7 +5720,16 @@ class _StatementParser:
         if word == "with" and i >= 1 and self.tokens[i - 1].word() == "timestamp" and i + 1 < len(self.tokens) \
                 and self.tokens[i + 1].word() == "time":  # ``timestamp with time zone '…'``
             return False
+        if word == _QUALIFY:
+            return i > self.pos and self.ends_operand(i - 1)
         return self.is_clause_word(i)
+
+    def ends_operand(self, i: int) -> bool:
+        """Whether token ``i`` may end a complete expression: a clause may begin after it."""
+        token = self.tokens[i]
+        if token.kind == "sym":
+            return token.raw == ")"
+        return token.kind != "word" or token.word() not in _OPERATOR_WORDS
 
     def qualified_segment(self, i: int) -> bool:
         """Whether word ``i`` is a segment of a dotted name (``e.order``, ``order.x``)."""
@@ -5729,6 +5835,9 @@ class _StatementParser:
             token = self.tokens[i]
             gap = " " if i > first and token.start > self.tokens[i - 1].end else ""
             word = token.word()
+            if word == "per" and i > first and self.ends_operand(i - 1) and i + 2 < end \
+                    and self.tokens[i + 1].raw == "(" and self.tokens[i + 2].raw == ")":
+                raise _StatementSyntax("PER needs a key", token.start)
             row = self.row_in(i, end)
             if row is not None:
                 spans, negated, at = row
@@ -5792,7 +5901,7 @@ def _settings_by_keys(query: SqlQuery) -> SqlQuery:
     body = query.body
     if (not isinstance(body, SqlSelect) or query.settings is not None or query.order_by or query.limit is not None
             or query.offset is not None or body.source is not None or body.where is not None
-            or body.group_by is not None or body.having is not None):
+            or body.group_by is not None or body.having is not None or body.qualify is not None):
         return query
     last = body.items[-1]
     options = last.options
@@ -5804,7 +5913,8 @@ def _settings_by_keys(query: SqlQuery) -> SqlQuery:
 
 # ---- writing a statement tree ---------------------------------------------------
 _PLAIN_NAME_RE = re.compile(r"(?a)[A-Za-z_]\w*")
-_QUOTED_WORDS = _CLAUSE_WORDS | {"to", "measure", "extend", "metric", "relationship", "distinct", "all", "by"}
+_QUOTED_WORDS = _CLAUSE_WORDS | {"to", "measure", "extend", "metric", "relationship", "distinct", "all", "by",
+                                  _QUALIFY}
 
 
 def sql_name_text(name: str, *, quoted: bool = False) -> str:
@@ -5897,7 +6007,7 @@ def _expression_text(expr: SqlExpr) -> str:
             depth += 1 if token.raw == "(" else -1
             continue
         dotted = any(0 <= j < len(tokens) and tokens[j].raw == "." and tokens[j].kind == "sym" for j in (i - 1, i + 1))
-        if depth == 0 and ((token.word() in _CLAUSE_WORDS and not dotted) or token.raw in (",", ";")):
+        if depth == 0 and ((token.word() in (*_CLAUSE_WORDS, _QUALIFY) and not dotted) or token.raw in (",", ";")):
             return f"({text})"
     return text
 
@@ -5936,6 +6046,10 @@ def _relation_text(source: Any) -> str:
         on = f" ON {_expression_text(source.condition)}" if source.condition is not None else ""
         return f"{_relation_text(source.left)} {kind} {_relation_text(source.right)}{on}"
     alias = f" AS {_name(source.alias)}" if source.alias is not None else ""
+    if isinstance(source, UnnestTable):
+        ordinality = " WITH ORDINALITY" if source.ordinality else ""
+        columns = f"({', '.join(_name(c) for c in source.columns)})" if source.columns else ""
+        return f"UNNEST({', '.join(_expression_text(a) for a in source.args)}){ordinality}{alias}{columns}"
     if isinstance(source, DerivedTable):
         return f"({render_statement(source.query)}){alias}"
     return ".".join(_name(p) for p in source.parts) + alias
@@ -5958,6 +6072,8 @@ def _body_text(body: Any) -> str:
         out += ["GROUP BY", "ALL" if group.all else ", ".join(_grouping_text(e) for e in group.elements) or "()"]
     if select.having is not None:
         out += ["HAVING", _expression_text(select.having)]
+    if select.qualify is not None:
+        out += ["QUALIFY", _expression_text(select.qualify)]
     return " ".join(out)
 
 

@@ -12,7 +12,7 @@ from slayer.core.deprecation import deprecated_input
 from slayer.core.enums import Conformance, DataType
 from slayer.core.errors import (
     GroupingSetError, MeasureTypeError, OssieL2RefusalError, SlayerSqlColumnError, SlayerSqlOptionError,
-    SlayerSqlParameterError, SlayerSqlRelationError, UnsupportedSlayerSqlError,
+    SlayerSqlParameterError, SlayerSqlRelationError, SubqueryShapeError, UnsupportedSlayerSqlError,
 )
 from slayer.core.ossie_conformance import read_expression
 from slayer.core.names import text_words, is_regular_name
@@ -30,6 +30,8 @@ from slayer.lang.grouping import grouping_sets
 from slayer.lang.names import result_names
 from slayer.lang.native import Native
 from slayer.lang.options import ITEM_KEYS, read_extensions, read_options, read_settings
+from slayer.lang.per import WITH_FILL
+from slayer.lang.staging import restaged
 from slayer.lang.refusals import CorrelationRefused, refuse_correlation
 from slayer.lang.scope import (
     Column, Measure, OuterScope, Source, find_column, reference_names, resolve, same_name, unknown_column, written_name,
@@ -37,6 +39,7 @@ from slayer.lang.scope import (
 from slayer.lang.subqueries import Decorrelate, PendingGuard, SubqueryLowering, SubqueryRows
 
 _SELECT, _WHERE, _GROUP_BY, _HAVING, _ORDER_BY = "SELECT", "WHERE", "GROUP BY", "HAVING", "ORDER BY"
+_QUALIFY = "QUALIFY"
 _GROUP_HINT = "List it in GROUP BY"
 _AGGREGATES = (AggCall, AggOf, TransformCall)
 _ON = "ON"
@@ -254,7 +257,7 @@ def _body_problem(body: Any, *, strict: bool) -> None:
                                                                  "ossie")
     if select.source is not None:
         _source_problem(select.source, strict=strict)
-    exprs = [i.expr for i in select.items if i.expr is not None] + [select.where, select.having]
+    exprs = [i.expr for i in select.items if i.expr is not None] + [select.where, select.having, select.qualify]
     exprs += _grouping_exprs(select.group_by.elements if select.group_by is not None else ())
     for expr in exprs:
         _expression_problem(expr, strict=strict)
@@ -262,7 +265,7 @@ def _body_problem(body: Any, *, strict: bool) -> None:
 
 def _reads_a_name(select: SqlSelect) -> bool:
     """Whether ``select`` reads a column or a dataset (a ``SELECT`` of constants reads none)."""
-    exprs = [i.expr for i in select.items if i.expr is not None] + [select.where, select.having]
+    exprs = [i.expr for i in select.items if i.expr is not None] + [select.where, select.having, select.qualify]
     return any(isinstance(n, (Ref, DottedRef)) for e in exprs if e is not None for n in walk_parsed(e.tree))
 
 
@@ -530,7 +533,7 @@ class Lowering:
         """``dataset`` as a relation: its fields and measures, and the names a native query reaches from it."""
         columns = [Column(name=f, value=DottedRef(parts=(dataset.name, f))) for f in dataset.fields]
         columns += [Column(name=m.name, measure=Measure(name=m.name, definition=DottedRef(
-            parts=(dataset.name, m.name), evaluated=True))) for m in dataset.measures]
+            parts=(dataset.name, m.name), evaluated=True), dataset=dataset)) for m in dataset.measures]
         siblings = next((m.datasets for m in await self.models()
                          if m.name == dataset.model and m.data_source == dataset.data_source), [])
         return Source(population=dataset.name, dataset=dataset, columns=columns,
@@ -805,6 +808,8 @@ class _SelectLowering:
         self.extensions: List[Dict[str, Any]] = []
         self.native_names = False
         self.named_keys: Set[int] = set()
+        #: Its ``QUALIFY`` holds conditions: its rows are read only after them.
+        self.qualified = False
 
     @property
     def keyed_entries(self) -> bool:
@@ -837,7 +842,26 @@ class _SelectLowering:
     def binder(self, clause: str, *, conjunct: Any = None) -> Binder:
         return Binder(self.source, clause=clause, reading=self.owner.reading, outer=self.outer,
                       subqueries=self.subqueries.lower, conjunct=conjunct, aliases=self.aliases,
-                      metrics=self.names_metric)
+                      metrics=self.names_metric, fills=self.fill_values)
+
+    async def fill_values(self, node: Any) -> Any:
+        """A ``WITH FILL FROM (query)``'s values: its one column, as a stage of its rows."""
+        assert self.expr is not None
+        query = self.expr.subqueries[node.index]
+        construct = f"{WITH_FILL} FROM {node.text}"
+        try:
+            source = (await self.owner.query(query, scope=self.scope, top=False))[1]
+        except SlayerSqlColumnError as unknown:
+            if resolve(self.source, parse_expr(unknown.name)).column is None:
+                raise
+            raise MeasureTypeError(construct=construct, clause=_SELECT, reason=f"a fill query reads its own rows; "
+                                   f"{unknown.name} is a column of the enclosing statement",
+                                   hint="Fill from an uncorrelated query") from None
+        if len(source.columns) != 1:
+            raise SubqueryShapeError(construct=construct,
+                                     reason=f"a fill query returns one column, this returns {len(source.columns)}")
+        stage, keys = self.owner.materialized(source, operator=WITH_FILL)
+        return DottedRef(parts=(stage, keys[0]))
 
     async def names_metric(self, parts: Tuple[str, ...]) -> bool:
         """Whether dotted ``parts`` end in an aggregating metric of the dataset named before it: one this query's
@@ -900,7 +924,19 @@ class _SelectLowering:
                                                     extensions=read_extensions(self.query.extensions))
 
     async def lowered(self) -> Lowered:
+        if self.select.qualify is not None:
+            self.owner.extension_reading(_QUALIFY, _QUALIFY)
+        mark = self.owner.mark()
         await self.read_source()
+        restated = restaged(self.query, is_column=self.is_column) if not self.native_names_setting() else None
+        if restated is not None:
+            if self.outer is not None or self.keyed:
+                raise UnsupportedSlayerSqlError(construct=_QUALIFY if self.select.qualify else "OVER (…)",
+                                                reason="a window over a subquery's groups, or QUALIFY needing its rows "
+                                                       "first, in a subquery of an expression")
+            self.owner.rollback(mark)
+            return await self.owner.query(restated, scope=self.scope, top=self.top, outermost=self.outermost,
+                                          stage=self.stage_name)
         self.base = self.source.population
         self.native_names = await self.read_extras()
         if not self.plain_group():
@@ -912,6 +948,7 @@ class _SelectLowering:
         where = await self.where()
         keys, grouped = await self.group_by()
         having = await self.having()
+        qualify = await self.qualify()
         if self.null_safe:
             alias = self.correlations[0][0].parts[0]
             trees = [*(i.tree for i in self.items if i.tree is not None), *keys, *(having or [])]
@@ -922,6 +959,10 @@ class _SelectLowering:
                       or any(i.kind == "aggregate" for i in self.items))
         self.settle_pending(aggregated=aggregated)
         filters = [*self.source.filters, *where[0]]
+        if aggregated:
+            having = [*(having or []), *qualify] if qualify else having
+        else:
+            filters += qualify
         filters += [Cmp(op="is not", left=inner, right=Literal(value=None)) for inner, _ in self.keyed[self.null_safe:]]
         if self.empty and self.correlations:
             filters.append(Literal(value=False))
@@ -1222,6 +1263,32 @@ class _SelectLowering:
                 refuse_correlation(expr.text, f"a correlation in {_HAVING}")
             trees.extend(_parts(conjunct, tree))
         return trees
+
+    async def qualify(self) -> List[Any]:
+        """``QUALIFY``'s conditions: native filters, which apply after the windows they read."""
+        expr = self.select.qualify
+        if expr is None:
+            return []
+        self.qualified = True
+        trees: List[Any] = []
+        for conjunct in self.conjuncts(expr):
+            tree, use = await self.bind_tree(conjunct, expr, _QUALIFY, conjunct=conjunct)
+            if use.outer:
+                refuse_correlation(expr.text, f"a correlation in {_QUALIFY}")
+            trees.extend(_parts(conjunct, tree))
+        return trees
+
+    def is_column(self, name: SqlName) -> bool:
+        """Whether bare ``name`` is a column of this query's relation."""
+        try:
+            return find_column(self.source, name, written=name.name) is not None
+        except SlayerSqlColumnError:
+            return True
+
+    def native_names_setting(self) -> bool:
+        """Whether the query reads names natively: its expressions are native filters as written."""
+        settings = self.query.settings.entries if self.query.settings is not None else ()
+        return any(option_key(e) == "native_names" and e.value is True for e in settings)
 
     # ---- grouping sets -------------------------------------------------------------
     async def grouping_sets(self) -> Lowered:
@@ -1597,7 +1664,7 @@ class _SelectLowering:
     async def rows(self, *, filters: List[Any]) -> Lowered:
         measures = [i for i in self.items if i.kind == "measure"]
         limited = _count(self.query.limit) is not None or _count(self.query.offset) is not None
-        windowed = any(i.window for i in self.items)
+        windowed = any(i.window for i in self.items) or self.qualified
         if self.select.distinct and measures:
             raise MeasureTypeError(construct="DISTINCT", clause=_SELECT,
                                    reason=f"DISTINCT over the unevaluated measure {measures[0].name!r}",
@@ -1816,8 +1883,8 @@ class _SelectLowering:
                 grouped = id(item) in keys or (group.all and item.kind == "value")
                 item.kind = "value" if grouped else "aggregate"
         native = self.native(filters=list(self.source.filters), distinct=self.select.distinct)
-        native.filters += [c for clause in (self.select.where, self.select.having) if clause is not None
-                           for c in self.written_filters(clause)]
+        native.filters += [c for clause in (self.select.where, self.select.having, self.select.qualify)
+                           if clause is not None for c in self.written_filters(clause)]
         for item in self.items:
             self.add_entry(native, item)
         native.order = [self.order_item(o, field=self.native_order_key(o.expr)) for o in self.query.order_by]
@@ -1830,7 +1897,7 @@ class _SelectLowering:
             raise MeasureTypeError(construct=carried.name, clause=_SELECT,
                                    reason="a measure carried through a CTE has no native name under native_names",
                                    hint=f"Evaluate it inside the CTE, e.g. AGG({carried.name})")
-        exprs = [*(i.expr for i in self.select.items), self.select.where, self.select.having,
+        exprs = [*(i.expr for i in self.select.items), self.select.where, self.select.having, self.select.qualify,
                  *(self.select.group_by.items if self.select.group_by is not None else ()),
                  *(o.expr for o in self.query.order_by)]
         if any(e is not None and e.subqueries for e in exprs):
@@ -2079,8 +2146,8 @@ class _Joining:
         columns = [Column(name=f, value=DottedRef(parts=(alias, f)), qualifiers=tuple(qualifiers), hidden=hidden,
                           alias=alias) for f in dataset.fields]
         columns += [Column(name=m.name, measure=Measure(name=m.name, definition=DottedRef(
-            parts=(alias, m.name), evaluated=True)), qualifiers=tuple(qualifiers), hidden=hidden, alias=alias)
-            for m in dataset.measures]
+            parts=(alias, m.name), evaluated=True), dataset=dataset), qualifiers=tuple(qualifiers), hidden=hidden,
+            alias=alias) for m in dataset.measures]
         self.columns.extend(columns)
         return _Operand(name=dataset.name, alias=alias, columns=columns)
 
