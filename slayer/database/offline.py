@@ -10,6 +10,7 @@ from slayer.core.models import DatasourceConfig
 from slayer.database.client import ExecutionResult
 from slayer.database.errors import DatabaseUnavailable
 from slayer.sql.dialects import dialect_for_ds_type, tier1_ds_types
+from slayer.sql.dialects.connection import OFFLINE_UNREAD_FIELDS
 from slayer.sql.dialects.base import ExplainStatements, MeasureRelation, MeasureRelationColumn, ServerProfile
 from slayer.sql.dialects.drivers import load_driver
 from slayer.sql.dialects.reflection import (
@@ -106,6 +107,11 @@ class OfflineClient:
 def compile_targets() -> tuple[str, ...]:
     """Every name and alias of the datasource types an offline compile targets: the Tier-1 ones."""
     return tier1_ds_types()
+
+
+def offline_document(document: Mapping[str, Any]) -> dict[str, Any]:
+    """A datasource document's type and SQL settings, without the connection fields an offline compile never reads."""
+    return {k: v for k, v in document.items() if k == "type" or k not in OFFLINE_UNREAD_FIELDS}
 
 
 def offline_datasource(*, name: str, ds_type: str, settings: Mapping[str, Any] | None = None) -> DatasourceConfig:

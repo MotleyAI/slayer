@@ -44,7 +44,7 @@ from slayer.core.recommend import render_recommendation_markdown
 from slayer.core.time_points import host_clock
 from slayer.core.vocabulary import ENTITY_KINDS, respelled_token
 from slayer.core.warnings import DeprecatedInputWarning, SlayerWarning
-from slayer.database.offline import compile_targets, offline_datasource, require_driver
+from slayer.database.offline import compile_targets, offline_datasource, offline_document, require_driver
 from slayer.cube.converter import CubeToSlayerConverter
 from slayer.cube.parser import parse_cube_project
 from slayer.cube.report import CubeConversionIssue, CubeConversionResult, CubeIssueCategory
@@ -2325,6 +2325,17 @@ def _check_compile_forms(args: argparse.Namespace) -> None:
         _fail(f"standard input is read once, but {' and '.join(dict.fromkeys(readers))} each name -")
 
 
+_DOCUMENT_SEPARATOR = re.compile(r"^---[ \t]*(?:#.*)?$", re.MULTILINE)
+
+
+def _holds_a_document(text: str) -> bool:
+    """Whether ``text`` is more than whitespace and comments; one that does not read holds one, its import says why."""
+    try:
+        return parse_document_text(text) is not None
+    except ValueError:
+        return True
+
+
 def _model_documents(paths: Sequence[str]) -> list[str]:
     """The text of each ``--model`` document; ``-`` is standard input, split at its ``---`` separators."""
     out: list[str] = []
@@ -2332,11 +2343,10 @@ def _model_documents(paths: Sequence[str]) -> list[str]:
         if path != "-":
             out.append(_read_document(path))
             continue
-        try:
-            documents = [d for d in yaml.safe_load_all(_statement_text("-")) if d is not None]
-        except yaml.YAMLError as exc:
-            _fail(f"--model - holds no YAML documents: {_one_line(str(exc))}")
-        out += [yaml.safe_dump(d, sort_keys=False, allow_unicode=True) for d in documents]
+        documents = [d for d in _DOCUMENT_SEPARATOR.split(_statement_text("-")) if _holds_a_document(d)]
+        if not documents:
+            _fail("--model - read no document from standard input")
+        out += documents
     return out
 
 
@@ -2364,19 +2374,30 @@ def _datasource_document(path: str) -> dict:
     return data
 
 
-async def _compile_store(args, *, storage: StorageBackend, scratch: str, engine: SlayerQueryEngine) -> None:
+async def _stored_datasource(data: dict, *, storage: YAMLStorage) -> DatasourceConfig:
+    """``data`` stored as the scratch store's datasource document, read back as a YAML store reads its datasources."""
+    os.makedirs(storage.datasources_dir, exist_ok=True)
+    with open(os.path.join(storage.datasources_dir, f"{_COMPILE_DATASOURCE}.yaml"), "w", encoding="utf-8") as fh:
+        yaml.safe_dump({**data, "name": _COMPILE_DATASOURCE}, fh, sort_keys=False, allow_unicode=True)
+    with deprecations_ignored():  # an older document is upgraded on read; there is no store to upgrade
+        read = await storage.get_datasource(_COMPILE_DATASOURCE)
+    if read is None:
+        _fail("--datasource holds no datasource document")
+    return read
+
+
+async def _compile_store(args, *, storage: YAMLStorage, scratch: str, engine: SlayerQueryEngine) -> None:
     """The scratch store filled: the target's datasource, then every ``--model`` document under its own name."""
     if args.dialect is not None:
-        datasource = offline_datasource(name=_COMPILE_DATASOURCE, ds_type=args.dialect)
+        await storage.save_datasource(offline_datasource(name=_COMPILE_DATASOURCE, ds_type=args.dialect))
     else:
         data = _datasource_document(args.datasource)
-        datasource = (DatasourceConfig.model_validate({**data, "name": _COMPILE_DATASOURCE}) if args.connect
-                      else offline_datasource(name=_COMPILE_DATASOURCE, ds_type=data["type"], settings=data))
-    await storage.save_datasource(datasource)
-    if args.connect:
-        stored = await storage.get_datasource(_COMPILE_DATASOURCE)
-        assert stored is not None
-        require_driver(stored)
+        read = await _stored_datasource(data if args.connect else offline_document(data), storage=storage)
+        if args.connect:
+            require_driver(read)
+        else:
+            await storage.save_datasource(offline_datasource(
+                name=_COMPILE_DATASOURCE, ds_type=data["type"], settings=read.model_dump(exclude_none=True)))
     documents = _model_documents(args.model)
     names = [_declared_name(text) for text in documents]
     clashes = sorted({n for n in names if n is not None and names.count(n) > 1})

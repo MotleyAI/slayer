@@ -385,3 +385,32 @@ def test_compile_is_reported_as_a_dry_run(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr("slayer.cli.usage_reporting.mark_dry_run", lambda: marked.append(True))
     sql_of(_scott("--dialect", "duckdb", "--sql", COUNT))
     assert marked == [True]
+
+
+# --------------------------------------------------------------------------- #
+# Documents read as their stores read them
+# --------------------------------------------------------------------------- #
+def test_a_piped_document_is_read_as_a_document_file_is(tmp_path: Path) -> None:
+    """A duplicate key is refused whether the document is a file or piped to ``--model -``."""
+    doubled = SHOP_MODEL.replace("name: shop\n", "name: shop\nname: shop_again\n", 1)
+    as_file = compile_cli("--model", str(write_model(tmp_path, doubled)), "--dialect", "duckdb",
+                          "--json", json.dumps(SHOP_TYPED_ONLY))
+    piped = compile_cli("--model", "-", "--dialect", "duckdb", "--json", json.dumps(SHOP_TYPED_ONLY), stdin=doubled)
+    assert as_file.returncode == 1, as_file.stderr
+    assert piped.returncode == 1, piped.stderr
+    assert piped.stdout == ""
+
+
+def test_an_empty_model_stream_is_refused() -> None:
+    line = one_error_line(compile_cli("--model", "-", "--dialect", "duckdb", "--sql", COUNT, stdin="# nothing\n---\n"))
+    assert line.startswith("Error: ")
+    assert "--model -" in line
+
+
+def test_a_datasource_document_is_upgraded_as_a_store_upgrades_it(tmp_path: Path) -> None:
+    """A version-2 document's granularity named like a library one is renamed on read, as a stored one is."""
+    doc = write_datasource(tmp_path, {"type": "postgres", "version": 2, "granularities": [
+        {"name": "quarter", "base": "month", "multiple": 3, "origin": "2020-04-01"}]}, form="yaml")
+    query = json.dumps({"population": "orders", "dimensions": ["date_trunc('quarter_granularity', orders.placed_at)"],
+                        "metrics": ["orders.order_count"]})
+    sql_of(compile_cli("--model", str(write_model(tmp_path, SHOP_MODEL)), "--datasource", str(doc), "--json", query))
