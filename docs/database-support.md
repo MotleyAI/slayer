@@ -384,7 +384,8 @@ Snowflake](configuration/datasources.md#snowflake) for connection setup.
   bare lowercase identifiers, which therefore resolve correctly against
   uppercase storage. **Mixed-case** names like `"Revenue"` get double-quoted
   by sqlglot and become case-sensitive — they must match the stored case
-  exactly.
+  exactly. A table or schema name holding `$` (`ORDERS$HIST`) is stored unquoted in lower case
+  (`sales.orders$hist`), as Snowflake and Oracle fold it.
 - **Declarative FK constraints are surfaced.** Unlike ClickHouse / BigQuery,
   Snowflake exposes its (non-enforced) FK metadata via the Inspector. Auto-
   ingestion discovers relationships like Postgres / MySQL / SQLite.

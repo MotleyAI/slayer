@@ -24,7 +24,7 @@ from slayer.core.json_path import JsonPath
 from slayer.core.regex_pattern import RegexPattern, RegexReplacement
 from slayer.sql import connection_policy
 from slayer.sql.schema_spelling import read_schema_spelling
-from slayer.sql.dialects.schema_names import persisted_schema_location
+from slayer.sql.dialects.schema_names import needs_quotes, persisted_schema_location
 from slayer.sql.dialects.base import (
     ArrayAggOrder, LIST_VALUE, fresh_name, PORTABLE_LIBRARY, IdentifierFolding, NativeFn, TransactionMode, ListRelation, SqlDialect, TextFn, anon, as_text,
     case, either,
@@ -158,16 +158,15 @@ def _validate_unquoted_identifier(*, field: str, value: str) -> str:
     return value
 
 
-def _use_identifier(name: str) -> exp.Identifier:
-    """A live name for ``USE``: a plain one unquoted (Snowflake folds it), a ``quoted_name`` or any other exactly."""
-    exact = getattr(name, "quote", None) is True or not _SAFE_SNOWFLAKE_IDENT.match(name)
-    return exp.Identifier(this=str(name), quoted=exact)
+def _use_identifier(name: str, *, dialect: SqlDialect) -> exp.Identifier:
+    """A live name for ``USE``, quoted only where it needs quotes to read back as itself."""
+    return exp.Identifier(this=str(name), quoted=needs_quotes(name, dialect=dialect))
 
 
-def _schema_target(location: SchemaLocation) -> exp.Table:
+def _schema_target(location: SchemaLocation, *, dialect: SqlDialect) -> exp.Table:
     """``USE SCHEMA``'s target for the persisted ``schema_name``'s location."""
-    return exp.Table(this=_use_identifier(location.name),
-                     db=_use_identifier(location.catalog) if location.catalog else None)
+    return exp.Table(this=_use_identifier(location.name, dialect=dialect),
+                     db=_use_identifier(location.catalog, dialect=dialect) if location.catalog else None)
 
 
 def _plain_schema(spelling: str | None) -> str | None:
@@ -240,6 +239,7 @@ class SnowflakeDialect(SqlDialect):
     array_cast_types: ClassVar[bool] = True
     ilike_native: ClassVar[bool] = True
     identifier_folding: ClassVar[IdentifierFolding] = "upper"
+    unquoted_name: ClassVar[_re.Pattern[str] | None] = _SAFE_SNOWFLAKE_IDENT
     # INFORMATION_SCHEMA has no KEY_COLUMN_USAGE.
     primary_key_inspector_only: bool = True
     ds_type_aliases: frozenset[str] = frozenset({"snowflake"})
@@ -672,7 +672,7 @@ class SnowflakeDialect(SqlDialect):
             ]
             location = persisted_schema_location(datasource.schema_name, dialect=self, catalog=datasource.database)
             if location is not None:
-                uses.append(("SCHEMA", _schema_target(location)))
+                uses.append(("SCHEMA", _schema_target(location, dialect=self)))
             for kind, target in uses:
                 cur.execute(exp.Use(kind=exp.Var(this=kind), this=target).sql(dialect="snowflake"))
         finally:
