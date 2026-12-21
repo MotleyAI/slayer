@@ -48,8 +48,10 @@ population fails with a raw `ValidationError` (`slayer/lang/printer.py`, `_query
 10. **Nested aggregates under `ossie`** are refused as extensions (`OssieL2RefusalError`), not as "not supported
     yet". (default)
 11. **An explicit `partition_by=` inside a `PER` keeps its absolute grain.** (default)
-12. **`WITH FILL` without `FROM`**: a spine bucket fills from the spine, a field reference from its own values, any
-    other key is refused; MetricFlow's rule mapped onto DEV-2722. (default)
+12. **`WITH FILL` without `FROM`**: a spine bucket (`date_trunc(u, time_spine.timestamp)`) is the native spine member,
+    filled within the statement's bounds on `time_spine.timestamp`; a field reference, or a time bucket of one, fills
+    from that field's own values; any other key is refused. (user: the spine bucket read literally, not a dataset
+    field's bucket translated onto the spine)
 13. **`QUALIFY` follows SQL's clause order**; it reads names as `HAVING` does (a column before a select alias, no
     ordinals); an implicit alias or relation alias `qualify` must be quoted. (default; codex for the name rules)
 14. **An element column with no column alias is named by the operand alias** (Postgres). (default)

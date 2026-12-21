@@ -46,8 +46,9 @@ A `PER` key written `<key> WITH FILL [FROM ( <query> )]` SHALL give the inner ag
 the key in the fill set, combined with each value of the other `PER` keys and the enclosing grain, a cell with no rows
 taking the aggregate's empty value; a fill SHALL change the `PER`'s values and never the statement's rows. The fill
 set SHALL be the distinct non-NULL values of the one column `<query>` returns, after its own `WHERE`, `ORDER BY` and
-row limit; without `FROM`, a time-spine bucket SHALL fill from the spine within the statement's spine bounds, and a
-field reference from that field's own values. Refused with a typed error before any database is read: `WITH FILL`
+row limit; without `FROM`, a time-spine bucket (`date_trunc('<unit>', time_spine.timestamp)`) SHALL fill from the
+spine within the statement's bounds on `time_spine.timestamp`, and a field reference, or a time bucket of one, from that
+field's own values. Refused with a typed error before any database is read: `WITH FILL`
 without `FROM` on any other key, a `<query>` returning more than one column (`SubqueryShapeError`), and a correlated
 `<query>`. A `<query>` returning no rows SHALL fill nothing. Under `ossie`, `WITH FILL` SHALL be refused as an
 extension.
