@@ -1,9 +1,10 @@
 """Verification script for the Redshift example.
 
-Run after seeding, ingesting and starting the server:
+Run after seeding, ingesting and starting the server (``RS_SCHEMA``: the schema the seeder wrote to, the first of the
+user's ``search_path``, which is ``public`` unless a schema named after the user exists):
     python examples/seed.py "redshift+redshift_connector://$RS_USER:$RS_PASSWORD@$RS_HOST:5439/$RS_DATABASE"
     slayer datasources create 'redshift://${RS_USER}:${RS_PASSWORD}@${RS_HOST}:5439/${RS_DATABASE}' --name demo \
-        --schema public --ingest
+        --schema "$RS_SCHEMA" --ingest
     slayer serve &
     python examples/redshift/verify.py
 """
