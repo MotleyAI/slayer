@@ -91,9 +91,13 @@ def test_a_plain_non_ascii_name_is_sent_unquoted(name: str) -> None:
     assert _schema_set_on_checkout(_ds(schema_name=name)) == name
 
 
-@pytest.mark.parametrize("name", ["Sales Data", "1st", "sales; DROP USER x", "sales.data"])
-def test_any_other_name_is_sent_as_one_quoted_identifier(name: str) -> None:
-    assert _schema_set_on_checkout(_ds(schema_name=name)) == f'"{name}"'
+@pytest.mark.parametrize(("name", "sent"), [
+    ("Sales Data", '"Sales Data"'), ("1st", '"1ST"'), ("sales; DROP USER x", '"sales; DROP USER x"'),
+    ("sales.data", '"sales.data"'),
+])
+def test_any_other_name_is_sent_as_one_quoted_identifier(name: str, sent: str) -> None:
+    """An unquoted name without an upper-case letter is sent as Oracle folds it."""
+    assert _schema_set_on_checkout(_ds(schema_name=name)) == sent
 
 
 def test_a_quoted_lower_case_name_is_sent_quoted() -> None:

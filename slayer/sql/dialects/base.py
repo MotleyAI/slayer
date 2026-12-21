@@ -1172,6 +1172,8 @@ class SqlDialect(BaseModel):
 
     # Whether quoting an identifier changes which object it names, and how an unquoted one is folded.
     identifier_folding: ClassVar[IdentifierFolding] = "none"
+    #: A name the database reads unquoted (reserved words aside): a letter or ``_``, then letters, digits or ``_``.
+    plain_identifier: ClassVar[re.Pattern[str]] = re.compile(r"[^\W\d]\w*")
 
     # How the database compares names, where no server or session setting decides it.
     name_equality: ClassVar[NameEquality] = NameEquality()
