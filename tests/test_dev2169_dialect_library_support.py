@@ -53,17 +53,16 @@ EXPECTED: dict[str, frozenset[str]] = {
     "mysql": LIBRARY - {"regexp_count"},
     "mariadb": LIBRARY - {"regexp_count"},
     **{d: TIER2_SET for d in TIER2},
-    "spark": LIBRARY,
     "databricks": LIBRARY - {"current_time"},
 }
 #: Types that generate another type's SQL: they stay only in the coverage checks.
 SHARED_SQL = ("athena", "motherduck")
-DS_TYPES = (*TIER1_DIALECTS, *TIER2, *SPARK_FAMILY, *(t for t in PRESTO if t not in TIER1_DIALECTS), "motherduck")
+DS_TYPES = (*TIER1_DIALECTS, *TIER2, *(t for t in (*SPARK_FAMILY, *PRESTO) if t not in TIER1_DIALECTS), "motherduck")
 NO_LIST = ("sqlite", "mysql", "mariadb", "tsql", "oracle", *TIER2)
 NATIVE_LIST = ("postgres", "duckdb", "clickhouse", "trino", "snowflake", "bigquery", *PRESTO, *SPARK_FAMILY)
 ENGINE_TYPES = tuple(t for t in DS_TYPES if t not in SHARED_SQL)
-#: Every coercion position runs here; the other Tier-2 dialects run one.
-ALL_POSITIONS = (*TIER1_DIALECTS, "spark")
+#: Every coercion position runs here; the Tier-2 dialects run one.
+ALL_POSITIONS = TIER1_DIALECTS
 #: Every list refusal runs here; the Tier-2 dialects run one construct.
 ALL_LIST_REFUSALS = TIER1_DIALECTS
 

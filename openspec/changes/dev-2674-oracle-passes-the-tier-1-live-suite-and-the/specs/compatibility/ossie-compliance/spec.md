@@ -13,7 +13,7 @@ The gate SHALL consist of these suites, read from the corpus root:
 
 A case script's data and model SHALL be the ones the script itself names: `connect("<name>")` reads the fixture SQL `<name>/<name>.sql` beside the scripts, and each `modelFile(…)` the model document it names. The gate SHALL keep no list of fixtures of its own: every fixture a script of the corpus root connects to SHALL be seeded and every model a script names SHALL be stored, and a fixture or model a script names that is missing or cannot be loaded SHALL fail the gate naming the script.
 
-The Tier-1 databases SHALL be SQLite, DuckDB, Postgres, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto, Snowflake, BigQuery, MotherDuck and Oracle; every requirement that names the Tier-1 databases or dialects SHALL mean this set, and a dialect shared by two of them (DuckDB's, by DuckDB and MotherDuck) SHALL count once wherever the gate compiles in every Tier-1 dialect. Oracle SHALL run every executed suite on each of its releases 18c, 21c and 23ai against one declared state per cell, and a release whose result differs from that state SHALL fail the gate. Every executed suite SHALL seed each database from one canonical form of its fixture: upstream's fixture SQL of every fixture a case script connects to, the Appendix A fixture, the exact-aggregates fixture and the Layer 1 seed SHALL load into every Tier-1 database with the same rows, and a database that cannot be seeded SHALL fail the gate rather than skip. The exact-aggregates fixture SHALL keep every digit of its values on every database; on SQLite, which has no decimal type, its column SHALL hold them as decimal text. EXPERIMENTAL constructs SHALL NOT be part of the gate.
+The Tier-1 databases SHALL be SQLite, DuckDB, Postgres, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto, Snowflake, BigQuery, MotherDuck, Oracle and Spark; every requirement that names the Tier-1 databases or dialects SHALL mean this set, and a dialect shared by two of them (DuckDB's, by DuckDB and MotherDuck) SHALL count once wherever the gate compiles in every Tier-1 dialect. Oracle SHALL run every executed suite on each of its releases 18c, 21c and 23ai against one declared state per cell, and a release whose result differs from that state SHALL fail the gate. Every executed suite SHALL seed each database from one canonical form of its fixture: upstream's fixture SQL of every fixture a case script connects to, the Appendix A fixture, the exact-aggregates fixture and the Layer 1 seed SHALL load into every Tier-1 database with the same rows, and a database that cannot be seeded SHALL fail the gate rather than skip. The exact-aggregates fixture SHALL keep every digit of its values on every database; on SQLite, which has no decimal type, its column SHALL hold them as decimal text. EXPERIMENTAL constructs SHALL NOT be part of the gate.
 
 #### Scenario: A wide-table case runs on a server database
 - **WHEN** the gate runs on MySQL
@@ -75,6 +75,10 @@ The Tier-1 databases SHALL be SQLite, DuckDB, Postgres, MySQL, MariaDB, ClickHou
 - **WHEN** the gate compiles every corpus document's metrics in every Tier-1 dialect
 - **THEN** it compiles each in DuckDB's dialect once, not once for DuckDB and again for MotherDuck
 
+#### Scenario: The gate runs on Spark
+- **WHEN** the gate runs on Spark, on the Thrift server of Spark 3.5 and of the newest Spark 4
+- **THEN** on each version every fixture seeds, and every Layer 1 row, wide-table case, query case, generated query, Appendix A example and the exact-aggregates case passes
+
 #### Scenario: Oracle runs on every release
 - **WHEN** the gate runs on Oracle
 - **THEN** every executed suite runs on Oracle 18c, 21c and 23ai against Oracle's one declared state per cell, and a release whose result differs from that state, or that cannot be started or seeded, fails the gate
@@ -103,7 +107,7 @@ The compliance page SHALL claim Ossie Layer 3 under `conformance="ossie"` on a d
 
 #### Scenario: The Layer 3 claim names every database
 - **WHEN** the page check reads the Layer 3 row
-- **THEN** it names exactly the Tier-1 databases on which every wide-table cell passes, all thirteen, MotherDuck and Oracle included, when no wide-table cell is a gap
+- **THEN** it names exactly the Tier-1 databases on which every wide-table cell passes, all fourteen, MotherDuck, Oracle and Spark included, when no wide-table cell is a gap
 
 #### Scenario: Layer 3 is not claimed while a case is planned
 - **WHEN** a wide-table case is declared gap on a database
@@ -127,7 +131,7 @@ The compliance page SHALL claim Ossie Layer 3 under `conformance="ossie"` on a d
 
 #### Scenario: The Layer 2 claim names every database
 - **WHEN** the page check reads the Layer 2 row
-- **THEN** it names exactly the Tier-1 databases on which every Layer 2 cell passes, all thirteen, MotherDuck and Oracle included, when no Layer 2 cell is a gap, and the Layer 2 section states that expressions inside a query are subject to the listed Layer 1 gaps
+- **THEN** it names exactly the Tier-1 databases on which every Layer 2 cell passes, all fourteen, MotherDuck, Oracle and Spark included, when no Layer 2 cell is a gap, and the Layer 2 section states that expressions inside a query are subject to the listed Layer 1 gaps
 
 #### Scenario: An exact-aggregates gap withdraws the Layer 2 claim
 - **WHEN** the exact-aggregates case is declared gap on a database
@@ -136,6 +140,10 @@ The compliance page SHALL claim Ossie Layer 3 under `conformance="ossie"` on a d
 #### Scenario: The page has a MotherDuck column
 - **WHEN** the page check reads the Layer 1 and Layer 2 counts
 - **THEN** MotherDuck has its own counts, equal to its declarations
+
+#### Scenario: The page has a Spark column
+- **WHEN** the page check reads the Layer 1 and Layer 2 count tables
+- **THEN** Spark has its own counts, equal to its declarations
 
 #### Scenario: The page names Oracle's releases
 - **WHEN** the page check reads the page

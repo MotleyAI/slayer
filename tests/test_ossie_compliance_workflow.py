@@ -14,7 +14,8 @@ from typing import Any
 
 import yaml
 
-from tests._ossie_gate import CORPUS_ENV, SERVER, corpus_root
+from tests._ossie_gate import CORPUS_ENV, ENGINES_ENV, SERVER, corpus_root
+from tests.integration._spark_container import IMAGE_ENV, IMAGES
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = ROOT / ".github" / "workflows" / "ossie-compliance.yml"
@@ -81,9 +82,39 @@ def test_every_run_requires_the_in_process_job() -> None:
     assert '[[ "$SERVER" == "success" ]]' in script
 
 
+def _gate_step() -> dict[str, Any]:
+    [gate] = [step for step in _workflow()["jobs"]["server"]["steps"] if "pytest" in step.get("run", "")]
+    return gate
+
+
 def test_the_server_matrix_is_every_server_engine() -> None:
     assert list(dict.fromkeys(combo["engine"] for combo in _server_combos())) == list(SERVER)
     assert "motherduck" in SERVER
+    once = [e for e in SERVER if e not in ("oracle", "spark")]
+    assert [combo["engine"] for combo in _server_combos() if combo["engine"] in once] == once
+
+
+def test_spark_runs_one_job_per_version() -> None:
+    """Spec scenario: Spark runs on both versions."""
+    spark = [job for job in _server_combos() if job["engine"] == "spark"]
+    assert len(spark) == len(IMAGES) == 2
+    [key] = {k for job in spark for k in job} - {"engine"}
+    assert [job[key] for job in spark] == list(IMAGES)
+    assert str(_gate_step()["env"][IMAGE_ENV]).replace(" ", "") == "${{matrix.%s}}" % key
+    assert _workflow()["jobs"]["server"]["strategy"]["fail-fast"] is False
+
+
+def test_a_spark_job_fails_rather_than_skips() -> None:
+    """Spec scenario: A Spark version that cannot start fails the run."""
+    assert str(_gate_step()["env"][ENGINES_ENV]).replace(" ", "") == "${{matrix.engine}}"
+    steps = yaml.safe_load(ENGINE_SETUP.read_text(encoding="utf-8"))["runs"]["steps"]
+    checks = [step for step in steps if "spark" in str(step.get("if", "")) and "import" in step.get("run", "")]
+    assert checks, "engine-setup has no import check for spark"
+    script = " ".join(step["run"] for step in checks)
+    assert "testcontainers.core" in script
+    assert "impala.dbapi" in script
+    setup = yaml.safe_load(ENGINE_SETUP.read_text(encoding="utf-8"))
+    assert "spark" in setup["inputs"]["engine"]["description"]
 
 
 def test_the_motherduck_job_gets_its_secret_and_settings() -> None:
@@ -137,7 +168,7 @@ def test_oracle_runs_once_per_release() -> None:
 
 def test_no_other_engine_selects_an_oracle_release() -> None:
     others = [combo for combo in _server_combos() if combo["engine"] != "oracle"]
-    assert sorted(combo["engine"] for combo in others) == sorted(e for e in SERVER if e != "oracle")
+    assert {combo["engine"] for combo in others} == set(SERVER) - {"oracle"}
     assert not [combo for combo in others if ORACLE_RELEASE_ENV in _gate_env(combo)]
 
 

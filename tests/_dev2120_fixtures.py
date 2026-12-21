@@ -974,7 +974,7 @@ async def _refusal_problem(engine: SlayerQueryEngine, case: Case, *, refusal: st
 # List columns: the ``contractors`` table and its list-function cases
 # --------------------------------------------------------------------------- #
 LIST_FUNCTIONS = frozenset({"contains", "contains_any", "contains_all", "length"})
-NATIVE_LIST_DIALECTS = ("postgres", "duckdb", "clickhouse", "trino", "presto", "snowflake", "bigquery")
+NATIVE_LIST_DIALECTS = ("postgres", "duckdb", "clickhouse", "trino", "presto", "snowflake", "bigquery", "spark")
 #: Dialects without native lists → the database name their refusal carries.
 NO_LIST_DATABASES = {"sqlite": "SQLite", "mysql": "MySQL", "mariadb": "MariaDB", "tsql": "SQL Server",
                      "oracle": "Oracle"}
