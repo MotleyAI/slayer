@@ -210,12 +210,20 @@ def check_unnest_operands(relation: JoinedRelation, *, datasets: Mapping[str, Sl
         if step is None:
             found = None if operand in stages else match_name(name=operand, declared=datasets, quoted=False)
             by_alias[alias] = None if found is None else datasets[found]
-            continue
-        head, quoted = step.unnest_path()[0]
-        parent_alias = match_name(name=head, declared=list(by_alias), quoted=quoted)
-        parent = by_alias.get(parent_alias) if parent_alias is not None else None
-        edge = None if parent is None else unnest_hops(step, parent=parent, datasets_by_name=datasets)[-1]
-        by_alias[alias] = datasets.get(edge.to) if edge is not None and edge.lateral is None else None
+        else:
+            by_alias[alias] = _unnest_target(step, by_alias=by_alias, datasets=datasets)
+
+
+def _unnest_target(step: RelationJoin, *, by_alias: Dict[str, Optional[SlayerDataset]],
+                   datasets: Mapping[str, SlayerDataset]) -> Optional[SlayerDataset]:
+    """The dataset an ``unnest`` step's path reaches (``None`` for a list field or an unchecked parent)."""
+    head, quoted = step.unnest_path()[0]
+    parent_alias = match_name(name=head, declared=list(by_alias), quoted=quoted)
+    parent = by_alias.get(parent_alias) if parent_alias is not None else None
+    if parent is None:
+        return None
+    edge = unnest_hops(step, parent=parent, datasets_by_name=datasets)[-1]
+    return datasets.get(edge.to) if edge.lateral is None else None
 
 
 def _ordered(relation: JoinedRelation) -> List[Tuple[str, str, Optional[RelationJoin]]]:
