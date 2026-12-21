@@ -1,33 +1,62 @@
-# SLayer in 10 minutes — lightning-talk notebook
+# SLayer in 10 minutes
 
-This is the slide-deck companion to [`lightning_talk_nb.ipynb`](lightning_talk_nb.ipynb) — a 22-cell notebook that walks through what an AI agent needs to do meaningful data analysis, and how SLayer delivers each one against the bundled Jaffle Shop demo.
+In ten minutes, you see what an AI agent gets from SLayer: a map of your data, trusted metrics, complex queries, and
+business notes it can find again. You run six short steps on the demo, from the terminal.
 
-## The pitch
+The [notebook](https://github.com/MotleyAI/slayer/blob/main/docs/examples/09_lightning_talk/lightning_talk_nb.ipynb) runs the same steps in Python, as a talk.
 
-An agent that writes raw SQL can produce a perfectly valid query for the *wrong* metric — and lose the context behind every choice the next time it's invoked. SLayer takes a different bet: give the agent (a) a typed map of the data, (b) metrics that compose at query time, (c) a memory of business context that persists across sessions.
+## Before you start
 
-## What an agent needs to actually analyse data
+Install SLayer as in the [Quickstart](../../getting-started/index.md), then build the demo:
 
-1. **See** what data is available
-2. **Get** trusted metric definitions
-3. **Ask** for ad-hoc queries — including complex ones
-4. **Know** which metric to choose when
-5. **Have** business context for specific cases
-6. **Find** the relevant bits of all of the above quickly
+```bash
+slayer datasources create demo --ingest
+```
 
-The notebook covers each one in two or three cells.
+It builds the database of a small sandwich shop and lists a dataset for each of its tables.
 
-## The walkthrough
+## 1. See what data there is
 
-| # | What | Notebook cells |
-|---|------|----------------|
-| 1 | **See** — auto-ingestion: point SLayer at a database, get typed datasets with foreign-key relationships. | 4, 6 |
-| 2 | **Get** — the same `order_total` field, three aggregations in one query. The definition lives in the dataset; the rollup is the agent's choice per query. | 8 |
-| 3 | **Ask** — a hero query that mixes month-over-month growth, year-over-year growth (via `time_shift`), a filter on the transform, and a top-N. | 10, 11 |
-| 4 | **Compose** — every query is also a dataset; multistage falls out of that. Inner stage sums revenue by store-month; outer stage averages those monthly sums per store. | 13 |
-| 5+6 | **Have & Find** — save a learning memory ("Brooklyn switched POS in late 2024"), save a known-good query pattern, then retrieve them three ways: question, entity, discovery. | 15–20 |
+```bash
+slayer datasets list
+```
 
-## The hero query
+Your agent gets the same list, with a description of each dataset:
+
+```text
+customers  — Customers of the Jaffle Shop — one row per person.
+items  — Order line items — one row per unit sold on an order.
+orders  — Customer orders — one row per order. Monetary amounts are in dollars. ...
+stores  — Physical Jaffle Shop locations, each in one region.
+...
+```
+
+## 2. Get a metric from its definition
+
+`order_total` is defined once, on `orders`. The query picks how to add it up: here a sum and an average.
+
+```json
+{
+  "population": "orders",
+  "metrics": [
+    {"metric": "sum(orders.order_total)", "alias": "revenue"},
+    {"metric": "avg(orders.order_total)", "alias": "avg_order"}
+  ],
+  "dimensions": ["stores.name"],
+  "order": [{"field": "revenue", "direction": "desc"}]
+}
+```
+
+| stores.name | revenue | avg_order |
+|-------------|---------|-----------|
+| Brooklyn | $1.45M | $10.95 |
+| Philadelphia | $1.30M | $11.04 |
+| Chicago | $149.11K | $11.17 |
+| San Francisco | $121.97K | $11.24 |
+
+## 3. Ask a complex question
+
+Which store-months grew fastest, and how did they compare with the year before? One query answers it.
 
 ```json
 {
@@ -41,43 +70,101 @@ The notebook covers each one in two or three cells.
   "time_dimensions": [{"field": "orders.ordered_at", "granularity": "month"}],
   "filters": ["change_pct(sum(orders.order_total)) > 0"],
   "order": [{"field": "mom_growth", "direction": "desc"}],
-  "limit": 10
+  "limit": 10,
+  "whole_periods_only": true
 }
 ```
 
-One declarative object. SLayer handles the joins, the window function for `change_pct`, the self-join CTE for `time_shift`, the filter-on-transform via a hidden field, the GROUP BY, and the dialect-specific SQL. The agent didn't write a line of it.
+You get the ten fastest-growing store-months. Your months differ, because the demo's dates follow the day you build it.
 
-## Memories + 3-way search
+| stores.name | orders.ordered_at | revenue | mom_growth | yoy_growth |
+|-------------|-------------------|---------|------------|------------|
+| Brooklyn | 2025-07-01 | $39.41K | 13.6 | |
+| San Francisco | 2026-09-01 | $31.42K | 3.78 | |
+| Philadelphia | 2025-01-01 | $21.76K | 1.89 | |
+| ... | | | | |
 
-The notebook saves two memories — one learning (Brooklyn POS) and one query-bearing (top-5 customers by lifetime spend) — and then retrieves them three ways through a single `search` call. Channels:
+Run it with `slayer query --dry-run` to see the SQL SLayer writes for you.
 
-- **BM25** over each memory's stored entity tags (`<datasource>.<dataset>.<field>` triples). Strongest when the agent already has an entity reference.
-- **tantivy** full-text over learning text plus canonical entities. Best for natural-language questions and entity discovery.
-- **embeddings** (dense cosine, via litellm). Optional — degrades gracefully without an API key; runs once added.
+## 4. Build on a query
 
-Ranks are merged via Reciprocal Rank Fusion into a single flat `results: List[SearchHit]`. Each hit carries a `kind` discriminator (`"memory"`, `"datasource"`, `"dataset"`, `"field"`, `"metric"`, `"aggregation"`, `"semantic_model"`); the agent splits the list itself rather than picking a channel.
+A query can read the result of another query. The first stage sums revenue per store and month. The second averages
+those monthly sums per store.
 
-The same call also accepts `kinds`, which keeps only the listed kinds of hit (`kinds=["memory"]`).
+```json
+[
+  {
+    "name": "monthly_store_revenue",
+    "population": "orders",
+    "metrics": ["sum(orders.order_total)"],
+    "dimensions": ["stores.name"],
+    "time_dimensions": [{"field": "orders.ordered_at", "granularity": "month"}]
+  },
+  {
+    "population": "monthly_store_revenue",
+    "metrics": ["avg(monthly_store_revenue.order_total_sum)"],
+    "dimensions": ["monthly_store_revenue.stores__name"],
+    "order": [{"field": "monthly_store_revenue.order_total_sum_avg", "direction": "desc"}]
+  }
+]
+```
 
-## Try it in Claude Code
+| monthly_store_revenue.stores__name | monthly_store_revenue.order_total_sum_avg |
+|------------------------------------|-------------------------------------------|
+| Brooklyn | $76.56K |
+| Philadelphia | $52.16K |
+| Chicago | $29.82K |
+| San Francisco | $24.39K |
 
-One command wires SLayer up as an MCP server with the same Jaffle Shop demo:
+## 5. Save business context
+
+Some facts live in no table. Save one as a memory, linked to the fields it is about:
+
+```bash
+slayer memory save --id brooklyn_pos \
+  --learning "Brooklyn switched to a new POS system in late 2024. Exclude Brooklyn orders before 2025 when comparing stores." \
+  --entities jaffle_shop.orders.order_total,jaffle_shop.stores.name
+```
+
+```text
+Saved memory brooklyn_pos.
+Resolved entities: jaffle_shop.orders.order_total, jaffle_shop.stores.name
+```
+
+## 6. Find it again
+
+Your agent searches before it queries. Ask in plain words:
+
+```bash
+slayer search "What should I know before comparing Brooklyn revenue to other stores?" --max-results 3
+```
+
+The memory comes first, next to the revenue metrics:
+
+```text
+Results (3):
+  M brooklyn_pos (score=0.0164)
+    Brooklyn switched to a new POS system in late 2024. Exclude Brooklyn orders before 2025 when comparing stores.
+  [metric] jaffle_shop.orders.total_revenue (score=0.0161)
+    Gross sales including tax, in dollars, counting refunded and cancelled orders too.
+  [metric] jaffle_shop.orders.net_sales (score=0.0159)
+    Sales before tax, in dollars.
+```
+
+To remove the memory again, run `slayer memory forget brooklyn_pos`.
+
+## Try it in your agent
 
 ```bash
 claude mcp add slayer -- uvx --from motley-slayer slayer mcp --demo
 ```
 
-Then ask Claude in any project: *"What stores are in jaffle_shop and which one has the highest revenue?"* — it will call the same tools used in the notebook.
+Then ask Claude: *"What stores are in jaffle_shop and which one has the highest revenue?"* It calls the same tools you
+used above.
 
-## What's here
+## Next
 
-**Here today:** MIT-licensed. Interfaces: MCP, CLI, REST, Python, Flight SQL. Auto-ingestion. Postgres, MySQL, Snowflake, BigQuery, DuckDB, ClickHouse, SQLite. Multistage queries, named metrics, custom aggregations, memories with embedding search, filterable by kind of hit.
-
-## Links
-
-- [Notebook](lightning_talk_nb.ipynb) (runnable)
-- [Datasets concept](../../concepts/datasets.md)
-- [Queries concept](../../concepts/queries.md)
-- [Memories concept](../../concepts/memories.md)
-- [Search concept](../../concepts/search.md)
-- [GitHub](https://github.com/MotleyAI/slayer)
+- [Datasets](../../concepts/datasets.md): fields, metrics and relationships.
+- [Queries](../../concepts/queries.md) and [Saved and multistage queries](../../concepts/saved-and-multistage-queries.md).
+- [Memories](../../concepts/memories.md) and [Search](../../concepts/search.md).
+- [Expressions](../../concepts/expressions.md): `change_pct`, `time_shift` and the other transforms.
