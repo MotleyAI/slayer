@@ -3,14 +3,15 @@ the enclosing grain less its keys."""
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from tests._slayer_sql_fixtures import (
-    BASE_ERROR, COLUMN_ERROR, MODULE_LOOP, SUBQUERY_ERROR, SYNTAX_ERROR, assert_rows, error, refused, result_rows, run,
-    scott_fixtures,
+    BASE_ERROR, COLUMN_ERROR, MODULE_LOOP, SUBQUERY_ERROR, SYNTAX_ERROR, Backend, assert_rows, error, refused,
+    result_rows, run, scott_engine, scott_fixtures,
 )
 
 backend, scott = scott_fixtures()
@@ -124,13 +125,25 @@ async def test_a_fill_adds_no_statement_row(scott: SlayerQueryEngine) -> None:
                                   ("SALESMAN", 1.0)]
 
 
-@MODULE_LOOP
-async def test_a_spine_bucket_fills_from_the_spine(scott: SlayerQueryEngine) -> None:
-    """Hires in 1980, 1981, 1982 and 1987: eight years in the bounds, fourteen hires."""
-    response = await run(scott, "SELECT AVG(COALESCE(AGG(emp_count), 0) PER (date_trunc('year', hiredate) WITH FILL)) "
-                                "AS a FROM scott_model.emp WHERE hiredate >= DATE '1980-01-01' "
-                                "AND hiredate < DATE '1988-01-01'")
+async def test_a_spine_bucket_fills_from_the_spine(backend: Backend, tmp_path: Path) -> None:
+    """Hires in 1980, 1981, 1982 and 1987: eight years in the spine's bounds, fourteen hires."""
+    async with scott_engine(backend, tmp_path) as engine:
+        emp = await engine.storage.get_dataset("emp")
+        assert emp is not None
+        await engine.storage.save_dataset(emp.model_copy(update={"default_time_dimension": "hiredate"}))
+        response = await run(engine, "SELECT AVG(COALESCE(AGG(emp_count), 0) PER (date_trunc('year', "
+                                     "time_spine.timestamp) WITH FILL)) AS a FROM scott_model.emp "
+                                     "WHERE time_spine.timestamp >= DATE '1980-01-01' "
+                                     "AND time_spine.timestamp < DATE '1988-01-01'")
     assert _rounded(response) == [(1.75,)]
+
+
+@MODULE_LOOP
+async def test_a_fields_bucket_fills_from_its_own_values(scott: SlayerQueryEngine) -> None:
+    """Hires in 1980, 1981, 1982 and 1987 only: no year between them is filled."""
+    response = await run(scott, "SELECT AVG(COALESCE(AGG(emp_count), 0) PER (date_trunc('year', hiredate) WITH FILL)) "
+                                "AS a FROM scott_model.emp")
+    assert _rounded(response) == [(3.5,)]
 
 
 @MODULE_LOOP

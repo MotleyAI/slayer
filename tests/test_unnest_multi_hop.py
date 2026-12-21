@@ -89,7 +89,8 @@ async def test_a_list_after_a_hop(shop: SlayerQueryEngine, backend: str) -> None
 @MODULE_LOOP
 async def test_a_list_in_the_middle_is_refused(shop: SlayerQueryEngine, backend: str) -> None:
     lists_only(backend)
+    query = {"population": _population({"type": "cross", "unnest": "c.tags.orders", "alias": "k"}),
+             "metrics": ["count(*)"]}
     with pytest.raises(Exception) as raised:
-        await shop.execute({"population": _population({"type": "cross", "unnest": "c.tags.orders", "alias": "k"}),
-                            "metrics": ["count(*)"]})
+        await shop.execute(query)
     assert "c.tags.orders" in str(raised.value)

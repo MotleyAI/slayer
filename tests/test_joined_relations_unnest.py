@@ -83,10 +83,11 @@ def test_the_schema_advertises_the_unnest_operand() -> None:
 ], ids=["reaches nothing", "no list", "a column on a dataset path"])
 async def test_a_bad_unnest_path_fails_before_any_database_is_read(shop: SlayerQueryEngine, step: dict[str, Any],
                                                                   named: str) -> None:
+    query = {"population": joined("customers", "c", step), "metrics": ["count(*)"]}
     with pytest.MonkeyPatch.context() as patch:
         seal_database(patch)
         with pytest.raises(SlayerError) as raised:
-            await shop.execute({"population": joined("customers", "c", step), "metrics": ["count(*)"]})
+            await shop.execute(query)
     assert named in str(raised.value)
 
 
@@ -170,8 +171,9 @@ async def test_a_bad_saved_unnest_operand_is_refused_at_save(backend: Backend, t
                                                              named: str) -> None:
     stage = SlayerQuery.model_validate({"name": "bad", "population": joined("customers", "c", step),
                                         "metrics": ["count(*)"]})
+    bad = SlayerDataset(name="bad", data_source=SHOP_DS, source_queries=[stage])
     async with unnest_engine(backend, tmp_path) as engine:
         with pytest.raises(SlayerError) as raised:
-            await engine.storage.save_dataset(SlayerDataset(name="bad", data_source=SHOP_DS, source_queries=[stage]))
+            await engine.storage.save_dataset(bad)
         assert named in str(raised.value)
         assert await engine.storage.get_dataset("bad", data_source=SHOP_DS) is None
