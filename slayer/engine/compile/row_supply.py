@@ -17,6 +17,7 @@ from slayer.core.keys import (
     FieldSqlKey,
     Grain,
     StarKey,
+    TimeTruncKey,
     TransformKey,
     ValueKey,
     WindowKey,
@@ -61,6 +62,8 @@ class CellsSpec(BaseModel):
     anchor: Tuple[str, ...] = ()
     #: The anchor's linkages, each listed in ``anchor`` by its reader.
     linkages: Tuple[LinkageAnchor, ...] = ()
+    #: The spine buckets among ``keys``.
+    buckets: Tuple[ValueKey, ...] = ()
 
 
 class SupplyBranch(BaseModel):
@@ -94,6 +97,10 @@ class SupplyTyping(BaseModel):
     @property
     def datasets(self) -> Dict[str, SlayerDataset]:
         return {**self.bundle.datasets_by_name, self.host.name: self.host}
+
+    def with_buckets(self, extra: Sequence[ValueKey]) -> "SupplyTyping":
+        """This typing with ``extra`` spine buckets too."""
+        return self.model_copy(update={"buckets": (*self.buckets, *(b for b in extra if b not in self.buckets))})
 
     def grain(self, c: ValueKey) -> Grain:
         return constituent_grain(c=c, projected_dim_keys=self.projected_dim_keys,
@@ -258,23 +265,28 @@ class _Rule(BaseModel):
             return []
         witnesses = (witness(c, shifts=shifts),) if buckets else ()
         return [SupplyBranch(cells=CellsSpec(home=home.name, keys=(*read, *buckets), path=path,
-                                             witnesses=witnesses))]
+                                             witnesses=witnesses, buckets=tuple(buckets)))]
 
     def _operand(self, c: ValueKey, *, keys: Sequence[ValueKey], shifts: Tuple[TransformKey, ...],
                  full: bool) -> List[SupplyBranch]:
-        """A transform's or re-aggregation's cells on ``keys``: its operand's rows at its union grain, read on them."""
+        """A transform's or re-aggregation's cells on ``keys``: its operand's rows at its union grain, read on them; a
+        filled spine bucket of a re-aggregation's operand keeps its in-frame cells (semantics Axiom 15)."""
         buckets = self.typing.buckets
         inner = inner_constituents(c)
         grain = Grain.EMPTY
         for i in inner:
             grain = grain | self.typing.grain(i)
-        inner_keys = [*keys, *(k for k in _ordered(grain) if k not in keys and k not in buckets)]
-        inner_keys = [*inner_keys, *(b for b in buckets if b not in inner_keys)]
-        if not full and all(k in buckets for k in inner_keys):
+        filled = filled_spine_buckets(grain, outer=self.typing.grain(c), typing=self.typing) \
+            if isinstance(c, AggregateKey) else ()
+        rule = self if not filled else self.model_copy(update={"typing": self.typing.with_buckets(filled)})
+        inner_buckets = rule.typing.buckets
+        inner_keys = [*keys, *(k for k in _ordered(grain) if k not in keys and k not in inner_buckets)]
+        inner_keys = [*inner_keys, *(b for b in inner_buckets if b not in inner_keys)]
+        if not full and all(k in inner_buckets for k in inner_keys):
             return []
         shifted = (*shifts, c) if isinstance(c, TransformKey) and c.op == "time_shift" else shifts
         return [_read_on(b, keys=keys, buckets=buckets)
-                for b in self.term(inner, grain=grain, keys=inner_keys, shifts=shifted)]
+                for b in rule.term(inner, grain=grain, keys=inner_keys, shifts=shifted)]
 
     def _anchor_branches(self, found: StageAnchor, *, keys: Sequence[ValueKey],
                          restrictions: List[Tuple[SupplyBranch, ...]]) -> List[SupplyBranch]:
@@ -292,14 +304,14 @@ class _Rule(BaseModel):
         star = {d: AggregateKey(source=StarKey(path=()), agg="count") for d in anchor}
         if len(anchor) == 1:
             in_frame = CellsSpec(home=anchor[0], keys=(*tuple_keys, *buckets), anchor=anchor, linkages=linkages,
-                                 witnesses=(star[anchor[0]],) if framing else ())
+                                 witnesses=(star[anchor[0]],) if framing else (), buckets=tuple(buckets))
             if all(r is None for r in choices):
                 return [SupplyBranch(cells=in_frame)]
             framed: Tuple[SupplyBranch, ...] = (SupplyBranch(cells=in_frame),) if framing else ()
         else:
             framed = tuple(SupplyBranch(cells=CellsSpec(
                 home=d, keys=(*(k for k in tuple_keys if self._anchored_at(k, d)), *buckets), witnesses=(star[d],),
-                anchor=(d,)))
+                anchor=(d,), buckets=tuple(buckets)))
                 for d in framing)
         return [SupplyBranch(cells=whole, restrict=(*framed, *(() if r is None else (r,)))) for r in choices]
 
@@ -316,7 +328,9 @@ def _read_on(branch: SupplyBranch, *, keys: Sequence[ValueKey], buckets: Sequenc
     """``branch`` supplying ``keys``: an unrestricted one's cells projected onto them, else its other keys agreement
     keys projected away after its restrictions."""
     kept = set(keys) | set(buckets)
-    if not branch.restrict:
+    # A cells' own spine bucket keeps its witness per bucket: projected away after, never before.
+    framed = tuple(k for k in branch.cells.buckets if k not in kept)
+    if not branch.restrict and not framed:
         return branch.model_copy(update={"cells": branch.cells.model_copy(update={
             "keys": tuple(k for k in branch.cells.keys if k in kept)})})
     extra = tuple(k for k in branch.cells.keys if k not in kept)
@@ -483,8 +497,9 @@ def _unit_plan(metrics: Sequence[ValueKey], *, typing: SupplyTyping, anchor: Sta
 
 
 def _own_cells(branches: Sequence[SupplyBranch]) -> bool:
-    """The rows are one home's own cells: one unrestricted branch, no anchor's."""
-    return len(branches) == 1 and not branches[0].restrict and not branches[0].cells.anchor
+    """The rows are one home's own cells: one unrestricted branch, no anchor's, none kept by a witness."""
+    return len(branches) == 1 and not branches[0].restrict and not branches[0].cells.anchor and not (
+        branches[0].cells.witnesses)
 
 
 def _supplied_host(branches: Sequence[SupplyBranch], *, anchor_datasets: Tuple[str, ...], anchor: StageAnchor) -> str:
@@ -545,6 +560,15 @@ def planned_supply(branches: Sequence[SupplyBranch], *, plan_cells: PlanCells,
                                 extra=[name(k) for k in b.extra])
 
     return PlannedRowSupply(branches=[branch(b) for b in branches])
+
+
+def filled_spine_buckets(grain: Grain, *, outer: Grain, typing: SupplyTyping) -> Tuple[ValueKey, ...]:
+    """The spine buckets of an operand ``grain`` finer than its consumer's ``outer`` grain: each filled with every
+    in-frame bucket (semantics Axiom 15)."""
+    if spine_field(typing.host, bundle=typing.bundle) is None:
+        return ()
+    return spine_buckets([g for g in _ordered(grain) if isinstance(g, TimeTruncKey) and g not in outer],
+                         host=typing.host, datasets_by_name=typing.datasets)
 
 
 def spine_buckets(keys: Sequence[ValueKey], *, host: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],

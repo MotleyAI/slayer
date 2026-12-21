@@ -82,6 +82,7 @@ from slayer.sql.zoned_reads import (
     source_zone, zone_setting,
 )
 from slayer.ir.planned import (
+    PlannedFill,
     plan_value_keys,
     JoinedOperand,
     JoinedTree,
@@ -285,6 +286,15 @@ class AggRenderSpec(BaseModel):
     order: Tuple[ArrayAggOrder, ...] = ()
     mask: Optional[Expression] = None
     argument: Optional[str] = None
+
+
+def _derived_fill(fill: PlannedFill, *, fills: Sequence[PlannedFill], slot_of: Callable[[str], ValueSlot]) -> bool:
+    """``fill``'s member is a coarser bucket of another filled member's column: derived from it, never crossed."""
+    member = slot_of(fill.column).key
+    return isinstance(member, TimeTruncKey) and any(
+        isinstance(other, TimeTruncKey) and other != member and other.source == member.source
+        and nests_into(other.granularity, member.granularity)
+        for other in (slot_of(f.column).key for f in fills if f is not fill))
 
 
 def _is_spine_bucket(key: Any, *, spine: SpineFactor) -> bool:
@@ -4717,6 +4727,12 @@ class SQLGenerator:
         if spine_sids:
             union = self._spine_crossed(union=union, tuple_names=[key_names[sid] for sid in tuple_sids],
                                         buckets=[(key_names[sid], slots_by_id[sid].key) for sid in spine_sids])
+        if planned_query.row_supply.fills:
+            union = self._fill_crossed(
+                union=union, columns=[key_names[sid] for sid in (*tuple_sids, *spine_sids)],
+                fills=planned_query.row_supply.fills,
+                slot_of=lambda column: slots_by_id[names[column]], key_names=key_names, names=names,
+                bundle=bundle, hoisted=hoisted)
         series_ctes = [e.name for e in self._gen_spine_ctes[series_mark:]]
         host = allocator.allocate("_base_host")
         local = [
@@ -4871,6 +4887,44 @@ class SQLGenerator:
                 exp.Subquery(this=r_body, alias=exp.TableAlias(this=exp.to_identifier(r_alias))))
             select = select.where(exp.Exists(this=exists.where(on) if on is not None else exists))
         return select, columns
+
+    def _fill_crossed(
+        self, *, union: Expression, columns: List[str], fills: Sequence[PlannedFill], slot_of: Callable[[str], ValueSlot],
+        key_names: Dict[str, str], names: Dict[str, str], bundle: ResolvedSourceBundle, hoisted: List[CteEntry],
+    ) -> Expression:
+        """``union`` with each filled member's column crossed with its fill set's values, the other columns' distinct
+        tuples kept, each value cast to its member's type (semantics Axiom 15); ``union``'s own cells kept too."""
+        filled: Dict[str, Expression] = {}
+        sources: List[Expression] = []
+        slots = {key_names[sid]: slot_of(name) for name, sid in names.items() if sid in key_names}
+        for i, fill in enumerate(f for f in fills if not _derived_fill(f, fills=fills, slot_of=slot_of)):
+            ctes, body = self._render_producer_split(producer=fill.cells, bundle=fill.cells.stage_bundle or bundle)
+            hoisted.extend(ctes)
+            alias = f"_fill{i}"
+            column = key_names[names[fill.column]]
+            value = relation_column(body.expressions[0].alias_or_name, relation=alias)
+            slot = slot_of(fill.column)
+            # A bucket member reads its values as its own bucket: one spelling of each instant (typed equality); a
+            # coarser bucket of its column is derived from it, never crossed.
+            if isinstance(slot.key, TimeTruncKey):
+                member = slot.key
+                for c in columns:
+                    other = slots[c].key
+                    if (c != column and c not in filled and isinstance(other, TimeTruncKey)
+                            and other.source == member.source and nests_into(member.granularity, other.granularity)):
+                        filled[c] = _wrap_cast_for_type(dialect=self._dialect, expr=self._build_date_trunc(
+                            col_expr=value, key=other), dt=self._dialect.declared_cast_type(slots[c].type))
+                value = self._build_date_trunc(col_expr=value, key=member)
+            filled[column] = _wrap_cast_for_type(
+                dialect=self._dialect, expr=value, dt=self._dialect.declared_cast_type(slot.type))
+            sources.append(exp.Subquery(this=body, alias=exp.TableAlias(this=exp.to_identifier(alias))))
+        tuples = exp.Subquery(this=union.copy(), alias=exp.TableAlias(this=exp.to_identifier("_tuples")))
+        crossed = exp.Select().select(*(
+            (filled[c] if c in filled else relation_column(c, relation="_tuples")).as_(c, quoted=True)
+            for c in columns)).distinct().from_(tuples)
+        for source in sources:
+            crossed = crossed.join(source, join_type="CROSS")
+        return exp.union(union, crossed, distinct=True)
 
     def _spine_crossed(
         self, *, union: Expression, tuple_names: List[str], buckets: List[Tuple[str, Any]],
@@ -5660,10 +5714,12 @@ class SQLGenerator:
             )
         join_on_parts = [
             _key_equality(
-                self._join_key(field=src_col, dataset=prev_dataset, alias=current_alias, bundle=bundle, context=context,
-                               path=path[:-1]),
-                self._join_key(field=tgt_col, dataset=next_dataset, alias=next_alias, bundle=bundle, context=context,
-                               path=path),
+                self._spine_side(self._join_key(field=src_col, dataset=prev_dataset, alias=current_alias, bundle=bundle,
+                                                context=context, path=path[:-1]), dataset=prev_dataset, field=src_col,
+                                 other=next_dataset),
+                self._spine_side(self._join_key(field=tgt_col, dataset=next_dataset, alias=next_alias, bundle=bundle,
+                                                context=context, path=path), dataset=next_dataset, field=tgt_col,
+                                 other=prev_dataset),
             )
             for src_col, tgt_col in relationship_key_fields(
                 edge=edge, source=prev_dataset, target=next_dataset,
@@ -5679,6 +5735,19 @@ class SQLGenerator:
         # Root-relative join type: LEFT keeps the querying root whole in the traversal
         # direction, INNER is symmetric; RIGHT is never emitted.
         return join_expr, on_expr, edge.join_type.value.upper()
+
+    def _spine_side(self, key: Expression, *, dataset: SlayerDataset, field: DatasetField,
+                    other: SlayerDataset) -> Expression:
+        """A dataset's key on its hop to the spine, as the series bucket containing it (one row per bucket)."""
+        if is_spine(dataset) or not is_spine(other) or not self._gen_spines:
+            return key
+        granularity = self._gen_spines[-1].granularity
+        if granularity == TimeGranularity.DAY and field.datatype is DataType.DATE:
+            return key
+        # Bucketed as the series is: a timestamp.
+        instant = key if field.datatype is DataType.DATETIME else _wrap_cast_for_type(
+            dialect=self._dialect, expr=key, dt=self._dialect.declared_cast_type(DataType.DATETIME))
+        return self._dialect.build_bucket(col_expr=instant, granularity=granularity, operand=DataType.DATETIME)
 
     def _rank_family_window(
         self, *, fn: Expression, metric: Expression, partition_by: Iterable[Expression], descending: bool,
