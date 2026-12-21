@@ -13,7 +13,7 @@ arguments and return the same hits.
 !!! example "What it looks like"
 
     ```json
-    {"question": "revenue per order", "datasource": "jaffle_shop", "max_results": 3}
+    {"question": "revenue per order", "max_results": 3}
     ```
 
     | kind | id | description |
@@ -27,9 +27,13 @@ arguments and return the same hits.
 - **Datasources** and **datasets**, by name and description.
 - **Fields**, by name, description and [sample values](#sample-value-cache).
 - **Metrics** and **custom aggregations** saved on a dataset.
+- **[Semantic models](semantic-models.md)**, by name and description.
 - **Memories**: notes and example queries an agent saved, found by their text and by the names they are linked to.
+- **Help topics**: SLayer's own guides for agents. Search returns them only when asked, with
+  [`kinds`](#search-the-help-topics).
 
-Hidden datasets and hidden fields never appear.
+Search also reads the [`ai_context`](datasets.md#agent-context) you write on a dataset, field or metric. A match on
+one of its synonyms ranks above a plain mention of the word. Hidden datasets and hidden fields never appear.
 
 ## What to search with
 
@@ -56,8 +60,8 @@ Your agent passes the names its query will use, and gets the notes saved on them
 
 | kind | id | description |
 |------|----|-------------|
-| memory | `1` | order_total includes tax. Subtract tax_paid for net revenue. |
 | field | `jaffle_shop.orders.order_total` | Final order amount including tax, in dollars. |
+| memory | `1` | order_total includes tax. Subtract tax_paid for net revenue. |
 
 A memory hit's `matched_entities` lists the names it was found by.
 
@@ -99,16 +103,14 @@ Sample values are searchable. Once `stores.name` has its samples, "Brooklyn" fin
 |------|----|
 | metric | `jaffle_shop.orders.total_revenue` |
 | dataset | `jaffle_shop.orders` |
-| metric | `jaffle_shop.orders.avg_order_value` |
-
-The built-in help is not linked to any name, so it drops out here.
+| metric | `jaffle_shop.stores.store_count` |
 
 ### Get only fields
 
-`cypher_filter` keeps one kind of hit, so `max_results` is spent on that kind only.
+`kinds` keeps only the kinds of hit you list, so `max_results` is spent on those kinds only. See [Kinds](#kinds).
 
 ```json
-{"question": "customer", "cypher_filter": "MATCH (n:DatasetField) RETURN n.id AS id", "max_results": 3}
+{"question": "customer", "kinds": ["field"], "max_results": 3}
 ```
 
 | kind | id |
@@ -116,6 +118,22 @@ The built-in help is not linked to any name, so it drops out here.
 | field | `jaffle_shop.customers.name` |
 | field | `jaffle_shop.orders.customer_id` |
 | field | `jaffle_shop.loyalty_accounts.customer_id` |
+
+### Search the help topics
+
+SLayer ships help topics for agents, such as `help:time`. Search leaves them out unless `kinds` includes `help`.
+
+```json
+{"question": "running total from the start", "kinds": ["help"], "max_results": 2}
+```
+
+| kind | id | description |
+|------|----|-------------|
+| help | `help:time` | Read when a query filters or buckets by time: time-point forms, date_range and look-back, … |
+| help | `help:intro` | Start here: what SLayer is, the judgment calls queries require, and the deep-dive topics. |
+
+To list every topic, your agent calls `inspect` with the entity type `help`. See
+[Help topics](../reference/mcp.md#help-topics).
 
 ### Read a hit in full
 
@@ -140,6 +158,7 @@ The question is the first argument. Each argument has a flag.
 
 ```bash
 slayer search "revenue per order" --max-results 3
+slayer search "customer" --kind field --kind metric
 slayer search --entity jaffle_shop.orders.order_total --entity jaffle_shop.orders.status
 slayer search --query '{"dimensions": ["stores.name"], "metrics": ["sum(orders.order_total)"]}' --format json
 ```
@@ -162,11 +181,15 @@ higher score.
 
 - **By name.** Memories linked to the entities you pass, ranked by the names they share.
 - **By words.** The words of the question, matched against each entry's text. Common word endings do not matter, so
-  "shipped" finds "shipping".
+  "shipped" finds "shipping". Common words such as "the" or "in" match nothing.
 - **By meaning.** Entries that say the same as the question in other words. This one is [optional](#embeddings).
 
-A hit's `score` only puts the hits of one response in order, so do not compare scores between responses. Memories
-and entities are ranked side by side, which is why the list mixes them.
+Memories and entities are ranked in one list, by score. A memory gets no extra place for being a memory. You can
+change that with a [setting](../configuration/search.md#fusion-method).
+
+A memory or help topic with headings is ranked by its best section. The hit names that section in `section`.
+
+A hit's `score` only puts the hits of one response in order, so do not compare scores between responses.
 
 <a id="advanced-search"></a>
 
@@ -185,8 +208,13 @@ Embeddings let a question match by meaning, not just by words. They need the ext
 - After you change the model, run `slayer ingest` again to embed everything with the new one.
 
 Without the extra or the key, search ranks by name and words only. It logs a note on the server.
+[Search configuration](../configuration/search.md) lists the settings.
 
 ### Graph filter
+
+!!! warning "Deprecated"
+    `cypher_filter` works until SLayer 3.0, with a warning. To keep some kinds of hit, use [`kinds`](#kinds). See
+    [Upgrading help topics and search](../upgrading/help-and-search.md).
 
 `cypher_filter` is an openCypher query over a graph of your datasets, fields, metrics and memories. It returns ids, and
 search ranks only those. This query finds the memories linked to `orders`:
@@ -216,7 +244,8 @@ The query must be read-only, a single statement, and return one column named `id
 | `CONTAINS` | A datasource → its datasets. A dataset → its fields, metrics and aggregations. |
 | `RELATIONSHIPS` | A dataset → a dataset it joins to. Has a `cardinality`. |
 
-The kind filter also accepts `Field` for `DatasetField`.
+The kind filter also accepts `Field` for `DatasetField`. The graph has no help topics, so `cypher_filter` never
+returns a help hit.
 
 ## Reference
 
@@ -240,7 +269,8 @@ Every argument is optional.
 | `query` | `--query`, JSON or `@file.json` | A draft query. Its names are searched as entities. |
 | `datasource` | `--datasource` | Keeps only hits from this datasource. An unknown name is an error. |
 | `max_results` | `--max-results` | The most hits to return. Default 10. |
-| `cypher_filter` | `--cypher-filter` | Ranks only the ids this query returns. See [Graph filter](#graph-filter). |
+| `kinds` | `--kind`, repeatable | Keeps only hits of these [kinds](#kinds). Default: every kind but `help`. |
+| `cypher_filter` | `--cypher-filter` | Deprecated: use `kinds`. Ranks only the ids this query returns. See [Graph filter](#graph-filter). |
 | `compact` | `--verbose` sets it to `false` | `true` (default) returns one-line hits. `false` fills `text`. |
 
 The CLI also takes `--storage`, `--format json` or `text`, and `--debug`.
@@ -254,9 +284,23 @@ The CLI also takes `--storage`, `--format json` or `text`, and `--debug`.
 | `<datasource>` | `jaffle_shop` | A datasource, and memories linked to it. |
 | Query-style name | `orders.order_total`, `sum(orders.order_total)` | The same as the full name. |
 | `memory:<id>` | `memory:1` | That memory. |
+| `help:<topic>` | `help:time` | That help topic, when `kinds` includes `help`. Otherwise only the memories linked to it. |
 | `concept:<Concept>` | `concept:Revenue` | Every field and dataset mapped to that [ontology](ontologies.md) concept. |
 
 A name that SLayer cannot find is dropped with a warning. The search runs on the rest.
+
+### Kinds
+
+| Kind | A hit for |
+|------|-----------|
+| `datasource` | A datasource. |
+| `dataset` | A dataset. |
+| `field` | A field of a dataset. |
+| `metric` | A metric saved on a dataset. |
+| `aggregation` | A custom aggregation saved on a dataset. |
+| `semantic_model` | A [semantic model](semantic-models.md). |
+| `memory` | A memory. |
+| `help` | A help topic. Returned only when `kinds` includes it. |
 
 ### Response
 
@@ -270,21 +314,23 @@ A name that SLayer cannot find is dropped with a warning. The search runs on the
 
 | Field | What it holds |
 |-------|---------------|
-| `kind` | `memory`, `datasource`, `dataset`, `field`, `metric` or `aggregation`. |
-| `id` | The memory's id, or the entity's full name. |
+| `kind` | One of the [kinds](#kinds). |
+| `id` | The memory's id, the entity's full name, or `help:<topic>`. |
 | `score` | The hit's rank score. Higher is better. Compare it only within one response. |
 | `description` | A one-line preview. |
-| `text` | The full entry when `compact` is `false`. Otherwise empty. |
+| `instructions` | For an entity, the `instructions` of its `ai_context`. |
+| `text` | The full entry when `compact` is `false`. For a memory or help topic, the best section. Otherwise empty. |
 | `matched_entities` | For a memory, the names it was found by. |
 | `query` | For a memory that holds an example query, that query. |
+| `section` | For a memory or help topic, its best section, such as `memory:kb.orders#refunds`. |
+| `heading_trail` | The headings above and including that section. |
 
 ## Worth knowing
 
 - **With no arguments, you get the newest memories**, with a warning.
 - **The CLI does not refresh samples.** MCP and REST refresh stale samples on the fields they return.
 - **`slayer datasources refresh-samples` skips** datasets built from SQL or from a saved query.
-- **A memory with no names drops out** whenever `datasource` is set. SLayer's built-in help is stored as such
-  memories. Without `datasource`, help topics such as `help.datasets` appear among the hits.
+- **Help topics never appear with `datasource`.** They belong to no datasource.
 - **Changing `max_results` does not reorder hits.** A larger limit only adds hits at the end.
 
 ## See also

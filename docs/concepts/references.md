@@ -107,9 +107,10 @@ dataset's `filters` use it directly. The names are the table's columns.
 ```yaml
 name: completed_orders
 data_source: jaffle_shop
-sql_table: orders
+source: orders
+primary_key: [id]
 fields:
-  - {name: id, primary_key: true}
+  - {name: id}
   - {name: order_total, datatype: Decimal}
   - name: weekday
     expression:
@@ -168,13 +169,14 @@ Inside a dataset, a name with a dot reads a field. It can be a related dataset's
 the dataset's own, such as `orders.status`. In a saved metric, it can also read a related dataset's metric.
 
 - **Names match in any case.** When two names differ only in case, spell the one you want exactly.
-- **Double quotes make a name, single quotes make a string**: `sum("order total")`, `'O''Brien'`.
-- **Only dots separate steps.** `__` is an ordinary part of a name. Names that start with `__slayer_` are reserved.
+- **Double quotes make a name, single quotes make a string**: `sum("order total")`, `'O''Brien'`. Quote any name
+  that is not a plain word, such as one with a space or a dot: `customers."Full Name"`.
+- **Only dots separate steps.** `__` is an ordinary part of a name.
 - **A relationship works in [both directions](datasets.md#bidirectional-traversal).**
 - **An aggregation reads the dataset it names.** See [Cross-dataset metrics](cross-dataset-queries.md#cross-dataset-metrics).
 
-A result column is named after what you wrote: `sum(orders.order_total)` returns as `orders.order_total_sum`. An
-`alias` replaces the name.
+A result column is named after what you wrote: `sum(orders.order_total)` returns as `orders.order_total_sum`. A name
+that needs quotes keeps them in the column name: `customers."Full Name"`. An `alias` replaces the name.
 
 ### Aggregation syntax
 

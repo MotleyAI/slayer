@@ -1,6 +1,6 @@
 # Upgrading the SQL interfaces
 
-Read this page if a BI tool or SQL client queries an earlier SLayer 2 release through the
+Read this page if a BI tool or SQL client queries SLayer 2.2 or earlier through the
 [SQL API](../interfaces/pg-facade.md) (`slayer pg-serve`) or [Flight SQL](../interfaces/flight-sql.md). You can skip
 it if you only use MCP, REST or Python.
 
@@ -77,8 +77,11 @@ measures there. To keep the old shape, list the fields.
 | `"public"."orders"`, when it is refused as ambiguous | `<model>.orders` |
 | A result column read by its generated name | An alias: `COUNT(*) AS orders` |
 | `<expr> TO MEASURE AS name` | `METRIC(<expr>) AS name` |
+| `SET slayer.conformance = 'ossie-l2'` | `SET slayer.conformance = 'ossie'` |
+| The Flight SQL header `x-slayer-conformance: ossie-l2` | `x-slayer-conformance: ossie` |
 
-Under the `ossie-l2` conformance, `TO MEASURE` is refused.
+Under the `ossie` conformance, `TO MEASURE` is refused. The old name `ossie-l2` still works until SLayer 3.0. The SQL API
+answers it with a deprecation notice.
 
 ### Flight SQL: the dbt Semantic Layer stand-in is removed
 

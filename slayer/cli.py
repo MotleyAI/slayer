@@ -716,12 +716,11 @@ examples:
   # Run a saved query by name, refined with an extra dimension
   slayer query monthly_revenue --refine '{"dimensions": ["orders.status"]}'
 
-  # Run an Ossie Layer 3 query under the strict binding
+  # Accept only a standard Ossie query, with Ossie's error codes
   slayer query '{"dimensions": ["customers.region"], "metrics": ["orders.total_revenue"]}' --conformance ossie
 
-  # Run a SLayer SQL statement, its positional placeholders bound to --parameters
-  slayer query --sql 'SELECT deptno, AGG(sum_sal) AS s FROM scott_model.emp WHERE deptno = $1 GROUP BY deptno' \
-      --parameters '[10]'
+  # Run a SLayer SQL statement, with a value for its $1
+  slayer query --sql 'SELECT status, COUNT(*) AS orders FROM jaffle_shop.orders WHERE status = $1 GROUP BY status' --parameters '["completed"]'
 
   # A statement from a file, or from standard input
   slayer query --sql @statement.sql
@@ -742,19 +741,19 @@ examples:
         "--sql",
         default=None,
         metavar="STATEMENT|@file|-",
-        help="A SLayer SQL statement instead of the positional query: its text, @file, or - for standard input.",
+        help="Run a SLayer SQL statement instead of a JSON query: the statement, @file, or - to read standard input.",
     )
     query_parser.add_argument(
         "--parameters",
         default=None,
         metavar="JSON|@file",
-        help=('With --sql: a JSON array of the values of its $1, $2, … (or ?) placeholders, each a JSON scalar or '
-              '{"type": "date"|"time"|"timestamp"|"timestamptz"|"decimal", "value": "<text>"}.'),
+        help=('With --sql: the values for the statement\'s $1, $2, … or ? placeholders, as a JSON array. '
+              'To send a date, time, timestamp, timestamptz or decimal, give {"type": "date", "value": "2024-01-31"}.'),
     )
     query_parser.add_argument(
         "--data-source",
         default=None,
-        help="With --sql: the datasource the statement's names resolve in.",
+        help="With --sql: the datasource whose tables the statement reads.",
     )
     _add_storage_arg(query_parser)
     query_parser.add_argument(
@@ -769,15 +768,15 @@ examples:
         "--conformance",
         choices=[*(c.value for c in Conformance), NATIVE_OSSIE, STATEMENT_OSSIE],
         default=Conformance.SLAYER.value,
-        help=("slayer (default) or ossie: accept only Ossie queries (Layer 3 for a query, Layer 2 for --sql), with "
-              f"Ossie's error codes and result names; {NATIVE_OSSIE} (a query) and {STATEMENT_OSSIE} (--sql) are "
-              "deprecated spellings of ossie"),
+        help=("slayer (default) or ossie. ossie accepts only standard Ossie queries and SQL, and returns Ossie's error "
+              f"codes and column names. {NATIVE_OSSIE} and {STATEMENT_OSSIE} are old names for ossie."),
     )
     query_parser.add_argument(
         "--result-binding",
         choices=[b.value for b in ResultBinding],
         default=None,
-        help="A query under ossie: json (default; columns named by whole reference) or sql (names may repeat)",
+        help=("With --conformance ossie and a JSON query: json (default) names each column by its full name, sql names "
+              "it as SQL does, so two columns can share a name"),
     )
     query_parser.add_argument(
         "--refine",
@@ -1414,12 +1413,13 @@ examples:
         "upgrade",
         help=(
             "Rewrite every dataset, saved query, memory and datasource stored in an older format in the current "
-            "one. SLayer reads old documents without this, but leaves their files as they are."
+            "one, and delete the help topics an earlier version stored as memories. SLayer reads old documents "
+            "without this, but leaves their files as they are."
         ),
     )
     upgrade_parser.add_argument(
         "--data-source", default=None, dest="data_source",
-        help="Optional datasource filter; defaults to all datasources.",
+        help="Only this datasource (default: all).",
     )
     upgrade_parser.add_argument(
         "--dry-run", action="store_true", dest="dry_run",
@@ -1427,7 +1427,7 @@ examples:
     )
     upgrade_parser.add_argument(
         "--datasource-type", action="append", default=[], dest="datasource_types", metavar="NAME=TYPE",
-        help="The dialect of a datasource the store holds no config for (repeatable), e.g. warehouse=duckdb.",
+        help="The database type of a datasource the store has no config for (repeatable), e.g. warehouse=duckdb.",
     )
     _add_storage_arg(upgrade_parser)
 
@@ -1442,7 +1442,7 @@ examples:
         "--data-source",
         default=None,
         dest="data_source",
-        help="Optional datasource filter; defaults to all datasources.",
+        help="Only this datasource (default: all).",
     )
     migrate_types_parser.add_argument(
         "--dry-run",
@@ -1465,8 +1465,8 @@ examples:
         nargs="*",
         help=(
             "What to show: a full name (mydb.orders.amount), a bare name, a "
-            "relationship path, or memory:<id>. Pass several of the same kind "
-            "under one --type. Omit to list every dataset or datasource."
+            "relationship path, memory:<id> or help:<topic>. Pass several of the same kind "
+            "under one --type. Omit it to list every dataset, datasource or help topic."
         ),
     )
     inspect_parser.add_argument(
@@ -1477,7 +1477,7 @@ examples:
             "datasource", "dataset", "field", "metric", "aggregation",
             "memory", "semantic_model", "ontology", "ontology_mapping", "help",
         ],
-        help="Required. The entity kind to inspect.",
+        help="The kind of item to show.",
     )
     inspect_parser.add_argument(
         "--no-compact",

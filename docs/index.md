@@ -49,7 +49,7 @@ revenue. This is the demo's `orders` dataset, shortened:
 
 ```yaml
 name: orders
-sql_table: orders
+source: orders
 description: Customer orders. One row per order.
 fields:
   - {name: status, description: "completed, refunded or cancelled"}

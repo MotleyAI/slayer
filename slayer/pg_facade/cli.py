@@ -20,7 +20,7 @@ def add_pg_serve_subparser(subparsers) -> None:
     """Register ``slayer pg-serve`` on the existing argparse subparsers."""
     p = subparsers.add_parser(
         "pg-serve",
-        help="Start the Postgres wire-protocol server (BI-tool compatible)",
+        help="Start the SQL API: BI tools and SQL clients connect to it as to a Postgres database",
         epilog="""\
 examples:
   # Local dev — bind loopback, no auth needed
@@ -62,8 +62,5 @@ examples:
     p.add_argument(
         "--demo",
         action="store_true",
-        help=(
-            "Generate and ingest the bundled Jaffle Shop demo dataset before "
-            "starting (idempotent)."
-        ),
+        help="Add the Jaffle Shop demo database and its datasets before serving. An existing demo database is reused.",
     )

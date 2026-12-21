@@ -88,13 +88,14 @@ in the query instead.
 
 ```yaml
 name: orders
-sql_table: orders
+source: orders
 description: One row per order.
 default_time_dimension: ordered_at
+primary_key: [id]
 fields:
+  - {name: id, datatype: String}
   - {name: status, datatype: String}
   - {name: ordered_at, datatype: Date}
-  - {name: id, datatype: String, primary_key: true}
   - {name: order_total, datatype: Decimal}
   - {name: tax_paid, datatype: Decimal}
   - {name: customer_id, hidden: true}
@@ -122,9 +123,9 @@ It returns rows like these. Your months and numbers depend on the day you built 
 
 | orders.ordered_at | orders.revenue | orders.completed_revenue | orders.tax_rate |
 |-------------------|----------------|--------------------------|-----------------|
-| 2026-09-01 | 237808.85 | 214493.52 | 0.050 |
-| 2026-10-01 | 204491.65 | 184580.60 | 0.051 |
-| 2026-11-01 | 207829.19 | 187399.15 | 0.052 |
+| 2026-09-01 | 238188.38 | 214900.86 | 0.050 |
+| 2026-10-01 | 211528.52 | 190719.47 | 0.050 |
+| 2026-11-01 | 204262.47 | 184546.11 | 0.052 |
 
 ## Reference
 
@@ -133,7 +134,7 @@ It returns rows like these. Your months and numbers depend on the day you built 
 | dbt | SLayer |
 |-----|--------|
 | Semantic model | A dataset with the same `name`. |
-| `model: ref('orders')` | `sql_table: orders`. If the project has the model's `.sql` file, the dataset uses that SQL as its source. |
+| `model: ref('orders')` | `source: orders`. If the project has the model's `.sql` file, the dataset uses that SQL as its `source`. |
 | `{{ source('shop', 'orders') }}` in model SQL | The table the project's `sources:` names. |
 | `description` | `description`. |
 | `label`, `config.meta` | `meta`. |
@@ -147,7 +148,7 @@ It returns rows like these. Your months and numbers depend on the day you built 
 
 | dbt | SLayer |
 |-----|--------|
-| Primary or unique entity | The field that reads its column becomes the primary key. |
+| Primary or unique entity | The field that reads its column goes in the dataset's `primary_key`. |
 | Foreign entity | A `many_to_one` relationship to the dataset that owns the entity, with an inner join. |
 | Two models with the same primary entity | One `one_to_one` relationship between them. |
 | An entity column no dimension reads | A new field for the column. It is hidden for a foreign entity. |

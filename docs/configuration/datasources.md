@@ -200,18 +200,18 @@ Install the extra for your database, such as `pip install 'motley-slayer[postgre
 | `duckdb` | 1 | Built in | `duckdb:///path/to/db.duckdb` |
 | `postgres`, `postgresql` | 1 | `motley-slayer[postgres]` | `postgresql://user:pass@host:5432/db` |
 | `mysql` | 1 | `motley-slayer[mysql]` | `mysql://user:pass@host:3306/db` |
-| `mariadb` | 2 | `motley-slayer[mysql]` | `mysql://user:pass@host:3306/db` |
+| `mariadb` | 1 | `motley-slayer[mysql]` | `mysql://user:pass@host:3306/db` |
 | `clickhouse` | 1 | `motley-slayer[clickhouse]` | `clickhouse+http://user:pass@host:8123/db` |
 | `mssql`, `sqlserver`, `tsql` | 1 | `motley-slayer[sqlserver]`, plus ODBC Driver 18 | `mssql+pyodbc://user:pass@host:1433/db?driver=ODBC+Driver+18+for+SQL+Server` |
 | `snowflake` | 1 | `motley-slayer[snowflake]` | `snowflake://?connection_name=default` |
 | `bigquery` | 1 | `motley-slayer[bigquery]` | `bigquery://project/dataset` |
 | `trino` | 1 | `motley-slayer[trino]` | `trino://user@host:8080/catalog/schema` |
+| `presto` | 1 | `motley-slayer[presto]` | `presto://user@host:8080/catalog/schema` |
+| `motherduck` | 1 | `motley-slayer[postgres]` | `postgresql://postgres:TOKEN@pg.eu-central-1-aws.motherduck.com:5432/db?sslmode=verify-full` |
 | `databricks` | 2 | `motley-slayer[databricks]` | `databricks://token:TOKEN@host?http_path=/sql/1.0/warehouses/abc` |
 | `oracle` | 2 | `motley-slayer[oracle]` | `oracle+oracledb://user:pass@host:1521/?service_name=svc` |
 | `athena` | 2 | `motley-slayer[athena]` | `awsathena+rest://KEY_ID:SECRET@athena.eu-west-1.amazonaws.com:443/schema?work_group=primary` |
-| `presto` | 2 | `motley-slayer[presto]` | `presto://user@host:8080/catalog/schema` |
 | `spark` | 2 | `motley-slayer[spark]` | `impala://host:10000/database` |
-| `motherduck` | 2 | `motley-slayer[postgres]` | `postgresql://postgres:TOKEN@pg.eu-central-1-aws.motherduck.com:5432/db?sslmode=verify-full` |
 | `redshift` | 2 | `pip install sqlalchemy-redshift redshift-connector` | Use separate keys. |
 
 [Database support](../database-support.md#what-a-tier-means) says what a tier means and what each database can do.
@@ -278,7 +278,7 @@ development. In production, give a `connection_string` that verifies the certifi
 
 ### Databricks, Oracle, Athena, Presto, Spark and MotherDuck
 
-<a id="tier-2-connections"></a><a id="tier-2-with-an-install-extra"></a>These types connect from the keys below, or
+<a id="typed-field-connections"></a><a id="tier-2-connections"></a><a id="tier-2-with-an-install-extra"></a>These types connect from the keys below, or
 from a `connection_string`. SLayer checks the keys when you save the datasource. It refuses a missing key, or a key
 the type does not read.
 

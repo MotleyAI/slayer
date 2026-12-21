@@ -199,16 +199,16 @@ reads datasets from one datasource.
 ### Conformance
 
 A [conformance](slayer-sql.md#conformances) sets which SQL rules a statement follows:
-`slayer`, the default, or `ossie-l2`.
+`slayer`, the default, or `ossie`.
 
 | How | Example |
 |-----|---------|
-| For the session | `SET slayer.conformance = 'ossie-l2';` |
-| At connect time | `options=-c slayer.conformance=ossie-l2` |
+| For the session | `SET slayer.conformance = 'ossie';` |
+| At connect time | `options=-c slayer.conformance=ossie` |
 | Read it | `SHOW slayer.conformance;` |
 | Back to the start value | `RESET slayer.conformance;` |
 
-`ossie-l3` and any other value are refused with SQLSTATE `22023`.
+Any other value is refused with SQLSTATE `22023`.
 
 ### Session settings
 
@@ -240,7 +240,7 @@ and `SET` wins over the connect-time value. `RESET ALL` and `DISCARD ALL` clear 
 | Field | A column. Its `column_kind` is `FIELD`. |
 | Metric | A column after the fields. Its `data_type` ends in ` MEASURE` and its `column_kind` is `MEASURE`. |
 | Relationship | A row in `information_schema.table_constraints` with `constraint_type = 'RELATIONSHIP'`. |
-| Primary key | `<dataset>_pkey`, when the dataset marks `primary_key` fields. |
+| Primary key | `<dataset>_pkey`, when the dataset has a `primary_key`. |
 | Foreign key | `<relationship>_fkey`, when a relationship joins to a primary key. Not for many-to-many. |
 | Description | A comment: `obj_description`, `col_description`, and the `description` column. |
 | Label | The `label` column of `information_schema.columns`. |
@@ -269,7 +269,8 @@ A tool gets each column's type before the statement runs.
 | SLayer type | Postgres type |
 |-------------|---------------|
 | `Integer` | `int8` |
-| `Decimal`, `Float` | `float8` |
+| `Decimal` | `numeric`, with every digit |
+| `Float` | `float8` |
 | `String` | `text` |
 | `Boolean` | `bool` |
 | `Date` | `date` |
@@ -310,4 +311,4 @@ A failed statement returns a Postgres error with a SQLSTATE code.
 
 - [SLayer SQL](slayer-sql.md): the statements you can send.
 - [Flight SQL](flight-sql.md): the same statements over Arrow Flight SQL.
-- [Ossie compliance](ossie-compliance.md): what the `ossie-l2` conformance changes.
+- [Ossie compliance](ossie-compliance.md): what the `ossie` conformance changes.

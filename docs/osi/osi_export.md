@@ -119,14 +119,16 @@ For the document on [Import from Ossie](osi_import.md), `diff` prints nothing: t
 | A dataset's `filters` | A `source` that selects only the rows that pass. |
 | A field | A field whose expression reads the source's columns. |
 | A field's `filter` | `CASE WHEN <filter> THEN <value> END`. |
-| `primary_key`, `unique` | `primary_key`, `unique_keys`. |
+| `primary_key`, `unique_keys` | `primary_key`, `unique_keys`. |
 | A relationship | A relationship. A many-to-one relationship has no `cardinality` key. Others get `OneToMany` or `OneToOne`. |
 | A metric on one dataset | A metric on that dataset, in standard SQL: `count_distinct(id)` becomes `COUNT(DISTINCT id)`. |
 | A metric over several datasets | A model-scoped metric, such as `AGG(orders.revenue) / COUNT(DISTINCT customers.id)`. |
 | `label`, `description`, `ai_context` | `display_name`, `description`, `ai_context`. |
 | `hidden`, `group_labels`, `desired_direction` and other hints | `extended_metadata`. |
 
-Data types export as `String`, `Integer`, `Float` or `Decimal`, `Boolean`, `Date`, and `DateTime` or `DateTimeTz`.
+Data types export as `String`, `Integer`, `Decimal`, `Float`, `Boolean`, `Date`, and `DateTime` or `DateTimeTz`. A
+`Decimal` stays [exact](../database-support.md#exact-decimals). A list field exports as `Opaque`, with its list type in
+the `SLAYER` entry.
 
 ## What does not export
 

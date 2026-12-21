@@ -7,29 +7,29 @@ What the scores mean for you:
 
 - **Your Ossie models load as they are.** Ossie's test models load into SLayer and export back unchanged. A few cases
   do not follow Ossie yet: see [Semantic-model format](#semantic-model-format).
-- **An Ossie expression gives the same value.** This holds on the nine databases in the table below. A few regex functions are refused on
-  MySQL and on SQL Server before 2025.
-- **An Ossie wide-table query returns Ossie's rows**, in strict mode, on the same nine databases.
+- **An Ossie expression gives the same value.** This holds on the twelve databases in the table below. A few regex
+  functions are refused on MySQL, MariaDB and SQL Server before 2025, and a time literal with microseconds on Presto.
+- **An Ossie SQL query returns Ossie's rows**, in strict mode, on the same twelve databases.
+- **An Ossie wide-table query returns Ossie's rows**, in strict mode, on the same twelve databases.
 - **Expressions that only SLayer has do not carry over.** Other Ossie tools cannot read them. An
   [export](../osi/osi_export.md) reports what it cannot hold.
-- **SQL queries (Layer 2) and ontologies (Layer 4) are not claimed yet.** One SQL case is still open, and Ossie has no
-  test suite for ontologies.
+- **Ontologies (Layer 4) are not claimed.** Ossie has no test suite for them.
 
 | Layer | Claim | Certified on |
 |---|---|---|
-| 1. Expression language | sound: every expression SLayer accepts has Ossie's meaning. Some constructs are refused or planned. | SQLite, DuckDB, PostgreSQL, MySQL, ClickHouse, SQL Server, Trino, Snowflake, BigQuery |
-| 2. SQL queries | not claimed | — |
-| 3. Wide-table queries | full, under `conformance="ossie-l3"` | SQLite, DuckDB, PostgreSQL, MySQL, ClickHouse, SQL Server, Trino, Snowflake, BigQuery |
+| 1. Expression language | sound: every expression SLayer accepts has Ossie's meaning. Some constructs are refused or planned. | SQLite, DuckDB, PostgreSQL, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto, Snowflake, BigQuery, MotherDuck |
+| 2. SQL queries | full, under `conformance="ossie"` | SQLite, DuckDB, PostgreSQL, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto, Snowflake, BigQuery, MotherDuck |
+| 3. Wide-table queries | full, under `conformance="ossie"` | SQLite, DuckDB, PostgreSQL, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto, Snowflake, BigQuery, MotherDuck |
 | 4. Ontologies and mappings | not claimed: Ossie defines no Layer 4 compliance suite | — |
-| Semantic-model format | Ossie's test models load, export back unchanged and grade portable, except the cases listed below | DuckDB |
+| Semantic-model format | Ossie's test models load, export back unchanged and grade portable, except two `DateTimeTz` cases listed below | DuckDB |
 
 ## How it is measured
 
 Every claim is against Ossie 0.3.0, at apache/ossie commit `225f0d1b666db3e32137b899aff8777097f5d960`. That commit is
 from 15 December 2026 and has no release tag yet. The claims move to a newer Ossie only when SLayer adopts its release.
 
-- **Databases.** The nine Tier-1 databases above. ClickHouse is measured on server 25.12.
-- **How current.** The scores are measured again every night, on all nine databases.
+- **Databases.** The twelve Tier-1 databases above. ClickHouse is measured on server 25.12, MariaDB on 11.8.
+- **How current.** The scores are measured again every night, on all twelve databases.
 - **Counts.** Per database, how many cases pass, are refused, or are gaps. A gap is a `planned` case.
 
 The tables below list every case that does not pass:
@@ -54,18 +54,22 @@ each library function.
 | DuckDB | 229 | 0 | 0 |
 | PostgreSQL | 229 | 0 | 0 |
 | MySQL | 228 | 1 | 0 |
+| MariaDB | 228 | 1 | 0 |
 | ClickHouse | 229 | 0 | 0 |
 | SQL Server | 225 | 4 | 0 |
 | Trino | 229 | 0 | 0 |
+| Presto | 228 | 1 | 0 |
 | Snowflake | 229 | 0 | 0 |
 | BigQuery | 229 | 0 | 0 |
+| MotherDuck | 229 | 0 | 0 |
 
 | Construct | Example | Status |
 |---|---|---|
-| `REGEXP_COUNT` | `REGEXP_COUNT(orders.status, 'n')` (RECOMMENDED), on MySQL and on SQL Server before 2025 | refused |
+| `REGEXP_COUNT` | `REGEXP_COUNT(orders.status, 'n')` (RECOMMENDED), on MySQL, on MariaDB and on SQL Server before 2025 | refused |
 | `REGEXP_LIKE` | `REGEXP_LIKE(orders.status, '^pe')`, on SQL Server before 2025 | refused |
 | `REGEXP_EXTRACT` | `REGEXP_EXTRACT(orders.status, 'e.d')`, on SQL Server before 2025 | refused |
 | `REGEXP_REPLACE` | `REGEXP_REPLACE(orders.status, 'n', 'N')`, on SQL Server before 2025 | refused |
+| `TIME '10:30:00'` | `TIME '10:30:00.123456'`, on Presto, whose time of day holds milliseconds | refused |
 
 Notes:
 
@@ -79,15 +83,18 @@ Notes:
 
 ## Layer 2: SQL queries
 
-Layer 2 is Ossie's SQL query. You send it to SLayer as [SLayer SQL](slayer-sql.md), through the SQL API or Flight
-SQL. Layer 2 is not claimed yet, because one case below is still planned.
+Layer 2 is Ossie's SQL query. You send it to SLayer as [SLayer SQL](slayer-sql.md), through any interface. Layer 2
+is claimed under `conformance="ossie"` on every Tier-1 database. Expressions inside a query are subject to the listed Layer 1 gaps.
 
-On every Tier-1 database, under both `conformance="slayer"` and `conformance="ossie-l2"`, we run:
+On every Tier-1 database, under both `conformance="slayer"` and `conformance="ossie"`, we run:
 
 - Every query case of Ossie's `compliance/query` suite: 62 cases over the scott model. Each result must match Ossie's
   expected table.
 - Generated queries over the scott model, compared with Ossie's reference evaluation on DuckDB.
 - The worked examples of Layer 2's Appendix A, with exact rows.
+- Exact aggregates: `SUM`, `MIN` and `MAX` of a `Decimal` field keep every digit, even where a float would round.
+
+`AVG` over a `Decimal` returns a `Float`. Ossie does not fix its type.
 
 A SQL tool can discover the measures through standard metadata on the [SQL API](pg-facade.md#discovery) and
 [Flight SQL](flight-sql.md#discovery). `DESCRIBE`, `information_schema.columns` and Flight field metadata mark each
@@ -99,19 +106,18 @@ measure column.
 | DuckDB | 62 | 0 | 0 |
 | PostgreSQL | 62 | 0 | 0 |
 | MySQL | 62 | 0 | 0 |
+| MariaDB | 62 | 0 | 0 |
 | ClickHouse | 62 | 0 | 0 |
 | SQL Server | 62 | 0 | 0 |
 | Trino | 62 | 0 | 0 |
+| Presto | 62 | 0 | 0 |
 | Snowflake | 62 | 0 | 0 |
 | BigQuery | 62 | 0 | 0 |
-
-| Case | Behaviour | Status |
-|---|---|---|
-| `l2-exact-numerics` | an aggregate over an exact numeric returns a float | planned |
+| MotherDuck | 62 | 0 | 0 |
 
 ## Layer 3: wide-table queries
 
-Layer 3 is Ossie's wide-table query: dimensions, metrics and one filter. In strict mode, `conformance="ossie-l3"`,
+Layer 3 is Ossie's wide-table query: dimensions, metrics and one filter. In strict mode, `conformance="ossie"`,
 SLayer answers it with Ossie's rows, column names and error codes. See [Ossie Layer 3](ossie-layer-3.md).
 
 Every case of Ossie's `compliance/wide_table` suite runs as written in strict mode, on each database. Each answer and
@@ -149,19 +155,10 @@ cases do not follow Ossie yet:
 
 | Case | Behaviour | Status |
 |---|---|---|
-| `format-relationship-ai-context` | a relationship's `ai_context` is not shown when inspecting the dataset | planned |
-| `format-is-time-role` | a field's `dimension.is_time` does not set whether it is a time dimension | planned |
-| `format-is-time-axis` | a temporal field marked `is_time: false` is still taken as a time axis | planned |
-| `format-metric-dialect` | a metric's dialect-specific expression is not used on that dialect | planned |
-| `format-field-name-dot` | a field name containing a dot cannot be referenced | planned |
-| `format-dataset-name-dot` | a dataset name containing a dot cannot be referenced | planned |
-| `format-metric-name-punctuation` | a metric name containing a space or punctuation cannot be referenced | planned |
-| `format-quoted-names-distinct` | names differing only by quoting (`"unit price"`, `unit_price`) collide | planned |
-| `format-delimited-dataset-name` | a delimited dataset name (`"Order Lines"`) cannot be referenced | planned |
-| `format-quoted-column-expression` | a field expression naming a quoted column (`"Order Amount"`) is refused | planned |
-| `format-decimal-exact` | `Decimal` aggregates are not exact | planned |
 | `format-datetimetz-truncation` | truncating a `DateTimeTz` field drops its time zone | planned |
 | `format-datetimetz-offset-literal` | a timestamp literal with a UTC offset cannot be compared with a `DateTimeTz` field | planned |
+
+A name in a semantic model is read as plain text. Quote marks in a stored name are part of the name.
 
 ## See also
 

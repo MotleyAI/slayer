@@ -139,15 +139,16 @@ Your agent searches before it queries. Ask in plain words:
 slayer search "What should I know before comparing Brooklyn revenue to other stores?" --max-results 3
 ```
 
-The memory comes first, next to the dataset it is about:
+The memory comes first, next to the revenue metrics:
 
 ```text
 Results (3):
   M brooklyn_pos (score=0.0164)
     Brooklyn switched to a new POS system in late 2024. Exclude Brooklyn orders before 2025 when comparing stores.
-  [dataset] jaffle_shop.orders (score=0.0164)
-    Customer orders — one row per order. Monetary amounts are in dollars. ...
-  ...
+  [metric] jaffle_shop.orders.total_revenue (score=0.0161)
+    Gross sales including tax, in dollars, counting refunded and cancelled orders too.
+  [metric] jaffle_shop.orders.net_sales (score=0.0159)
+    Sales before tax, in dollars.
 ```
 
 To remove the memory again, run `slayer memory forget brooklyn_pos`.

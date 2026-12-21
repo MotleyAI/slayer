@@ -2,8 +2,9 @@
 
 The REST API serves SLayer over HTTP, as JSON. `slayer serve` starts it, on port 5143 by default.
 
-Your app sends a query to `POST /query` and gets rows back as JSON. Other routes manage datasets, datasources and
-memories, and let an app search and inspect them. Your agent usually connects through [MCP](mcp.md) instead, which
+Your app sends a query to `POST /query`, or a [SLayer SQL](../interfaces/slayer-sql.md) statement to `POST /sql`, and
+gets rows back as JSON. Other routes manage datasets, datasources and memories, and let an app search and inspect
+them. Your agent usually connects through [MCP](mcp.md) instead, which
 the same server serves at `/mcp`.
 
 !!! example "What it looks like"
@@ -35,7 +36,7 @@ the same server serves at `/mcp`.
 
 ## The parts
 
-- **`POST /query`** runs a query and returns rows.
+- **`POST /query`** runs a query and returns rows. **`POST /sql`** does the same for a SLayer SQL statement.
 - **Dataset and datasource routes** list, read, create, change and delete what SLayer knows about your data.
 - **Search, inspect and memories** give an app what your agent reads through MCP to find its way.
 - **Model and ontology routes** manage [semantic models](../concepts/semantic-models.md) and
@@ -111,6 +112,19 @@ curl -X POST http://localhost:5143/query \
 {"data": [{"per_store._count_max": 132830}]}
 ```
 
+### Send SQL instead
+
+`POST /sql` takes a [SLayer SQL](../interfaces/slayer-sql.md) statement. `parameters` fills its `$1`, `$2` and so on.
+
+```bash
+curl -X POST http://localhost:5143/sql \
+  -H "Content-Type: application/json" \
+  -d '{"sql": "SELECT status, AGG(order_count) AS orders FROM jaffle_shop.orders WHERE ordered_at >= $1 GROUP BY status ORDER BY status",
+       "parameters": [{"type": "date", "value": "2024-01-01"}]}'
+```
+
+The response has the same shape as `POST /query`.
+
 ### List datasets and read one
 
 ```bash
@@ -120,7 +134,8 @@ curl http://localhost:5143/datasets/orders
 
 ### Read what the agent reads
 
-`POST /inspect` returns one dataset, field or metric, written for an agent.
+`POST /inspect` returns one dataset, field or metric, written for an agent. With `entity_type` set to `help`, it
+returns a [help topic](mcp.md#help-topics), such as `help:intro`.
 
 ```bash
 curl -X POST http://localhost:5143/inspect \
@@ -162,12 +177,13 @@ is left out of `/openapi.json`. See [Read-only storage](../configuration/storage
 |--------|------|--------------|
 | **Query** | | |
 | `POST` | `/query` | Runs a query and returns rows. |
+| `POST` | `/sql` | Runs a [SLayer SQL](../interfaces/slayer-sql.md) statement and returns rows. See [`POST /sql`](#post-sql). |
 | `POST` | `/recommend-population` | Suggests a population for a list of fields and metrics. See [Choosing a root dataset](../concepts/cross-dataset-queries.md#choosing-a-root-dataset). |
 | `POST` | `/graphql` | Runs a GraphQL query. See [GraphQL API](graphql.md). |
 | **Datasets** | | |
 | `GET` | `/datasets` | Lists datasets. `?data_source=` keeps one datasource. |
 | `GET` | `/datasets/{name}` | Returns one dataset. |
-| `POST` | `/datasets` | Creates a dataset. The body is the [dataset](../concepts/datasets.md) as JSON. |
+| `POST` | `/datasets` | Creates a dataset. The body is the [dataset](../concepts/datasets.md) as JSON, such as `{"name": "orders", "source": "public.orders", "data_source": "mydb", ...}`. |
 | `PUT` | `/datasets/{name}` | Replaces a dataset. |
 | `DELETE` | `/datasets/{name}` | Deletes a dataset. |
 | `POST` | `/validate-datasets` | Lists what no longer matches the database. Changes nothing. See [Schema drift](../concepts/schema-drift.md). |
@@ -180,8 +196,8 @@ is left out of `/openapi.json`. See [Read-only storage](../configuration/storage
 | `GET` | `/datasources/priority` | Returns the datasource order, most preferred first. |
 | `PUT` | `/datasources/priority` | Sets the order: `{"priority": [...]}`. `[]` clears it. |
 | **Search, inspect and memories** | | |
-| `POST` | `/search` | Finds memories, datasets, fields and metrics. See [`POST /search`](#post-search). |
-| `POST` | `/inspect` | Returns one entity, or every dataset or datasource. See [`POST /inspect`](#post-inspect). |
+| `POST` | `/search` | Finds memories, datasets, fields, metrics and help topics. See [`POST /search`](#post-search). |
+| `POST` | `/inspect` | Returns one entity, or every dataset, datasource or help topic. See [`POST /inspect`](#post-inspect). |
 | `POST` | `/memories` | Saves a memory. See [`POST /memories`](#post-memories). |
 | `DELETE` | `/memories/{memory_id}` | Deletes a memory, and removes links to it from other memories. |
 | **Semantic models** | | |
@@ -227,8 +243,25 @@ The body is a [query](../concepts/queries.md#query-fields), with these extra key
 
 | URL parameter | What it does |
 |---------------|--------------|
-| `conformance` | `ossie-l3` runs the query in strict [Ossie Layer 3](../interfaces/ossie-layer-3.md) mode. |
-| `result_binding` | `sql` returns rows by position in `rows`. Only with `conformance=ossie-l3`. |
+| `conformance` | `ossie` runs the query in strict [Ossie Layer 3](../interfaces/ossie-layer-3.md) mode. |
+| `result_binding` | `sql` returns rows by position in `rows`. Only with `conformance=ossie`. |
+
+### `POST /sql`
+
+The body takes these keys, and no others. The response and status codes are those of `POST /query`.
+
+| Key | What it does |
+|-----|--------------|
+| `sql` | Required. The [SLayer SQL](../interfaces/slayer-sql.md) statement. |
+| `parameters` | Values for its `$1`, `$2` or `?` placeholders. See [Values for placeholders](../interfaces/slayer-sql.md#values-for-placeholders). |
+| `variables` | Values for its `{name}` placeholders. |
+| `data_source` | The datasource to read names in, when a name is in several. |
+| `dry_run` | `true` returns the SQL in `sql` and does not run it. |
+| `explain` | `true` returns the database's query plan as rows. |
+
+| URL parameter | What it does |
+|---------------|--------------|
+| `conformance` | `ossie` accepts only Ossie Layer 2 statements. See [Conformances](../interfaces/slayer-sql.md#conformances). |
 
 ### `POST /query` response
 
@@ -252,12 +285,25 @@ The body is a [query](../concepts/queries.md#query-fields), with these extra key
 | Status | When |
 |--------|------|
 | 200 | The request worked. |
-| 400 | SLayer refused the request, such as a query naming an unknown field. `detail` says why. |
+| 400 | SLayer refused the request, such as a query naming an unknown field. See [Errors](#errors). |
 | 403 | The server is read-only, and the request would write. |
 | 404 | The name is not stored. |
 | 409 | `/datasets/{name}` found the name in several datasources. Pass `?data_source=`. |
-| 422 | The body is malformed, such as an unknown key. Or a stored dataset no longer matches the database. |
+| 422 | The body is malformed, such as an unknown key or a bad parameter value. Or a stored dataset no longer matches the database. |
 | 502 | The database failed. `detail.kind` says how, such as `timeout` or `authentication`. |
+
+### Errors
+
+A refused query or statement answers 400 with the message, the error's name and its details:
+
+```json
+{"detail": "MeasureTypeError: status: AGG takes a measure, not a field ...",
+ "error": "MeasureTypeError",
+ "attributes": {"construct": "status", "clause": "SELECT", "hint": "Aggregate the field instead, e.g. SUM(status)"}}
+```
+
+The [Python client](python-client.md) raises the same error again, by its name. A refusal in strict Ossie mode has a
+`detail` object with a `code` instead.
 
 ### `POST /search`
 
@@ -269,7 +315,8 @@ The body is a [query](../concepts/queries.md#query-fields), with these extra key
 | `entities` | Entities to match, such as `jaffle_shop.orders.status` or `memory:42`. |
 | `query` | A query. Its fields are matched as `entities`. |
 | `datasource` | Keeps results from one datasource. |
-| `cypher_filter` | A graph filter on the results. See [Search](../concepts/search.md). |
+| `kinds` | Keeps only these kinds of hit: `datasource`, `dataset`, `field`, `metric`, `aggregation`, `semantic_model`, `memory`, `help`. Default: all but `help`. |
+| `cypher_filter` | Deprecated. Use `kinds`. See [Upgrading](../upgrading/help-and-search.md). |
 | `max_results` | The most results to return. Default `10`. |
 | `compact` | `true` (default) returns descriptions only. `false` returns full text. |
 
@@ -279,9 +326,9 @@ The response has `results`, `resolved_input_entities` and `warnings`. Each resul
 
 | Key | What it does |
 |-----|--------------|
-| `entity_type` | Required: `datasource`, `dataset`, `field`, `metric`, `aggregation`, `memory`, `semantic_model`, `ontology` or `ontology_mapping`. |
-| `reference` | The entity, such as `jaffle_shop.orders`. A list returns several. Leave it out to list every dataset or datasource. |
-| `compact` | `true` (default) returns a short summary. `false` returns everything. |
+| `entity_type` | Required: `datasource`, `dataset`, `field`, `metric`, `aggregation`, `memory`, `semantic_model`, `ontology`, `ontology_mapping` or `help`. |
+| `reference` | The entity, such as `jaffle_shop.orders` or `help:intro`. A list returns several. Leave it out to list every dataset, datasource or help topic. |
+| `compact` | `true` (default) returns a short summary. `false` returns everything. A help topic is always whole. |
 | `format` | `markdown` (default) or `json`. |
 | `num_rows` | Sample rows for a dataset. Default `3`. |
 | `show_sql` | `true` adds a dataset's SQL. |
@@ -295,11 +342,12 @@ The response is `{"result": "..."}`, the text your agent would read.
 | Key | What it does |
 |-----|--------------|
 | `learning` | Required. The note. |
-| `linked_entities` | Required. A list of entities, or a query whose entities SLayer reads. |
+| `linked_entities` | A list of entities, or a query whose entities SLayer reads. Leave it out when `learning` links an entity, as in `[status](jaffle_shop.orders.status)`. |
 | `id` | The memory's id. Left out, SLayer picks the next number. The same id replaces a memory. |
 | `description` | A short preview that search shows. |
 
-The response has `memory_id`, `resolved_entities` and `warnings`.
+The response has `memory_id`, `resolved_entities`, `rewritten_links` and `warnings`. `rewritten_links` lists each
+link in `learning` that SLayer saved under its full name.
 
 ### `POST /ingest`
 
@@ -324,7 +372,7 @@ Every semantic model body also takes `layout`: `flat` or `split`.
 
 ## Worth knowing
 
-- **`POST /query` has no row cap.** Set `limit` yourself. MCP and GraphQL cap rows by default.
+- **`POST /query` and `POST /sql` have no row cap.** Set a limit yourself. MCP and GraphQL cap rows by default.
 - **A dataset name in two datasources** needs `?data_source=`, or a datasource priority.
 - **Values are plain JSON.** Dates are ISO strings, decimals keep their exact digits, and NaN is `null`.
 - **Pre-2.0 routes still work.** They add a `Deprecation` header. See [Upgrading to 2.0](../upgrading/2.0.md).

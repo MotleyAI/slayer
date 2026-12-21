@@ -31,9 +31,10 @@ You can run ingestion again at any time. It adds what is new and keeps your edit
     ```yaml
     name: orders
     data_source: jaffle_shop
-    sql_table: orders
+    source: orders
+    primary_key: [id]
     fields:
-      - {name: id, datatype: String, primary_key: true}
+      - {name: id, datatype: String}
       - {name: customer_id, datatype: String}
       - {name: store_id, datatype: String}
       - {name: ordered_at, datatype: Date}
@@ -59,7 +60,8 @@ You can run ingestion again at any time. It adds what is new and keeps your edit
 ## What ingestion writes
 
 - **One dataset per table or view**, named after it.
-- **One field per column**, typed from the database. The primary key is marked.
+- **One field per column**, typed from the database.
+- **Keys**: the table's primary key as `primary_key`, and each `UNIQUE` constraint in `unique_keys`.
 - **One relationship per foreign key**, with a guess of its cardinality.
 - **Descriptions** from table and column comments, where the database has them.
 - **Hidden datasets** for the bookkeeping tables of ELT and migration tools.
@@ -117,8 +119,8 @@ For Python, see [the query engine](../reference/python-client.md#the-query-engin
 
 A second run is safe. It adds new tables, columns and foreign keys, and it never deletes anything.
 
-Your edits stay. Ingestion only fills gaps: an empty description, a missing cardinality, a missing primary key. It
-never replaces a value you set.
+Your edits stay. Ingestion only fills gaps: an empty description, a missing cardinality, a missing key. It never
+replaces a value you set.
 
 ```text
 Updated: orders (+fields: channel)
@@ -171,9 +173,9 @@ relationships lead there.
 
 ## Schemas
 
-By default, ingestion reads the connection's default schema. Its tables keep bare names, such as `sql_table: orders`.
+By default, ingestion reads the connection's default schema. Its tables keep bare names, such as `source: orders`.
 
-| You pass | Ingestion reads | `sql_table` |
+| You pass | Ingestion reads | `source` |
 |----------|-----------------|-------------|
 | Nothing | The default schema. | `orders` |
 | `--schema analytics` | That schema. | `analytics.orders` |
@@ -254,12 +256,10 @@ A dataset is hidden only when ingestion creates it. A later run never hides it a
 
 Some objects cannot become a dataset. Ingestion lists them under `Skipped` and goes on with the rest:
 
-- A name with `.`, `:`, `/` or `\`.
-- A name that starts with `__slayer_`, which SLayer keeps for itself.
 - A table that loses a same-name clash between schemas.
 - A table that fails to read.
 
-To stop seeing a skip, pass `--exclude <name>`. A name with `__` is fine: `reports__patient__drug` keeps its name.
+To stop seeing a skip, pass `--exclude <name>`. Any table name works, with dots, spaces or `__`: `a.b` keeps its name.
 
 <a id="sqlite-affinity-probing"></a>
 

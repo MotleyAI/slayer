@@ -149,8 +149,28 @@ for hit in response.results:
 
 ```text
 memory kb.orders.net
+metric jaffle_shop.orders.total_revenue
 metric jaffle_shop.orders.net_sales
-memory help.datasets
+```
+
+### Run SLayer SQL
+
+`execute_slayer_sql_sync` runs a [SLayer SQL](../interfaces/slayer-sql.md) statement. `parameters` fills its `$1`,
+`$2` and so on, and takes Python dates and decimals.
+
+```python
+import datetime
+
+result = client.execute_slayer_sql_sync(
+    "SELECT status, AGG(order_count) AS orders FROM jaffle_shop.orders "
+    "WHERE ordered_at >= $1 GROUP BY status ORDER BY status",
+    parameters=[datetime.date(2024, 1, 1)],
+)
+print(result.data)
+```
+
+```text
+[{'status': 'cancelled', 'orders': 8300}, {'status': 'completed', 'orders': 247716}, {'status': 'refunded', 'orders': 19149}]
 ```
 
 ### Ask which population to use
@@ -239,6 +259,7 @@ print(result.data)
 | Limit every query to one tenant | `SlayerQueryEngine(storage=..., policy=...)`. See [Row-level security](../concepts/row-level-security.md). |
 | Use your own database client | `SlayerQueryEngine(storage=..., client_factory=...)`. See [SQL clients](../configuration/sql-clients.md). |
 | Serve REST or MCP from your process | `create_app(storage=...)` in `slayer.api.server`, and `create_mcp_server(storage=...)` in `slayer.mcp.server`. |
+| Serve your own help topics | Pass `help_catalog=` to `create_app` or `create_mcp_server`. Build it with `builtin_catalog().compose(...)` from `slayer.help`. See [Help topics](mcp.md#help-topics). |
 
 Storage methods are async. In sync code, wrap them with `run_sync` from `slayer.async_utils`.
 
@@ -250,11 +271,12 @@ database holds, and its tables are gone. Without the call, the memory stays in u
 
 ### SLayer SQL from Python
 
-The engine also runs [SLayer SQL](../interfaces/slayer-sql.md). Each engine method has a `_sync` twin.
+The client and the engine both run [SLayer SQL](../interfaces/slayer-sql.md). Each method has a `_sync` twin.
 
 | Function | What it does |
 |----------|--------------|
-| `engine.execute_slayer_sql(text, …)` | Runs a statement. Takes `variables`, `parameters`, `dry_run`, `explain`, `data_source` and `conformance`. |
+| `client.execute_slayer_sql(text, …)` | Runs a statement, in local or remote mode. Takes `variables`, `parameters`, `dry_run`, `explain`, `data_source` and `conformance`. |
+| `engine.execute_slayer_sql(text, …)` | The same, plus `row_cap`: the most rows a statement without its own `LIMIT` returns. |
 | `engine.describe_slayer_sql(text)` | Returns the result columns and their types. Reads no database. |
 | `slayer.lang.to_slayer_sql(query)` | Writes a JSON query, or a query list, as one SLayer SQL statement. |
 
@@ -290,6 +312,7 @@ Each row lists the async method first, then its `_sync` twin when there is one.
 | `query`, `query_sync` | Runs a query and returns a [response](#response). |
 | `query_df` | Runs a query and returns a pandas DataFrame. Sync only. |
 | `sql`, `sql_sync` | Returns the SQL without running it. |
+| `execute_slayer_sql`, `execute_slayer_sql_sync` | Runs a [SLayer SQL](../interfaces/slayer-sql.md) statement and returns a [response](#response). |
 | `explain`, `explain_sync` | Returns the database's plan for the query. |
 | `recommend_population`, `recommend_population_sync` | Suggests a population for a list of fields and metrics. |
 
@@ -297,7 +320,7 @@ Each row lists the async method first, then its `_sync` twin when there is one.
 
 | Method | What it does |
 |--------|--------------|
-| `inspect`, `inspect_sync` | Describes one entity, a list of them, or every dataset or datasource. |
+| `inspect`, `inspect_sync` | Describes one entity, a list of them, or every dataset, datasource or help topic. |
 | `search` | Finds the datasets, fields, metrics and memories that match. |
 
 **Memories**
@@ -366,7 +389,7 @@ the mismatches a save finds.
 | `refine` | Parts to add to a saved query run by name. |
 | `dry_run` | `True` builds the SQL without running it. `query` and `query_sync` only. |
 | `explain` | `True` returns the database's plan. `query` and `query_sync` only. |
-| `conformance` | `"ossie-l3"` runs the query under [Ossie Layer 3](../interfaces/ossie-layer-3.md) rules. Not on `query_df`. |
+| `conformance` | `"ossie"` runs the query under [Ossie Layer 3](../interfaces/ossie-layer-3.md) rules. Not on `query_df`. |
 | `result_binding` | `"json"` (default) or `"sql"`: how an Ossie Layer 3 result names its columns. |
 
 ### Response
@@ -387,8 +410,8 @@ the mismatches a save finds.
 
 | Argument | What it does |
 |----------|--------------|
-| `reference` | One name, a list of names of one kind, or `None` to list every dataset or datasource. |
-| `entity_type` | Required. The kind: `datasource`, `dataset`, `field`, `metric`, `aggregation`, `memory` and others. |
+| `reference` | One name, a list of names of one kind, or `None` to list every dataset, datasource or help topic. |
+| `entity_type` | Required. The kind: `datasource`, `dataset`, `field`, `metric`, `aggregation`, `memory`, `semantic_model`, `ontology`, `ontology_mapping` or `help`. |
 | `compact` | `True` (default) returns a short summary. `False` returns everything, with sample rows. |
 | `format` | `"markdown"` (default) or `"json"`. |
 | `num_rows`, `show_sql`, `sections` | For a dataset: how many sample rows, whether to show SQL, and which sections. |
@@ -407,7 +430,8 @@ All are keywords. See [Search](../concepts/search.md) for what each does.
 | `query` | A draft query. |
 | `datasource` | Keeps results to one datasource. |
 | `max_results` | The most hits to return. Default 10. |
-| `cypher_filter` | A graph filter. See [Advanced search](../concepts/search.md#advanced-search). |
+| `kinds` | Keeps only these kinds of hit, such as `["field", "metric"]`. Default: every kind but `help`. |
+| `cypher_filter` | Deprecated. Use `kinds`. See [Upgrading](../upgrading/help-and-search.md). |
 | `compact` | `True` (default) returns one-line hits. `False` fills each hit's `text`. |
 
 ### Helper functions
@@ -421,7 +445,7 @@ All are keywords. See [Search](../concepts/search.md) for what each does.
 
 | Method | Arguments |
 |--------|-----------|
-| `save_memory` | `learning`, `linked_entities` (names, or a query dict), optional `id` and `description`. |
+| `save_memory` | `learning`, `linked_entities` (names, or a query dict), optional `id` and `description`. `linked_entities` may be left out when `learning` links a name. |
 | `forget_memory` | The memory's id. |
 | `recommend_population` | A list of fields and metrics, optional `data_source` and `root_hint`. |
 | `list_datasets`, `get_dataset` | Optional `data_source`. `get_dataset` also takes the name. |
@@ -430,6 +454,8 @@ All are keywords. See [Search](../concepts/search.md) for what each does.
 
 ## Worth knowing
 
+- **Remote mode raises the same errors as local mode.** A query the server refuses raises its error class again, such
+  as `MeasureTypeError`.
 - **Import from `slayer.client.slayer_client`.** `from slayer.client import SlayerClient` fails.
 - **Some methods always call a server.** `list_datasources`, `create_datasource`, `list_datasets_sync` and
   `get_dataset_sync` fail in local mode without one. Use `list_datasets`, `get_dataset` or the CLI instead.

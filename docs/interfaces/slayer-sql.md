@@ -4,8 +4,9 @@ SLayer SQL is the SQL that SLayer reads. You write a `SELECT` over your datasets
 it into a query, runs it on your database and returns the rows.
 
 BI tools and SQL clients send SLayer SQL and get rows back. They connect to [`slayer pg-serve`](pg-facade.md) over
-the Postgres protocol, or to [`slayer flight-serve`](flight-sql.md) over Arrow Flight SQL. Agents do not need it: they
-send JSON [queries](../concepts/queries.md) through MCP.
+the Postgres protocol, or to [`slayer flight-serve`](flight-sql.md) over Arrow Flight SQL. Your agent usually sends
+JSON [queries](../concepts/queries.md) through MCP, but it can send a statement too, in the `query` tool's `sql`
+argument.
 
 !!! example "What it looks like"
 
@@ -144,12 +145,33 @@ WITH (variables = (floor = 50));
 
 | Interface | How |
 |-----------|-----|
+| [MCP](../reference/mcp.md#query) | The `query` tool's `sql` argument, in place of `query`, with `parameters` and `data_source`. |
+| [REST](../reference/rest-api.md#post-sql) | `POST /sql` with `{"sql": ..., "parameters": [...]}`. |
+| [CLI](../reference/cli.md) | `slayer query --sql "<statement>"`, `--sql @file` or `--sql -`, with `--parameters`. |
+| [Python](../reference/python-client.md#slayer-sql-from-python) | `client.execute_slayer_sql_sync(text)` or `engine.execute_slayer_sql_sync(text)`. |
 | [SQL API](pg-facade.md) | `slayer pg-serve`. Any Postgres client or BI tool. |
 | [Flight SQL](flight-sql.md) | `slayer flight-serve`. ADBC and Flight SQL JDBC drivers. Results are Arrow tables. |
-| [Python](../reference/python-client.md#the-query-engine) | `engine.execute_slayer_sql(text)`, or `execute_slayer_sql_sync`. |
 
-Use the SQL API for BI tools and Postgres clients. Use Flight SQL when your tool reads Arrow. MCP, REST, GraphQL and
-the CLI do not take SLayer SQL.
+Use the SQL API for BI tools and Postgres clients. Use Flight SQL when your tool reads Arrow. GraphQL does not take
+SLayer SQL.
+
+### Values for placeholders
+
+Over JSON, through MCP, REST, the CLI's `--parameters` and the Python client over a URL, each `$1` or `?` value is a
+JSON string, number, boolean or `null`. A JSON string is always text. For other types, send a typed value:
+
+```json
+[{"type": "date", "value": "2024-01-01"}, {"type": "decimal", "value": "19.99"}]
+```
+
+| `type` | `value` |
+|--------|---------|
+| `date` | An ISO date. |
+| `time`, `timestamp` | An ISO time or timestamp, without a zone. |
+| `timestamptz` | An ISO timestamp with its zone offset. |
+| `decimal` | The number's exact digits. |
+
+The Python client sends a `date`, `time`, `datetime` or `Decimal` as its typed value for you.
 
 ### Names
 
@@ -158,7 +180,7 @@ the CLI do not take SLayer SQL.
 | `jaffle_shop.orders` | The dataset `orders` in the semantic model `jaffle_shop`. |
 | `orders` | The same, when only one semantic model has a dataset of that name. |
 | `o.status` | A column of the `FROM` item with alias `o`. An alias hides the table's own name. |
-| `stores.name` | A field of a related dataset, through a relationship. Not under `ossie-l2`. |
+| `stores.name` | A field of a related dataset, through a relationship. Not under `ossie`. |
 | `"Custom SQL Query"` | A quoted name, for an alias with any characters. |
 
 A dataset outside any named semantic model is in a model named after its datasource.
@@ -168,7 +190,7 @@ A dataset outside any named semantic model is in a model named after its datasou
 | Form | What it does |
 |------|--------------|
 | `AGG(m)` | Computes measure `m` over the rows of each group, after `WHERE`. |
-| `AGG(m) FILTER (WHERE …)` | Computes it over the rows that pass the condition. Not under `ossie-l2`. |
+| `AGG(m) FILTER (WHERE …)` | Computes it over the rows that pass the condition. Not under `ossie`. |
 | `METRIC(<aggregate>) AS name` | Makes a measure in a subquery or CTE, from aggregates or `AGG` calls. |
 | `GROUP BY ALL` | Groups by every select item that is not a measure or an aggregate. |
 | `SUM(x)`, `COUNT(*)` and other aggregates | Work as in SQL, over the joined rows. |
@@ -218,9 +240,10 @@ A conformance sets which rules a statement follows. SLayer SQL follows Ossie Lay
 | Conformance | What it accepts |
 |-------------|-----------------|
 | `slayer` | The default. Layer 2, plus the shortcuts below and the [extensions](#extensions). |
-| `ossie-l2` | Layer 2 only. Each shortcut and extension is refused, with the reason. |
+| `ossie` | Layer 2 only. Each shortcut and extension is refused, with the reason. |
 
-The SQL API sets it with `SET slayer.conformance`, Flight SQL with a header. The shortcuts under `slayer`:
+MCP, REST, the CLI and Python take a `conformance` argument. The SQL API sets it with `SET slayer.conformance`,
+Flight SQL with a header. The shortcuts under `slayer`:
 
 | Shortcut | Read as |
 |----------|---------|
@@ -294,7 +317,8 @@ To run SLayer SQL from Python, see
 ## Worth knowing
 
 - **A rollup total is computed from the rows,** not averaged from the group values.
-- **An aggregate over a decimal field returns a float.**
+- **`SUM`, `MIN` and `MAX` over a decimal field keep every digit.** `AVG` returns a float.
+- **Through MCP, a statement without its own `LIMIT` returns 20 rows.** A warning says when there are more.
 - **An aggregate over `AGG` is not supported yet,** such as `MAX(AGG(m))`. Compute `AGG(m)` in a subquery first.
 - **One statement reads one datasource.**
 

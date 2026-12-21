@@ -146,7 +146,7 @@ restarts.
 ### Conformance
 
 A [conformance](slayer-sql.md#conformances) sets which SQL rules a statement follows. Each call uses `slayer`, the
-default, unless it carries the header `x-slayer-conformance: ossie-l2`. Set the header on every call that needs it.
+default, unless it carries the header `x-slayer-conformance: ossie`. Set the header on every call that needs it.
 Any other value is refused.
 
 ### Discovery
@@ -184,7 +184,8 @@ A client gets a statement's schema before the statement runs.
 | SLayer type | Arrow type | Type name |
 |-------------|------------|-----------|
 | `Integer` | `int64` | `BIGINT` |
-| `Decimal`, `Float` | `float64` | `DOUBLE` |
+| `Decimal` | `decimal128(38, 9)`, rounded to nine decimal places | `DECIMAL` |
+| `Float` | `float64` | `DOUBLE` |
 | `String` | `utf8` | `VARCHAR` |
 | `Boolean` | `bool` | `BOOLEAN` |
 | `Date` | `date32` | `DATE` |
@@ -207,6 +208,8 @@ A list comes back as its JSON text, and a UUID as its string.
 
 - **Send the token on every call.** The server has no Flight handshake. A client that sends its token only in a
   handshake cannot log in.
+- **A decimal value with more than 29 digits before the point fails the statement.** So do `NaN` and infinity
+  in a `Decimal` column.
 - **A datasource's name still works as a schema name.** It is not listed, but statements that use it keep running.
   See [Upgrading the SQL interfaces](../upgrading/sql-interfaces.md).
 
@@ -214,4 +217,4 @@ A list comes back as its JSON text, and a UUID as its string.
 
 - [SLayer SQL](slayer-sql.md): the statements you can send.
 - [SQL API](pg-facade.md): the same statements over the Postgres protocol.
-- [Ossie compliance](ossie-compliance.md): what the `ossie-l2` conformance changes.
+- [Ossie compliance](ossie-compliance.md): what the `ossie` conformance changes.

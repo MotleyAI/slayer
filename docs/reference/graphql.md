@@ -71,7 +71,7 @@ The dataset field you start from sets what you count. `stores { name orders { or
 with 0 orders for a store that has none.
 
 A relationship leads to one row when its `cardinality` is `many_to_one` or `one_to_one`, or when it joins on the
-other dataset's primary key or unique fields. Otherwise it leads to many rows.
+other dataset's `primary_key` or one of its `unique_keys`. Otherwise it leads to many rows.
 
 A date field's periods are `day`, `week`, `week_sunday`, `month`, `quarter` and `year`. A timestamp also has `hour`,
 `minute` and `second`. Each [custom granularity](../concepts/time.md#custom-granularities) adds one more.
@@ -348,8 +348,8 @@ Values keep their JSON type: text, number, boolean or a list.
 | `Array` | A list of the item type, such as `[String]` | An array. |
 | Any other, or none | `Value` | The value's own JSON type. |
 
-A metric's type comes from the value its query returns. On the demo, `sum { order_total }` is a `Decimal`, and
-`avg { order_total }` and `total_revenue` are `Float`.
+A metric's type comes from the value its query returns. Over a `Decimal` field, `sum` and `max` are `Decimal`, and
+`avg` is `Float`. A saved metric with the type `Decimal` is `Decimal`. On the demo, `total_revenue` is `Float`.
 
 ### Names in the schema
 
@@ -484,6 +484,7 @@ Use [`POST /query`](rest-api.md) for these:
 - [Transforms](../concepts/expressions.md#transform-functions) and filter text. Save a transform as a metric to use it.
 - The count of one field's non-null values. Save it as a metric to use it.
 - Strict [Ossie Layer 3](../interfaces/ossie-layer-3.md) mode.
+- [SLayer SQL](../interfaces/slayer-sql.md) statements. Send them to [`POST /sql`](rest-api.md#post-sql).
 
 ## Security
 
@@ -510,7 +511,7 @@ With [OpenTelemetry](opentelemetry.md) on, a request is one REST request span. E
 | `slayer.graphql.root_field.query` | Root-field span | The `POST /query` body the field ran. Only with content capture. |
 
 Content capture is `SLAYER_OTEL_CAPTURE_CONTENT=on`. Filter values and aggregation arguments stay out of the captured
-query body. They appear as variables such as `{__slayer_w0}`.
+query body. They appear as variables such as `{w0}`.
 
 ## Worth knowing
 

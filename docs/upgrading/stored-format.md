@@ -1,8 +1,7 @@
 # Upgrading to the Ossie stored format
 
-From this release, SLayer stores every dataset as an [Ossie](https://github.com/apache/ossie) document, inside a
-semantic model. Read this page if you have a store from SLayer 1.x or an earlier SLayer 2 release. A new store needs
-nothing.
+From SLayer 2.4, SLayer stores every dataset as an [Ossie](https://github.com/apache/ossie) document, inside a
+semantic model. Read this page if you have a store from SLayer 1.x or from 2.0 to 2.3. A new store needs nothing.
 
 Your old store keeps working. One command converts it. Coming from 1.x? Read [Upgrading to 2.0](2.0.md) first.
 
@@ -71,7 +70,8 @@ when you save it, and `slayer storage upgrade` rewrites the rest if you want tha
 A save rewrites only what you changed. Every other entity keeps its text exactly, so a diff shows only your edit.
 
 The promise does not cover datasource configs, the datasource priority, memories, embeddings, or the saved queries
-inside a `SLAYER` entry. SLayer still upgrades those when it reads them, as before.
+inside a `SLAYER` entry. SLayer still upgrades those when it reads them, as before. One written by 1.x loads with a
+deprecation until SLayer 3.0: see [Pre-2.0 stored documents](2.0.md#pre-20-stored-documents).
 
 ## What you may notice
 
@@ -84,14 +84,23 @@ inside a `SLAYER` entry. SLayer still upgrades those when it reads them, as befo
   that SLayer wrote or ingested are quoted already.
 - **A dataset with a row filter exports differently.** `slayer export-osi` now writes it as a query `source` that
   returns only the rows the filter keeps. SLayer 2.0 copied the document as it was.
-- **A name with `.` or `:` no longer breaks its document.** SLayer cannot use such a name yet. The dataset, field,
-  metric or relationship loads but cannot be queried, and you get a warning.
+- **Any name works.** A dataset, field, metric or relationship loads whatever its name, even one with `.`, `:` or a
+  space, or one that starts with `__slayer_`. Write such a name in double quotes: `customers."Full Name"`.
+- **Result keys keep unusual names as written.** A name with a space or a leading digit stays as it is, in quotes.
+
+    | Before | Now |
+    |--------|-----|
+    | `customers.Full_Name` | `customers."Full Name"` |
+    | `orders.e_1st_max` | `orders."1st_max"` |
+
+    The same holds for a stage's column names. A query that reads an old key still works, with a deprecation warning,
+    until SLayer 3.0. Saved queries and memories are upgraded with no warning.
 
 ### Field labels
 
 Ossie now has two keys. `display_name` is the label people see. `label` is a category.
 
-In a store from before this release, your labels keep showing. SLayer copies each field `label` that has no
+In a store from before 2.4, your labels keep showing. SLayer copies each field `label` that has no
 `display_name` into `display_name`, once per datasource. It does so at the upgrade, or the first time you save
 something in that datasource. `slayer storage upgrade --dry-run` shows the copy.
 
@@ -107,11 +116,25 @@ Without the key it is `ManyToOne`.
   document's `relationships` list.
 - A relationship that 2.0 or 2.1 wrote still loads. The upgrade stores it with the new key.
 
-In strict [Ossie Layer 3](../interfaces/ossie-layer-3.md) mode, a one-to-one relationship can now be followed both ways.
-A query that had one path can then have two, and fails with `E_AMBIGUOUS_PATH`. A many-to-many relationship, or one
+In strict [Ossie Layer 3](../interfaces/ossie-layer-3.md) mode, which `conformance="ossie"` turns on, a one-to-one
+relationship can now be followed both ways. A query that had one path can then have two, and fails with
+`E_AMBIGUOUS_PATH`. A many-to-many relationship, or one
 with no cardinality, cannot be followed in that mode. SLayer's own queries are not affected.
 
+### `ai_context` is a key of its own
+
+A dataset, field, metric or relationship keeps its `ai_context` under that key. SLayer no longer copies it into
+`meta["osi_ai_context"]`. Code that read the `meta` entry reads `ai_context` instead.
+
+Input with `meta.osi_ai_context` still works until SLayer 3.0, with a deprecation warning.
+
 ## What you may need to change
+
+### `is_time: false` takes a field off the time axis
+
+A field marked `dimension.is_time: false` does not have the [time role](../concepts/datasets.md#the-time-role), so it
+is never the dataset's time axis. If `default_time_dimension` names such a field, saving the dataset is refused. A stored dataset like that fails when a query needs its time axis. Remove the
+default or the flag.
 
 ### `dialects` is now `nonportable_dialects`
 
@@ -167,5 +190,5 @@ the fix. Fields and metrics that you save through SLayer are written in the port
 
 ## Rolling back
 
-An upgraded store needs this release or a later one. SLayer 2.0 cannot read the new layout. To go back, restore the
+An upgraded store needs SLayer 2.4 or later. SLayer 2.3 and earlier cannot read the new layout. To go back, restore the
 copy of the store you made before the upgrade.

@@ -231,8 +231,8 @@ A key Ossie does not define makes the document fail to load. To upgrade an older
 |-----|--------------|
 | `name` | Required. The dataset's name. |
 | `source` | Required. A table, such as `orders`, or a SQL query. |
-| `primary_key` | The fields that identify a row. |
-| `unique_keys` | Other unique keys. A one-field key marks that field unique. |
+| `primary_key` | The fields that identify a row. See [Keys](datasets.md#keys). |
+| `unique_keys` | Other sets of fields that are unique on each row, each of one field or several. |
 | `fields` | The fields you can query. A column no field lists is not on the dataset. |
 | `metrics` | Dataset metrics, read in queries as `<dataset>.<metric>`. |
 | `description`, `ai_context` | What one row is, and notes for agents. |
@@ -247,7 +247,7 @@ A key Ossie does not define makes the document fail to load. To upgrade an older
 | `name` | Required. |
 | `expression` | Required. `{sql: ...}` holds the SQL, usually the column name. |
 | `datatype` | One of the [data types](datasets.md#data-types). Leave it out and SLayer reads it from the database. |
-| `dimension` | `{is_time: true}` marks a time field. |
+| `dimension` | `{is_time: false}` takes a date off the time axis. See [The time role](datasets.md#the-time-role). |
 | `display_name` | The name shown with results. |
 | `label` | A category, kept as written and shown by `inspect`. |
 | `description`, `ai_context` | What the field holds, and notes for agents. |
@@ -329,7 +329,7 @@ Some examples:
 - An expression written only for another language, such as `DAX`.
 - `AGG(source.measure)` in a dataset metric, except on BigQuery measure graphs. See
   [Engine compliance](../interfaces/engine-compliance.md).
-- A name with `.` or `:` in it.
+- A call to a function SLayer does not know, such as `foo(amount)`. SLayer refuses to save one itself.
 - A model-scoped metric that reads any of these.
 
 ### Editing

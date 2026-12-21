@@ -174,6 +174,11 @@ Each report line names its document and entity.
 - **Re-importing a document from SLayer 1.x replaces its datasets.** Its model-level metrics become model-scoped
   metrics, queried by bare name, such as `revenue_per_customer`. Dataset names stay the same.
 - **Your agent sees the document's `ai_context`.** It shows in `inspect` and `search`, next to descriptions.
+- **`dimension.is_time` decides whether a field is a time dimension.** Without it, every date or time field is one.
+  With `is_time: false`, a date field cannot be the dataset's default time dimension. Queries can still group it by
+  period.
+- **Any name imports**, such as `Order Status`. Write an unusual name in double quotes in a query:
+  `shop_orders."Order Status"`. The result key keeps the quotes.
 
 ## See also
 

@@ -174,7 +174,7 @@ A metric is a string, or an object when it needs a name. See [Expressions](expre
 | Key | What it does |
 |-----|--------------|
 | `metric` | The expression, such as `sum(orders.order_total)`, or a saved metric such as `orders.total_revenue`. |
-| `alias` | The column name. Without one, `sum(orders.order_total)` is named `orders.order_total_sum`. |
+| `alias` | The column name, any text, such as `Grand Total`. Without one, `sum(orders.order_total)` is named `orders.order_total_sum`. |
 | `label` | A display name. It comes back in the response's `attributes`. |
 | `datatype` | Casts the column to this type. |
 | `description`, `meta` | A description, and any JSON you want to keep with it. |
@@ -268,7 +268,8 @@ A join has a `type` (`inner`, `left`, `right`, `full` or `cross`), a `dataset` a
 ### Names in a query
 
 A column's name, from its `alias` or its default, works anywhere else in the same query: in other metrics, in
-`filters`, in `order` and in `partition_by=`. Two columns cannot share a name.
+`filters`, in `order` and in `partition_by=`. Two columns cannot share a name. Put a name that is not a plain word
+in double quotes: `"Grand Total" / count(orders.*)`.
 
 ### Response
 
@@ -286,7 +287,8 @@ A column's name, from its `alias` or its default, works anywhere else in the sam
 | `warnings` | Notes about how SLayer read the query. Each has a `kind`. |
 | `rows`, `result_columns` | Used only by strict [Ossie Layer 3](../interfaces/ossie-layer-3.md) results. Otherwise empty. |
 
-Column names are the same on every database.
+Column names are the same on every database. A name that is not a plain word keeps its double quotes, such as
+`customers."Full Name"`. An alias comes back as you wrote it.
 
 The warnings you are most likely to see:
 

@@ -97,6 +97,8 @@ Group by `time_spine.timestamp` instead of a dataset's own date. Each dataset is
 }
 ```
 
+Your months and numbers depend on the day you built the demo.
+
 | time_spine.timestamp | orders._count | tweets._count |
 |----------------------|---------------|---------------|
 | 2026-09-01T00:00:00 | 21455 | 7357 |
@@ -266,7 +268,8 @@ already closes a period stays where it is.
 for it.
 
 - Each dataset joins the spine through one date field: its `default_time_dimension`, or else its only date or
-  timestamp field. `slayer inspect <datasource>.time_spine --type dataset` lists them.
+  timestamp field with the [time role](datasets.md#the-time-role). `slayer inspect <datasource>.time_spine --type
+  dataset` lists them.
 - The spine needs a start: a `date_range`, or a filter such as `time_spine.timestamp >= 'last year'`. Without an
   end, it stops at the current period.
 - A period with no rows returns 0 for `count` and `count_distinct`, and NULL for other aggregations. Wrap a metric in
@@ -309,8 +312,8 @@ current time too.
 | `DateTime` | Converted from its stored zone. Without one, it is read as stored and the response warns `time_zone_undeclared`. |
 | `Date`, and `DateTime` marked `civil` | Not converted. |
 
-A query without `time_zone` converts nothing. A [Tier 2 database](../database-support.md) other than MotherDuck refuses
-a query that needs a conversion.
+A query without `time_zone` converts nothing. Every [Tier 1 database](../database-support.md) converts, and so do
+Athena and Spark. Databricks, Oracle and Redshift refuse a query that needs a conversion.
 
 ## Worth knowing
 

@@ -10,9 +10,10 @@ You write datasets, and your agent queries them. Queries are made to datasets, n
     ```yaml
     name: sales
     data_source: jaffle_shop
-    sql_table: orders
+    source: orders
+    primary_key: [id]
     fields:
-      - {name: id, primary_key: true}
+      - {name: id}
       - {name: status}
       - {name: order_total, datatype: Decimal}
       - {name: customer_id}
@@ -29,10 +30,12 @@ You write datasets, and your agent queries them. Queries are made to datasets, n
 
 - **Source**: where the rows come from. Usually a table, but it can be a SQL query or a saved SLayer query.
 - **Fields**: the columns you can query. A field is a column as it is, or a SQL expression over columns.
+- **Keys**: the fields that tell one row from another, such as `id`.
 - **Metrics**: saved calculations, such as revenue. Queries use them by name.
 - **Relationships**: how this dataset joins to others. Queries follow them to read related fields.
 - **Filters**: conditions that always apply, such as leaving out test orders.
-- **Descriptions**: what the dataset, each field and each metric mean. Your agent reads them to pick the right ones.
+- **Descriptions** and **agent context**: what the dataset, each field and each metric mean. Your agent reads them to
+  pick the right ones.
 
 A field has no fixed role. One query groups by `status`, another counts distinct values of it.
 
@@ -96,15 +99,17 @@ filters:
 
 ### A SQL query as the source
 
-Use `sql` instead of `sql_table`. `{floor}` is a [variable](#variables-in-dataset-sql) with a default.
+`source` takes a `SELECT` statement as well as a table name. `{floor}` is a [variable](#variables-in-dataset-sql) with a
+default.
 
 ```yaml
 name: large_orders
 data_source: jaffle_shop
-sql: "SELECT id, status, order_total FROM orders WHERE order_total >= {floor}"
+source: "SELECT id, status, order_total FROM orders WHERE order_total >= {floor}"
 query_variables: {floor: 20}
+primary_key: [id]
 fields:
-  - {name: id, primary_key: true}
+  - {name: id}
   - {name: status}
   - {name: order_total, datatype: Decimal}
 ```
@@ -112,6 +117,17 @@ fields:
 <!-- doc-check: needs-setup -->
 ```json
 {"metrics": ["count(large_orders.*)"], "variables": {"floor": 50}}
+```
+
+### Context for your agent
+
+`ai_context` tells your agent when to use the dataset, and which other words people use for it. `search` finds the
+dataset by its synonyms.
+
+```yaml
+ai_context:
+  instructions: Use for revenue questions. Cancelled orders are already left out.
+  synonyms: [orders, purchases]
 ```
 
 ### A saved query as the source
@@ -146,28 +162,31 @@ and foreign keys. Treat it as a draft. Add the metrics, descriptions and relatio
 
 ### Dataset keys
 
-<a id="fields-at-a-glance"></a>A dataset needs a `name` and one source: `sql_table`, `sql` or `source_queries`. It
-also needs `data_source`, unless its source is a saved query.
+<a id="fields-at-a-glance"></a>A dataset needs a `name` and one source: `source` or `source_queries`. It also needs
+`data_source`, unless its source is a saved query.
 
 | Key | Type | What it does |
 |-----|------|--------------|
 | `name` | string | The dataset's name. Unique in its datasource. |
 | `data_source` | string | The database connection it reads. |
-| `sql_table` | string | Source: a table or view, such as `public.orders`. |
-| `sql` | string | Source: a `SELECT` statement. |
+| `source` | string | Source: a table or view, such as `public.orders`, or a `SELECT` statement. |
 | `source_queries` | list | Source: a saved query. See [Query-backed datasets](#query-backed-datasets). |
+| `primary_key` | list | The fields that identify each row. See [Keys](#keys). |
+| `unique_keys` | list of lists | Other sets of fields that are unique on each row. See [Keys](#keys). |
 | `fields` | list | See [Fields](#fields). |
 | `metrics` | list | See [Metrics](#metrics). |
 | `relationships` | list | See [Relationships](#relationships). |
 | `filters` | list of strings | Conditions every row must pass. See [Dataset filters](#dataset-filters). |
 | `aggregations` | list | See [Custom aggregations](#custom-aggregations). |
 | `query_variables` | object | Default values for `{variables}`. See [Variables](#variables-in-dataset-sql). |
-| `default_time_dimension` | string | The date field that `first`, `last` and the [time spine](time.md#time-spine) use. Default: the only date field. |
+| `default_time_dimension` | string | The date field that `first`, `last` and the [time spine](time.md#time-spine) use. Default: the only date field with the [time role](#the-time-role). |
 | `description` | string | What one row is. |
+| `ai_context` | string or object | Notes for your agent. See [Agent context](#agent-context). |
 | `hidden` | bool | Leaves the dataset out of listings. It can still be queried. |
 | `access_tags` | list of strings | Who can see it, through an [access-filtered store](../configuration/storage-in-python.md#access-filtered-storage). |
 | `source_kind` | string | `table`, `view` or `materialized_view`. Set by ingestion. |
 | `enforced_keys` | list of lists | Keys the database enforces as unique. Set by ingestion. See [Trusted relationships](#trusted-relationships). |
+| `nonportable_extensions` | list | Other tools' settings, kept as written. |
 | `meta` | object | Any JSON you want to keep with it. |
 | `version` | int | The format version. SLayer writes it. |
 
@@ -177,15 +196,15 @@ Datasets are stored inside [semantic models](semantic-models.md).
 
 | Key | Type | What it does |
 |-----|------|--------------|
-| `name` | string | Required. Unique among the dataset's fields and metrics. |
+| `name` | string | Required. Unique among the dataset's fields and metrics. See [Names](#names). |
 | `expression` | string or object | SQL for the value. Default: the column with the same name. See [Field expressions](#field-expressions). |
 | `datatype` | string | One of the [data types](#data-types). Default `String`. |
-| `primary_key` | bool | Marks the row's key. |
-| `unique` | bool | Marks the values as unique. |
 | `filter` | string | A condition. Where it fails, the field is NULL. |
 | `label` | string | A display name, returned with results. |
 | `format` | object | How to show numbers: `type` (`float`, `integer`, `percent` or `currency`), `precision` and `symbol`. |
 | `description` | string | What the field holds. |
+| `ai_context` | string or object | Notes for your agent. See [Agent context](#agent-context). |
+| `dimension` | object | `{is_time: true}` or `{is_time: false}`. See [The time role](#the-time-role). |
 | `hidden` | bool | Leaves the field out of listings. It can still be queried. |
 | `allowed_aggregations` | list | Limits the aggregations. See [Aggregation eligibility](#aggregation-eligibility). |
 | `element_type` | string | The type of the items in an `Array` field. |
@@ -224,7 +243,7 @@ fields:
 |------|-------|
 | `String` | Text. |
 | `Integer` | Whole numbers. |
-| `Decimal` | Exact decimals. |
+| `Decimal` | Exact decimals. Sums and products stay exact on every database. |
 | `Float` | Floating-point numbers. |
 | `Boolean` | True or false. |
 | `Date` | A date. |
@@ -235,6 +254,45 @@ fields:
 | `Opaque` | A value SLayer can show but not compute with, such as a map point. |
 
 Type names are case-sensitive.
+
+### The time role
+
+The time role marks a date that places each row in time, such as when an order was placed. `Date`, `Time`,
+`DateTime` and `DateTimeTz` fields have it by default. `dimension: {is_time: false}` takes it away from a date that
+does not, such as the day a store opened.
+
+```yaml
+fields:
+  - name: opened_at
+    datatype: Date
+    dimension: {is_time: false}
+```
+
+A date without the time role can still be grouped by month or year. It is not picked as the dataset's default date for
+`first`, `last` and the [time spine](time.md#time-spine), and `default_time_dimension` cannot name it.
+
+### Names
+
+A name can be any text: spaces, dots and capitals included. In a query, put double quotes around a name that is not a
+plain word, such as `sales."Order Total"`.
+
+### Keys
+
+`primary_key` lists the fields that identify each row. A key of several fields, such as `[order_id, line_no]`, works
+too. `unique_keys` lists other field sets that are unique on each row, such as `[[email]]`.
+
+SLayer uses keys to join without double counting. A one-field primary key can only be counted, not summed. Ingestion
+writes the keys it finds in the database.
+
+### Agent context
+
+`ai_context` goes on a dataset, a field, a metric or a relationship. It is a string, or an object with these parts:
+
+| Part | What it does |
+|------|--------------|
+| `instructions` | When and how to use it. `inspect` shows them next to the description. |
+| `synonyms` | Other words for it. `search` matches them. |
+| `examples` | Sample questions or values. |
 
 ### Aggregation eligibility
 
@@ -247,7 +305,7 @@ Each field accepts the aggregations that make sense for its type.
 | `Time` | The same, without `percentile_disc`. |
 | `Array` | `count`, `count_distinct`. |
 | `Opaque` | None. |
-| The only primary key | Counts, `min`, `max`, `collect`, `array_agg`. |
+| A one-field primary key | Counts, `min`, `max`, `collect`, `array_agg`. |
 
 `allowed_aggregations` narrows a field's list further.
 
@@ -262,6 +320,7 @@ Each field accepts the aggregations that make sense for its type.
 | `expression` | string | Required. Such as `sum(order_total)` or `revenue / count(*)`. |
 | `label` | string | A display name. |
 | `description` | string | What it measures. |
+| `ai_context` | string or object | Notes for your agent. See [Agent context](#agent-context). |
 | `datatype` | string | Casts the result to this type. |
 | `desired_direction` | string | `higher_is_better`, `lower_is_better` or `neutral`. |
 | `hidden` | bool | Leaves the metric out of listings. It can still be queried. |
@@ -286,7 +345,7 @@ aggregations:
       - {name: high, sql: "1000"}
 ```
 
-Queries call it like a built-in: `trimmed_mean(sales.order_total, high=50)`.
+Queries and metrics call it like a built-in: `trimmed_mean(sales.order_total, high=50)`.
 
 | Key | What it does |
 |-----|--------------|
@@ -314,7 +373,8 @@ how queries use them.
 | `join_type` | string | `left` (default) or `inner`. |
 | `name` | string | A name to use in paths, when two relationships join the same pair. |
 | `trusted` | bool | Makes joins faster when you know the keys are unique. See [Trusted relationships](#trusted-relationships). |
-| `description`, `meta` | | A description, and any JSON you want to keep with it. |
+| `description`, `ai_context` | | What it means. Your agent sees them when it inspects either dataset. |
+| `meta` | object | Any JSON you want to keep with it. |
 
 <a id="bidirectional-traversal"></a>Declare each relationship once. Queries can follow it from either side.
 
@@ -324,7 +384,7 @@ how queries use them.
 customer.
 
 SLayer uses it to avoid double counting. Leave it out if you are not sure. SLayer then treats a join as one-to-one
-only when the key on the far side is a primary key or a unique field.
+only when the fields on the far side cover one of its [keys](#keys).
 
 To measure the cardinality from the data, run `slayer validate-datasets --cardinality`.
 
@@ -359,15 +419,15 @@ You can also run it by name: `slayer query monthly_revenue`.
 
 ### Variables in dataset SQL
 
-A `{name}` in a dataset's SQL is filled in when a query runs. It works in `sql`, `filters`, a field's `filter` and a
-metric's `expression`.
+A `{name}` in a dataset's SQL is filled in when a query runs. It works in a `source` query, `filters`, a field's
+`filter` and a metric's `expression`.
 
 | Form | What it does |
 |------|--------------|
 | `{floor}` | A number or a boolean. |
 | `'{region}'` | A string. Write the quotes yourself. |
 | `IN ({regions})` | A list. SLayer quotes each item. |
-| `{? region IN ({regions}) ?}` | An optional condition in `sql`. It is dropped when the variable has no value. |
+| `{? region IN ({regions}) ?}` | An optional condition in a `source` query. It is dropped when the variable has no value. |
 | `{{`, `}}` | Literal braces. |
 
 A value comes from the variables passed with the query first, then from the dataset's `query_variables`. A variable
@@ -380,5 +440,5 @@ is always a value, never a column name or SQL.
 - **Dataset `filters` follow the dataset everywhere**, including through relationships.
 - **A bare name means a column in field SQL, and a field in a metric.** To use a field inside a field, write its path:
   `sales.is_large`.
-- **The only primary key cannot be summed or averaged.**
+- **A one-field primary key cannot be summed or averaged.**
 - **A query-backed dataset's fields are fixed when you save it.** Save it again after changing the query.

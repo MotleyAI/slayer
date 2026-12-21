@@ -52,9 +52,10 @@ It reads models written in YAML or JavaScript. You also get a report of anything
 
 | Cube | SLayer |
 |------|--------|
-| A cube | A dataset on the same `sql_table` or `sql`. |
+| A cube | A dataset whose `source` is the cube's `sql_table` or `sql`. |
 | A view | A dataset on the root cube of its join paths. Its included members become fields and metrics. |
 | A dimension | A field. |
+| A dimension with `primary_key: true` | A field in the dataset's `primary_key`. |
 | A measure | A metric, plus a field for the value it adds up. |
 | A calculated measure, such as `{revenue} / {count}` | A metric over other metrics: `revenue / count`. |
 | A measure's `filters` | A metric over a hidden field that is NULL where the filter fails. |

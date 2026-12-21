@@ -157,8 +157,8 @@ unknown datasource or dataset, a datasource it cannot check, or drift left after
 
 | Dataset source | How it is checked |
 |----------------|-------------------|
-| `sql_table` | Reads the table's columns and types. Checks each field's column, each relationship's key columns and target dataset, and each enforced key. |
-| `sql` | Runs the SQL with no rows and compares the result columns. If the SQL fails to run, the whole dataset is listed. |
+| A table `source` | Reads the table's columns and types. Checks each field's column, each relationship's key columns and target dataset, and each enforced key. |
+| A query `source` | Runs the query with no rows and compares the result columns. If the query fails to run, the whole dataset is listed. |
 | `source_queries` | Not checked directly. It goes on the list when something it reads is removed. |
 
 SLayer compares types in broad groups: numbers, text, booleans and dates. A change inside a group is not drift.
@@ -172,6 +172,7 @@ Removing a field also removes what depends on it:
 | Fields | Their expression uses the field. |
 | Metrics | Their expression uses the field or another removed metric. |
 | Relationships | The field is one of their key columns, on either side. |
+| [Keys](datasets.md#keys) | The field is one of their members. The whole key goes, listed as `primary_key:<fields>` or `unique_key:<fields>`. |
 | Dataset filters | They use the field. They are listed in `remove_filters`. |
 | Query-backed datasets | Their query reads the field or the dataset. |
 
@@ -198,7 +199,7 @@ When a dataset gets both kinds of delete, only the `delete_dataset` entry is lis
 | `dataset_name`, `data_source` | The dataset. |
 | `remove` | Lists of `fields`, `metrics`, `aggregations`, `relationships`, `relationship_edges` and `enforced_keys` to remove. |
 | `remove_filters` | Dataset filters to remove. |
-| `reasons` | One `{target, reason}` per item, such as `field:cost`. |
+| `reasons` | One `{target, reason}` per item, such as `field:cost` or `primary_key:id`. |
 
 `relationships` names each relationship by its target dataset. `relationship_edges` gives each one exactly, as
 `{to, name, from_columns, to_columns}`.

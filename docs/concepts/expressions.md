@@ -382,12 +382,14 @@ A transform reads a metric's values in other rows of the result.
 | `dense_rank(x, direction=…)` | The same, with no gap after ties: 1, 1, 2. |
 | `percent_rank(x)` | The relative position, from 0 for the lowest value to 1. |
 | `ntile(x, n=…)` | The group number, from 1 to `n`, after splitting the rows into `n` equal groups. Group 1 has the lowest values. |
+| `rank(order_by=[desc(x), asc(y)])` | The position by several values in turn. Each later value breaks ties in the ones before. |
 
 | Keyword | Works with | What it does |
 |---------|------------|--------------|
 | `periods=` | `time_shift`, `lag`, `lead` | A whole number. Required for `time_shift`. |
 | `granularity=` | `time_shift` | The unit of the shift. Default: the query's granularity. |
-| `direction=` | `rank`, `dense_rank` | Required. `'desc'` puts the highest value first, `'asc'` the lowest. |
+| `direction=` | `rank`, `dense_rank`, `percent_rank`, `ntile` | `'desc'` puts the highest value first, `'asc'` the lowest. Required for `rank` and `dense_rank`. Default `'asc'` for the others. |
+| `order_by=` | `rank`, `dense_rank`, `percent_rank`, `ntile` | A list of values, each in `asc(…)` or `desc(…)`. Use it instead of `x` and `direction=`. |
 | `n=` | `ntile` | Required. The number of groups. |
 | `partition_by=` | `rank`, `dense_rank`, `percent_rank`, `ntile` | Ranks within each group instead of across the result. |
 

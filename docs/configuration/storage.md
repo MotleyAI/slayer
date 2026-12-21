@@ -26,7 +26,8 @@ variable, and every interface pointed at it sees the same definitions.
 - **Datasets and semantic models**: what your agent can query. Every dataset belongs to a [semantic
   model](../concepts/semantic-models.md).
 - **Ontologies and mappings**: shared business terms. See [Ontologies](../concepts/ontologies.md).
-- **Memories**: notes your agent saves, and the built-in help topics. See [Memories](../concepts/memories.md).
+- **Memories**: notes your agent saves. See [Memories](../concepts/memories.md). The built-in help topics ship with
+  SLayer and are not stored.
 - **Search index**: embeddings for the agent's [semantic search](../concepts/search.md). SLayer builds it for you.
 - **Datasource priority**: which datasource wins when two hold a dataset with the same name.
 
@@ -57,7 +58,7 @@ slayer_data/
       retail.yaml
   memories/
     1.md                                     # one file per memory
-    help.intro.md
+    2.md
   priority.yaml                              # datasource priority, if set
   embeddings.db                              # the search index
 ```
@@ -159,7 +160,7 @@ the files say does not change. For stores written by SLayer 2.0, see
 
 | Command | What it does |
 |---------|--------------|
-| `slayer storage upgrade` | Rewrites every document that loads in an older format in the current one. |
+| `slayer storage upgrade` | Rewrites every document that loads in an older format in the current one. Also deletes the help topics that older releases stored as memories. |
 | `slayer storage upgrade --dry-run` | Prints each change without writing. |
 | `slayer storage upgrade --data-source <name>` | Upgrades one datasource only. |
 | `slayer storage upgrade --datasource-type <name>=<type>` | Gives the database type of a datasource the store has no connection for, such as `warehouse=duckdb`. Repeatable. |

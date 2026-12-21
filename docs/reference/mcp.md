@@ -40,7 +40,8 @@ Your agent calls `query` and gets rows back. To pick the right names, it reads d
 
 1. **Find.** `search` finds the datasets, fields, metrics and saved notes that match a question. `inspect` reads one
    in full, with its description and sample values.
-2. **Query.** `query` runs one [query](../concepts/queries.md) and returns the rows.
+2. **Query.** `query` runs one [query](../concepts/queries.md), or one [SLayer SQL](../interfaces/slayer-sql.md)
+   statement, and returns the rows.
 3. **Remember.** `save_memory` keeps a note or a working query. `search` returns it in later sessions.
 
 When your agent connects, the server tells it to search, inspect, then query. For more, the agent reads the
@@ -50,8 +51,8 @@ When your agent connects, the server tells it to search, inspect, then query. Fo
 
 | Task | Tool | What it does | Read-only |
 |------|------|--------------|-----------|
-| Query and explore | `query` | Runs a query and returns rows. | yes |
-| | `inspect` | Shows one entity in full, a batch of them, or a whole list. | yes |
+| Query and explore | `query` | Runs a query or a SLayer SQL statement and returns rows. | yes |
+| | `inspect` | Shows one entity or help topic in full, a batch of them, or a whole list. | yes |
 | | `search` | Finds entities and memories that match a question or a set of names. | yes |
 | | `datasets_summary` | Lists a datasource's datasets with their descriptions and metrics. | yes |
 | | `recommend_population` | Picks the dataset to count for a set of fields and metrics. | yes |
@@ -101,8 +102,11 @@ One of the hits:
   "score": 0.01639344262295082,
   "text": "",
   "description": "Order status: completed, refunded or cancelled. Refunded and cancelled orders keep their order_total.",
+  "instructions": null,
   "matched_entities": [],
-  "query": null
+  "query": null,
+  "section": null,
+  "heading_trail": []
 }
 ```
 
@@ -148,7 +152,26 @@ A memory is a note linked to the names it is about. `search` returns it to any l
 ```
 
 ```json
-{"memory_id": "1", "resolved_entities": ["jaffle_shop.orders.status"], "warnings": []}
+{"memory_id": "1", "resolved_entities": ["jaffle_shop.orders.status"], "rewritten_links": [], "warnings": []}
+```
+
+A note can link a name with a Markdown link instead: `"Count only [completed](jaffle_shop.orders.status) orders."`
+Then `linked_entities` can be left out.
+
+### Send SQL instead
+
+Your agent can pass a [SLayer SQL](../interfaces/slayer-sql.md) statement as `sql`, in place of `query`.
+
+```json
+{"sql": "SELECT status, AGG(order_count) AS orders FROM jaffle_shop.orders GROUP BY status ORDER BY status"}
+```
+
+```text
+| status | orders |
+| --- | --- |
+| cancelled | 8300 |
+| completed | 248K |
+| refunded | 19K |
 ```
 
 ### Connect a database
@@ -257,15 +280,20 @@ the structured output `{"result": "<text>"}`.
 
 | Parameter | Default | What it does |
 |-----------|---------|--------------|
-| `query` | required | A query object, a list of them, or a saved query's name. See [Query fields](../concepts/queries.md#query-fields). |
+| `query` | | A query object, a list of them, or a saved query's name. See [Query fields](../concepts/queries.md#query-fields). |
+| `sql` | | A [SLayer SQL](../interfaces/slayer-sql.md) statement, in place of `query`. Give one of the two. |
+| `parameters` | | With `sql`: values for its `$1`, `$2` or `?`. See [Values for placeholders](../interfaces/slayer-sql.md#values-for-placeholders). |
+| `data_source` | | The datasource to read names in, when a name is in several. |
 | `variables` | | Values for `{placeholders}`. They win over a query's or dataset's own values. |
 | `refine` | | With a saved query's name: clauses to add to it. |
 | `format` | `markdown` | `markdown`, `json` or `csv`. |
 | `show_sql` | `false` | Adds the SQL to the response. |
 | `dry_run` | `false` | Returns the SQL without running it. |
 | `explain` | `false` | Returns the database's query plan. |
-| `conformance` | `slayer` | `ossie-l3` accepts only [Ossie Layer 3](../interfaces/ossie-layer-3.md) queries. |
-| `result_binding` | `json` | Under `ossie-l3`, how columns are named: `json` or `sql`. |
+| `conformance` | `slayer` | `ossie` accepts only [Ossie Layer 3](../interfaces/ossie-layer-3.md) queries, or Ossie Layer 2 statements with `sql`. |
+| `result_binding` | `json` | With `query` under `ossie`, how columns are named: `json` or `sql`. |
+
+An argument that does not fit the call, such as `refine` with `sql`, is ignored with a warning.
 
 A list of queries runs as stages. Every stage but the last has a `name`, and later stages read earlier ones as their
 `population`. See [Saved and multistage queries](../concepts/saved-and-multistage-queries.md).
@@ -274,17 +302,17 @@ A list of queries runs as stages. Every stage but the last has a `name`, and lat
 
 | Parameter | Default | What it does |
 |-----------|---------|--------------|
-| `entity_type` | required | `datasource`, `dataset`, `field`, `metric`, `aggregation`, `memory`, `semantic_model`, `ontology` or `ontology_mapping`. |
-| `reference` | | One name, a list of names of one kind, or nothing to list every `dataset` or `datasource`. |
-| `compact` | `true` | `true` gives a short view. `false` gives the full one, with sample values and rows. |
+| `entity_type` | required | `datasource`, `dataset`, `field`, `metric`, `aggregation`, `memory`, `semantic_model`, `ontology`, `ontology_mapping` or `help`. |
+| `reference` | | One name, a list of names of one kind, or nothing to list every `dataset`, `datasource` or `help` topic. |
+| `compact` | `true` | `true` gives a short view. `false` gives the full one, with sample values and rows. A help topic is always whole. |
 | `format` | `markdown` | `markdown` or `json`. |
 | `num_rows` | `3` | Sample rows for a dataset. |
 | `show_sql` | `false` | Adds a dataset's SQL. |
 | `sections` | all | For a dataset, a subset of `["fields", "metrics", "aggregations", "relationships", "samples", "learnings", "saved_queries"]`. |
 | `descriptions_max_chars` | | Cuts each description to this length. |
 
-A reference can be a full name (`jaffle_shop.orders.status`), a bare name, a path (`orders.customers.name`) or
-`memory:<id>`.
+A reference can be a full name (`jaffle_shop.orders.status`), a bare name, a path (`orders.customers.name`),
+`memory:<id>` or `help:<topic>`.
 
 ### `search`
 
@@ -295,11 +323,15 @@ A reference can be a full name (`jaffle_shop.orders.status`), a bare name, a pat
 | `query` | | A query object. Its names are searched like `entities`. |
 | `datasource` | | Keeps only hits in this datasource. |
 | `max_results` | `10` | The most hits to return. |
+| `kinds` | all but `help` | Keeps only these kinds of hit: `datasource`, `dataset`, `field`, `metric`, `aggregation`, `semantic_model`, `memory`, `help`. |
 | `compact` | `true` | `false` returns each hit in full. |
-| `cypher_filter` | | A graph filter, such as `MATCH (n:DatasetField) RETURN n.id AS id`. See [Graph filter](../concepts/search.md#graph-filter). |
+| `cypher_filter` | | Deprecated. Use `kinds`. See [Upgrading](../upgrading/help-and-search.md). |
+
+Memories and entities are ranked together, in one list. Help topics come back only when `kinds` has `help`.
 
 The response has `results`, `resolved_input_entities` and `warnings`. Each hit has a `kind`, `id`, `score`, `text`,
-`description`, `matched_entities` and `query`. See [Search](../concepts/search.md).
+`description`, `instructions`, `matched_entities` and `query`. A memory or help hit also has the best-matching
+`section` and its `heading_trail`. See [Search](../concepts/search.md).
 
 ### `datasets_summary`
 
@@ -308,6 +340,7 @@ The response has `results`, `resolved_input_entities` and `warnings`. Each hit h
 | `datasource_name` | required | The datasource to list. |
 | `compact` | `true` | `false` adds each dataset's fields and metrics. |
 | `format` | `markdown` | `markdown` or `json`. |
+| `descriptions_max_chars` | | Cuts each description and its instructions to this length. |
 
 ### `recommend_population`
 
@@ -357,8 +390,11 @@ field's type to match the database. [Ingestion](../concepts/ingestion.md) explai
 |------|-----------|--------------|
 | `create_dataset` | `name` | Required. |
 | | `data_source`, `description` | The datasource, and what one row is. |
-| | `sql_table` or `sql` | The source: a table, or a `SELECT`. |
+| | `source` | A table, such as `public.orders`, or a `SELECT`. |
 | | `fields`, `metrics`, `aggregations` | The dataset's fields, saved metrics and custom aggregations. |
+| | `primary_key`, `unique_keys` | The fields that identify a row, and other sets of fields unique on each row. |
+| | `ai_context` | [Agent context](../concepts/datasets.md#agent-context): instructions, synonyms and examples. |
+| | `meta`, `nonportable_extensions` | Your own metadata, and other tools' entries, kept as written. |
 | | `query`, `variables` | A query as the source, instead of a table, with default variables. |
 | | `access_tags` | The access groups that can see it. |
 | | `semantic_model` | Adds it to this semantic model. |
@@ -367,12 +403,16 @@ field's type to match the database. [Ingestion](../concepts/ingestion.md) explai
 | | `fields`, `metrics`, `aggregations`, `relationships` | Adds these, or changes them by name. Only the keys you give change. |
 | | `remove` | Deletes by name first: `{"fields": [...], "metrics": [...], "relationships": [...]}`. |
 | | `add_filters`, `remove_filters` | Adds or removes dataset filters. |
-| | `description`, `default_time_dimension`, `hidden`, `access_tags`, `meta` | New values. |
-| | `sql_table`, `sql`, `source_queries`, `query_variables` | A new source. |
+| | `description`, `default_time_dimension`, `hidden`, `access_tags`, `meta`, `nonportable_extensions` | New values. |
+| | `primary_key`, `unique_keys` | Replace the keys. `[]` clears them. |
+| | `ai_context` | New agent context. `null` clears it. |
+| | `source`, `source_queries`, `query_variables` | A new source: a table or `SELECT`, or a query. |
 | | `new_data_source` | Moves the dataset to another datasource. |
 | `delete_dataset` | `name`, `data_source` | The dataset to delete. |
 
-`remove` also takes `aggregations`, `relationship_edges` and `enforced_keys`. A delete is refused when a
+`remove` also takes `aggregations`, `relationship_edges` and `enforced_keys`. Removing a field also removes the keys it
+belongs to. A field, metric or relationship in `fields`, `metrics` or `relationships` takes `ai_context` too, and a
+field takes `dimension`, its [time role](../concepts/datasets.md#the-time-role). A delete is refused when a
 model-scoped metric or an ontology mapping still uses the dataset.
 
 ### Semantic model tools
@@ -383,7 +423,7 @@ model-scoped metric or an ontology mapping still uses the dataset.
 | | `content` or `datasets` | A whole Ossie document, or existing datasets to move into it. |
 | | `layout` | `flat` keeps it in one file. `split` keeps one file per dataset. |
 | `edit_semantic_model` | `name`, `data_source` | Required. |
-| | `description`, `ai_context` | New text, and instructions for agents. |
+| | `description`, `ai_context` | New text, and instructions for agents. `null` clears `ai_context`. |
 | | `metrics`, `remove_metrics` | [Model-scoped metrics](../concepts/semantic-models.md#model-scoped-metrics) to add, change or remove. |
 | | `relationships`, `remove_relationships` | Relationships to add, change or remove. |
 | | `add_datasets` | Existing datasets to move into it. |
@@ -415,35 +455,42 @@ from an ontology with its `ontology` key. See [Ontologies](../concepts/ontologie
 
 ### Memory tools
 
-<a id="memories-semantic-search"></a>`search` finds memories. See [Memories](../concepts/memories.md).
+<a id="memories-semantic-search"></a>`search` finds memories. See [Memories](../concepts/memories.md). A note links a
+name with a Markdown link, such as `[completed](jaffle_shop.orders.status)`, `[setup](memory:notes#setup)` or
+`[time](help:time)`.
 
 | Tool | Parameter | What it does |
 |------|-----------|--------------|
 | `save_memory` | `learning` | Required. The note. |
-| | `linked_entities` | Required. The names it is about, or a query object to keep as an example. |
+| | `linked_entities` | The names it is about, or a query object to keep as an example. Can be left out when the note links a name. |
 | | `id` | A fixed id, such as `kb.paid-revenue`. Saving with the same id replaces the memory. |
 | | `description` | A one-line preview that `search` shows. |
 | `forget_memory` | `id` | Required. Also removes links to it from other memories. |
 
 ### Help topics
 
-SLayer ships its help as memories. Your agent reads them with `inspect`, such as
-`{"entity_type": "memory", "reference": "memory:help.intro"}`.
+SLayer ships its help as read-only topics. Your agent reads them with `inspect`, such as
+`{"entity_type": "help", "reference": "help:intro"}`. Leave out `reference` to list them all. `search` finds them
+only when `kinds` has `help`.
 
 | Topic | Covers |
 |-------|--------|
-| `memory:help.intro` | What SLayer is, the choices every query needs, and the other topics. Start here. |
-| `memory:help.workflow` | How to explore, check a result, and read errors. |
-| `memory:help.datasets` | How to write datasets, metrics, relationships and semantic models. |
-| `memory:help.aggregations` | Every aggregation, `partition_by`, windows and nesting. |
-| `memory:help.transforms` | Every transform, ranking and the time axis. |
-| `memory:help.time` | Dates, `date_range` and periods. |
-| `memory:help.relationships` | Paths through related datasets, and choosing the dataset to count. |
-| `memory:help.queries` | Query shapes, stages, raw rows, variables and debugging. |
+| `help:intro` | What SLayer is, the choices every query needs, and the other topics. Start here. |
+| `help:workflow` | How to explore, check a result, and read errors. |
+| `help:datasets` | How to write datasets, metrics, relationships and semantic models. |
+| `help:aggregations` | Every aggregation, `partition_by`, windows and nesting. |
+| `help:transforms` | Every transform, ranking and the time axis. |
+| `help:time` | Dates, `date_range` and periods. |
+| `help:relationships` | Paths through related datasets, and choosing the dataset to count. |
+| `help:queries` | Query shapes, stages, raw rows, variables and debugging. |
+| `help:sql` | SLayer SQL statements as `sql`: placeholders, parameter types, conformance and the row cap. |
+
+An app that embeds SLayer can serve its own topics. See [The query engine](python-client.md#the-query-engine).
 
 ## Worth knowing
 
-- **Without a `limit`, `query` returns 20 rows.** A warning says when there are more.
+- **Without a `limit`, `query` returns 20 rows.** A warning says when there are more. A `sql` statement without
+  its own `LIMIT` is capped the same way.
 - **`markdown` rounds big numbers**, such as `248K`. Use `json` or `csv` for exact values.
 - **A read-only server lists only the read-only tools.** A call to any other tool fails as an unknown tool.
 - **A proxy in front of a server on `127.0.0.1` must keep a loopback `Host` header.** Its `/mcp` answers any other

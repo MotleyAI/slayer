@@ -5,11 +5,11 @@ dimensions, metrics and one filter. Ossie fixes the rows such a query returns an
 
 SLayer answers Layer 3 queries through every interface, with Ossie's rows. By default it also answers many queries
 that Ossie refuses. When your agent or tool needs Ossie's exact behaviour, run the query in strict mode, the
-`ossie-l3` conformance. It gets Ossie's rows, or Ossie's error code.
+`ossie` conformance. It gets Ossie's rows, or Ossie's error code.
 
 !!! example "What it looks like"
 
-    Your agent sends this query through the MCP `query` tool, with `conformance` set to `ossie-l3`:
+    Your agent sends this query through the MCP `query` tool, with `conformance` set to `ossie`:
 
     ```json
     {
@@ -28,7 +28,7 @@ that Ossie refuses. When your agent or tool needs Ossie's exact behaviour, run t
 
 ## What strict mode changes
 
-The `ossie-l3` conformance is strict mode. Next to the default, it changes five things:
+The `ossie` conformance is strict mode. Next to the default, it changes five things:
 
 - **Only Ossie's parts.** A query has `dimensions`, `metrics` and `filters`, and nothing else.
 - **One filter.** `filters` holds at most one condition, and it reads fields of one dataset.
@@ -90,8 +90,8 @@ Strict mode is an option next to the query, never a key inside it. The default i
 | Interface | How |
 |-----------|-----|
 | MCP | The `query` tool's `conformance` and `result_binding` arguments. |
-| REST | `POST /query?conformance=ossie-l3&result_binding=sql`. See [REST API](../reference/rest-api.md). |
-| CLI | `slayer query '<json>' --conformance ossie-l3 --result-binding sql` |
+| REST | `POST /query?conformance=ossie&result_binding=sql`. See [REST API](../reference/rest-api.md). |
+| CLI | `slayer query '<json>' --conformance ossie --result-binding sql` |
 | Python | The `conformance` and `result_binding` arguments. See [Python client](../reference/python-client.md). |
 
 In REST, the request body is the query. The body may also hold the run options `variables`, `dry_run`, `explain`,
@@ -103,11 +103,11 @@ In REST, the request body is the query. The body may also hold the run options `
 
 | Option | Values | What it does |
 |--------|--------|--------------|
-| `conformance` | `slayer` (default), `ossie-l3` | `ossie-l3` turns on strict mode. |
-| `result_binding` | `json` (default), `sql` | How strict mode names the columns. Refused without `ossie-l3`. |
+| `conformance` | `slayer` (default), `ossie` | `ossie` turns on strict mode. |
+| `result_binding` | `json` (default), `sql` | How strict mode names the columns. Refused without `ossie`. |
 
-Any other value is refused before SLayer reads the query. `ossie-l3` names no Ossie version: it follows the newest
-Layer 3 version SLayer supports.
+Any other value is refused before SLayer reads the query. `ossie` names no Ossie version: it follows the newest
+Layer 3 version SLayer supports. The same value runs a [SLayer SQL](slayer-sql.md) statement under Ossie Layer 2.
 
 ### The query
 

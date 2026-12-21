@@ -13,7 +13,7 @@ dataset, field, metric and memory. Each entry links to the page that explains it
 | Associated metric | A metric split by a dimension it has many values of, so its rows overlap. | [Cross-dataset queries](cross-dataset-queries.md) |
 | Cardinality | How many rows match on each side of a relationship, such as many orders to one customer. | [Datasets](datasets.md#relationship-cardinality) |
 | Concept | A thing your business talks about in an ontology, such as `Order` or `Money`. | [Ontologies](ontologies.md) |
-| Conformance | The set of SQL rules a SLayer SQL statement follows: `slayer` or `ossie-l2`. | [SLayer SQL](../interfaces/slayer-sql.md#conformances) |
+| Conformance | The rules a query or a SLayer SQL statement follows: `slayer`, or `ossie` for the Ossie standard only. | [SLayer SQL](../interfaces/slayer-sql.md#conformances) |
 | Cross-dataset query | A query that uses fields and metrics from several related datasets. SLayer adds the joins. | [Cross-dataset queries](cross-dataset-queries.md) |
 | Dataset | A description of one table: the columns you can query, saved metrics and how it joins to others. | [Datasets](datasets.md) |
 | Dataset filter | A condition on a dataset that every query reading it applies. | [Datasets](datasets.md#dataset-filters) |
@@ -58,6 +58,7 @@ dataset, field, metric and memory. Each entry links to the page that explains it
 | Storage | Where SLayer keeps your datasources, datasets, semantic models, ontologies and memories. | [Storage](../configuration/storage.md) |
 | Time dimension | A date that a query groups by, cut to a period such as a month. | [Queries](queries.md#time-dimensions) |
 | Time point | A date written as a string: a moment, a period such as `'2025-Q1'`, or `'last month'`. | [Time](time.md#time-points) |
+| Time role | Whether a date field can be a dataset's default date. Set with a field's `dimension.is_time`. | [Datasets](datasets.md#the-time-role) |
 | Time spine | Every period in a date range, so that periods with no rows still get a row. | [Time](time.md#time-spine) |
 | Time zone | The clock a query reads timestamps on, such as `Europe/Berlin`. | [Time](time.md#time-zones) |
 | Transform | A function that reads a metric's values in other result rows, such as `change` or `cumsum`. | [Expressions](expressions.md#transform-functions) |

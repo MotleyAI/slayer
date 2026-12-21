@@ -25,16 +25,17 @@ its fields and metrics.
     Resolved input entities: jaffle_shop.orders.order_total
 
     Results (2):
-      M 1 (score=0.0164)
-        order_total includes tax. Subtract tax_paid for net revenue.
       [field] jaffle_shop.orders.order_total (score=0.0164)
         Final order amount including tax, in dollars.
+      M 1 (score=0.0164)
+        order_total includes tax. Subtract tax_paid for net revenue.
     ```
 
 ## The parts of a memory
 
 - **Learning**: the note itself, in plain text or Markdown.
-- **Linked entities**: the datasets, fields and metrics the note is about. Search matches on these.
+- **Linked entities**: the datasets, fields and metrics the note is about. Search matches on these. You list them,
+  or [link them in the note](#link-a-name-in-the-note).
 - **Query**: an example query saved with the note. Optional.
 - **Description**: a one-line preview. Search shows it instead of the whole note. Optional.
 - **Id**: SLayer numbers memories `1`, `2`, `3`. You can choose a name instead, such as `sales.refunds`.
@@ -81,16 +82,46 @@ Saving again with the same `id` replaces the memory. Search shows the `descripti
 }
 ```
 
-### Link to another memory
+### Link a name in the note
 
-`memory:<id>` links one memory to another.
+A Markdown link to a name links the memory to it, so you can leave out `linked_entities`. SLayer stores the link with
+the full name: `[order_total](jaffle_shop.orders.order_total)`.
+
+```json
+{
+  "learning": "Net revenue is [order_total](orders.order_total) minus [tax_paid](orders.tax_paid)."
+}
+```
+
+This memory is linked to `jaffle_shop.orders.order_total` and `jaffle_shop.orders.tax_paid`. A link to a name SLayer
+cannot find stops the save. Web links do not count.
+
+### Link to another memory or a help topic
+
+`memory:<id>` links one memory to another. `help:<topic>` links a [help topic](../reference/mcp.md#help-topics).
 
 ```json
 {
   "learning": "See also the refunds note.",
-  "linked_entities": ["memory:sales.refunds", "orders"]
+  "linked_entities": ["memory:sales.refunds", "help:time", "orders"]
 }
 ```
+
+### Split a long note into sections
+
+Headings split a memory into sections. Search ranks the memory by its best section and names it in the hit's
+`section`. `inspect` reads one section by its reference.
+
+```json
+{
+  "id": "kb.orders",
+  "learning": "# Orders notes\n\n## Refunds\n\nRefunded orders keep status refunded.\n\n## Tax\n\norder_total includes tax.",
+  "linked_entities": ["orders"]
+}
+```
+
+`memory:kb.orders#tax` is the section under "Tax". A section's name is its heading in lower case, with `-` for
+spaces.
 
 ### Forget a memory
 
@@ -127,13 +158,14 @@ slayer memory forget sales.refunds
 | Argument | CLI flag | What it does |
 |----------|----------|--------------|
 | `learning` | `--learning` | Required. The note. |
-| `linked_entities` | `--entities` or `--query` | Required. A list of names, or a query. A query is saved with the note. |
+| `linked_entities` | `--entities` or `--query` | A list of names, or a query. A query is saved with the note. Required unless the note links a name. |
 | `id` | `--id` | A name for the memory. Default: the next number. An existing id is replaced. |
 | `description` | `--description` | A preview of at most 500 characters. Default: the note's first paragraph. |
 
 On the CLI, `--entities` takes a comma-separated list, and `--query` takes JSON or `@file.json`.
 
-It returns the `memory_id`, the `resolved_entities` it stored, and any `warnings`.
+It returns the `memory_id`, the `resolved_entities` it stored, the `rewritten_links` it changed to full names, and any
+`warnings`.
 
 ### `forget_memory`
 
@@ -175,12 +207,13 @@ In a list, a name SLayer cannot find, or that matches more than one field, is an
 
 ## Worth knowing
 
-- **Deleting a datasource, dataset, metric or memory removes the links to it** from every memory. The note itself stays.
+- **Deleting a datasource, dataset, metric or memory removes the links to it** from every memory's list. A link in the
+  note's text stays, and `inspect` on the memory flags it as dangling.
 - **A dataset's `inspect` lists its memories in a Learnings section**, but only memories without a query, and only
   with `compact` off.
 - **A replaced memory keeps its first creation time.**
-- **SLayer ships its own help as memories**, such as `help.intro`. Your agent reads one with `inspect`, with entity
-  type `memory`.
+- **SLayer's own help is not a memory.** Topics such as `help:intro` are read with `inspect`, with entity type `help`.
+  See [Help topics](../reference/mcp.md#help-topics).
 - **In a YAML store, each memory is a Markdown file** in the `memories/` folder. You can read what your agent saved.
 
 ## See also

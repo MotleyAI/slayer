@@ -77,4 +77,4 @@ with flightsql.connect("grpc://127.0.0.1:5144") as conn, conn.cursor() as cur:
 
 - **[SQL API](../interfaces/pg-facade.md)**: BI tool setup, passwords and data types.
 - **[Flight SQL](../interfaces/flight-sql.md)**: drivers, tokens and data types.
-- **[SLayer SQL](../interfaces/slayer-sql.md)**: the SQL that both accept.
+- **[SLayer SQL](../interfaces/slayer-sql.md)**: the SQL that both accept. MCP, REST, the CLI and Python take it too.
