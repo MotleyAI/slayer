@@ -18,15 +18,19 @@ from slayer.core.query import SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from tests._dev1737_fixtures import SPARK_TABLE
 from tests._dev2120_fixtures import (
+    LIST_FUNCTIONS,
     LIST_STORAGE,
     ListStorage,
     check_library,
     contractors_engine,
     contractors_dataset,
     elements,
+    is_list_construct,
     list_cases,
+    run_case,
     stored_contractors,
 )
+from tests._multi_row_insert import insert_rows
 
 #: ``(id, contractor_id)``: Ann has two, Bob, Cid and Eve one each; contractor 9 does not exist.
 ASSIGNMENTS: tuple[tuple[int, int], ...] = ((1, 1), (2, 1), (3, 2), (4, 3), (5, 5), (6, 9))
@@ -250,11 +254,43 @@ async def check_lists(
     assert not failures, "\n\n".join(failures)
 
 
+async def check_list_refusals(engine: SlayerQueryEngine, *, database: str) -> None:
+    """On a database without lists: every list construct and probe is refused at plan time naming ``database``;
+    the cases that are no list construct run."""
+    failures: list[str] = []
+    for case in list_cases():
+        try:
+            if not is_list_construct(case):
+                await run_case(engine, case)
+                continue
+            await engine.execute(case.query())
+            failures.append(f"{case.case_id}: ran, expected a refusal naming {database!r}")
+        except SlayerError as exc:
+            named = LIST_FUNCTIONS & set(case.covers)
+            if not is_list_construct(case):
+                failures.append(f"{case.case_id}: {type(exc).__name__}: {exc}")
+            elif database not in str(exc) or not any(n in str(exc) for n in named):
+                failures.append(f"{case.case_id}: refused without {database!r} and one of {sorted(named)}: {exc}")
+        except Exception as exc:  # noqa: BLE001 — report every failing case, not the first
+            failures.append(f"{case.case_id}: {type(exc).__name__}: {exc}")
+    for probe in list_probes():
+        try:
+            await engine.execute(probe.query)
+            failures.append(f"{probe.name}: ran, expected a refusal naming {database!r}")
+        except SlayerError as exc:
+            if database not in str(exc):
+                failures.append(f"{probe.name}: refused without {database!r}: {exc}")
+        except Exception as exc:  # noqa: BLE001
+            failures.append(f"{probe.name}: {type(exc).__name__}: {exc}")
+    assert not failures, "\n\n".join(failures)
+
+
 def assignments_statements(*, dialect: str, prefix: str = "") -> list[str]:
     """CREATE + INSERT of ``assignments`` on a server backend."""
-    int_type = {"clickhouse": "Int32", "bigquery": "INT64", "snowflake": "NUMBER(38,0)"}.get(dialect, "INTEGER")
+    int_type = {"clickhouse": "Int32", "bigquery": "INT64", "snowflake": "NUMBER(38,0)",
+                "oracle": "NUMBER(10)"}.get(dialect, "INTEGER")
     suffix = {"clickhouse": " ENGINE = MergeTree ORDER BY tuple()", "spark": SPARK_TABLE}.get(dialect, "")
     name = f"{prefix}assignments"
-    values = ", ".join(f"({a}, {c})" for a, c in ASSIGNMENTS)
+    values = [f"({a}, {c})" for a, c in ASSIGNMENTS]
     return [f"CREATE TABLE {name} (id {int_type}, contractor_id {int_type}){suffix}",
-            f"INSERT INTO {name} VALUES {values}"]
+            insert_rows(name, values, dialect=dialect)]

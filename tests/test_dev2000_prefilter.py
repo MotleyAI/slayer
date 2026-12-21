@@ -14,7 +14,7 @@ from tests._ossie_gate import sqlglot_name
 LOW, HIGH = "2024-12-30 00:00:00", "2025-02-03 00:00:00"
 JAN_FILTER = ["{f} >= '2025-01-01'", "{f} < '2025-02-01'"]
 _ZONED_LITERAL = re.compile(r"TIMESTAMPTZ|TIMESTAMP WITH TIME ZONE|TIMESTAMP_TZ|TIMESTAMP_LTZ|\+00(:00)?'|Z'|"
-                            r"DATETIMEOFFSET|'UTC'|TIMESTAMP\(", re.IGNORECASE)
+                            r"DATETIMEOFFSET|'UTC'|(?<!TO_)TIMESTAMP\(", re.IGNORECASE)
 
 
 def _jan(name: str) -> list[str]:

@@ -99,6 +99,21 @@ DIALECT_RESERVED_KEYWORDS: dict[str, frozenset[str]] = {
         "by", "connect", "current", "delete", "exists", "following", "minus", "nulls", "of", "row", "rows",
         "sample", "set", "start", "top", "trigger", "update", "values",
     }),
+    "oracle": frozenset({
+        "access", "add", "audit", "av_cache", "binary_double_infinity", "binary_double_nan", "binary_float_infinity",
+        "binary_float_nan", "by", "char", "cluster", "comment", "compress", "connect", "connect_by_iscycle",
+        "connect_by_isleaf", "connect_by_root", "current", "current_partset_key", "current_shard_key", "date",
+        "dbtimezone", "decimal", "delete", "exclusive", "exists", "external", "file", "float", "hierarchies",
+        "identified", "immediate", "increment", "index", "initial", "integer", "json_equal", "json_exists",
+        "json_table", "json_textcontains", "jsontoxml", "level", "lock", "long", "maxextents", "minus", "mlslabel",
+        "mode", "modify", "noaudit", "nocompress", "nowait", "number", "of", "offline", "online", "option",
+        "ora_invoking_user", "ora_invoking_userid", "ora_invoking_xs_user", "ora_invoking_xs_user_guid", "pctfree",
+        "prior", "public", "raw", "rename", "resource", "row", "rowid", "rownum", "rows", "session", "sessiontimezone",
+        "set", "share", "size", "smallint", "start", "successful", "synonym", "sys_op_part_id", "sys_op_zone_id",
+        "sysdate", "systimestamp", "trigger", "uid", "update", "validate", "validate_conversion", "values", "varchar",
+        "varchar2", "view", "whenever", "xml2object", "xmlcast", "xmlcolattval", "xmlforest", "xmlroot", "xmlserialize",
+        "xmltojson",
+    }),
 }
 
 

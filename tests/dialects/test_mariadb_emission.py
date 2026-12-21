@@ -439,7 +439,10 @@ class TestIntegerSequence:
     def test_the_sequence_is_no_table_for_cache_refresh(self) -> None:
         sequence = MariadbDialect().build_integer_sequence(size=4)
         statement = exp.select("*").from_(sequence.subquery("_seq")).join(exp.to_table("orders"), join_type="cross")
-        tables = [QueryCache._normalize_table_expr(t, "mysql") for t in physical_tables(statement)]
+        tables = [
+            QueryCache._normalize_table_expr(t, "mysql")
+            for t in physical_tables(statement, sql_dialect=MariadbDialect())
+        ]
         assert [t[2].casefold() for t in tables] == ["orders"]
 
     def test_mysql_keeps_its_recursive_sequence(self) -> None:

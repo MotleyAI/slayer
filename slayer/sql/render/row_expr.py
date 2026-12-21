@@ -376,7 +376,7 @@ def _cast_to_type(expr: Expression, dt: Optional[DataType], *, dialect: SqlDiale
         ):
             return expr
     if dt is DataType.TIME:
-        return dialect.build_time_cast(expr, target, source=None, try_=False)
+        return dialect.declared_time_cast(expr, target)
     return exp.Cast(this=expr, to=target)
 
 
@@ -403,7 +403,8 @@ def render_cast(
         value = part(source)
         if key.try_:
             value.meta[CONSTANT_INPUT] = reads_no_rows(source)
-        cast = dialect.build_author_cast(value, to, source=key.numeric_source, try_=key.try_)
+        cast = dialect.build_author_cast(value, to, source=key.numeric_source, try_=key.try_,
+                                         temporal=key.temporal_source)
     # Under a zone a zoned timestamp is its instant's wall clock there.
     zoned = to.is_type(exp.DataType.Type.TIMESTAMPTZ, exp.DataType.Type.TIMESTAMPLTZ)
     return dialect.zoned_cast(cast) if zoned else cast

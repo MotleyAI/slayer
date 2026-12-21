@@ -126,7 +126,7 @@ A declared datatype of `Decimal` (a query metric entry's `datatype`, else the sa
 
 ### Requirement: Exactness holds within the database's decimal precision
 
-A `Decimal` result SHALL be exact as long as it fits the database's decimal type. An overflow the database reports SHALL reach the caller as its error. On ClickHouse, a `Decimal` product SHALL be computed with its operands widened to the widest decimal, and a `Decimal` `%` SHALL be computed with a divisor of the dividend's scale, so that neither returns a wrong number silently. The documentation SHALL state that Trino and SQL Server cut fractional digits from a result whose precision would pass 38 digits.
+A `Decimal` result SHALL be exact as long as it fits the database's decimal type. An overflow the database reports SHALL reach the caller as its error. On ClickHouse, a `Decimal` product SHALL be computed with its operands widened to the widest decimal, and a `Decimal` `%` SHALL be computed with a divisor of the dividend's scale, so that neither returns a wrong number silently. The documentation SHALL state that Trino, SQL Server and Oracle cut fractional digits from a result whose precision would pass 38 digits.
 
 #### Scenario: A ClickHouse product does not wrap
 - **WHEN** `big.amount * big.amount` runs on ClickHouse for row `A`

@@ -52,7 +52,7 @@ Exceptions, all accepted:
 | `integration-databricks.yml` | by hand | `databricks-gate`, `databricks-integration` | `expensive-job-gate.yml` |
 | `integration-motherduck.yml` | nightly; by hand | `motherduck-integration` | none; fails without the `SLAYER_MOTHERDUCK_TOKEN` secret |
 | `integration-mariadb.yml` | nightly; by hand | `pytest` | none |
-| `integration-oracle.yml` | nightly; by hand | `pytest` | none |
+| `integration-oracle.yml` | nightly; by hand | `pytest` (one job per release: 18c, 21c, 23ai) | none |
 | `integration-presto.yml` | nightly; by hand | `pytest` | none |
 | `integration-spark.yml` | nightly; by hand | `pytest` (one job per server version: Spark 3.5 and the newest Spark 4) | none; an unreachable server, Docker or driver fails the run |
 | `examples.yml` | PR (path-gated); nightly; by hand | `tested-tree`, `verify-example`, `record-tested-tree` | key gate on a PR only, tier = the file name: its nightly run also catches upstream-image drift, which a tree key cannot see |
@@ -168,8 +168,9 @@ never runs Python 3.14. The `fast-tier` job runs it as it runs the fast set. Bot
   required check passes, and the record backs it.
 - **The `full-ci` label** makes every later run of the PR full until it is removed. Add it once review has converged:
   the run it starts gives the final full pass, and `tree-tested` goes green.
-- **Key-gated DB workflows** set `SLAYER_REQUIRE_LIVE_ENV=1`, which turns their suites' environment skips (Docker
-  unreachable, a service never ready) into failures, so a green job, and the record it makes, means the suite ran.
+- **Key-gated DB workflows**, and the Oracle workflow, set `SLAYER_REQUIRE_LIVE_ENV=1`, which turns their suites'
+  environment skips (Docker unreachable, a service never ready) into failures, so a green job, and the record it makes,
+  means the suite ran.
 
 ## The tested-tree key
 

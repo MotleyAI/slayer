@@ -7,10 +7,10 @@ What the scores mean for you:
 
 - **Your Ossie models load as they are.** Ossie's test models load into SLayer and export back unchanged. A few cases
   do not follow Ossie yet: see [Semantic-model format](#semantic-model-format).
-- **An Ossie expression gives the same value.** This holds on the thirteen databases in the table below. A few regex
+- **An Ossie expression gives the same value.** This holds on the fourteen databases in the table below. A few regex
   functions are refused on MySQL, MariaDB and SQL Server before 2025, and a time literal with microseconds on Presto.
-- **An Ossie SQL query returns Ossie's rows**, in strict mode, on the same thirteen databases.
-- **An Ossie wide-table query returns Ossie's rows**, in strict mode, on the same thirteen databases.
+- **An Ossie SQL query returns Ossie's rows**, in strict mode, on the same fourteen databases.
+- **An Ossie wide-table query returns Ossie's rows**, in strict mode, on the same fourteen databases.
 - **Expressions that only SLayer has do not carry over.** Other Ossie tools cannot read them. An
   [export](../osi/osi_export.md) reports what it cannot hold.
 - **Ontologies (Layer 4) are not claimed.** Ossie has no test suite for them.
@@ -19,9 +19,9 @@ What the scores mean for you:
 
 | Layer | Claim | Certified on |
 |---|---|---|
-| 1. Expression language | sound: every expression SLayer accepts has Ossie's meaning. Some constructs are refused or planned. | SQLite, DuckDB, PostgreSQL, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto, Snowflake, BigQuery, MotherDuck, Spark |
-| 2. SQL queries | full, under `conformance="ossie"` | SQLite, DuckDB, PostgreSQL, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto, Snowflake, BigQuery, MotherDuck, Spark |
-| 3. Wide-table queries | full, under `conformance="ossie"` | SQLite, DuckDB, PostgreSQL, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto, Snowflake, BigQuery, MotherDuck, Spark |
+| 1. Expression language | sound: every expression SLayer accepts has Ossie's meaning. Some constructs are refused or planned. | SQLite, DuckDB, PostgreSQL, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto, Snowflake, BigQuery, MotherDuck, Oracle, Spark |
+| 2. SQL queries | full, under `conformance="ossie"` | SQLite, DuckDB, PostgreSQL, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto, Snowflake, BigQuery, MotherDuck, Oracle, Spark |
+| 3. Wide-table queries | full, under `conformance="ossie"` | SQLite, DuckDB, PostgreSQL, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto, Snowflake, BigQuery, MotherDuck, Oracle, Spark |
 | 4. Ontologies and mappings | not claimed: Ossie defines no Layer 4 compliance suite | — |
 | Semantic-model format | Ossie's test models load, export back unchanged and grade portable, except two `DateTimeTz` cases listed below | DuckDB |
 
@@ -30,8 +30,10 @@ What the scores mean for you:
 Every claim is against Ossie 0.3.0, at apache/ossie commit `225f0d1b666db3e32137b899aff8777097f5d960`. That commit is
 from 15 December 2026 and has no release tag yet. The claims move to a newer Ossie only when SLayer adopts its release.
 
-- **Databases.** The thirteen Tier-1 databases above. ClickHouse is measured on server 25.12, MariaDB on 11.8, Spark on 3.5 and 4.3.
-- **How current.** The scores are measured again every night, on all thirteen databases.
+- **Databases.** The fourteen Tier-1 databases above. ClickHouse is measured on server 25.12, MariaDB on 11.8,
+  Spark on 3.5 and 4.3, and Oracle on each of 18c, 21c and 23ai.
+  Oracle has no empty string: there an expected `''` matches NULL.
+- **How current.** The scores are measured again every night, on all fourteen databases.
 - **Counts.** Per database, how many cases pass, are refused, or are gaps. A gap is a `planned` case.
 
 The tables below list every case that does not pass:
@@ -64,6 +66,7 @@ each library function.
 | Snowflake | 229 | 0 | 0 |
 | BigQuery | 229 | 0 | 0 |
 | MotherDuck | 229 | 0 | 0 |
+| Oracle | 229 | 0 | 0 |
 | Spark | 229 | 0 | 0 |
 
 | Construct | Example | Status |
@@ -117,6 +120,7 @@ measure column.
 | Snowflake | 62 | 0 | 0 |
 | BigQuery | 62 | 0 | 0 |
 | MotherDuck | 62 | 0 | 0 |
+| Oracle | 62 | 0 | 0 |
 | Spark | 62 | 0 | 0 |
 
 ## Layer 3: wide-table queries
