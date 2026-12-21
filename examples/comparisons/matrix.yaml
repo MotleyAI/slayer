@@ -862,7 +862,7 @@ rows:
   origin: all
   slayer:
     verdict: 'yes'
-    text: "14 databases tested live: SQLite, DuckDB, Postgres, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto, Snowflake, BigQuery, MotherDuck, Oracle and Redshift. Athena, Databricks and Spark are code-covered, Spark also passing the Tier-1 live suite."
+    text: "15 databases tested live: SQLite, DuckDB, Postgres, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto, Snowflake, BigQuery, MotherDuck, Oracle, Redshift and Spark. Athena and Databricks are code-covered."
   malloy:
     verdict: 'yes'
     text: "9 engines (SQL Server experimental) plus files via DuckDB."
@@ -976,7 +976,7 @@ rows:
   slayer:
     verdict: 'yes'
     text: "One library (strings, math, regex, JSON, dates, TEXT-vs-number coercion) plus `sum_distinct`, `percentile_disc` and `percentile_approx`, with one meaning on every Tier-1 database, checked live on each."
-    caveat: "Postgres 16+ for NULL-on-error JSON reads and TRY_CAST; SQL Server 2025+ for regex; Oracle reads an empty string as NULL. Spark translates the whole library, Athena as Presto, Databricks by emission only."
+    caveat: "Postgres 16+ for NULL-on-error JSON reads and TRY_CAST; SQL Server 2025+ for regex; Oracle reads an empty string as NULL. Athena translates as Presto, Databricks as Spark, by emission only."
   malloy:
     verdict: 'yes'
     text: Broad standard library plus a native escape.
