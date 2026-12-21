@@ -164,7 +164,7 @@ async def test_grouping_by_a_list_keys_on_its_element_set() -> None:
     sql = await emit_contractors(_q(dimensions=["contractors.skills"],
                                     metrics=[{"metric": "count(contractors.*)", "alias": "n"}]), dialect="redshift")
     _assert_redshift_lists(sql)
-    assert re.search(r"LISTAGG\s*\(\s*DISTINCT\b", sql, re.IGNORECASE), sql
+    assert re.search(r"ARRAY_SORT\s*\(\s*ARRAY_DISTINCT\s*\(", sql, re.IGNORECASE), sql  # decision 40
 
 
 async def test_comparing_lists_renders() -> None:

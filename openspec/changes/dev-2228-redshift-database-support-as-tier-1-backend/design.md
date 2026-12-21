@@ -120,6 +120,11 @@ Codex finding folded in):
     column or alias only (not `JSON_PARSE(…)`), the correlated-subquery workaround is refused, and
     `JSON_EXTRACT_PATH_TEXT` keeps string escapes, renormalizes numbers and cannot tell strings from objects. A
     derived table parsing the column is a possible follow-up.
+40. List functions and element sets use Redshift's `SUPER` array functions (`ARRAY_CONTAINS`, `ARRAYS_OVERLAP`,
+    `ARRAY_EXCEPT`, `ARRAY_DISTINCT`, `ARRAY_SORT`, `GET_ARRAY_LENGTH`), probed on the CI workgroup — row-level
+    scalars, so no correlated subquery reads a list; NULL elements are removed with `ARRAY_EXCEPT(x, ARRAY(NULL))`,
+    since those functions match NULL elements. Element reads, positions and list children stay PartiQL navigation;
+    list building stays `LISTAGG`. (user)
 
 ### Emission shape for lists
 
@@ -127,9 +132,13 @@ Codex finding folded in):
   element relation joins the row's own relation, else a correlated subquery over `r.<col>` — Redshift has no
   `LATERAL`, so `list_relation`, `positioned_elements` and `list_exists` are Redshift overrides; positions number
   non-NULL elements, as the base does.
+- List functions and element sets: `contains` → `ARRAY_CONTAINS`, `contains_any` → `ARRAYS_OVERLAP`, `contains_all`
+  → `ARRAY_EXCEPT` of the wanted list against the held one being empty, `length` → `GET_ARRAY_LENGTH`, each over the
+  list with its NULL elements removed; the element set (grouping, comparison, distinct counting, partitioning,
+  join-backs) is `ARRAY_SORT(ARRAY_DISTINCT(…))` of it. A DATE / TIMESTAMP value is compared as its ISO text.
 - List building: `JSON_PARSE('[' || COALESCE(LISTAGG(<elem>, ',') WITHIN GROUP (ORDER BY <typed key>), '') || ']')`
   with `<elem>` = `JSON_SERIALIZE(x::SUPER)` (INT / DOUBLE / DECIMAL / BOOLEAN / TEXT) or the JSON string of the
-  ISO text (DATE / TIMESTAMP). `collect` and element-set keys filter NULLs and use `DISTINCT`; `ARRAY_AGG` keeps
+  ISO text (DATE / TIMESTAMP). `collect` filters NULLs and uses `DISTINCT`; `ARRAY_AGG` keeps
   NULL elements (`null`), puts `FILTER` in a CASE, and yields NULL — not `[]` — for no input rows.
 - Typed decoding of DATE / TIMESTAMP elements happens in the result readers by the value key's `element_type`.
 

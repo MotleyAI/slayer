@@ -89,6 +89,7 @@ _READ_ONLY_SETTING = "default_transaction_read_only"
 _READ_ONLY_OPTION = f"-c {_READ_ONLY_SETTING}=on"
 _READ_ONLY_STATEMENT = f"SET {_READ_ONLY_SETTING} TO on"
 _CASE_SENSITIVE = "enable_case_sensitive_identifier"
+_SUPER_OID = 4000
 _PLAIN_DECIMAL = r"^[+-]?([0-9]+[.]?[0-9]*|[.][0-9]+)$"
 _EXPONENT_DECIMAL = r"^[+-]?([0-9]+[.]?[0-9]*|[.][0-9]+)[eE][+-]?[0-9]+$"
 #: Zeros an exponent shift pads with at most: past it the value overflows, or rounds to zero, at any precision.
@@ -228,6 +229,9 @@ class RedshiftDialect(SqlDialect):
     })
 
     def describe_cursor_column(self, description_row: Sequence[Any]) -> ResultColumnType | None:
+        """By OID; ``SUPER`` (4000) is JSON text, a list's JSON text where the query reads a list."""
+        if description_row[1] == _SUPER_OID:
+            return ResultColumnType(type=DataType.STRING, db_type="SUPER")
         return describe_pg_cursor_column(description_row)
 
     def reading_results(self) -> contextlib.AbstractContextManager[Any]:

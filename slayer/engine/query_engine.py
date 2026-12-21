@@ -216,6 +216,8 @@ from slayer.engine.response_meta import (
     ResponseAttributes,
     ResultColumn,
     build_response_metadata,
+    list_cells,
+    list_columns,
     result_column_types,
     returned_column_types,
     time_of_day_cells,
@@ -1150,6 +1152,8 @@ class _Prepared(BaseModel):
     expected_columns: List[str]
     #: The result columns planned as a time of day.
     time_columns: List[str] = PydanticField(default_factory=list)
+    #: The result columns planned as a list, with its element type.
+    list_columns: Dict[str, Optional[DataType]] = PydanticField(default_factory=dict)
     #: Each result column's planned datatype.
     column_types: Dict[str, DataType] = PydanticField(default_factory=dict)
     # The persisted datasets the statement reads (drift-attribution scope).
@@ -1995,6 +1999,7 @@ class SlayerQueryEngine:
             attributes=attributes,
             expected_columns=list(expected_columns),
             time_columns=time_of_day_columns(root_planned=root_planned),
+            list_columns=list_columns(root_planned=root_planned),
             column_types=result_column_types(root_planned=root_planned),
             touched=rendered.reads,
             reads=rendered.element_reads,
@@ -2605,6 +2610,7 @@ class SlayerQueryEngine:
         # Pass canonical aliases so length-fitted keys are restored.
         rows = dialect.decode_result_keys(result.rows, aliases=prepared.expected_columns)
         decimals = [c for c, t in prepared.column_types.items() if t is DataType.DECIMAL]
+        rows = list_cells(rows, columns=prepared.list_columns)
         rows = dialect.decimal_cells(time_of_day_cells(rows, columns=prepared.time_columns), columns=decimals)
         return result.model_copy(update={"rows": rows})
 

@@ -90,12 +90,12 @@
 
 ## 6. JSON and lists
 
-- [ ] 6.1 `SUPER` as `json_db_types`; `json_value` over `SUPER`; result readers decoding `SUPER` cells into the one
+- [x] 6.1 `SUPER` as `json_db_types`; `json_value` over `SUPER`; result readers decoding `SUPER` cells into the one
   result codec. Verify: 1.5's JSON tests and the live JSON-cell checks pass.
-- [ ] 6.2 `native_lists = True`; list functions, literals, element reads and positions via PartiQL (overrides of
-  `list_relation`, `positioned_elements`, `list_exists`); list children. Verify: 1.5's list emission tests and the
-  live list checks pass.
-- [ ] 6.3 List building — `collect`, `ARRAY_AGG`, element-set keys — via `JSON_PARSE` over `LISTAGG` with typed
+- [ ] 6.2 `native_lists = True`; element reads and positions via PartiQL (overrides of `list_relation`,
+  `positioned_elements`, `list_exists`); list functions, literals and element sets via the `SUPER` array functions
+  (decision 40); list children. Verify: 1.5's list emission tests and the live list checks pass.
+- [ ] 6.3 List building — `collect`, `ARRAY_AGG` — via `JSON_PARSE` over `LISTAGG` with typed
   ordering; DATE / TIMESTAMP elements as ISO JSON strings. Verify: 1.5's building tests and the live `collect` /
   `ARRAY_AGG` checks pass.
 - [ ] 6.4 `SUPER` ingestion inference and re-ingest re-typing. Verify: 1.5's inference tests and the live ingestion
