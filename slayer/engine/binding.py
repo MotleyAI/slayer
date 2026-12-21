@@ -354,15 +354,27 @@ def bind_dataset_expression(
 def check_relative_keys_bind(dataset: SlayerDataset, *, datasets: Sequence[SlayerDataset], dialect: str,
                              granularities: Mapping[str, CustomGranularity]) -> None:
     """Every key of a relative ``partition_by=`` in ``dataset``'s metrics binds against it (fail at save time)."""
+    relatives = [node for metric in dataset.metrics for node in walk_parsed(_parsed_or_none(metric.expression))
+                 if isinstance(node, RelativeGrain)]
+    if not relatives:
+        return
     bundle = ResolvedSourceBundle(dialect=dialect, population=dataset, referenced_datasets=list(datasets),
                                   granularities=dict(granularities))
     scope = DatasetScope(population=dataset)
-    for metric in dataset.metrics:
-        text = portable_text(metric.expression)
-        for node in walk_parsed(parse_expr(text) if text is not None else ()):
-            if isinstance(node, RelativeGrain):
-                _bind_partition_keys(node, scope=scope.grain_scope, bundle=_grain_bundle(scope=scope, bundle=bundle),
-                                     metric_ctx=_root_metric_ctx())
+    for node in relatives:
+        _bind_partition_keys(node, scope=scope.grain_scope, bundle=_grain_bundle(scope=scope, bundle=bundle),
+                             metric_ctx=_root_metric_ctx())
+
+
+def _parsed_or_none(expression: Any) -> Any:
+    """``expression``'s portable text parsed; ``()`` when it has none or does not parse (its own check reports it)."""
+    text = portable_text(expression)
+    if text is None:
+        return ()
+    try:
+        return parse_expr(text)
+    except ValueError:
+        return ()
 
 
 def bind_time_dimension(
