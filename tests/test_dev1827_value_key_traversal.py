@@ -16,7 +16,7 @@ import pytest
 
 from slayer.core.enums import DataType, TimeGranularity
 from slayer.core.keys import Grain
-from slayer.core.keys import KIND_POLICY, VALUE_KEY_TYPES, AggregateKey, ArithmeticKey, ArrayLiteralKey, AttachedKey, CastKey, FieldKey, FieldSqlKey, InKey, KindPolicy, ListSetKey, LiteralKey, Phase, ScalarCallKey, SqlFragmentKey, StarKey, TimePointCmpKey, TimeTruncKey, TransformKey, ValueKey, WindowKey, _FrozenKey, reroot_value_key, substitute_value_keys, walk_value_keys
+from slayer.core.keys import KIND_POLICY, VALUE_KEY_TYPES, AggregateKey, FillMemberKey, RelativeGrainKey, ArithmeticKey, ArrayLiteralKey, AttachedKey, CastKey, FieldKey, FieldSqlKey, InKey, KindPolicy, ListSetKey, LiteralKey, Phase, ScalarCallKey, SqlFragmentKey, StarKey, TimePointCmpKey, TimeTruncKey, TransformKey, ValueKey, WindowKey, _FrozenKey, reroot_value_key, substitute_value_keys, walk_value_keys
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
 from slayer.core.query import QueryDimension, QueryMetric, SlayerQuery, TimeDimension
 from slayer.engine.reference_closure import UnhandledValueKindError, aggregate_input_closure
@@ -88,6 +88,8 @@ SAMPLES = {
     ListSetKey: ListSetKey(source=JOINED),
     WindowKey: WindowKey(function="row_number", order=(CITY,), descending=(False,), nulls_first=(False,)),
     AttachedKey: AttachedKey(attach="a0", on=(("city", CITY),)),
+    RelativeGrainKey: RelativeGrainKey(op="plus", keys=(CITY, JOINED)),
+    FillMemberKey: FillMemberKey(member=CITY, values=JOINED),
 }
 LEAF_KINDS = (FieldKey, FieldSqlKey, StarKey, LiteralKey)
 

@@ -668,6 +668,16 @@ class TestCteNames:
         with pytest.raises(IdentifierCollisionError, match="CTE name"):
             self._cte("_cm_", TWIN_B, allocator=alloc)
 
+    def test_a_second_cte_of_one_alias_at_the_limit_is_numbered_inside_it(self) -> None:
+        """Two producers sharing one alias at the limit get distinct names within it, never a collision."""
+        alloc = AliasAllocator()
+        alias = "a" * (63 - len("_cm_"))
+        first = self._cte("_cm_", alias, allocator=alloc)
+        second = self._cte("_cm_", alias, allocator=alloc)
+        assert first != second
+        assert _nbytes(first) <= 63
+        assert _nbytes(second) <= 63
+
     def test_same_alias_reuses_one_allocator_slot(self) -> None:
         """The caller memoizes per identity, but even a fresh allocator per call
         fits the SAME long alias to the SAME name — a CTE definition and its

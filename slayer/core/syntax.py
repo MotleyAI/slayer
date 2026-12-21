@@ -315,10 +315,29 @@ class WindowCall(_BaseNode):
     frame: Optional[WindowFrame] = None
 
 
+class RelativeGrain(_BaseNode):
+    """A relative partition value ``plus(k, …)`` / ``except(k, …)``: the context grain with ``keys`` added or removed."""
+
+    op: str
+    keys: Tuple[Any, ...] = ()
+
+
+class FillKey(_BaseNode):
+    """A filled partition member ``fill(k, V)``: ``key`` filled from the distinct values of ``values``."""
+
+    key: Any
+    values: Any
+
+
+#: The relative partition spellings.
+RELATIVE_OPS = frozenset({"plus", "except"})
+FILL_CALL = "fill"
+
+
 ParsedExpr = Union[
     Ref, DottedRef, StarSource, Literal, TemporalLiteral, Placeholder, Positional, TupleLit, ArrayLit, BoundVariable,
     AggCall, TransformCall, ScalarCall, DateTrunc, NamedArg, Cast,
-    Arith, UnaryOp, Cmp, BoolOp, WindowCall, AggOf, Filtered,
+    Arith, UnaryOp, Cmp, BoolOp, WindowCall, AggOf, Filtered, RelativeGrain, FillKey,
 ]
 
 #: Ossie's ranking and offset window functions with their argument counts; under ``OVER`` they stay undispatched.
@@ -1423,7 +1442,8 @@ def _primary_tree(located: List[Any]) -> Any:
         raise _Problem("a windowed percentile takes its fraction: PERCENTILE_CONT(p) WITHIN GROUP (ORDER BY x) OVER (…).")
     if window.frame is not None:
         _check_frame(window.frame, order=window.order)
-    return WindowCall(function=node, partition=window.partition, order=window.order, frame=window.frame)
+    partition = tuple(partition_member(p) for p in window.partition)
+    return WindowCall(function=node, partition=partition, order=window.order, frame=window.frame)
 
 
 def _with_filters(node: Any, clauses: List[Any], *, parenthesised: bool, start: int) -> Any:
@@ -3037,7 +3057,46 @@ def _aggregation_candidate(
 _SCALAR_MIN_MAX = {"min": "least", "max": "greatest"}
 
 
-def _dispatch_call(  # NOSONAR(S3776) — the one call-dispatch ladder (builtin functional aggregation → transform → scalar → date-part alias → unknown-name AggCall deferral); each rung IS the documented dispatch order and splitting them hides it.
+def partition_member(node: Any) -> Any:
+    """A partition key as written: ``plus`` / ``except`` its relative node, ``fill(k, V)`` its filled member."""
+    if isinstance(node, AggCall) and not (node.kwargs or node.filter is not None or node.distinct or node.order):
+        name = node.agg.lower()
+        if name in RELATIVE_OPS:
+            return RelativeGrain(op=name, keys=tuple(partition_member(k) for k in (node.source, *node.args)))
+        if name == FILL_CALL and len(node.args) == 1 and not isinstance(node.args[0], NamedArg):
+            return FillKey(key=node.source, values=node.args[0])
+    return node
+
+
+def _partition_value(value: Any) -> Any:
+    return tuple(partition_member(v) for v in value) if isinstance(value, tuple) else partition_member(value)
+
+
+def _with_partition_values(node: Any) -> Any:
+    """A call with its ``partition_by=`` value read as partition keys."""
+    if not isinstance(node, (AggCall, TransformCall)):
+        return node
+    if isinstance(node, TransformCall) and isinstance(node.input, NamedArg) and \
+            node.input.name.lower() == "partition_by":
+        node = node.model_copy(update={"input": node.input.model_copy(
+            update={"value": _partition_value(node.input.value)})})
+    args = tuple(a.model_copy(update={"value": _partition_value(a.value)})
+                 if isinstance(a, NamedArg) and a.name.lower() == "partition_by" else a for a in node.args)
+    kwargs = tuple((k, _partition_value(v) if k.lower() == "partition_by" else v) for k, v in node.kwargs)
+    if args == node.args and kwargs == node.kwargs:
+        return node
+    return node.model_copy(update={"args": args, "kwargs": kwargs})
+
+
+def _dispatch_call(
+    func_name: str, *, args: Tuple[Any, ...], kwargs: Tuple[Tuple[str, Any], ...], original: str,
+) -> ParsedExpr:
+    if func_name.lower() in RELATIVE_OPS and not args and not kwargs:
+        return RelativeGrain(op=func_name.lower())
+    return _with_partition_values(_dispatched_call(func_name, args=args, kwargs=kwargs, original=original))
+
+
+def _dispatched_call(  # NOSONAR(S3776) — the one call-dispatch ladder (builtin functional aggregation → transform → scalar → date-part alias → unknown-name AggCall deferral); each rung IS the documented dispatch order and splitting them hides it.
     func_name: str, *, args: Tuple[Any, ...], kwargs: Tuple[Tuple[str, Any], ...], original: str,
 ) -> ParsedExpr:
     # ``agg`` stores the RAW token; ``first``/``last`` dispatch at bind by the operand's type.
@@ -4239,6 +4298,10 @@ def _render(parsed: Any, *, style: _Style) -> str:  # NOSONAR(S3776) — flat pe
         return f" {parsed.op} ".join(_operand_text(o, minimum=prec + 1, style=style) for o in parsed.operands)
     if isinstance(parsed, WindowCall):
         return _window_text(parsed, style=style)
+    if isinstance(parsed, RelativeGrain):
+        return f"{parsed.op}({', '.join(_argument_text(k, style=style) for k in parsed.keys)})"
+    if isinstance(parsed, FillKey):
+        return f"fill({_argument_text(parsed.key, style=style)}, {_argument_text(parsed.values, style=style)})"
     if isinstance(parsed, Filtered):
         operand = _render(parsed.operand, style=style)
         if isinstance(parsed.operand, (AggCall, WindowCall)) or _precedence(parsed.operand, style=style) < _P_ATOM:

@@ -27,6 +27,8 @@ from slayer.core.enums import (
 from slayer.core.errors import IdentifierCollisionError
 from slayer.core.granularity import CustomGranularity
 from slayer.core.keys import (
+    FillMemberKey,
+    RelativeGrainKey,
     PathToken,
     KeyPath,
     VALUE_KEY_TYPES,
@@ -92,7 +94,7 @@ from slayer.core.syntax import (
 )
 from slayer.core.relationship_walker import walk_terminal
 from slayer.core.syntax import Literal as SyntaxLiteral
-from slayer.core.syntax import RankSortKeys, is_sort_item, order_by_items
+from slayer.core.syntax import FillKey, RankSortKeys, RelativeGrain, is_sort_item, order_by_items
 from slayer.sql._identifier_fit import fit_identifier
 from slayer.sql.dialects import SQLGLOT_NAMES, SqlDialect, get_dialect
 from slayer.sql.dialects.base import LIST_POSITION
@@ -136,6 +138,8 @@ class AliasAllocator(BaseModel):
     # Join-alias registry memoized by (root, path); keyed by root so scopes are independent.
     _join_alias_memo: dict[Tuple[str, KeyPath], str] = PrivateAttr(default_factory=dict)  # NOSONAR(S5890)
     _join_alias_used: dict[str, set[str]] = PrivateAttr(default_factory=dict)  # NOSONAR(S5890)
+    # Each length-fitted CTE name's unfitted original: one original re-minted is a dedup, two a fitting collision.
+    _cte_originals: dict[str, str] = PrivateAttr(default_factory=dict)  # NOSONAR(S5890)
 
     def _fold(self, name: str) -> str:
         return name.lower() if self.folds_case else name
@@ -166,6 +170,19 @@ class AliasAllocator(BaseModel):
 
     def allocate_cte(self, preferred: str) -> str:
         return self.allocate(preferred)
+
+    def fitted_cte(self, original: str, *, limit: Optional[int]) -> Tuple[str, str]:
+        """``(preferred, allocated)`` CTE names for ``original`` fitted to ``limit``: a second CTE of one original
+        is numbered inside the limit; a different original fitting to a taken name keeps its overflowing number."""
+        preferred = fit_identifier(name=original, limit=limit)
+        name = self.allocate_cte(preferred)
+        n = 2
+        while (limit is not None and len(name.encode("utf-8")) > limit
+               and self._cte_originals.get(self._fold(preferred), original) == original):
+            name = self.allocate_cte(fit_identifier(name=f"{original}_{n}", limit=limit))
+            n += 1
+        self._cte_originals.setdefault(self._fold(preferred), original)
+        return preferred, name
 
     def alias_for(
         self, *, root: str, path: KeyPath, limit: Optional[int] = None,
@@ -440,8 +457,7 @@ def cte_name_from_alias(
     allocation so a deep name can't truncate and collide. Only a PREFERRED name (flatten
     + sanitise are lossy); dedup is the caller's decision on structural identity, not this."""
     sanitized = _NON_IDENT_CHAR_RE.sub("_", flat_name(alias))
-    preferred = fit_identifier(name=prefix + sanitized, limit=limit)
-    name = allocator.allocate_cte(preferred)
+    preferred, name = allocator.fitted_cte(prefix + sanitized, limit=limit)
     if limit is not None and len(name.encode("utf-8")) > limit:
         raise IdentifierCollisionError(
             first=preferred, second=name, emitted=name,
@@ -798,6 +814,10 @@ def key_tree(key: ValueKey) -> NameNode:  # NOSONAR(S3776) — explicit dispatch
         return key_tree(key.source)
     if isinstance(key, WindowKey):
         return _window_tree(key)
+    if isinstance(key, RelativeGrainKey):
+        return NameExpression(parts=(key.op, *map(key_tree, key.keys)))
+    if isinstance(key, FillMemberKey):
+        return NameExpression(parts=("fill", key_tree(key.member), key_tree(key.values)))
     raise TypeError(f"The namer has no rule for key kind {type(key).__name__}")
 
 
@@ -1005,6 +1025,10 @@ def parsed_tree(  # NOSONAR(S3776) — explicit dispatch over every parsed kind,
         return _parsed_window(parsed, agg_params=agg_params)
     if isinstance(parsed, AggOf):
         return NameExpression(parts=("agg", sub(parsed.argument)))
+    if isinstance(parsed, RelativeGrain):
+        return NameExpression(parts=(parsed.op, *map(sub, parsed.keys)))
+    if isinstance(parsed, FillKey):
+        return NameExpression(parts=("fill", sub(parsed.key), sub(parsed.values)))
     if isinstance(parsed, Filtered):
         return NameExpression(parts=(sub(parsed.operand), "filter", sub(parsed.condition)))
     if isinstance(parsed, InSubquery):

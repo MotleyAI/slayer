@@ -210,3 +210,16 @@ def test_repeated_parses_read_the_window_each_time() -> None:
     text = "DENSE_RANK() OVER (ORDER BY repeated) = 1"
     for _ in range(3):
         assert _has_window(parse_expr(text))
+
+
+# --------------------------------------------------------------------------- #
+# A relative PARTITION BY (spec: queries/window-functions › A measure-level window's PARTITION BY may be relative)
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("op", ["plus", "except"])
+def test_a_relative_partition_list_is_its_own_node(op: str) -> None:
+    node = _window(f"SUM(SUM(a.x)) OVER (PARTITION BY {op}(a.p, a.q) ORDER BY a.o)")
+    (rel,) = [n for n in walk_parsed(node) if isinstance(n, syntax.RelativeGrain)]
+    assert rel.op == op
+    assert rel.keys == (parse_expr("a.p"), parse_expr("a.q"))
+    assert not any(isinstance(n, AggCall) and n.agg == op for n in walk_parsed(node))
+
