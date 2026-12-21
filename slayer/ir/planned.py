@@ -50,6 +50,7 @@ __all__ = [
     "BoundFilterId",
     "CellWindowTime",
     "EmptyBaseGrainPlan",
+    "JoinedList",
     "JoinedOperand",
     "JoinedStep",
     "JoinedTree",
@@ -583,9 +584,20 @@ class RegroupAttachPlan(BaseModel):
         return cast(SlayerDataset, self.producer_plan.render_source_dataset).name
 
 
+class JoinedList(BaseModel):
+    """An ``unnest`` list operand's source: joined column ``values`` holds the list, ``parent`` its alias's identity."""
+
+    model_config = ConfigDict(frozen=True)
+
+    values: str
+    parent: str
+    element: Optional[DataType] = None
+
+
 class JoinedOperand(BaseModel):
     """One alias of a joined relation: its operand ``dataset``, the fields it projects and their ``columns``,
-    ``identity`` the fields whose tuple identifies a row (empty: a row number over every field)."""
+    ``identity`` the fields whose tuple identifies a row (empty: a row number over every field); ``unnest``: a list's
+    elements instead."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -594,6 +606,7 @@ class JoinedOperand(BaseModel):
     fields: Tuple[str, ...]
     columns: JoinedColumns
     identity: Tuple[str, ...] = ()
+    unnest: Optional[JoinedList] = None
 
 
 class JoinedStep(BaseModel):

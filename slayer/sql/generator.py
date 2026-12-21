@@ -43,6 +43,7 @@ from slayer.core.errors import (
     QueryBackedCycleError,
     VariableError,
     UnknownReferenceError,
+    UnsupportedJoinError,
 )
 from slayer.core.enums import RANK_FAMILY_TRANSFORMS
 from slayer.core.field_expression import portable_text
@@ -120,7 +121,9 @@ from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.sql._identifier_fit import fit_identifier, overlimit_tokens
 from slayer.sql import staged_plan
 from slayer.sql.dialects import SqlDialect, get_dialect
-from slayer.sql.dialects.base import COMPARISON_NODES, ArrayAggOrder, bare_comparands, stating_nulls
+from slayer.sql.dialects.base import (
+    COMPARISON_NODES, LIST_POSITION, LIST_VALUE, ArrayAggOrder, bare_comparands, stating_nulls,
+)
 from slayer.sql.untrusted_projection import mark_carried, mark_untrusted, project_untrusted_hops
 from slayer.sql.naming import (
     OUTER_WRAP_ALIAS,
@@ -5458,6 +5461,11 @@ class SQLGenerator:
         identities = [tree.first.columns.identity]
         for step in tree.steps:
             inner: Dict[str, str] = {}
+            if isinstance(step.right, JoinedOperand) and step.right.unnest is not None:
+                select = self._joined_list(select, operand=step.right, kind=step.type, condition=step.condition,
+                                           host=host, bundle=bundle, owners=owners)
+                identities.append(step.right.columns.identity)
+                continue
             if isinstance(step.right, JoinedTree):
                 body = self._joined_tree(step.right, host=host, bundle=bundle, owners=inner)
                 name = self._joined_alias("nested")
@@ -5506,6 +5514,47 @@ class SQLGenerator:
         left.clear()
         left.update({c.name: full for c in columns})
         return exp.Select().from_(exp.Subquery(this=union, alias=exp.TableAlias(this=exp.to_identifier(full))))
+
+    def _joined_list(self, select: exp.Select, *, operand: JoinedOperand, kind: str, condition: Optional[ValueKey],
+                     host: SlayerDataset, bundle, owners: Dict[str, str]) -> exp.Select:
+        """``select`` joined to a list operand's elements per row, each numbered once per statement; ``owners``
+        becomes the wrapping relation's."""
+        source = operand.unnest
+        assert source is not None
+        name = self._joined_alias(operand.alias)
+        relation = self._dialect.list_relation(
+            _qualified(source.values, table=owners[source.values]), alias=exp.to_identifier(name),
+            element=source.element, leading=False, positioned=True)
+        (field,) = operand.fields
+        column = operand.columns.fields[field]
+        value = exp.column(LIST_VALUE, table=name)
+        position = exp.column(LIST_POSITION, table=name)
+        on = None
+        if condition is not None:
+            on = self._joined_condition(condition, host=host, bundle=bundle, owners={**owners, column: name}).transform(
+                lambda n: value.copy() if isinstance(n, exp.Column) and n.name == column and n.table == name else n)
+        if relation.join_kind == "ARRAY":
+            if kind == "left":
+                raise UnsupportedJoinError(construct="a left join of an `unnest` list",
+                                           database=self._dialect.database_name)
+            select.append("joins", exp.Join(this=relation.relation, kind="ARRAY"))
+            select = select.where(on) if on is not None else select
+        else:
+            select.append("joins", exp.Join(this=relation.relation, on=on, side="LEFT" if kind == "left" else None,
+                                            kind="CROSS" if kind == "cross" else None))
+        rank = exp.Window(this=exp.DenseRank(), order=exp.Order(expressions=[
+            exp.Ordered(this=_qualified(source.parent, table=owners[source.parent])), exp.Ordered(this=position.copy())]))
+        identity = exp.Case(ifs=[exp.If(this=exp.Not(this=exp.Is(this=position.copy(), expression=exp.Null())),
+                                        true=rank)])
+        nullable = self._dialect.joined_operand_column
+        compound = self._dialect.compound_type(source.element, None)
+        body = select.select(
+            *(exp.alias_(_qualified(c, table=t), c, quoted=True) for c, t in owners.items()),
+            exp.alias_(nullable(value, compound=compound), column, quoted=True),
+            exp.alias_(nullable(identity), operand.columns.identity, quoted=True), append=False)
+        wrap = self._joined_alias("list")
+        owners.update(dict.fromkeys([*owners, column, operand.columns.identity], wrap))
+        return exp.Select().from_(exp.Subquery(this=body, alias=exp.TableAlias(this=exp.to_identifier(wrap))))
 
     def _joined_alias(self, what: str) -> str:
         allocator = self._gen_allocator or self._new_allocator()

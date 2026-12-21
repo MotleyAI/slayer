@@ -52,9 +52,32 @@ def restaged(query: SqlQuery, *, is_column: IsColumn) -> Optional[SqlQuery]:
         if not windowed and select.qualify is None:
             return None
         return _Restaging(query, is_column=is_column).statement(groups=True)
-    if select.qualify is not None and windowed and not all(_windowed(c) for c in _conjuncts(select.qualify.tree)):
+    if select.qualify is not None and windowed and any(
+            _before_windows(c, select=select, is_column=is_column) for c in _conjuncts(select.qualify.tree)):
         return _Restaging(query, is_column=is_column).statement(groups=False)
     return None
+
+
+def _aggregating(tree: Any) -> bool:
+    return any(isinstance(n, (AggCall, AggOf, TransformCall)) or (isinstance(n, (Ref, DottedRef)) and n.evaluated)
+               for n in walk_parsed(tree))
+
+
+def _before_windows(conjunct: Any, *, select: SqlSelect, is_column: IsColumn) -> bool:
+    """Whether a native filter would apply ``QUALIFY`` conjunct ``conjunct`` before the windows: it reads none, and
+    no aggregate of an aggregated ``SELECT`` (a native filter on one applies after them)."""
+    if _windowed(conjunct):
+        return False
+    aggregated = select.group_by is not None or any(i.expr is not None and _aggregating(i.expr.tree)
+                                                    for i in select.items)
+    if not aggregated:
+        return True
+    if _aggregating(conjunct):
+        return False
+    aliases = {(i.alias.name if i.alias.quoted else i.alias.name.casefold()) for i in select.items
+               if i.alias is not None and i.expr is not None and _aggregating(i.expr.tree)}
+    return not any(isinstance(n, Ref) and not n.evaluated and (n.name if n.quoted else n.name.casefold()) in aliases
+                   and not is_column(SqlName(name=n.name, quoted=n.quoted)) for n in walk_parsed(conjunct))
 
 
 class _Leaf(BaseModel):

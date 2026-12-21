@@ -5448,14 +5448,17 @@ class _StatementParser:
         """``UNNEST(expr, …) [WITH ORDINALITY] [[AS] alias [(column, …)]]``."""
         self.pos += 1
         close = self.matching(self.pos)
-        self.pos += 1
-        args = [self.expression("an UNNEST argument")]
-        while self.at_sym(","):
-            self.pos += 1
-            args.append(self.expression("an UNNEST argument"))
-        if self.pos != close:
-            raise self.fail("expected ')' closing UNNEST")
-        self.pos += 1
+        args, begin, depth = [], self.pos + 1, 0
+        for i in range(self.pos + 1, close + 1):
+            raw = self.tokens[i].raw if self.tokens[i].kind == "sym" else ""
+            depth += (raw in ("(", "[")) - (raw in (")", "]"))
+            if i == close or (depth == 0 and raw == ","):
+                if i == begin:
+                    self.pos = i
+                    raise self.fail("expected an UNNEST argument")
+                args.append(self.read_span(begin, i))
+                begin = i + 1
+        self.pos = close + 1
         ordinality = self.at("with") and self.at("ordinality", ahead=1)
         if ordinality:
             self.pos += 2
@@ -6042,9 +6045,14 @@ def _extend_entry_text(entry: ExtendMetric | ExtendRelationship) -> str:
 
 def _relation_text(source: Any) -> str:
     if isinstance(source, JoinedTable):
-        kind = "CROSS JOIN" if source.kind == "cross" else f"{source.kind.upper()} JOIN"
+        kind = {"cross": "CROSS JOIN", "inner": "JOIN"}.get(source.kind, f"{source.kind.upper()} JOIN")
+        kind = f"NATURAL {kind}" if source.natural else kind
         on = f" ON {_expression_text(source.condition)}" if source.condition is not None else ""
-        return f"{_relation_text(source.left)} {kind} {_relation_text(source.right)}{on}"
+        if source.using:
+            on = f" USING ({', '.join(_name(n) for n in source.using)})"
+        right = _relation_text(source.right)
+        right = f"({right})" if isinstance(source.right, JoinedTable) else right
+        return f"{_relation_text(source.left)} {kind} {right}{on}"
     alias = f" AS {_name(source.alias)}" if source.alias is not None else ""
     if isinstance(source, UnnestTable):
         ordinality = " WITH ORDINALITY" if source.ordinality else ""

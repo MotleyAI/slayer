@@ -21,8 +21,8 @@ from slayer.core.spine_names import TIME_SPINE_DATASET, TIME_SPINE_FIELD
 from slayer.core.syntax import (
     AggCall, AggOf, BoolOp, Cast, Cmp, DateTrunc, DerivedTable, DottedRef, GroupBy, GroupingElement, JoinedTable,
     Literal, OrderItem, Positional, Ref, ScalarCall, SelectItem, SetOperation, SqlDescribe, SqlExpr, SqlName, SqlOptions,
-    SqlOrderItem, SqlQuery, SqlSelect, TableName, TransformCall, WindowCall, map_refs, parse_expr, option_key, statement_text, walk_parsed,
-    written_conjuncts, written_date_trunc,
+    SqlOrderItem, SqlQuery, SqlSelect, TableName, TransformCall, UnnestTable, WindowCall, map_refs, parse_expr, option_key,
+    statement_text, walk_parsed, written_conjuncts, written_date_trunc,
 )
 from slayer.lang.bind import Binder, GroupingCall, OuterRef, Use, partitioned, text_of
 from slayer.lang.catalog import CatalogDataset, CatalogModel, CatalogResolver
@@ -322,6 +322,36 @@ def _aggregates(expression: Optional[str]) -> bool:
         return True
 
 
+def _aggregating_metric(dataset: CatalogDataset, name: str, *, seen: Tuple[str, ...] = ()) -> bool:
+    """Whether ``dataset``'s metric ``name`` aggregates: its formula, or a metric of the dataset it reads, holds an
+    aggregate (one with no portable formula is taken to)."""
+    metric = next((m for m in dataset.measures if m.name == name), None)
+    if metric is None or metric.expression is None or name in seen:
+        return True
+    try:
+        tree = parse_expr(metric.expression)
+    except ValueError:
+        return True
+    names = {m.name for m in dataset.measures}
+    return looks_aggregate(tree, model_metrics=dataset.model_metrics) or any(
+        isinstance(n, Ref) and n.name in names and _aggregating_metric(dataset, n.name, seen=(*seen, name))
+        for n in walk_parsed(tree))
+
+
+def _metric_columns(dataset: CatalogDataset, *, alias: str) -> List[Column]:
+    """``dataset``'s metrics as columns of ``alias``: a measure each, save one whose formula holds no aggregate,
+    which is a per-row value."""
+    out = []
+    for m in dataset.measures:
+        ref = DottedRef(parts=(alias, m.name))
+        if _aggregating_metric(dataset, m.name):
+            out.append(Column(name=m.name, measure=Measure(name=m.name, definition=ref.model_copy(
+                update={"evaluated": True}), dataset=dataset)))
+        else:
+            out.append(Column(name=m.name, value=ref, metric=True))
+    return out
+
+
 def _alias_from(name: str, *, taken: Set[str]) -> str:
     """A fresh alias read from result name ``name``."""
     base = "_".join("".join(c if c.isalnum() else " " for c in name).split()) or "column"
@@ -532,8 +562,7 @@ class Lowering:
     async def dataset_source(self, dataset: CatalogDataset) -> Source:
         """``dataset`` as a relation: its fields and measures, and the names a native query reaches from it."""
         columns = [Column(name=f, value=DottedRef(parts=(dataset.name, f))) for f in dataset.fields]
-        columns += [Column(name=m.name, measure=Measure(name=m.name, definition=DottedRef(
-            parts=(dataset.name, m.name), evaluated=True), dataset=dataset)) for m in dataset.measures]
+        columns += _metric_columns(dataset, alias=dataset.name)
         siblings = next((m.datasets for m in await self.models()
                          if m.name == dataset.model and m.data_source == dataset.data_source), [])
         return Source(population=dataset.name, dataset=dataset, columns=columns,
@@ -852,7 +881,8 @@ class _SelectLowering:
         try:
             source = (await self.owner.query(query, scope=self.scope, top=False))[1]
         except SlayerSqlColumnError as unknown:
-            if resolve(self.source, parse_expr(unknown.name)).column is None:
+            read = parse_expr(unknown.name)
+            if not isinstance(read, (Ref, DottedRef)) or resolve(self.source, read).column is None:
                 raise
             raise MeasureTypeError(construct=construct, clause=_SELECT, reason=f"a fill query reads its own rows; "
                                    f"{unknown.name} is a column of the enclosing statement",
@@ -924,6 +954,7 @@ class _SelectLowering:
                                                     extensions=read_extensions(self.query.extensions))
 
     async def lowered(self) -> Lowered:
+        await self.unnested_from()
         if self.select.qualify is not None:
             self.owner.extension_reading(_QUALIFY, _QUALIFY)
         mark = self.owner.mark()
@@ -1068,7 +1099,7 @@ class _SelectLowering:
                 written_name(q) for q in named], reason="the star names no relation of FROM")
         written = f"{written_name(qualifier)}.*" if qualifier else "*"
         columns = self._starred(match)
-        for column in [c for c in columns if c.measure is None] + [c for c in columns if c.measure is not None]:
+        for column in sorted(columns, key=lambda c: c.measure is not None or c.metric):
             if column.measure is None:
                 self.items.append(_Item(name=column.name, text=column.name, output=column.name, tree=column.value,
                                         kind="value", fields=[(column.name, column.value)]))
@@ -1263,6 +1294,54 @@ class _SelectLowering:
                 refuse_correlation(expr.text, f"a correlation in {_HAVING}")
             trees.extend(_parts(conjunct, tree))
         return trees
+
+    async def unnested_from(self) -> None:
+        """A subquery's ``FROM UNNEST(<path>)`` over an enclosing row: the rows that path reaches, correlated with it."""
+        table = _leading(self.select.source)
+        if not isinstance(table, UnnestTable):
+            return
+        construct, tree = _unnest_reference(table, kind="cross", owner=self.owner)
+        if self.outer is None:
+            raise SlayerSqlRelationError(name=construct, candidates=[], reason="UNNEST reads a path of a relation to "
+                                                                              "its left or of an enclosing query")
+        assert table.alias is not None
+        parent = self.outer.source
+        found = _path_resolved(parent, tree)
+        words = text_words(self.query.model_dump_json())
+        if found.column is not None:
+            dataset, head, field = _list_parent(parent, found.column, tree=tree, construct=construct)
+            keys = [f.name for f in dataset.listed if f.primary_key]
+            if not keys:
+                raise UnsupportedSlayerSqlError(construct=construct, reason="a list of an enclosing row whose dataset "
+                                                                            "has no primary key, as a subquery's FROM")
+            own = mint("parent", taken=words)
+            operand = JoinedTable(kind="cross", left=TableName(parts=(SqlName(name=dataset.model), SqlName(
+                name=dataset.name)), alias=SqlName(name=own, quoted=True)), right=table.model_copy(update={"args": (
+                    SqlExpr(tree=DottedRef(parts=(own, field), quoted_parts=(True, True)), text=f"{own}.{field}",
+                            start=table.start),)}))
+            pairs = [((own, k), (*head, k)) for k in keys]
+        else:
+            edge = found.edge()
+            if edge is None:
+                raise unknown_column(parent, text_of(tree), reason=f"{construct} reads a list field or a relationship "
+                                                                   "of a relation")
+            if table.columns:
+                raise SlayerSqlRelationError(name=construct, candidates=[], reason="UNNEST of a relationship reads its "
+                                                                                  "dataset's columns; it names none")
+            target = await self.owner.dataset((SqlName(name=edge.model), SqlName(name=edge.to)))
+            operand = TableName(parts=(SqlName(name=target.model), SqlName(name=target.name)), alias=table.alias)
+            head = tuple(n.name for n in reference_names(tree)[:-1])
+            pairs = [((table.alias.name, t), (*head, f)) for f, t in zip(edge.from_columns, edge.to_columns)]
+        conjuncts = [Cmp(op="==", left=DottedRef(parts=inner), right=DottedRef(parts=outer)) for inner, outer in pairs]
+        where = self.select.where
+        if where is not None:
+            conjuncts.append(where.tree)
+        tree_where = conjuncts[0] if len(conjuncts) == 1 else BoolOp(op="and", operands=tuple(conjuncts))
+        self.select = self.select.model_copy(update={
+            "source": _replaced_lead(self.select.source, operand),
+            "where": SqlExpr(tree=tree_where, text=statement_text(tree_where), start=table.start,
+                             subqueries=where.subqueries if where is not None else ())})
+        self.query = self.query.model_copy(update={"body": self.select})
 
     async def qualify(self) -> List[Any]:
         """``QUALIFY``'s conditions: native filters, which apply after the windows they read."""
@@ -1989,6 +2068,88 @@ def carried(measure: Measure, *, population: Any, onto: str, held: Optional[Dict
     return measure.model_copy(update={"definition": map_refs(measure.definition, through)})
 
 
+def _path_resolved(source: Source, tree: Ref | DottedRef) -> "_PathHead":
+    """``UNNEST``'s path in ``source``: the column it names, else the dataset its qualifier names and the rest."""
+    names = reference_names(tree)
+    if source.joined:
+        qualifiers = sorted({q for c in source.columns for q in c.qualifiers}, key=len, reverse=True)
+    else:
+        qualifiers = sorted(source.qualifiers, key=len, reverse=True)
+    qualifier = next((q for q in qualifiers if len(names) == len(q) + 1 and all(
+        same_name(w, n.name) if not n.quoted else w.name == n.name for w, n in zip(names, q))), None)
+    own = [c for c in source.columns if not c.outer and (not source.joined or qualifier in c.qualifiers)]
+    if qualifier is None or any(same_name(names[-1], c.name) for c in own):
+        return _PathHead(column=resolve(source, tree).column)
+    if source.joined:
+        alias = own[0].alias if own else None
+        return _PathHead(alias=alias, dataset=source.operands.get(alias) if alias else None, rest=names[-1:])
+    return _PathHead(dataset=source.dataset, rest=names[-1:])
+
+
+class _PathHead(BaseModel):
+    """What an ``UNNEST`` path names: a ``column``, else the ``rest`` past the alias heading it and its dataset."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    column: Optional[Column] = None
+    alias: Optional[str] = None
+    dataset: Optional[CatalogDataset] = None
+    rest: Tuple[SqlName, ...] = ()
+
+    def edge(self) -> Any:
+        """The relationship ``rest`` names, else ``None``."""
+        if self.dataset is None or len(self.rest) != 1:
+            return None
+        return next((r for r in self.dataset.relationships if same_name(self.rest[0], r.name)), None)
+
+
+def _leading(source: Any) -> Any:
+    while isinstance(source, JoinedTable):
+        source = source.left
+    return source
+
+
+def _replaced_lead(source: Any, lead: Any) -> Any:
+    if isinstance(source, JoinedTable):
+        return source.model_copy(update={"left": _replaced_lead(source.left, lead)})
+    return lead
+
+
+def _unnest_reference(table: UnnestTable, *, kind: str, owner: Lowering) -> Tuple[str, Any]:
+    """``UNNEST(…)``'s construct and its one reference; each shape it cannot be refused."""
+    construct = f"UNNEST({', '.join(a.text for a in table.args)})"
+    owner.extension_reading(construct, "FROM")
+    if table.ordinality:
+        raise UnsupportedSlayerSqlError(construct=f"{construct} WITH ORDINALITY", reason="an element's position")
+    if len(table.args) != 1:
+        raise UnsupportedSlayerSqlError(construct=construct, reason="UNNEST of several lists")
+    tree = table.args[0].tree
+    if not isinstance(tree, (Ref, DottedRef)) or tree.evaluated:
+        raise UnsupportedSlayerSqlError(construct=construct, reason="UNNEST of anything but a list field or a "
+                                                                    "relationship path")
+    if kind in ("right", "full"):
+        raise SlayerSqlRelationError(name=f"{kind.upper()} JOIN {construct}", candidates=[],
+                                     reason="UNNEST joins by CROSS, INNER or LEFT JOIN")
+    if table.alias is None:
+        raise SlayerSqlRelationError(name=construct, candidates=[], reason="UNNEST takes an alias")
+    if len(table.columns) > 1:
+        raise SlayerSqlRelationError(name=construct, candidates=[], reason="UNNEST of a list names one column")
+    return construct, tree
+
+
+def _list_parent(source: Source, column: Column, *, tree: Any, construct: str
+                 ) -> Tuple[CatalogDataset, Tuple[str, ...], str]:
+    """The dataset holding list ``column``, how the statement qualifies it, and the field; a field no list is refused."""
+    field = column.value.parts[-1] if isinstance(column.value, DottedRef) else None
+    dataset = source.operands.get(column.alias) if column.alias is not None else source.dataset
+    listed = next((f for f in dataset.listed if f.name == field), None) if dataset is not None else None
+    if dataset is None or listed is None or listed.datatype != DataType.ARRAY.value or field is None:
+        raise SlayerSqlRelationError(name=construct, candidates=[],
+                                     reason=f"{text_of(tree)} is no list field or relationship path")
+    head = tuple(n.name for n in reference_names(tree)[:-1]) or (column.alias or source.population,)
+    return dataset, head, field
+
+
 class _Operand(BaseModel):
     """One relation of a join: its native operand (a dataset or a stage) and alias, and its columns."""
 
@@ -2040,10 +2201,12 @@ class _Joining:
         self.extensions = list(extensions)
         self.columns: List[Column] = []
         self.aliases: List[str] = []
+        #: Each alias of a stored dataset: that dataset.
+        self.datasets: Dict[str, CatalogDataset] = {}
 
     async def source(self, node: JoinedTable | TableName | DerivedTable | _Prebuilt) -> Source:
         relation = await self.tree(node)
-        return Source(population=relation, columns=self.columns, joined=True)
+        return Source(population=relation, columns=self.columns, joined=True, operands=self.datasets)
 
     async def tree(self, node: Any) -> Dict[str, Any]:
         if not isinstance(node, JoinedTable):
@@ -2054,6 +2217,10 @@ class _Joining:
         boundary = len(self.columns)
         if isinstance(node.right, JoinedTable):
             step: Dict[str, Any] = {"type": node.kind, "relation": await self.tree(node.right)}
+        elif isinstance(node.right, UnnestTable):
+            step = await self.unnest(node.right, kind=node.kind)
+            if node.using or node.natural:
+                raise SlayerSqlRelationError(name=step["alias"], candidates=[], reason="UNNEST joins ON a condition")
         else:
             right = await self.operand(node.right)
             step = {"type": node.kind, "dataset": right.name, "alias": right.alias}
@@ -2119,7 +2286,51 @@ class _Joining:
         self.owner.layer1(expr, _ON)
         return text_of(tree)
 
+    async def unnest(self, table: UnnestTable, *, kind: str) -> Dict[str, Any]:
+        """``UNNEST(<path>) AS alias[(column)]``: the native unnest operand over a path of an alias to its left."""
+        construct, tree = _unnest_reference(table, kind=kind, owner=self.owner)
+        assert table.alias is not None
+        source = Source(population=None, columns=self.columns, joined=True, operands=self.datasets)
+        found = _path_resolved(source, tree)
+        written = text_of(tree)
+        if found.column is not None:
+            if found.column.measure is not None:
+                raise SlayerSqlRelationError(name=construct, candidates=[], reason=f"{written} is a measure")
+            _list_parent(source, found.column, tree=tree, construct=construct)
+            alias = self.alias(table.alias.name)
+            name = table.columns[0].name if table.columns else alias
+            self.columns.append(Column(name=name, value=DottedRef(parts=(alias, name)), qualifiers=((table.alias,),),
+                                       alias=alias))
+            step: Dict[str, Any] = {"type": kind, "unnest": text_of(found.column.value), "alias": alias}
+            return {**step, "column": name} if table.columns else step
+        edge = found.edge()
+        if edge is None:
+            raise unknown_column(source, written, reason=f"{construct} reads a list field or a relationship of a "
+                                                         "relation to its left")
+        if table.columns:
+            raise SlayerSqlRelationError(name=construct, candidates=[], reason="UNNEST of a relationship reads its "
+                                                                              "dataset's columns; it names none")
+        target = await self.extended(await self.owner.dataset((SqlName(name=edge.model), SqlName(name=edge.to))))
+        self.owner.claim(target, written=written)
+        alias = self.alias(table.alias.name)
+        self.columns.extend(self.dataset_columns(target, alias=alias, qualifiers=[(table.alias,)], hidden=()))
+        self.datasets[alias] = target
+        assert found.alias is not None
+        return {"type": kind, "unnest": text_of(DottedRef(parts=(found.alias, edge.name))), "alias": alias}
+
+    @staticmethod
+    def dataset_columns(dataset: CatalogDataset, *, alias: str, qualifiers: List[Tuple[SqlName, ...]],
+                        hidden: Tuple[Tuple[SqlName, ...], ...]) -> List[Column]:
+        """``dataset``'s fields and measures as the columns of ``alias``."""
+        columns = [Column(name=f, value=DottedRef(parts=(alias, f)), qualifiers=tuple(qualifiers), hidden=hidden,
+                          alias=alias) for f in dataset.fields]
+        held = {"qualifiers": tuple(qualifiers), "hidden": hidden, "alias": alias}
+        return [*columns, *(c.model_copy(update=held) for c in _metric_columns(dataset, alias=alias))]
+
     async def operand(self, node: Any) -> _Operand:
+        if isinstance(node, UnnestTable):
+            raise SlayerSqlRelationError(name=f"UNNEST({', '.join(a.text for a in node.args)})", candidates=[],
+                                         reason="UNNEST reads a path of a relation to its left")
         if isinstance(node, _Prebuilt):
             self.alias(node.operand.alias)
             self.columns.extend(node.operand.columns)
@@ -2143,11 +2354,8 @@ class _Joining:
         alias = self.alias(table.alias.name if table.alias is not None else dataset.name)
         qualifiers = [(table.alias,)] if table.alias is not None else names
         hidden = tuple(names) if table.alias is not None else ()
-        columns = [Column(name=f, value=DottedRef(parts=(alias, f)), qualifiers=tuple(qualifiers), hidden=hidden,
-                          alias=alias) for f in dataset.fields]
-        columns += [Column(name=m.name, measure=Measure(name=m.name, definition=DottedRef(
-            parts=(alias, m.name), evaluated=True), dataset=dataset), qualifiers=tuple(qualifiers), hidden=hidden,
-            alias=alias) for m in dataset.measures]
+        columns = self.dataset_columns(dataset, alias=alias, qualifiers=qualifiers, hidden=hidden)
+        self.datasets[alias] = dataset
         self.columns.extend(columns)
         return _Operand(name=dataset.name, alias=alias, columns=columns)
 

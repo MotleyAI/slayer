@@ -397,6 +397,11 @@ Two counting rules apply:
 - a metric through an alias (`m.sum_sal`) counts each row of that alias once per result row, among the joined rows the
   filters keep; a row null-padded on its side adds nothing, and a group with none takes the metric's empty value.
 
+A join may instead have an **unnest** operand, `{"type": "cross", "unnest": "c.tags", "alias": "u", "column": "tag"}`:
+for each row of the alias its path begins at, a list field's non-NULL elements (repeats kept, the one column named
+`column`, else the alias) or the rows of the dataset a relationship reaches, joined on the relationship's keys. Its
+`type` is `cross`, `inner` or `left`, the last two with an `on`; each element row is a row of its own.
+
 A bare metric name reads the one alias whose dataset has it, and is refused naming the aliases when several do. An
 extension of a dataset applies to every alias of it, and every alias reads only the rows its dataset's filters and
 the session's row-level policy admit. A join type a database lacks (`FULL JOIN` on MySQL) is emulated.

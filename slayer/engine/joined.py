@@ -2,24 +2,27 @@
 
 from __future__ import annotations
 
-from typing import Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Callable, Container, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from pydantic import BaseModel, ConfigDict, InstanceOf
 
 from slayer.core.enums import DataType, JoinType, RelationshipCardinality
-from slayer.core.errors import JoinedRelationError, SlayerError
+from slayer.core.errors import JoinedRelationError, ListTypeError, SlayerError
 from slayer.core.keys import AggregateKey, FieldKey, TransformKey, ValueKey, walk_value_keys
 from slayer.core.models import (
     DatasetField, DatasetMetric, DatasetRelationship, JoinedColumns, RelationshipOrigin, SlayerDataset,
 )
+from slayer.core.minting import mint
 from slayer.core.names import match_name
 from slayer.core.query import JoinedRelation, QueryDimension, RelationJoin, RelationJoinType, merged_key
+from slayer.core.relationship_walker import OrientedRelationship, resolve_hop
 from slayer.core.scope import CarriedAlias, DatasetScope, StageField, StageSchema
 from slayer.core.field_expression import portable_text
 from slayer.core.syntax import DottedRef, Ref, canonical_metric_text, map_refs, parse_expr, walk_parsed
 from slayer.engine.binding import bind_expr
+from slayer.engine.key_metadata import bundle_dialect
 from slayer.ir.planned import (
-    JoinedOperand, JoinedStep, JoinedTree, PlannedAliasRelation, PlannedJoinedRelation, PlannedQuery,
+    JoinedList, JoinedOperand, JoinedStep, JoinedTree, PlannedAliasRelation, PlannedJoinedRelation, PlannedQuery,
 )
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.sql.naming import identity_token, joined_columns
@@ -72,16 +75,21 @@ class _Builder:
     """Walks a joined relation, numbering its aliases' rows and binding its conditions."""
 
     def __init__(self, *, relation: JoinedRelation, name: str, lookup: OperandLookup, sibling: Callable[[str], bool],
-                 data_source: str) -> None:
+                 bundle: ResolvedSourceBundle, data_source: str) -> None:
         self.relation = relation
         self.name = name
         self.lookup = lookup
         self.sibling = sibling
+        self.bundle = bundle
         self.data_source = data_source
         self.operands: Dict[str, SlayerDataset] = {}
         self.columns: Dict[str, JoinedColumns] = {}
         self.taken: Set[str] = set()
         self.reads: List[str] = []
+        #: Each relationship ``unnest`` alias's key equalities, as Mode B text.
+        self.keys: Dict[str, str] = {}
+        #: The ``unnest`` list aliases.
+        self.lists: Set[str] = set()
 
     def operand(self, *, dataset: str, alias: str) -> JoinedOperand:
         found = self.lookup(dataset)
@@ -95,6 +103,89 @@ class _Builder:
         self.columns[alias] = joined_columns(alias, fields, taken=self.taken)
         return JoinedOperand(alias=alias, dataset=found.name, fields=fields, columns=self.columns[alias],
                              identity=_identity(found))
+
+    def unnest(self, step: RelationJoin) -> JoinedOperand:
+        """An ``unnest`` operand: the dataset its relationship reaches, keyed on its pairs, or its list's elements."""
+        head, quoted = step.unnest_path()[0]
+        parent_alias = match_name(name=head, declared=list(self.operands), quoted=quoted)
+        assert parent_alias is not None, step.unnest  # an alias to its left, checked at construction
+        parent = self.operands[parent_alias]
+        edge = unnest_hop(step, parent=parent, datasets_by_name=self.bundle.datasets_by_name)
+        alias = step.name
+        if edge.lateral is None:
+            operand = self.operand(dataset=edge.to, alias=alias)
+            self.keys[alias] = " AND ".join(f'"{parent_alias}"."{s}" = "{alias}"."{t}"' for s, t in edge.column_pairs)
+            return operand
+        dialect = bundle_dialect(self.bundle)
+        if not dialect.native_lists:
+            raise ListTypeError(
+                summary=f"`unnest` of list {step.unnest!r} needs a database with native lists; "
+                        f"{dialect.database_name} has none.",
+                suggestion="Run the query on a database with list fields.")
+        field = parent.get_field(edge.lateral)
+        assert field is not None, edge.lateral
+        column = step.column or alias
+        element = DatasetField(name="_element", datatype=field.element_type or DataType.OPAQUE).model_copy(
+            update={"name": column}).exactly_spelled()
+        dataset = SlayerDataset(name="_unnest", data_source=self.data_source, source="_unnest").model_copy(update={
+            "name": mint(f"{self.name}__unnest_{alias}", taken=self.bundle.datasets_by_name), "fields": [element]})
+        self.operands[alias] = dataset
+        self.lists.add(alias)
+        self.columns[alias] = joined_columns(alias, (column,), taken=self.taken)
+        held = self.columns[parent_alias]
+        return JoinedOperand(alias=alias, dataset=dataset.name, fields=(column,), columns=self.columns[alias],
+                             unnest=JoinedList(values=held.fields[field.name], parent=held.identity,
+                                               element=field.element_type))
+
+
+def unnest_hop(step: RelationJoin, *, parent: SlayerDataset,
+               datasets_by_name: Mapping[str, SlayerDataset]) -> OrientedRelationship:
+    """The hop ``step``'s ``unnest`` path takes from its alias's dataset ``parent``: a relationship or a list field."""
+    path = step.unnest_path()[1:]
+    if len(path) != 1:
+        raise JoinedRelationError(name=step.unnest or step.name, detail=(
+            "an `unnest` path of more than one hop is not supported yet"))
+    ((token, quoted),) = path
+    universe = {**datasets_by_name, parent.name: parent}
+    try:
+        edge = resolve_hop(current=parent, token=token, datasets_by_name=universe, quoted=quoted)
+    except SlayerError as exc:
+        raise JoinedRelationError(name=step.unnest or step.name, detail=str(exc)) from exc
+    lateral = edge is not None and edge.lateral is not None and edge.cardinality is RelationshipCardinality.ONE_TO_MANY
+    if edge is None or edge.product is not None or not (lateral or (edge.lateral is None and edge.to in universe)):
+        raise JoinedRelationError(name=step.unnest or step.name, detail=(
+            f"`unnest` path {step.unnest!r} reaches neither a dataset by a relationship nor a list field"))
+    if not lateral and step.column is not None:
+        raise JoinedRelationError(name=step.name, detail=(
+            f"`column` names a list's element column, and {step.unnest!r} reaches dataset {edge.to!r}"))
+    return edge
+
+
+def check_unnest_operands(relation: JoinedRelation, *, datasets: Mapping[str, SlayerDataset],
+                          stages: Container[str]) -> None:
+    """Each ``unnest`` path of a stored joined population reaches a dataset or a list field."""
+    by_alias: Dict[str, Optional[SlayerDataset]] = {}
+    for alias, operand, step in _ordered(relation):
+        if step is None:
+            found = None if operand in stages else match_name(name=operand, declared=datasets, quoted=False)
+            by_alias[alias] = None if found is None else datasets[found]
+            continue
+        head, quoted = step.unnest_path()[0]
+        parent_alias = match_name(name=head, declared=list(by_alias), quoted=quoted)
+        parent = by_alias.get(parent_alias) if parent_alias is not None else None
+        edge = None if parent is None else unnest_hop(step, parent=parent, datasets_by_name=datasets)
+        by_alias[alias] = datasets.get(edge.to) if edge is not None and edge.lateral is None else None
+
+
+def _ordered(relation: JoinedRelation) -> List[Tuple[str, str, Optional[RelationJoin]]]:
+    """``(alias, operand, unnest step)`` of every alias, nested joins included, left to right."""
+    out: List[Tuple[str, str, Optional[RelationJoin]]] = [(relation.name, relation.dataset, None)]
+    for step in relation.joins:
+        if step.relation is not None:
+            out.extend(_ordered(step.relation))
+        else:
+            out.append((step.name, step.dataset or "", step if step.unnest is not None else None))
+    return out
 
 
 def _aliases_of(side: JoinedOperand | JoinedTree) -> List[str]:
@@ -180,7 +271,8 @@ def joined_population(
 ) -> JoinedPopulation:
     """``relation`` as the dataset ``name`` and its aliases' rows (each named by ``alias_names``), with their stages;
     ``lookup`` finds an operand, ``sibling`` tells a sibling stage from a stored dataset."""
-    builder = _Builder(relation=relation, name=name, lookup=lookup, sibling=sibling, data_source=data_source)
+    builder = _Builder(relation=relation, name=name, lookup=lookup, sibling=sibling, bundle=bundle,
+                       data_source=data_source)
     trees = _collect(builder, relation)
     operands = builder.operands
     aliases = list(operands)
@@ -190,9 +282,10 @@ def joined_population(
                          data_source=data_source)
     binding = bundle.model_copy(update={"population": host, "referenced_datasets": [
         host, *alias_datasets.values(), *(m for m in bundle.referenced_datasets if m.name != host.name)]})
-    tree, _ = _bound_tree(trees, relation=relation, operands=operands, host=host, bundle=binding)
+    tree, _ = _bound_tree(trees, relation=relation, operands=operands, host=host, bundle=binding, keys=builder.keys)
     staged = binding.model_copy(update={"referenced_datasets": [
-        *binding.referenced_datasets, *(o for o in operands.values() if binding.get_referenced_dataset(o.name) is None),
+        *binding.referenced_datasets, *(o for a, o in operands.items()
+                                        if a not in builder.lists and binding.get_referenced_dataset(o.name) is None),
         *(r for o in operands.values() for r in o.carried_rows if binding.get_referenced_dataset(r.name) is None)]})
     planned = [_planned(name=name, dataset=host, relation=PlannedJoinedRelation(tree=tree), reads=builder.reads,
                         bundle=staged)]
@@ -217,6 +310,8 @@ def _collect(builder: _Builder, relation: JoinedRelation) -> _Collected:
     for step in relation.joins:
         if step.relation is not None:
             rights.append((step, _collect(builder, step.relation)))
+        elif step.unnest is not None:
+            rights.append((step, builder.unnest(step)))
         else:
             assert step.dataset is not None
             rights.append((step, builder.operand(dataset=step.dataset, alias=step.name)))
@@ -224,7 +319,8 @@ def _collect(builder: _Builder, relation: JoinedRelation) -> _Collected:
 
 
 def _bound_tree(collected: _Collected, *, relation: JoinedRelation, operands: Dict[str, SlayerDataset],
-                host: SlayerDataset, bundle: ResolvedSourceBundle) -> Tuple[JoinedTree, Dict[str, str]]:
+                host: SlayerDataset, bundle: ResolvedSourceBundle,
+                keys: Mapping[str, str]) -> Tuple[JoinedTree, Dict[str, str]]:
     """The bound tree, and each ``using`` / ``natural`` key merged in it."""
     head, rights = collected
     left = _Side(aliases=[head.first.alias])
@@ -234,9 +330,12 @@ def _bound_tree(collected: _Collected, *, relation: JoinedRelation, operands: Di
             right_tree, right = side, _Side(aliases=[side.alias])
         else:
             right_tree, merged = _bound_tree(side, relation=step.relation or relation, operands=operands, host=host,
-                                             bundle=bundle)
+                                             bundle=bundle, keys=keys)
             right = _Side(aliases=_aliases_of(right_tree), merged=merged)
-        kind, text, merged = _condition(step, left=left, right=right, operands=operands)
+        if step.unnest is not None:
+            kind, text, merged = _unnest_condition(step, key=keys.get(step.name))
+        else:
+            kind, text, merged = _condition(step, left=left, right=right, operands=operands)
         condition = None if text is None else _bind_condition(text, name=step.name, host=host, bundle=bundle)
         steps.append(JoinedStep(type=kind, right=right_tree, condition=condition))
         left = _Side(aliases=[*left.aliases, *right.aliases], merged={**left.merged, **right.merged, **merged})
@@ -253,6 +352,15 @@ def _condition(step: RelationJoin, *, left: _Side, right: _Side,
         # No shared field: an inner join is a product, an outer one keeps its unmatched rows.
         return ("cross", None, {}) if step.type == "inner" else (step.type, "1 = 1", {})
     return step.type, text, merged
+
+
+def _unnest_condition(step: RelationJoin, *,
+                      key: Optional[str]) -> Tuple[RelationJoinType, Optional[str], Dict[str, str]]:
+    """An ``unnest`` join's type and condition: a relationship's key equalities and its ``on``; a list's ``on``."""
+    if not key:
+        return step.type, step.on, {}
+    kind: RelationJoinType = "inner" if step.type == "cross" else step.type
+    return kind, " AND ".join(f"({p})" for p in (key, step.on) if p), {}
 
 
 def _refuse_metrics(parsed: object, *, name: str, host: SlayerDataset) -> None:

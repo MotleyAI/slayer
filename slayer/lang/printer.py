@@ -9,8 +9,9 @@ from slayer.core.models import DatasetRelationship
 from slayer.core.query import SetQuery, SlayerQuery, query_list_entry
 from slayer.core.syntax import (
     ITEM_OPTION_KEYS, SETTING_KEYS, BoolOp, Cte, DateTrunc, DottedRef, Extend, ExtendMetric, ExtendRelationship, GroupBy,
-    GroupingElement, Placeholder, Ref, SelectItem, SqlExpr, SqlName, SqlOption, SqlOptions, SqlOrderItem, SqlQuery, SqlSelect,
-    TableName, TransformCall, AggCall, AggOf, binds_in_strings, parse_expr, render_statement, walk_parsed,
+    GroupingElement, JoinedTable, Placeholder, Ref, SelectItem, SqlExpr, SqlName, SqlOption, SqlOptions, SqlOrderItem,
+    SqlQuery, SqlSelect, TableName, TransformCall, UnnestTable, WindowCall, AggCall, AggOf, binds_in_strings, parse_expr,
+    render_statement, walk_parsed,
 )
 from slayer.lang.lower import looks_aggregate
 
@@ -133,17 +134,23 @@ class _Printed:
         return SelectItem(expr=_expr(text), alias=SqlName(name=alias) if alias else None,
                           options=_options(sorted(options, key=lambda kv: order[kv[0]])))
 
-    def clauses(self) -> Tuple[Optional[SqlExpr], Optional[SqlExpr]]:
-        """The filter conjuncts split by syntax: ``WHERE`` the row-level ones, ``HAVING`` the others."""
-        where, having = [], []
+    def clauses(self) -> Tuple[Optional[SqlExpr], Optional[SqlExpr], Optional[SqlExpr]]:
+        """The filter conjuncts split by syntax: ``WHERE`` the row-level ones, ``QUALIFY`` those reading a window (and,
+        beside a window over aggregates, the aggregate ones, which a native filter applies after it), ``HAVING`` the
+        others."""
+        windowed = any(_window_over_aggregates(t) for t in map(_parsed, self.texts()) if t is not None)
+        where: List[str] = []
+        having: List[str] = []
+        qualify: List[str] = []
         for text in self.filters:
             tree = _parsed(text)
-            grouped = tree is None or any(isinstance(n, (AggCall, AggOf, TransformCall))
-                                          or (isinstance(n, (Ref, DottedRef)) and n.evaluated)
-                                          for n in walk_parsed(tree))
+            nodes = list(walk_parsed(tree)) if tree is not None else []
+            grouped = tree is None or any(_aggregating(n) or isinstance(n, TransformCall) for n in nodes)
             wrapped = _is_bool(tree, "and") or (_is_bool(tree, "or") and len(self.filters) > 1)
-            (having if grouped else where).append(f"({text})" if wrapped else text)
-        return (_expr(" AND ".join(where)) if where else None), (_expr(" AND ".join(having)) if having else None)
+            held = qualify if any(isinstance(n, WindowCall) for n in nodes) or (grouped and windowed) else (
+                having if grouped else where)
+            held.append(f"({text})" if wrapped else text)
+        return tuple(_expr(" AND ".join(c)) if c else None for c in (where, having, qualify))  # type: ignore[return-value]
 
     def group_by(self, *, native_names: bool) -> Optional[GroupBy]:
         keys = len(self.dimensions) + len(self.time_dimensions)
@@ -181,6 +188,36 @@ def _aggregating(node: Any) -> bool:
     return isinstance(node, (AggCall, AggOf)) or (isinstance(node, (Ref, DottedRef)) and node.evaluated)
 
 
+def _window_over_aggregates(tree: Any) -> bool:
+    return any(isinstance(n, WindowCall) and any(_aggregating(m) for m in list(walk_parsed(n))[1:])
+               for n in walk_parsed(tree))
+
+
+def _relation(population: Any) -> Any:
+    """A population as ``FROM`` writes it: a name, or a joined relation's operands joined left to right."""
+    if isinstance(population, str):
+        return TableName(parts=(SqlName(name=population),))
+    out: Any = _operand(population["dataset"], population.get("alias"))
+    for step in population.get("joins") or []:
+        if step.get("relation") is not None:
+            right = _relation(step["relation"])
+        elif step.get("unnest") is not None:
+            column = step.get("column")
+            right = UnnestTable(args=(_expr(step["unnest"]),), alias=SqlName(name=step["alias"]),
+                                columns=(SqlName(name=column),) if column else ())
+        else:
+            right = _operand(step["dataset"], step.get("alias"))
+        on = step.get("on")
+        out = JoinedTable(kind=step["type"], left=out, right=right, condition=_expr(on) if on is not None else None,
+                          using=tuple(SqlName(name=n) for n in step.get("using") or ()),
+                          natural=bool(step.get("natural")))
+    return out
+
+
+def _operand(name: str, alias: Optional[str]) -> TableName:
+    return TableName(parts=(SqlName(name=name),), alias=SqlName(name=alias) if alias and alias != name else None)
+
+
 def _nested_aggregate(node: Any) -> bool:
     """An aggregate whose argument holds an aggregate."""
     return isinstance(node, AggCall) and any(_aggregating(n) for n in list(walk_parsed(node))[1:])
@@ -197,13 +234,13 @@ def _metric_text(text: str) -> str:
 def _query(dump: Dict[str, Any], *, top: bool, staged: bool) -> SqlQuery:
     printed = _Printed(dump)
     native_names = staged or printed.native_names()
-    where, having = printed.clauses()
+    where, having, qualify = printed.clauses()
     population = dump.get("population")
     select = SqlSelect(
         distinct=not printed.metrics and dump.get("distinct_dimension_values", True),
         items=tuple(printed.items()),
-        source=TableName(parts=(SqlName(name=population),)) if population is not None else None,
-        where=where, group_by=printed.group_by(native_names=native_names), having=having,
+        source=_relation(population) if population is not None else None,
+        where=where, group_by=printed.group_by(native_names=native_names), having=having, qualify=qualify,
     )
     # An extension adding nothing has no spelling and no effect.
     extensions = [e for e in dump.get("extensions") or [] if e.get("metrics") or e.get("relationships")]

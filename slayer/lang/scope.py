@@ -47,6 +47,8 @@ class Column(BaseModel):
     consumed: bool = False
     #: A column of an enclosing query joined in: read only where no column of the query's own has the name.
     outer: bool = False
+    #: A dataset metric whose formula holds no aggregate: a per-row value, listed after the fields.
+    metric: bool = False
 
 
 class Source(BaseModel):
@@ -68,6 +70,8 @@ class Source(BaseModel):
     hidden: List[Tuple[SqlName, ...]] = []
     #: A join of relations: each column carries the qualifiers naming its relation.
     joined: bool = False
+    #: In a join, each alias of a stored dataset: that dataset.
+    operands: Dict[str, CatalogDataset] = {}
     composed: bool = False
 
     def named(self, alias: Optional[SqlName], *, names: Sequence[Tuple[SqlName, ...]]) -> "Source":

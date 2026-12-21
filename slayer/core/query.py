@@ -1480,14 +1480,18 @@ def merged_key(left: str, right: str, *, kind: str) -> str:
 
 
 class RelationJoin(QueryInput):
-    """One join of a joined population: an operand (``dataset``, ``alias``) or a nested ``relation``, and its
-    condition (``on``, ``using`` or ``natural``; none for ``cross``)."""
+    """One join of a joined population: an operand (``dataset``, ``alias``), an ``unnest`` operand or a nested
+    ``relation``, and its condition (``on``, ``using`` or ``natural``; none for ``cross``)."""
 
     _WHAT: ClassVar[str] = "a join"
 
     type: RelationJoinType = Field(description="inner, left, right, full or cross.")
     dataset: str | None = Field(default=None, description="A stored dataset or sibling stage.")
+    unnest: str | None = Field(default=None, description=(
+        "Instead of `dataset`: `alias.path` from an alias to its left, the rows a relationship reaches or a list's "
+        "elements, per row of that alias; takes `alias`; cross, inner or left."))
     alias: str | None = Field(default=None, description="Defaults to the dataset's name.")
+    column: str | None = Field(default=None, description="An `unnest` list's element column; defaults to the alias.")
     relation: JoinedRelation | None = Field(default=None, description="A parenthesised join, instead of `dataset`.")
     on: str | None = Field(default=None, description="A boolean expression over fields, each `alias.field`.")
     using: list[str] | None = Field(default=None, description="Fields both sides have, joined on equality.")
@@ -1504,14 +1508,21 @@ class RelationJoin(QueryInput):
     @model_validator(mode="after")
     def _check_shape(self) -> RelationJoin:
         name = self.name
-        if (self.dataset is None) == (self.relation is None):
-            raise JoinedRelationError(name=name, detail="a join takes exactly one of `dataset` and `relation`")
+        if sum(v is not None for v in (self.dataset, self.unnest, self.relation)) != 1:
+            raise JoinedRelationError(name=name, detail=(
+                "a join takes exactly one of `dataset`, `unnest` and `relation`"))
         if self.relation is not None and self.alias is not None:
             raise JoinedRelationError(name=name, detail="a parenthesised join takes no `alias`")
+        if self.unnest is not None:
+            self._check_unnest()
+        elif self.column is not None:
+            raise JoinedRelationError(name=name, detail="`column` names an `unnest` list's element column")
         conditions = [k for k in ("on", "using", "natural") if getattr(self, k) not in (None, False)]
         if self.type == "cross":
             if conditions:
                 raise JoinedRelationError(name=name, detail=f"a cross join takes no `{conditions[0]}`")
+        elif self.unnest is not None and conditions != ["on"]:
+            raise JoinedRelationError(name=name, detail=f"an {self.type} join of an `unnest` operand takes `on`")
         elif len(conditions) != 1:
             raise JoinedRelationError(name=name, detail=(
                 f"a {self.type} join takes exactly one of `on`, `using` and `natural`"))
@@ -1519,12 +1530,32 @@ class RelationJoin(QueryInput):
             raise JoinedRelationError(name=name, detail="`using` names at least one field")
         return self
 
+    def _check_unnest(self) -> None:
+        assert self.unnest is not None
+        if self.alias is None:
+            raise JoinedRelationError(name=self.unnest, detail="an `unnest` operand takes `alias`")
+        if self.type not in ("cross", "inner", "left"):
+            raise JoinedRelationError(name=self.alias, detail=(
+                f"an `unnest` operand joins cross, inner or left, not {self.type}"))
+        if len(self.unnest_path()) < 2:
+            raise JoinedRelationError(name=self.unnest, detail="`unnest` is a path `alias.path` from an alias")
+
+    def unnest_path(self) -> tuple[tuple[str, bool], ...]:
+        """The ``unnest`` path's segments, each with whether it is quoted; empty when it is no path."""
+        try:
+            parsed = parse_expr(self.unnest or "")
+        except ValueError:
+            return ()
+        if not isinstance(parsed, DottedRef):
+            return ()
+        return tuple((part, parsed.quoted_at(i)) for i, part in enumerate(parsed.parts))
+
     @property
     def name(self) -> str:
         """How messages name the join: its alias, else its operand, else its nested relation's first alias."""
         if self.relation is not None:
             return self.relation.name
-        return self.alias or self.dataset or "?"
+        return self.alias or self.dataset or self.unnest or "?"
 
     def aliases(self) -> list[str]:
         """The aliases this join introduces."""
@@ -1534,7 +1565,7 @@ class RelationJoin(QueryInput):
 def _join_name(data: dict[str, Any]) -> str:
     relation = data.get("relation")
     nested = relation.get("alias") or relation.get("dataset") if isinstance(relation, dict) else None
-    return str(data.get("alias") or data.get("dataset") or nested or "?")
+    return str(data.get("alias") or data.get("dataset") or data.get("unnest") or nested or "?")
 
 
 class JoinedRelation(QueryInput):
@@ -1555,6 +1586,11 @@ class JoinedRelation(QueryInput):
             if dup is not None:
                 raise JoinedRelationError(name=dup, detail=(
                     "the alias is used twice; aliases are unique in a population, ignoring case"))
+            if step.unnest is not None:
+                head, quoted = step.unnest_path()[0]
+                if not match_name(name=head, declared=seen, quoted=quoted):
+                    raise JoinedRelationError(name=head, detail=(
+                        f"`unnest` of join {step.name!r} starts at {head!r}, no alias to its left"))
             if step.on is not None:
                 _check_on(step.on, visible=[*seen, *own], name=step.name)
             seen.extend(own)
@@ -1569,10 +1605,20 @@ class JoinedRelation(QueryInput):
         return [self.name, *(a for step in self.joins for a in step.aliases())]
 
     def operands(self) -> list[str]:
-        """Every operand's dataset or stage name, nested joins included, left to right."""
+        """Every operand's dataset or stage name, nested joins included, left to right; an ``unnest`` names none."""
         out = [self.dataset]
         for step in self.joins:
-            out.extend(step.relation.operands() if step.relation is not None else [step.dataset or ""])
+            out.extend(step.relation.operands() if step.relation is not None else [step.dataset] if step.dataset else [])
+        return out
+
+    def named_operands(self) -> list[tuple[str, str]]:
+        """``(alias, operand)`` of every alias reading a dataset or stage, nested joins included, left to right."""
+        out = [(self.name, self.dataset)]
+        for step in self.joins:
+            if step.relation is not None:
+                out.extend(step.relation.named_operands())
+            elif step.dataset is not None:
+                out.append((step.name, step.dataset))
         return out
 
     def respelled(self, rename: Callable[[str], str]) -> JoinedRelation:
@@ -1592,7 +1638,7 @@ def check_joined_population(
 ) -> None:
     """A stored joined population reads stored datasets or sibling stages, and joins on fields, never metrics."""
     operands: dict[str, SlayerDataset | None] = {}
-    for alias, name in zip(relation.aliases(), relation.operands()):
+    for alias, name in relation.named_operands():
         if name in stages:
             operands[alias] = None
             continue

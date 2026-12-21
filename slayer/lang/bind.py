@@ -334,6 +334,10 @@ class Binder:
                 return self._outer(hit[0], depth=hit[1], written=written, use=use)
         if self._reached(found):
             return await self._native(node, written=written, use=use, enclosing=enclosing, window=window)
+        path = self._relationship_path(found.rest) if node.evaluated and found.qualified else None
+        if path is not None:
+            self.reading(written, self.clause, "a relationship path is read only under the slayer conformance", None)
+            return await self._native(path, written=written, use=use, enclosing=enclosing, window=window)
         if node.evaluated:
             return self._evaluated(None, written=written, use=use, enclosing=enclosing, window=window)
         if found.alias is not None:
@@ -391,6 +395,16 @@ class Binder:
         if enclosing is None:
             use.fields.append((written, path))
         return path
+
+    def _relationship_path(self, rest: Tuple[SqlName, ...]) -> Optional[DottedRef]:
+        """``AGG`` of a metric reached by a relationship path of the relation's dataset, as a native query reads it."""
+        dataset = self.source.dataset
+        if dataset is None or self.source.population != dataset.name or len(rest) < 2:
+            return None
+        head = next((n for n in dataset.paths if same_name(rest[0], n)), None)
+        if head is None:
+            return None
+        return DottedRef(parts=(dataset.name, head, *(n.name for n in rest[1:])), evaluated=True)
 
     def _reached(self, found: Resolved) -> bool:
         """An unqualified dotted name whose head a native query reaches from the relation."""

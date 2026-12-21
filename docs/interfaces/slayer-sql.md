@@ -85,6 +85,17 @@ select item, a subquery or a CTE, and is never read as an expression.
   `CROSS JOIN`, parenthesised joins, and a subquery or CTE as a relation. The rows are SQL's rows. A bare column two
   relations have is ambiguous; a `USING` or `NATURAL` key read bare is the value SQL gives it (`COALESCE` of both sides
   under `FULL`). A measure in `ON`, or as a `USING` or `NATURAL` key, is refused (`MeasureTypeError`).
+- `UNNEST(<path>) [AS] alias [(column)]` is a join operand of `CROSS JOIN`, `[INNER] JOIN … ON` and `LEFT JOIN … ON`,
+  or a subquery's `FROM`, `<path>` reading a relation to its left or an enclosing query (`slayer` only). Over a list
+  field it is one row per non-NULL element, repeats kept, its one column named `column`, else `alias`; over a
+  relationship it is the rows of the dataset the relationship reaches, with that dataset's columns. The rows are SQL's,
+  and `AGG` of a relation's measure still counts each of its rows once:
+
+```sql
+SELECT tag, COUNT(*) AS n, AGG(c.customer_count) AS k
+FROM customers c CROSS JOIN UNNEST(c.tags) AS u(tag) GROUP BY tag
+```
+
 - A `SELECT` without `FROM` is one row of its constant items, usable as a relation or a subquery
   (`… NATURAL JOIN (SELECT 2 AS sal) b`).
 - `GROUP BY` reads a column before a select alias; `ORDER BY` reads a select alias before a column. A number names a
@@ -120,6 +131,11 @@ SELECT deptno, AGG(avg_pay) AS avg_pay FROM v GROUP BY deptno
 - An ordinary aggregate reads the evaluated values of a subquery: `SELECT AVG(s) FROM (SELECT deptno, AGG(sum_sal) AS s
   FROM scott_model.emp GROUP BY deptno) d`.
 - A query-backed dataset's metrics are its measure columns, evaluated over the rows of its final stage.
+- Under `slayer`, an aggregate over aggregates, `AGG` calls or bare measures is the native nested aggregation in every
+  position: `AVG(SUM(sal))` is the native `avg(sum(emp.sal))`, each inner aggregate at its native default grain
+  (regroup it with `PER`, below); under `ossie` it is refused.
+- A dataset metric whose formula holds no aggregate (a row-level or `partition_by=` formula) is a per-row column, read
+  as its formula is.
 
 Refused under both conformances (`MeasureTypeError`): `AGG` of a field or of an expression (write
 `AGG(a) + AGG(b)`), `METRIC` over a non-aggregate, inside an expression or in an
@@ -131,7 +147,8 @@ set operation over one.
 `GROUP BY` takes `ROLLUP (…)`, `CUBE (…)`, `GROUPING SETS (…)`, parenthesised composite keys and `()`, mixed with plain
 keys. The result is the `UNION ALL` of the statement grouped by each set, a key absent from a set reading NULL there.
 Each measure is evaluated per set over that set's own rows, so a rollup total is never an average of averages.
-`GROUPING(k1, …)` returns the bitmask of the keys absent from a row's set, the leftmost the most significant.
+`GROUPING(k1, …)` returns the bitmask of the keys absent from a row's set, the leftmost the most significant. A window
+over aggregates, in the select list, `ORDER BY` or `QUALIFY`, reads the groups `HAVING` keeps, every set's together.
 
 ```sql
 SELECT deptno, AGG(avg_sal) AS avg_sal FROM scott_model.emp GROUP BY ROLLUP (deptno) ORDER BY deptno NULLS LAST
@@ -173,6 +190,8 @@ rejects:
 | Any native expression: transforms (`cumsum`), keyword arguments (`percentile(x, p=0.5)`), relationship paths, datasets reached from the relation (`dept.dname`), `count(emp.*)`, `{variable}` placeholders, window functions, model-scoped metrics | As in a native query |
 | A select alias in `WHERE` or `HAVING` (`HAVING total > 9000`), when no column has that name | The aliased item |
 | An aggregate with `partition_by=` | A per-row value: a grouping key when `GROUP BY` names it, else a metric |
+| An aggregate over aggregates, `AGG` calls or measures | The native nested aggregation |
+| `UNNEST` in `FROM` | A list's elements or a relationship's rows, as a joined operand |
 | A statement without `FROM` | A native query with no population: rows inferred from what it reads |
 | Every extension below | As described there |
 
@@ -242,6 +261,28 @@ aggregate has its native meaning, and a `{name}` binds as in native text, inside
 filter conjunct and bucketed value is passed on as written. A CTE carrying it has its stage's native column names
 (`s.sal_sum` for `sum(emp.sal)`).
 
+**`PER`.** `<aggregate>(<expr> PER (<key>, …))` groups every aggregate of `<expr>` by the enclosing grain plus the
+keys (the native `partition_by=plus(…)`), then aggregates those values back: a nested `PER` adds its keys to the
+enclosing one's, and an aggregate with its own `partition_by=` keeps it. A key written `<key> WITH FILL FROM (<query>)`
+gives the inner aggregates a cell for each distinct non-NULL value the one-column query returns (the native
+`fill(k, V)`); `WITH FILL` alone fills a field from its own values. A fill never adds a statement row.
+
+```sql
+SELECT deptno, AVG(SUM(sal) PER (job)) AS avg_job_payroll FROM scott_model.emp GROUP BY deptno
+SELECT AVG(COALESCE(AGG(emp_count), 0) PER (deptno WITH FILL FROM (SELECT deptno FROM scott_model.dept))) AS a
+FROM scott_model.emp
+```
+
+**`PARTITION BY EXCLUDING`.** A window over aggregates written `OVER (PARTITION BY EXCLUDING k, …)` partitions by the
+statement's grain less the keys (the native `except(…)`); a row-level window refuses it.
+
+**`QUALIFY`.** `QUALIFY <condition>` after `HAVING` filters after the windows and before `DISTINCT`, `ORDER BY` and
+the row limit; it reads names as `HAVING` does. A select alias named `qualify` written without `AS` is quoted.
+
+```sql
+SELECT deptno, AGG(sum_sal) AS s FROM scott_model.emp GROUP BY deptno QUALIFY RANK() OVER (ORDER BY AGG(sum_sal) DESC) = 1
+```
+
 **Values** in a `WITH (…)` are `'text'` (`''` for a quote), numbers (`2` an integer, `2.0` a float), `TRUE`,
 `FALSE`, `NULL`, lists `[…]` and maps `(k = v, …)`, nested.
 
@@ -261,7 +302,9 @@ to_slayer_sql({"population": "emp", "dimensions": ["emp.deptno"], "metrics": ["e
 The statement converts back to a query that generates the same SQL, up to the order of `AND` and `OR` operands.
 Stages print as CTEs named by their stage names, a stage after the stage it reads as its population. Where SQL scoping
 could read a name otherwise (a stage list, a concept query, a bare name, an order entry naming no expression, a nested
-aggregate, a `{name}`, or a `{{` or `}}` in a string), the printer adds `native_names = TRUE`. A query with metrics, no dimensions and a metric that is no aggregate by its syntax prints
+aggregate, a `{name}`, or a `{{` or `}}` in a string), the printer adds `native_names = TRUE`. A joined population
+prints as its `FROM`, an unnest operand as `UNNEST(<path>) AS <alias>[(<column>)]`, and a filter reading a window (with,
+beside a window over aggregates, the aggregate filters) in `QUALIFY`. A query with metrics, no dimensions and a metric that is no aggregate by its syntax prints
 `GROUP BY ()`.
 
 ## Results
@@ -273,8 +316,8 @@ numeric suffix: `deptno`, `deptno_1`. An alias is the name whatever it holds: `S
 
 ## Not supported yet
 
-Aggregates over aggregates or `AGG` calls (save under `native_names`; under `slayer`, an ordinary aggregate over a
-dataset metric, `SUM(sum_sal)`, is the native `sum(emp.sum_sal)`), and a statement reading no dataset (`SELECT 1`)
-in a catalog of several datasources, are read and refused with an `UnsupportedSlayerSqlError` naming the construct.
+`UNNEST` with several arguments, `WITH ORDINALITY`, of a literal or of a relationship path of more than one hop, and a
+statement reading no dataset (`SELECT 1`) in a catalog of several datasources, are read and refused with an
+`UnsupportedSlayerSqlError` naming the construct.
 An aggregate over a decimal field returns a float. For what SLayer claims of Ossie, see
 [Ossie compliance](ossie-compliance.md).

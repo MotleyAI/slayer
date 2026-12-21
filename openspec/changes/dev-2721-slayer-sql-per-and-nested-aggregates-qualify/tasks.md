@@ -12,15 +12,15 @@
 
 ## 3. Grammar (`slayer/core/syntax.py`)
 
-- [ ] 3.1 Read `QUALIFY`, `PER (… [WITH FILL [FROM (…)]])`, `PARTITION BY EXCLUDING` and `UNNEST(…) [WITH ORDINALITY] [AS] alias [(cols)]` into the statement tree; the new words reserve no field name, `qualify` ends an expression where a clause can begin. Verify the `lang/statements` tests.
-- [ ] 3.2 Render each new node back in `render_statement`; verify the printer tests that print them.
+- [x] 3.1 Read `QUALIFY`, `PER (… [WITH FILL [FROM (…)]])`, `PARTITION BY EXCLUDING` and `UNNEST(…) [WITH ORDINALITY] [AS] alias [(cols)]` into the statement tree; the new words reserve no field name, `qualify` ends an expression where a clause can begin. Verify the `lang/statements` tests.
+- [x] 3.2 Render each new node back in `render_statement`; verify the printer tests that print them.
 
 ## 4. Conversion (`slayer/lang`)
 
-- [ ] 4.1 Binding: nested aggregates, `AGG` and bare measures inside aggregates read natively under `slayer` and as `ossie` refusals (`bind.py`); verify the `lang/measures` and `lang/conformance` tests.
+- [x] 4.1 Binding: nested aggregates, `AGG` and bare measures inside aggregates read natively under `slayer` and as `ossie` refusals (`bind.py`); verify the `lang/measures` and `lang/conformance` tests.
 - [ ] 4.2 `PER` → `partition_by=plus(…)` on each aggregate of its expression, measure definitions expanded, explicit grains kept; `WITH FILL` → `fill(…)` (subquery → stage); `EXCLUDING` → `except(…)`; verify the `lang/extensions` tests.
-- [ ] 4.3 `QUALIFY` → native filters; the final-groups stage when a window over aggregates or `QUALIFY` meets `HAVING` or several grouping sets; verify the `lang/query-results` and `QUALIFY` tests.
-- [ ] 4.4 `UNNEST` → the native `unnest` join operand, in joins and as a subquery's `FROM`; verify the `lang/relations` tests.
+- [x] 4.3 `QUALIFY` → native filters; the final-groups stage when a window over aggregates or `QUALIFY` meets `HAVING` or several grouping sets; verify the `lang/query-results` and `QUALIFY` tests.
+- [x] 4.4 `UNNEST` → the native `unnest` join operand, in joins and as a subquery's `FROM`; verify the `lang/relations` tests.
 
 ## 5. Native `unnest` operand
 
@@ -29,7 +29,7 @@
 
 ## 6. Printer (`slayer/lang/printer.py`)
 
-- [ ] 6.1 Print joined populations and `UNNEST` operands as `FROM`; window-reading filters, and aggregate filters beside a window over aggregates, as `QUALIFY`; drop DEV-2572 from the round-trip exemptions; verify the `lang/printer` tests and a clean harvest.
+- [x] 6.1 Print joined populations and `UNNEST` operands as `FROM`; window-reading filters, and aggregate filters beside a window over aggregates, as `QUALIFY`; drop DEV-2572 from the round-trip exemptions; verify the `lang/printer` tests and a clean harvest.
 
 ## 7. Docs and gates
 
