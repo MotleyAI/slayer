@@ -1,93 +1,190 @@
-# SLayer — Semantic Layer for AI Agents
+# SLayer
 
-<p align="center">
-  <img src="images/slayer-hero.png" alt="SLayer — AI agent operating a semantic layer" width="700">
-</p>
+SLayer is an expressive, embeddable semantic layer for AI agents and humans. You describe your tables once. Your agent
+asks for numbers, and SLayer writes the SQL.
 
-A lightweight, open-source semantic layer by [MotleyAI](https://github.com/motleyai). Agents describe what data they want — metrics, dimensions, filters — and SLayer generates the SQL.
+<figure class="slayer-flow">
+<svg viewBox="0 0 760 150" role="img" aria-label="Your agent sends a query to SLayer. SLayer sends SQL to your database and returns the rows." xmlns="http://www.w3.org/2000/svg" width="760" height="150" style="max-width:100%;height:auto;font-family:inherit">
+<defs>
+<marker id="slayer-flow-head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--md-default-fg-color--light)"/></marker>
+</defs>
+<g fill="none" stroke-width="1.5">
+<rect x="10" y="30" width="170" height="90" rx="10" stroke="var(--md-default-fg-color--light)"/>
+<rect x="295" y="15" width="170" height="120" rx="10" stroke="var(--md-accent-fg-color)" stroke-width="2.5"/>
+<rect x="580" y="30" width="170" height="90" rx="10" stroke="var(--md-default-fg-color--light)"/>
+<g stroke="var(--md-default-fg-color--light)" marker-end="url(#slayer-flow-head)">
+<path d="M186 58H289"/><path d="M289 94H186"/><path d="M471 58H574"/><path d="M574 94H471"/>
+</g>
+</g>
+<g text-anchor="middle" fill="var(--md-default-fg-color)">
+<text x="95" y="72" font-size="16" font-weight="600">Your AI agent</text>
+<text x="95" y="94" font-size="13" fill="var(--md-default-fg-color--light)">asks for numbers</text>
+<text x="380" y="62" font-size="18" font-weight="700">SLayer</text>
+<text x="380" y="86" font-size="13" fill="var(--md-default-fg-color--light)">reads your datasets</text>
+<text x="380" y="106" font-size="13" fill="var(--md-default-fg-color--light)">writes the SQL</text>
+<text x="665" y="72" font-size="16" font-weight="600">Your database</text>
+<text x="665" y="94" font-size="13" fill="var(--md-default-fg-color--light)">runs the SQL</text>
+<g font-size="13" fill="var(--md-default-fg-color--light)">
+<text x="237" y="50">query</text><text x="237" y="113">rows</text><text x="522" y="50">SQL</text><text x="522" y="113">rows</text>
+</g>
+</g>
+</svg>
+</figure>
 
-[GitHub](https://github.com/MotleyAI/slayer) | [PyPI](https://pypi.org/project/motley-slayer/)
+Your agent reads your data and metrics through SLayer, not through raw SQL, so you get reliable answers. SLayer
+connects to your database read-only, writes the SQL for it and does the common calculations.
 
-**Upgrading from 1.x?** See [Upgrading to 2.0](upgrading/2.0.md) for every breaking change and how to migrate.
+SLayer implements [Apache Ossie](https://github.com/apache/ossie), the open standard for semantic models. Ossie
+models work with SLayer as they are. See [Ossie compliance](interfaces/ossie-compliance.md).
 
-## Why?
+SLayer is open source under the MIT licence. It is at the core of [Motley](https://motley.ai), and the same team
+maintains it. [GitHub](https://github.com/MotleyAI/slayer) · [PyPI](https://pypi.org/project/motley-slayer/)
 
-When AI agents write raw SQL, they can get joins wrong, and produce metrics that drift between queries. 
+## How it works
 
-Existing semantic layers (Cube, dbt semantic layer) were built for dashboards — heavy infrastructure, slow model refresh cycles, and not enough flexibility for ad-hoc agent queries.
+### 1. You describe a table
 
-SLayer is different: datasets are editable at runtime, aggregation is chosen at query time, and there's no build step.
+A [dataset](concepts/datasets.md) lists the columns your agent can use. It also saves what your terms mean, such as
+revenue. This is the demo's `orders` dataset, shortened:
 
-## What it looks like
+```yaml
+name: orders
+source: orders
+description: Customer orders. One row per order.
+fields:
+  - {name: status, description: "completed, refunded or cancelled"}
+  - {name: order_total, datatype: Decimal}
+  - {name: ordered_at, datatype: Date}
+  - {name: store_id}
+metrics:
+  - {name: total_revenue, expression: "sum(order_total)"}
+relationships:
+  - {to: stores, from_columns: [store_id], to_columns: [id]}
+```
 
-Given the demo's `orders` [dataset](concepts/datasets.md), with an `order_total` field and a relationship to `stores` and on to `regions`:
+### 2. Your agent sends a query
+
+A [query](concepts/queries.md) names the numbers and how to group them. Metrics are the numbers. Dimensions group
+them.
 
 ```json
 {
-  "population": "orders",
-  "metrics": [
-    "sum(orders.order_total)",
-    {"metric": "change_pct(sum(orders.order_total))", "alias": "mom_growth"},
-    {"metric": "sum(orders.order_total) / time_shift(sum(orders.order_total), -1, 'year') - 1", "alias": "yoy_growth"},
-    "last(stores.name, stores.opened_at)"
-  ],
-  "dimensions": ["stores.regions.name"],
-  "time_dimensions": [{
-    "field": "orders.ordered_at",
-    "granularity": "month",
-    "date_range": "last 12 months"
-  }],
-  "filters": ["orders.status = 'completed'", "change(sum(orders.order_total)) > 0"],
-  "order": [{"field": "orders.order_total_sum", "direction": "desc"}]
+  "metrics": ["orders.total_revenue"],
+  "dimensions": ["orders.status"]
 }
 ```
 
-One query, and SLayer handles:
+### 3. SLayer returns the rows
 
-- **`sum(orders.order_total)`** — aggregation is chosen at query time, not baked into the field definition. The same `order_total` field works with `sum`, `avg`, `median`, `weighted_avg`, or [any custom aggregation](examples/07_aggregations/aggregations.md). Add `partition_by=` for a coarser grain repeated across rows — `sum(orders.order_total) / sum(orders.order_total, partition_by=stores.regions.name)` is share-of-parent.
-- **`change_pct(sum(orders.order_total))`** — month-over-month growth as a [transform](examples/04_time/time.md). SLayer generates the necessary window query. Other built-in transforms: `cumsum`, `change`, `time_shift`, `rank` / `percent_rank` / `dense_rank` / `ntile`, `lag`, `lead` — all nestable (`"change(cumsum(sum(orders.order_total)))"` works).
-- **`sum(orders.order_total) / time_shift(sum(orders.order_total), -1, 'year') - 1`** — arithmetic on aggregated metrics. `time_shift` runs a separate time-shifted sub-query and joins it back by all dimensions; dividing by it gives year-over-year growth. Standard operator precedence applies.
-- **`last(stores.name, stores.opened_at)`** — a metric from a [joined dataset](examples/05_joined_metrics/joined_metrics.md), resolved by walking the [relationship graph](examples/05_relationships/relationships.md). `last` is an aggregation that picks the latest record's value — `stores.opened_at` tells it which field defines "latest", so this is the region's newest store.
-- **`stores.regions.name`** — a multi-hop dimension: SLayer traces `orders → stores → regions` and builds the joins automatically.
-- **`change(sum(orders.order_total)) > 0`** — filtering on a computed transform. SLayer computes the transform first as a hidden field, then applies the filter on the outer query.
+SLayer writes the SQL, runs it on your database and returns the rows.
 
-## What SLayer does
+| orders.status | orders.total_revenue |
+|---------------|----------------------|
+| cancelled | $92.08K |
+| completed | $2.73M |
+| refunded | $212.19K |
 
-- **[Auto-ingestion](concepts/ingestion.md)** — Point it at a database, it introspects the schema, detects foreign keys, and generates datasets with relationships. No manual YAML needed to get started ([tutorial](examples/03_auto_ingest/auto_ingest.md)). Re-run the same idempotent pass on every server boot with `slayer serve --ingest-on-startup` / `slayer mcp --ingest-on-startup`.
-- **Aggregation at query time** — Metrics are expressions, not pre-baked aggregates. `"sum(orders.order_total)"`, `"median(orders.order_total)"`, `"weighted_avg(orders.order_total, weight=orders.subtotal)"`. Built-in and [custom aggregations](examples/07_aggregations/aggregations.md) with parameters.
-- **Composable transforms** — `cumsum`, `change`, `change_pct`, `time_shift`, `rank` / `percent_rank` / `dense_rank` / `ntile`, `lag`, `lead` — all nestable: `"change(cumsum(sum(orders.order_total)))"` just works ([tutorial](examples/04_time/time.md)).
-- **Cross-dataset metrics** — Query metrics from [joined datasets](examples/05_joined_metrics/joined_metrics.md) with dot syntax: `"avg(stores.tax_rate)"`. Relationships are auto-resolved by walking the dataset graph ([tutorial](examples/05_relationships/relationships.md)).
-- **[Multistage queries](examples/06_multistage_queries/multistage_queries.md)** — Use one query as the source for another, or save any query as a permanent dataset.
-- **Runtime dataset editing** — Add metrics, dimensions, and relationships through any interface. No rebuild, no restart.
-- **[Memories + semantic search](concepts/search.md)** — Persist free-form learnings tagged with canonical entities (`<datasource>.<dataset>.<field>`) and retrieve them alongside dataset / field discovery hits via a single `search` call. Three retrieval channels (BM25 over memory tags + Tantivy full-text + optional dense embeddings) are RRF-fused into one flat ranked list. Optional `kinds` filter keeps only some kinds of hit ([memories concept](concepts/memories.md)).
-- **Broad database support** — Integration-tested against Postgres, MySQL, ClickHouse, DuckDB, and SQLite. Others via sqlglot.
+That is the whole product. The rest is more of the same.
 
-## Get started
-- **[MCP](getting-started/mcp.md)** — for AI agents (Claude Code, Cursor, etc.)
-- **[CLI](getting-started/cli.md)** — query from the terminal, manage datasets and datasources
-- **[REST API](getting-started/rest-api.md)** — build apps in any language
-- **[GraphQL](reference/graphql.md)** — typed, introspectable queries for apps
-- **[Python SDK](getting-started/python.md)** — embed SLayer directly, no server needed
+## One more line
 
-## Under the hood
+A query grows one line at a time.
 
-<!-- doc-check: not-a-query -->
-```
-Agent --> MCP / REST API / Python SDK
-              |
-         SlayerQuery (population, metrics, dimensions, filter)
-              |
-         SlayerQueryEngine (resolves dataset definitions from storage)
-              |
-         PlannedQuery (typed value keys, slots, relationship paths, phases)
-              |
-         SQLGenerator (sqlglot AST --> dialect-aware SQL)
-              |
-         SlayerSQLClient (SQLAlchemy --> database)
-              |
-         SlayerResponse (data, columns, sql)
+### Group by another table
+
+Store names are in the `stores` table. Your agent names the field, and SLayer adds the join.
+
+```json
+{
+  "metrics": ["orders.total_revenue"],
+  "dimensions": ["stores.name"]
+}
 ```
 
-**SlayerQuery** is what the user sends — names and references, no SQL. **PlannedQuery** is the engine-internal form: every metric and dimension is a typed *value key* interned into a slot, carrying its resolved expression, aggregation, relationship path, and phase. New datasource adapters only need to translate PlannedQuery.
+| stores.name | orders.total_revenue |
+|-------------|----------------------|
+| Brooklyn | $1.45M |
+| Chicago | $149.11K |
+| Philadelphia | $1.30M |
+| San Francisco | $121.97K |
 
-Full concept docs: [Datasets](concepts/datasets.md) | [Queries](concepts/queries.md) | [Expressions](concepts/expressions.md)
+### Follow it over time
+
+This query returns revenue for each month, and the change from the month before.
+
+```json
+{
+  "metrics": ["orders.total_revenue", "change_pct(orders.total_revenue)"],
+  "time_dimensions": [{
+    "field": "orders.ordered_at",
+    "granularity": "month",
+    "date_range": "last 4 months"
+  }]
+}
+```
+
+| orders.ordered_at | orders.total_revenue | orders.change_pct_total_revenue |
+|-------------------|----------------------|---------------------------------|
+| 2026-08-01 | $210.20K | 0.139 |
+| 2026-09-01 | $237.81K | 0.131 |
+| 2026-10-01 | $204.49K | -0.140 |
+| 2026-11-01 | $207.83K | 0.016 |
+
+## How SLayer is different
+
+### From agents writing SQL
+
+An LLM can write SQL, and that works well enough for a demo. With business data it soon gets hard.
+
+- **Definitions get guessed.** You can give them as context, but nothing enforces them, so one question can get
+  different answers. With SLayer, your agent reads one source of truth, not the raw database. It keeps to your
+  definitions, and stays flexible through [expressions](concepts/expressions.md).
+- **Joins are worked out again in every query.** A wrong join gives no error. It returns a wrong number. SLayer works
+  out the join path from the relationships in your datasets, the same way every time. Your agent only names the
+  metrics it needs.
+- **Business context has a home.** SLayer stores it as [memories](concepts/memories.md), linked to your datasets.
+  [Search](concepts/search.md) returns the matching definitions together with their memories.
+- **Access control needs no custom wiring.** [Row-level security](concepts/row-level-security.md) limits the rows a
+  tenant sees. [Access-filtered storage](configuration/storage-in-python.md#access-filtered-storage) limits the
+  datasets. Both work from the Python library only.
+
+??? note "Example: the same question as SQL and as a SLayer query"
+
+    The question, on the demo database: "show monthly revenue by store, with month-over-month % change". On the
+    left is SQL an LLM wrote. On the right is the SLayer query.
+
+    ![A 17-line SQL query with a CTE, a join and two LAG window functions, next to the SLayer query {"population": "orders", "metrics": ["sum(orders.order_total)", "change_pct(sum(orders.order_total))"], "dimensions": ["stores.name", "date_trunc('month', orders.ordered_at)"]}](images/sql-vs-slayer.png)
+
+### From traditional semantic layers
+
+In a traditional semantic layer, you define every metric and its aggregation before anyone can query it. That suits
+dashboards. An agent often needs something nobody defined: a ratio of two metrics, a comparison with last year, an
+average where you saved a sum. Each of those would need a change to the model.
+
+- **SLayer is expressive.** Define a field once, then query it with [expressions](concepts/expressions.md) such as
+  `sum(orders.order_total)`, `avg(orders.order_total)` or `time_shift(sum(orders.order_total), -1, 'year')`.
+  [Multistage queries](concepts/saved-and-multistage-queries.md) work too.
+- **Datasets change while SLayer runs.** An agent or a person, if you allow it, creates and edits datasets through
+  MCP, the API or YAML files. Changes are live at once.
+- **[Ingestion](concepts/ingestion.md) drafts the first version.** It reads your schema and writes datasets and
+  relationships, so you do not start from an empty file.
+
+## Start here
+
+- **[Quickstart](getting-started/index.md)**: your agent answers questions on a demo database in five minutes.
+- **[Datasets](concepts/datasets.md)**: describe your tables.
+- **[Queries](concepts/queries.md)**: what your agent can ask.
+
+## When you need more
+
+| You want to | Read |
+|-------------|------|
+| Connect your own database | [Datasources](configuration/datasources.md) |
+| Call SLayer from an app | [REST API](reference/rest-api.md), [Python client](reference/python-client.md), [GraphQL](reference/graphql.md) |
+| Connect a BI tool | [SQL API](interfaces/pg-facade.md), [Flight SQL](interfaces/flight-sql.md) |
+| Work from the terminal | [CLI](reference/cli.md) |
+| Give each customer only their own rows | [Row-level security](concepts/row-level-security.md) |
+| Help your agent find the right field | [Search](concepts/search.md), [Memories](concepts/memories.md) |
+| Describe your data in business terms | [Ontologies](concepts/ontologies.md) |
+| Bring definitions from dbt or Cube | [SLayer vs dbt](dbt/slayer_vs_dbt.md), [dbt import](dbt/dbt_import.md), [Cube import](cube/cube_import.md) |
+| Upgrade from 1.x | [Upgrading to 2.0](upgrading/2.0.md) |

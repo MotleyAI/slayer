@@ -75,6 +75,7 @@ DOCS_READERS: tuple[str, ...] = (
     "tests/test_dev2243_import.py",
     "tests/test_dialect_driver_facts.py",
     "tests/test_doc_examples.py",
+    "tests/test_doc_examples_without_population.py",
     "tests/test_docs_dev_1560.py",
     "tests/test_docs_duckdb_install.py",
     "tests/test_docs_engine_close.py",
