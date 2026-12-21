@@ -22,7 +22,7 @@ def add_flight_serve_subparser(subparsers) -> None:
     p = subparsers.add_parser(
         "flight-serve",
         help="Start the Arrow Flight SQL server",
-        description="Start the Arrow Flight SQL server: statements are SLayer SQL, read over Arrow Flight SQL.",
+        description="Start the Arrow Flight SQL server: clients send SLayer SQL and get Arrow results.",
         epilog="""\
 examples:
   # Local dev — bind loopback, no auth needed
@@ -40,9 +40,8 @@ examples:
         "--host",
         default=None,
         help=(
-            "Bind address. Defaults to 0.0.0.0; if --demo is given AND "
-            "--token is not, defaults to 127.0.0.1 for the no-token "
-            "loopback fallback."
+            "Bind address. Defaults to 0.0.0.0. With --demo and no --token "
+            "it is 127.0.0.1, so only this machine can connect."
         ),
     )
     p.add_argument("--port", type=int, default=5144, help="Port (default: 5144)")
@@ -60,10 +59,7 @@ examples:
     p.add_argument(
         "--demo",
         action="store_true",
-        help=(
-            "Generate and ingest the bundled Jaffle Shop demo dataset "
-            "before starting (idempotent)."
-        ),
+        help="Add the Jaffle Shop demo database and its datasets before serving. An existing demo database is reused.",
     )
 
 

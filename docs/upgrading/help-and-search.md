@@ -1,28 +1,79 @@
-# Upgrading Help Topics and Search
+# Upgrading help topics and search
 
-SLayer's help topics are no longer memories seeded into the store: they are a read-only entity kind, `help`, served
-from a catalog shipped with the package. `search` gains a `kinds` filter that replaces `cypher_filter`, and ranks
-memories and entities in one list. Every earlier spelling and entry point keeps working until 3.0, with a deprecation
-warning.
+SLayer's help topics are no longer memories in your store. They ship with SLayer, as their own kind of entity:
+`help`. Search gets a `kinds` filter in place of `cypher_filter`, and ranks memories and other hits in one list.
 
-## Help topics have `help:` ids
+Read this page if you used SLayer 2.4 or earlier and your agent, app or prompts name help topics such as
+`memory:help.intro`, or call search with `cypher_filter`. You can skip it if you only send queries.
+
+Your agent needs no change. The help it reads already uses the new names.
+
+## What to do
+
+1. **Copy your store.** Step 4 deletes the old help rows. See [Rolling back](#rolling-back).
+2. **Rename help topics** in your prompts, code and memory links. See [What changes](#what-changes).
+3. **Replace `cypher_filter` with `kinds`.**
+4. **Delete the old help rows.**
+
+    ```bash
+    slayer storage upgrade --storage ./slayer_data --dry-run
+    slayer storage upgrade --storage ./slayer_data
+    ```
+
+    The dry run lists each old help row as `would delete`. The upgrade deletes them, and rewrites memory links
+    `memory:help.<topic>` as `help:<topic>`.
+
+You can wait. Every earlier spelling keeps working until SLayer 3.0, with a deprecation warning. Until you run step 4,
+the old help rows stay in the store, but SLayer hides them. The upgrade is safe to run again.
+
+<a id="kinds-replaces-cypher_filter"></a>
+
+## What changes
 
 | Before | Now |
-|---|---|
+|--------|-----|
 | `inspect(reference="memory:help.intro", entity_type="memory")` | `inspect(reference="help:intro", entity_type="help")` |
 | `slayer inspect memory:help.intro --type memory` | `slayer inspect help:intro --type help` |
 | `memory:help.models` | `help:datasets` |
 | `memory:help.joins` | `help:relationships` |
-| `search(question="…")` surfacing a help topic | `search(question="…", kinds=["help"])` |
+| `memory:help.<topic>` | `help:<topic>` |
+| `search(question="…")` returning help topics | `search(question="…", kinds=["help"])` |
 | `linked_entities=["memory:help.time"]` | `linked_entities=["help:time"]` |
+| `cypher_filter="MATCH (n:Memory) RETURN n.id AS id"` | `kinds=["memory"]` |
+| `cypher_filter="MATCH (n:DatasetField:Metric) RETURN n.id AS id"` | `kinds=["field", "metric"]` |
+| `--cypher-filter 'MATCH (n:Dataset) RETURN n.id AS id'` | `--kind dataset` |
+| `seed_help_memories(...)`, `with_bundled_help(...)`, `_seed_help` | A `help_catalog` passed to the server. See [Custom help topics](#custom-help-topics). |
 
-`inspect(entity_type="help")` with no reference lists every topic (CLI: `slayer inspect --type help`). A bare topic
-name (`reference="time"`) also works with `entity_type="help"`. `memory:help.<topic>` still resolves, with a
-`deprecated_input` warning naming the new id. See [Help topics](../reference/mcp.md#help-topics).
+To list every help topic, your agent calls `inspect` with the entity type `help` and no reference. On the CLI, run
+`slayer inspect --type help`. See [Help topics](../reference/mcp.md#help-topics).
 
-## Hosts pass a help catalog
+## What you can rely on
 
-A host that customised the topics with `seed_help_memories` passes a catalog to the server factory instead:
+Every spelling in the "Before" column works until SLayer 3.0. Each use returns a `deprecated_input` warning that names
+the new spelling.
+
+## What you may notice
+
+- **Search leaves help topics out.** Add `help` to `kinds` to search them. See
+  [Search the help topics](../concepts/search.md#search-the-help-topics).
+- **Notes no longer jump to the top.** Search ranks memories and other hits in one list, by score. A weak match on a
+  note takes a lower place than before.
+- **Common words match nothing.** Words such as "the" or "in" no longer find entries.
+- **`cypher_filter` never returns help topics.** Use `kinds` instead.
+- **Old help ids are reserved.** Until SLayer 3.0, you cannot save a memory with an id such as `help.time`.
+- **A topic name works on its own.** With the entity type `help`, `inspect` reads `time` as `help:time`.
+
+## What you may need to change
+
+### The old ranking
+
+To rank memories and other hits apart, as before, set `SLAYER_SEARCH_FUSION=per_kind` where SLayer runs. See
+[Search configuration](../configuration/search.md#fusion-method).
+
+### Custom help topics
+
+This applies if your Python app replaced or added help topics with `seed_help_memories`. Pass a help catalog to the
+server instead:
 
 ```python
 from slayer.help import HelpTopic, builtin_catalog
@@ -35,32 +86,17 @@ mcp = create_mcp_server(storage=storage, help_catalog=catalog)  # slayer.mcp.ser
 app = create_app(storage=storage, help_catalog=catalog)         # slayer.api.server
 ```
 
-`InspectService` and `SearchService` take the same `help_catalog` argument. `seed_help_memories` writes nothing now:
-it sets the process default catalog, used by every surface given no catalog, and warns. `with_bundled_help` returns
-the storage it is given, and the factories ignore `_seed_help`.
+`InspectService` and `SearchService` take the same `help_catalog` argument.
 
-## Old help rows are deleted by `slayer storage upgrade`
+- `seed_help_memories` writes nothing now. It makes its topics the default for every server given no catalog, and
+  warns.
+- `with_bundled_help` returns the storage it is given, and warns.
+- The servers ignore `_seed_help`.
 
-The `help.<topic>` memory rows an earlier version seeded stay in the store but read as deleted everywhere: they are not
-listed, inspected as memories or returned by `search`. Until 3.0 their ids are reserved: saving a memory under one
-fails. [`slayer storage upgrade`](../reference/cli.md#slayer-storage) deletes the rows of the built-in and retired
-topics with their embeddings, and respells memory links `memory:help.<topic>` as `help:<topic>`; `--dry-run` reports
-each row as `would delete`. A host's own topic rows are not deleted by the CLI: delete them through the storage API,
-for example with `stored_help_rows(storage, catalog=catalog)` from `slayer.memories.help_rows`.
+`slayer storage upgrade` does not delete the rows of your own topics. To delete them, list them with
+`stored_help_rows(storage, catalog=catalog)` from `slayer.memories.help_rows`, then delete them through the storage.
 
-## `kinds` replaces `cypher_filter`
+## Rolling back
 
-| Before | Now |
-|---|---|
-| `cypher_filter="MATCH (n:Memory) RETURN n.id AS id"` | `kinds=["memory"]` |
-| `cypher_filter="MATCH (n:DatasetField:Metric) RETURN n.id AS id"` | `kinds=["field", "metric"]` |
-| `--cypher-filter 'MATCH (n:Dataset) RETURN n.id AS id'` | `--kind dataset` |
-
-`cypher_filter` keeps working until 3.0 with a `deprecated_input` warning; given with `kinds`, both apply. It never
-returns help hits. See [Search](../concepts/search.md#kinds-filter).
-
-## Search ranks memories and entities together
-
-Each retriever now ranks memories and entities in one list, so a weakly matching note no longer takes a top place for
-being a memory. The full-text channel also ignores English stop words. To get the earlier interleave back, set
-`SLAYER_SEARCH_FUSION=per_kind`; see [Search configuration](../configuration/search.md).
+SLayer changes no help row until you run `slayer storage upgrade`. To go back to an earlier release after the
+upgrade, restore the copy of the store you made in step 1.
