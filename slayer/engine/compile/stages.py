@@ -2465,6 +2465,9 @@ class _HomeRooting(NamedTuple):
             "filter": None if k.filter is None else self.interior(k.filter),
             "order": tuple(self.interior(o) for o in k.order),
             "partition_keys": None if k.partition_keys is None else Grain.of(self.grain(p) for p in k.partition_keys),
+            # A fill's member is a grain member, its values read at the same root.
+            "fills": tuple(f.model_copy(update={"member": self.grain(f.member), "values": self.grain(f.values)})
+                           for f in k.fills),
         })
 
 
