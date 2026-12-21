@@ -355,7 +355,7 @@ measures and expression dimensions alike.
 
 ### Requirement: Date functions agree across dialects
 Every date function, part and unit SHALL produce the same result on every Tier-1 dialect
-(SQLite, Postgres, DuckDB, MySQL, MariaDB, ClickHouse, SQL Server, Snowflake, BigQuery, Trino, Presto), independent of
+(SQLite, Postgres, DuckDB, MySQL, MariaDB, ClickHouse, SQL Server, Snowflake, BigQuery, Trino, Presto, Spark), independent of
 session settings such as the first day of the week, for every value the database's precision holds (Presto holds
 milliseconds). On SQLite, where a DATE / TIMESTAMP column can hold text that is not a valid date, a date function over
 such a value SHALL return NULL. Presto SHALL render every date function the way Trino does, except that the epoch keeps

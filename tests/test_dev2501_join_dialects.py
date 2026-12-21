@@ -21,8 +21,9 @@ from tests._ossie_gate_fixtures import QUERY_DS, Placement, model_text, placed_m
 
 #: The datasource type each Tier-1 engine is configured as.
 DS_TYPE = {"tsql": "mssql"}
-#: Where each engine's datasource points; Presto names a catalog and schema, not a database.
-DS_PLACE = {"presto": {"catalog": "memory", "schema_name": "gate", "username": "u"}}
+#: Where each engine's datasource points; Presto names a catalog and schema, Spark a schema, not a database.
+DS_PLACE = {"presto": {"catalog": "memory", "schema_name": "gate", "username": "u"},
+            "spark": {"schema_name": "gate", "username": "u"}}
 #: Dialects with no ``FULL JOIN`` at all, and those with none over a predicate holding no equality.
 NO_FULL = {"mysql", "mariadb"}
 NO_FULL_WITHOUT_EQUALITY = {"bigquery"}

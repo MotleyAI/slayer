@@ -208,10 +208,10 @@ Install the extra for your database, such as `pip install 'motley-slayer[postgre
 | `trino` | 1 | `motley-slayer[trino]` | `trino://user@host:8080/catalog/schema` |
 | `presto` | 1 | `motley-slayer[presto]` | `presto://user@host:8080/catalog/schema` |
 | `motherduck` | 1 | `motley-slayer[postgres]` | `postgresql://postgres:TOKEN@pg.eu-central-1-aws.motherduck.com:5432/db?sslmode=verify-full` |
+| `spark` | 1 | `motley-slayer[spark]` | `impala://host:10000/database` |
 | `databricks` | 2 | `motley-slayer[databricks]` | `databricks://token:TOKEN@host?http_path=/sql/1.0/warehouses/abc` |
 | `oracle` | 2 | `motley-slayer[oracle]` | `oracle+oracledb://user:pass@host:1521/?service_name=svc` |
 | `athena` | 2 | `motley-slayer[athena]` | `awsathena+rest://KEY_ID:SECRET@athena.eu-west-1.amazonaws.com:443/schema?work_group=primary` |
-| `spark` | 2 | `motley-slayer[spark]` | `impala://host:10000/database` |
 | `redshift` | 2 | `pip install sqlalchemy-redshift redshift-connector` | Use separate keys. |
 
 [Database support](../database-support.md#what-a-tier-means) says what a tier means and what each database can do.
