@@ -148,7 +148,7 @@ status 1; an argument the parser refuses SHALL exit 2. The command SHALL take pa
 - **THEN** it prints the SQL; with `--conformance ossie` it is refused with `E_INVALID_QUERY`
 
 #### Scenario: Result binding admits duplicate output names
-- **WHEN** the vendored case `a25_duplicate_output_names` compiles under `--conformance ossie` with `--result-binding sql`, and again with the default binding
+- **WHEN** the vendored case `e29_json_name_collision` compiles under `--conformance ossie` with `--result-binding sql`, and again with the default binding
 - **THEN** the first prints SQL and the second is refused with `E_NAME_COLLISION`
 
 #### Scenario: Parameters and variables
