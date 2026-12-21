@@ -265,7 +265,9 @@ filter conjunct and bucketed value is passed on as written. A CTE carrying it ha
 keys (the native `partition_by=plus(…)`), then aggregates those values back: a nested `PER` adds its keys to the
 enclosing one's, and an aggregate with its own `partition_by=` keeps it. A key written `<key> WITH FILL FROM (<query>)`
 gives the inner aggregates a cell for each distinct non-NULL value the one-column query returns (the native
-`fill(k, V)`); `WITH FILL` alone fills a field from its own values. A fill never adds a statement row.
+`fill(k, V)`); `WITH FILL` alone fills a field, or a time bucket of one, from its own values, and a time-spine bucket
+(`date_trunc('year', time_spine.timestamp)`) from the spine within the statement's bounds on `time_spine.timestamp`.
+A fill never adds a statement row.
 
 ```sql
 SELECT deptno, AVG(SUM(sal) PER (job)) AS avg_job_payroll FROM scott_model.emp GROUP BY deptno
