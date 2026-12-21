@@ -68,6 +68,7 @@ Docker examples. Regressions are caught in CI. MotherDuck connects from typed fi
 | `trino` | `motley-slayer[trino]` | `trino://user@host:8080/catalog/schema` |
 | `presto` | `motley-slayer[presto]` (PyHive) | `presto://user@host:8080/catalog/schema`, or typed fields (see [Typed-field connections](#typed-field-connections)) |
 | `motherduck` | `motley-slayer[postgres]` (psycopg, the only driver) | `postgresql://postgres:TOKEN@pg.eu-central-1-aws.motherduck.com:5432/db?sslmode=verify-full` |
+| `redshift` | `motley-slayer[redshift]` (sqlalchemy-redshift with redshift_connector, the default driver) | `redshift+redshift_connector://user:pass@workgroup.123456789012.eu-central-1.redshift-serverless.amazonaws.com:5439/db`, or typed fields (see [Typed-field connections](#typed-field-connections)) |
 
 A `connection_string` naming no driver (`postgresql://`, `mysql://`) uses the type's default driver (psycopg for Postgres, pymysql for MySQL/MariaDB); name one explicitly to use another.
 SLayer runs every statement and metadata read on the driver your `connection_string` names, and the extras install only the default driver, so install any other (psycopg2, asyncpg, aiomysql) yourself.
@@ -92,14 +93,6 @@ runs the full live suite on Spark 3.5 and Spark 4. Each connects from typed fiel
 | `athena` | `motley-slayer[athena]` (PyAthena) | `awsathena+rest://KEY_ID:SECRET@athena.eu-west-1.amazonaws.com:443/schema?s3_staging_dir=s3%3A%2F%2Fbucket%2F` |
 | `spark` | `motley-slayer[spark]` (impyla) | `impala://host:10000/database` |
 
-#### Additional support
-
-SQL generation is covered by unit tests, but not verified against live instances. Install the appropriate SQLAlchemy driver manually.
-
-| Type | SQLAlchemy Driver | Install |
-|------|-------------------|---------|
-| `redshift` | `sqlalchemy-redshift` + `redshift_connector` | `pip install sqlalchemy-redshift redshift-connector` |
-
 !!! warning "SQL Server — requires SQL Server 2022+"
     SLayer uses `DATETRUNC` for time-dimension queries, which was introduced in SQL Server 2022 (version 16.0).
     SQL Server 2019 and earlier will return an error on time-dimension queries.
@@ -114,10 +107,10 @@ SQL generation is covered by unit tests, but not verified against live instances
     trusted CA and omit `TrustServerCertificate`.
 
 !!! note
-    BigQuery, ClickHouse, and similar analytical warehouses typically don't have foreign keys, so auto-ingestion won't discover relationships. Define relationships manually in your dataset YAML. Snowflake is an exception — it stores declarative (non-enforced) FK constraints AND exposes them via the Inspector, so auto-ingestion discovers relationships like Postgres / MySQL / SQLite.
+    BigQuery, ClickHouse, and similar analytical warehouses typically don't have foreign keys, so auto-ingestion won't discover relationships. Define relationships manually in your dataset YAML. Snowflake and Redshift are exceptions — they store declarative (non-enforced) FK constraints AND expose them via the Inspector, so auto-ingestion discovers relationships like Postgres / MySQL / SQLite.
 
 !!! note "Statement timeouts"
-    SLayer sends ClickHouse's timeout as a per-request `max_execution_time` setting (a `SETTINGS` clause in your SQL wins), skips it for a `readonly = 1` user with a `statement_timeout_skipped` warning (grant `readonly = 2` to keep it), sets MariaDB's timeout with `max_statement_time`, and sends Trino's as the `query_max_run_time` session property of the query alone. A timeout set by a statement (Postgres, MySQL, MariaDB, Snowflake) is sent once per connection, and again only when the value a query needs changes (a `transaction_pooler` datasource sets it in each statement's transaction instead). MotherDuck's endpoint accepts a timeout statement and does not enforce it, so SLayer sends none and cancels an over-time statement itself; the query fails with `StatementTimedOut` and is not retried.
+    SLayer sends ClickHouse's timeout as a per-request `max_execution_time` setting (a `SETTINGS` clause in your SQL wins), skips it for a `readonly = 1` user with a `statement_timeout_skipped` warning (grant `readonly = 2` to keep it), sets MariaDB's timeout with `max_statement_time`, and sends Trino's as the `query_max_run_time` session property of the query alone. A timeout set by a statement (Postgres, MySQL, MariaDB, Snowflake, Redshift) is sent once per connection, and again only when the value a query needs changes (a `transaction_pooler` datasource sets it in each statement's transaction instead). MotherDuck's endpoint accepts a timeout statement and does not enforce it, so SLayer sends none and cancels an over-time statement itself; the query fails with `StatementTimedOut` and is not retried.
 
 ### Snowflake
 
@@ -175,13 +168,13 @@ Statement-level timeout is enforced via
 
 ### Typed-field connections
 
-Databricks, Oracle, Athena, Presto, Spark and MotherDuck connect from the typed fields below. Their fields are checked when the
+Databricks, Oracle, Athena, Presto, Spark, MotherDuck and Redshift connect from the typed fields below. Their fields are checked when the
 datasource is saved and again when it connects: a missing or conflicting field, or one the type does not read, is
 refused with an error naming the fields (never their values). With a `connection_string` the URL replaces the fields
 that form one; `connect_timeout` still applies, as do `ca_certificate` on Oracle, Presto, Spark and MotherDuck and `schema_name`
-on Oracle and MotherDuck. Databricks and Athena do not read `ca_certificate` and refuse it with or without a
+on Oracle, MotherDuck and Redshift. Databricks and Athena do not read `ca_certificate` and refuse it with or without a
 `connection_string`. On every other type such a field only warns at save. `schema_name` is the default namespace on
-all six.
+all seven.
 
 **Connect limit.** Establishing a connection, and each single exchange with an HTTP-based server, is bounded by 30
 seconds unless `connect_timeout` (positive seconds) says otherwise; it does not bound how long a statement runs. A
@@ -265,6 +258,30 @@ schema_name: shop
   cancelled at its timeout may take to end; after that its connection is dropped.
 - **Other databases.** The connection sees every database the token can read, by three-part name.
 
+**Redshift** reads `host`, `database`, `username` and `password` (all required), `port` (default 5439), `schema_name`
+and `connect_timeout`, for a Serverless workgroup or a provisioned cluster, with password sign-in.
+
+```yaml
+name: rs
+type: redshift
+host: workgroup.123456789012.eu-central-1.redshift-serverless.amazonaws.com
+database: dev
+username: ${REDSHIFT_USER}
+password: ${REDSHIFT_PASSWORD}
+schema_name: sales
+```
+
+- **Drivers.** `redshift_connector` by default; a `redshift+psycopg2://` URL also works. Any other driver, and a
+  URL of another backend (`postgresql://`), is refused.
+- **TLS** always verifies the server (`verify-full`, against the Amazon CA the driver bundles); a
+  `connection_string` setting another `sslmode`, `ssl=false` or `ssl_insecure=true` is refused. Redshift does not
+  read `tls` or `ca_certificate`.
+- **`schema_name`** becomes the `search_path` of every connection; a schema it cannot be set to fails the connection
+  naming `schema_name`.
+- **Read-only.** Every connection is read-only (see
+  [Read-only connections](../database-support.md#read-only-connections)), and runs each statement in autocommit:
+  one request per statement.
+
 !!! tip
     If your database isn't listed but is supported by sqlglot, it may already work — SLayer falls back to Postgres-style SQL by default. Try it and [open an issue](https://github.com/MotleyAI/slayer/issues) if you hit a problem.
 
@@ -293,7 +310,7 @@ schema_name: shop
 | `s3_staging_dir` / `workgroup` | string | No | Athena: the query results location and the workgroup (at least one) |
 | `transport` | string | No | Spark: `binary` (default) or `http` |
 | `auth_mechanism` | string | No | Spark: `nosasl`, `plain` (default) or `ldap` |
-| `connect_timeout` | number | No | Databricks, Oracle, Athena, Presto, Spark, MotherDuck: seconds a connection may take to establish (default 30) |
+| `connect_timeout` | number | No | Databricks, Oracle, Athena, Presto, Spark, MotherDuck, Redshift: seconds a connection may take to establish (default 30) |
 | `transaction_pooler` | bool | No | Postgres only: set it when the datasource is reached through a transaction-mode pooler (e.g. PgBouncer `pool_mode = transaction`), so the statement timeout is set per transaction instead of once per connection (default `false`) |
 | `granularities` | list | No | [Custom granularities](../concepts/time.md#custom-granularities) `{name, base, multiple, origin, renamed_from}` |
 | `time_zone` | string | No | IANA zone its datasets' `DateTime` columns are stored in, unless a field declares its own; see [Time zones](../concepts/time.md#time-zones) (CLI: `--time-zone`) |

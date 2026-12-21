@@ -79,7 +79,14 @@ from tests._dev2457_matrix import CASE_IDS as WINDOW_CASE_IDS
 from tests._dev2457_matrix import CASES as WINDOW_CASES
 from tests._dev2457_matrix import WindowCase
 from tests._dev2457_matrix import check_case as check_window_case
-from tests._dotted_schema import TABLE_COMMENT, DottedSchemaChecks, Seed
+from tests._dotted_schema import (
+    TABLE_COMMENT,
+    DottedSchemaChecks,
+    Seed,
+    check_answers_without_drift,
+    dotted_orders,
+    sql_client,
+)
 from tests._list_mixed_numbers import check_mixed_numbers, mixed_numbers_dataset, mixed_numbers_statements
 from tests._reserved_alias_probe import keyword_universe, sa_statement_fails, unquoted_alias_failures
 from tests.integration import _dev2458_matrix as dev2458
@@ -313,8 +320,10 @@ def test_reingest_is_idempotent(rs_datasource: DatasourceConfig, rs_schema: str,
     run_sync(storage.save_datasource(rs_datasource))
     first = _ingest_idempotent(datasource=rs_datasource, storage=storage, schema=rs_schema)
     second = _ingest_idempotent(datasource=rs_datasource, storage=storage, schema=rs_schema)
-    assert not first.errors and not second.errors, (first.errors, second.errors)
-    assert not [a for a in second.additions if a.created or a.has_changes] and not second.skipped, second
+    assert not first.errors, (first.errors, second.errors)
+    assert not second.errors, (first.errors, second.errors)
+    assert not [a for a in second.additions if a.created or a.has_changes], second
+    assert not second.skipped, second
 
 
 def test_auto_ingest_discovers_joins(rs_datasource: DatasourceConfig, rs_schema: str) -> None:
@@ -563,7 +572,8 @@ def test_a_time_of_day_construct(rs_shifts: SlayerQueryEngine, expression: str, 
     if isinstance(expected, int):
         assert int(got) == expected
     else:
-        assert type(got) is dt_time and got == expected, (got, expected)
+        assert type(got) is dt_time, (got, expected)
+        assert got == expected, (got, expected)
 
 
 def test_a_time_column_orders_and_aggregates(rs_shifts: SlayerQueryEngine) -> None:
@@ -663,9 +673,12 @@ def test_super_cells_are_the_servers_json_text(rs_schema: str, driver: str) -> N
         engine_factory.invalidate_engine(ds)
     assert sync_rows == async_rows
     (row,) = sync_rows
-    assert isinstance(row["o"], JsonText) and json.loads(row["o"]) == {"a": 1}
-    assert isinstance(row["s"], JsonText) and row["s"] == '"abc"'
-    assert row["jn"] is None and row["sn"] is None
+    assert isinstance(row["o"], JsonText)
+    assert json.loads(row["o"]) == {"a": 1}
+    assert isinstance(row["s"], JsonText)
+    assert row["s"] == '"abc"'
+    assert row["jn"] is None
+    assert row["sn"] is None
     assert json.loads(encode_json(row)) == {"o": {"a": 1}, "s": "abc", "jn": None, "sn": None}
 
 
@@ -800,7 +813,8 @@ def test_reingest_retypes_super_columns(rs_lists: YAMLStorage, rs_seed: Callable
         model = run_sync(rs_lists.get_dataset("retyped", data_source=DS))
         assert model is not None
         j = model.get_field("j")
-        assert j is not None and j.datatype is not DataType.ARRAY
+        assert j is not None
+        assert j.datatype is not DataType.ARRAY
         run_sync(rs_lists.save_dataset(model.model_copy(update={
             "fields": [f.model_copy(update={"description": "payload", "allowed_aggregations": ["count", "max"]})
                        if f.name == "j" else f for f in model.fields],
@@ -885,9 +899,10 @@ def test_an_oversized_list_fails_with_the_databases_error(_rs_big_table: None, r
     run_sync(storage.save_datasource(rs_datasource))
     run_sync(storage.save_dataset(SlayerDataset(name="big", source="big", data_source=DS, fields=[
         _field("n", DataType.INTEGER), _field("s", DataType.STRING)])))
+    query = SlayerQuery.model_validate({"population": "big", "metrics": [{"metric": measure, "alias": "l"}]})
+    pending = SlayerQueryEngine(storage=storage).execute(query)
     with pytest.raises(Exception, match="LISTAGG limit"):
-        run_sync(SlayerQueryEngine(storage=storage).execute(SlayerQuery.model_validate({
-            "population": "big", "metrics": [{"metric": measure, "alias": "l"}]})))
+        run_sync(pending)
 
 
 # ---------------------------------------------------------------------------
@@ -1211,6 +1226,16 @@ def dotted_ds(rs_schema: str) -> Iterator[DatasourceConfig]:
 class TestRedshiftDottedSchema(DottedSchemaChecks):
     seed = _DOTTED_SEED
 
+    async def test_all_schemas_ingests_it(self, dotted_ds: DatasourceConfig, tmp_path) -> None:
+        """Spec: models/table-names › Every Tier-1 database that allows a dotted schema. Through the ingestion API,
+        not the CLI's exit code: other schemas on the shared workgroup collide by name, which the scenario ignores."""
+        storage = YAMLStorage(base_dir=str(tmp_path))
+        await storage.save_datasource(dotted_ds)
+        async with sql_client(dotted_ds) as client:
+            await ingest_datasource_idempotent(datasource=dotted_ds, storage=storage, client=client, all_schemas=True)
+        dataset = await dotted_orders(storage, ds=dotted_ds, seed=_DOTTED_SEED)
+        await check_answers_without_drift(storage, ds=dotted_ds, dataset=dataset)
+
 
 _SHOP = f"shop_{_SUFFIX}"
 
@@ -1238,7 +1263,8 @@ def test_a_quoted_request_in_another_case_finds_the_schema(shop_schema: str, rs_
     result = _ingest_idempotent(datasource=rs_datasource, storage=storage, schemas=[f'"{shop_schema.upper()}"'])
     assert not result.errors, result.errors
     dataset = run_sync(storage.get_dataset("orders", data_source=DS))
-    assert dataset is not None and dataset.source_table() == f"{shop_schema}.orders"
+    assert dataset is not None
+    assert dataset.source_table() == f"{shop_schema}.orders"
 
     async def _drift() -> list[Any]:
         sql = SlayerSQLClient(datasource=rs_datasource)

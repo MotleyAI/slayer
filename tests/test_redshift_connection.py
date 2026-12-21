@@ -168,8 +168,9 @@ def test_a_server_that_does_not_answer_fails_naming_the_limit(monkeypatch: pytes
 
     monkeypatch.setattr(redshift_connector if driver == "redshift_connector" else psycopg2, "connect", _silent)
     ds = raw(_url(driver), name="rs_silent", connect_timeout=5)
+    engine = engine_factory.get_engine(ds)
     with pytest.raises(DatabaseUnavailable) as raised:
-        engine_factory.get_engine(ds).connect()
+        engine.connect()
     message = str(raised.value)
     assert "rs_silent" in message
     assert "5 seconds" in message
@@ -192,8 +193,9 @@ def test_the_dialect_declares_its_drivers() -> None:
 
 @pytest.mark.parametrize("url", ["redshift+psycopg2cffi://u@h.example:5439/d", "postgresql://u@h.example:5439/d"])
 def test_another_driver_or_backend_is_refused(url: str, nothing_connects: None) -> None:
+    ds = raw(url)
     with pytest.raises(errors.UnsupportedDriverError) as raised:
-        engine_factory.get_engine(raw(url))
+        engine_factory.get_engine(ds)
     assert "redshift+redshift_connector" in raised.value.hint
 
 
@@ -244,7 +246,8 @@ def test_the_dialect_runs_in_autocommit_with_a_session_timeout() -> None:
     d = dialect_for_ds_type("redshift")
     assert d.transaction_mode == "dialect_autocommit"
     statement = d.statement_timeout(120)
-    assert statement is not None and statement.sql(dialect=d.sqlglot_name) == "SET statement_timeout = 120000"
+    assert statement is not None
+    assert statement.sql(dialect=d.sqlglot_name) == "SET statement_timeout = 120000"
     assert d.statement_timeout_best_effort is False
     assert d.transaction_local_statement_timeout(120) is None
 
@@ -312,8 +315,9 @@ def test_a_rejected_timeout_fails_the_query(monkeypatch: pytest.MonkeyPatch) -> 
     server.reject_prefix = "SET statement_timeout"
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
+        client = SlayerSQLClient(datasource=raw())
         with pytest.raises(Exception) as raised:
-            SlayerSQLClient(datasource=raw()).execute_sync(_Q, timeout_seconds=120)
+            client.execute_sync(_Q, timeout_seconds=120)
     assert "unrecognized configuration parameter" in str(raised.value)
     assert _Q not in server.log
     assert not [w for w in caught if issubclass(w.category, StatementTimeoutSkippedWarning)]

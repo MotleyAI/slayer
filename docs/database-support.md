@@ -8,7 +8,7 @@ The extra each type needs is listed under [Datasources](configuration/datasource
 
 Live-instance integration tests must not regress. Where Docker images exist,
 the suites spin up the engine via `testcontainers`; the cloud-only engines
-(BigQuery, Snowflake, MotherDuck) skip cleanly when credentials aren't available and run
+(BigQuery, Snowflake, MotherDuck, Redshift) skip cleanly when credentials aren't available and run
 against the live service in CI when they are.
 
 | Engine | Live test | Docker example |
@@ -25,6 +25,7 @@ against the live service in CI when they are.
 | **Snowflake** | `tests/integration/test_integration_snowflake.py` (skips without `~/.snowflake/connections.toml`; profile name overridable via `$SLAYER_SNOWFLAKE_CONNECTION`) | `examples/snowflake/` (no Docker) |
 | **BigQuery** | `tests/integration/test_integration_bigquery.py` (live ingestion against a temp dataset in the billing project; skips without `GCP_PROJECT_ID` + ADC) plus `examples/bigquery/verify.py` driven by CI against `bigquery-public-data.thelook_ecommerce` (gated on `GCP_PROJECT_ID` / `GCP_SA_KEY_B64` repo secrets) | `examples/bigquery/` (no Docker — managed service) |
 | **MotherDuck** | `tests/integration/test_integration_motherduck.py` (DuckDB's suite over the Postgres endpoint, in a database of the run's own; skips without `SLAYER_MOTHERDUCK_TOKEN`, `SLAYER_MOTHERDUCK_REGION` and `SLAYER_MOTHERDUCK_DATABASE`) | — (managed service) |
+| **Redshift** | `tests/integration/test_integration_redshift.py` (both drivers, in a schema of the run's own on a Serverless workgroup; skips without `SLAYER_REDSHIFT_HOST`, `SLAYER_REDSHIFT_USER` and `SLAYER_REDSHIFT_PASSWORD` or `~/.redshift/slayer_ci.env`) | `examples/redshift/` (no Docker) |
 
 A filter whose predicate can hold on a null-extended related row (`customers.tier = 'gold'
 or orders.status = 'ok'`) renders its semi-join from a one-row derived table
@@ -44,22 +45,22 @@ project, asserting comment import and idempotent re-ingest semantics, then
 deleting it. The service account therefore needs dataset create/delete rights
 in the billing project (e.g. `roles/bigquery.user`), not just `jobUser`.
 
-BigQuery and Snowflake bill per query, so on a pull request their CI jobs run
+BigQuery, Snowflake and Redshift bill per run, so on a pull request their CI jobs run
 only on the first push, on the push that archives the PR's OpenSpec change,
 and after a failed run (`.github/workflows/expensive-job-gate.yml`). Every push
 to `main` runs them.
 
-[List fields](concepts/filters.md#list-fields), the list functions and `collect` run on Postgres, DuckDB, BigQuery, Snowflake, ClickHouse, Trino, Presto, Spark and Databricks, and fail at plan time on SQLite, MySQL, MariaDB, SQL Server, Redshift and Oracle. `ARRAY_AGG` runs on Postgres, DuckDB, Snowflake, Trino, Presto, Spark and Databricks; ClickHouse and BigQuery also refuse it, since their lists cannot hold its NULLs.
+[List fields](concepts/filters.md#list-fields), the list functions and `collect` run on Postgres, DuckDB, BigQuery, Snowflake, ClickHouse, Trino, Presto, Spark, Databricks and Redshift, and fail at plan time on SQLite, MySQL, MariaDB, SQL Server and Oracle (Redshift lists: see [Redshift caveats](#redshift-caveats)). `ARRAY_AGG` runs on Postgres, DuckDB, Snowflake, Trino, Presto, Spark, Databricks and Redshift; ClickHouse and BigQuery also refuse it, since their lists cannot hold its NULLs.
 On ClickHouse, an element filter on a list reached through a relationship, like any filter across a to-many hop, needs server 25.4 or later, while a list field of the query's own dataset filters on every version. A filter across a to-many hop in a query that also reads a list's elements needs 25.8 or later. A dataset filter that reads a joined dataset across a hop not proven to-one also needs 25.4 or later.
 
 ## Tier 2 — code-covered
 
 Code-covered; Oracle also has a connection smoke test, and Spark runs the live suite every Tier-1 database runs (see [Spark caveats](#spark-caveats)).
 
-Redshift, Athena (its own type, generating Presto's SQL), Databricks, Spark, Oracle. Every one
-but Redshift connects from typed fields with an install extra; see [Datasources](configuration/datasources.md#tier-2-with-an-install-extra).
+Athena (its own type, generating Presto's SQL), Databricks, Spark, Oracle. Every one
+connects from typed fields with an install extra; see [Datasources](configuration/datasources.md#tier-2-with-an-install-extra).
 
-Athena translates the portable library as Presto does; Spark translates the whole library, and Databricks generates Spark's SQL (tested by emission only) without `current_time()`; Redshift and Oracle translate only `LIKE` / `ILIKE`, `trim` / `ltrim` / `rtrim`, `replace`, `strpos` / `instr`, `greatest` and `least` (see [below](#portable-library-support)), and on Oracle an empty string is NULL, so these functions read `''` as NULL there.
+Athena translates the portable library as Presto does; Spark translates the whole library, and Databricks generates Spark's SQL (tested by emission only) without `current_time()`; Oracle translates only `LIKE` / `ILIKE`, `trim` / `ltrim` / `rtrim`, `replace`, `strpos` / `instr`, `greatest` and `least` (see [below](#portable-library-support)), and an empty string is NULL there, so these functions read `''` as NULL.
 
 On Oracle, every name in the emitted SQL that Oracle cannot read unquoted, such as `_outer`, is quoted exactly as written, and a `SELECT` without a `FROM` reads `FROM (SELECT 1 AS "__slayer_one" FROM SYS.DUAL)`.
 
@@ -80,8 +81,8 @@ an engine you pass to a client keeps its own settings.
 | **ClickHouse** | Yes | Each request carries `readonly = 2` when the user's own level is 0; a user at 1 or 2 is already read-only. Only the `clickhouse+http` driver is accepted |
 | **Oracle** | Yes | From 23ai the session is read-only from connection start (`ALTER SESSION SET READ_ONLY = TRUE`); before 23ai each transaction begins `SET TRANSACTION READ ONLY`, one extra request per transaction; there a DDL statement, which Oracle commits implicitly, ends that transaction and is not refused by the database, nor is a later write in the same transaction |
 | **MotherDuck** | Yes | Each transaction begins `READ ONLY` (the endpoint has no session read-only mode), so each statement costs a transaction start and end as well. Only psycopg is accepted |
+| **Redshift** | Yes | `default_transaction_read_only` for the session: psycopg2 sets it at connection start, kept alongside the URL's own `options`; `redshift_connector` sets it before any other statement of the connection |
 | **SQL Server, Snowflake, BigQuery, Trino, Presto, Athena, Databricks, Spark** | No | No connection-level read-only mode |
-| **Redshift** | No | Not yet |
 
 A local SQLite or DuckDB file that does not exist is refused rather than created. A database that
 rejects the read-only setting fails the connection with its own error.
@@ -92,58 +93,58 @@ Each database runs a [portable library function](concepts/references.md) only wh
 
 | Function | Postgres | DuckDB | SQLite | MySQL | MariaDB | ClickHouse | SQL Server | Trino | Presto | Snowflake | BigQuery | Redshift | Databricks | Spark | Oracle |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| `acos` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
-| `ascii` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
-| `asin` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
-| `atan` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
-| `atan2` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
-| `cbrt` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
-| `chr` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
-| `concat_ws` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
-| `contains` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
-| `cos` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
-| `current_time` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | — | ✓ | — |
-| `degrees` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
-| `div` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
-| `ends_with` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
+| `acos` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — |
+| `ascii` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — |
+| `asin` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — |
+| `atan` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — |
+| `atan2` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — |
+| `cbrt` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — |
+| `chr` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — |
+| `concat_ws` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — |
+| `contains` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — |
+| `cos` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — |
+| `current_time` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | — |
+| `degrees` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — |
+| `div` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — |
+| `ends_with` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — |
 | `greatest` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | `ilike` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | `instr` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| `json_value` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
+| `json_value` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — |
 | `least` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| `left` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
+| `left` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — |
 | `like` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| `lpad` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
+| `lpad` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — |
 | `ltrim` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| `pi` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
-| `radians` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
-| `regexp_count` | ✓ | ✓ | ✓ | — | — | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
-| `regexp_extract` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
-| `regexp_like` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
-| `regexp_replace` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
-| `repeat` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
+| `pi` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — |
+| `radians` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — |
+| `regexp_count` | ✓ | ✓ | ✓ | — | — | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — |
+| `regexp_extract` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — |
+| `regexp_like` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — |
+| `regexp_replace` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — |
+| `repeat` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — |
 | `replace` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| `reverse` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
-| `right` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
-| `rpad` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
+| `reverse` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — |
+| `right` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — |
+| `rpad` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — |
 | `rtrim` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| `sin` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
-| `split_part` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
-| `starts_with` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
+| `sin` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — |
+| `split_part` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — |
+| `starts_with` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — |
 | `strpos` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| `tan` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
+| `tan` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — |
 | `trim` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| `try_cast` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — |
+| `try_cast` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — |
 
-`regexp_count` of a pattern that can match the empty string (`'x*'`) runs only on Postgres; elsewhere it fails at plan time.
+`regexp_count` of a pattern that can match the empty string (`'x*'`) runs only on Postgres; elsewhere it fails at plan time. On Redshift `json_value` and the JSON operators read a `SUPER` column only: over JSON text they fail at plan time (see [Redshift caveats](#redshift-caveats)).
 
 ## Time of day
 
-A [time of day](concepts/references.md#time-of-day) is the database's own microsecond time type on DuckDB, PostgreSQL, MySQL, SQL Server, Trino, Snowflake and BigQuery, its millisecond time type on Presto, and canonical text `HH:MM:SS.ffffff` on SQLite, where stored time text is read in any of the literal's forms, and on Spark, which has no `TIME` type before 4.1 and leaves it off by default from 4.1 (`spark.sql.timeType.enabled`).
+A [time of day](concepts/references.md#time-of-day) is the database's own microsecond time type on DuckDB, PostgreSQL, MySQL, SQL Server, Trino, Snowflake, BigQuery and Redshift, its millisecond time type on Presto, and canonical text `HH:MM:SS.ffffff` on SQLite, where stored time text is read in any of the literal's forms, and on Spark, which has no `TIME` type before 4.1 and leaves it off by default from 4.1 (`spark.sql.timeType.enabled`).
 
 On ClickHouse it needs server 25.6 or later: from 25.12 the query runs as written, on 25.6 to 25.11 SLayer sends `enable_time_time64_type = 1` with the statement (a `readonly = 1` user without that setting is refused), and an older or unknown server is refused before the query runs; computed values are `Time64(6)`.
 
-MariaDB behaves as MySQL; Redshift and Oracle keep the `TIME` cast for the literal and the cast, Athena behaves as Presto, and every other Tier-2 database but Spark refuses `current_time()` and the parts of a time of day (Databricks also refuses the literal and the cast).
+MariaDB behaves as MySQL; Oracle keeps the `TIME` cast for the literal and the cast, Athena behaves as Presto, and every other Tier-2 database but Spark refuses `current_time()` and the parts of a time of day (Databricks also refuses the literal and the cast).
 
 ## Exact decimals
 
@@ -168,6 +169,7 @@ SLayer compares catalog, schema and table names the way the connected database d
 | Spark | database and table names lower-cased |
 | SQL Server | database names by the server's collation, schema and table names by the current database's catalog collation (a contained database's own): ignoring case and accents where the collation does (kana type and width compare exactly) |
 | Snowflake | exactly; case-folded when the session has `QUOTED_IDENTIFIERS_IGNORE_CASE` on |
+| Redshift | ignoring the case of ASCII letters while `enable_case_sensitive_identifier` is off (the default); exactly when it is on |
 | BigQuery | exactly, except a dataset created with `is_case_insensitive=TRUE`, whose own and tables' names are case-folded |
 | every other database | exactly |
 
@@ -225,7 +227,7 @@ everywhere.
 | Snowflake | `PERCENTILE_DISC(p) WITHIN GROUP (ORDER BY x)` over a number, the ranked subquery otherwise | `APPROX_PERCENTILE(x, p)` |
 | DuckDB | `QUANTILE_DISC` | `APPROX_QUANTILE(x, p)` |
 | SQLite | the `percentile_disc(x, p)` UDF | `percentile` (exact) |
-| MySQL / Trino / ClickHouse / Spark / Databricks | the value ranked ⌈p·n⌉ over `ROW_NUMBER`/`COUNT` windows in a subquery | exact on MySQL; `approx_percentile(x, p)` on Trino; `quantile(p)(x)` on ClickHouse; `percentile_approx(x, p)` on Spark and Databricks |
+| MySQL / Trino / ClickHouse / Spark / Databricks / Redshift | the value ranked ⌈p·n⌉ over `ROW_NUMBER`/`COUNT` windows in a subquery | exact on MySQL and Redshift; `approx_percentile(x, p)` on Trino; `quantile(p)(x)` on ClickHouse; `percentile_approx(x, p)` on Spark and Databricks |
 | SQL Server (T-SQL) | windowed `PERCENTILE_DISC` over a number, the ranked subquery otherwise | `APPROX_PERCENTILE_CONT(p) WITHIN GROUP (ORDER BY x)` |
 | BigQuery | analytic `PERCENTILE_DISC(x, p)` per row, regrouped | `percentile` (exact) |
 
@@ -490,6 +492,24 @@ DuckDB wherever this page names DuckDB, and its column on the tables on this pag
   `UNION` value, whose text does not say its member, and a nested value holding an `INTERVAL`, `BLOB`, `BIT`, `JSON`
   or time-zoned value fail with `UnreadableResultValueError`.
 
+### Redshift caveats
+
+- **Lists and JSON live in `SUPER`.** Ingestion reads each `SUPER` column's values with one query: a column holding
+  only arrays (and NULLs) is a list field, its element type inferred from the elements; any other `SUPER` column is
+  a JSON field, which `json_value` and the JSON operators read. Re-ingest infers each `SUPER` column again: a JSON
+  field whose values are now all arrays becomes a list field, and a list field never becomes JSON.
+- **JSON text is not read.** `json_value` and the JSON operators over a text column fail at plan time; store the
+  JSON as `SUPER`. A top-level JSON `null` reads as NULL, as Redshift stores it.
+- **Built lists hold 16,000,000 bytes.** `collect`, `ARRAY_AGG` and a list's element set are built with `LISTAGG`;
+  a larger list fails with Redshift's error and is never truncated. DATE and TIMESTAMP elements travel as ISO text
+  and read back as dates and timestamps.
+- **A computed list's elements are not read.** Redshift unnests only a stored column, so element access on a list
+  field computed from its row's columns fails at plan time naming Redshift; list functions over it run.
+- **Keys are informational.** Redshift reports primary, unique and foreign keys without enforcing them, so
+  ingestion discovers relationships from them and treats no key as enforced.
+- **Result keys.** With `enable_case_sensitive_identifier` off (the default) Redshift lower-cases quoted result
+  names; SLayer maps them back to their keys, and fails a query whose keys differ only in case.
+
 ## Window functions
 
 Every Tier 1 database runs Ossie's [window functions](concepts/expressions.md#sql-window-functions-over) — the
@@ -510,6 +530,9 @@ with no frame or Ossie's frame forms; where a database lacks one, SLayer writes 
   these exactly over each row's peers, or, for a running `NTH_VALUE`, over the whole partition once the frame holds
   `n` rows. It refuses `NTH_VALUE` over any other `RANGE` frame except the whole partition. A ranking, offset or
   value function, or a frame, in a window with no `ORDER BY` orders by a constant.
+- **Redshift** has no `RANGE` frame and no `LAG` / `LEAD` default: a running or peer frame reads each peer group's
+  boundary row over a `ROW_NUMBER`, an offset's default is told from a NULL row by its row number, and a `RANGE`
+  frame with an offset is refused.
 - **BigQuery** refuses a window with no `ORDER BY` for a ranking function other than `ROW_NUMBER`, an offset or value
   function, or a `ROWS` frame other than the whole partition. Such a window raises a `WindowFunctionError`. A
   `RANGE` frame there reads the whole partition, so SLayer drops it.

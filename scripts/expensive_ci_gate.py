@@ -117,6 +117,7 @@ VERSION_READERS: tuple[str, ...] = (
     "tests/test_ossie_vocabulary_type_checker.py",
     "tests/test_otel_controls.py",
     "tests/test_otel_guards.py",
+    "tests/test_redshift_connection.py",
     "tests/test_release_gate.py",
     "tests/test_sqlalchemy_async_dependency.py",
     "tests/test_usage_reporting_features.py",

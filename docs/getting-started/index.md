@@ -29,7 +29,8 @@ SLayer works with most SQL databases. The base install includes SQLite support (
 | ClickHouse | `motley-slayer[clickhouse]` | Fully tested |
 | Trino | `motley-slayer[trino]` | Fully tested |
 | DuckDB | included | Fully tested |
-| Snowflake, BigQuery, Redshift, Databricks, MS SQL, Oracle | Covered by sqlglot | SQL generation tested |
+| Redshift | `motley-slayer[redshift]` | Fully tested |
+| Snowflake, BigQuery, Databricks, MS SQL, Oracle | Covered by sqlglot | SQL generation tested |
 
 DuckDB ships by default rather than behind an extra: the bundled
 `slayer datasources create demo` datasource and the SQL API both

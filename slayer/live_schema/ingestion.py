@@ -320,26 +320,32 @@ async def _introspect_table_columns(
     return [await _inferred_elements(c, client=client, table_name=table_name, ref=ref) for c in columns]
 
 
+def _reads_elements(field: IntrospectedColumn, *, dialect: SqlDialect) -> bool:
+    """Whether ``field``'s data names its element type: an opaque list's, or a column of an untyped list type's."""
+    if field.type is DataType.ARRAY:
+        return kind_of(field.element_type) is TypeKind.UNKNOWN
+    return (field.db_type or "").strip().upper() in dialect.untyped_list_types
+
+
+def _table_ref(table_name: str, *, ref: SchemaRef | None) -> exp.Table:
+    location = ref.location if ref is not None else None
+    return exp.Table(
+        this=exp.to_identifier(table_name, quoted=is_quoted_name(table_name) or None),
+        db=exp.to_identifier(location.name, quoted=location.name_quoted or None) if location else None,
+        catalog=exp.to_identifier(location.catalog, quoted=location.catalog_quoted or None)
+        if location and location.catalog else None,
+    )
+
+
 async def _inferred_elements(
     field: IntrospectedColumn, *, client: SqlClient, table_name: str, ref: SchemaRef | None,
 ) -> IntrospectedColumn:
     """An untyped list's element type read from its data with one query (Snowflake semi-structured ARRAY); for a
     column of an untyped list type that is no list yet (Redshift ``SUPER``), whether it is one (``None``: no)."""
     dialect = dialect_of(client)
-    untyped = (field.db_type or "").strip().upper() in dialect.untyped_list_types
-    if field.type is DataType.ARRAY:
-        if kind_of(field.element_type) is not TypeKind.UNKNOWN:
-            return field
-    elif not untyped:
+    if not _reads_elements(field, dialect=dialect):
         return field
-    location = ref.location if ref is not None else None
-    table = exp.Table(
-        this=exp.to_identifier(table_name, quoted=is_quoted_name(table_name) or None),
-        db=exp.to_identifier(location.name, quoted=location.name_quoted or None) if location else None,
-        catalog=exp.to_identifier(location.catalog, quoted=location.catalog_quoted or None)
-        if location and location.catalog else None,
-    )
-    query = dialect.list_element_types_query(table=table,
+    query = dialect.list_element_types_query(table=_table_ref(table_name, ref=ref),
                                              column=exp.to_identifier(field.name, quoted=field.quoted or None))
     if query is None:
         return field

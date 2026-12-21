@@ -79,11 +79,11 @@
 
 ## 5. Dialect parity
 
-- [ ] 5.1 Widen `library_functions` / `native_functions` to what Redshift computes exactly, each verified by the live
+- [x] 5.1 Widen `library_functions` / `native_functions` to what Redshift computes exactly, each verified by the live
   `check_library`; `TRY_CAST` native; `CORR` / `COVAR_*` through the base's variance emission; `CONCAT_WS` translated
   exactly or refused; `json_value` (and the JSON arrows / `json_extract*`) over text refused (decision 39). Verify: 1.6
   and the live library check pass.
-- [ ] 5.2 Time zones (`convert_zone`, `instant_literal`) and every other Tier-1 enumeration (time of day, time
+- [x] 5.2 Time zones (`convert_zone`, `instant_literal`) and every other Tier-1 enumeration (time of day, time
   points, date functions, regex, windows, distinct / percentiles): an override wherever the live suite shows one is
   needed. Verify: the Tier-1 matrices and the live suite pass on Redshift.
 - [x] 5.3 `TIER2_LIBRARY`'s comment drops Redshift. Verify: by reading.
@@ -115,8 +115,8 @@
 
 ## 7. Live suite and CI
 
-- [ ] 7.1 Run the live suite locally against the CI workgroup on both drivers. Verify: green.
-- [ ] 7.2 `.github/workflows/integration-redshift.yml` (mirroring `integration-snowflake.yml`); `ossie-compliance.yml`
+- [x] 7.1 Run the live suite locally against the CI workgroup on both drivers. Verify: green.
+- [x] 7.2 `.github/workflows/integration-redshift.yml` (mirroring `integration-snowflake.yml`); `ossie-compliance.yml`
   matrix, secrets and wipe; `.github/actions/engine-setup`; `expensive-job-gate.yml` comment; the
   `.github/workflows/README.md` row; `full-tier.yml` / `CLAUDE.md` / `CONTRIBUTING.md` `--ignore` lists where
   applicable. Verify: 1.8 passes.
@@ -127,9 +127,9 @@
 
 ## 8. Example and docs
 
-- [ ] 8.1 `examples/redshift/` (`README.md`, `verify.py` on `examples/verify_common.py`). Verify: `verify.py` runs
+- [x] 8.1 `examples/redshift/` (`README.md`, `verify.py` on `examples/verify_common.py`). Verify: `verify.py` runs
   green against the CI workgroup.
-- [ ] 8.2 `docs/database-support.md` (Tier-1 table; out of the Tier-2 prose and the no-lists sentence; read-only
+- [x] 8.2 `docs/database-support.md` (Tier-1 table; out of the Tier-2 prose and the no-lists sentence; read-only
   "Yes"; library matrix column; a Redshift caveats section: `SUPER` lists and JSON, JSON null as NULL, the 16 MB
   list ceiling, informational keys); `docs/configuration/datasources.md` (First-class support with its extra, typed
   fields, the statement-timeout list; out of "Additional support"); the Tier-1 lists in
@@ -138,6 +138,6 @@
 
 ## 9. Finish
 
-- [ ] 9.1 The local test scope (`la-affected-tests`) green; `poetry run ruff check slayer/ tests/`; the type-check
+- [x] 9.1 The local test scope (`la-affected-tests`) green; `poetry run ruff check slayer/ tests/`; the type-check
   ratchet; `la-arch-check`; `npx -y likec4@1.47.0 validate architecture`; `openspec validate
   dev-2228-redshift-database-support-as-tier-1-backend --strict`. Verify: all pass.

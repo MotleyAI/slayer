@@ -40,7 +40,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        engine: [postgres, mysql, mariadb, clickhouse, tsql, trino, presto, snowflake, bigquery, motherduck]
+        engine: [postgres, mysql, mariadb, clickhouse, tsql, trino, presto, snowflake, bigquery, motherduck, redshift]
     concurrency:
       group: ${{ format('ossie-gate-{0}-{1}', matrix.engine, github.run_id) }}
       cancel-in-progress: false
@@ -50,7 +50,7 @@ jobs:
         with:
           persist-credentials: false
 
-      # Missing Snowflake, BigQuery or MotherDuck secrets fail here.
+      # Missing Snowflake, BigQuery, MotherDuck or Redshift secrets fail here.
       - uses: ./.github/actions/engine-setup
         with:
           engine: ${{ matrix.engine }}
@@ -59,6 +59,9 @@ jobs:
           gcp-project-id: ${{ secrets.GCP_PROJECT_ID }}
           gcp-sa-key-b64: ${{ secrets.GCP_SA_KEY_B64 }}
           motherduck-token: ${{ secrets.SLAYER_MOTHERDUCK_TOKEN }}
+          redshift-host: ${{ secrets.REDSHIFT_HOST }}
+          redshift-user: ${{ secrets.REDSHIFT_USER }}
+          redshift-password: ${{ secrets.REDSHIFT_PASSWORD }}
 
       - name: Run the compliance gate on ${{ matrix.engine }}
         timeout-minutes: 30

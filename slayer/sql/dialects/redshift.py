@@ -229,7 +229,7 @@ def _run(dbapi_connection: Any, sql: str) -> None:
 
 def _integer_quotients(tree: Expression) -> Expression:
     """Each integer quotient as ``/``, which truncates integers: Redshift has no ``DIV``."""
-    for node in list(tree.find_all(exp.IntDiv)):
+    for node in list(tree.find_all(exp.IntDiv)):  # NOSONAR(S7504) — the walk must not see its own replacements
         node.replace(exp.Div(this=node.this, expression=node.expression, typed=True))
     return tree
 
@@ -588,7 +588,11 @@ class RedshiftDialect(SqlDialect):
     @staticmethod
     def _on_empty(value: Expression, *, empty: Any, other: Expression) -> Expression:
         """``other``, except over ``''``, where no Redshift regex function matches: ``empty``, the plan-time result."""
-        when_empty = exp.Null() if empty is None else exp.convert(empty)
+        when_empty: Expression = exp.Null()
+        if isinstance(empty, bool):
+            when_empty = exp.Boolean(this=empty)
+        elif empty is not None:
+            when_empty = lit(empty)
         return case((exp.EQ(this=anon("OCTET_LENGTH", value), expression=lit(0)), when_empty), default=other)
 
     @staticmethod
@@ -756,12 +760,12 @@ class RedshiftDialect(SqlDialect):
         source, holder = _navigated(values)
         e, i = (exp.to_identifier(fresh_name(n, values)) for n in ("e", "i"))
         element_value = exp.Column(this=e.copy())
-        items: list[Expression] = [] if holder is None else [holder]
+        items: list[Expr] = [] if holder is None else [holder]
         items.append(exp.AtIndex(this=exp.Alias(this=source.copy(), alias=e.copy()), expression=i.copy()))
         read = _element_read(element_value.copy(), element)
         kept = is_not_null(element_value)
         if not positioned:
-            selects: list[Expression] = [exp.alias_(read, LIST_VALUE, quoted=True)]
+            selects: list[Expr] = [exp.alias_(read, LIST_VALUE, quoted=True)]
         else:
             n, j = (exp.to_identifier(fresh_name(m, values)) for m in ("n", "j"))
             items.append(exp.AtIndex(this=exp.Alias(this=source.copy(), alias=n.copy()), expression=j.copy()))

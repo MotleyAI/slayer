@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import List, Optional
 
 from sqlglot import exp
-from sqlglot.expressions.core import Expression
+from sqlglot.expressions.core import Expr, Expression
 
 from slayer.core.models import SlayerDataset
 from slayer.sql.naming import STAGE_INNER_ALIAS, flat_name
@@ -27,7 +27,7 @@ def _select_source_names(select: exp.Select) -> set:
     return names
 
 
-def navigates_a_list(select: Expression) -> bool:
+def navigates_a_list(select: Expr) -> bool:
     """Whether ``select`` unnests a list by PartiQL navigation (Redshift ``FROM x.list AS e AT i``): as a derived
     table it then reads the FROM items before it."""
     if not isinstance(select, exp.Select):

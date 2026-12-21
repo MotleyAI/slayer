@@ -1,0 +1,120 @@
+name: Integration - Redshift
+
+# Live Redshift suite on the CI Serverless workgroup. Redshift bills compute time, so PRs and pushes to main run it
+# only when a Redshift file changes (PRs only on the pushes expensive-job-gate.yml allows); the nightly run covers
+# every other change.
+
+permissions:
+  contents: read
+
+on:
+  pull_request:
+    # Every base branch: stacked PRs need the same gate as PRs to main.
+    branches: ['**']
+    paths:
+      - 'slayer/sql/dialects/redshift.py'
+      - 'tests/integration/test_integration_redshift.py'
+      - 'tests/integration/_redshift_env.py'
+      - '.github/workflows/integration-redshift.yml'
+  push:
+    branches: [main]
+    # Same list as pull_request (test_ci_workflows.py checks they match).
+    paths:
+      - 'slayer/sql/dialects/redshift.py'
+      - 'tests/integration/test_integration_redshift.py'
+      - 'tests/integration/_redshift_env.py'
+      - '.github/workflows/integration-redshift.yml'
+  # Ossie compliance's nightly slot, so both runs share one workgroup wake-up.
+  schedule:
+    - cron: "17 18 * * *"
+  workflow_dispatch:
+
+# A new push to a PR cancels that PR's run still in progress; other runs never cancel or queue.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  redshift-gate:
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/expensive-job-gate.yml
+    with:
+      workflow: integration-redshift.yml
+      jobs: redshift-integration
+
+  # On a PR, the suite also skips a tree it already passed; push and nightly runs never read the record.
+  tested-tree:
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/tested-tree-gate.yml
+    with:
+      tier: integration-redshift.yml
+      python-version: "3.11"
+
+  redshift-integration:
+    needs: [redshift-gate, tested-tree]
+    # Forked-PR runs get no secrets: skip rather than fail an external contributor's PR.
+    if: >-
+      ${{ !cancelled()
+      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      && needs.redshift-gate.result == 'success' && needs.redshift-gate.outputs.run == 'true'
+      && (github.event_name != 'pull_request'
+      || (needs.tested-tree.result == 'success' && needs.tested-tree.outputs.run == 'true')) }}
+    runs-on: ubuntu-latest
+    outputs:
+      ran: ${{ steps.gate.outputs.skip == 'false' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Skip if Redshift secrets are unset
+        id: gate
+        env:
+          SLAYER_REDSHIFT_HOST: ${{ secrets.REDSHIFT_HOST }}
+          SLAYER_REDSHIFT_USER: ${{ secrets.REDSHIFT_USER }}
+          SLAYER_REDSHIFT_PASSWORD: ${{ secrets.REDSHIFT_PASSWORD }}
+        run: |
+          if [[ -z "$SLAYER_REDSHIFT_HOST" || -z "$SLAYER_REDSHIFT_USER" || -z "$SLAYER_REDSHIFT_PASSWORD" ]]; then
+            echo "Redshift secrets unset — skipping the integration suite."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.gate.outputs.skip != 'true'
+        uses: ./.github/actions/poetry-env
+        with:
+          python-version: "3.11"
+          install-args: "-E redshift"
+
+      - name: Run Redshift integration tests
+        if: steps.gate.outputs.skip != 'true'
+        timeout-minutes: 30
+        # Serial: each session seeds its own schema, and the --all-schemas ingest would read the others'.
+        env:
+          SLAYER_REDSHIFT_HOST: ${{ secrets.REDSHIFT_HOST }}
+          SLAYER_REDSHIFT_USER: ${{ secrets.REDSHIFT_USER }}
+          SLAYER_REDSHIFT_PASSWORD: ${{ secrets.REDSHIFT_PASSWORD }}
+          # The secrets are present (gate above), so an unreachable workgroup fails rather than skips.
+          SLAYER_REDSHIFT_REQUIRED: "1"
+        run: poetry run pytest tests/integration/test_integration_redshift.py -v -rs -m integration --timeout=300
+
+  record-tested-tree:
+    needs: [tested-tree, redshift-integration]
+    if: >-
+      !cancelled() && needs.tested-tree.result == 'success' && needs.redshift-integration.result == 'success'
+      && needs.tested-tree.outputs.key != ''
+      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/actions
+
+      # A run without the Redshift secrets passed without running the suite.
+      - if: needs.redshift-integration.outputs.ran == 'true'
+        uses: ./.github/actions/record-tested-tree
+        with:
+          key: ${{ needs.tested-tree.outputs.key }}

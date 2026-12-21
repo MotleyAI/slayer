@@ -113,9 +113,11 @@ async def test_a_super_column_is_read_natively(expr: str) -> None:
                                   "json_value(lib.payload, '$.a' RETURNING INT)"])
 async def test_json_text_is_refused(expr: str) -> None:
     """Spec: queries/json › Redshift JSON text is refused."""
+    query, datasets = lib_query(expr), [_json_dataset(None)]
     with pytest.raises(UnsupportedServerFunctionError) as raised:
-        await emit_lib(lib_query(expr), dialect="redshift", datasets=[_json_dataset(None)])
-    assert "json_value" in str(raised.value) and "Redshift" in str(raised.value)
+        await emit_lib(query, dialect="redshift", datasets=datasets)
+    assert "json_value" in str(raised.value)
+    assert "Redshift" in str(raised.value)
 
 
 # ---------------------------------------------------------------------------
@@ -163,10 +165,10 @@ def _derived_list_contractors() -> SlayerDataset:
 
 async def test_a_derived_list_columns_elements_are_refused() -> None:
     """Spec: queries/list-children › A derived list column on Redshift (decision 41)."""
+    query = _q(dimensions=["contractors.a_skills.value"], metrics=[{"metric": "count(contractors.*)", "alias": "n"}])
+    datasets = [_derived_list_contractors()]
     with pytest.raises(ListTypeError, match="Redshift"):
-        await emit_contractors(_q(dimensions=["contractors.a_skills.value"],
-                                  metrics=[{"metric": "count(contractors.*)", "alias": "n"}]),
-                               dialect="redshift", datasets=[_derived_list_contractors()])
+        await emit_contractors(query, dialect="redshift", datasets=datasets)
 
 
 async def test_a_list_function_over_a_derived_list_renders() -> None:
@@ -239,7 +241,8 @@ async def test_date_and_timestamp_elements_travel_as_iso_text_ordered_by_value(c
     assert not re.search(rf"CAST\s*\(\s*[\w\".]*\b{column}\"?\s+AS\s+SUPER\s*\)", sql, re.IGNORECASE), sql
     order = re.search(r"WITHIN GROUP \(ORDER BY ([^)]*)\)", sql, re.IGNORECASE)
     assert order is not None, sql
-    assert column in order.group(1) and "SERIALIZE" not in order.group(1).upper(), sql
+    assert column in order.group(1), sql
+    assert "SERIALIZE" not in order.group(1).upper(), sql
 
 
 # ---------------------------------------------------------------------------
@@ -248,9 +251,10 @@ async def test_date_and_timestamp_elements_travel_as_iso_text_ordered_by_value(c
 
 
 async def test_the_list_refusal_names_every_list_database() -> None:
+    query = _q(dimensions=["contractors.id"], filters=["contains(contractors.skills, 'go')"])
+    datasets = [contractors_dataset()]
     with pytest.raises(ListTypeError) as raised:
-        await emit_contractors(_q(dimensions=["contractors.id"], filters=["contains(contractors.skills, 'go')"]),
-                               dialect="sqlite", datasets=[contractors_dataset()])
+        await emit_contractors(query, dialect="sqlite", datasets=datasets)
     message = str(raised.value)
     listing = {d.database_name for d in (*_ALL_DIALECTS, *_DS_TYPE_ONLY_DIALECTS) if d.native_lists}
     assert "Redshift" in listing
@@ -282,7 +286,8 @@ async def test_a_peer_frame_reads_its_boundary_row(expression: str) -> None:
     """Redshift has no RANGE frames: the running value over a ROW_NUMBER, read at each peer group's boundary row."""
     sql = await emit(_row_window(expression), dialect="redshift")
     assert "RANGE" not in sql.upper(), sql
-    assert "ROW_NUMBER()" in sql.upper() and "FIRST_VALUE(" in sql.upper(), sql
+    assert "ROW_NUMBER()" in sql.upper(), sql
+    assert "FIRST_VALUE(" in sql.upper(), sql
 
 
 @pytest.mark.parametrize("expression", [
@@ -292,13 +297,14 @@ async def test_a_peer_frame_reads_its_boundary_row(expression: str) -> None:
 ])
 async def test_a_whole_partition_or_peer_frame_is_one_rows_window(expression: str) -> None:
     sql = await emit(_row_window(expression), dialect="redshift")
-    assert "RANGE" not in sql.upper() and "ROW_NUMBER()" not in sql.upper(), sql
+    assert "RANGE" not in sql.upper(), sql
+    assert "ROW_NUMBER()" not in sql.upper(), sql
 
 
 async def test_a_range_offset_is_refused() -> None:
+    query = _row_window("SUM(orders.amount) OVER (ORDER BY orders.amount RANGE BETWEEN 1 PRECEDING AND CURRENT ROW)")
     with pytest.raises(WindowFunctionError, match="RANGE"):
-        await emit(_row_window("SUM(orders.amount) OVER (ORDER BY orders.amount RANGE BETWEEN 1 PRECEDING AND CURRENT ROW)"),
-                   dialect="redshift")
+        await emit(query, dialect="redshift")
 
 
 @pytest.mark.parametrize("function", ["LAG", "LEAD"])
@@ -306,7 +312,8 @@ async def test_an_offset_default_reads_the_row_number(function: str) -> None:
     """Redshift's LAG / LEAD take no default: a missing row is told from a NULL one by its row number."""
     sql = await emit(_row_window(f"{function}(orders.amount, 1, 0) OVER (ORDER BY orders.id)"), dialect="redshift")
     calls = re.findall(rf"{function}\(([^()]*)\)", sql, re.IGNORECASE)
-    assert calls and all(c.count(",") == 1 for c in calls), sql
+    assert calls, sql
+    assert all(c.count(",") == 1 for c in calls), sql
     assert "ROW_NUMBER()" in sql.upper(), sql
 
 
@@ -333,7 +340,8 @@ def test_a_text_try_cast_to_decimal_reaches_redshift_only_as_bounded_digits() ->
         out = d.build_decimal_cast(text, sqlglot_exp.DataType.build("DECIMAL(38,0)"), precision=38, scale=0,
                                    source=None, try_=True)
         casts = [c for c in out.find_all(sqlglot_exp.TryCast) if c.to.this is sqlglot_exp.DataType.Type.DECIMAL]
-        assert casts and all(isinstance(c.this, sqlglot_exp.DPipe) for c in casts), out.sql(dialect="redshift")
+        assert casts, out.sql(dialect="redshift")
+        assert all(isinstance(c.this, sqlglot_exp.DPipe) for c in casts), out.sql(dialect="redshift")
         assert len(out.sql(dialect="redshift")) < 60_000
 
 
@@ -341,7 +349,8 @@ def test_a_number_try_cast_to_decimal_reads_the_number() -> None:
     """Through text, an overflow fails instead of yielding NULL."""
     out = RedshiftDialect().build_decimal_cast(sqlglot_exp.column("amount"), sqlglot_exp.DataType.build("DECIMAL(38,0)"),
                                                precision=38, scale=0, source=DataType.DECIMAL, try_=True)
-    assert isinstance(out, sqlglot_exp.TryCast) and isinstance(out.this, sqlglot_exp.Column)
+    assert isinstance(out, sqlglot_exp.TryCast)
+    assert isinstance(out.this, sqlglot_exp.Column)
 
 
 def test_a_varchar_cast_is_sized_in_bytes() -> None:
