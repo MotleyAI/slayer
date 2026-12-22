@@ -328,7 +328,7 @@ The response has `results`, `resolved_input_entities` and `warnings`. Each resul
 |-----|--------------|
 | `entity_type` | Required: `datasource`, `dataset`, `field`, `metric`, `aggregation`, `memory`, `semantic_model`, `ontology`, `ontology_mapping` or `help`. |
 | `reference` | The entity, such as `jaffle_shop.orders` or `help:intro`. A list returns several. Leave it out to list every dataset, datasource or help topic. |
-| `compact` | `true` (default) returns a short summary. `false` returns everything. A help topic is always whole. |
+| `compact` | `true` (default) returns a short summary, with one line per memory about the entity. `false` returns everything, those memories in full. A help topic is always whole. |
 | `format` | `markdown` (default) or `json`. |
 | `num_rows` | Sample rows for a dataset. Default `3`. |
 | `show_sql` | `true` adds a dataset's SQL. |

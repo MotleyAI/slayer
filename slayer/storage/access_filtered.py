@@ -25,6 +25,7 @@ from slayer.core.field_expression import Expression
 from slayer.core.semantic_model import ModelScopedMetric
 from slayer.core.models import DatasourceConfig, SlayerDataset
 from slayer.core.query import SlayerQuery
+from slayer.core.names import entity_reference
 from slayer.core.syntax import entity_segments
 from slayer.core.warnings import OntologyMismatchWarning, RuleNotEvaluatedWarning, SlayerWarning
 from slayer.embeddings.models import Embedding
@@ -155,6 +156,8 @@ class _View(BaseModel):
     datasets: dict[Identity, SlayerDataset]
     full: dict[Identity, SlayerDataset]
     hidden: frozenset[Identity]
+    #: ``<ds>.<metric>`` of each model-scoped metric the caller cannot see.
+    hidden_metrics: frozenset[str] = frozenset()
     memories: dict[str, Memory]
     hidden_memories: frozenset[str]
     withheld: dict[str, _Withheld]
@@ -162,7 +165,7 @@ class _View(BaseModel):
     def hides(self, canonical_id: str) -> bool:
         if canonical_id.startswith(MEMORY_CANONICAL_PREFIX):
             return canonical_id[len(MEMORY_CANONICAL_PREFIX):].partition("#")[0] in self.hidden_memories
-        return entity_dataset(canonical_id) in self.hidden
+        return canonical_id in self.hidden_metrics or entity_dataset(canonical_id) in self.hidden
 
     def hides_under(self, prefix: str) -> bool:
         """Whether a hidden dataset or memory id is ``prefix`` or descends from it."""
@@ -241,16 +244,18 @@ class AccessFilteredStorage(StorageBackend):
         known = [*loaded, *(placeholder(i) for i in identities if i not in full)]
         visible = _visible_identities(full=full, known=known, tags=self._tags)
         hidden = frozenset((set(identities) | set(full)) - visible)
+        hidden_metrics = await self._hidden_metric_ids(hidden=hidden, datasets=set(identities) | set(full))
         rows, unloadable = await inner._list_memories_rows(entities=None)
         query_reads = {m.id: datasets_read_by(m.query, datasets=known) if m.query else frozenset() for m in rows}
         hidden_memories = {e.name for e in unloadable} | {
             m.id for m in rows
             if (linked := {i for e in m.effective_entities if (i := entity_dataset(e))} | query_reads[m.id])
-            and linked <= hidden
+            and linked <= hidden | {entity_dataset(e) for e in hidden_metrics}
         }
         view = _View(
             identities=[i for i in identities if i in visible], datasets={}, full={k: full[k] for k in visible},
-            hidden=hidden, memories={}, hidden_memories=frozenset(hidden_memories), withheld={},
+            hidden=hidden, hidden_metrics=hidden_metrics, memories={}, hidden_memories=frozenset(hidden_memories),
+            withheld={},
         )
         view.datasets.update((k, view.pruned(full[k])) for k in visible)
         for memory in rows:
@@ -266,6 +271,17 @@ class AccessFilteredStorage(StorageBackend):
             if dropped or links or withheld_query is not None:
                 view.withheld[memory.id] = _Withheld(entities=dropped, links=links, query=withheld_query)
         return view
+
+    async def _hidden_metric_ids(self, *, hidden: frozenset[Identity], datasets: set[Identity]) -> frozenset[str]:
+        """``<ds>.<metric>`` of each model-scoped metric reading a hidden dataset, that names no dataset."""
+        out: set[str] = set()
+        for ds in await self._inner.list_datasources():
+            metrics = await self._inner.list_model_scoped_metrics(ds)
+            shown = {m.name for m in visible_model_metrics(
+                metrics, hidden_datasets={n.casefold() for d, n in hidden if d == ds})}
+            out |= {entity_reference(ds, m.name) for m in metrics
+                    if m.name not in shown and (ds, m.name) not in datasets}
+        return frozenset(out)
 
     # ---- cache keys ---------------------------------------------------------
 

@@ -43,9 +43,9 @@ from slayer.mcp.server import (
     _render_inspect_footer,
     _resolve_inspect_sections,
     _strip_dataset_prefix,
-    _truncate_description,
     create_mcp_server,
 )
+from slayer.inspect.truncation import truncate_description
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._dataset_access_fixtures import outcome
@@ -1130,19 +1130,19 @@ class TestInspectModelJsonGating:
 class TestInspectModelHelpers:
     """Direct unit tests for the section-budgeting helpers."""
     def test_truncate_description_none(self) -> None:
-        assert _truncate_description(None, 10) is None
-        assert _truncate_description("anything", None) == "anything"
+        assert truncate_description(None, 10) is None
+        assert truncate_description("anything", None) == "anything"
 
     def test_truncate_description_short_unchanged(self) -> None:
-        assert _truncate_description("hello", 10) == "hello"
+        assert truncate_description("hello", 10) == "hello"
         # Boundary: exactly equal to max_chars should not truncate
-        assert _truncate_description("hello", 5) == "hello"
+        assert truncate_description("hello", 5) == "hello"
 
     def test_truncate_description_marks_truncation(self) -> None:
-        assert _truncate_description("hello world", 5) == "hello ... [truncated]"
+        assert truncate_description("hello world", 5) == "hello ... [truncated]"
 
     def test_truncate_description_zero_yields_marker(self) -> None:
-        assert _truncate_description("hello", 0) == " ... [truncated]"
+        assert truncate_description("hello", 0) == " ... [truncated]"
 
     def test_resolve_inspect_sections_none(self) -> None:
         resolved, unknown = _resolve_inspect_sections(None)

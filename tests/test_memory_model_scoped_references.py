@@ -95,7 +95,9 @@ async def test_inspect_lists_it_as_a_metric(storage: YAMLStorage) -> None:
     assert (entry["kind"], entry["description"], entry["dangling"]) == ("metric", ARPU_DESCRIPTION, False)
     markdown = await inspect(storage, "memory:m", "memory", compact=False)
     line = next(line for line in markdown.splitlines() if f"`{ARPU}`" in line)
-    assert "metric" in line and ARPU_DESCRIPTION in line and "dangling" not in line
+    assert "metric" in line
+    assert ARPU_DESCRIPTION in line
+    assert "dangling" not in line
 
 
 async def test_search_finds_it_by_the_bare_name(storage: YAMLStorage) -> None:

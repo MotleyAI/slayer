@@ -467,7 +467,7 @@ slayer inspect [<reference>...] --type <value> [options]
 | --- | --- |
 | <span style="white-space: nowrap">`[<reference>...]`</span> | What to show: a full name (mydb.orders.amount), a bare name, a relationship path, `memory:<id>` or `help:<topic>`. Pass several of the same kind under one `--type`. Omit it to list every dataset, datasource or help topic. |
 | <span style="white-space: nowrap">`--type <value>`</span> | **Required.** The kind of item to show. One of `datasource`, `dataset`, `field`, `metric`, `aggregation`, `memory`, `semantic_model`, `ontology`, `ontology_mapping`, `help`. |
-| <span style="white-space: nowrap">`--no-compact`</span> | Show everything instead of the short description. |
+| <span style="white-space: nowrap">`--no-compact`</span> | Show everything, memories about the item in full, instead of the short description. |
 | <span style="white-space: nowrap">`--format <value>`</span> | Output format. One of `markdown`, `json`. Default: `markdown`. |
 | <span style="white-space: nowrap">`--num-rows <int>`</span> | Sample rows to show, for a dataset. Default: `3`. |
 | <span style="white-space: nowrap">`--show-sql`</span> | Also show the generated SQL, for a dataset. |

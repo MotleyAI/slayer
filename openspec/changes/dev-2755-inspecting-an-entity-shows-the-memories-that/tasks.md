@@ -24,18 +24,18 @@
 
 ## 2. Implementation (pr-implement)
 
-- [ ] 2.1 Add the shared Learnings component in `slayer/inspect/` (explicit entities, lookup, self-exclusion,
+- [x] 2.1 Add the shared Learnings component in `slayer/inspect/` (explicit entities, lookup, self-exclusion,
   matched entities, linking sections over visible links, compact and full renders, one query serializer); verify the
   1.1–1.3 tests for datasets pass with the dataset render switched to it
-- [ ] 2.2 Call it from every `InspectService` kind (leaf, model-scoped metric, compact dataset with `sections`,
+- [x] 2.2 Call it from every `InspectService` kind (leaf, model-scoped metric, compact dataset with `sections`,
   datasource, memory, help in all spellings) and not from the views with no Learnings; verify 1.1, 1.2 and 1.4 pass
-- [ ] 2.3 Render a full memory inspect's query with the shared serializer; verify 1.3 passes
-- [ ] 2.4 Resolve model-scoped metrics in `resolve_entity` (bare and `<ds>.<name>`), read them in `live_entity`, count a
+- [x] 2.3 Render a full memory inspect's query with the shared serializer; verify 1.3 passes
+- [x] 2.4 Resolve model-scoped metrics in `resolve_entity` (bare and `<ds>.<name>`), read them in `live_entity`, count a
   hidden one as hidden in the access view, strip its memory tags when it is removed; verify 1.7 and the model-scoped
   rows of 1.1 pass
-- [ ] 2.5 Update the MCP `inspect` `compact` description and the CLI `--no-compact` help, regenerate the CLI reference
+- [x] 2.5 Update the MCP `inspect` `compact` description and the CLI `--no-compact` help, regenerate the CLI reference
   with `scripts/gen_cli_reference.py`; verify the MCP description-budget tests and the CLI reference check pass
-- [ ] 2.6 Update `docs/concepts/memories.md` (intro and the "Worth knowing" bullet) and the `compact` rows of
+- [x] 2.6 Update `docs/concepts/memories.md` (intro and the "Worth knowing" bullet) and the `compact` rows of
   `docs/reference/mcp.md`, `docs/reference/rest-api.md` and `docs/reference/python-client.md`; verify
   `tests/test_docs_guards.py` passes
-- [ ] 2.7 Run the local test scope, `ruff`, `basedpyright` and `la-arch-check`; verify all green
+- [x] 2.7 Run the local test scope, `ruff`, `basedpyright` and `la-arch-check`; verify all green

@@ -99,7 +99,6 @@ from slayer.inspect.dataset_render import (  # noqa: F401 — re-exported for ba
     _resolve_inspect_sections,
     _source_type_for,
     _strip_dataset_prefix,
-    _truncate_description,
     render_dataset_inspection,
 )
 from slayer.inspect.collection_render import (
@@ -1101,8 +1100,9 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         compact: Annotated[bool, Field(
             description=(
                 "Default true: the description only for field / metric / aggregation / datasource / "
-                "memory (a help topic is always whole), a schema skeleton without "
-                "database calls for a dataset. False: the full render."
+                "memory (a help topic is always whole), a schema skeleton that runs no query against the "
+                "datasource for a dataset, plus a one-line preview of each memory about it. False: the "
+                "full render, those memories in full."
             ),
         )] = True,
         format: Annotated[str, Field(description='"markdown" (default) or "json".')] = "markdown",

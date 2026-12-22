@@ -29,10 +29,10 @@ from slayer.storage.base import StorageBackend
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
 from slayer.inspect.dataset_render import (
     _markdown_table,
-    _truncate_description,
     dataset_skeleton_fields,
     saved_queries_index,
 )
+from slayer.inspect.truncation import truncate_description
 
 class ModelSummary(BaseModel):
     """A semantic model of a datasource as ``datasets_summary`` lists it."""
@@ -263,7 +263,7 @@ def _model_metrics_markdown(metrics: list[ModelScopedMetric], *, compact: bool, 
 
 def _desc_fn(descriptions_max_chars: int | None):
     def _desc(text: str | None) -> str | None:
-        return _truncate_description(text, descriptions_max_chars)
+        return truncate_description(text, descriptions_max_chars)
     return _desc
 
 
@@ -544,7 +544,7 @@ def datasource_skeleton_fields(
     saved = saved_queries_index(datasets, max_chars=descriptions_max_chars)
     return {
         "name": name,
-        "description": _truncate_description(description, descriptions_max_chars),
+        "description": truncate_description(description, descriptions_max_chars),
         "datasets": [
             dataset_skeleton_fields(
                 dataset=m, max_chars=descriptions_max_chars, saved_queries=saved.get(m.name),

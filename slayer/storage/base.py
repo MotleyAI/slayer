@@ -68,7 +68,7 @@ from slayer.engine.field_dependency import (
     check_model_metric_filters, check_source_measures, validate_derived_fields, warn_broken_dependents,
 )
 from slayer.core.relationship_walker import edges_between
-from slayer.core.names import check_name, folded_collisions, match_name
+from slayer.core.names import check_name, entity_reference, folded_collisions, match_name
 from slayer.core.legacy_spellings import LegacySpan, emit_deprecations
 from slayer.core.field_expression import stored_definition_text
 from slayer.core.models import (
@@ -777,6 +777,15 @@ def default_storage_path() -> str:
 
 
 _PATH_COMPONENT_DISALLOWED = ("/", "\\", "\x00", ".")
+
+
+def _live_member(dataset: SlayerDataset, *, name: str) -> tuple[str, str | None] | None:
+    """The kind and description of ``dataset``'s field, metric or aggregation ``name``."""
+    for kind, member in (("field", dataset.get_field(name)), ("metric", dataset.get_metric(name)),
+                         ("aggregation", dataset.get_aggregation(name))):
+        if member is not None:
+            return kind, member.description
+    return None
 
 
 def _entity_matches_cascade(
@@ -2148,8 +2157,14 @@ class StorageBackend(ABC):
     async def save_semantic_model_text(self, *, data_source: str, name: str, text: str,
                                        warnings_out: list[SlayerWarning] | None = None) -> None:
         """Store ``text`` verbatim as document ``name`` of ``data_source`` after the Ossie validity and namespace checks;
-        replaces a stored document of that name. Its datasets' ontology mismatches go to ``warnings_out``."""
+        replaces a stored document of that name. Its datasets' ontology mismatches go to ``warnings_out``; the
+        model-scoped metrics it drops leave every memory's tags."""
+        before = await self._document_metric_names(data_source=data_source, name=name)
         datasets = await self._store_semantic_model_text(data_source=data_source, name=name, text=text)
+        after = {n.casefold() for n in await self._document_metric_names(data_source=data_source, name=name)}
+        for metric in before:
+            if metric.casefold() not in after:
+                await self.strip_dangling_entities_from_memories(canonical_id=entity_reference(data_source, metric))
         report_save_warnings(warnings_out, await self.ontology_mismatches(data_source=data_source, datasets=datasets))
 
     async def _store_semantic_model_text(self, *, data_source: str, name: str, text: str) -> list[str]:
@@ -2664,7 +2679,13 @@ class StorageBackend(ABC):
             await self.delete_embeddings_for_canonical(canonical_id_prefix=f"{data_source}.{entity}")
         for member in members:
             await self.strip_dangling_entities_from_memories(canonical_id=f"{data_source}.{member}")
+        for metric in metrics:
+            await self.strip_dangling_entities_from_memories(canonical_id=entity_reference(data_source, metric))
         return True
+
+    async def _document_metric_names(self, *, data_source: str, name: str) -> list[str]:
+        """The model-scoped metrics document ``name`` of ``data_source`` declares."""
+        return [m.name for m in await self.list_model_scoped_metrics(data_source) if m.semantic_model == name]
 
     async def store_upgraded_model(self, name: str, *, data_source: str, read: dict[str, Any],
                                    upgraded: dict[str, Any]) -> bool:
@@ -4135,8 +4156,9 @@ class StorageBackend(ABC):
         return [m for m in rows if wanted & set(m.entities) or live & set(m.link_entities)], failed
 
     async def live_entity(self, canonical: str) -> tuple[str, str | None] | None:
-        """The kind and description of the ``<ds>[.<dataset>[.<leaf>]]`` or ``memory:<id>`` entity ``canonical``
-        names in this store; ``None`` when it names none. Looked up, never resolved."""
+        """The kind and description of the ``<ds>[.<dataset>[.<leaf>]]``, ``<ds>.<model-scoped metric>`` or
+        ``memory:<id>`` entity ``canonical`` names in this store; ``None`` when it names none. Looked up, never
+        resolved."""
         if canonical.startswith(_MEMORY_PREFIX):
             row = await self._get_memory_row(canonical[len(_MEMORY_PREFIX):])
             return None if row is None else ("memory", row.description)
@@ -4149,14 +4171,12 @@ class StorageBackend(ABC):
             return "datasource", config.description if config is not None else None
         dataset = await self.get_dataset_or_builtin(rest[0], data_source=ds)
         if dataset is None:
-            return None
-        if len(rest) == 1:
-            return "dataset", dataset.description
-        for kind, member in (("field", dataset.get_field(rest[1])), ("metric", dataset.get_metric(rest[1])),
-                             ("aggregation", dataset.get_aggregation(rest[1]))):
-            if member is not None:
-                return kind, member.description
-        return None
+            return await self._live_model_scoped_metric(ds, name=rest[0]) if len(rest) == 1 else None
+        return ("dataset", dataset.description) if len(rest) == 1 else _live_member(dataset, name=rest[1])
+
+    async def _live_model_scoped_metric(self, data_source: str, *, name: str) -> tuple[str, str | None] | None:
+        found = next((m for m in await self.list_model_scoped_metrics(data_source) if m.name == name), None)
+        return None if found is None else ("metric", found.description)
 
     async def list_memories(
         self, *, entities: list[str] | None = None, failures: DocumentLoadFailures | None = None,

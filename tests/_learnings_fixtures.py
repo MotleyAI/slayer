@@ -101,7 +101,8 @@ def listed(rendered: str, *, fmt: str) -> dict[str, list[str]]:
         out.setdefault(m.group("id"), re.findall(r"`([^`]+)`", m.group("matched")))
     if block:
         header = re.match(r"## Learnings \((\d+)\)\n", block)
-        assert header is not None and int(header.group(1)) == len(out) > 0, block
+        assert header is not None, block
+        assert int(header.group(1)) == len(out) > 0, block
     return out
 
 

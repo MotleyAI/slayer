@@ -20,7 +20,7 @@ from slayer.api.server import create_app
 from slayer.client.slayer_client import SlayerClient
 from slayer.core.query import QueryMetric, SlayerQuery
 from slayer.help import builtin_catalog
-from slayer.inspect.dataset_render import _truncate_description
+from slayer.inspect.truncation import truncate_description
 from slayer.inspect.service import InspectService
 from slayer.search.service import SearchService
 from slayer.storage.access_filtered import AccessFilteredStorage
@@ -168,11 +168,12 @@ class TestWhichMemories:
                  *((None, kind, compact) for kind in ("dataset", "datasource") for compact in (True, False))]
         for reference, entity_type, compact in views:
             out = await inspect(storage, reference, entity_type, format=fmt, compact=compact)
-            assert "VIEWMARK" not in out and "memory:v" not in out, (reference, entity_type, compact)
+            assert "VIEWMARK" not in out, (reference, entity_type, compact)
+            assert "memory:v" not in out, (reference, entity_type, compact)
             assert "learnings" not in out.lower(), (reference, entity_type, compact)
         full = await inspect(storage, "shop", "datasource", format=fmt, compact=False)
         assert listed(full, fmt=fmt) == {"v": ["shop"]}
-        assert full.count("memory:v") == 1
+        assert full.count("memory:v" if fmt == "markdown" else '"id": "v"') == 1
         assert full.lower().count("learnings") == 1
 
     @pytest.mark.parametrize("fmt", FORMATS)
@@ -182,7 +183,8 @@ class TestWhichMemories:
         for reference, entity_type in ((FLIGHTS, "ontology"), (FLIGHTS_MAPPING, "ontology_mapping")):
             for compact in (True, False):
                 out = await inspect(store, reference, entity_type, format=fmt, compact=compact)
-                assert "FLIGHTMARK" not in out and "learnings" not in out.lower(), (reference, compact)
+                assert "FLIGHTMARK" not in out, (reference, compact)
+                assert "learnings" not in out.lower(), (reference, compact)
 
     @pytest.mark.parametrize("fmt", FORMATS)
     async def test_the_access_view_decides(self, storage: YAMLStorage, fmt: str) -> None:
@@ -241,12 +243,12 @@ class TestRendering:
         compact = json.loads(await inspect(storage, AMOUNT, "field", format="json", descriptions_max_chars=5))
         full = json.loads(await inspect(storage, AMOUNT, "field", format="json", compact=False,
                                         descriptions_max_chars=5))
-        assert compact["learnings"][0]["description"] == _truncate_description(text="In cents", max_chars=5)
-        assert full["learnings"][0]["learning"] == _truncate_description(text=SEVEN_TEXT, max_chars=5)
+        assert compact["learnings"][0]["description"] == truncate_description(text="In cents", max_chars=5)
+        assert full["learnings"][0]["learning"] == truncate_description(text=SEVEN_TEXT, max_chars=5)
         compact_md = learnings_block(await inspect(storage, AMOUNT, "field", descriptions_max_chars=5))
         full_md = learnings_block(await inspect(storage, AMOUNT, "field", compact=False, descriptions_max_chars=5))
-        assert f": {_truncate_description(text='In cents', max_chars=5)}" in compact_md
-        assert f": {_truncate_description(text=SEVEN_TEXT, max_chars=5)}" in full_md
+        assert f": {truncate_description(text='In cents', max_chars=5)}" in compact_md
+        assert f": {truncate_description(text=SEVEN_TEXT, max_chars=5)}" in full_md
         assert "Divide by 100." not in full_md
 
     @pytest.mark.parametrize("fmt", FORMATS)
