@@ -84,7 +84,7 @@ because no standard syntax works everywhere:
 | MySQL | **no** | **no** | yes | **no** | No native `MEDIAN`/`PERCENTILE_CONT`/`CORR`/`COVAR_*` and no Python-UDF mechanism — SLayer raises `NotImplementedError` for those. `STDDEV_SAMP`/`STDDEV_POP`/`VAR_SAMP`/`VAR_POP` are native on MySQL. Use MariaDB or compute the unsupported aggregations client-side. |
 | SQL Server (T-SQL) | **no** | **no** | yes | yes (decomposed) | `MEDIAN` doesn't exist and T-SQL's `PERCENTILE_CONT` is window-only (no `WITHIN GROUP` aggregate form) — SLayer raises `NotImplementedError`. Native `STDEV`/`STDEVP`/`VAR`/`VARP` (slayer renames the canonical `STDDEV_*`/`VAR_*` names at emit time). `CORR`/`COVAR_*` use the same variance-decomposition formula as MySQL (`cov(x,y) = (var(x+y) − var(x) − var(y)) / 2`, `corr = cov / (stddev(x) · stddev(y))`). |
 | Trino | yes (approximate) | yes (approximate) | yes | yes | sqlglot emits `APPROX_PERCENTILE(x, p)` — see "Trino caveats" below. Native `STDDEV_*`/`VAR_*`/`CORR`/`COVAR_*`. |
-| BigQuery | **no** | **no** | yes | yes | BigQuery has no `MEDIAN` aggregate, and its `PERCENTILE_CONT` is analytic-only (no `WITHIN GROUP` syntax) — the base class emit `PERCENTILE_CONT(p) WITHIN GROUP (ORDER BY x)` fails at runtime. If you need percentile on BigQuery, define a custom `Aggregation` using `APPROX_QUANTILES(x, 100)[OFFSET(N)]`. Native `STDDEV_SAMP`/`STDDEV_POP`/`VAR_SAMP`/`VAR_POP`/`CORR`/`COVAR_SAMP`/`COVAR_POP` (sqlglot may emit `VARIANCE` for `var_samp`). |
+| BigQuery | yes | yes | yes | yes | Exact: SLayer sorts the group's values with `ARRAY_AGG` and interpolates as `PERCENTILE_CONT` does — see "BigQuery caveats" below. Native `STDDEV_SAMP`/`STDDEV_POP`/`VAR_SAMP`/`VAR_POP`/`CORR`/`COVAR_SAMP`/`COVAR_POP` (sqlglot may emit `VARIANCE` for `var_samp`). |
 
 ### `count_distinct_approx` by dialect
 
@@ -285,11 +285,11 @@ plus `$GCP_PROJECT_ID` for billing). The `bigquery://` driver requires the
   (`` `project`.`dataset`.`table` ``) — a single backticked dotted path of
   word-only segments (`` `my_dataset.my_table` ``) would false-positive
   mangle.
-- **No `MEDIAN` aggregate; `PERCENTILE_CONT` is analytic-only.** Both
-  raise at SQL generation time (sqlglot doesn't transpile the base class's
-  `PERCENTILE_CONT(p) WITHIN GROUP (ORDER BY x)` to BigQuery's analytic
-  form). Use a custom `Aggregation` with `APPROX_QUANTILES(x, 100)[OFFSET(N)]`
-  when you need it.
+- **`median` and `percentile` are exact, from the group's sorted values.**
+  BigQuery has no `PERCENTILE_CONT` aggregate, so SLayer sorts each group's
+  non-NULL values with `ARRAY_AGG` and interpolates as `PERCENTILE_CONT` does.
+  One group's values must fit a single worker: 50M rows in one group ran,
+  200M exceeded BigQuery's resources.
 - **A NULL list is an empty list.** BigQuery stores a `NULL` `REPEATED` value as `[]`, so `length` returns 0 and `IS NULL` is false where other databases see `NULL`.
 - **No native EXPLAIN.** BigQuery has no SQL-level `EXPLAIN`. The
   `BigqueryDialect.explain_prefix` is `None`, so `engine.execute(...,

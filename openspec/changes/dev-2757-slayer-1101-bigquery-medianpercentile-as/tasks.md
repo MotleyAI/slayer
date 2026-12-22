@@ -46,20 +46,20 @@
 
 ## 3. Implementation (pr-implement)
 
-- [ ] 3.1 `slayer/sql/dialects/bigquery.py`: override `build_percentile(p, col_expr)` with the design's inline AST,
+- [x] 3.1 `slayer/sql/dialects/bigquery.py`: override `build_percentile(p, col_expr)` with the design's inline AST,
   built with sqlglot nodes: `exp.ArrayAgg` with IGNORE NULLS and ORDER BY, `exp.Bracket` with `safe` + offset 0
   (renders `[SAFE_OFFSET(…)]`), `exp.If`. No text parsing. `build_median` stays inherited. Verify 2.1–2.4 pass and
   `tests/test_law_ast_dialect_hooks.py` passes.
-- [ ] 3.2 Re-bless the five goldens (design decision 8). Per module: add each key to that module's `ALLOWED_DELTAS`
+- [x] 3.2 Re-bless the five goldens (design decision 8). Per module: add each key to that module's `ALLOWED_DELTAS`
   with the reason "BigQuery percentile is the inline exact ARRAY_AGG form (DEV-2757); the old WITHIN GROUP form was
   invalid on BigQuery". Run `SLAYER_UPDATE_GOLDEN=1 poetry run pytest <module>`, then empty `ALLOWED_DELTAS` again. A
   bare `SLAYER_UPDATE_GOLDEN=1` re-blesses nothing without the manifest entries. Verify that the golden modules pass
   without the env var and that only the five BigQuery keys changed (`git diff tests/golden/`).
-- [ ] 3.3 Live run: the whole `tests/integration/test_integration_bigquery.py` passes against `motley-test`.
+- [x] 3.3 Live run: the whole `tests/integration/test_integration_bigquery.py` passes against `motley-test`.
 
 ## 4. Docs
 
-- [ ] 4.1 `docs/database-support.md`: rewrite the WIP edits to the inline form. The BigQuery row of the
+- [x] 4.1 `docs/database-support.md`: rewrite the WIP edits to the inline form. The BigQuery row of the
   statistical-aggregation table reads yes / yes: exact, from the group's values sorted with `ARRAY_AGG`, interpolated
   as `PERCENTILE_CONT`. The BigQuery caveat bullet says the same and states the bound: one group's values must fit a
   single worker (50M rows ran; 200M exceeded resources). Verify that no "analytic" / "PARTITION BY" / "APPROX_QUANTILES
@@ -67,7 +67,7 @@
 
 ## 5. Gates
 
-- [ ] 5.1 Local test scope (`la-affected-tests --base origin/1.x` plus the goldens), `poetry run ruff check slayer/
+- [x] 5.1 Local test scope (`la-affected-tests --base origin/1.x` plus the goldens), `poetry run ruff check slayer/
   tests/`, `poetry run basedpyright` (no new errors vs the baseline), `poetry run la-arch-check`, and `openspec validate
   dev-2757-slayer-1101-bigquery-medianpercentile-as --strict`. All green.
 - [ ] 5.2 The PR targets `1.x`, not `main`. After it merges, the 1.10.1 bump and release are a separate bump PR (design

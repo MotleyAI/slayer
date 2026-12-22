@@ -165,6 +165,26 @@ class BigqueryDialect(DottedAliasManglingMixin, SqlDialect):
         ordered = self.distinct_sorted(value)
         return exp.Coalesce(this=exp.IgnoreNulls(this=exp.ArrayAgg(this=ordered)), expressions=[self.empty_list()])
 
+    def build_percentile(self, p: Expression, col_expr: Expression) -> Expression:
+        """Exact ``PERCENTILE_CONT``: interpolate the group's sorted non-NULL values at ``p·(COUNT − 1)``."""
+        def at(position: Expression) -> Expression:
+            values = exp.IgnoreNulls(this=exp.ArrayAgg(this=exp.Order(
+                this=col_expr.copy(), expressions=[exp.Ordered(this=col_expr.copy(), nulls_first=True)],
+            )))
+            index = exp.Cast(this=position, to=exp.DataType.build("BIGINT"))
+            return exp.Bracket(this=values, expressions=[index], offset=0, safe=True)
+
+        count = exp.Count(this=col_expr.copy())
+        h = exp.Mul(this=p.copy(), expression=exp.Paren(this=exp.Sub(this=count, expression=exp.Literal.number(1))))
+        f = exp.Paren(this=exp.Sub(this=h.copy(), expression=exp.Floor(this=h.copy())))
+        lo, hi = at(exp.Floor(this=h.copy())), at(exp.Ceil(this=h.copy()))
+        lerp = exp.Add(
+            this=exp.Mul(this=lo.copy(), expression=exp.Paren(this=exp.Sub(
+                this=exp.Literal.number(1), expression=f.copy()))),
+            expression=exp.Mul(this=hi, expression=f.copy()),
+        )
+        return exp.If(this=exp.EQ(this=f, expression=exp.Literal.number(0)), true=lo, false=lerp)
+
     def columns_query(self, location: TableLocation) -> exp.Select:
         """Dataset-scoped INFORMATION_SCHEMA: a dataset-scoped account cannot read the project-level view."""
         dataset, table = location.schema_name, location.name
