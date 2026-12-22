@@ -298,12 +298,14 @@ slayer mcp --ingest-on-startup
 Setting `SLAYER_INGEST_ON_STARTUP` to `1`, `true` or `yes` does the same.
 
 Use it when you want a dataset for every table and new tables picked up at each start. Examples are a development
-database, or a container that starts with empty storage.
+database, or a container whose storage holds the datasource but no datasets yet. A datasource must already be in
+storage: with none, startup ingestion does nothing.
 
 !!! warning "It adds back what you left out"
 
     Every start creates a dataset for each table that has none. That includes datasets you deleted and tables you
-    skipped with `--include` or `--exclude`. To leave a table out, keep its dataset and set `hidden: true`.
+    skipped with `--include` or `--exclude`. To keep a table out of listings and
+    search, keep its dataset and set `hidden: true`. Your agent can still query it by name.
 
 - `slayer serve` ingests first, then starts to answer requests.
 - `slayer mcp` ingests in the background. Tool calls wait until it is done.
