@@ -3,18 +3,21 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import tempfile
-from typing import cast
+from typing import Any, Optional, cast
 from unittest.mock import patch
 
+import duckdb
 import pytest
 import sqlglot
 from sqlglot import exp
+from sqlglot.expressions.core import Expr, Expression
 
 from slayer.core.enums import DataType, TimeGranularity
-from slayer.core.errors import ExplainUnsupportedError
-from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
+from slayer.core.errors import ExplainUnsupportedError, WindowFunctionError
+from slayer.core.models import Aggregation, DatasetField, DatasourceConfig, SlayerDataset
 from slayer.core.query import OrderItem, QueryDimension, QueryMetric, SlayerQuery, TimeDimension
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.database.engine_factory import client_cache_key
@@ -26,9 +29,11 @@ from slayer.sql.dialects import (
     get_dialect,
 )
 from slayer.database.client import DelegatingSqlClient, ExecutionResult, ResultColumnType, SlayerSQLClient
+from slayer.sql.template_type import template_result_type
 from slayer.storage.yaml_storage import YAMLStorage
 
 from tests import _emitted_reparse_law as emitted_reparse_law
+from tests._dev1915_fixtures import gen as dev1915_gen, month_td as dev1915_month_td, q as dev1915_q
 from tests._dev1965_fixtures import cumsum_chain, gen, outer_order, parse
 from tests._engine_helpers import _engine_generate
 from tests._name_encoding import encoded_sql
@@ -261,6 +266,254 @@ async def test_bigquery_outer_wrap_uses_backticks_for_aliases() -> None:
     assert not [p for p in projected if '"' in p], projected
 
 
+# Ordered-set aggregates: BigQuery has no WITHIN GROUP aggregate; each node is lowered in place to a sorted
+# ARRAY_AGG read over the query's own GROUP BY. Spec: aggregations/distinct-and-percentiles.
+
+
+def _tickets_dataset() -> SlayerDataset:
+    return SlayerDataset(
+        name="tickets", source="ds.tickets", data_source="test", primary_key=["id"],
+        fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER),
+            DatasetField(name="team", datatype=DataType.STRING),
+            DatasetField(name="rate", datatype=DataType.FLOAT),
+            DatasetField(name="hours", datatype=DataType.FLOAT),
+            DatasetField(name="flag", datatype=DataType.BOOLEAN),
+        ],
+        aggregations=[
+            Aggregation(name="q25", expression="PERCENTILE_CONT(0.25) WITHIN GROUP (ORDER BY {value})"),
+            Aggregation(name="q25d", expression="PERCENTILE_CONT(0.25) WITHIN GROUP (ORDER BY {value} DESC)"),
+            Aggregation(name="d25", expression="PERCENTILE_DISC(0.25) WITHIN GROUP (ORDER BY {value})"),
+            Aggregation(name="d25d", expression="PERCENTILE_DISC(0.25) WITHIN GROUP (ORDER BY {value} DESC)"),
+            Aggregation(name="d0d", expression="PERCENTILE_DISC(0) WITHIN GROUP (ORDER BY {value} DESC)"),
+            Aggregation(name="dwin", expression="PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY {value}) OVER ()"),
+        ],
+    )
+
+
+async def _tickets_sql(metrics: list[str], *, dimensions: Optional[list[str]] = None, **extra: object) -> str:
+    query = SlayerQuery.model_validate({
+        "population": "tickets", "metrics": [{"metric": m} for m in metrics], "dimensions": dimensions or [], **extra,
+    })
+    return await _engine_generate(query=query, dataset=_tickets_dataset(), dialect="bigquery")
+
+
+def _sorted_arrays(sql: str) -> list[str]:
+    """Every ``ARRAY_AGG(… IGNORE NULLS …)`` in ``sql``, rendered for BigQuery."""
+    tree = sqlglot.parse_one(sql, dialect="bigquery")
+    return [n.sql(dialect="bigquery") for n in tree.find_all(exp.IgnoreNulls) if isinstance(n.this, exp.ArrayAgg)]
+
+
+def _assert_inline(sql: str, *arrays: str) -> Expr:
+    """``sql`` parses as BigQuery, holds no ordered-set or window form, and reads each sorted ``arrays``."""
+    tree = sqlglot.parse_one(sql, dialect="bigquery")
+    assert tree.find(exp.WithinGroup) is None, sql
+    assert tree.find(exp.Window) is None, sql
+    assert "SAFE_OFFSET(" in sql, sql
+    for array in arrays:
+        assert array in _sorted_arrays(sql), sql
+    return tree
+
+
+_HOURS = "ARRAY_AGG(tickets.hours IGNORE NULLS ORDER BY tickets.hours)"
+_HOURS_DESC = "ARRAY_AGG(tickets.hours IGNORE NULLS ORDER BY tickets.hours DESC)"
+_SHAPES = pytest.mark.parametrize(
+    "dimensions", [[], ["tickets.team"], ["tickets.rate"]], ids=["scalar", "grouped", "float_key"])
+
+
+@_SHAPES
+async def test_median_and_percentile_emit_inline_array_agg(dimensions: list[str]) -> None:
+    sql = await _tickets_sql(
+        ["median(tickets.hours)", "percentile(tickets.hours, p=0.9)", "sum(tickets.hours)"], dimensions=dimensions,
+        order=[{"field": "median(tickets.hours)", "direction": "desc"}])
+    _assert_inline(sql, _HOURS)
+
+
+@_SHAPES
+async def test_percentile_disc_emits_an_inline_array_pick(dimensions: list[str]) -> None:
+    tree = _assert_inline(await _tickets_sql(["percentile_disc(tickets.hours, p=0.5)"], dimensions=dimensions), _HOURS)
+    assert tree.find(exp.Greatest) is not None, tree.sql(dialect="bigquery")
+
+
+async def test_boolean_median_and_percentile_sort_numeric_values() -> None:
+    sql = await _tickets_sql(["median(tickets.flag)", "percentile(tickets.flag, p=0.5)"])
+    numeric = "CAST(tickets.flag AS INT64)"
+    _assert_inline(sql, f"ARRAY_AGG({numeric} IGNORE NULLS ORDER BY {numeric})")
+    assert len(_sorted_arrays(sql)) >= 2, sql
+    assert all(numeric in a for a in _sorted_arrays(sql)), sql
+
+
+@pytest.mark.parametrize(
+    ("kw", "array"),
+    [
+        ({"time_dimensions": dev1915_month_td(),
+          "metrics": [QueryMetric(metric="median(orders.amount, window='90d')", alias="w")]},
+         "ARRAY_AGG(_src._w_value IGNORE NULLS ORDER BY _src._w_value)"),
+        ({"dimensions": ["customers.tier"], "metrics": [QueryMetric(metric="median(customers.spend)", alias="w")]},
+         "ARRAY_AGG(customers.spend IGNORE NULLS ORDER BY customers.spend)"),
+    ],
+    ids=["trailing_window", "cross_model"],
+)
+async def test_producer_medians_render_inline_on_bigquery(kw: dict, array: str) -> None:
+    sql = await dev1915_gen(dev1915_q(**kw), dialect="bigquery")
+    tree = _assert_inline(sql, array)
+    casts = [c for c in tree.find_all(exp.Cast) if c.to.is_type(exp.DataType.Type.DOUBLE) and c.find(exp.ArrayAgg)]
+    assert casts, sql
+
+
+@pytest.mark.parametrize(("metric", "array"), [
+    ("q25(tickets.hours)", _HOURS), ("q25d(tickets.hours)", _HOURS_DESC),
+    ("d25(tickets.hours)", _HOURS), ("d25d(tickets.hours)", _HOURS_DESC), ("d0d(tickets.hours)", _HOURS_DESC),
+])
+@pytest.mark.parametrize("dimensions", [[], ["tickets.rate"]], ids=["scalar", "float_key"])
+async def test_author_ordered_set_formulas_are_lowered(metric: str, array: str, dimensions: list[str]) -> None:
+    _assert_inline(await _tickets_sql([metric], dimensions=dimensions), array)
+
+
+async def test_an_author_ordered_set_formula_under_over_is_refused() -> None:
+    with pytest.raises(WindowFunctionError) as refused:
+        await _tickets_sql(["dwin(tickets.hours)"])
+    assert "PERCENTILE_DISC" in str(refused.value).upper(), refused.value
+    assert "BigQuery" in str(refused.value), refused.value
+
+
+async def test_a_filter_mask_sits_inside_count_and_array_agg() -> None:
+    sql = await _tickets_sql([
+        "median(tickets.hours) FILTER (WHERE tickets.team = 'a')",
+        "percentile_disc(tickets.hours, p=0.5) FILTER (WHERE tickets.team = 'a')",
+    ], dimensions=["tickets.team"])
+    tree = _assert_inline(sql)
+    reads = [*tree.find_all(exp.Count), *tree.find_all(exp.ArrayAgg)]
+    assert any(isinstance(n, exp.Count) for n in reads) and any(isinstance(n, exp.ArrayAgg) for n in reads), sql
+    assert all("tickets.team = 'a'" in n.sql(dialect="bigquery") for n in reads), sql
+
+
+async def test_a_filter_on_a_median_metric_reads_the_inline_aggregate() -> None:
+    sql = await _tickets_sql(["median(tickets.hours)"], dimensions=["tickets.team"],
+                             filters=["median(tickets.hours) > 2"])
+    tree = _assert_inline(sql, _HOURS)
+    assert any(gt.expression.sql() == "2" for gt in tree.find_all(exp.GT)), sql
+
+
+_ORDERED_SET_TYPINGS = [
+    *(("PERCENTILE_CONT", t) for t in (DataType.INTEGER, DataType.DECIMAL, DataType.BOOLEAN)),
+    *(("PERCENTILE_DISC", t) for t in (DataType.INTEGER, DataType.DECIMAL, DataType.BOOLEAN, DataType.STRING,
+                                       DataType.DATE)),
+]
+
+
+@pytest.mark.parametrize(("function", "value"), _ORDERED_SET_TYPINGS, ids=lambda v: getattr(v, "value", v))
+@pytest.mark.parametrize("descending", [False, True], ids=["asc", "desc"])
+def test_an_author_ordered_set_formula_is_typed_as_on_postgres(function: str, value: DataType, descending: bool) -> None:
+    template = f"{function}(0.25) WITHIN GROUP (ORDER BY {{value}}{' DESC' if descending else ''})"
+    on_postgres = template_result_type(template=template, bindings={"value": value}, dialect="postgres")
+    assert on_postgres is (DataType.FLOAT if function == "PERCENTILE_CONT" else value)
+    assert template_result_type(template=template, bindings={"value": value}, dialect="bigquery") is on_postgres
+
+
+# Value oracle: the builder's node lowered by ``rewrite_statement``, transpiled to DuckDB, equals DuckDB's quantiles.
+
+_ORACLE_ROWS = [
+    ("a", 1.0), ("a", 4.0), ("a", 2.0), ("a", None), ("a", 7.5),
+    ("b", None), ("b", None),
+    ("c", 3.0),
+    ("d", -2.5), ("d", 10.0), ("d", 0.0), ("d", 0.0),
+]
+_ORACLE_MASK = "t.g = 'a' AND t.v > 1"
+_ORACLE_SHAPES = pytest.mark.parametrize(("grouped", "where_false", "mask"), [
+    (False, False, None), (True, False, None), (False, True, None), (True, True, None), (True, False, _ORACLE_MASK),
+], ids=["scalar", "grouped", "scalar_no_rows", "grouped_no_rows", "filter_misses_groups"])
+
+
+def _ordered_set(kind: str, p: float, value: Expression, *, descending: bool) -> Expression:
+    dialect, fraction = BigqueryDialect(), exp.Literal.number(str(p))
+    if kind == "median":
+        node = dialect.build_median(value, input_type=DataType.FLOAT)
+    elif kind == "cont":
+        node = dialect.build_percentile(p=fraction, col_expr=value, input_type=DataType.FLOAT)
+    else:
+        node = dialect.build_percentile_disc(p=fraction, col_expr=value, input_type=DataType.FLOAT)
+    ordered = node.find(exp.Ordered)
+    assert ordered is not None, node.sql(dialect="bigquery")
+    ordered.set("desc", descending)
+    return node
+
+
+def _oracle(select: exp.Select, native: str) -> tuple[list[tuple[Any, ...]], list[tuple[Any, ...]]]:
+    """(lowered rows, native rows); the lowered statement is an inline array read, no window."""
+    lowered = BigqueryDialect().rewrite_statement(select)
+    assert lowered.find(exp.WithinGroup) is None, lowered.sql(dialect="bigquery")
+    assert lowered.find(exp.Window) is None, lowered.sql(dialect="bigquery")
+    assert lowered.find(exp.ArrayAgg) is not None, lowered.sql(dialect="bigquery")
+    con = duckdb.connect()
+    try:
+        con.execute("CREATE TABLE t (g VARCHAR, v DOUBLE)")
+        con.executemany("INSERT INTO t VALUES (?, ?)", _ORACLE_ROWS)
+        return con.execute(lowered.sql(dialect="duckdb")).fetchall(), con.execute(native).fetchall()
+    finally:
+        con.close()
+
+
+def _same(got: Optional[float], expected: Optional[float]) -> bool:
+    return got is None if expected is None else got is not None and math.isclose(got, expected, abs_tol=1e-9)
+
+
+def _assert_rows(got: list[tuple[Any, ...]], expected: list[tuple[Any, ...]]) -> None:
+    keyed_got, keyed_expected = ({r[:-1]: r[-1] for r in rows} for rows in (got, expected))
+    assert len(got) == len(expected) and keyed_got.keys() == keyed_expected.keys(), (got, expected)
+    assert all(_same(keyed_got[k], v) for k, v in keyed_expected.items()), (got, expected)
+
+
+def _shaped(
+    kind: str, p: float, *, descending: bool, grouped: bool, where_false: bool, mask: Optional[str],
+) -> tuple[exp.Select, str]:
+    """(the ordered-set statement, its native DuckDB form) over ``t`` in one oracle shape."""
+    value: Expression = exp.column("v", table="t")
+    if mask is not None:
+        value = exp.Case(ifs=[exp.If(this=sqlglot.parse_one(mask), true=value)])
+    keys = [exp.column("g", table="t")] if grouped else []
+    select = exp.select(*keys, exp.alias_(_ordered_set(kind, p, value, descending=descending), "r")).from_("t")
+    if where_false:
+        select = select.where(exp.false())
+    if grouped:
+        select = select.group_by(*keys)
+    # A descending pick is the ascending one over the negated values.
+    sign = "-" if descending else ""
+    function = "quantile_cont" if kind == "median" else f"quantile_{kind}"
+    native_filter = f" FILTER (WHERE {mask})" if mask else ""
+    native = (f"SELECT {'t.g, ' if grouped else ''}{sign}({function}({sign}t.v, {p}){native_filter}) FROM t"
+              f"{' WHERE FALSE' if where_false else ''}{' GROUP BY t.g' if grouped else ''}")
+    return select, native
+
+
+@pytest.mark.parametrize("p", [0, 0.25, 0.5, 0.9, 1], ids=["p0", "p025", "p05", "p09", "p1"])
+@pytest.mark.parametrize(("kind", "descending"), [("cont", False), ("cont", True), ("disc", False), ("disc", True)],
+                         ids=["cont", "cont_desc", "disc", "disc_desc"])
+@_ORACLE_SHAPES
+def test_inline_percentile_equals_duckdb_quantile(
+    kind: str, descending: bool, p: float, grouped: bool, where_false: bool, mask: Optional[str],
+) -> None:
+    _assert_rows(*_oracle(*_shaped(kind, p, descending=descending, grouped=grouped, where_false=where_false,
+                                   mask=mask)))
+
+
+@_ORACLE_SHAPES
+def test_inline_median_equals_duckdb_quantile(grouped: bool, where_false: bool, mask: Optional[str]) -> None:
+    _assert_rows(*_oracle(*_shaped("median", 0.5, descending=False, grouped=grouped, where_false=where_false,
+                                   mask=mask)))
+
+
+def test_a_filter_on_an_inline_median_keeps_exactly_its_groups() -> None:
+    value, key = exp.column("v", table="t"), exp.column("g", table="t")
+    median = _ordered_set("median", 0.5, value, descending=False)
+    select = (exp.select(key, exp.alias_(median, "r")).from_("t").group_by(key)
+              .having(exp.GT(this=median.copy(), expression=exp.Literal.number(2))))
+    got, expected = _oracle(select, "SELECT t.g, quantile_cont(t.v, 0.5) FROM t GROUP BY t.g "
+                                    "HAVING quantile_cont(t.v, 0.5) > 2")
+    assert {g for g, _ in expected} == {"a", "c"}
+    _assert_rows(got, expected)
+
+
 # Generic-hook dispatch — prove the generator/engine call the dialect hook,
 # not a hard-coded ``if dialect == "bigquery":`` branch. Codex HIGH #1.
 
@@ -419,6 +672,30 @@ class TestEngineDecodeIntegration:
             assert "orders.status" in resp.columns
         finally:
             tmp.cleanup()
+
+
+class _RecordingBigQueryClient(_FakeBigQueryClient):
+    def __init__(self, *, datasource: DatasourceConfig) -> None:
+        super().__init__(rows=[], datasource=datasource)
+        self.sent: list[str] = []
+
+    async def execute(self, sql: str) -> ExecutionResult:
+        self.sent.append(sql)
+        return await super().execute(sql)
+
+
+async def test_a_windowed_ordered_set_formula_is_refused_before_any_sql_is_sent(tmp_path) -> None:
+    storage = YAMLStorage(base_dir=str(tmp_path))
+    ds = DatasourceConfig(name="test", type="bigquery", database="proj.dataset")
+    await storage.save_datasource(ds)
+    await storage.save_dataset(_tickets_dataset())
+    engine = SlayerQueryEngine(storage=storage)
+    client = _RecordingBigQueryClient(datasource=ds)
+    engine._sql_clients[client_cache_key(ds)] = client
+    with pytest.raises(WindowFunctionError):
+        await engine.execute(SlayerQuery.model_validate(
+            {"population": "tickets", "metrics": [{"metric": "dwin(tickets.hours)"}]}))
+    assert client.sent == []
 
 
 # build_engine — inline service-account JSON
