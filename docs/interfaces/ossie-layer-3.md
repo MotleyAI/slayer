@@ -91,7 +91,8 @@ Strict mode is an option next to the query, never a key inside it. The default i
 |-----------|-----|
 | MCP | The `query` tool's `conformance` and `result_binding` arguments. |
 | REST | `POST /query?conformance=ossie&result_binding=sql`. See [REST API](../reference/rest-api.md). |
-| CLI | `slayer query '<json>' --conformance ossie --result-binding sql` |
+| CLI | `slayer query --json '<json>' --conformance ossie --result-binding sql` |
+| CLI, no store | `uvx --from motley-slayer slayer compile --model <document> --dialect <type> --json '<json>' --conformance ossie` prints the SQL. See [Compile offline](compile.md). |
 | Python | The `conformance` and `result_binding` arguments. See [Python client](../reference/python-client.md). |
 
 In REST, the request body is the query. The body may also hold the run options `variables`, `dry_run`, `explain`,

@@ -12,7 +12,7 @@ slayer <command> [options]
 | --- | --- |
 | [Connect data](#connect-data) | [`datasources`](#slayer-datasources) · [`ingest`](#slayer-ingest) · [`validate-datasets`](#slayer-validate-datasets) |
 | [Model data](#model-data) | [`datasets`](#slayer-datasets) · [`semantic-models`](#slayer-semantic-models) · [`ontologies`](#slayer-ontologies) · [`ontology-mappings`](#slayer-ontology-mappings) |
-| [Query and explore](#query-and-explore) | [`query`](#slayer-query) · [`inspect`](#slayer-inspect) · [`search`](#slayer-search) · [`recommend-population`](#slayer-recommend-population) · [`memory`](#slayer-memory) |
+| [Query and explore](#query-and-explore) | [`query`](#slayer-query) · [`compile`](#slayer-compile) · [`inspect`](#slayer-inspect) · [`search`](#slayer-search) · [`recommend-population`](#slayer-recommend-population) · [`memory`](#slayer-memory) |
 | [Run a server](#run-a-server) | [`serve`](#slayer-serve) · [`mcp`](#slayer-mcp) · [`pg-serve`](#slayer-pg-serve) · [`flight-serve`](#slayer-flight-serve) |
 | [Import and export](#import-and-export) | [`import-dbt`](#slayer-import-dbt) · [`import-cube`](#slayer-import-cube) · [`import-osi`](#slayer-import-osi) · [`export-osi`](#slayer-export-osi) · [`ossie-roundtrip`](#slayer-ossie-roundtrip) |
 | [Maintain](#maintain) | [`storage`](#slayer-storage) · [`usage-reporting`](#slayer-usage-reporting) · [`otel`](#slayer-otel) |
@@ -50,7 +50,7 @@ slayer search --question "how do transforms work" --kind help
 
 | Option | Description |
 | --- | --- |
-| `--storage <path>` | Storage path: directory for YAML storage, or .db/.sqlite file for SQLite storage (default: `$SLAYER_STORAGE`, else the platform data directory). Not accepted by `slayer ossie-roundtrip`, `slayer usage-reporting`, `slayer otel`. |
+| `--storage <path>` | Storage path: directory for YAML storage, or .db/.sqlite file for SQLite storage (default: `$SLAYER_STORAGE`, else the platform data directory). Not accepted by `slayer compile`, `slayer ossie-roundtrip`, `slayer usage-reporting`, `slayer otel`. |
 | `--debug` | Show the full traceback when the command fails. |
 | `--help`, `-h` | Show the command's help and exit. |
 | `--version` | Show the installed SLayer version and exit. |
@@ -394,7 +394,7 @@ slayer query @query.json --format json
 slayer query monthly_revenue --refine '{"dimensions": ["orders.status"]}'
 
 # Accept only a standard Ossie query, with Ossie's error codes
-slayer query '{"dimensions": ["customers.region"], "metrics": ["orders.total_revenue"]}' --conformance ossie
+slayer query --json '{"dimensions": ["customers.region"], "metrics": ["orders.total_revenue"]}' --conformance ossie
 
 # Run a SLayer SQL statement, with a value for its $1
 slayer query --sql 'SELECT status, COUNT(*) AS orders FROM jaffle_shop.orders WHERE status = $1 GROUP BY status' --parameters '["completed"]'
@@ -406,7 +406,8 @@ cat statement.sql | slayer query --sql -
 
 | Argument or option | Description |
 | --- | --- |
-| <span style="white-space: nowrap">`[<query-json>]`</span> | A query as JSON (e.g. '{"population": ...}'), @file.json to read one from a file, or the name of a saved query to run it. Omit it with `--sql`. |
+| <span style="white-space: nowrap">`[<query-json>]`</span> | A query as JSON (e.g. '{"population": ...}'), @file.json to read one from a file, or the name of a saved query to run it. Omit it with `--json` or `--sql`. |
+| <span style="white-space: nowrap">`--json <QUERY or @file or ->`</span> | A JSON query instead of the positional one: its text, @file, or - for standard input. |
 | <span style="white-space: nowrap">`--sql <STATEMENT or @file or ->`</span> | Run a SLayer SQL statement instead of a JSON query: the statement, @file, or - to read standard input. |
 | <span style="white-space: nowrap">`--parameters <JSON or @file>`</span> | With `--sql`: the values for the statement's $1, $2, … or ? placeholders, as a JSON array. To send a date, time, timestamp, timestamptz or decimal, give {"type": "date", "value": "2024-01-31"}. |
 | <span style="white-space: nowrap">`--data-source <value>`</span> | With `--sql`: the datasource whose tables the statement reads. |
@@ -417,6 +418,41 @@ cat statement.sql | slayer query --sql -
 | <span style="white-space: nowrap">`--result-binding <value>`</span> | With `--conformance` ossie and a JSON query: json (default) names each column by its full name, sql names it as SQL does, so two columns can share a name. One of `json`, `sql`. |
 | <span style="white-space: nowrap">`--refine <JSON or @file>`</span> | With a saved query's name only: clauses such as dimensions, metrics, filters, order or limit, added to its last stage. |
 | <span style="white-space: nowrap">`--variables <KEY=VALUE>`</span> | Set a runtime variable (repeatable). Overrides query.variables and `dataset.query_variables`. Example: `--variables` threshold=100 `--variables` region=US. |
+| <span style="white-space: nowrap">`--variables-json <value>`</span> | Set runtime variables from a JSON object string. Mutually exclusive with `--variables`. |
+
+### `slayer compile`
+
+Print a query's SQL for a Tier-1 database from Ossie models alone: no store, no connection, no driver. See [interfaces/compile.md](../interfaces/compile.md).
+
+```text
+slayer compile --model <FILE or -> [options]
+```
+
+```bash
+# A Layer 3 query, as Snowflake SQL
+slayer compile --model retail.ossie.yaml --dialect snowflake \
+    --json '{"dimensions": ["customers.region"], "metrics": ["orders.total_revenue"]}' --conformance ossie
+
+# A Layer 2 statement, as BigQuery SQL
+slayer compile --model scott.ossie.yaml --dialect bigquery \
+    --sql 'SELECT deptno, AGG(sum_sal) AS s FROM scott_model.emp GROUP BY deptno'
+
+# Straight from PyPI, nothing installed
+uvx --from motley-slayer slayer compile --model retail.ossie.yaml --dialect duckdb --json @query.json
+```
+
+| Option | Description |
+| --- | --- |
+| <span style="white-space: nowrap">`--model <FILE or ->`</span> | **Required.** An Ossie semantic-model document (YAML or JSON), or - for standard input, which may hold several YAML documents separated by `---` (repeatable). |
+| <span style="white-space: nowrap">`--dialect <TYPE>`</span> | The Tier-1 database to compile for, by its datasource type or an alias. One of `bigquery`, `clickhouse`, `duckdb`, `mariadb`, `motherduck`, `mssql`, `mysql`, `oracle`, `postgres`, `postgresql`, `presto`, `redshift`, `snowflake`, `spark`, `sqlite`, `sqlserver`, `trino`, `tsql`. |
+| <span style="white-space: nowrap">`--datasource <FILE>`</span> | A datasource document (YAML or JSON) of a Tier-1 type: its SQL settings apply. |
+| <span style="white-space: nowrap">`--json <QUERY or @file or ->`</span> | A JSON query (Ossie Layer 3 or native). |
+| <span style="white-space: nowrap">`--sql <STATEMENT or @file or ->`</span> | A SLayer SQL statement (Ossie Layer 2 or native). |
+| <span style="white-space: nowrap">`--connect`</span> | With `--datasource`: read its database as slayer query `--dry-run` does (needs its driver). |
+| <span style="white-space: nowrap">`--conformance <value>`</span> | slayer (default) or ossie: accept only Ossie queries, with Ossie's error codes. One of `slayer`, `ossie`. Default: `slayer`. |
+| <span style="white-space: nowrap">`--result-binding <value>`</span> | With `--json` under ossie: json (default) or sql (names may repeat). One of `json`, `sql`. |
+| <span style="white-space: nowrap">`--parameters <JSON or @file>`</span> | With `--sql`: a JSON array of the values of its positional placeholders. |
+| <span style="white-space: nowrap">`--variables <KEY=VALUE>`</span> | Set a runtime variable (repeatable). |
 | <span style="white-space: nowrap">`--variables-json <value>`</span> | Set runtime variables from a JSON object string. Mutually exclusive with `--variables`. |
 
 ### `slayer inspect`

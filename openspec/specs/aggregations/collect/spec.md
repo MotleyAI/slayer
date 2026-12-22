@@ -58,7 +58,7 @@ A `collect` result SHALL be usable wherever a list is accepted: as an operand of
 
 ### Requirement: collect runs on every database with native lists
 
-`collect` SHALL return the same lists on Postgres, DuckDB, BigQuery, Snowflake, ClickHouse, Trino, Presto and Spark, SHALL render on Databricks, and SHALL fail at plan time on SQLite, MySQL, MariaDB, SQL Server, Redshift and Oracle.
+`collect` SHALL return the same lists on Postgres, DuckDB, BigQuery, Snowflake, ClickHouse, Trino, Presto, Spark and Redshift, SHALL render on Databricks, and SHALL fail at plan time on SQLite, MySQL, MariaDB, SQL Server and Oracle. On Redshift a list too large for the database SHALL fail as `models/list-columns` "Redshift fails a list it cannot build" defines.
 
 #### Scenario: Mixed NULL inputs on every backend
 - **WHEN** the per-team `collect(city)` query runs on each native-list backend

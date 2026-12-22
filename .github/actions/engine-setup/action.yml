@@ -1,12 +1,12 @@
 name: Tier-1 engine setup
 description: >-
   The Poetry environment plus what one Tier-1 engine's integration and compliance-gate suites need: the testcontainers
-  extra, the SQL Server ODBC driver, or the Snowflake / BigQuery / MotherDuck credentials. Missing credentials fail the step; a
+  extra, the SQL Server ODBC driver, or the Snowflake / BigQuery / MotherDuck / Redshift credentials. Missing credentials fail the step; a
   caller that may run without them decides whether to call it.
 
 inputs:
   engine:
-    description: postgres, mysql, mariadb, clickhouse, tsql, trino, presto, snowflake, bigquery, motherduck, oracle or spark.
+    description: postgres, mysql, mariadb, clickhouse, tsql, trino, presto, snowflake, bigquery, motherduck, redshift, oracle or spark.
     required: true
   python-version:
     description: Python version to set up.
@@ -28,6 +28,15 @@ inputs:
     default: ""
   motherduck-token:
     description: The MotherDuck token (motherduck only).
+    default: ""
+  redshift-host:
+    description: The CI workgroup's endpoint host (redshift only).
+    default: ""
+  redshift-user:
+    description: The CI workgroup's user (redshift only).
+    default: ""
+  redshift-password:
+    description: The CI workgroup's password (redshift only).
     default: ""
 
 runs:
@@ -115,3 +124,21 @@ runs:
         if [[ -z "$SLAYER_MOTHERDUCK_TOKEN" ]]; then
           echo "::error::The MotherDuck token is unset" && exit 1
         fi
+
+    - name: Export the Redshift credentials
+      if: inputs.engine == 'redshift'
+      shell: bash
+      env:
+        REDSHIFT_HOST: ${{ inputs.redshift-host }}
+        REDSHIFT_USER: ${{ inputs.redshift-user }}
+        REDSHIFT_PASSWORD: ${{ inputs.redshift-password }}
+      run: |
+        if [[ -z "$REDSHIFT_HOST" || -z "$REDSHIFT_USER" || -z "$REDSHIFT_PASSWORD" ]]; then
+          echo "::error::Redshift credentials are unset" && exit 1
+        fi
+        echo "::add-mask::$REDSHIFT_PASSWORD"
+        {
+          echo "SLAYER_REDSHIFT_HOST=$REDSHIFT_HOST"
+          echo "SLAYER_REDSHIFT_USER=$REDSHIFT_USER"
+          echo "SLAYER_REDSHIFT_PASSWORD=$REDSHIFT_PASSWORD"
+        } >> "$GITHUB_ENV"

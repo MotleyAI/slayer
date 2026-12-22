@@ -62,6 +62,7 @@ from slayer.core.errors import (
 )
 from slayer.core.source_measures import MeasureRelation
 from slayer.engine.definitions import check_portable_fields
+from slayer.engine.joined import check_unnest_operands
 from slayer.engine.field_dependency import (
     check_dataset_filters, check_evaluated_metrics, check_field_agg, check_metric_filters, check_metric_fractions,
     check_model_metric_filters, check_source_measures, validate_derived_fields, warn_broken_dependents,
@@ -4369,8 +4370,10 @@ def _check_decomposed_indexes(decomposed: Decomposition) -> None:
 
 
 def _check_joined_populations(dataset: SlayerDataset, *, peers: Mapping[str, SlayerDataset]) -> None:
-    """Each joined population of ``dataset``'s source queries reads stored datasets or sibling stages, on fields."""
+    """Each joined population of ``dataset``'s source queries reads stored datasets or sibling stages, on fields, and
+    each ``unnest`` path reaches a dataset or a list field."""
     stages = {q.name for q in dataset.source_queries or [] if q.name}
     for query in dataset.source_queries or []:
         if isinstance(query, SlayerQuery) and isinstance(query.population, JoinedRelation):
             check_joined_population(query.population, datasets=peers, stages=stages)
+            check_unnest_operands(query.population, datasets=peers, stages=stages)

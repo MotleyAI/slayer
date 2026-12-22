@@ -69,6 +69,7 @@ DIALECT_RESERVED_KEYWORDS: dict[str, frozenset[str]] = {
         "summarize", "unpivot",
     }),
     "postgres": frozenset({"current_schema", "system_user"}),
+    "redshift": frozenset({"databases", "unload", "within"}),
     "clickhouse": frozenset({"top"}),
     "bigquery": frozenset({"current_datetime", "match_recognize"}),
     "trino": frozenset({"cube", "current_schema", "grouping", "json_table", "recursive", "rollup", "unnest"}),

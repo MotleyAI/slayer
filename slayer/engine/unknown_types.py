@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 
 from sqlglot import exp
 
@@ -26,6 +26,13 @@ _Key = tuple[str, str, str]
 
 def _probeable(field: DatasetField) -> bool:
     return field.datatype is None and field.definition_known and field.reads_own_source
+
+
+def untyped_reads(fields: Iterable[tuple[str, str]], *, datasets: Iterable[SlayerDataset]) -> list[str]:
+    """``dataset.field`` of each of ``fields`` (``(dataset, field)`` reads) that a probe would type, sorted."""
+    read = set(fields)
+    return sorted({f"{d.name}.{f.name}" for d in datasets for f in d.fields
+                   if _probeable(f) and (d.name, f.name) in read})
 
 
 class UnknownTypes:

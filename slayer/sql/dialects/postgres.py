@@ -204,6 +204,7 @@ class PostgresDialect(SqlDialect):
     varchar_cast_truncates: ClassVar[bool] = True
     array_cast_types: ClassVar[bool] = True
     ds_type_aliases: frozenset[str] = frozenset({"postgres", "postgresql"})
+    tier1: ClassVar[bool] = True
     vendor_cast_types: ClassVar[frozenset[DType]] = frozenset({exp.DataType.Type.MONEY})
     ilike_native: ClassVar[bool] = True
     set_all_native: ClassVar[bool] = True

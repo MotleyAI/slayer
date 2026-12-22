@@ -522,6 +522,17 @@ class WholeListWarning(SlayerWarning):
                 f"elements; count_distinct({self.list}.value) counts distinct elements")
 
 
+class UntypedFieldsWarning(SlayerWarning):
+    """An offline compile read ``fields`` (``dataset.field``), which declare no datatype, as fields of unknown type."""
+
+    kind: Literal["untyped_fields"] = "untyped_fields"
+    fields: List[str]
+
+    def human_message(self) -> str:
+        return (f"{', '.join(self.fields)} declare no datatype and compiled as unknown types; a connected run may "
+                f"type them and render different SQL")
+
+
 class DeprecatedInputWarning(SlayerWarning):
     """The input form ``old`` was converted to ``new``; ``old`` stops being accepted in SLayer ``removal``."""
 
@@ -812,6 +823,7 @@ AnySlayerWarning = Annotated[
         LibraryNameShadowWarning,
         BrokenDependentWarning,
         WholeListWarning,
+        UntypedFieldsWarning,
         DeprecatedInputWarning,
         DeprecatedSpellingWarning,
         IgnoredArgumentWarning,

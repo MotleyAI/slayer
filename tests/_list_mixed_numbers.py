@@ -26,6 +26,7 @@ _TYPES: dict[str, tuple[str, str, str]] = {
     "snowflake": ("NUMBER(38,0)", "ARRAY", "ARRAY"),
     "duckdb": ("INTEGER", "INTEGER[]", "DOUBLE[]"),
     "spark": ("INT", "ARRAY<INT>", "ARRAY<DOUBLE>"),
+    "redshift": ("INTEGER", "SUPER", "SUPER"),
     # No list type: JSON text.
     "oracle": ("NUMBER(10)", "VARCHAR2(64)", "VARCHAR2(64)"),
 }
@@ -46,6 +47,8 @@ def _list(values: tuple[float, ...], *, dialect: str, sql_type: str, double: boo
         return f"CAST(ARRAY({items}) AS {sql_type})"
     if dialect == "snowflake":  # REAL elements, so VARIANT compares FIXED with REAL
         return "ARRAY_CONSTRUCT(" + ", ".join(f"{v}::FLOAT" if double else str(v) for v in values) + ")"
+    if dialect == "redshift":
+        return f"JSON_PARSE('[{items}]')"
     if dialect == "oracle":
         return f"'{json.dumps(list(values))}'"
     return f"[{items}]"

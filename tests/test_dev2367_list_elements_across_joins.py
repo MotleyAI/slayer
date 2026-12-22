@@ -175,6 +175,7 @@ ELEMENTS_PER_ASSIGNMENT = SlayerQuery.model_validate(body("assignments", m(COUNT
 #: The position marker each dialect's element expansion carries (ClickHouse: checked structurally).
 POSITION = {"postgres": "WITH ORDINALITY", "trino": "WITH ORDINALITY", "presto": "WITH ORDINALITY",
             "bigquery": "WITH OFFSET", "duckdb": r"ROW_NUMBER\(\) OVER \(\)", "snowflake": r"\.INDEX\b",
+            "redshift": r"\bAT\s+\w+",
             "spark": r"POSEXPLODE\("}
 
 

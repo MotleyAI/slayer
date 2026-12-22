@@ -634,6 +634,7 @@ class ClickhouseDialect(SqlDialect):
         return case((fraction, anon("JSONExtractFloat", document, *keys)))
 
     ds_type_aliases: frozenset[str] = frozenset({"clickhouse"})
+    tier1: ClassVar[bool] = True
     sa_backend_names: frozenset[str] = frozenset({"clickhouse"})
     explain_prefix: str | None = "EXPLAIN"
     log10_native: bool = True

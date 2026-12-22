@@ -50,6 +50,7 @@ from slayer.sql.dialects.connection import (
     CHECKED_WITH_URL,
     CONNECTION_FIELDS,
     DEFAULT_CONNECT_TIMEOUT,
+    OFFLINE_UNREAD_FIELDS,
     TIER2_CONNECTION_FIELDS,
     TLS_FIELDS,
     is_set,
@@ -215,7 +216,7 @@ LIBRARY_FUNCTIONS = frozenset({
 REGEX_LIBRARY = frozenset({"regexp_like", "regexp_extract", "regexp_replace", "regexp_count"})
 #: Every library function plus ``TRY_CAST``: what a dialect translating the whole library declares.
 PORTABLE_LIBRARY = LIBRARY_FUNCTIONS | {"try_cast"}
-#: What Redshift and Oracle translate: LIKE / ILIKE, trimming, replacing, finding, extrema.
+#: What Oracle translates: LIKE / ILIKE, trimming, replacing, finding, extrema.
 TIER2_LIBRARY = frozenset({
     "like", "ilike", "trim", "ltrim", "rtrim", "replace", "instr", "strpos", "greatest", "least",
 })
@@ -1066,6 +1067,8 @@ class SqlDialect(BaseModel):
 
     sqlglot_name: str = "postgres"
     ds_type_aliases: frozenset[str] = frozenset()
+    #: This datasource type is Tier-1: declared by each type's own class, never inherited.
+    tier1: ClassVar[bool] = False
     explain_prefix: str | None = "EXPLAIN"
     log10_native: bool = False
     log2_native: bool = False
@@ -1118,6 +1121,11 @@ class SqlDialect(BaseModel):
 
     # ``ROW_NUMBER()`` rejects an empty window, so ``row_number`` orders by a constant.
     row_number_needs_order: bool = False
+
+    @classmethod
+    def __pydantic_init_subclass__(cls, **kwargs: Any) -> None:
+        super().__pydantic_init_subclass__(**kwargs)
+        cls.tier1 = bool(cls.__dict__.get("tier1", False))
 
     def joined_operand_column(self, value: Expression, *, compound: bool = False) -> Expression:  # NOSONAR(S1172) — hook signature
         """A joined relation's operand column (``compound``: of an array, map or tuple type), read NULL where an outer
@@ -2211,12 +2219,15 @@ class SqlDialect(BaseModel):
         relation = self.list_relation(values, alias=alias, element=element, leading=True)  # NOSONAR(S1172)
         return exp.Exists(this=exp.select(exp.Literal.number(1)).from_(relation.relation).where(predicate.copy()))
 
+    #: Native types whose columns carry no element type, read from the stored values at ingestion.
+    untyped_list_types: ClassVar[frozenset[str]] = frozenset()
+
     def list_element_types_query(self, *, table: exp.Table, column: exp.Identifier) -> Optional[exp.Select]:  # NOSONAR(S1172) — hook default
         """The query naming an untyped list column's element types (``None``: every list is typed here)."""
         return None
 
-    def list_element_type(self, names: Sequence[Any]) -> DataType:  # NOSONAR(S1172) — hook default
-        """The element type the ``list_element_types_query`` rows name."""
+    def list_element_type(self, names: Sequence[Any]) -> Optional[DataType]:  # NOSONAR(S1172) — hook default
+        """The element type the ``list_element_types_query`` rows name; ``None``: the column holds no list."""
         return DataType.OPAQUE
 
     def build_array_literal(self, values: Sequence[Expression]) -> Expression:
@@ -3017,6 +3028,19 @@ class SqlDialect(BaseModel):
 
     #: The connection fields this type reads; ``None`` for a type that predates the field check (unread ones warn).
     connection_fields: ClassVar[frozenset[str] | None] = None
+
+    #: Connection values a datasource of this type holds offline only to pass its save check; none reaches a driver.
+    offline_placeholders: ClassVar[Mapping[str, str]] = {}
+
+    def offline_datasource(
+        self, *, name: str, ds_type: str, settings: Mapping[str, Any] | None = None,
+    ) -> DatasourceConfig:
+        """A datasource of ``ds_type`` for an offline compile: ``settings`` without their connection fields, plus
+        this type's placeholders."""
+        from slayer.core.models import DatasourceConfig  # noqa: PLC0415  # ALLOW(import-not-top): circular — core.models imports the dialects
+
+        kept = {k: v for k, v in (settings or {}).items() if k not in OFFLINE_UNREAD_FIELDS}
+        return DatasourceConfig.model_validate({**kept, **self.offline_placeholders, "name": name, "type": ds_type})
 
     def check_connection_fields(self, datasource: "DatasourceConfig") -> list[str]:
         """Hook: refuse what this type cannot connect with (``DatasourceFieldError``); returns the warnings a save
