@@ -1398,7 +1398,7 @@ rows:
   origin: SLayer
   slayer:
     verdict: 'yes'
-    how: "`ingest_datasource(datasource_name=\"shop\")` · `slayer serve --ingest-on-startup`"
+    how: "`ingest_datasource(datasource_name=\"shop\")` · `slayer ingest --datasource shop`"
     caveat: "Foreign keys become relationships and comments descriptions; relationship cardinality from the keys. Re-runs add without overwriting (probe-verified)."
   malloy:
     verdict: partial
