@@ -291,6 +291,12 @@ def test_new_rows_exist_with_group_origin_and_slayer_probes():
     assert "MetricFlow v2" in export_matrix.ORIGINS
 
 
+def test_origins_are_the_probe_engine_names():
+    assert export_matrix.ORIGINS == set(export_matrix.ENGINES.values()) | {"all"}
+    assert {r["origin"] for r in _matrix()["rows"]} <= export_matrix.ORIGINS
+    assert "MetricFlow" not in export_matrix.ORIGINS
+
+
 def test_rows_without_a_v2_probe_are_the_listed_ones():
     covered = {p["row"] for p in _probes() if "metricflow_v2" in p}
     assert {r["id"] for r in _matrix()["rows"]} - covered == NO_V2_PROBE

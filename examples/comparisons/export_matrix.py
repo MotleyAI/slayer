@@ -36,7 +36,7 @@ TOOLS = [("slayer", "SLayer"), ("malloy", "Malloy"), ("cube", "Cube Core"), ("me
 ENGINES = {"slayer": "SLayer", "malloy": "Malloy", "cube": "Cube", "metricflow": "MetricFlow v1",
            "metricflow_v2": "MetricFlow v2"}
 RANK = {"yes": 3, "partial": 2, "no": 1, "unknown": 0}
-ORIGINS = {"SLayer", "Malloy", "Cube", "MetricFlow", "MetricFlow v2", "all"}
+ORIGINS = set(ENGINES.values()) | {"all"}
 TOOL_FIELDS = {"key", "label", "version", "prerelease"}
 VERIFIED = re.compile(r"\bverified\b", re.IGNORECASE)
 SAFE_URL = re.compile(r"(https?://|/|#)")

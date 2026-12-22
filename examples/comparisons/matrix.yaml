@@ -1179,7 +1179,7 @@ rows:
   group: Beyond query semantics
   name: Entity-graph join inference
   intent: "Joins found automatically from declared keys, including multi-hop."
-  origin: MetricFlow
+  origin: MetricFlow v1
   slayer:
     verdict: 'yes'
     text: "Relationships traversed both ways, with dotted multi-hop paths inferred."
@@ -1201,7 +1201,7 @@ rows:
   group: Beyond query semantics
   name: Shared time axis across facts
   intent: One time dimension for metrics from different fact tables.
-  origin: MetricFlow
+  origin: MetricFlow v1
   slayer:
     verdict: 'yes'
     how: "`\"time_dimensions\": [{\"field\": \"time_spine.timestamp\", \"granularity\": \"month\", \"date_range\": [...]}]`"
@@ -1226,7 +1226,7 @@ rows:
   group: Beyond query semantics
   name: Gap filling / time spine
   intent: "Rows for empty periods, zero-filled."
-  origin: MetricFlow
+  origin: MetricFlow v1
   slayer:
     verdict: 'yes'
     how: "`coalesce(sum(orders.amount), 0)` on the spine"
@@ -1250,7 +1250,7 @@ rows:
   group: Beyond query semantics
   name: Semi-additive measures
   intent: "Balances: sum across accounts, last value over time."
-  origin: MetricFlow
+  origin: MetricFlow v1
   slayer:
     verdict: 'yes'
     how: "`sum(last(balance, snapshot_date, partition_by=[account_id, customer_id]))`"
@@ -1273,7 +1273,7 @@ rows:
   group: Beyond query semantics
   name: Point-in-time (SCD Type II) joins
   intent: Join a fact to the dimension row valid at that time.
-  origin: MetricFlow
+  origin: MetricFlow v1
   slayer:
     verdict: partial
     text: "A joined population with a range `on` condition (verified)."
@@ -1295,7 +1295,7 @@ rows:
   group: Beyond query semantics
   name: Open interchange spec
   intent: Import and export semantic definitions in a shared format.
-  origin: MetricFlow
+  origin: MetricFlow v1
   slayer:
     verdict: 'yes'
     how: "`slayer export-osi`"

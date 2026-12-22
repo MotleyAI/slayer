@@ -5895,7 +5895,7 @@
    "group": "Beyond query semantics",
    "name": "Entity-graph join inference",
    "intent": "Joins found automatically from declared keys, including multi-hop.",
-   "origin": "MetricFlow",
+   "origin": "MetricFlow v1",
    "cells": {
     "slayer": {
      "verdict": "yes",
@@ -5953,7 +5953,7 @@
    "group": "Beyond query semantics",
    "name": "Shared time axis across facts",
    "intent": "One time dimension for metrics from different fact tables.",
-   "origin": "MetricFlow",
+   "origin": "MetricFlow v1",
    "cells": {
     "slayer": {
      "verdict": "yes",
@@ -6054,7 +6054,7 @@
    "group": "Beyond query semantics",
    "name": "Gap filling / time spine",
    "intent": "Rows for empty periods, zero-filled.",
-   "origin": "MetricFlow",
+   "origin": "MetricFlow v1",
    "cells": {
     "slayer": {
      "verdict": "yes",
@@ -6229,7 +6229,7 @@
    "group": "Beyond query semantics",
    "name": "Semi-additive measures",
    "intent": "Balances: sum across accounts, last value over time.",
-   "origin": "MetricFlow",
+   "origin": "MetricFlow v1",
    "cells": {
     "slayer": {
      "verdict": "yes",
@@ -6273,7 +6273,7 @@
    "group": "Beyond query semantics",
    "name": "Point-in-time (SCD Type II) joins",
    "intent": "Join a fact to the dimension row valid at that time.",
-   "origin": "MetricFlow",
+   "origin": "MetricFlow v1",
    "cells": {
     "slayer": {
      "verdict": "partial",
@@ -6325,7 +6325,7 @@
    "group": "Beyond query semantics",
    "name": "Open interchange spec",
    "intent": "Import and export semantic definitions in a shared format.",
-   "origin": "MetricFlow",
+   "origin": "MetricFlow v1",
    "cells": {
     "slayer": {
      "verdict": "yes",
