@@ -1,0 +1,16 @@
+mf2_probe:
+  target: dev
+  outputs:
+    dev:
+      type: duckdb
+      path: "{{ env_var('MF_PROBE_DB') }}"
+      threads: 1
+    # Evals (C31): the probe database attached read-only, so trials read it at once.
+    eval:
+      type: duckdb
+      path: ":memory:"
+      attach:
+        - path: "{{ env_var('MF_PROBE_DB') }}"
+          alias: probe
+          read_only: true
+      threads: 1

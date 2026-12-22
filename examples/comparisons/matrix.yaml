@@ -1,6 +1,12 @@
-# The feature matrix in motley.ai/blog-posts/four-open-source-semantic-layers-54-capabilities. Strings are inline markdown (`code`, **bold**,
-# [links](url)). verdict: yes | partial | no | unknown. After editing, run
-# python examples/comparisons/export_matrix.py to regenerate matrix.json for the website.
+# The feature matrix of the five-engine comparison post on motley.ai. Strings are inline markdown (`code`, **bold**,
+# [links](url)). verdict: yes | partial | no | unknown. A cell saying "verified" needs a probe with that engine's block
+# on its row. After editing, run python examples/comparisons/export_matrix.py to regenerate matrix.json.
+tools:
+- {key: slayer, label: SLayer, version: 2.4.0, prerelease: false}
+- {key: malloy, label: Malloy, version: 0.0.443, prerelease: false}
+- {key: cube, label: Cube Core, version: 1.8.46, prerelease: false}
+- {key: metricflow, label: MetricFlow v1, version: 0.214.0, prerelease: false}
+- {key: metricflow_v2, label: MetricFlow v2, version: 0.8.0, prerelease: true}
 groups:
 - name: Query semantics
   note: "grains, transforms, joins, filters and composition"
@@ -28,7 +34,11 @@ rows:
     verdict: 'no'
     text: "No query-time partitioned aggregate; a metric filter joins only on the queried model's entities (verified)."
     caveat: "Mixed-grain metrics are an open request ([#1998](https://github.com/dbt-labs/metricflow/issues/1998))."
-  comment: "Malloy's `all/exclude` and SLayer's `partition_by=` are ad hoc; Cube Core ad hoc needs SQL over the results."
+  metricflow_v2:
+    verdict: 'yes'
+    how: "`SUM(AGG(revenue)) OVER (PARTITION BY EXCLUDING city)`"
+    caveat: "Any coarser grain under a row filter (verified). `HAVING` filters before windows, as in SQL, so a parent total that ignores it needs an outer query (verified). **Pre-release bug ([#2173](https://github.com/dbt-labs/metricflow/issues/2173)):** under a `HAVING`, `PARTITION BY EXCLUDING` becomes a grand total (verified). A window over a constellation metric at the query's grain is refused (documented as not yet supported)."
+  comment: "Malloy's `all/exclude`, SLayer's `partition_by=` and MetricFlow v2's `PARTITION BY EXCLUDING` are ad hoc; Cube Core ad hoc needs SQL over the results."
 - id: Q2
   group: Query semantics
   name: Arithmetic across grains
@@ -37,7 +47,7 @@ rows:
   slayer:
     verdict: 'yes'
     how: "`sum(revenue) / sum(revenue, partition_by=region)`"
-    caveat: "Grains union in one expression. A finer grain than the query works when aggregated back up; a bare finer-grain aggregate is rejected with `PartitionKeyError`."
+    caveat: "Grains union in one expression. A finer grain than the query works when aggregated back up, and in a filter it is a row-level condition (verified); a bare finer-grain metric or order key is rejected with `PartitionKeyError`."
   malloy:
     verdict: 'yes'
     how: "`revenue / all(revenue, region)`"
@@ -50,6 +60,10 @@ rows:
     verdict: 'no'
     text: "Ratio and derived metrics share one group-by, so share of parent isn't expressible."
     caveat: "Open request [#1998](https://github.com/dbt-labs/metricflow/issues/1998)."
+  metricflow_v2:
+    verdict: 'yes'
+    how: "`AGG(revenue) / SUM(AGG(revenue)) OVER (PARTITION BY EXCLUDING city)`"
+    caveat: "Shares of the region and of a `FILTER (WHERE ...)` total, verified. A rank over a mixed-grain expression needs a subquery."
   comment: Same capability for share-of-parent.
 - id: Q3
   group: Query semantics
@@ -71,7 +85,11 @@ rows:
     verdict: 'no'
     text: "No aggregate of an aggregate, in a query or in a metric definition."
     caveat: "Two-step aggregation is an open request ([#653](https://github.com/dbt-labs/metricflow/issues/653))."
-  comment: One expression in SLayer; a second stage or nested SQL query elsewhere.
+  metricflow_v2:
+    verdict: 'yes'
+    how: "`AVG(AGG(revenue) PER (city))`"
+    caveat: "`PER` adds a level for any aggregate, also across a constellation's facts (verified)."
+  comment: "One expression in SLayer and MetricFlow v2 (`PER`); a second stage or nested SQL query elsewhere."
 - id: Q4
   group: Query semantics
   name: Transforms / time shift
@@ -93,7 +111,11 @@ rows:
     verdict: 'no'
     text: No query-time shift or lag.
     caveat: "Model-declared (not graded): an `offset_window` metric is calendar-aware and not clipped by start/end (verified)."
-  comment: Only SLayer shifts by calendar ad hoc; the others shift by rows or need a self-join.
+  metricflow_v2:
+    verdict: 'yes'
+    how: "`LAG(AGG(revenue), 12) OVER (...) PER (month WITH FILL FROM (SELECT ... FROM calendar))`"
+    caveat: "Calendar-aware only inside a filled `PER`; running totals and `LAG` are row-based. A `WHERE` in the same query clips the lookback unless the window partitions `EXCLUDING` and orders by the filtered key, so ranges go in an outer query (verified)."
+  comment: "SLayer and MetricFlow v2 shift by calendar ad hoc, MetricFlow v2 through a filled `PER`; the others shift by rows or need a self-join."
 - id: Q5
   group: Query semantics
   name: "Calculated dimensions, filters, order"
@@ -101,7 +123,8 @@ rows:
   origin: SLayer
   slayer:
     verdict: 'yes'
-    how: "`{\"expression\": \"CASE WHEN sum(amount, partition_by=customer_id) > 100 THEN 'high' ELSE 'low' END\", \"name\": \"band\"}`"
+    how: "`{\"field\": \"CASE WHEN sum(orders.amount, partition_by=orders.customer_id) > 100 THEN 'high' ELSE 'low' END\", \"alias\": \"band\"}`"
+    caveat: "A filter can also compare a row with an aggregate: `amount > avg(amount, partition_by=region)` (verified)."
   malloy:
     verdict: partial
     text: "Query-derived source + `join_one` + `pick` dimension."
@@ -109,11 +132,15 @@ rows:
   cube:
     verdict: partial
     text: "Nested SQL: per-customer `MEASURE(revenue)` inside, `CASE` band and `SUM` outside; REST measure filters become `HAVING`"
-    caveat: "The model-declared `sub_query` path hits a planner bug ([#12020](https://github.com/cube-js/cube/issues/12020))."
+    caveat: "Verified. The model-declared `sub_query` path also works since 1.8.18 (not counted)."
   metricflow:
     verdict: partial
     how: "`--where \"{{ Metric('revenue', group_by=['customer']) }} > 300\"`"
     caveat: "Filters at an entity grain (verified). A band can't be a group-by; metric filters can't use `metric_time` ([#1659](https://github.com/dbt-labs/metricflow/issues/1659)); order only by selected items."
+  metricflow_v2:
+    verdict: partial
+    text: "A band over per-customer `AGG` in a subquery, grouped and filtered in SQL outside; `HAVING`, `QUALIFY` and ordering on computed values (verified)."
+    caveat: "**By design ([#2168](https://github.com/dbt-labs/metricflow/issues/2168)):** an aggregate calculation read as a row attribute is NULL, so every customer falls in one band, without an error."
   comment: One inline dimension vs a derived source or nested SQL.
 - id: Q6
   group: Query semantics
@@ -127,7 +154,7 @@ rows:
   malloy:
     verdict: 'yes'
     how: "`orders.customers.count()`"
-    caveat: "Symmetric aggregates. **Bug ([#1762](https://github.com/malloydata/malloy/issues/1762)):** a `join_many` leaf count counts a childless parent as 1."
+    caveat: "Symmetric aggregates (verified). Grouping by a `join_many` field counts a parent once in each of its groups, without a warning."
   cube:
     verdict: 'yes'
     text: "Declared joins with `relationship: many_to_one`"
@@ -136,7 +163,11 @@ rows:
     verdict: 'yes'
     text: "Entity-based joins, many-to-one and one-to-one only; fan-out paths are never offered (verified)."
     caveat: "Up to two hops. One dimension gets different names from different facts (`region__name` vs `customer__region__name`)."
-  comment: Four sound designs; the differences are in defaults and in who picks the aggregation point. MetricFlow refuses fan-out paths outright.
+  metricflow_v2:
+    verdict: 'yes'
+    how: "`AGG(orders.revenue)` from `customers`"
+    caveat: "Primary-key dedup across one-to-many relationships; sibling branches in separate grouping sets (verified). Grouping by a one-to-many field is accepted, its groups overlapping, with no warning."
+  comment: "Five sound designs; the differences are in defaults and in who picks the aggregation point. MetricFlow v1 refuses fan-out paths outright."
 - id: Q7
   group: Query semantics
   name: Deep composition
@@ -157,15 +188,20 @@ rows:
   metricflow:
     verdict: 'no'
     text: Each composition layer is a model-declared metric.
+  metricflow_v2:
+    verdict: 'yes'
+    text: "Windows over `AGG`, windows over windows, a `PER` per extra level, a filled `PER` for calendar shifts: all in one statement (verified)."
+    caveat: "Verbose."
   comment: The biggest design difference. Stages and named measures are easier to inspect individually.
 - id: Q8
   group: Query semantics
   name: Population inference
-  intent: Omit the root model; measures never change which rows come back.
+  intent: "Omit the root model; the rows follow a fixed, documented rule and ties fail closed."
   origin: SLayer
   slayer:
     verdict: 'yes'
-    text: "Inferred from dimensions and plain filters only; ties fail with `PopulationInferenceError`."
+    text: "Without `population`, the rows are what the metrics' rows reach (a region with no orders is absent, an orphan order a NULL row); with no metrics, the closest dataset determining the dimensions; ties fail with `PopulationInferenceError` (verified)."
+    caveat: "Naming `population` fixes the rows; measures then never change them (verified)."
   malloy:
     verdict: 'no'
     text: "A source is always named; its rows are the result's rows."
@@ -174,10 +210,14 @@ rows:
     text: Queries never name a root; Cube picks it from the join graph
     caveat: "The default planner usually roots at the dimension's cube (verified). Pin with the `joinHints` query option."
   metricflow:
-    verdict: partial
-    text: Each metric is rooted at its own model; multi-metric queries full-outer-join the per-metric results (verified).
+    verdict: 'yes'
+    text: "Each metric is rooted at its own model; multi-metric queries full-outer-join the per-metric results (verified)."
     caveat: "Revenue by region is rooted at orders: no row for a region without orders."
-  comment: "Cube also infers, but heuristically; SLayer's rule is fixed and fails closed on ties."
+  metricflow_v2:
+    verdict: 'no'
+    text: "`FROM` always names the root: a dataset, an entity or a constellation."
+    caveat: "A constellation's rows are its facts' rows, unioned on the roles (verified)."
+  comment: "SLayer and MetricFlow v1 take the rows from what the metrics reach, by a fixed rule; SLayer also infers from dimensions alone, fails closed on ties, and `population` pins the rows. Cube infers heuristically; Malloy and MetricFlow v2 name the root."
 - id: Q9
   group: Query semantics
   name: No silently wrong numbers
@@ -190,7 +230,7 @@ rows:
   malloy:
     verdict: partial
     text: "Uncomputable `join_many` aggregates are rejected; an ambiguous `join_one` `sum`/`avg` warns `bad-join-usage`."
-    caveat: "**Verified gaps:** [#1762](https://github.com/malloydata/malloy/issues/1762), [#3105](https://github.com/malloydata/malloy/issues/3105); docs state the rule backwards ([docs #346](https://github.com/malloydata/malloydata.github.io/issues/346))."
+    caveat: "**Verified gaps:** an analytic function inside an aggregate reaches the database ([#3105](https://github.com/malloydata/malloy/issues/3105)); re-truncation is accepted (Q18); docs state the rule backwards ([docs #346](https://github.com/malloydata/malloydata.github.io/issues/346))."
   cube:
     verdict: partial
     text: Strong fan-out dedup; joins without primary keys fail to compile. No warnings channel.
@@ -199,7 +239,11 @@ rows:
     verdict: partial
     text: "Fan-out is prevented structurally: MetricFlow refuses rather than multiplies."
     caveat: "**Verified:** NULL (not 0) counts for childless parents, and the `period_agg` and raw-`where` bugs below."
-  comment: "SLayer has the most explicit machinery (modes, typed errors, warnings) and no open silent case in its probes; Cube and MetricFlow prevent fan-out by construction."
+  metricflow_v2:
+    verdict: partial
+    text: "Fan-out is prevented by dedup and grouping sets; a childless parent's count is 0 (verified)."
+    caveat: "**Silent cases (verified):** by design, an aggregate calculation outside `AGG` reads as NULL, so `WHERE revenue > 100` keeps no rows ([#2168](https://github.com/dbt-labs/metricflow/issues/2168)). Pre-release bugs: `IGNORE NULLS` is dropped in a filled `PER` ([#2166](https://github.com/dbt-labs/metricflow/issues/2166)), and under a `HAVING` `PARTITION BY EXCLUDING` becomes a grand total ([#2173](https://github.com/dbt-labs/metricflow/issues/2173)). `AGG` over a derived table fails only in the warehouse ([#2170](https://github.com/dbt-labs/metricflow/issues/2170)). No warnings channel."
+  comment: "SLayer has the most explicit machinery (modes, typed errors, warnings) and no open silent case in its probes; Cube and both MetricFlows prevent fan-out by construction, and MetricFlow v2's pre-release bugs are silent ones."
 - id: Q10
   group: Query semantics
   name: Filters across one-to-many joins
@@ -207,12 +251,12 @@ rows:
   origin: SLayer
   slayer:
     verdict: 'yes'
-    how: "`\"filter\": [\"tier = 'bronze' or orders.status = 'ok'\"]`"
+    how: "`\"filters\": [\"tier = 'bronze' or orders.status = 'ok'\"]`"
     caveat: "Pushed down as `EXISTS`; each customer once. `orders.id is null` = \"no orders\"."
   malloy:
     verdict: 'yes'
     how: "`where: orders.status = 'ok'`"
-    caveat: "Each customer once. No `exists`; the `count() = 0` anti-join is broken by [#1762](https://github.com/malloydata/malloy/issues/1762)."
+    caveat: "Each customer once; \"has no orders\" is `orders.id is null` or `having: orders.count() = 0` (verified). No `exists`."
   cube:
     verdict: partial
     text: "Verified: `customers.count` filtered on `orders.status` counts each customer once; OR across cubes works row by row"
@@ -221,7 +265,11 @@ rows:
     verdict: partial
     text: "To-many filters via `{{ Metric(...) }}` at an entity: at least one order counted once, OR across models, \"has no orders\" via `IS NULL` (verified)."
     caveat: "`Dimension('order__status')` in a customers query is refused; \"at least one OK order\" needs a filtered metric in the model."
-  comment: "For a plain condition, SLayer, Malloy and Cube agree. `NOT` is \"has none\" in none of them; Malloy and Cube count a customer with no orders as matching a negated condition, SLayer (SQL NULL logic) doesn't."
+  metricflow_v2:
+    verdict: 'yes'
+    how: "`WHERE orders.status = 'ok'` from `customers` · `NOT EXISTS (SELECT 1 FROM UNNEST(c.orders) ...)`"
+    caveat: "Existential, each customer once, OR across datasets; a true \"has none\", and a 0 count for the anti-join (verified)."
+  comment: "For a plain condition, SLayer, Malloy, Cube and MetricFlow v2 agree. Malloy and Cube count a customer with no orders as matching a negated condition, SLayer and MetricFlow v2 (SQL NULL logic) don't; MetricFlow v2's `NOT EXISTS` is a true \"has none\"."
 - id: Q11
   group: Query semantics
   name: Rolling time windows
@@ -243,7 +291,11 @@ rows:
     verdict: 'no'
     text: No query-time windows.
     caveat: "Model-declared `window: 90 days` is exact by day, incl. count distinct; at month grain it hits the `period_agg` bug."
-  comment: Only SLayer has time-based windows ad hoc; the others count rows.
+  metricflow_v2:
+    verdict: 'yes'
+    how: "`SUM(AGG(revenue)) OVER (... RANGE BETWEEN INTERVAL 89 DAY PRECEDING AND CURRENT ROW) PER (order_day.day WITH FILL)`"
+    caveat: "Time-based for every aggregation, count distinct included; a filter on the grouped month, in `WHERE` or `HAVING`, doesn't clip the lookback (verified). Verbose."
+  comment: "SLayer and MetricFlow v2 have time-based windows ad hoc; the others count rows."
 - id: Q12
   group: Query semantics
   name: Aggregates as arguments
@@ -252,6 +304,7 @@ rows:
   slayer:
     verdict: 'yes'
     how: "`sum(amount - customers.discount)` · `weighted_avg(amount, weight=sum(amount, partition_by=region))`"
+    caveat: "A grained aggregate is also a time dimension: `min(order_date, partition_by=customer_id)` by month is each order's customer cohort (verified)."
   malloy:
     verdict: partial
     how: "`source.sum(amount * (1 - customers.discount))`"
@@ -263,7 +316,11 @@ rows:
   metricflow:
     verdict: 'no'
     text: "A measure's `expr` sees only its own model's columns; no aggregate as a weight."
-  comment: The cross-model expression works everywhere; the aggregate-as-parameter is ad hoc only in SLayer.
+  metricflow_v2:
+    verdict: 'yes'
+    how: "`SUM(amount - customer.discount)` · a weight from a window inside `PER`"
+    caveat: "Verified."
+  comment: "The cross-model expression works ad hoc in SLayer, Malloy and MetricFlow v2; the aggregate-as-parameter only in SLayer and MetricFlow v2."
 - id: Q13
   group: Query semantics
   name: "Order by what you don't show"
@@ -282,6 +339,10 @@ rows:
   metricflow:
     verdict: 'no'
     text: Order only by selected metrics and group-by items (verified).
+  metricflow_v2:
+    verdict: 'yes'
+    how: "`ORDER BY AGG(revenue) / AGG(order_count) DESC LIMIT 3`, neither selected"
+    caveat: "Unselected aggregates, windows and dimensions (`GROUP BY ALL`), verified. An explicit `GROUP BY` ordered by an ungrouped column fails only in the warehouse."
   comment: A common top-N pattern.
 - id: Q14
   group: Query semantics
@@ -290,19 +351,23 @@ rows:
   origin: SLayer
   slayer:
     verdict: 'yes'
-    how: "`rank(sum(revenue), direction='desc') <= 10` · `consecutive_periods(sum(revenue) > 0) >= 3`"
-    caveat: "Streaks count calendar periods, so an empty month breaks them (verified)."
+    how: "`rank(sum(revenue), direction='desc') <= 10` · `consecutive_periods(sum(revenue) > 0) >= 3` · `ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY order_date) = 1`"
+    caveat: "Streaks count calendar periods, so an empty month breaks them; row-level windows run after field filters, like `QUALIFY` (verified)."
   malloy:
     verdict: partial
     how: "`nest: top is { ...; limit: 1 }`"
-    caveat: Rank filters need a second stage; streaks 2+.
+    caveat: "Rank filters need a second stage; streaks take four (verified)."
   cube:
     verdict: partial
     how: "`RANK() OVER (...)` in an outer SQL query, filtered one level up"
-    caveat: "Verified; needed a `CAST` around the rank. Streaks by hand in SQL."
+    caveat: "Verified; no `CAST` needed since 1.8. Streaks by hand in SQL."
   metricflow:
     verdict: 'no'
     text: Global order plus limit only.
+  metricflow_v2:
+    verdict: 'yes'
+    how: "`QUALIFY RANK() OVER (PARTITION BY region ORDER BY AGG(revenue) DESC) <= 1`"
+    caveat: "Rank filters in the same query; streaks are calendar-aware through a filled month `PER`, written by hand (verified)."
   comment: "For top-N per group, Malloy's `nest:` is a fair match."
 - id: Q15
   group: Query semantics
@@ -324,6 +389,10 @@ rows:
     verdict: 'no'
     text: "Saved queries can't be used as sources."
     caveat: Exports need the dbt platform.
+  metricflow_v2:
+    verdict: partial
+    text: "Subqueries and CTEs over semantic queries; a downstream `LAG` stays calendar-aware through `PER ... WITH FILL` (verified)."
+    caveat: "Saving a query means a dbt model in MetricFlow SQL (`metricflow=true`), a materialized table read back as a dataset (not counted)."
   comment: "Malloy's is the richest."
 - id: Q16
   group: Query semantics
@@ -343,6 +412,10 @@ rows:
   metricflow:
     verdict: 'no'
     text: "No expressions in group-by; raw SQL only inside a `where`, around a Jinja reference (verified)."
+  metricflow_v2:
+    verdict: 'yes'
+    text: "Any SQL expression, window or join in the query itself, to datasets without a declared relationship too (verified)."
+    caveat: "A query can't declare a calculation; a CTE names a result instead."
   comment: "Cube's model-first design shows here."
 - id: Q17
   group: Query semantics
@@ -364,7 +437,11 @@ rows:
     verdict: partial
     text: Queries use named metrics.
     caveat: "Ratio, derived and offset composition must be declared in the model."
-  comment: Only SLayer saves a transform as a reusable measure without writing model code.
+  metricflow_v2:
+    verdict: partial
+    text: "Calculations compose in arithmetic, windows and through relationships; a window can be a saved calculation (verified)."
+    caveat: "Saving one is a YAML change and a dbt build (not counted)."
+  comment: "Only SLayer saves a transform as a reusable measure without writing model code; MetricFlow v2 saves any calculation in YAML."
 - id: Q18
   group: Query semantics
   name: Time-bucket safety
@@ -382,7 +459,11 @@ rows:
   metricflow:
     verdict: 'yes'
     text: A month-grain dimension refuses a day or week breakdown and a day-grain filter (verified).
-  comment: SLayer and MetricFlow refuse; the others return mislabelled rows.
+  metricflow_v2:
+    verdict: 'no'
+    text: "A day or week bucket of a month column returns month starts, and a day filter on it matches nothing, without an error (verified)."
+    caveat: "MetricFlow v1 refuses these."
+  comment: "SLayer and MetricFlow v1 refuse; the others, MetricFlow v2 included, return mislabelled rows."
 - id: Q19
   group: Query semantics
   name: "Agent & API surface"
@@ -390,8 +471,8 @@ rows:
   origin: SLayer
   slayer:
     verdict: 'yes'
-    text: "MCP, REST, CLI and Python."
-    caveat: Queries are schema-validated JSON or SLayer SQL.
+    text: "MCP (stdio, Streamable HTTP), REST, GraphQL, CLI and Python; the Postgres wire protocol and Flight SQL."
+    caveat: "Every surface but GraphQL takes a schema-validated JSON query or a SLayer SQL statement."
   malloy:
     verdict: 'yes'
     text: "Publisher MCP and REST; `loadRestrictedQuery()` sandboxes LLM-written queries."
@@ -402,7 +483,12 @@ rows:
     verdict: partial
     how: "`mf` CLI and the in-process Python `MetricFlowEngine`."
     caveat: No network API in open source; it's a dbt platform feature.
-  comment: "JSON (SLayer, Cube), a text language (Malloy), or CLI and Python arguments (MetricFlow). MCP servers are C24."
+  metricflow_v2:
+    verdict: partial
+    how: "`dbtsl query --local \"SELECT ...\"` · `dbtsl explain --local`"
+    text: "A CLI over the local compile server; `EXPLAIN` returns the warehouse SQL (verified)."
+    caveat: "The Trino-protocol SQL endpoint, JSON API, GraphQL and MCP serve what is published to the dbt platform."
+  comment: "JSON (SLayer, Cube), SQL (SLayer, Cube, MetricFlow v2), a text language (Malloy), or CLI and Python arguments (MetricFlow v1). MCP servers are C24."
 - id: Q20
   group: Query semantics
   name: "Relative & typed filters"
@@ -418,21 +504,25 @@ rows:
   cube:
     verdict: 'yes'
     how: "`\"dateRange\": \"last 3 months\"`"
-    caveat: "Verified, incl. `\"from 500 days ago to now\"`; typed operators like `inDateRange`, `notSet`."
+    caveat: "Verified, incl. `\"from 1000 days ago to now\"`; typed operators like `inDateRange`, `notSet`."
   metricflow:
     verdict: partial
     text: "Absolute start/end, widened to the query grain (verified)."
     caveat: "Relative ranges need raw SQL date math in a `where`."
-  comment: All but MetricFlow take relative ranges in the query.
+  metricflow_v2:
+    verdict: partial
+    text: "Relative ranges are SQL date math with `CURRENT_DATE` in a `WHERE` (verified)."
+    caveat: "No relative tokens or period literals."
+  comment: "SLayer, Malloy and Cube take relative ranges in the query; both MetricFlows need date math."
 - id: Q21
   group: Query semantics
   name: Calendar expressions
-  intent: "Day-of-week, date differences, date arithmetic and time zones as portable expressions."
+  intent: "Day-of-week, date differences and date arithmetic as portable expressions (time zones are Q30)."
   origin: Malloy
   slayer:
-    verdict: partial
+    verdict: 'yes'
     how: "`date_part('day_of_week', t)` · `date_diff` · `date_add`"
-    caveat: Portable across engines (verified). No time zones.
+    caveat: "Portable across engines (verified); time zones are a query option (Q30)."
   malloy:
     verdict: 'yes'
     how: "`day_of_week(t)` · `days(a to b)` · `t + 3 days`"
@@ -443,7 +533,11 @@ rows:
   metricflow:
     verdict: partial
     how: "`TimeDimension('metric_time', date_part_name='dow')`"
-    caveat: Verified. Date math only as raw SQL in filters; time zones not documented.
+    caveat: "Verified. Date parts year to day-of-year only; date math only as raw SQL in filters."
+  metricflow_v2:
+    verdict: 'yes'
+    how: "`EXTRACT(ISODOW FROM d)` · `DATE_DIFF('month', a, b)` · `d + INTERVAL 1 MONTH`"
+    caveat: "Warehouse SQL, read in Trino's or the warehouse's dialect and transpiled by sqlglot (verified on DuckDB)."
   comment: "Malloy's portable date algebra is richest."
 - id: Q22
   group: Query semantics
@@ -453,7 +547,7 @@ rows:
   slayer:
     verdict: partial
     how: "`count_distinct(tags.value)` · `contains(tags, 'vip')`"
-    caveat: "List fields aggregate fan-out-safe beside parent aggregates (Q27); struct fields are opaque."
+    caveat: "List fields aggregate fan-out-safe beside parent aggregates (Q27); JSON reads scalars by path (`->>`, `json_value`); structs and repeated records are opaque."
   malloy:
     verdict: 'yes'
     how: "`tags.each.sum()`"
@@ -464,6 +558,10 @@ rows:
   metricflow:
     verdict: 'no'
     text: Not documented.
+  metricflow_v2:
+    verdict: partial
+    how: "`FROM customers CROSS JOIN UNNEST(tags) AS u(tag)` · `EXISTS (SELECT 1 FROM UNNEST(c.customer_tags) ...)`"
+    caveat: "Aggregates over unnested lists count root rows once (verified). A `COUNT(DISTINCT)` of the unnested elements is refused: they have no key."
   comment: A headline Malloy feature.
 - id: Q23
   group: Query semantics
@@ -485,7 +583,11 @@ rows:
     verdict: partial
     text: "A saved query takes an extra `where`, order and limit (verified)."
     caveat: Not extra metrics or group-bys.
-  comment: "Malloy and SLayer merge any clause into a saved query; MetricFlow's saved queries take a few extra clauses."
+  metricflow_v2:
+    verdict: partial
+    text: "No saved queries. A MetricFlow SQL dbt model read back as a dataset takes extra filters, order and limit (verified)."
+    caveat: "Not dimensions or measures it aggregated away; v1's saved queries aren't converted."
+  comment: "Malloy and SLayer merge any clause into a saved query; both MetricFlows take only extra filters, order and limit."
 - id: Q24
   group: Query semantics
   name: Nested / hierarchical results
@@ -504,6 +606,10 @@ rows:
   metricflow:
     verdict: 'no'
     text: Flat results.
+  metricflow_v2:
+    verdict: partial
+    text: "Flat results; top N per group next to the group total in one statement with `QUALIFY`, ties kept (verified)."
+    caveat: "Sibling nests need one query each."
   comment: "Malloy's flagship feature."
 - id: Q25
   group: Query semantics
@@ -525,7 +631,11 @@ rows:
     verdict: partial
     text: "A measure lives in its own model, so an average of a customer field is per customer by construction."
     caveat: A per-order weighting needs a joining dbt model.
-  comment: "From orders, SLayer's plain cross-model average includes customers with no orders; Malloy's includes only those reached through the join."
+  metricflow_v2:
+    verdict: 'yes'
+    how: "`AVG(customer.credit)` (per order) · `AVG(ANY_VALUE(customer.credit) PER (customer.id))` (per customer)"
+    caveat: "Both readings from orders, query-only (verified); every customer means `FROM customers`."
+  comment: "From orders, SLayer's plain cross-model average includes customers with no orders; Malloy's and MetricFlow v2's per-customer forms include only those reached through orders."
 - id: Q26
   group: Query semantics
   name: Metrics without a join path
@@ -534,7 +644,7 @@ rows:
   slayer:
     verdict: 'yes'
     how: "`count(events.id) / count(*)` from `customers`"
-    caveat: "Computed over events' own rows and repeated on every row with an `unrelated_dataset` warning; a spine time dimension buckets it per period, warning-free when it is the only dimension; grouping by an events field is a typed error (verified)."
+    caveat: "Computed over events' own rows and repeated on every row with an `unrelated_dataset` warning; a spine time dimension buckets it per period. Without a `population`, a customer field and an events field group as their product; under one, grouping by an events field is a typed error (verified)."
   malloy:
     verdict: partial
     how: "`extend: { join_cross: events }` · `events.count()`"
@@ -547,7 +657,11 @@ rows:
     verdict: partial
     text: "Metrics from unrelated models combine when grouped by `metric_time` or by nothing (verified)."
     caveat: "Grouping by a customer is refused, and an empty month reads NULL, not 0; a cross-model ratio is a model-declared derived metric (not counted)."
-  comment: "Only SLayer combines unrelated models under the population's own dimensions without a written join; Cube and MetricFlow stop at totals (MetricFlow also at `metric_time`), and Malloy's `join_cross` is a capable workaround."
+  metricflow_v2:
+    verdict: partial
+    how: "`FROM customers CROSS JOIN events` · `COALESCE(AGG(event_count), 0)` from the `sales` constellation"
+    caveat: "Exact totals on every customer row and per month (verified), but you write the join. Grouping events by a customer field is refused, naming the role events lack."
+  comment: "Only SLayer combines unrelated models under the population's own dimensions without a written join; Cube and MetricFlow v1 stop at totals (MetricFlow v1 also at `metric_time`), and Malloy's `join_cross` and MetricFlow v2's `CROSS JOIN` are capable workarounds."
 - id: Q27
   group: Query semantics
   name: List columns
@@ -569,7 +683,110 @@ rows:
     verdict: partial
     text: "A raw-SQL `where` (`list_contains(...)`, `list_has_all(...)`) filters by tags (verified)."
     caveat: "Grouping by the list dimension groups by whole lists; per-tag counts need a one-row-per-tag dbt model (not counted)."
-  comment: "SLayer and Malloy treat a list column as rows of its elements without double counting; Cube and MetricFlow see whole lists, MetricFlow filtering them only through raw SQL."
+  metricflow_v2:
+    verdict: 'yes'
+    how: "`list_contains(tags, 'vip')` · `UNNEST(tags)` · `AGG(customer_tags.distinct_tags)`"
+    caveat: "Customers counted once per tag, whole-list grouping, a tag set as rows or a list value (verified). List functions are the warehouse's."
+  comment: "SLayer, Malloy and MetricFlow v2 treat a list column as rows of its elements without double counting; Cube and MetricFlow v1 see whole lists, MetricFlow v1 filtering them only through raw SQL."
+- id: Q28
+  group: Query semantics
+  name: Semantic SQL as a query language
+  intent: "Ask the semantic layer in SQL: measures by name, joins through declared relationships."
+  origin: SLayer
+  slayer:
+    verdict: 'yes'
+    how: "`SELECT customers.regions.name, SUM(amount), AGG(aov) FROM orders GROUP BY ALL`"
+    caveat: "SLayer SQL (Ossie Layer 2) on MCP, REST, the CLI, Python, the Postgres-wire SQL API and Flight SQL; run from Python here (verified)."
+  malloy:
+    verdict: 'no'
+    text: "Semantic queries are written in Malloy; there is no SQL dialect over sources and measures."
+    caveat: "SQL can wrap Malloy queries (`%{ ... }` in `conn.sql()` or MalloySQL), but the semantic part stays Malloy."
+  cube:
+    verdict: 'yes'
+    how: "`SELECT region, MEASURE(revenue), MEASURE(avg_amount) FROM orders_flat GROUP BY 1`"
+    caveat: "Verified. Postgres-dialect SQL API over cubes and views; anything above the semantic query runs in post-processing, which reads at most 50,000 rows."
+  metricflow:
+    verdict: 'no'
+    text: "Queries are metric and group-by lists; the SQL interface is a dbt platform feature."
+  metricflow_v2:
+    verdict: 'yes'
+    how: "`SELECT customer.region_name, AGG(revenue) FROM orders GROUP BY ALL`"
+    caveat: "MetricFlow SQL is the only query language (verified)."
+  comment: "SLayer, Cube and MetricFlow v2 take SQL with measure columns; Malloy has its own language."
+- id: Q29
+  group: Query semantics
+  name: Set queries and explicit joins
+  intent: "Combine semantic queries with UNION, INTERSECT or EXCEPT; write a join in the query itself."
+  origin: SLayer
+  slayer:
+    verdict: 'yes'
+    how: "`... UNION ALL ...` · `FROM customers AS c JOIN returns AS r ON r.customer_id = c.id` · a joined `population`"
+    caveat: "Set operators, explicit joins and joined populations, in SLayer SQL and native queries (verified)."
+  malloy:
+    verdict: partial
+    how: "`customers_base extend { join_many: r is duckdb.table('returns') on r.customer_id = id }`"
+    caveat: "A join written in the query works (verified). No set operators; UNION/INTERSECT only in a SQL source over `%{ }` Malloy queries."
+  cube:
+    verdict: partial
+    text: "`UNION ALL` and `INTERSECT` of semantic queries (verified); `EXCEPT` runs too."
+    caveat: "Joins only follow model joins; one with an arbitrary `ON` is refused (`Can't detect Cube query`, verified), and `__cubeJoinField` keeps the model's outer join even written as `JOIN`."
+  metricflow:
+    verdict: 'no'
+    text: No set operations or ad hoc joins.
+  metricflow_v2:
+    verdict: 'yes'
+    how: "`... UNION ALL ...` · `... INTERSECT ...` · `FROM customers AS c JOIN returns AS r ON ...`"
+    caveat: "Plain SQL set operators and joins over datasets (verified)."
+  comment: "SLayer SQL and MetricFlow SQL are full SQL over the semantic layer."
+- id: Q30
+  group: Query semantics
+  name: Time zones and time of day
+  intent: "Bucket and filter UTC timestamps in a user's time zone; filter by time of day."
+  origin: SLayer
+  slayer:
+    verdict: 'yes'
+    how: "`\"time_zone\": \"America/Los_Angeles\"` · `CAST(event_ts AS TIME) >= TIME '09:15:00'`"
+    caveat: "A query zone converts every read of a zoned timestamp; a field without a source zone is read as stored, with a warning (verified)."
+  malloy:
+    verdict: 'yes'
+    how: "`timezone: 'Asia/Kolkata'` · `hour(t) * 60 + minute(t) >= 555`"
+    caveat: "Query and source `timezone:` bucket by local time but return each bucket's start as a UTC instant; time of day is `hour()`/`minute()` arithmetic (verified)."
+  cube:
+    verdict: partial
+    how: "`\"timezone\": \"America/Los_Angeles\"` with `hour` granularity"
+    caveat: "Verified, incl. `DATE` values read as UTC midnight moving back a day in negative-offset zones ([#10166](https://github.com/cube-js/cube/issues/10166)). No time-of-day filter: the SQL API rejects `CAST(ts AS TIME)` (verified)."
+  metricflow:
+    verdict: 'no'
+    text: "No time zones ([#733](https://github.com/dbt-labs/metricflow/issues/733), open)."
+    caveat: "Time of day only as raw SQL around `{{ TimeDimension(...) }}` in a `where`, on a dimension declared at a sub-day grain."
+  metricflow_v2:
+    verdict: partial
+    how: "`event_ts AT TIME ZONE 'UTC' AT TIME ZONE 'America/Los_Angeles'`"
+    caveat: "No query zone: each expression converts (verified). Time-of-day filters in SQL (verified)."
+  comment: "SLayer converts once per query; elsewhere each expression or a client setting does."
+- id: Q31
+  group: Query semantics
+  name: Queries by concept (ontologies)
+  intent: "Ask in an ontology's concepts and relationships, mapped onto the datasets."
+  origin: SLayer
+  slayer:
+    verdict: 'yes'
+    how: "`{\"ontology\": \"shop\", \"dimensions\": [\"Order.placed_by.lives_in.name\"], ...}`"
+    caveat: "Ossie Layer 4 ontologies and mappings, rewritten into ordinary queries (verified)."
+  malloy:
+    verdict: 'no'
+    text: "Queries name sources and fields; no ontology or concept layer."
+  cube:
+    verdict: 'no'
+    text: "No ontology or concept layer; queries name cube and view members."
+    caveat: "`description`, `meta` and `ai_context` annotate members for Cube Cloud's agent."
+  metricflow:
+    verdict: 'no'
+    text: None.
+  metricflow_v2:
+    verdict: 'no'
+    text: None.
+  comment: "Only SLayer queries an ontology."
 - id: C1
   group: Beyond query semantics
   name: "Rendering & tooling"
@@ -588,6 +805,9 @@ rows:
   metricflow:
     verdict: partial
     text: "CLI tables, CSV and a plan SVG; no charts."
+  metricflow_v2:
+    verdict: partial
+    text: "`dbtsl query` prints tables; no charts."
   comment: A product-focus difference.
 - id: C2
   group: Beyond query semantics
@@ -598,14 +818,18 @@ rows:
     verdict: 'no'
     text: An opt-in in-memory result cache only.
   malloy:
-    verdict: partial
-    text: "Composite sources, `#@ persist` (experimental)."
+    verdict: 'yes'
+    text: "Publisher: `#(rollup) grain=[...]` on a measure, routed to automatically; `#(materialize)` sources, views and queries; refresh on a schedule or incrementally."
+    caveat: "A Publisher feature (MIT); Malloy alone has composite sources."
   cube:
     verdict: 'yes'
     text: "Rollups, refresh keys, partitions, Cube Store"
   metricflow:
     verdict: 'no'
     text: Not in open source.
+  metricflow_v2:
+    verdict: 'no'
+    text: "Not in open source."
   comment: "Cube's defining feature."
 - id: C3
   group: Beyond query semantics
@@ -616,15 +840,20 @@ rows:
     verdict: 'yes'
     text: "Engine policy the agent can't override; unlisted tables fail closed (probe-verified). `{var}` parameters."
   malloy:
-    verdict: partial
-    text: "Source parameters, givens (experimental)."
+    verdict: 'yes'
+    text: "Givens (`$NAME`) as runtime parameters; Publisher's `#(access_filter)` filters rows and `#(authorize)` locks sources, keyed on `#(secure)` givens."
+    caveat: "Givens are experimental (`##! experimental.givens`); Publisher authenticates no one, so the gateway in front sets the givens."
   cube:
     verdict: 'yes'
     text: "Access policies with `row_level`; security context; per-tenant data sources"
-    caveat: "`userAttributes` is Cloud-only; Core uses the security context."
+    caveat: "In Core, `userAttributes` and groups come from the security context (JWT claims); Cloud fills them from its user admin."
   metricflow:
     verdict: 'no'
     text: No parameters or row-level security in open source.
+  metricflow_v2:
+    verdict: partial
+    how: "`FROM orders_in_region(region => 1)` (dataset `parameters`)"
+    caveat: "Parameters work, and a misspelled argument for a parameter without a default is refused (verified). Permissions with `where` apply only under dbt platform groups (verified unenforced locally)."
   comment: Matters most for agent and embedded deployments.
 - id: C4
   group: Beyond query semantics
@@ -633,16 +862,21 @@ rows:
   origin: all
   slayer:
     verdict: 'yes'
-    text: "9 engines tested live, 4 more by SQL generation."
+    text: "15 databases tested live: SQLite, DuckDB, Postgres, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto, Snowflake, BigQuery, MotherDuck, Oracle, Redshift and Spark. Athena and Databricks are code-covered."
   malloy:
     verdict: 'yes'
-    text: 8 engines plus files via DuckDB.
+    text: "9 engines (SQL Server experimental) plus files via DuckDB."
   cube:
     verdict: 'yes'
-    text: "26 sources, incl. streaming (ksqlDB, Materialize) and MongoDB."
+    text: "24 sources in Core, incl. streaming (ksqlDB, Materialize) and MongoDB."
+    caveat: "The Microsoft Fabric and SingleStore drivers are Enterprise-only."
   metricflow:
     verdict: 'yes'
-    text: "Nine SQL renderers: BigQuery, DuckDB, Redshift, Postgres, Snowflake, Databricks, Trino, Vertica, Athena."
+    text: "Ten SQL renderers: BigQuery, DuckDB, Redshift, Postgres, Snowflake, Databricks, Trino, Vertica, Athena, ClickHouse (experimental)."
+  metricflow_v2:
+    verdict: 'yes'
+    text: "Compiles for each dbt adapter's dialect through sqlglot; the docs name Snowflake, BigQuery, Databricks, Redshift and Postgres."
+    caveat: "Only DuckDB is run here."
   comment: "Cube's list is the longest."
 - id: C5
   group: Beyond query semantics
@@ -651,7 +885,7 @@ rows:
   origin: Malloy
   slayer:
     verdict: 'yes'
-    text: "YAML/JSON; dbt, Cube and OSI importers."
+    text: "Ossie documents (YAML/JSON) as the stored format; dbt, Cube and Ossie importers."
   malloy:
     verdict: 'yes'
     text: "A typed language with `import` and `extend`."
@@ -661,7 +895,10 @@ rows:
   metricflow:
     verdict: 'yes'
     text: dbt YAML semantic models next to the dbt models they read.
-  comment: "Models as data (SLayer), as code (Malloy), generated (Cube), or beside the dbt models they read (MetricFlow)."
+  metricflow_v2:
+    verdict: 'yes'
+    text: "dbt YAML under `knowledge:`, objects merged across files; converters from MetricFlow v1 and LookML."
+  comment: "Models as data (SLayer), as code (Malloy), generated (Cube), or beside the dbt models they read (both MetricFlows)."
 - id: C6
   group: Beyond query semantics
   name: Value index
@@ -679,6 +916,10 @@ rows:
   metricflow:
     verdict: partial
     how: "`mf list dimension-values` queries live values; no index."
+  metricflow_v2:
+    verdict: 'no'
+    text: "Document indexes are built and searched on the dbt platform."
+    caveat: "Local search covers object names, not values."
   comment: Relevant to agent accuracy on filter values.
 - id: C7
   group: Beyond query semantics
@@ -690,14 +931,18 @@ rows:
     text: "Save-time validation, `dry_run`, typed errors; no IDE support."
   malloy:
     verdict: 'yes'
-    text: "Language server; `malloy_compile` over MCP."
+    text: "Language server; `compile_model` over MCP."
   cube:
     verdict: partial
-    text: Compile errors on reload (verified)
-    caveat: No language-server support documented.
+    text: "Compile errors on reload; `@cubejs-backend/model-schema` gives editors a JSON Schema of the YAML model"
+    caveat: "No language server; no offline `validate` command since 1.8.36."
   metricflow:
     verdict: 'yes'
-    how: "`dbt parse`, `mf validate-configs` (checks the warehouse too) and `--explain` (verified)."
+    how: "`dbt parse`, `mf validate-configs` (checks the warehouse too) and `--explain`."
+  metricflow_v2:
+    verdict: partial
+    text: "Compile errors name unknown fields, misused `AGG` and missing table arguments (verified); model errors surface when the server loads the bundle."
+    caveat: "**By design ([#2168](https://github.com/dbt-labs/metricflow/issues/2168)):** an aggregate calculation read without `AGG` returns NULL rows, no error (verified)."
   comment: SLayer has no editor tooling.
 - id: C8
   group: Beyond query semantics
@@ -705,20 +950,24 @@ rows:
   intent: "Native SQL anywhere, and semantic queries inside SQL."
   origin: Malloy
   slayer:
-    verdict: partial
-    text: SQL datasets and fields; a Postgres-wire facade accepting a SQL subset.
-    caveat: No full SQL over semantic queries.
+    verdict: 'yes'
+    text: "SQL datasets and per-dialect fields; SLayer SQL runs semantic measures (`AGG`) under joins, subqueries, CTEs and set operators, with aggregates over aggregates (`PER`), `QUALIFY` and `UNNEST` (verified)."
+    caveat: "Its own SQL dialect, not the warehouse's; one datasource per statement."
   malloy:
     verdict: 'yes'
     how: "`conn.sql(\"\"\"... %{ malloy_query } ...\"\"\")`"
   cube:
     verdict: 'yes'
-    text: "SQL API with `MEASURE()`, pushdown and post-processing (verified)"
+    text: "SQL API with `MEASURE()`, pushdown and post-processing"
   metricflow:
     verdict: partial
     text: Raw SQL in expressions and filters.
     caveat: Semantic queries inside SQL need the dbt platform (JDBC).
-  comment: Malloy and Cube go both ways.
+  metricflow_v2:
+    verdict: 'yes'
+    text: "SQL is the query language: semantic queries in CTEs and subqueries, joined and post-processed in SQL (verified)."
+    caveat: "Raw warehouse tables are outside the semantic catalog (verified); `sql` dataset sources and calculations are raw SQL."
+  comment: "Malloy, Cube, SLayer SQL and MetricFlow SQL go both ways."
 - id: C9
   group: Beyond query semantics
   name: Portable expression library
@@ -726,8 +975,8 @@ rows:
   origin: Malloy
   slayer:
     verdict: 'yes'
-    text: "One library (strings, math, regex, JSON, dates, TEXT-vs-number coercion) with one meaning on every engine, verified per engine."
-    caveat: "Postgres 16+ for NULL-on-error JSON reads and TRY_CAST; SQL Server 2025+ for regex."
+    text: "One library (strings, math, regex, JSON, dates, TEXT-vs-number coercion) plus `sum_distinct`, `percentile_disc` and `percentile_approx`, with one meaning on every Tier-1 database, checked live on each."
+    caveat: "Postgres 16+ for NULL-on-error JSON reads and TRY_CAST; SQL Server 2025+ for regex; Oracle reads an empty string as NULL. Athena translates as Presto, Databricks as Spark, by emission only."
   malloy:
     verdict: 'yes'
     text: Broad standard library plus a native escape.
@@ -738,6 +987,10 @@ rows:
     verdict: partial
     text: "MetricFlow renders its own time, window and offset constructs per dialect."
     caveat: User expressions are raw SQL.
+  metricflow_v2:
+    verdict: partial
+    text: "Queries are read in Trino's dialect (or the warehouse's) and transpiled by sqlglot."
+    caveat: "Model expressions are in the project's warehouse dialect."
   comment: Overlaps with Q21.
 - id: C10
   group: Beyond query semantics
@@ -746,19 +999,23 @@ rows:
   origin: Cube
   slayer:
     verdict: 'yes'
-    text: Postgres-wire SQL API and Arrow Flight SQL.
-    caveat: "Read-only, a SQL subset; no MDX/DAX."
+    text: "Postgres-wire SQL API and Arrow Flight SQL, both running SLayer SQL."
+    caveat: "Read-only; joins, subqueries, CTEs, set operators and rollups; checked against captured Superset and Tableau traffic. No MDX/DAX."
   malloy:
     verdict: 'no'
     text: "REST, React SDK and MCP only."
   cube:
     verdict: 'yes'
-    text: Postgres-wire SQL API (verified)
-    caveat: MDX and DAX APIs are Enterprise-only.
+    text: "Postgres-wire SQL API"
+    caveat: "MDX and DAX APIs are Enterprise-only."
   metricflow:
     verdict: 'no'
     text: A dbt platform feature.
-  comment: Both speak the Postgres wire protocol; SLayer adds Arrow Flight SQL.
+  metricflow_v2:
+    verdict: 'no'
+    text: "The Trino-protocol endpoint for BI tools is served by the dbt platform."
+    caveat: "The local server only compiles."
+  comment: "SLayer and Cube speak the Postgres wire protocol; SLayer adds Arrow Flight SQL; MetricFlow's Trino-protocol endpoint is on the dbt platform."
 - id: C11
   group: Beyond query semantics
   name: Curated semantic surfaces
@@ -776,6 +1033,10 @@ rows:
   metricflow:
     verdict: partial
     text: Saved queries.
+  metricflow_v2:
+    verdict: 'yes'
+    how: "`imports: [{constellation: sales, fields: ['*', '!return_amount']}]`"
+    caveat: "A constellation importing part of another answers through it, the excluded metric unresolvable (verified). Permissions apply only on the dbt platform."
   comment: "Also Cube's answer to join-path ambiguity (Q8)."
 - id: C12
   group: Beyond query semantics
@@ -783,8 +1044,8 @@ rows:
   intent: Hide or mask specific fields per user.
   origin: Cube
   slayer:
-    verdict: 'no'
-    text: Row-level only.
+    verdict: partial
+    text: "Access tags hide whole datasets per caller; no field-level hiding or masking."
   malloy:
     verdict: partial
     text: "`#(authorize)` on whole sources; no masking."
@@ -794,6 +1055,9 @@ rows:
   metricflow:
     verdict: 'no'
     text: Not in open source.
+  metricflow_v2:
+    verdict: 'no'
+    text: "`mask` and field `permissions` are declared in YAML but enforced only under dbt platform groups (verified unenforced locally)."
   comment: Enterprise-governance territory.
 - id: C13
   group: Beyond query semantics
@@ -805,7 +1069,8 @@ rows:
     text: "Headless: APIs only, no UI components."
   malloy:
     verdict: partial
-    text: "Results render with `@malloydata/render`; Publisher embed / React SDK; token check unfinished per its docs."
+    text: "Results render with `@malloydata/render`; Publisher embeds HTML data apps as iframes (`Publisher.embed`) and shows reports inside MCP Apps (`show_report`)."
+    caveat: "The React SDK is internal and unsupported; Publisher checks no token, so the gateway in front must."
   cube:
     verdict: partial
     text: "Headless React bindings (`QueryRenderer`, `QueryBuilder`) over REST; no charts or tables"
@@ -813,6 +1078,9 @@ rows:
   metricflow:
     verdict: 'no'
     text: Not in open source.
+  metricflow_v2:
+    verdict: 'no'
+    text: "Not in open source."
   comment: "Malloy renders results with its own components; Cube Core ships headless React bindings; hosted embedding is a Cloud feature."
 - id: C14
   group: Beyond query semantics
@@ -832,7 +1100,11 @@ rows:
   metricflow:
     verdict: 'yes'
     text: "Custom granularities from the time spine, e.g. an April fiscal year (verified)."
-  comment: "Interval-based grains in SLayer and Cube; MetricFlow's spine columns can hold any calendar."
+  metricflow_v2:
+    verdict: 'yes'
+    how: "`order_day.fiscal_year_start` (a calendar column) · `TIME_BUCKET(INTERVAL 15 MINUTE, t)`"
+    caveat: "Any calendar column, both facts through a constellation role (verified). A quarter-hour fill stops at the last bucket with rows, by design."
+  comment: "Interval-based grains in SLayer and Cube; both MetricFlows read any calendar from a spine table."
 - id: C15
   group: Beyond query semantics
   name: Drill-across fact tables
@@ -846,12 +1118,16 @@ rows:
     text: "A hub source with two `join_many`s."
   cube:
     verdict: 'yes'
-    text: "Multi-fact queries and views, one CTE per fact (verified)"
+    text: "Multi-fact queries and views, one CTE per fact"
   metricflow:
     verdict: 'yes'
     text: Metrics from two fact models on one axis (verified).
     caveat: "Refused when the dimension's entity path differs per fact."
-  comment: Fan-out safety makes this work in all four.
+  metricflow_v2:
+    verdict: 'yes'
+    how: "`SELECT customer.tier, AGG(revenue), AGG(return_amount) FROM sales GROUP BY ALL`"
+    caveat: "A constellation joins its facts on shared roles; orphans land in the NULL row (verified)."
+  comment: "Fan-out safety makes this work in all five."
 - id: C16
   group: Beyond query semantics
   name: Cross-database queries
@@ -860,7 +1136,7 @@ rows:
   slayer:
     verdict: 'yes'
     how: "One Trino datasource; `sql_table: postgresql.public.customers` joins `mysql.shop.orders`"
-    caveat: "Verified live against Postgres and MySQL catalogs. Datasets on two SLayer datasources still can't meet in one query."
+    caveat: "Run live against Postgres and MySQL catalogs in SLayer's Trino integration suite, not by a probe here. Datasets on two SLayer datasources still can't meet in one query."
   malloy:
     verdict: 'yes'
     how: "`trino.table('catalog.schema.table')` on one Trino connection"
@@ -868,12 +1144,16 @@ rows:
   cube:
     verdict: 'yes'
     text: "Trino driver; cubes whose `sql_table` names different catalogs join as usual"
-    caveat: "From source, not verified here; catalog-qualified `sql_table` isn't documented. Cubes on two Cube data sources need a `rollup_join` (Preview) in Cube Store."
+    caveat: "From source, no probe here; catalog-qualified `sql_table` isn't documented. Cubes on two Cube data sources need a `rollup_join` (Preview) in Cube Store."
   metricflow:
     verdict: 'yes'
     text: "dbt-trino: models in different catalogs via `database:`, joined through entities"
-    caveat: "From source, not verified here. One adapter per dbt project, so no federation beyond Trino."
-  comment: "All four reach several databases through Trino catalogs; natively, only Cube (`rollup_join`, Preview) and Malloy (a DuckDB connection with `ATTACH`) come close."
+    caveat: "From source; no probe here. One adapter per dbt project, so no federation beyond Trino."
+  metricflow_v2:
+    verdict: 'yes'
+    text: "As v1: dbt-trino models in different catalogs, joined through relationships"
+    caveat: "From the adapter's documentation; no probe here."
+  comment: "All five reach several databases through Trino catalogs; natively, only Cube (`rollup_join`, Preview) and Malloy (a DuckDB connection with `ATTACH`) come close."
 - id: C17
   group: Beyond query semantics
   name: Drill-down to records
@@ -891,12 +1171,15 @@ rows:
   metricflow:
     verdict: partial
     text: Dimension-only queries list rows of declared dimensions (verified).
+  metricflow_v2:
+    verdict: 'yes'
+    text: "Row queries over a dataset, filtered through relationships and entities, list the records behind an aggregate (verified)."
   comment: Mostly a UI concern.
 - id: C18
   group: Beyond query semantics
   name: Entity-graph join inference
   intent: "Joins found automatically from declared keys, including multi-hop."
-  origin: MetricFlow
+  origin: MetricFlow v1
   slayer:
     verdict: 'yes'
     text: "Relationships traversed both ways, with dotted multi-hop paths inferred."
@@ -909,12 +1192,16 @@ rows:
   metricflow:
     verdict: 'yes'
     text: "An entity graph, up to two hops."
-  comment: Similar power; the differences are direction and hop limits.
+  metricflow_v2:
+    verdict: partial
+    text: "Relationships are declared per dataset; dotted paths follow them over many hops, one-to-many included (verified)."
+    caveat: "Nothing is inferred from keys; through an entity only its attributes are reachable."
+  comment: "Similar power; the differences are direction, hop limits, and whether joins are inferred from keys."
 - id: C19
   group: Beyond query semantics
   name: Shared time axis across facts
   intent: One time dimension for metrics from different fact tables.
-  origin: MetricFlow
+  origin: MetricFlow v1
   slayer:
     verdict: 'yes'
     how: "`\"time_dimensions\": [{\"field\": \"time_spine.timestamp\", \"granularity\": \"month\", \"date_range\": [...]}]`"
@@ -930,12 +1217,16 @@ rows:
     verdict: 'yes'
     how: "`metric_time`"
     caveat: Months with either fact; empty months only with a model change (verified).
-  comment: SLayer and MetricFlow give every fact one time axis; elsewhere it is a hand-made calendar.
+  metricflow_v2:
+    verdict: 'yes'
+    how: "the constellation role `date` · `ORDER BY ... WITH FILL FROM (SELECT ... FROM calendar)`"
+    caveat: "Each fact on its own date, per region too; every month with a fill (verified)."
+  comment: "SLayer and both MetricFlows give every fact one time axis; elsewhere it is a hand-made calendar."
 - id: C20
   group: Beyond query semantics
   name: Gap filling / time spine
   intent: "Rows for empty periods, zero-filled."
-  origin: MetricFlow
+  origin: MetricFlow v1
   slayer:
     verdict: 'yes'
     how: "`coalesce(sum(orders.amount), 0)` on the spine"
@@ -950,12 +1241,16 @@ rows:
     verdict: 'yes'
     how: "`join_to_timespine` + `fill_nulls_with` (verified)"
     caveat: "Declared on the metric; a query's start/end alone doesn't fill (verified)."
-  comment: SLayer fills in any query; MetricFlow per declared metric.
+  metricflow_v2:
+    verdict: 'yes'
+    how: "`ORDER BY order_day.day WITH FILL` · `COALESCE(AGG(revenue), 0) PER (... WITH FILL)`"
+    caveat: "In any query, per group, with change, running sums and windows over the filled rows (verified). Fills only between the first and last value with rows; a `WHERE` can shrink it, by design."
+  comment: "SLayer and MetricFlow v2 fill in any query; MetricFlow v1 per declared metric."
 - id: C21
   group: Beyond query semantics
   name: Semi-additive measures
   intent: "Balances: sum across accounts, last value over time."
-  origin: MetricFlow
+  origin: MetricFlow v1
   slayer:
     verdict: 'yes'
     how: "`sum(last(balance, snapshot_date, partition_by=[account_id, customer_id]))`"
@@ -969,15 +1264,19 @@ rows:
   metricflow:
     verdict: 'yes'
     how: "`non_additive_dimension` (docs)"
-  comment: Declared once in MetricFlow; one query expression in SLayer; a pipeline elsewhere.
+  metricflow_v2:
+    verdict: 'yes'
+    how: "`SUM(MAX_BY(balance, balance_date) PER (account_id))`"
+    caveat: "In a query or as a calculation over a balances dataset (verified; the dataset is model-declared)."
+  comment: "Declared once in MetricFlow v1; one query expression in SLayer and MetricFlow v2; a pipeline elsewhere."
 - id: C22
   group: Beyond query semantics
   name: Point-in-time (SCD Type II) joins
   intent: Join a fact to the dimension row valid at that time.
-  origin: MetricFlow
+  origin: MetricFlow v1
   slayer:
     verdict: partial
-    text: A custom SQL join.
+    text: "A joined population with a range `on` condition (verified)."
   malloy:
     verdict: partial
     text: A range join in SQL.
@@ -987,27 +1286,37 @@ rows:
   metricflow:
     verdict: 'yes'
     how: "`validity_params` (docs)"
-  comment: A MetricFlow specialty.
+  metricflow_v2:
+    verdict: 'yes'
+    how: "`primary_key: [customer_id, {on: ':as_of >= valid_from AND (valid_to IS NULL OR :as_of < valid_to)'}]`"
+    caveat: "Key conditions bind `:as_of` per relationship (verified)."
+  comment: "A MetricFlow specialty; MetricFlow v2 binds it as a key condition."
 - id: C23
   group: Beyond query semantics
   name: Open interchange spec
   intent: Import and export semantic definitions in a shared format.
-  origin: MetricFlow
+  origin: MetricFlow v1
   slayer:
     verdict: 'yes'
     how: "`slayer export-osi`"
-    text: "Writes an Ossie document that re-imports unedited to the same datasets (verified); imports Ossie, dbt and Cube."
-    caveat: "What Ossie can't express (transforms, windowed and multi-dataset metrics) travels in a SLayer extension and is reported (verified)."
+    text: "Stores models as Ossie 0.3.0 documents; `export-osi` writes one that re-imports unedited to the same datasets (verified); imports Ossie (ontologies and mappings too), dbt and Cube."
+    caveat: "Ossie Layers 1–3 certified on every Tier-1 database. What Ossie can't express (transforms, windowed and multi-dataset metrics) travels in a SLayer extension and is reported (verified)."
   malloy:
     verdict: 'no'
     text: None.
   cube:
     verdict: 'no'
-    text: None.
+    text: "None in Core."
+    caveat: "`cube ossie` converts Cube ⇄ Ossie through Cube Cloud (not counted)."
   metricflow:
     verdict: 'yes'
-    text: "Writes an Open Semantic Interchange document (verified); cumulative and conversion metrics can't be represented."
-  comment: "SLayer and MetricFlow write Ossie; OSI has been renamed Apache Ossie."
+    text: "Python converters write and read Open Semantic Interchange documents; conversion metrics are dropped and cumulative windows lost."
+    caveat: "Python API only; no `mf` command."
+  metricflow_v2:
+    verdict: 'no'
+    text: "No Ossie (OSI) import or export."
+    caveat: "Converters from MetricFlow v1 YAML and LookML."
+  comment: "SLayer and MetricFlow v1 read and write Ossie; OSI has been renamed Apache Ossie."
 - id: C24
   group: Beyond query semantics
   name: Built-in MCP server
@@ -1015,11 +1324,11 @@ rows:
   origin: SLayer
   slayer:
     verdict: 'yes'
-    how: "`slayer mcp` (stdio) · `slayer serve` (SSE)"
+    how: "`slayer mcp` (stdio) · `slayer serve` (Streamable HTTP at `/mcp`; SSE deprecated)"
     caveat: "Datasource, ingestion, dataset-editing, query, search and memory tools, plus built-in help; from an empty store to an answer over MCP alone (probe-verified)."
   malloy:
     verdict: 'yes'
-    text: "Publisher MCP: `get_context`, `execute_query`, `compile_model`, `reload_package`, docs search; skills as prompts."
+    text: "Publisher MCP: `get_context`, `execute_query`, `compile_model`, `reload_package`, `search_database_schema`, docs search, `show_report`; skills as prompts and `get_skill`."
     caveat: "No tool writes models: the agent edits `.malloy` files on disk, then reloads."
   cube:
     verdict: 'no'
@@ -1028,7 +1337,10 @@ rows:
   metricflow:
     verdict: 'no'
     text: "No MCP server; the open-source dbt-mcp's semantic-layer tools call the dbt platform API."
-    caveat: "Without a platform account, dbt-mcp offers only CLI, codegen and LSP tools."
+    caveat: "Without a platform account, dbt-mcp offers only CLI, codegen, LSP and product-docs tools."
+  metricflow_v2:
+    verdict: 'no'
+    text: "dbt's remote MCP server serves v2 tools for what is published to the dbt platform."
   comment: "SLayer and Malloy ship one; SLayer's can also create and change models."
 - id: C25
   group: Beyond query semantics
@@ -1049,6 +1361,9 @@ rows:
   metricflow:
     verdict: 'no'
     text: "Hand-written `description` and `meta` in YAML only."
+  metricflow_v2:
+    verdict: 'no'
+    text: "Hand-written descriptions and markdown pages only."
   comment: "Only SLayer keeps notes that agents write and read back."
 - id: C26
   group: Beyond query semantics
@@ -1071,6 +1386,10 @@ rows:
     verdict: 'no'
     text: "`mf list metrics --search` matches metric names by substring."
     caveat: "dbt-mcp's search tools need the dbt platform."
+  metricflow_v2:
+    verdict: partial
+    how: "`dbtsl search --local city`"
+    caveat: "Matches keywords in object names and pages; a question in prose finds nothing (checked locally). Ranked semantic search runs on the dbt platform."
   comment: "SLayer and Malloy rank schema context for agents; SLayer ranks memories in the same list."
 - id: C27
   group: Beyond query semantics
@@ -1086,11 +1405,15 @@ rows:
     text: "`conn.table('x')` reads a table's columns at compile time; joins and measures are written by hand."
   cube:
     verdict: partial
-    how: "Playground or `cubejs generate -t orders,customers`"
-    caveat: "A one-time scaffold that rewrites the model folder. Foreign keys are read only on Postgres, MySQL and Redshift; elsewhere joins come from `*_id` names (source)."
+    how: "Playground's Generate Data Model (dev mode)"
+    caveat: "A one-time scaffold that rewrites the model folder. Since 1.8.0 it reads primary and foreign keys on Postgres, MySQL and Redshift; elsewhere joins come from `*_id` names (source). `cubejs generate` was removed in 1.8.36."
   metricflow:
     verdict: 'no'
     text: "Semantic models are hand-written YAML; dbt-codegen scaffolds sources and staging models only."
+  metricflow_v2:
+    verdict: 'no'
+    text: "Datasets are hand-written YAML over dbt models."
+    caveat: "Converters from MetricFlow v1 and LookML."
   comment: "SLayer and Cube generate models with joins; only SLayer re-ingests additively."
 - id: C28
   group: Beyond query semantics
@@ -1113,6 +1436,9 @@ rows:
     verdict: 'no'
     text: "Edit YAML, then `dbt parse` rebuilds the manifest `mf` reads."
     caveat: No create or edit API.
+  metricflow_v2:
+    verdict: 'no'
+    text: "Edit YAML; `dbt parse` rebuilds the bundle a new server loads."
   comment: "Only SLayer takes model changes through its own API."
 - id: C29
   group: Beyond query semantics
@@ -1125,14 +1451,67 @@ rows:
     caveat: "A failing query names the drifted dataset; `validate_datasets` returns the `edit_dataset` call that fixes it; re-ingestion keeps hand edits (probe-verified)."
   malloy:
     verdict: partial
-    text: "A dropped column is a compile error with file and line at reload; Publisher keeps serving the previous model, flagged stale."
-    caveat: Nothing checks the warehouse until a reload or compile.
+    text: "Publisher 0.25+ holds each published version to a stored input contract: a dropped or retyped column refuses only the sources that read it (`409 SOURCE_REFUSED`, naming source and finding), and heals when the column returns."
+    caveat: "Only for published versions, and it names the broken source rather than proposing the fix; in watch mode a dropped column is a compile error at reload."
   cube:
     verdict: 'no'
     text: "Nothing checks models against the warehouse; a dropped column is a raw database error at query time."
-    caveat: "`cubejs validate` compiles the files without a database connection."
+    caveat: "Core's `cubejs validate` was removed in 1.8.36; the new `cube validate` checks a Cube Cloud deployment."
   metricflow:
     verdict: partial
     how: "`mf validate-configs`"
     caveat: "Dry-runs each element against the warehouse and names the broken one; column types aren't compared, and queries surface the raw warehouse error."
-  comment: "SLayer detects drift at query time too and proposes the fix; elsewhere it is a validation run or a compile error."
+  metricflow_v2:
+    verdict: partial
+    text: "A column the YAML declares but the warehouse lacks passes `dbt run` and the server's load, then fails as a raw warehouse error naming it (verified)."
+  comment: "SLayer detects drift at query time too and proposes the fix; Malloy's Publisher refuses drifted sources; elsewhere it is a validation run, a compile error or a raw warehouse error."
+- id: C30
+  group: Beyond query semantics
+  name: OpenTelemetry
+  intent: "Traces, metrics and logs of every query in an OpenTelemetry backend."
+  origin: SLayer
+  slayer:
+    verdict: 'yes'
+    how: "`SLAYER_OTEL=on` · `otel.instrument()`"
+    caveat: "OTLP traces, metrics and logs; SQL text only with content capture on (verified)."
+  malloy:
+    verdict: 'yes'
+    text: "Publisher exports OpenTelemetry traces (query, compile and MCP tool spans), metrics and log records over OTLP."
+    caveat: "A Publisher feature; the Malloy library only reports run stats."
+  cube:
+    verdict: 'no'
+    text: "No OpenTelemetry export in Core."
+    caveat: "A W3C `traceparent` header becomes the request ID, optionally a `trace_id` comment in warehouse SQL; log and metric export through Vector is Enterprise-only."
+  metricflow:
+    verdict: 'no'
+    text: "None: `mf` logs only its own usage telemetry."
+    caveat: "dbt-core's `--snowflake-projects-otel` traces dbt node runs, not `mf` queries."
+  metricflow_v2:
+    verdict: 'no'
+    text: None documented in open source.
+  comment: "Matters for running the layer in production; SLayer and Malloy's Publisher export OTLP."
+- id: C31
+  group: Beyond query semantics
+  name: Agent evals
+  intent: "Questions with graded answers, run against agents that query the semantic layer."
+  origin: MetricFlow v2
+  slayer:
+    verdict: 'no'
+    text: "None in the product; slayer-evals is an open benchmark of SLayer's own agent surface."
+  malloy:
+    verdict: 'yes'
+    text: "Publisher's bundled `eval-*` skills: a question set with goldens, a blind answerer over MCP, an LLM judge per case, run locally."
+    caveat: "Driven by your own coding agent through skills and a script; no eval API or MCP tool."
+  cube:
+    verdict: 'no'
+    text: "No evals in Core."
+    caveat: "Cube Cloud's Evals (preview) grade its agent's answers against ground-truth SQL or certified queries."
+  metricflow:
+    verdict: 'no'
+    text: "None."
+    caveat: "dbt Labs' dbt-llm-sl-bench is a fixed benchmark that runs only through the platform's Semantic Layer API."
+  metricflow_v2:
+    verdict: 'yes'
+    how: "`dbtsl eval` with a `claude_code` agent"
+    caveat: "Checked by a local run on DuckDB with no dbt platform account. dbt Wizard agents (`type: base`) download a dbt Labs binary; `dbt/` models and `eval-platform` need the platform."
+  comment: "MetricFlow v2 ships an eval command; Malloy's Publisher ships eval skills for your own agent to drive."
