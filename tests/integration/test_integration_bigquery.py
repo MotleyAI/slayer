@@ -606,7 +606,7 @@ _STATS_ROWS = [
 ]
 _PARITY_P = {"p0": 0.0, "p25": 0.25, "p90": 0.9, "p100": 1.0}
 # BigQuery stores -0.0 as 0.0, so the key's -0.0 is made at query time.
-_K_SQL = "IF(id = 5, -k, k)"
+_K_SQL = "CASE WHEN id = 5 THEN -k ELSE k END"
 _AUTHOR_FORMULAS = {
     "q25": "PERCENTILE_CONT(0.25) WITHIN GROUP (ORDER BY {value})",
     "q25d": "PERCENTILE_CONT(0.25) WITHIN GROUP (ORDER BY {value} DESC)",
@@ -627,7 +627,7 @@ def bq_stats(bq_dataset, tmp_path_factory):
     storage = YAMLStorage(base_dir=str(tmp_path_factory.mktemp("bq_stats")))
     run_sync(storage.save_datasource(ds))
     (model,) = run_sync(_ingest(ds, include_tables=["stats"]))
-    k_signed = DatasetField(name="k_signed", sql=_K_SQL, datatype=DataType.FLOAT)
+    k_signed = DatasetField(name="k_signed", expression=_K_SQL, datatype=DataType.FLOAT)
     aggregations = [Aggregation(name=name, expression=sql) for name, sql in _AUTHOR_FORMULAS.items()]
     run_sync(storage.save_dataset(model.model_copy(update={
         "fields": [*model.fields, k_signed], "aggregations": [*model.aggregations, *aggregations]})))
@@ -653,6 +653,7 @@ async def test_float64_dimension_groups_as_group_by(bq_stats) -> None:
     # Keys 0.5: 1, 4 · zero: 2, 6 · NULL: 3, 9 · 1.5: NaN, -inf, +inf.
     expected = {0.5: [2.5, 3.7, 1.0, 1.75, 3.25, 4.0, 4.0], 0.0: [4.0, 5.6, 2.0, 3.0, 5.0, 6.0, 6.0],
                 None: [6.0, 8.4, 3.0, 4.5, 7.5, 9.0, 9.0], 1.5: [-_INF, _NAN, -_INF, _NAN, _NAN, _INF, _INF]}
+    assert "THEN -" in resp.sql, resp.sql  # the -0.0 key reaches the GROUP BY
     assert len(resp.data) == 4, (resp.data, resp.sql)
     assert got.keys() == expected.keys(), (resp.data, resp.sql)
     for key, values in expected.items():
