@@ -30,6 +30,9 @@ claude mcp add --transport http slayer http://localhost:5143/mcp
 
 `--demo` adds the demo database. Leave it out to serve only your own [datasources](../configuration/datasources.md).
 
+Claude Desktop and ChatGPT connect to a shared server in their own way. See
+[Connect each agent to a shared server](../reference/mcp.md#connect-each-agent-to-a-shared-server).
+
 To check the connection, ask your agent which SLayer datasets it can query. With the demo, it lists ten, such as
 `orders` and `stores`.
 
