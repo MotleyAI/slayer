@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 
 from slayer.api.server import create_app
 from slayer.core.enums import DataType
-from slayer.core.errors import ReaggregationError
+from slayer.core.errors import PartitionKeyError, ReaggregationError
 from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
 from slayer.core.warnings import AssociatedWarningPayload
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
@@ -99,6 +99,17 @@ async def test_a_nullable_unique_field_does_not_determine(dialect: str) -> None:
     _suggests_evidence(associated.human_message())
     assert _non_cell_keys(refused.value) == expected
     assert "email" in str(refused.value)
+    _suggests_evidence(str(refused.value))
+
+
+async def test_an_explicit_outer_key_refusal_names_the_non_cell_key(dialect: str) -> None:
+    """An explicit outer ``partition_by`` key the operand grain leaves undetermined is refused with the same fields."""
+    metric = "sum(count(contacts.*, partition_by=[contacts.email]), partition_by=[contacts.city])"
+    body = query(population="contacts", dimensions=["contacts.city"], metrics={"n": metric})
+    async with _nullable(dialect, datasets=[contacts(unique_keys=[EMAIL]), awards()]) as engine:
+        with pytest.raises(PartitionKeyError, match="city") as refused:
+            await engine.execute({**body, "to_many_handling": "error"})
+    assert _non_cell_keys(refused.value) == [_key(dataset="contacts", members=EMAIL, unproven=EMAIL)]
     _suggests_evidence(str(refused.value))
 
 

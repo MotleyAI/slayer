@@ -1590,17 +1590,15 @@ def _merged_enforced_keys(
 ) -> list[list[str]]:
     """``persisted``'s enforced keys plus each fresh one that names a ``declared`` key of the merged fields; none
     removed."""
-    by_spelling = {c.physical_name: c.name for c in merged_fields if c.is_base}
-    fresh_names = {c.name: by_spelling.get(_spelling(c)) for c in fresh.fields}
-    declared = [sorted(k) for k in declared]
-    out =[list(k) for k in persisted.enforced_keys]
+    columns = {c.name: c.physical_name for c in merged_fields if c.is_base}
+    live = {c.name: _spelling(c) for c in fresh.fields}
+    out = [list(k) for k in persisted.enforced_keys]
     for key in fresh.enforced_keys:
-        mapped = [fresh_names.get(n) for n in key]
-        if any(m is None for m in mapped):
-            continue
-        names = sorted(m for m in mapped if m is not None)
-        if names in declared and all(sorted(k) != names for k in out):
-            out.append(names)
+        enforced = sorted(live.get(n, n) for n in key)
+        for names in (sorted(k) for k in declared):
+            if all(n in columns for n in names) and sorted(columns[n] for n in names) == enforced and \
+                    all(sorted(k) != names for k in out):
+                out.append(names)
     return out
 
 
@@ -1608,16 +1606,15 @@ def _merged_enforced_not_null(
     *, persisted: SlayerDataset, fresh: SlayerDataset, merged_fields: list[DatasetField], primary_key: list[str],
     unique_keys: list[list[str]],
 ) -> list[str]:
-    """``persisted``'s enforced non-null entries plus each fresh one naming a merged unique-key member outside the
-    primary key; none removed."""
-    by_spelling = {c.physical_name: c.name for c in merged_fields if c.is_base}
-    fresh_names = {c.name: by_spelling.get(_spelling(c)) for c in fresh.fields}
+    """``persisted``'s enforced non-null entries plus each merged unique-key member outside the primary key that reads,
+    unfiltered, a column a fresh entry names; none removed."""
+    live = {c.name: _spelling(c) for c in fresh.fields}
     members = {n for k in unique_keys for n in k} - set(primary_key)
     out = list(persisted.enforced_not_null)
     for name in fresh.enforced_not_null:
-        mapped = fresh_names.get(name)
-        if mapped is not None and mapped in members and mapped not in out:
-            out.append(mapped)
+        column = live.get(name, name)
+        out.extend(c.name for c in merged_fields if c.is_physical_reader and c.physical_name == column
+                   and c.name in members and c.name not in out)
     return out
 
 

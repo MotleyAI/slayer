@@ -892,7 +892,8 @@ def check_enforced_keys(dataset: SlayerDataset) -> None:
 
 
 def check_enforced_not_null(dataset: SlayerDataset) -> None:
-    """Every ``enforced_not_null`` entry names, once, a unique-key member's base column of a table-backed dataset."""
+    """Every ``enforced_not_null`` entry names, once, a unique-key member's unfiltered base column of a table-backed
+    dataset."""
     members = {n for k in dataset.unique_keys for n in k}
     seen: set[str] = set()
     for name in dataset.enforced_not_null:
@@ -907,6 +908,9 @@ def check_enforced_not_null(dataset: SlayerDataset) -> None:
         field = dataset.get_field(name, exact=True)
         if field is None or not field.is_base:
             raise EnforcedNotNullError(dataset=dataset.name, field=name, reason="is not a base column")
+        if field.filter is not None:
+            raise EnforcedNotNullError(dataset=dataset.name, field=name,
+                                       reason="has a filter, which reads NULL on the rows it excludes")
 
 
 def _repointed_key_field(*, old: DatasetField | None, new: DatasetField | None) -> bool:
@@ -931,7 +935,7 @@ def _with_document_index(dataset: SlayerDataset, *, stored: SlayerDataset | None
 
 def _without_repointed_enforced_keys(dataset: SlayerDataset, *, stored: SlayerDataset | None) -> SlayerDataset:
     """``dataset`` without the enforced keys and enforced non-null entries a changed source, or a re-pointed field,
-    leaves describing ``stored``."""
+    leaves describing ``stored``; and without the non-null entries of fields it gives a filter."""
     if not (dataset.enforced_keys or dataset.enforced_not_null) or stored is None:
         return dataset
     if (stored.ossie_source(), stored.source_queries) != (dataset.ossie_source(), dataset.source_queries):
@@ -940,8 +944,12 @@ def _without_repointed_enforced_keys(dataset: SlayerDataset, *, stored: SlayerDa
     def repointed(name: str) -> bool:
         return _repointed_key_field(old=stored.get_field(name), new=dataset.get_field(name))
 
+    def filtered(name: str) -> bool:
+        old, new = stored.get_field(name), dataset.get_field(name)
+        return old is not None and new is not None and old.filter is None and new.filter is not None
+
     keys = [key for key in dataset.enforced_keys if not any(repointed(name) for name in key)]
-    not_null = [name for name in dataset.enforced_not_null if not repointed(name)]
+    not_null = [name for name in dataset.enforced_not_null if not repointed(name) and not filtered(name)]
     if (keys, not_null) == (dataset.enforced_keys, dataset.enforced_not_null):
         return dataset
     return dataset.model_copy(update={"enforced_keys": keys, "enforced_not_null": not_null})

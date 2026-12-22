@@ -295,7 +295,8 @@ key**, and so is the primary key.
 A unique-key field never holds NULL when:
 
 - it sets `not_null: true`, or
-- it is listed in `enforced_not_null`. Ingestion lists each unique-key field the database keeps `NOT NULL`.
+- it is listed in `enforced_not_null`. Ingestion lists each unique-key field the database keeps `NOT NULL`. It skips
+  a field with a `filter`, which reads NULL on the rows the filter leaves out.
 
 Without either, a field that the key would decide is treated as unrelated to the group. The query returns an
 `associated` warning, or is refused under `to_many_handling: "error"`. The warning names the key and its fields that

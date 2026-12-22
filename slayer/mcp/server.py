@@ -14,7 +14,7 @@ from collections.abc import AsyncGenerator, Callable, Coroutine, Sequence
 from contextlib import asynccontextmanager
 from inspect import cleandoc
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal, get_args
 
 import anyio
 import anyio.to_thread
@@ -137,6 +137,12 @@ _DS_LOAD_FAILED = "Failed to load datasource '%s': %s"
 _NESTED_CAP_HINT = "pass a higher 'limit' on the root query to get more rows"
 #: A definition and its deprecated twin: an upsert spelling one replaces the other.
 _DEFINITION_TWINS = (frozenset({"sql", "expression"}), frozenset({"formula", "expression"}))
+
+
+def _takes_none(entity_cls: type, key: str) -> bool:
+    """Whether ``entity_cls``'s field ``key`` may hold ``None``; an unknown key is left to validation."""
+    field = getattr(entity_cls, "model_fields", {}).get(key)
+    return field is None or field.annotation is Any or type(None) in get_args(field.annotation)
 
 #: The mcp releases SLayer runs on.
 _MCP_RANGE = ">=2.3,<3"
@@ -1300,7 +1306,10 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
                     for k in twins - spec.keys():
                         merged.pop(k, None)
             for k, v in spec.items():
-                merged[k] = v
+                if v is None and not _takes_none(entity_cls, k):
+                    merged.pop(k, None)  # null clears a key that cannot hold null back to its default
+                else:
+                    merged[k] = v
             try:
                 updated = entity_cls.model_validate(merged)
             except Exception as exc:

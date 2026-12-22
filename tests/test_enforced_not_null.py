@@ -18,7 +18,7 @@ import pytest
 from pytest_postgresql import factories
 
 from slayer.core.errors import ReaggregationError, SlayerError
-from slayer.core.models import DatasourceConfig, SlayerDataset
+from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
 from slayer.database import engine_factory
 from slayer.cube.models import CubeCube, CubeDimension, CubeProject
 from slayer.dbt.converter import DbtToSlayerConverter
@@ -169,6 +169,34 @@ class TestIngestion:
                     fresh = await stored(eng)
         assert kept.enforced_not_null == EMAIL
         assert fresh.enforced_not_null == []
+
+
+async def reingested(tmp_path: Path, request: pytest.FixtureRequest, *, field_edit: dict[str, Any] | None = None,
+                     extra_field: dict[str, Any] | None = None) -> SlayerDataset:
+    """``people`` ingested from ``ONE_FIELD`` on DuckDB, stored with no ``enforced_not_null`` and its ``email`` field
+    edited by ``field_edit`` (and ``extra_field`` appended), then re-ingested."""
+    with live("duckdb", tmp_path, ONE_FIELD, request) as ds:
+        async with shop(tmp_path, ds) as eng:
+            await ingest(eng, ds)
+            first = await stored(eng)
+            fields = [f.model_copy(update=field_edit or {}) if f.name == "email" else f for f in first.fields]
+            fields += [DatasetField.model_validate(extra_field)] if extra_field else []
+            await eng.storage.save_dataset(first.model_copy(update={"fields": fields, "enforced_not_null": []}))
+            await ingest(eng, ds)
+            return await stored(eng)
+
+
+async def test_reingestion_records_nothing_for_a_filtered_field(tmp_path: Path, request: pytest.FixtureRequest) -> None:
+    """A filtered field reads NULL on the rows its filter excludes, so its column's NOT NULL is no evidence."""
+    again = await reingested(tmp_path, request, field_edit={"filter": "phone IS NOT NULL"})
+    assert again.enforced_not_null == []
+
+
+async def test_reingestion_records_every_field_reading_the_column(tmp_path: Path,
+                                                                   request: pytest.FixtureRequest) -> None:
+    """The unique-key field gains the record when another field, listed after it, reads the same column."""
+    again = await reingested(tmp_path, request, extra_field={"name": "email_copy", "expression": "email"})
+    assert again.enforced_not_null == EMAIL
 
 
 @pytest.mark.parametrize("importer", ["ossie", "cube", "dbt"])
@@ -389,6 +417,23 @@ class TestSaveValidation:
         email = repointed.get_field("email")
         assert email is not None
         assert email.expression == expression
+
+    async def test_a_filtered_field_holds_no_enforced_non_null_record(self) -> None:
+        """Scenario: A filtered field holds no enforced non-null record."""
+        async with contacts_engine() as eng:
+            await eng.storage.save_dataset(contacts(enforced_not_null=["email"]))
+            saved = await eng.storage.get_dataset("contacts", data_source="test")
+            assert saved is not None
+            fields = [f.model_copy(update={"filter": "city = 'Paris'"}) if f.name == "email" else f
+                      for f in saved.fields]
+            await eng.storage.save_dataset(saved.model_copy(update={"fields": fields}))
+            filtered = await eng.storage.get_dataset("contacts", data_source="test")
+            assert filtered is not None
+            recorded = filtered.model_copy(update={"enforced_not_null": ["email"]})
+            with pytest.raises(Exception, match="email") as refused:  # noqa: PT011 — typed below
+                await eng.storage.save_dataset(recorded)
+        assert filtered.enforced_not_null == []
+        assert _typed(refused.value), refused.value
 
     async def test_mcp_edit_switching_the_source_drops_the_record(self) -> None:
         async with contacts_engine() as eng:

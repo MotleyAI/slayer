@@ -137,8 +137,10 @@ class _Rewriter:
         self.copies: dict[tuple[str, int], Node] = {}
         #: The concept each dataset read directly holds the objects of.
         self.direct_owners: dict[str, str] = {}
-        #: Each dataset read directly: the NULL tests of its identifier fields without non-null evidence.
+        #: Each dataset read directly: the NULL tests of its owner's identifier fields without non-null evidence.
         self.row_filters: dict[str, list[str]] = {}
+        #: The mapped stages, which test their own values present and never take ``row_filters``.
+        self.unfiltered: set[str] = set()
         #: The spellings the entry being rewritten records, and the written form of the last reference walked.
         self.spelled = _Spelled()
         self.written: Any = None
@@ -181,7 +183,9 @@ class _Rewriter:
                 dimensions.append({"field": value.value, "alias": prefix if prefix.startswith("v") else f"{prefix}{j}"})
                 conditions += [c for c in value.conditions() if c not in conditions]
         self.datasets |= datasets
-        return self.stage(base, {"population": next(iter(datasets)), "dimensions": dimensions, "filters": conditions})
+        name = self.stage(base, {"population": next(iter(datasets)), "dimensions": dimensions, "filters": conditions})
+        self.unfiltered.add(name)
+        return name
 
     # -- concepts --------------------------------------------------------------------------------------------------
     def concept(self, concept: str) -> Node:
@@ -208,25 +212,26 @@ class _Rewriter:
             raise self.refuse(_R.IDENTIFIER_MISMATCH, concept)
         keys = [f"k{j}" for j in range(width)]
         if len(sources) == 1 and (direct := self.direct(sources[0])) is not None and \
-                self.direct_owners.setdefault(direct.name, concept) == concept:
-            return direct
+                self.direct_owners.setdefault(direct[0].name, concept) == concept:
+            node, null_tests = direct
+            self.datasets.add(node.name)
+            tests = self.row_filters.setdefault(node.name, [])
+            tests.extend(t for t in null_tests if t not in tests)
+            return node
         stages = [self.mapped_stage(f"c_{concept}", parts=[("k", s)], subject=concept) for s in sources]
         return self.unioned(f"c_{concept}", stages, keys)
 
-    def direct(self, mapped: ObjectMap) -> Node | None:
-        """``mapped``'s dataset itself, when its declared key proves the plain identifier fields unique; its rows are
-        read with each identifier field lacking non-null evidence non-NULL."""
+    def direct(self, mapped: ObjectMap) -> tuple[Node, list[str]] | None:
+        """``mapped``'s dataset itself, when its declared key proves the plain identifier fields unique; and the NULL
+        tests its rows are read under, one per identifier field lacking non-null evidence."""
         plain = mapped.plain_fields()
         dataset = self.view.dataset(plain[0]) if plain is not None else None
         if plain is None or dataset is None or any(not leaf.plain for leaf in mapped.leaves):
             return None
         if not any(set(key) == set(plain[1]) for key in dataset.key_sets):
             return None
-        self.datasets.add(dataset.name)
-        tests = self.row_filters.setdefault(dataset.name, [])
-        tests.extend(t for f in plain[1] if not dataset.has_non_null_evidence(f)
-                     and (t := f"{spelled_name(f)} IS NOT NULL") not in tests)
-        return Node(name=dataset.name, keys=plain[1])
+        tests = [f"{spelled_name(f)} IS NOT NULL" for f in plain[1] if not dataset.has_non_null_evidence(f)]
+        return Node(name=dataset.name, keys=plain[1]), tests
 
     def derived_concept(self, concept: str) -> Node:
         readings = self.view.rules.get(concept, [])
@@ -674,7 +679,8 @@ def _rewritten(entries: Sequence[Entry], *, use: StoredUse, renamed: set[str]) -
 
 def _row_filtered(entry: Entry, *, rewriter: _Rewriter | None) -> Entry:
     """A rewritten query reading each dataset ``rewriter`` reads directly under its row filters."""
-    if rewriter is None or not rewriter.row_filters or not isinstance(entry, SlayerQuery):
+    if rewriter is None or not rewriter.row_filters or not isinstance(entry, SlayerQuery) or \
+            entry.name in rewriter.unfiltered:
         return entry
     return entry.with_row_filters(rewriter.row_filters)
 

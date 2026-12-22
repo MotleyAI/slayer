@@ -3801,18 +3801,18 @@ def _synthesize_reaggregation_producer(  # NOSONAR(S3776) — one cohesive secon
             witness_of[g] = witness
     unattributable = list(witness_of)
 
+    non_cell_keys = grain_non_cell_keys(
+        grain=union_grain, host_dataset=host_dataset, datasets_by_name=datasets_by_name,
+    ) if unattributable else []
     # An explicit outer key is judged here only — never against the query root.
     if root.written_grain is not None:
         check_reaggregation_outer_keys_determined(
             alias=alias, policy=policy,
             undetermined_keys=[context.dim_display(g) for g in unattributable],
-            grain_display=_grain_display(union_grain, display=context.dim_display),
+            grain_display=_grain_display(union_grain, display=context.dim_display), non_cell_keys=non_cell_keys,
         )
     associate_dims: List[ValueKey] = []
     broadcast_dims: List[Tuple[str, str]] = []
-    non_cell_keys = grain_non_cell_keys(
-        grain=union_grain, host_dataset=host_dataset, datasets_by_name=datasets_by_name,
-    ) if unattributable else []
     if unattributable:
         check_reaggregation_dims_attributable(
             alias=alias, policy=policy,

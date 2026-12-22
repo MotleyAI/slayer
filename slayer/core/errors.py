@@ -590,34 +590,6 @@ class WindowDurationError(QueryTypeError):
     """A malformed ``window=`` duration."""
 
 
-class PartitionKeyError(QueryTypeError):
-    """A ``partition_by=`` key that does not resolve or is not attributable."""
-
-
-class PartitionKeyWithoutPrimaryKeyError(QueryTypeError):
-    """A dataset named as a ``partition_by=`` key whose rows have no declared primary key."""
-
-
-class UnsafeRelationshipInputError(QueryTypeError):
-    """An aggregate input read across an unproven or fanning relationship hop."""
-
-
-class UnanalyzableDependencyError(QueryTypeError):
-    """A dependency whose definition cannot be analysed for relationship hops."""
-
-
-class TransformInputError(QueryTypeError):
-    """A transform operand the transform cannot consume."""
-
-
-class TransformArgumentError(QueryTypeError):
-    """A missing, unknown or malformed transform argument."""
-
-
-class ComputedDimensionError(QueryTypeError):
-    """A malformed computed (expression) dimension."""
-
-
 class NonCellKey(BaseModel):
     """A unique key a grain covers that is not a cell key: ``unproven`` are its members without non-null evidence."""
 
@@ -654,6 +626,34 @@ class _NonCellKeyRefusal(QueryTypeError):
         if explained:
             suggestion = f"{suggestion} Or: {explained}." if suggestion else f"{explained}."
         super().__init__(summary=summary, location=location, scope=scope, suggestion=suggestion, extras=extras)
+
+
+class PartitionKeyError(_NonCellKeyRefusal):
+    """A ``partition_by=`` key that does not resolve or is not attributable."""
+
+
+class PartitionKeyWithoutPrimaryKeyError(QueryTypeError):
+    """A dataset named as a ``partition_by=`` key whose rows have no declared primary key."""
+
+
+class UnsafeRelationshipInputError(QueryTypeError):
+    """An aggregate input read across an unproven or fanning relationship hop."""
+
+
+class UnanalyzableDependencyError(QueryTypeError):
+    """A dependency whose definition cannot be analysed for relationship hops."""
+
+
+class TransformInputError(QueryTypeError):
+    """A transform operand the transform cannot consume."""
+
+
+class TransformArgumentError(QueryTypeError):
+    """A missing, unknown or malformed transform argument."""
+
+
+class ComputedDimensionError(QueryTypeError):
+    """A malformed computed (expression) dimension."""
 
 
 class AssociationError(_NonCellKeyRefusal):

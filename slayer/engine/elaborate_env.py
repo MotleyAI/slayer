@@ -2947,8 +2947,10 @@ def check_reaggregation_dims_attributable(
 
 def check_reaggregation_outer_keys_determined(
     *, alias: str, policy: ModePolicy, undetermined_keys: Sequence[str], grain_display: str,
+    non_cell_keys: Sequence[NonCellKey] = (),
 ) -> None:
-    """Explicit outer partition_by keys the operand grain does not determine associate only in an associating mode."""
+    """Explicit outer partition_by keys the operand grain does not determine associate only in an associating mode.
+    ``non_cell_keys``: the unique keys the operand grain covers that are not cell keys."""
     if policy.associates or not undetermined_keys:
         return
     raise PartitionKeyError(
@@ -2958,6 +2960,7 @@ def check_reaggregation_outer_keys_determined(
         location=f"metric {alias!r}",
         suggestion="Add them to the inner partition_by= so the operand is grained "
         "by them, or omit to_many_handling (or set 'associate').",
+        non_cell_keys=non_cell_keys,
     )
 
 

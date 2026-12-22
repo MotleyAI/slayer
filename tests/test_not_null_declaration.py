@@ -102,6 +102,19 @@ async def test_mcp_create_dataset_round_trips(tmp_path: Path, kind: str) -> None
     assert not_null_of(dataset) == DECLARED, reply
 
 
+@pytest.mark.parametrize("key", ["not_null", "hidden"])
+async def test_mcp_edit_null_clears_a_boolean_key(tmp_path: Path, key: str) -> None:
+    """``edit_dataset``'s ``null clears a key`` resets a boolean field key to its default."""
+    async with contacts_engine(tmp_path) as engine:
+        await engine.storage.save_dataset(SlayerDataset.model_validate(body(fields=[
+            {**f, "hidden": True} if f["name"] == "email" else dict(f) for f in FIELDS])))
+        reply = await mcp_text(engine.storage, "edit_dataset", dataset_name="contacts", data_source=DS,
+                               fields=[{"name": "email", key: None}])
+        email = (await loaded(engine)).get_field("email")
+    assert email is not None, reply
+    assert getattr(email, key) is False, reply
+
+
 async def test_the_cli_round_trips(tmp_path: Path) -> None:
     """Scenario: The declaration round-trips (CLI ``datasets create`` / ``show``)."""
     source = tmp_path / "contacts.yaml"
