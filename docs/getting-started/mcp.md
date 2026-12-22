@@ -7,7 +7,8 @@ what it gets back.
 
 ## 1. Connect your agent
 
-Install SLayer as in the [Quickstart](index.md#1-install-slayer). Then connect in one of three ways.
+Install SLayer as in the [Quickstart](index.md#1-install-slayer). Then let your agent start SLayer on your machine,
+or point it at a shared server.
 
 **Claude Code** starts SLayer by itself:
 
@@ -15,11 +16,19 @@ Install SLayer as in the [Quickstart](index.md#1-install-slayer). Then connect i
 claude mcp add slayer -- slayer mcp --demo
 ```
 
-**Another agent**, such as Cursor or Claude Desktop, takes the same command in its MCP settings:
+**Claude Desktop** reads a config file. Open **Settings**, then **Developer**, then **Edit Config**, and add SLayer:
 
 ```json
 {"mcpServers": {"slayer": {"command": "slayer", "args": ["mcp", "--demo"]}}}
 ```
+
+Then quit Claude Desktop and start it again. If it cannot find `slayer`, give the full path that `which slayer`
+prints.
+
+**ChatGPT desktop** takes the command in its settings. Open **Settings**, then **Plugins**. Select **Add**, then
+**Add MCP server**. Choose **STDIO**, with `slayer` as the command, and `mcp` and `--demo` as the arguments.
+
+**Cursor** and other agents take the same JSON as Claude Desktop, in their MCP settings.
 
 **A shared server** lets several agents use one SLayer. Start it once, then point each agent at it:
 
@@ -30,7 +39,7 @@ claude mcp add --transport http slayer http://localhost:5143/mcp
 
 `--demo` adds the demo database. Leave it out to serve only your own [datasources](../configuration/datasources.md).
 
-Claude Desktop and ChatGPT connect to a shared server in their own way. See
+Claude Desktop and ChatGPT reach a shared server in their own way. See
 [Connect each agent to a shared server](../reference/mcp.md#connect-each-agent-to-a-shared-server).
 
 To check the connection, ask your agent which SLayer datasets it can query. With the demo, it lists ten, such as
