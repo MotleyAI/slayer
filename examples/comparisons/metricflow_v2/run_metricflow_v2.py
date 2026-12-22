@@ -39,6 +39,7 @@ QUERY_TIMEOUT_S = 60
 STOP_TIMEOUT_S = 10
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}([ T]00:00:00(\.0+)?Z?)?$")
 _NUM_RE = re.compile(r"^-?\d+(\.\d+)?([eE][-+]?\d+)?$")
+_EXPLAIN_RE = re.compile(r"\s*EXPLAIN\b", re.IGNORECASE)
 
 
 class Compare(BaseModel):
@@ -73,6 +74,8 @@ class MfExpect(BaseModel):
             raise ValueError("error: no other expectation")
         if given & {"buggy_rows", "buggy_row_count", "buggy_error"} and not self.known_bug:
             raise ValueError("buggy_rows / buggy_row_count / buggy_error need known_bug")
+        if self.known_bug and not given & {"buggy_rows", "buggy_row_count", "buggy_error"}:
+            raise ValueError("known_bug needs buggy_rows, buggy_row_count or buggy_error")
         if "buggy_error" in given and given & {"buggy_rows", "buggy_row_count"}:
             raise ValueError("buggy_error excludes buggy_rows / buggy_row_count")
         return self
@@ -184,16 +187,17 @@ class Server:
             port = None
         if port is None:
             self.stop()
-            raise SystemExit(f"metricflow-serve did not start; see {log}")
+            raise SystemExit(f"metricflow-serve did not start:\n{log.read_text(errors='replace')}")
         self.url = f"http://127.0.0.1:{port}"
 
     def compile(self, sql: str) -> str:
+        """The warehouse SQL; an ``EXPLAIN`` must come back flagged ``explain: true``."""
         body = json.dumps({"sql": sql, "input_dialect": "duckdb", "output_dialect": "duckdb"}).encode()
         req = urllib.request.Request(f"{self.url}/v1/compile", data=body, method="POST",
                                      headers={"Content-Type": "application/json"})
         try:
             with urllib.request.urlopen(req, timeout=QUERY_TIMEOUT_S) as resp:
-                return str(json.loads(resp.read())["sql"])
+                payload = json.loads(resp.read())
         except urllib.error.HTTPError as e:
             text = e.read().decode(errors="replace")
             try:
@@ -202,6 +206,9 @@ class Server:
             except ValueError:
                 pass
             raise CompileError(text) from e
+        if _EXPLAIN_RE.match(sql) and payload.get("explain") is not True:
+            raise CompileError(f"EXPLAIN answered without explain=true: {payload}")
+        return str(payload["sql"])
 
     def stop(self) -> None:
         if self._proc.poll() is None:

@@ -1,6 +1,8 @@
 """examples/comparisons/matrix.json (the website's feature matrix) matches matrix.yaml and probes.yaml."""
 
+import datetime as dt
 import importlib.util
+import io
 import json
 import subprocess
 import sys
@@ -56,6 +58,11 @@ run_slayer = _load("run_slayer", ROOT / "examples" / "comparisons" / "slayer" / 
 @pytest.fixture(scope="module")
 def run_metricflow_v2():
     return _load("run_metricflow_v2", V2_RUNNER)
+
+
+@pytest.fixture(scope="module")
+def run_cube():
+    return _load("run_cube", COMPARISONS / "cube" / "run_cube.py")
 
 
 def _matrix() -> dict:
@@ -171,6 +178,7 @@ def test_output_checks_take_no_other_expectation(other):
         ({"buggy_error": "E"}, "need known_bug"),
         ({"buggy_row_count": 0}, "need known_bug"),
         ({"known_bug": "b", "warning": "w"}, "known_bug ignores warning"),
+        ({"known_bug": "b"}, "known_bug needs"),
         ({"known_bug": "b", "buggy_error": "E", "buggy_rows": [[1]]}, "buggy_error excludes"),
         ({"known_bug": "b", "buggy_error": "E", "buggy_row_count": 0}, "buggy_error excludes"),
     ],
@@ -223,6 +231,52 @@ def test_output_checks_on_a_report_or_tool_output_are_accepted(source):
 
 def test_same_datasets_alone_on_a_roundtrip_is_accepted():
     run_slayer.SlayerBlock.model_validate({"osi_roundtrip": {}, "expect": {"same_datasets": True}})
+
+
+@pytest.mark.parametrize("extra", [{"sql": "SELECT 1"}, {"query": _QUERY, "otel": True}])
+def test_a_roundtrip_rejects_sources_it_would_skip(extra):
+    with pytest.raises(ValidationError, match="osi_roundtrip combines only with query"):
+        run_slayer.SlayerBlock.model_validate({"osi_roundtrip": {}, **extra})
+
+
+# ------------------------------------------------------------------ cell normalisation (Cube runner)
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "equal"),
+    [
+        ("2025-03-01 09:14:59.120", dt.datetime(2025, 3, 1, 9, 14, 59, 120000), True),
+        ("2025-03-01T09:14:59.000Z", dt.datetime(2025, 3, 1, 9, 14, 59), True),
+        ("2025-03-01T09:14:59.1", "2025-03-01T09:14:59.2", False),
+        ("2025-03-01T09:14:59.5", dt.datetime(2025, 3, 1, 9, 14, 59), False),
+    ],
+)
+def test_cube_timestamps_keep_significant_fractional_seconds(run_cube, a, b, equal):
+    assert run_cube.cell_eq(a, b, 1e-6) is equal
+
+
+# ------------------------------------------------------------------ MetricFlow v2 EXPLAIN responses
+
+
+def _compile_with(module, monkeypatch: pytest.MonkeyPatch, payload: dict, sql: str) -> str:
+    monkeypatch.setattr(module.urllib.request, "urlopen", lambda *_, **__: io.BytesIO(json.dumps(payload).encode()))
+    server = object.__new__(module.Server)
+    server.url = "http://127.0.0.1:1"
+    return server.compile(sql)
+
+
+def test_v2_explain_needs_the_explain_flag(run_metricflow_v2, monkeypatch: pytest.MonkeyPatch):
+    with pytest.raises(run_metricflow_v2.CompileError, match="explain=true"):
+        _compile_with(run_metricflow_v2, monkeypatch, {"sql": "SELECT 1"}, "EXPLAIN SELECT AGG(revenue) FROM orders")
+
+
+def test_v2_explain_with_the_flag_returns_the_sql(run_metricflow_v2, monkeypatch: pytest.MonkeyPatch):
+    payload = {"sql": "SELECT 1", "explain": True}
+    assert _compile_with(run_metricflow_v2, monkeypatch, payload, " explain SELECT AGG(revenue) FROM orders") == "SELECT 1"
+
+
+def test_v2_select_needs_no_explain_flag(run_metricflow_v2, monkeypatch: pytest.MonkeyPatch):
+    assert _compile_with(run_metricflow_v2, monkeypatch, {"sql": "SELECT 1"}, _SQL) == "SELECT 1"
 
 
 # ------------------------------------------------------------------ five tools
@@ -411,6 +465,7 @@ def test_v2_blocks_with_unknown_or_missing_keys_are_rejected(run_metricflow_v2, 
         ({"buggy_rows": [[1]]}, "need known_bug"),
         ({"buggy_row_count": 0}, "need known_bug"),
         ({"buggy_error": "E"}, "need known_bug"),
+        ({"known_bug": "b"}, "known_bug needs"),
         ({"known_bug": "b", "buggy_error": "E", "buggy_rows": [[1]]}, "buggy_error excludes"),
         ({"known_bug": "b", "buggy_error": "E", "buggy_row_count": 0}, "buggy_error excludes"),
     ],

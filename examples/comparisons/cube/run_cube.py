@@ -34,7 +34,7 @@ STATUSES = (PASS, KNOWN, FIXED, FAIL)
 SQL_USER = SQL_PASSWORD = "cube"
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}([ T]00:00:00(\.0+)?Z?)?$")
 _NUM_RE = re.compile(r"^-?\d+(\.\d+)?([eE][-+]?\d+)?$")
-_TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(\.\d+)?Z?$")
+_TS_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(?:\.(\d+))?Z?$")
 
 
 class Compare(BaseModel):
@@ -123,24 +123,40 @@ def compute_truth(db_path: Path, probes: List[Probe]) -> Dict[Tuple[str, str], L
     return out
 
 
+def _ts(day: str, clock: str, frac: str) -> str:
+    """`dayTclock`, plus the fraction's significant digits."""
+    frac = frac.rstrip("0")
+    return f"{day}T{clock}.{frac}" if frac else f"{day}T{clock}"
+
+
+def _canon_str(v: str) -> Any:
+    if _DATE_RE.match(v):
+        return v[:10]
+    m = _TS_RE.match(v)
+    if m:
+        return _ts(m[1], m[2], m[3] or "")
+    if _NUM_RE.match(v):
+        return canon(float(v))
+    return v
+
+
 def canon(v: Any) -> Any:
     """Normalise a cell so Cube (REST strings, SQL API values) and DuckDB spellings of one value compare equal."""
     if v is None or isinstance(v, bool):
         return v
     if isinstance(v, dt.datetime):
-        return v.strftime("%Y-%m-%d") if v.time() == dt.time() else v.isoformat()
+        if v.time() == dt.time():
+            return v.strftime("%Y-%m-%d")
+        if v.tzinfo is not None:
+            return v.isoformat()
+        return _ts(v.strftime("%Y-%m-%d"), v.strftime("%H:%M:%S"), f"{v.microsecond:06d}")
     if isinstance(v, dt.date):
         return v.strftime("%Y-%m-%d")
     if isinstance(v, (int, float, decimal.Decimal)):
         f = float(v)
         return int(f) if f.is_integer() else f
     if isinstance(v, str):
-        if _DATE_RE.match(v):
-            return v[:10]
-        if _TS_RE.match(v):
-            return f"{v[:10]}T{v[11:19]}"
-        if _NUM_RE.match(v):
-            return canon(float(v))
+        return _canon_str(v)
     return v
 
 

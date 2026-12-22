@@ -1507,11 +1507,17 @@ probes:
     row: Q6
     title: local and cross-dataset aggregates together by a two-hop dimension
     truth_sql: |
-      select r.name, avg(c.credit) from customers c left join regions r on c.region_id = r.id group by 1
-    compare: {keys: [customers.regions.name], values: [v]}
+      select r.name, sum(o.total), avg(c.credit) from customers c left join regions r on c.region_id = r.id
+      left join (select customer_id, sum(amount) as total from orders group by 1) o on o.customer_id = c.id group by 1
+    compare: {keys: [customers.regions.name], values: [revenue, v]}
     slayer:
       query: {population: orders, dimensions: [customers.regions.name],
               metrics: [{metric: "sum(orders.amount)", alias: revenue}, {metric: "avg(customers.credit)", alias: v}]}
+      note: each aggregate runs over its own dataset's rows, so the orphan order joins Eve's NULL region
+      truth_sql: |
+        with c as (select r.name, avg(c.credit) as v from customers c left join regions r on c.region_id = r.id group by 1),
+             o as (select region, sum(amount) as total from orders_flat group by 1)
+        select c.name, o.total, c.v from c left join o on c.name is not distinct from o.region
     metricflow_v2:
       note: the one-to-many AGG does not multiply AVG(credit)
       sql: SELECT region.name AS name, AGG(orders.revenue) AS revenue, AVG(credit) AS v FROM customers GROUP BY ALL
@@ -3441,8 +3447,10 @@ probes:
   - id: Q13c
     row: Q13
     title: order by an undeclared cross-dataset sum(customers.credit)
-    truth_sql: select status, count(*) from orders group by 1
-    compare: {keys: [status], values: [order_count], columns_exact: true}
+    truth_sql: |
+      select o.status, count(*) from orders o group by 1
+      order by (select sum(c.credit) from customers c where c.id in (select customer_id from orders where status = o.status)) desc
+    compare: {keys: [status], values: [order_count], columns_exact: true, ordered: true}
     slayer:
       query: {population: orders, dimensions: [orders.status],
               order: [{field: "sum(customers.credit)", direction: desc}], metrics: [{metric: "count(orders.*)", alias: order_count}]}
@@ -4229,14 +4237,17 @@ probes:
   # ------------------------------------------------------------------ Q20 relative date ranges (Cube)
   - id: Q20-cube-days-ago
     row: Q20
-    title: "dateRange 'from 500 days ago to now' (truth relative to today, UTC)"
-    note: Core has no query-level anchor for now, so the truth moves with the clock too
+    title: "dateRange 'from 1000 days ago to now' (truth relative to today, UTC)"
+    note: >-
+      Core has no query-level anchor for now, so the truth moves with the clock too; the cutoff splits the orders until
+      2028-03, and the contrast fails the probe once the window is empty
     truth_sql: |
-      select sum(amount) from orders where order_date >= timezone('UTC', now())::date - interval 500 day
+      select sum(amount) from orders where order_date >= timezone('UTC', now())::date - interval 1000 day
+    contrast_sql: select sum(amount) from orders where false
     compare: {values: [orders.revenue]}
     cube:
-      rest: {measures: [orders.revenue], timeDimensions: [{dimension: orders.order_date, dateRange: from 500 days ago to now}]}
-    metricflow_v2: {sql: SELECT AGG(revenue) AS "orders.revenue" FROM orders WHERE order_date >= CURRENT_DATE - INTERVAL 500
+      rest: {measures: [orders.revenue], timeDimensions: [{dimension: orders.order_date, dateRange: from 1000 days ago to now}]}
+    metricflow_v2: {sql: SELECT AGG(revenue) AS "orders.revenue" FROM orders WHERE order_date >= CURRENT_DATE - INTERVAL 1000
         DAY}
 
   - id: Q20-cube-last-years
@@ -5064,7 +5075,7 @@ probes:
     slayer:
       otel: true
       query: {population: orders, dimensions: [orders.status], metrics: [{metric: "sum(orders.amount)", alias: revenue}]}
-      expect: {contains: ['"name": "slayer.query"', '"name": "slayer.db.execute"'], lacks: [SELECT]}
+      expect: {contains: ['"name": "slayer.query"', '"name": "slayer.db.execute"'], lacks: [db.query.text]}
 
   # ------------------------------------------------------------------ C3 row-level security (SLayer)
   - id: C3a

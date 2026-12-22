@@ -87,7 +87,7 @@ def cell(c: Dict[str, Any]) -> Dict[str, str]:
     return out
 
 
-def validate(matrix: Dict[str, Any], by_row: Dict[str, List[Dict[str, str]]]) -> None:
+def validate(matrix: Dict[str, Any], by_row: Dict[str, List[Dict[str, str]]]) -> None:  # NOSONAR(S3776) — flat list of example-script checks
     tools = matrix.get("tools", [])
     if [t.get("key") for t in tools] != [key for key, _ in TOOLS] or any(set(t) != TOOL_FIELDS for t in tools):
         sys.exit(f"matrix.yaml tools: one entry per tool in order {[key for key, _ in TOOLS]}, fields {sorted(TOOL_FIELDS)}")

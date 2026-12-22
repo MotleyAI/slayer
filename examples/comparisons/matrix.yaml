@@ -320,7 +320,7 @@ rows:
     verdict: 'yes'
     how: "`SUM(amount - customer.discount)` · a weight from a window inside `PER`"
     caveat: "Verified."
-  comment: "The cross-model expression works everywhere; the aggregate-as-parameter is ad hoc in SLayer and MetricFlow v2."
+  comment: "The cross-model expression works ad hoc in SLayer, Malloy and MetricFlow v2; the aggregate-as-parameter only in SLayer and MetricFlow v2."
 - id: Q13
   group: Query semantics
   name: "Order by what you don't show"
@@ -504,7 +504,7 @@ rows:
   cube:
     verdict: 'yes'
     how: "`\"dateRange\": \"last 3 months\"`"
-    caveat: "Verified, incl. `\"from 500 days ago to now\"`; typed operators like `inDateRange`, `notSet`."
+    caveat: "Verified, incl. `\"from 1000 days ago to now\"`; typed operators like `inDateRange`, `notSet`."
   metricflow:
     verdict: partial
     text: "Absolute start/end, widened to the query grain (verified)."

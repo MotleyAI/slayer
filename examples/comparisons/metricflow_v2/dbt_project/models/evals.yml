@@ -21,4 +21,4 @@ evals:
           - name: matches_truth
             type: data_test
             sql: |
-              select 1 from {{ this }} having count(*) <> 1 or abs(max(revenue) - 705) > 0.001
+              select 1 from {{ this }} having count(*) <> 1 or max(revenue) is null or abs(max(revenue) - 705) > 0.001

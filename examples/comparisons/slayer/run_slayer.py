@@ -96,6 +96,8 @@ class SlayerExpect(BaseModel):
             raise ValueError("buggy_error excludes buggy_rows / buggy_row_count")
         if self.known_bug and self.warning:
             raise ValueError("known_bug ignores warning")
+        if self.known_bug and not given & {"buggy_rows", "buggy_row_count", "buggy_error"}:
+            raise ValueError("known_bug needs buggy_rows, buggy_row_count or buggy_error")
         return self
 
 
@@ -163,7 +165,7 @@ class SlayerBlock(BaseModel):
     @model_validator(mode="after")
     def _one_source(self) -> "SlayerBlock":
         if self.osi_roundtrip is not None:
-            if self.run_by_name is not None or self.steps:
+            if self.run_by_name is not None or self.steps or self.sql is not None or self.otel:
                 raise ValueError("osi_roundtrip combines only with query")
         elif sum(x is not None for x in (self.query, self.sql, self.run_by_name, self.steps or None)) != 1:
             raise ValueError("a slayer block needs exactly one of query / sql / run_by_name / steps / osi_roundtrip")
