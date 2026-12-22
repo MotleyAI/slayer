@@ -148,6 +148,7 @@ WITH (variables = (floor = 50));
 | [MCP](../reference/mcp.md#query) | The `query` tool's `sql` argument, in place of `query`, with `parameters` and `data_source`. |
 | [REST](../reference/rest-api.md#post-sql) | `POST /sql` with `{"sql": ..., "parameters": [...]}`. |
 | [CLI](../reference/cli.md) | `slayer query --sql "<statement>"`, `--sql @file` or `--sql -`, with `--parameters`. |
+| [CLI, no store](compile.md) | `uvx --from motley-slayer slayer compile --model <document> --dialect <type> --sql "<statement>"` prints the SQL. |
 | [Python](../reference/python-client.md#slayer-sql-from-python) | `client.execute_slayer_sql_sync(text)` or `engine.execute_slayer_sql_sync(text)`. |
 | [SQL API](pg-facade.md) | `slayer pg-serve`. Any Postgres client or BI tool. |
 | [Flight SQL](flight-sql.md) | `slayer flight-serve`. ADBC and Flight SQL JDBC drivers. Results are Arrow tables. |

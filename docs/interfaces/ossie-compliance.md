@@ -14,6 +14,8 @@ What the scores mean for you:
 - **Expressions that only SLayer has do not carry over.** Other Ossie tools cannot read them. An
   [export](../osi/osi_export.md) reports what it cannot hold.
 - **Ontologies (Layer 4) are not claimed.** Ossie has no test suite for them.
+- **You can see the SQL without a database.** `uvx --from motley-slayer slayer compile` turns an Ossie model and a
+  query into SQL for any of the fifteen databases. See [Compile offline](compile.md).
 
 | Layer | Claim | Certified on |
 |---|---|---|

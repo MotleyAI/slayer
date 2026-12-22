@@ -44,6 +44,7 @@ from slayer.core.recommend import render_recommendation_markdown
 from slayer.core.time_points import host_clock
 from slayer.core.vocabulary import ENTITY_KINDS, respelled_token
 from slayer.core.warnings import DeprecatedInputWarning, SlayerWarning
+from slayer.database.offline import compile_targets, offline_datasource, offline_document, require_driver
 from slayer.cube.converter import CubeToSlayerConverter
 from slayer.cube.parser import parse_cube_project
 from slayer.cube.report import CubeConversionIssue, CubeConversionResult, CubeIssueCategory
@@ -110,6 +111,7 @@ _DATASOURCE_NAME_HELP = "Datasource name"
 _FORMAT_HELP = "Output format (default: text)."
 _ABORTED = "Aborted; storage unchanged."
 _JSON_SUFFIX = ".json"
+_JSON_OR_FILE = "JSON|@file"
 _STORAGE_HELP = (
     "Storage path: directory for YAML storage, or .db/.sqlite file for SQLite storage "
     "(default: $SLAYER_STORAGE, else the platform data directory)"
@@ -324,6 +326,8 @@ def _respelled_argv(argv: Sequence[str]) -> list[str]:
     command_at = next((i for i, token in enumerate(out) if not token.startswith("-")), None)
     if command_at is not None:
         out[command_at] = respelled_token(out[command_at], _OLD_COMMANDS, reported)
+    if command_at is not None and out[command_at] == "compile":
+        return out  # a 2.x command: its --model is its own
     inspecting = command_at is not None and out[command_at] == "inspect"
     end = out.index("--") if "--" in out else len(out)
     for i in range(end):
@@ -349,6 +353,8 @@ def main():
         try:
             if args.command == "query":
                 _check_query_forms(args)  # a misused command is refused, like a parse error, before it is counted
+            elif args.command == "compile":
+                _check_compile_forms(args)
             _run_command(parser, args, token=token, guard=guard)
         except Exception as exc:
             if args.debug:
@@ -580,6 +586,53 @@ class _VersionAction(argparse.Action):
         parser.exit()
 
 
+def _add_compile_parser(subparsers) -> None:
+    """``slayer compile``: Ossie models and one query to SQL, with no store and no connection."""
+    parser = subparsers.add_parser(
+        "compile",
+        help="Compile a query over Ossie models to SQL, with no store and no connection",
+        description="Print a query's SQL for a Tier-1 database from Ossie models alone: no store, no connection, "
+                    "no driver. See docs/interfaces/compile.md.",
+        epilog="""\
+examples:
+  # A Layer 3 query, as Snowflake SQL
+  slayer compile --model retail.ossie.yaml --dialect snowflake \\
+      --json '{"dimensions": ["customers.region"], "metrics": ["orders.total_revenue"]}' --conformance ossie
+
+  # A Layer 2 statement, as BigQuery SQL
+  slayer compile --model scott.ossie.yaml --dialect bigquery \\
+      --sql 'SELECT deptno, AGG(sum_sal) AS s FROM scott_model.emp GROUP BY deptno'
+
+  # Straight from PyPI, nothing installed
+  uvx --from motley-slayer slayer compile --model retail.ossie.yaml --dialect duckdb --json @query.json
+""",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("--model", action="append", required=True, metavar="FILE|-",
+                        help="An Ossie semantic-model document (YAML or JSON), or - for standard input, which may hold "
+                             "several YAML documents separated by --- (repeatable)")
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("--dialect", choices=compile_targets(), metavar="TYPE",
+                        help="The Tier-1 database to compile for, by its datasource type or an alias")
+    target.add_argument("--datasource", metavar="FILE",
+                        help="A datasource document (YAML or JSON) of a Tier-1 type: its SQL settings apply")
+    query = parser.add_mutually_exclusive_group(required=True)
+    query.add_argument("--json", metavar="QUERY|@file|-", help="A JSON query (Ossie Layer 3 or native)")
+    query.add_argument("--sql", metavar="STATEMENT|@file|-", help="A SLayer SQL statement (Ossie Layer 2 or native)")
+    parser.add_argument("--connect", action="store_true",
+                        help="With --datasource: read its database as slayer query --dry-run does (needs its driver)")
+    parser.add_argument("--conformance", choices=[c.value for c in Conformance], default=Conformance.SLAYER.value,
+                        help="slayer (default) or ossie: accept only Ossie queries, with Ossie's error codes")
+    parser.add_argument("--result-binding", choices=[b.value for b in ResultBinding], default=None,
+                        help="With --json under ossie: json (default) or sql (names may repeat)")
+    parser.add_argument("--parameters", default=None, metavar=_JSON_OR_FILE,
+                        help="With --sql: a JSON array of the values of its positional placeholders")
+    parser.add_argument("--variables", action="append", default=None, metavar="KEY=VALUE",
+                        help="Set a runtime variable (repeatable)")
+    parser.add_argument("--variables-json", default=None,
+                        help="Set runtime variables from a JSON object string. Mutually exclusive with --variables.")
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="slayer",
@@ -717,7 +770,7 @@ examples:
   slayer query monthly_revenue --refine '{"dimensions": ["orders.status"]}'
 
   # Accept only a standard Ossie query, with Ossie's error codes
-  slayer query '{"dimensions": ["customers.region"], "metrics": ["orders.total_revenue"]}' --conformance ossie
+  slayer query --json '{"dimensions": ["customers.region"], "metrics": ["orders.total_revenue"]}' --conformance ossie
 
   # Run a SLayer SQL statement, with a value for its $1
   slayer query --sql 'SELECT status, COUNT(*) AS orders FROM jaffle_shop.orders WHERE status = $1 GROUP BY status' --parameters '["completed"]'
@@ -734,8 +787,14 @@ examples:
         default=None,
         help=(
             "A query as JSON (e.g. '{\"population\": ...}'), @file.json to read "
-            "one from a file, or the name of a saved query to run it. Omit it with --sql."
+            "one from a file, or the name of a saved query to run it. Omit it with --json or --sql."
         ),
+    )
+    query_parser.add_argument(
+        "--json",
+        default=None,
+        metavar="QUERY|@file|-",
+        help="A JSON query instead of the positional one: its text, @file, or - for standard input.",
     )
     query_parser.add_argument(
         "--sql",
@@ -746,7 +805,7 @@ examples:
     query_parser.add_argument(
         "--parameters",
         default=None,
-        metavar="JSON|@file",
+        metavar=_JSON_OR_FILE,
         help=('With --sql: the values for the statement\'s $1, $2, … or ? placeholders, as a JSON array. '
               'To send a date, time, timestamp, timestamptz or decimal, give {"type": "date", "value": "2024-01-31"}.'),
     )
@@ -781,7 +840,7 @@ examples:
     query_parser.add_argument(
         "--refine",
         default=None,
-        metavar="JSON|@file",
+        metavar=_JSON_OR_FILE,
         help=(
             "With a saved query's name only: clauses such as dimensions, metrics, filters, "
             "order or limit, added to its last stage."
@@ -802,6 +861,8 @@ examples:
         default=None,
         help="Set runtime variables from a JSON object string. Mutually exclusive with --variables.",
     )
+
+    _add_compile_parser(subparsers)
 
     # ── ingest ────────────────────────────────────────────────────────
     ingest_parser = subparsers.add_parser(
@@ -1680,6 +1741,8 @@ def _dispatch(parser: argparse.ArgumentParser, args) -> None:  # NOSONAR(S3776) 
         _run_mcp(args)
     elif args.command == "query":
         _run_query(args)
+    elif args.command == "compile":
+        _run_compile(args)
     elif args.command == "ingest":
         _run_ingest(args)
     elif args.command == "validate-datasets":
@@ -2112,19 +2175,31 @@ def _read_at_file(value: str, *, label: str) -> tuple[str, bool]:
 
 
 @otel.request(surface="cli", token="query")
-def _run_query(args):  # NOSONAR S3776 — argparse-driven dispatch; one straight-line function reads better than threaded helpers
-    runtime_kwarg = _parse_cli_variables(args)
+def _run_query(args) -> None:
+    variables = _parse_cli_variables(args)
+    _query_on(args, engine=SlayerQueryEngine(storage=_resolve_storage(args)), variables=variables)
+
+
+def _query_input(args) -> tuple[str, bool]:
+    """The positional query or ``--json``'s, and whether it is JSON; a positional one that is neither ``@file`` nor
+    JSON-shaped names a saved query."""
+    if getattr(args, "json", None) is not None:
+        text = _statement_text(args.json)
+        if not text.lstrip().startswith(("{", "[")):
+            _fail("--json takes a JSON query; run a saved query by its name as the positional query")
+        return text, True
+    query_input, from_file = _read_at_file(args.query_json, label="query")
+    return query_input, from_file or query_input.lstrip().startswith(("{", "["))
+
+
+def _query_on(args, *, engine: SlayerQueryEngine, variables: dict) -> None:  # NOSONAR S3776 — argparse-driven dispatch; one straight-line function reads better than threaded helpers
+    """``slayer query``'s run of its query or statement on ``engine``, printed."""
+    runtime_kwarg = variables
     if getattr(args, "sql", None) is not None:
-        _run_statement(args, variables=runtime_kwarg or None)
+        _run_statement(args, variables=runtime_kwarg or None, engine=engine)
         return
 
-    storage = _resolve_storage(args)
-    engine = SlayerQueryEngine(storage=storage)
-
-    query_input, from_file = _read_at_file(args.query_json, label="query")
-    # Heuristic: a JSON query starts with '{' or '['; anything else
-    # is treated as a dataset name for run-by-name dispatch.
-    is_json = from_file or query_input.lstrip().startswith(("{", "["))
+    query_input, is_json = _query_input(args)
 
     refine = None
     if args.refine is not None:
@@ -2177,9 +2252,11 @@ def _statement_parameters(value: str | None) -> list | None:
 
 
 def _check_query_forms(args: argparse.Namespace) -> None:
-    """Refuse ``slayer query`` given both forms or neither, or a flag of the other form, before anything runs."""
-    if (args.query_json is None) == (args.sql is None):
-        _fail("pass exactly one of the positional query and --sql")
+    """Refuse ``slayer query`` given two forms or none, or a flag of the other form, before anything runs."""
+    if sum(form is not None for form in (args.query_json, args.json, args.sql)) != 1:
+        _fail("pass exactly one of the positional query, --json and --sql")
+    if args.json is not None and args.refine is not None:
+        _fail("--refine applies only to a saved query name")
     if args.sql is None:
         own, other = ("--parameters", "parameters"), ("--data-source", "data_source")
         misplaced = [flag for flag, name in (own, other) if getattr(args, name) is not None]
@@ -2192,11 +2269,10 @@ def _check_query_forms(args: argparse.Namespace) -> None:
         _fail(f"{misplaced[0]} {reason}")
 
 
-def _run_statement(args: argparse.Namespace, *, variables: dict | None) -> None:
-    """``slayer query --sql``: the statement run through the engine, printed as a query's result is."""
+def _run_statement(args: argparse.Namespace, *, variables: dict | None, engine: SlayerQueryEngine) -> None:
+    """``slayer query --sql``: the statement run through ``engine``, printed as a query's result is."""
     text = _statement_text(args.sql)
     parameters = _statement_parameters(args.parameters)
-    engine = SlayerQueryEngine(storage=_resolve_storage(args))
     result = engine.run_sync(run_statement(
         engine=engine, text=text, variables=variables, parameters=parameters, data_source=args.data_source,
         dry_run=bool(args.dry_run), explain=bool(args.explain), conformance=args.conformance))
@@ -2229,6 +2305,141 @@ def _print_query_result(args: argparse.Namespace, result: SlayerResponse) -> Non
             print(" | ".join(cells))
         if not args.explain:
             print(f"\n{result.row_count} row(s)")
+
+
+_COMPILE_DATASOURCE = "compile"
+
+
+def _check_compile_forms(args: argparse.Namespace) -> None:
+    """Refuse ``slayer compile`` given a flag of the other query form or target, or two readers of standard input,
+    before any document is read."""
+    if args.sql is not None and args.result_binding is not None:
+        _fail("--result-binding does not apply to --sql")
+    if args.sql is None and args.parameters is not None:
+        _fail("--parameters applies only with --sql")
+    if args.connect and args.datasource is None:
+        _fail("--connect applies only with --datasource")
+    readers = [flag for flag, values in (("--model", args.model), ("--json", [args.json]), ("--sql", [args.sql]))
+               for value in values if value == "-"]
+    if len(readers) > 1:
+        _fail(f"standard input is read once, but {' and '.join(dict.fromkeys(readers))} each name -")
+
+
+_DOCUMENT_SEPARATOR = re.compile(r"^---[ \t]*(?:#[^\r\n]*)?\r?$", re.MULTILINE)
+
+
+def _holds_a_document(text: str) -> bool:
+    """Whether ``text`` is more than whitespace and comments; one that does not read holds one, its import says why."""
+    try:
+        return parse_document_text(text) is not None
+    except ValueError:
+        return True
+
+
+def _model_documents(paths: Sequence[str]) -> list[str]:
+    """The text of each ``--model`` document; ``-`` is standard input, split at its ``---`` separators."""
+    out: list[str] = []
+    for path in paths:
+        if path != "-":
+            out.append(_read_document(path))
+            continue
+        documents = [d for d in _DOCUMENT_SEPARATOR.split(_statement_text("-")) if _holds_a_document(d)]
+        if not documents:
+            _fail("--model - read no document from standard input")
+        out += documents
+    return out
+
+
+def _declared_name(text: str) -> str | None:
+    """The ``name`` a document declares; ``None`` for one that does not read (its import reports why)."""
+    try:
+        data = parse_document_text(text)
+    except ValueError:
+        return None
+    name = data.get("name") if isinstance(data, dict) else None
+    return name if isinstance(name, str) else None
+
+
+def _datasource_document(path: str) -> dict:
+    """``--datasource``'s document, whose type must be a compile target."""
+    try:
+        data = parse_document_text(_read_document(path))
+    except ValueError as exc:
+        _fail(f"--datasource {path}: {exc}")
+    if not isinstance(data, dict):
+        _fail(f"--datasource {path} holds no datasource document")
+    if data.get("type") not in compile_targets():
+        _fail(f"--datasource {path} is of type {data.get('type')!r}, not a Tier-1 type: "
+              f"{', '.join(compile_targets())}")
+    return data
+
+
+def _write_datasource_document(*, data: dict, storage: YAMLStorage) -> None:
+    os.makedirs(storage.datasources_dir, exist_ok=True)
+    with open(os.path.join(storage.datasources_dir, f"{_COMPILE_DATASOURCE}.yaml"), "w", encoding="utf-8") as fh:
+        yaml.safe_dump({**data, "name": _COMPILE_DATASOURCE}, fh, sort_keys=False, allow_unicode=True)
+
+
+async def _stored_datasource(data: dict, *, storage: YAMLStorage) -> DatasourceConfig:
+    """``data`` stored as the scratch store's datasource document, read back as a YAML store reads its datasources."""
+    await asyncio.to_thread(_write_datasource_document, data=data, storage=storage)
+    with deprecations_ignored():  # an older document is upgraded on read; there is no store to upgrade
+        read = await storage.get_datasource(_COMPILE_DATASOURCE)
+    if read is None:
+        _fail("--datasource holds no datasource document")
+    return read
+
+
+async def _compile_store(args: argparse.Namespace, *, storage: YAMLStorage, scratch: str, engine: SlayerQueryEngine) -> None:
+    """The scratch store filled: the target's datasource, then every ``--model`` document under its own name."""
+    if args.dialect is not None:
+        await storage.save_datasource(offline_datasource(name=_COMPILE_DATASOURCE, ds_type=args.dialect))
+    else:
+        data = _datasource_document(args.datasource)
+        read = await _stored_datasource(
+            data if args.connect else offline_document(data, name=_COMPILE_DATASOURCE), storage=storage)
+        if args.connect:
+            require_driver(read)
+        else:
+            await storage.save_datasource(offline_datasource(
+                name=_COMPILE_DATASOURCE, ds_type=data["type"], settings=read.model_dump(exclude_none=True)))
+    documents = _model_documents(args.model)
+    names = [_declared_name(text) for text in documents]
+    clashes = sorted({n for n in names if n is not None and names.count(n) > 1})
+    if clashes:
+        _fail(f"two --model documents are named {', '.join(repr(n) for n in clashes)}")
+    folder = Path(scratch, "models")
+    folder.mkdir()
+    for n, text in enumerate(documents):
+        path = folder / f"model_{n}.ossie.yaml"
+        path.write_text(text, encoding="utf-8")
+        result = await import_osi(storage=engine.storage, path=path, data_source=_COMPILE_DATASOURCE, engine=engine)
+        if result.refused or not result.stored:
+            _fail(result.render_report())
+
+
+def _compile_query_args(args: argparse.Namespace) -> argparse.Namespace:
+    """``slayer compile``'s query as ``slayer query --dry-run`` takes it."""
+    return argparse.Namespace(
+        query_json=None, json=args.json, sql=args.sql, parameters=args.parameters, data_source=None, refine=None,
+        dry_run=True, explain=False, format="table", conformance=args.conformance,
+        result_binding=args.result_binding, variables=args.variables, variables_json=args.variables_json,
+    )
+
+
+@otel.request(surface="cli", token="compile")
+def _run_compile(args: argparse.Namespace) -> None:
+    """``slayer compile``: the documents in a scratch store, removed on exit, then ``slayer query``'s dry run on an
+    offline engine (a connected one with ``--connect``); the configured storage is never opened."""
+    variables = _parse_cli_variables(args)
+    with tempfile.TemporaryDirectory(prefix="slayer-compile-") as scratch:
+        storage = YAMLStorage(base_dir=os.path.join(scratch, "store"), embeddings=False)
+        engine = SlayerQueryEngine(storage=storage, offline=not args.connect)
+        try:
+            engine.run_sync(_compile_store(args, storage=storage, scratch=scratch, engine=engine))
+            _query_on(_compile_query_args(args), engine=engine, variables=variables)
+        finally:
+            engine.close()
 
 
 def _prepare_demo(args, storage, *, stream=None):

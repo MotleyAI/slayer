@@ -302,6 +302,7 @@ class TrinoDialect(PrestoFamilyDialect):
     sqlglot_name: str = "trino"
     number_cast_rounds: ClassVar[bool] = True
     ds_type_aliases: frozenset[str] = frozenset({"trino"})
+    tier1: ClassVar[bool] = True
     sa_backend_names: frozenset[str] = frozenset({"trino"})
     url_scheme: str | None = "trino"
     install_extra: str | None = "trino"

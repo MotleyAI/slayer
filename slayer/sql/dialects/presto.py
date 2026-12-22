@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import date, datetime, time
 from typing import TYPE_CHECKING, Any, ClassVar, Optional, Self
 from zoneinfo import ZoneInfo
@@ -153,6 +153,8 @@ class PrestoDialect(PrestoFamilyDialect):
     native_functions: ClassVar[frozenset[NativeFn]] = PrestoFamilyDialect.native_functions - {"CONCAT_WS"}
     time_of_day_parts: ClassVar[bool] = True
     ds_type_aliases: frozenset[str] = frozenset({"presto"})
+    tier1: ClassVar[bool] = True
+    offline_placeholders: ClassVar[Mapping[str, str]] = {"host": "offline", "username": "offline"}
     url_scheme: str | None = "presto"
     install_extra: str | None = "presto"
     sa_backend_names: frozenset[str] = frozenset({"presto"})

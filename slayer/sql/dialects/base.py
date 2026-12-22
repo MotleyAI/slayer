@@ -50,6 +50,7 @@ from slayer.sql.dialects.connection import (
     CHECKED_WITH_URL,
     CONNECTION_FIELDS,
     DEFAULT_CONNECT_TIMEOUT,
+    OFFLINE_UNREAD_FIELDS,
     TIER2_CONNECTION_FIELDS,
     TLS_FIELDS,
     is_set,
@@ -1065,6 +1066,8 @@ class SqlDialect(BaseModel):
 
     sqlglot_name: str = "postgres"
     ds_type_aliases: frozenset[str] = frozenset()
+    #: This datasource type is Tier-1: declared by each type's own class, never inherited.
+    tier1: ClassVar[bool] = False
     explain_prefix: str | None = "EXPLAIN"
     log10_native: bool = False
     log2_native: bool = False
@@ -1117,6 +1120,11 @@ class SqlDialect(BaseModel):
 
     # ``ROW_NUMBER()`` rejects an empty window, so ``row_number`` orders by a constant.
     row_number_needs_order: bool = False
+
+    @classmethod
+    def __pydantic_init_subclass__(cls, **kwargs: Any) -> None:
+        super().__pydantic_init_subclass__(**kwargs)
+        cls.tier1 = bool(cls.__dict__.get("tier1", False))
 
     def joined_operand_column(self, value: Expression, *, compound: bool = False) -> Expression:  # NOSONAR(S1172) — hook signature
         """A joined relation's operand column (``compound``: of an array, map or tuple type), read NULL where an outer
@@ -3019,6 +3027,19 @@ class SqlDialect(BaseModel):
 
     #: The connection fields this type reads; ``None`` for a type that predates the field check (unread ones warn).
     connection_fields: ClassVar[frozenset[str] | None] = None
+
+    #: Connection values a datasource of this type holds offline only to pass its save check; none reaches a driver.
+    offline_placeholders: ClassVar[Mapping[str, str]] = {}
+
+    def offline_datasource(
+        self, *, name: str, ds_type: str, settings: Mapping[str, Any] | None = None,
+    ) -> DatasourceConfig:
+        """A datasource of ``ds_type`` for an offline compile: ``settings`` without their connection fields, plus
+        this type's placeholders."""
+        from slayer.core.models import DatasourceConfig  # noqa: PLC0415  # ALLOW(import-not-top): circular — core.models imports the dialects
+
+        kept = {k: v for k, v in (settings or {}).items() if k not in OFFLINE_UNREAD_FIELDS}
+        return DatasourceConfig.model_validate({**kept, **self.offline_placeholders, "name": name, "type": ds_type})
 
     def check_connection_fields(self, datasource: "DatasourceConfig") -> list[str]:
         """Hook: refuse what this type cannot connect with (``DatasourceFieldError``); returns the warnings a save

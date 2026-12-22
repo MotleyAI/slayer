@@ -243,6 +243,7 @@ class SnowflakeDialect(SqlDialect):
     # INFORMATION_SCHEMA has no KEY_COLUMN_USAGE.
     primary_key_inspector_only: bool = True
     ds_type_aliases: frozenset[str] = frozenset({"snowflake"})
+    tier1: ClassVar[bool] = True
     # Its SQLAlchemy dialect sends ROLLBACK / COMMIT even in autocommit.
     transaction_mode: ClassVar[TransactionMode] = "dialect_autocommit"
     sa_backend_names: frozenset[str] = frozenset({"snowflake"})

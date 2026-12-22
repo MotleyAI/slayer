@@ -169,6 +169,7 @@ class DuckdbDialect(SqlDialect):
     ilike_native: ClassVar[bool] = True
     set_all_native: ClassVar[bool] = True
     ds_type_aliases: frozenset[str] = frozenset({"duckdb"})
+    tier1: ClassVar[bool] = True
     sa_backend_names: frozenset[str] = frozenset({"duckdb"})
     explain_prefix: str | None = "EXPLAIN ANALYZE"
     log10_native: bool = True

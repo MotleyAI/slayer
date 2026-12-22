@@ -1590,6 +1590,21 @@ def test_the_ci_description_names_every_workflow() -> None:
     assert readme_table_workflows() == {path.name for path in WORKFLOWS.glob("*.yml")}
 
 
+# --- the wheel gate ------------------------------------------------------------------------------------------------
+
+
+def test_the_wheel_gate_installs_the_wheel_without_extras_and_gates_its_compile() -> None:
+    """A second fresh uv tool environment holds the same wheel with no extra, and the gate's base leg runs on it."""
+    text = (ROOT / ".github" / "actions" / "wheel-gate" / "action.yml").read_text()
+    steps = yaml.safe_load(text)["runs"]["steps"]
+    runs = "\n".join(s.get("run", "") for s in steps)
+    assert "motley-slayer[all] @ file://" in runs
+    assert re.search(r'uv tool install [^\n]*"motley-slayer @ file://\$wheel"', runs), runs
+    gate_call = runs[runs.index("python -m scripts.release_gate"):]
+    assert "--base-slayer" in gate_call
+    assert "--slayer" in gate_call.replace("--base-slayer", "")
+
+
 # --- YAML hygiene --------------------------------------------------------------------------------------------------
 
 

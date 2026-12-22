@@ -93,6 +93,7 @@ nav = [
     { "Flight SQL" = "interfaces/flight-sql.md" },
     { "SLayer SQL" = "interfaces/slayer-sql.md" },
     { "Ossie Layer 3" = "interfaces/ossie-layer-3.md" },
+    { "Compile offline" = "interfaces/compile.md" },
     { "Ossie compliance" = "interfaces/ossie-compliance.md" },
     { "Engine compliance" = "interfaces/engine-compliance.md" },
     { "Anonymous usage reporting" = "reference/usage-reporting.md" },
