@@ -8,6 +8,11 @@ calls `storage.list_memories(entities=wanted)` and keeps `query is None`. No oth
 `InspectService`. `save_memory` takes `linked_entities` as a list or a query, never both: a query memory's stored
 `entities` are all extracted from its query, and its text links live only in its text (`Memory.link_entities`).
 
+`resolve_entity` (`slayer/memories/resolver.py`) knows datasources, datasets and their members, memories and help
+topics, but not model-scoped metrics: `save_memory` refuses `arpu` and `shop.arpu` both as a tag and as a link, so no
+surface can save a memory that references one. `live_entity` reads `shop.arpu` as dangling, the access view reads it
+as the id of a dataset `arpu`, and removing the metric strips nothing.
+
 Architecture: `slayer.inspect` is in the `surfaces` bucket and `slayer.memories` in the `memories` bucket; neither has an
 arc42 file, and no new import edge between nodes is needed (`surfaces -> memories` exists). System principles that
 apply: §3.5 async-first, §3.6 Pydantic only, §3.7 fail closed — memories are read through the access-filtered storage,
@@ -24,6 +29,7 @@ so a hidden memory never shows and a withheld link never counts. No harness edit
   inside a datasource's view.
 - Any change to `search`, listing memories by entity, the access view's hiding rule or the deletion cascade: they keep
   reading all of a memory's entities.
+- Tagging a query memory with the model-scoped metrics its query reads: query extraction is unchanged.
 
 ## Decisions
 
@@ -78,6 +84,18 @@ Decisions log:
     text only and stores the query's extraction as the tags (`slayer/memories/service.py`).
 21. Rejected (codex): "`tests/test_memories_inspect.py` query-memory test contradicts the plan" — that memory has no
     text link, so under decision 3 it is still not listed; the test stands, and the linked case is added beside it.
+22. A memory can reference a model-scoped metric, in `linked_entities` and in text links, stored as `<ds>.<name>`.
+    Found while writing the tests; no Linear issue covers it (searched). Weighed: tag through storage in the tests
+    only and file the resolver gap separately; xfail (no issue to point at). (user)
+23. A bare name that names no dataset resolves to a model-scoped metric before a field, metric or aggregation of that
+    name, in the first datasource in priority order that declares one, names matching as `queries/identifier-case`
+    specifies: the order in which a query reads a bare name (`queries/references`). (default)
+24. For a caller who cannot see a model-scoped metric (`visible_model_metrics`), `<ds>.<name>` counts as hidden, as an
+    id of a hidden dataset does: it counts toward hiding a memory and reads as dangling. §3.7 fail closed. (default)
+25. Removing a model-scoped metric, from its document or by deleting the document, strips `<ds>.<name>` from memory
+    tags, as removing a field strips the field's id. (default)
+26. `inspect` of a memory lists a live model-scoped metric it references with kind `metric` and the metric's
+    description. (default)
 
 ## Risks / Trade-offs
 
