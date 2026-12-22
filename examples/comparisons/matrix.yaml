@@ -951,8 +951,8 @@ rows:
   origin: Malloy
   slayer:
     verdict: 'yes'
-    text: "SQL datasets and per-dialect fields; SLayer SQL runs semantic measures (`AGG`) under joins, subqueries, CTEs and set operators (verified)."
-    caveat: "Its own SQL dialect, not the warehouse's; no aggregate over `AGG` yet, and one datasource per statement."
+    text: "SQL datasets and per-dialect fields; SLayer SQL runs semantic measures (`AGG`) under joins, subqueries, CTEs and set operators, with aggregates over aggregates (`PER`), `QUALIFY` and `UNNEST` (verified)."
+    caveat: "Its own SQL dialect, not the warehouse's; one datasource per statement."
   malloy:
     verdict: 'yes'
     how: "`conn.sql(\"\"\"... %{ malloy_query } ...\"\"\")`"

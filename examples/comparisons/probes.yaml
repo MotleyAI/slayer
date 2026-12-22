@@ -5259,6 +5259,42 @@ probes:
         WITH v AS (SELECT status, AGG(revenue) / AGG(order_count) AS aov FROM orders GROUP BY ALL)
         SELECT status, aov FROM v
 
+  - id: C8-sql-per-nested-aggregate
+    row: C8
+    title: an aggregate over a per-customer aggregate in one SQL expression (PER)
+    truth_sql: select avg(s) from (select customer_id, sum(amount) s from orders group by 1)
+    compare: {values: [v]}
+    slayer:
+      sql: SELECT AVG(SUM(amount) PER (customer_id)) AS v FROM orders
+
+  - id: C8-sql-aggregate-over-agg
+    row: C8
+    title: an aggregate over a semantic measure (AGG) per customer
+    truth_sql: select max(a) from (select customer_id, avg(amount) a from orders group by 1)
+    compare: {values: [v]}
+    slayer:
+      sql: SELECT MAX(AGG(aov) PER (customer_id)) AS v FROM orders
+
+  - id: C8-sql-qualify
+    row: C8
+    title: QUALIFY filters on a window over aggregates
+    truth_sql: |
+      select customer_id, sum(amount) from orders group by 1
+      qualify rank() over (order by sum(amount) desc) <= 3
+    compare: {keys: [customer_id], values: [rev]}
+    slayer:
+      sql: |
+        SELECT customer_id, SUM(amount) AS rev FROM orders GROUP BY ALL
+        QUALIFY RANK() OVER (ORDER BY SUM(amount) DESC) <= 3
+
+  - id: C8-sql-unnest-tags
+    row: C8
+    title: UNNEST a list field in FROM and group by its elements
+    truth_sql: select t, count(*) from customers, unnest(tags) as u(t) where t is not null group by 1
+    compare: {keys: [tag], values: [n]}
+    slayer:
+      sql: SELECT tag, COUNT(*) AS n FROM customers AS c, UNNEST(c.tags) AS u(tag) GROUP BY ALL
+
   # ------------------------------------------------------------------ C9 portable expression library (SLayer)
   - id: C9-slayer-regex
     row: C9
@@ -5448,6 +5484,18 @@ probes:
         - [North, Bergen, 1680]
         - [South, Rome, 1680]
         buggy_row_count: 4
+
+  - id: Q1-sql-having-excluding
+    row: Q1
+    title: under a HAVING, PARTITION BY EXCLUDING partitions by the other grouped columns
+    truth_sql: |
+      with g as (select region, city, sum(amount) s from orders_flat group by 1, 2 having sum(amount) > 250)
+      select region, city, sum(s) over (partition by region) from g
+    compare: {keys: [region, city], values: [region_total]}
+    slayer:
+      sql: |
+        SELECT region, city, SUM(SUM(amount)) OVER (PARTITION BY EXCLUDING city) AS region_total
+        FROM orders_flat GROUP BY ALL HAVING SUM(amount) > 250
 
   - id: Q4-mf-offset-no-row
     row: Q4
