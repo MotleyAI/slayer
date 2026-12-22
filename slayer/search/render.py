@@ -456,23 +456,20 @@ def render_memory_text(*, memory: Memory) -> str:
     return "\n".join(lines)
 
 
-def compact_description_from_learning(learning: str) -> str:
-    """Compact-mode fallback: take the first non-empty
-    paragraph (text up to the first blank line) of ``learning`` and
-    cap at 500 chars (suffix-truncated, no ellipsis).
-
-    No special-case for ``description:`` keyword lines (the user
-    explicitly rejected that during spec review).
-    """
+def first_paragraph(learning: str) -> str:
+    """The first non-empty paragraph of ``learning``: its text up to the first blank line."""
     para: list[str] = []
-    started = False
     for line in learning.splitlines():
         if line.strip():
             para.append(line)
-            started = True
-        elif started:
+        elif para:
             break
-    return "\n".join(para)[:500]
+    return "\n".join(para)
+
+
+def compact_description_from_learning(learning: str) -> str:
+    """Compact-mode fallback: ``learning``'s first paragraph, capped at 500 chars (no ellipsis)."""
+    return first_paragraph(learning)[:500]
 
 
 def section_entities(sections: list[SectionDocument], *, kind: str, description: str | None) -> list[RenderedEntity]:

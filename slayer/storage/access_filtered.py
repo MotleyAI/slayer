@@ -266,8 +266,7 @@ class AccessFilteredStorage(StorageBackend):
             withheld_query = memory.query if query_reads[memory.id] & hidden else None
             view.memories[memory.id] = memory.model_copy(update={
                 "entities": [e for e in memory.entities if e not in dropped],
-                "query": None if withheld_query is not None else memory.query,
-            }).withholding(frozenset(links))
+            }).withholding(frozenset(links), query=withheld_query is not None)
             if dropped or links or withheld_query is not None:
                 view.withheld[memory.id] = _Withheld(entities=dropped, links=links, query=withheld_query)
         return view

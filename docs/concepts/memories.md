@@ -210,7 +210,7 @@ In a list, a name SLayer cannot find, or that matches more than one field, is an
 - **Deleting a datasource, dataset, metric or memory removes the links to it** from every memory's list. A link in the
   note's text stays, and `inspect` on the memory flags it as dangling.
 - **`inspect` lists the memories about an entity in a Learnings section.** By default each shows as one line. With
-  `compact` off, each shows in full, with its query. A memory with a query shows only where its text links.
+  `compact` off, each shows in full, or only the sections that link the entity, with its query. A memory with a query shows only where its text links.
 - **A replaced memory keeps its first creation time.**
 - **SLayer's own help is not a memory.** Topics such as `help:intro` are read with `inspect`, with entity type `help`.
   See [Help topics](../reference/mcp.md#help-topics).

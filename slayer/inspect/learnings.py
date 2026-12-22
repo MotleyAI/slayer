@@ -13,7 +13,7 @@ from slayer.core.names import entity_reference
 from slayer.core.query import SlayerQuery
 from slayer.inspect.truncation import truncate_description
 from slayer.memories.models import Memory
-from slayer.search.render import compact_description_from_learning
+from slayer.search.render import first_paragraph
 from slayer.storage.base import StorageBackend
 from slayer.storage.document_loading import DocumentLoadFailures
 
@@ -52,8 +52,7 @@ class Learnings(BaseModel):
         return sorted(set(self.wanted) & set(memory.explicit_entities))
 
     def _preview(self, memory: Memory) -> str | None:
-        return truncate_description(memory.description or compact_description_from_learning(memory.learning),
-                                    self.max_chars)
+        return truncate_description(memory.description or first_paragraph(memory.learning), self.max_chars)
 
     def _sections(self, memory: Memory) -> list[tuple[str, str]]:
         """``(memory:<id>#<anchor>, text)`` of each section linking a wanted id, when the memory matches only through
@@ -74,7 +73,8 @@ class Learnings(BaseModel):
         for memory in self.memories:
             matched = ", ".join(f"`{e}`" for e in self._matched(memory))
             if self.compact:
-                lines.append(f"- **memory:{memory.id}** ({matched}): {self._preview(memory)}")
+                preview = " ".join((self._preview(memory) or "").splitlines())
+                lines.append(f"- **memory:{memory.id}** ({matched}): {preview}")
                 continue
             shown = self._sections(memory) or [
                 (f"memory:{memory.id}", truncate_description(memory.learning, self.max_chars) or "")]

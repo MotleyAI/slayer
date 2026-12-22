@@ -201,6 +201,19 @@ class TestWhichMemories:
 
     @pytest.mark.parametrize("compact", [True, False], ids=["compact", "full"])
     @pytest.mark.parametrize("fmt", FORMATS)
+    async def test_a_withheld_query_leaves_its_tags_implicit(self, storage: YAMLStorage, fmt: str,
+                                                             compact: bool) -> None:
+        payroll_query = SlayerQuery(population="payroll", metrics=[QueryMetric(metric="sum(payroll.salary)")])
+        await storage.save_memory(learning="Pay mix.", entities=["shop.orders", "shop.payroll"], query=payroll_query,
+                                  id="q")
+        payroll = await storage.get_dataset("payroll", data_source="shop")
+        assert payroll is not None
+        await storage.save_dataset(payroll.model_copy(update={"access_tags": ["hr"]}))
+        view = AccessFilteredStorage(storage, tags={"fin"}, bypass=False)
+        assert listed(await inspect(view, "shop.orders", "dataset", format=fmt, compact=compact), fmt=fmt) == {}
+
+    @pytest.mark.parametrize("compact", [True, False], ids=["compact", "full"])
+    @pytest.mark.parametrize("fmt", FORMATS)
     async def test_store_order(self, storage: YAMLStorage, fmt: str, compact: bool) -> None:
         for memory_id in ("s3", "s1", "s2"):
             await save(storage, learning=f"Note {memory_id}.", linked_entities=[AMOUNT], id=memory_id)
@@ -230,6 +243,21 @@ class TestRendering:
             "- **memory:7** (`shop.orders.amount`): amount is in cents.")
         payload = json.loads(await inspect(storage, AMOUNT, "field", format="json"))
         assert payload["learnings"][0]["description"] == "amount is in cents."
+
+    async def test_a_long_first_paragraph_is_cut_only_by_descriptions_max_chars(self, storage: YAMLStorage) -> None:
+        paragraph = "x" * 600
+        await save(storage, learning=f"{paragraph}\n\nMore.", linked_entities=[AMOUNT], id="long")
+        payload = json.loads(await inspect(storage, AMOUNT, "field", format="json", descriptions_max_chars=None))
+        assert payload["learnings"][0]["description"] == paragraph
+
+    @pytest.mark.parametrize(("learning", "description"), [("amount is\nin cents.\n\nMore.", None),
+                                                           ("Body.", "amount is\nin cents.")],
+                             ids=["first-paragraph", "description"])
+    async def test_a_compact_preview_stays_on_one_line(self, storage: YAMLStorage, learning: str,
+                                                       description: str | None) -> None:
+        await save(storage, learning=learning, linked_entities=[AMOUNT], id="wrap", description=description)
+        assert learnings_block(await inspect(storage, AMOUNT, "field")).rstrip().endswith(
+            "- **memory:wrap** (`shop.orders.amount`): amount is in cents.")
 
     async def test_a_full_field_inspect_shows_the_memory_whole(self, storage: YAMLStorage) -> None:
         await self._seven(storage)
