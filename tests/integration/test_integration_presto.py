@@ -19,6 +19,7 @@ from slayer.core.enums import DataType
 from slayer.core.models import DatasourceConfig
 from slayer.database.client import SlayerSQLClient
 from slayer.sql.dialects.reflection import TableLocation
+from tests._non_null_ingestion import NonNullSeed
 from tests.integration._live_env import skip_unavailable
 from tests.integration._tier2_smoke import ingest_and_aggregate
 
@@ -36,6 +37,7 @@ from tests.integration._presto_family_suite import (  # ALLOW(import-not-top): i
     DistinctAndPercentilesChecks,
     Family,
     FamilyDottedSchemaChecks,
+    FamilyNonNullIngestionChecks,
     FederationChecks,
     IngestionChecks,
     InvariantsChecks,
@@ -68,6 +70,7 @@ from tests.integration._presto_family_suite import (  # ALLOW(import-not-top): i
     dev2120_storage,
     dev2458_storage,
     dotted_ds,
+    non_null_schema,
     epoch_env,
     esc_storage,
     federation_env,
@@ -241,6 +244,17 @@ class TestPrestoResultCells(ResultCellsChecks):
 
 class TestPrestoDottedSchema(FamilyDottedSchemaChecks):
     pass
+
+
+class TestPrestoNonNullIngestion(FamilyNonNullIngestionChecks):
+    """Presto's memory connector refuses NOT NULL: both columns are nullable."""
+
+    seed = NonNullSeed(keys=False, not_null=False)
+
+    @pytest.fixture(scope="class")
+    def non_null_ds(self, server: Server) -> Iterator[DatasourceConfig]:
+        with non_null_schema(server, not_null=False) as ds:
+            yield ds
 
 
 class TestPrestoTimeZones(TimeZoneChecks):

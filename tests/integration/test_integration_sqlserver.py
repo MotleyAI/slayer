@@ -71,6 +71,7 @@ from tests._dev1737_fixtures import (
 )
 from tests._engine_helpers import disposable_engine
 from tests._dotted_schema import TABLE_COMMENT, DottedSchemaChecks, Seed
+from tests._non_null_ingestion import NonNullIngestionChecks, non_null_ddl
 from tests._reserved_alias_probe import keyword_universe, sa_statement_fails, unquoted_alias_failures
 from tests.integration import _dev2458_matrix as dev2458
 from tests.integration._one_request import PATHS, assert_one_request_each, run_three
@@ -2339,3 +2340,23 @@ def sqlserver_decimals_env(sqlserver_container):
 @pytest.mark.integration
 async def test_decimals_are_exact_sqlserver(sqlserver_decimals_env: SlayerQueryEngine) -> None:
     await check_decimal_scenarios(sqlserver_decimals_env, dialect="tsql")
+
+
+# ---------------------------------------------------------------------------
+# Reflected nullability and enforced non-null key members (spec: models/fk-ingestion)
+# ---------------------------------------------------------------------------
+@pytest.fixture(scope="module")
+def non_null_ds(sqlserver_container) -> Iterator[DatasourceConfig]:
+    db_name = _create_module_db(sqlserver_container)
+    with disposable_engine(_db_url(sqlserver_container, db_name), isolation_level="AUTOCOMMIT") as engine, \
+            engine.connect() as conn:
+        conn.execute(sa.text(non_null_ddl("nn_people")))
+    try:
+        yield _ds_config(sqlserver_container, db_name)
+    finally:
+        _drop_module_db(sqlserver_container, db_name)
+
+
+@pytest.mark.integration
+class TestSQLServerNonNullIngestion(NonNullIngestionChecks):
+    pass

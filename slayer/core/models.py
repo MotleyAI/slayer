@@ -15,6 +15,7 @@ from pydantic import (
     ModelWrapValidatorHandler,
     PlainSerializer,
     PrivateAttr,
+    StrictBool,
     TypeAdapter,
     ValidationError,
     ValidationInfo,
@@ -436,6 +437,13 @@ class DatasetField(DatasetPart):
     )
     allowed_aggregations: list[str] | None = None
     filter: str | None = None  # Desugars to CASE WHEN (filter) THEN (value) END in every position
+    not_null: StrictBool = Field(
+        default=False,
+        description=(
+            "The field's values are never NULL. A unique key determines its dataset only when each member holds no "
+            "NULL; wrong on data holding NULL."
+        ),
+    )
     meta: dict[str, Any] | None = None
     load_warning: str | None = Field(default=None, exclude=True)  # runtime: why a document entity cannot run yet
     sampled: str | None = None  # cached sample-value snapshot
@@ -1745,6 +1753,9 @@ class SlayerDataset(DatasetPart):
     relationships: list[DatasetRelationship] = Field(default_factory=list)
     enforced_keys: list[list[str]] = Field(
         default_factory=list, description="Declared key sets the database enforces as unique (set by ingestion).")
+    enforced_not_null: list[str] = Field(
+        default_factory=list,
+        description="Unique-key members whose columns the database enforces as NOT NULL (set by ingestion).")
     filters: list[str] = Field(default_factory=list)  # Dataset-level filters (always applied)
     default_time_dimension: str | None = None
     description: str | None = None
@@ -2024,6 +2035,26 @@ class SlayerDataset(DatasetPart):
     def key_sets(self) -> list[list[str]]:
         """The dataset's keys: its primary key and each unique key."""
         return [*([list(self.primary_key)] if self.primary_key else []), *(list(k) for k in self.unique_keys)]
+
+    @property
+    def cell_keys(self) -> list[list[str]]:
+        """The keys no cell holds two rows of: the primary key, each constructed key, and each unique key whose
+        members all have non-null evidence or which holds the whole primary key."""
+        primary = set(self.primary_key)
+        unique = [list(k) for k in self.unique_keys
+                  if (primary and primary <= set(k)) or all(self.has_non_null_evidence(n) for n in k)]
+        return [*([list(self.primary_key)] if self.primary_key else []), *self.constructed_keys, *unique]
+
+    def has_non_null_evidence(self, name: str) -> bool:
+        """Field ``name`` declares ``not_null`` or is listed in ``enforced_not_null``."""
+        field = self.get_field(name, exact=True)
+        return name in self.enforced_not_null or (field is not None and field.not_null)
+
+    @property
+    def unheld_not_null(self) -> list[str]:
+        """The ``enforced_not_null`` entries no unique key holds."""
+        held = {n for k in self.unique_keys for n in k}
+        return [n for n in self.enforced_not_null if n not in held]
 
     def _reads(self, dialect: SqlDialect | None) -> str | None:
         dialect = dialect or self._reader

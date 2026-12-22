@@ -122,6 +122,7 @@ from tests._dev2000_fixtures import (
 )
 from tests._engine_helpers import disposable_engine
 from tests._dotted_schema import TABLE_COMMENT, DottedSchemaChecks, Seed
+from tests._non_null_ingestion import NonNullIngestionChecks, NonNullSeed
 from tests._list_mixed_numbers import check_mixed_numbers, mixed_numbers_dataset, mixed_numbers_statements
 from tests._reserved_alias_probe import keyword_universe, sa_statement_fails, unquoted_alias_failures
 from tests.integration import _dev2458_matrix as dev2458
@@ -2923,3 +2924,23 @@ def clickhouse_decimals_env(clickhouse_container):
 @pytest.mark.integration
 async def test_decimals_are_exact_clickhouse(clickhouse_decimals_env: SlayerQueryEngine) -> None:
     await check_decimal_scenarios(clickhouse_decimals_env, dialect="clickhouse")
+
+
+# ---------------------------------------------------------------------------
+# Reflected nullability (spec: models/fk-ingestion; ClickHouse holds no unique key, so nothing is recorded)
+# ---------------------------------------------------------------------------
+@pytest.fixture(scope="module")
+def non_null_ds(clickhouse_container) -> Generator[DatasourceConfig]:
+    db_name = _create_module_db(clickhouse_container)
+    with disposable_engine(_ds_url_for_db(clickhouse_container, db_name)) as engine, engine.begin() as conn:
+        conn.execute(sa.text("CREATE TABLE nn_people (id Int32, email String, phone Nullable(String)) "
+                             "ENGINE = MergeTree ORDER BY id"))
+    try:
+        yield _ds_config(clickhouse_container, db_name)
+    finally:
+        _drop_module_db(clickhouse_container, db_name)
+
+
+@pytest.mark.integration
+class TestClickHouseNonNullIngestion(NonNullIngestionChecks):
+    seed = NonNullSeed(keys=False)

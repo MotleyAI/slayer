@@ -186,6 +186,7 @@ and foreign keys. Treat it as a draft. Add the metrics, descriptions and relatio
 | `access_tags` | list of strings | Who can see it, through an [access-filtered store](../configuration/storage-in-python.md#access-filtered-storage). |
 | `source_kind` | string | `table`, `view` or `materialized_view`. Set by ingestion. |
 | `enforced_keys` | list of lists | Keys the database enforces as unique. Set by ingestion. See [Trusted relationships](#trusted-relationships). |
+| `enforced_not_null` | list | Unique-key fields the database keeps `NOT NULL`. Set by ingestion. See [Cell keys](#cell-keys). |
 | `nonportable_extensions` | list | Other tools' settings, kept as written. |
 | `meta` | object | Any JSON you want to keep with it. |
 | `version` | int | The format version. SLayer writes it. |
@@ -206,6 +207,7 @@ Datasets are stored inside [semantic models](semantic-models.md).
 | `ai_context` | string or object | Notes for your agent. See [Agent context](#agent-context). |
 | `dimension` | object | `{is_time: true}` or `{is_time: false}`. See [The time role](#the-time-role). |
 | `hidden` | bool | Leaves the field out of listings. It can still be queried. |
+| `not_null` | bool | Says the field never holds NULL. See [Cell keys](#cell-keys). Default `false`. |
 | `allowed_aggregations` | list | Limits the aggregations. See [Aggregation eligibility](#aggregation-eligibility). |
 | `element_type` | string | The type of the items in an `Array` field. |
 | `time_zone` | string | The time zone of a `DateTime` field. See [Time zones](time.md#time-zones). |
@@ -283,6 +285,25 @@ too. `unique_keys` lists other field sets that are unique on each row, such as `
 
 SLayer uses keys to join without double counting. A one-field primary key can only be counted, not summed. Ingestion
 writes the keys it finds in the database.
+
+### Cell keys
+
+A query that groups by a dataset's key gets one row per group, so the other fields have one value each. A unique key
+counts for this only when its fields never hold NULL, because several rows can share a NULL. Such a key is a **cell
+key**, and so is the primary key.
+
+A unique-key field never holds NULL when:
+
+- it sets `not_null: true`, or
+- it is listed in `enforced_not_null`. Ingestion lists each unique-key field the database keeps `NOT NULL`. It skips
+  a field with a `filter`, which reads NULL on the rows the filter leaves out.
+
+Without either, a field that the key would decide is treated as unrelated to the group. The query returns an
+`associated` warning, or is refused under `to_many_handling: "error"`. The warning names the key and its fields that
+lack `not_null`. Joins onto the key are not affected.
+
+SLayer does not check `not_null` against the data. A field that holds NULL anyway can give wrong results. Datasets
+ingested by an older SLayer get `enforced_not_null` when you ingest again.
 
 ### Agent context
 

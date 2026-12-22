@@ -62,6 +62,9 @@ You can run ingestion again at any time. It adds what is new and keeps your edit
 - **One dataset per table or view**, named after it.
 - **One field per column**, typed from the database.
 - **Keys**: the table's primary key as `primary_key`, and each `UNIQUE` constraint in `unique_keys`.
+- **`NOT NULL` key columns**: each unique-key column the database keeps `NOT NULL`, in `enforced_not_null`. Once every
+  column of a unique key is listed, grouping by that key gives one row per group.
+  See [Cell keys](datasets.md#cell-keys).
 - **One relationship per foreign key**, with a guess of its cardinality.
 - **Descriptions** from table and column comments, where the database has them.
 - **Hidden datasets** for the bookkeeping tables of ELT and migration tools.
@@ -119,8 +122,9 @@ For Python, see [the query engine](../reference/python-client.md#the-query-engin
 
 A second run is safe. It adds new tables, columns and foreign keys, and it never deletes anything.
 
-Your edits stay. Ingestion only fills gaps: an empty description, a missing cardinality, a missing key. It never
-replaces a value you set.
+Your edits stay. Ingestion only fills gaps: an empty description, a missing cardinality, a missing key, a missing
+`enforced_not_null` entry. It never replaces a value you set. Datasets ingested by an older SLayer get their
+`enforced_not_null` this way.
 
 ```text
 Updated: orders (+fields: channel)

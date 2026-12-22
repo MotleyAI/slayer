@@ -38,6 +38,7 @@ from slayer.core.errors import (
     CaseCollisionError,
     ColonSpellingError,
     EnforcedKeyError,
+    EnforcedNotNullError,
     GranularityDefinitionError,
     IdCollisionError,
     ModelResolutionError,
@@ -891,6 +892,28 @@ def check_enforced_keys(dataset: SlayerDataset) -> None:
                                    reason=f"names fields that are not base columns: {computed}")
 
 
+def check_enforced_not_null(dataset: SlayerDataset) -> None:
+    """Every ``enforced_not_null`` entry names, once, a unique-key member's unfiltered base column of a table-backed
+    dataset."""
+    members = {n for k in dataset.unique_keys for n in k}
+    seen: set[str] = set()
+    for name in dataset.enforced_not_null:
+        if dataset.source_table() is None:
+            raise EnforcedNotNullError(dataset=dataset.name, field=name,
+                                       reason="is recorded on a dataset not backed by a table (a source query or stages)")
+        if name in seen:
+            raise EnforcedNotNullError(dataset=dataset.name, field=name, reason="is named twice")
+        seen.add(name)
+        if name not in members:
+            raise EnforcedNotNullError(dataset=dataset.name, field=name, reason="is not a member of a unique key")
+        field = dataset.get_field(name, exact=True)
+        if field is None or not field.is_base:
+            raise EnforcedNotNullError(dataset=dataset.name, field=name, reason="is not a base column")
+        if field.filter is not None:
+            raise EnforcedNotNullError(dataset=dataset.name, field=name,
+                                       reason="has a filter, which reads NULL on the rows it excludes")
+
+
 def _repointed_key_field(*, old: DatasetField | None, new: DatasetField | None) -> bool:
     """A stored base key field that is no longer a base column, or reads a different one."""
     if old is None or new is None or not old.is_base:
@@ -912,15 +935,25 @@ def _with_document_index(dataset: SlayerDataset, *, stored: SlayerDataset | None
 
 
 def _without_repointed_enforced_keys(dataset: SlayerDataset, *, stored: SlayerDataset | None) -> SlayerDataset:
-    """``dataset`` without the enforced keys a changed source, or a re-pointed key field, leaves describing
-    ``stored``."""
-    if not dataset.enforced_keys or stored is None:
+    """``dataset`` without the enforced keys and enforced non-null entries a changed source, or a re-pointed field,
+    leaves describing ``stored``; and without the non-null entries of fields it gives a filter."""
+    if not (dataset.enforced_keys or dataset.enforced_not_null) or stored is None:
         return dataset
     if (stored.ossie_source(), stored.source_queries) != (dataset.ossie_source(), dataset.source_queries):
-        return dataset.model_copy(update={"enforced_keys": []})
-    kept = [key for key in dataset.enforced_keys if not any(
-        _repointed_key_field(old=stored.get_field(name), new=dataset.get_field(name)) for name in key)]
-    return dataset if kept == dataset.enforced_keys else dataset.model_copy(update={"enforced_keys": kept})
+        return dataset.model_copy(update={"enforced_keys": [], "enforced_not_null": []})
+
+    def repointed(name: str) -> bool:
+        return _repointed_key_field(old=stored.get_field(name), new=dataset.get_field(name))
+
+    def filtered(name: str) -> bool:
+        old, new = stored.get_field(name), dataset.get_field(name)
+        return old is not None and new is not None and old.filter is None and new.filter is not None
+
+    keys = [key for key in dataset.enforced_keys if not any(repointed(name) for name in key)]
+    not_null = [name for name in dataset.enforced_not_null if not repointed(name) and not filtered(name)]
+    if (keys, not_null) == (dataset.enforced_keys, dataset.enforced_not_null):
+        return dataset
+    return dataset.model_copy(update={"enforced_keys": keys, "enforced_not_null": not_null})
 
 
 #: The 1.x methods and hooks a custom backend may still override, by their 2.0 names.
@@ -1473,7 +1506,7 @@ class StorageBackend(ABC):
     async def _stored_copy(self, dataset: SlayerDataset) -> SlayerDataset | None:
         """The stored copy a save of ``dataset`` replaces, when the save reads it (no document index given, or
         enforced keys): the form it was read as, else read; a failed read raises."""
-        if "document_index" in dataset.model_fields_set and not dataset.enforced_keys:
+        if "document_index" in dataset.model_fields_set and not (dataset.enforced_keys or dataset.enforced_not_null):
             return None
         base = dataset._read_as
         if base is not None and (base.name, base.data_source) == (dataset.name, dataset.data_source):
@@ -1496,6 +1529,7 @@ class StorageBackend(ABC):
         stored = await self._stored_copy(dataset)
         dataset = _without_repointed_enforced_keys(_with_document_index(dataset, stored=stored), stored=stored)
         check_enforced_keys(dataset)
+        check_enforced_not_null(dataset)
         owner = await self._owner_of(dataset.name, data_source=dataset.data_source)
         if owner is None:
             raise ValueError(f"Dataset {dataset.name!r} is not declared by a semantic model")
@@ -1609,6 +1643,7 @@ class StorageBackend(ABC):
         _refuse_colon_metrics(dataset)
         _refuse_metric_cycles(dataset)
         check_enforced_keys(dataset)
+        check_enforced_not_null(dataset)
         datasource = await self.get_datasource(dataset.data_source) if dataset.data_source else None
         stored = await self.get_dataset(dataset.name, data_source=dataset.data_source)
         if datasource is not None and not dataset.source_queries:

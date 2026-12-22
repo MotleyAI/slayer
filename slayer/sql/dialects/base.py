@@ -81,6 +81,7 @@ from slayer.sql.dialects.reflection import (
     best_effort,
     clean_comment,
     col,
+    catalog_nullable,
     column_from_sa_type,
     column_from_type_string,
     eq_literal,
@@ -3383,7 +3384,12 @@ class SqlDialect(BaseModel):
             recover(connection)
         rows = fetch(connection, self.columns_query(location), dialect=self.sqlglot_name)
         comments = self._column_comments(connection=connection, location=location)
-        return [self.column_of_type_name(name=name, data_type=dtype, comment=comments.get(name)) for name, dtype in rows]
+        return [
+            self.column_of_type_name(name=name, data_type=dtype, comment=comments.get(name)).model_copy(
+                update={"nullable": catalog_nullable(rest[0]) if rest else None},
+            )
+            for name, dtype, *rest in rows
+        ]
 
     def column_of_type_name(self, *, name: str, data_type: str | None, comment: str | None) -> ReflectedColumn:
         """Hook: a live column the catalog types as ``data_type``."""
@@ -3410,16 +3416,17 @@ class SqlDialect(BaseModel):
         sa_dialect = getattr(inspector, "dialect", None)
         columns = [
             self.column_of_sa_type(name=c["name"], sa_type=c["type"], comment=c.get("comment"), sa_dialect=sa_dialect)
+            .model_copy(update={"nullable": self.inspector_nullable(c)})
             for c in raw
         ]
         untyped = {c["name"] for c in raw if self.needs_catalog_type(c["type"])}
         catalog = self.catalog_types_query(location) if untyped else None
         if catalog is None:
             return columns
-        declared = dict(fetch(connection, catalog, dialect=self.sqlglot_name))
+        declared = {row[0]: row[1] for row in fetch(connection, catalog, dialect=self.sqlglot_name)}
         return [
             self.column_of_type_name(name=c.name, data_type=declared.get(c.name), comment=c.comment).model_copy(
-                update={"quoted": c.quoted},
+                update={"quoted": c.quoted, "nullable": c.nullable},
             )
             if c.name in untyped else c
             for c in columns
@@ -3429,20 +3436,25 @@ class SqlDialect(BaseModel):
         """Hook: whether a column the Inspector types as ``sa_type`` reads its catalog type instead."""
         return is_untyped_sa_type(sa_type)
 
+    def inspector_nullable(self, reflected: Mapping[str, Any]) -> bool | None:
+        """Hook: an Inspector column dict's nullability; ``None`` when it states none."""
+        nullable = reflected.get("nullable")
+        return nullable if isinstance(nullable, bool) else None
+
     def catalog_types_query(self, location: TableLocation) -> Optional[exp.Select]:  # NOSONAR(S1172) — hook signature
         """``(column name, declared type)`` of one table, for the columns its driver cannot type; ``None``: such
         columns keep the driver's reading."""
         return None
 
     def columns_query(self, location: TableLocation) -> exp.Select:
-        """``(column_name, data_type)`` of one table from INFORMATION_SCHEMA, in column order."""
+        """``(column_name, data_type, is_nullable)`` of one table from INFORMATION_SCHEMA, in column order."""
         conditions = [eq_literal(col("table_name"), location.name)]
         if location.schema_name:
             conditions.append(eq_literal(col("table_schema"), location.schema_name))
         if location.catalog:
             conditions.append(eq_literal(col("table_catalog"), location.catalog))
         return (
-            exp.select(col("column_name"), col("data_type"))
+            exp.select(col("column_name"), col("data_type"), col("is_nullable"))
             .from_(relation("columns", db="information_schema", catalog=self.information_schema_catalog(location)))
             .where(all_of(conditions))
             .order_by(col("ordinal_position"))
