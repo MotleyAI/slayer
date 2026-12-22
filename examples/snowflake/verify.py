@@ -2,7 +2,7 @@
 
 Run after seeding + ingesting:
     python examples/seed.py "snowflake://?connection_name=default"
-    slayer datasources create "snowflake://?connection_name=default" --name sf --ingest
+    slayer datasources create "snowflake://?connection_name=default" --name demo --ingest
     python examples/snowflake/verify.py
 
 Snowflake exposes declarative FK constraints via the Inspector, so the

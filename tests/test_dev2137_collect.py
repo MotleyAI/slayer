@@ -122,6 +122,7 @@ class TestListResults:
 #: Each dialect's lowering marker (design D7).
 LOWERING = {"bigquery": "IGNORE NULLS", "snowflake": "WITHIN GROUP", "clickhouse": "GROUPUNIQARRAY",
             "trino": "ARRAY_SORT", "presto": "ARRAY_SORT", "postgres": "ARRAY_AGG", "duckdb": "DISTINCT",
+            "redshift": "LISTAGG(",
             "spark": "COLLECT_LIST"}
 
 

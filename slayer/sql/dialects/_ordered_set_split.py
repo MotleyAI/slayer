@@ -1,7 +1,8 @@
-"""``PERCENTILE_CONT`` / ``PERCENTILE_DISC … WITHIN GROUP`` on a database without it as a GROUP BY aggregate.
+"""An aggregate a database lacks as a GROUP BY aggregate (``PERCENTILE_CONT`` / ``PERCENTILE_DISC … WITHIN GROUP``,
+an exact covariance), computed from windows it has.
 
 Each SELECT reading one is split in two: a row-level SELECT over the same FROM / WHERE computing, per row, the window
-values the database has, partitioned by the GROUP BY keys; and a regrouping SELECT over it in which each percentile
+values the database has, partitioned by the GROUP BY keys; and a regrouping SELECT over it in which each such aggregate
 becomes an aggregate of those values and every other column reads its row-level copy.
 """
 
@@ -29,6 +30,10 @@ class PercentileColumns(Protocol):
 
 #: The columns builder splitting an ordered-set node, ``None`` to leave it in place.
 ColumnsFor = Callable[[exp.WithinGroup], Optional[PercentileColumns]]
+#: The columns computing a node per GROUP BY ``partition``.
+NodeColumns = Callable[[Sequence[Expr]], Columns]
+#: The columns builder splitting any node, ``None`` to leave it in place.
+SplitFor = Callable[[Expr], Optional[NodeColumns]]
 #: Marks a ``PERCENTILE_DISC`` node the split ranks even where the database has a native one.
 RANKED = "slayer_ranked_percentile"
 
@@ -110,14 +115,23 @@ def ranked_percentiles(node: exp.WithinGroup) -> Optional[PercentileColumns]:
 
 def split_percentile_selects(statement: Expression, *, columns: ColumnsFor) -> Expression:
     """``statement`` with every SELECT reading an ordered-set node ``columns`` splits, split as above."""
+    return split_selects(statement, columns=lambda node: _percentile_split(node, columns))
+
+
+def _percentile_split(node: Expr, columns: ColumnsFor) -> Optional[NodeColumns]:
+    builder = columns(node) if isinstance(node, exp.WithinGroup) else None
+    if builder is None:
+        return None
+    p, ordered = node.this.this, node.expression.expressions[0]
+    return lambda partition: builder(p, ordered.this, partition, descending=bool(ordered.args.get("desc")))
+
+
+def split_selects(statement: Expression, *, columns: SplitFor) -> Expression:
+    """``statement`` with every SELECT reading a node ``columns`` splits, split as above."""
     for select in list(statement.find_all(exp.Select)):  # NOSONAR(S7504) — each split edits the tree being walked
-        if any(_splits(n, columns) for n in _own_nodes(select)):
+        if any(columns(n) is not None for n in own_nodes(select)):
             _split(select, columns=columns)
     return statement
-
-
-def _splits(node: Expr, columns: ColumnsFor) -> bool:
-    return isinstance(node, exp.WithinGroup) and columns(node) is not None
 
 
 def _outer_parts(select: exp.Select) -> List[Expr]:
@@ -125,7 +139,7 @@ def _outer_parts(select: exp.Select) -> List[Expr]:
             for v in (value if isinstance(value, list) else [value]) if isinstance(v, Expr)]
 
 
-def _own_nodes(select: exp.Select):
+def own_nodes(select: exp.Select):
     """The nodes of ``select``'s own scope outside FROM / JOIN / WHERE; nested SELECTs are their own."""
     stack = _outer_parts(select)
     while stack:
@@ -134,7 +148,7 @@ def _own_nodes(select: exp.Select):
         stack.extend(c for c in node.iter_expressions() if not isinstance(c, (exp.Select, exp.Subquery)))
 
 
-def _grouping_term(key: Expr, select: exp.Select) -> Expr:
+def grouping_term(key: Expr, select: exp.Select) -> Expr:
     """A GROUP BY ordinal or output alias as the projection it names (a window partition has neither)."""
     if isinstance(key, exp.Literal) and key.is_int and 1 <= int(key.this) <= len(select.expressions):
         key = select.expressions[int(key.this) - 1]
@@ -167,14 +181,14 @@ def _row_reads(select: exp.Select, nodes: List[Expr], percentiles: List[Expr]) -
             and (c.table or c.name not in aliases or id(c) in in_projections)]
 
 
-def _split(select: exp.Select, *, columns: ColumnsFor) -> None:
+def _split(select: exp.Select, *, columns: SplitFor) -> None:
     select.set("expressions", [_named(p) for p in select.expressions])
     group = select.args.get("group")
-    partition = [_grouping_term(k, select) for k in group.expressions] if group is not None else []
-    nodes = list(_own_nodes(select))
+    partition = [grouping_term(k, select) for k in group.expressions] if group is not None else []
+    nodes = list(own_nodes(select))
     if any(isinstance(n, exp.Star) and not isinstance(n.parent, exp.AggFunc) for n in nodes):
-        raise ValueError("A percentile beside a * projection cannot be split into a window subquery")
-    builders = [(n, b) for n in nodes if isinstance(n, exp.WithinGroup) and (b := columns(n)) is not None]
+        raise ValueError("An aggregate beside a * projection cannot be split into a window subquery")
+    builders = [(n, b) for n in nodes if (b := columns(n)) is not None]
     reads = _row_reads(select, nodes, [n for n, _ in builders])
     names: Dict[Tuple[str, str], str] = {}
     projected: List[Expr] = []
@@ -193,8 +207,7 @@ def _split(select: exp.Select, *, columns: ColumnsFor) -> None:
             names[ident] = column_name()
             projected.append(column.copy().as_(names[ident]))
     for node, builder in builders:
-        p, ordered = node.this.this, node.expression.expressions[0]
-        windowed, pick = builder(p, ordered.this, partition, descending=bool(ordered.args.get("desc")))
+        windowed, pick = builder(partition)
         outer: List[exp.Column] = []
         for window in windowed:
             name = column_name()

@@ -33,7 +33,7 @@ classifiers = [
 python = "^3.11"
 # 30.18+ changes emitted SQL and drops Scope.union_scopes; DEV-2468 lifts the cap.
 sqlglot = {version = ">=30.17,<30.18", extras = ["c"]}
-sqlalchemy = ">=2.0.43,<2.1"
+sqlalchemy = ">=2.0.45,<2.1"
 greenlet = ">=1"
 pydantic = ">=2.12"
 pyparsing = ">=3.1"
@@ -101,6 +101,9 @@ databricks-sdk = {version = ">=0.171", optional = true}
 # Oracle in thin mode: no Oracle client library.
 oracledb = {version = ">=26.2", optional = true}
 pyathena = {version = ">=4.3", extras = ["sqlalchemy"], optional = true}
+# Redshift: sqlalchemy-redshift 1.0 needs SQLAlchemy >=2.0.45 and breaks on 2.1.
+sqlalchemy-redshift = {version = ">=1.0.0", optional = true}
+redshift-connector = {version = ">=2.2", optional = true}
 # Presto: the only SQLAlchemy dialect that reaches PrestoDB.
 pyhive = {version = ">=0.7", extras = ["presto"], optional = true}
 # Spark Thrift server.
@@ -124,6 +127,7 @@ trino = ["trino"]
 databricks = ["databricks-sqlalchemy", "databricks-sdk"]
 oracle = ["oracledb"]
 athena = ["pyathena"]
+redshift = ["sqlalchemy-redshift", "redshift-connector"]
 presto = ["pyhive", "requests"]
 spark = ["impyla"]
 dbt = ["dbt-core"]
@@ -131,7 +135,7 @@ flight = ["pyarrow", "protobuf"]
 otel = ["opentelemetry-api", "opentelemetry-sdk", "opentelemetry-exporter-otlp-proto-http", "requests"]
 advanced_search = ["litellm", "numpy", "ladybug"]
 embedding_search = ["litellm", "numpy"]  # legacy alias for advanced_search without graph support
-all = ["httpx", "pandas", "psycopg", "pymysql", "clickhouse-sqlalchemy", "pyodbc", "snowflake-connector-python", "snowflake-sqlalchemy", "sqlalchemy-bigquery", "google-cloud-bigquery", "trino", "databricks-sqlalchemy", "databricks-sdk", "oracledb", "pyathena", "pyhive", "impyla", "dbt-core", "pyarrow", "protobuf", "litellm", "numpy", "ladybug", "opentelemetry-api", "opentelemetry-sdk", "opentelemetry-exporter-otlp-proto-http", "requests"]
+all = ["httpx", "pandas", "psycopg", "pymysql", "clickhouse-sqlalchemy", "pyodbc", "snowflake-connector-python", "snowflake-sqlalchemy", "sqlalchemy-bigquery", "google-cloud-bigquery", "trino", "databricks-sqlalchemy", "databricks-sdk", "oracledb", "pyathena", "sqlalchemy-redshift", "redshift-connector", "pyhive", "impyla", "dbt-core", "pyarrow", "protobuf", "litellm", "numpy", "ladybug", "opentelemetry-api", "opentelemetry-sdk", "opentelemetry-exporter-otlp-proto-http", "requests"]
 
 [project.scripts]
 slayer = "slayer.cli:main"
@@ -169,7 +173,7 @@ basedpyright = "^1.40.2"
 pytest-xdist = ">=3.6"
 living-architecture = "0.14.0"
 filelock = ">=3.12,<4"
-pg8000 = "^1.31.6"
+pg8000 = "^1.31.5"
 hypothesis = "^6.100"
 
 [tool.pytest.ini_options]

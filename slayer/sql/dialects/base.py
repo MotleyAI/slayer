@@ -214,7 +214,7 @@ LIBRARY_FUNCTIONS = frozenset({
 REGEX_LIBRARY = frozenset({"regexp_like", "regexp_extract", "regexp_replace", "regexp_count"})
 #: Every library function plus ``TRY_CAST``: what a dialect translating the whole library declares.
 PORTABLE_LIBRARY = LIBRARY_FUNCTIONS | {"try_cast"}
-#: What Redshift and Oracle translate: LIKE / ILIKE, trimming, replacing, finding, extrema.
+#: What Oracle translates: LIKE / ILIKE, trimming, replacing, finding, extrema.
 TIER2_LIBRARY = frozenset({
     "like", "ilike", "trim", "ltrim", "rtrim", "replace", "instr", "strpos", "greatest", "least",
 })
@@ -2210,12 +2210,15 @@ class SqlDialect(BaseModel):
         relation = self.list_relation(values, alias=alias, element=element, leading=True)  # NOSONAR(S1172)
         return exp.Exists(this=exp.select(exp.Literal.number(1)).from_(relation.relation).where(predicate.copy()))
 
+    #: Native types whose columns carry no element type, read from the stored values at ingestion.
+    untyped_list_types: ClassVar[frozenset[str]] = frozenset()
+
     def list_element_types_query(self, *, table: exp.Table, column: exp.Identifier) -> Optional[exp.Select]:  # NOSONAR(S1172) — hook default
         """The query naming an untyped list column's element types (``None``: every list is typed here)."""
         return None
 
-    def list_element_type(self, names: Sequence[Any]) -> DataType:  # NOSONAR(S1172) — hook default
-        """The element type the ``list_element_types_query`` rows name."""
+    def list_element_type(self, names: Sequence[Any]) -> Optional[DataType]:  # NOSONAR(S1172) — hook default
+        """The element type the ``list_element_types_query`` rows name; ``None``: the column holds no list."""
         return DataType.OPAQUE
 
     def build_array_literal(self, values: Sequence[Expression]) -> Expression:

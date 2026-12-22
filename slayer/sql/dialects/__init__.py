@@ -33,6 +33,8 @@ from slayer.sql.reserved_keywords import install_reserved_keywords
 
 
 __all__ = [
+    "LIST_DATABASES",
+    "UNTYPED_LIST_TYPES",
     "SqlDialect",
     "SqliteDialect",
     "PostgresDialect",
@@ -92,6 +94,14 @@ SQLGLOT_NAMES: tuple[str, ...] = tuple(_BY_SQLGLOT_NAME)
 
 # Reached by ds-type only: they share a sqlglot name with a dialect above.
 _DS_TYPE_ONLY_DIALECTS: tuple[SqlDialect, ...] = (MariadbDialect(), AthenaDialect(), MotherDuckDialect())
+
+#: The databases with native lists, as refusals name them.
+LIST_DATABASES: tuple[str, ...] = tuple(dict.fromkeys(
+    d.database_name for d in (*_ALL_DIALECTS, *_DS_TYPE_ONLY_DIALECTS) if d.native_lists))
+
+#: Every dialect's untyped list types, whose element type ingestion reads from the data.
+UNTYPED_LIST_TYPES: frozenset[str] = frozenset().union(
+    *(d.untyped_list_types for d in (*_ALL_DIALECTS, *_DS_TYPE_ONLY_DIALECTS)))
 
 _BY_DS_TYPE: dict[str, SqlDialect] = {
     alias: d for d in (*_ALL_DIALECTS, *_DS_TYPE_ONLY_DIALECTS) for alias in d.ds_type_aliases

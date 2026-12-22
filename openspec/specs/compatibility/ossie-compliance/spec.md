@@ -19,7 +19,7 @@ The gate SHALL consist of these suites, read from the corpus root:
 
 A case script's data and model SHALL be the ones the script itself names: `connect("<name>")` reads the fixture SQL `<name>/<name>.sql` beside the scripts, and each `modelFile(…)` the model document it names. The gate SHALL keep no list of fixtures of its own: every fixture a script of the corpus root connects to SHALL be seeded and every model a script names SHALL be stored, and a fixture or model a script names that is missing or cannot be loaded SHALL fail the gate naming the script.
 
-The Tier-1 databases SHALL be SQLite, DuckDB, Postgres, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto, Snowflake, BigQuery, MotherDuck, Oracle and Spark; every requirement that names the Tier-1 databases or dialects SHALL mean this set, and a dialect shared by two of them (DuckDB's, by DuckDB and MotherDuck) SHALL count once wherever the gate compiles in every Tier-1 dialect. Oracle SHALL run every executed suite on each of its releases 18c, 21c and 23ai against one declared state per cell, and a release whose result differs from that state SHALL fail the gate. Every executed suite SHALL seed each database from one canonical form of its fixture: upstream's fixture SQL of every fixture a case script connects to, the Appendix A fixture, the exact-aggregates fixture and the Layer 1 seed SHALL load into every Tier-1 database with the same rows, and a database that cannot be seeded SHALL fail the gate rather than skip. The exact-aggregates fixture SHALL keep every digit of its values on every database; on SQLite, which has no decimal type, its column SHALL hold them as decimal text. EXPERIMENTAL constructs SHALL NOT be part of the gate.
+The Tier-1 databases SHALL be SQLite, DuckDB, Postgres, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto, Snowflake, BigQuery, MotherDuck, Oracle, Spark and Redshift; every requirement that names the Tier-1 databases or dialects SHALL mean this set, and a dialect shared by two of them (DuckDB's, by DuckDB and MotherDuck) SHALL count once wherever the gate compiles in every Tier-1 dialect. Oracle SHALL run every executed suite on each of its releases 18c, 21c and 23ai against one declared state per cell, and a release whose result differs from that state SHALL fail the gate. Every executed suite SHALL seed each database from one canonical form of its fixture: upstream's fixture SQL of every fixture a case script connects to, the Appendix A fixture, the exact-aggregates fixture and the Layer 1 seed SHALL load into every Tier-1 database with the same rows, and a database that cannot be seeded SHALL fail the gate rather than skip. The exact-aggregates fixture SHALL keep every digit of its values on every database; on SQLite, which has no decimal type, its column SHALL hold them as decimal text. EXPERIMENTAL constructs SHALL NOT be part of the gate.
 
 #### Scenario: A wide-table case runs on a server database
 - **WHEN** the gate runs on MySQL
@@ -177,7 +177,7 @@ The compliance page SHALL claim Ossie Layer 3 under `conformance="ossie"` on a d
 
 #### Scenario: The Layer 3 claim names every database
 - **WHEN** the page check reads the Layer 3 row
-- **THEN** it names exactly the Tier-1 databases on which every wide-table cell passes, all fourteen, MotherDuck, Oracle and Spark included, when no wide-table cell is a gap
+- **THEN** it names exactly the Tier-1 databases on which every wide-table cell passes, all fifteen, MotherDuck, Oracle, Spark and Redshift included, when no wide-table cell is a gap
 
 #### Scenario: Layer 3 is not claimed while a case is planned
 - **WHEN** a wide-table case is declared gap on a database
@@ -201,7 +201,7 @@ The compliance page SHALL claim Ossie Layer 3 under `conformance="ossie"` on a d
 
 #### Scenario: The Layer 2 claim names every database
 - **WHEN** the page check reads the Layer 2 row
-- **THEN** it names exactly the Tier-1 databases on which every Layer 2 cell passes, all fourteen, MotherDuck, Oracle and Spark included, when no Layer 2 cell is a gap, and the Layer 2 section states that expressions inside a query are subject to the listed Layer 1 gaps
+- **THEN** it names exactly the Tier-1 databases on which every Layer 2 cell passes, all fifteen, MotherDuck, Oracle, Spark and Redshift included, when no Layer 2 cell is a gap, and the Layer 2 section states that expressions inside a query are subject to the listed Layer 1 gaps
 
 #### Scenario: An exact-aggregates gap withdraws the Layer 2 claim
 - **WHEN** the exact-aggregates case is declared gap on a database
@@ -365,7 +365,7 @@ No gap SHALL name the issue that brings these constructs to the frozen spec.
 Pull requests SHALL run the gate's in-process suites on the vendored snapshot: the Layer 1 construct table, the wide-table cases, the query cases, the generated Layer 2 queries, Appendix A, the exact-aggregates case and the mixed-case column on SQLite and DuckDB, the corpus and wide-table cases compiled in every Tier-1 dialect, the completeness check and the compliance-page check. A nightly workflow SHALL run, on the vendored snapshot, the gate's in-process suites on SQLite and DuckDB and in every Tier-1 dialect's compile check, and the gate's database suites (the Layer 1 construct table, the wide-table cases, the query cases, the generated Layer 2 queries, Appendix A, the exact-aggregates case and the mixed-case column) on every server Tier-1 database, MotherDuck included. No run SHALL fetch apache/ossie: the gate reads the vendored snapshot, which changes only by re-vendoring. The nightly workflow SHALL fail unless every database's run passes, SQLite and DuckDB included; a run that skips a database, including for missing credentials, SHALL fail the workflow. The nightly workflow SHALL run the gate on Spark once on Spark 3.5 and once on the newest Spark 4, and a version whose server cannot start SHALL fail the workflow. No pull request SHALL run the gate on MotherDuck.
 
 #### Scenario: A skipped database fails the nightly run
-- **WHEN** the nightly run's Snowflake job skips for lack of credentials
+- **WHEN** the nightly run's Snowflake job, or its Redshift job, skips for lack of credentials
 - **THEN** the workflow fails
 
 #### Scenario: A pull request runs no server database

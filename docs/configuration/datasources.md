@@ -186,7 +186,7 @@ A datasource needs a `name`, and a `type` or a `connection_string`.
 | `s3_staging_dir`, `workgroup` | string | Athena: where results go, and the workgroup. Give at least one. |
 | `transport` | string | Spark: `binary` (default) or `http`. |
 | `auth_mechanism` | string | Spark: `nosasl`, `plain` (default) or `ldap`. |
-| `connect_timeout` | number | Databricks, Oracle, Athena, Presto, Spark, MotherDuck: seconds a connection may take to open. Default 30. |
+| `connect_timeout` | number | Databricks, Oracle, Athena, Presto, Spark, MotherDuck, Redshift: seconds a connection may take to open. Default 30. |
 | `postgres_schema` | string | An older schema name the [Postgres endpoint](../interfaces/pg-facade.md) still accepts for this datasource. |
 | `version` | int | The format version. SLayer sets it, so you can leave it out. |
 
@@ -208,11 +208,11 @@ Install the extra for your database, such as `pip install 'motley-slayer[postgre
 | `trino` | 1 | `motley-slayer[trino]` | `trino://user@host:8080/catalog/schema` |
 | `presto` | 1 | `motley-slayer[presto]` | `presto://user@host:8080/catalog/schema` |
 | `motherduck` | 1 | `motley-slayer[postgres]` | `postgresql://postgres:TOKEN@pg.eu-central-1-aws.motherduck.com:5432/db?sslmode=verify-full` |
+| `redshift` | 1 | `motley-slayer[redshift]` | `redshift+redshift_connector://user:pass@workgroup.123456789012.eu-central-1.redshift-serverless.amazonaws.com:5439/db` |
 | `oracle` | 1 | `motley-slayer[oracle]` | `oracle+oracledb://user:pass@host:1521/?service_name=svc` |
 | `spark` | 1 | `motley-slayer[spark]` | `impala://host:10000/database` |
 | `databricks` | 2 | `motley-slayer[databricks]` | `databricks://token:TOKEN@host?http_path=/sql/1.0/warehouses/abc` |
 | `athena` | 2 | `motley-slayer[athena]` | `awsathena+rest://KEY_ID:SECRET@athena.eu-west-1.amazonaws.com:443/schema?work_group=primary` |
-| `redshift` | 2 | `pip install sqlalchemy-redshift redshift-connector` | Use separate keys. |
 
 [Database support](../database-support.md#what-a-tier-means) says what a tier means and what each database can do.
 
@@ -276,7 +276,7 @@ Setting both keys is an error. An OAuth grant does not work in `credentials_json
 A URL built from separate keys trusts any server certificate (`TrustServerCertificate=yes`). That is fine for local
 development. In production, give a `connection_string` that verifies the certificate.
 
-### Databricks, Oracle, Athena, Presto, Spark and MotherDuck
+### Databricks, Oracle, Athena, Presto, Spark, MotherDuck and Redshift
 
 <a id="typed-field-connections"></a><a id="tier-2-connections"></a><a id="tier-2-with-an-install-extra"></a>These types connect from the keys below, or
 from a `connection_string`. SLayer checks the keys when you save the datasource. It refuses a missing key, or a key
@@ -290,6 +290,7 @@ the type does not read.
 | `presto` | `host`, `username` | `port`, `catalog` (default `hive`), `schema_name`, `password`, `tls`, `ca_certificate`, `connect_timeout` |
 | `spark` | `host`, and `username` unless `auth_mechanism` is `nosasl` | `port` (default 10000, or 10001 over HTTP), `schema_name`, `password`, `tls`, `ca_certificate`, `transport`, `http_path`, `auth_mechanism`, `connect_timeout` |
 | `motherduck` | `region`, the access token in `password`, `database` | `schema_name`, `ca_certificate`, `connect_timeout` |
+| `redshift` | `host`, `database`, `username`, `password` | `port` (default 5439), `schema_name`, `connect_timeout` |
 
 ```yaml
 name: dbx
@@ -308,8 +309,11 @@ client_secret: ${DATABRICKS_CLIENT_SECRET}
 - **Presto** sends a password only over TLS. Set `tls: true` with `password`.
 - **Spark** needs `password` with `auth_mechanism: ldap`. Its `connection_string` starts with `impala://`.
 - **Athena** signs in only with the keys you give, never with the server's own AWS identity.
-- **Oracle and MotherDuck** use `schema_name` as each connection's current schema. Both connections are
-  [read-only](../database-support.md#read-only-connections).
+- **Oracle, MotherDuck and Redshift** use `schema_name` as each connection's current schema. All three connections
+  are [read-only](../database-support.md#read-only-connections).
+- **Redshift** works with a Serverless workgroup or a provisioned cluster, and password sign-in. It connects through
+  `redshift_connector`, or a `redshift+psycopg2://` URL. It always verifies the server's certificate, and refuses a
+  URL that turns that off. It does not read `tls` or `ca_certificate`.
 - **MotherDuck** on a server needs `type: motherduck`. A `duckdb` datasource with `database: md:sales` also opens it,
   but only use that on your own machine.
 

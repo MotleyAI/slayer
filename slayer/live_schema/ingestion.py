@@ -53,7 +53,7 @@ from slayer.database.client import (
     schema_objects_of,
     sql_dataset_trial_query,
 )
-from slayer.sql.dialects import SqlDialect, dialect_for_ds_type
+from slayer.sql.dialects import UNTYPED_LIST_TYPES, SqlDialect, dialect_for_ds_type
 from slayer.sql.naming import render_table_name
 from slayer.sql.ossie_source import ossie_source
 from slayer.sql.dialects.schema_names import schema_name_key
@@ -320,21 +320,32 @@ async def _introspect_table_columns(
     return [await _inferred_elements(c, client=client, table_name=table_name, ref=ref) for c in columns]
 
 
-async def _inferred_elements(
-    field: IntrospectedColumn, *, client: SqlClient, table_name: str, ref: SchemaRef | None,
-) -> IntrospectedColumn:
-    """An untyped list's element type read from its data with one limited query (Snowflake semi-structured ARRAY)."""
-    if field.type is not DataType.ARRAY or kind_of(field.element_type) is not TypeKind.UNKNOWN:
-        return field
-    dialect = dialect_of(client)
+def _reads_elements(field: IntrospectedColumn, *, dialect: SqlDialect) -> bool:
+    """Whether ``field``'s data names its element type: an opaque list's, or a column of an untyped list type's."""
+    if field.type is DataType.ARRAY:
+        return kind_of(field.element_type) is TypeKind.UNKNOWN
+    return (field.db_type or "").strip().upper() in dialect.untyped_list_types
+
+
+def _table_ref(table_name: str, *, ref: SchemaRef | None) -> exp.Table:
     location = ref.location if ref is not None else None
-    table = exp.Table(
+    return exp.Table(
         this=exp.to_identifier(table_name, quoted=is_quoted_name(table_name) or None),
         db=exp.to_identifier(location.name, quoted=location.name_quoted or None) if location else None,
         catalog=exp.to_identifier(location.catalog, quoted=location.catalog_quoted or None)
         if location and location.catalog else None,
     )
-    query = dialect.list_element_types_query(table=table,
+
+
+async def _inferred_elements(
+    field: IntrospectedColumn, *, client: SqlClient, table_name: str, ref: SchemaRef | None,
+) -> IntrospectedColumn:
+    """An untyped list's element type read from its data with one query (Snowflake semi-structured ARRAY); for a
+    column of an untyped list type that is no list yet (Redshift ``SUPER``), whether it is one (``None``: no)."""
+    dialect = dialect_of(client)
+    if not _reads_elements(field, dialect=dialect):
+        return field
+    query = dialect.list_element_types_query(table=_table_ref(table_name, ref=ref),
                                              column=exp.to_identifier(field.name, quoted=field.quoted or None))
     if query is None:
         return field
@@ -345,8 +356,10 @@ async def _inferred_elements(
     except Exception:  # noqa: BLE001 — an unreadable table keeps its elements opaque
         logger.warning("Could not infer the element type of %s.%s", table_name, field.name, exc_info=True)
         return field
-    names = [next(iter(row.values()), None) for row in rows]
-    return field.model_copy(update={"element_type": dialect.list_element_type(names)})
+    element = dialect.list_element_type([next(iter(row.values()), None) for row in rows])
+    if element is None:
+        return field
+    return field.model_copy(update={"type": DataType.ARRAY, "element_type": element})
 
 
 # --- sql-mode result types (live_schema P2) ---
@@ -1337,7 +1350,8 @@ class AdditiveMergeResult(BaseModel):
 
 def _retyped_list(*, persisted: DatasetField, fresh: DatasetField) -> DatasetField | None:
     """A stored non-list field whose live column is a list, re-typed to it (live_schema P1's exception); a stored list's
-    UNKNOWN elements re-inferred for an untyped live list (Snowflake ``ARRAY``). ``None`` when nothing changes."""
+    UNKNOWN elements re-inferred for an untyped live list (Snowflake ``ARRAY``, Redshift ``SUPER``). ``None`` when
+    nothing changes."""
     if fresh.datatype is not DataType.ARRAY:
         return None
     if persisted.datatype is not DataType.ARRAY:
@@ -1349,7 +1363,7 @@ def _retyped_list(*, persisted: DatasetField, fresh: DatasetField) -> DatasetFie
                 a for a in persisted.allowed_aggregations or () if a in DEFAULT_AGGREGATIONS_BY_TYPE[DataType.ARRAY]
             ] or None,
         })
-    inferred = (fresh.db_type or "").strip().upper() == "ARRAY"
+    inferred = (fresh.db_type or "").strip().upper() in UNTYPED_LIST_TYPES
     known = fresh.element_type is not None and not fresh.element_type.is_opaque
     if persisted.datatype is DataType.ARRAY and kind_of(persisted.element_type) is TypeKind.UNKNOWN and inferred and known:
         return persisted.model_copy(update={"element_type": fresh.element_type})

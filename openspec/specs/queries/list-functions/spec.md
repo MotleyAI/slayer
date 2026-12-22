@@ -98,7 +98,7 @@ The value `x` of `contains(L, x)` and the elements of `M` SHALL belong to the ty
 
 ### Requirement: One meaning on every database with native lists
 
-Every list function SHALL return the same value for the same inputs on Postgres, DuckDB, BigQuery, Snowflake, ClickHouse, Trino, Presto and Spark, and SHALL be usable in filters, dimensions and formulas like any other scalar function. Each function SHALL be verified by execution on DuckDB and on every live backend suite, and by emission on every Tier-1 dialect, on Spark and on Databricks.
+Every list function SHALL return the same value for the same inputs on Postgres, DuckDB, BigQuery, Snowflake, ClickHouse, Trino, Presto, Spark and Redshift, and SHALL be usable in filters, dimensions and formulas like any other scalar function. Each function SHALL be verified by execution on DuckDB and on every live backend suite, and by emission on every Tier-1 dialect, on Spark and on Databricks.
 
 #### Scenario: Every list function is covered on every dialect
 - **WHEN** a list function is in the Mode-B library

@@ -35,6 +35,7 @@ DS_TYPE = {"tsql": "mssql"}
 #: Where each Tier-1 engine's datasource points; Presto names a catalog and schema, Oracle a service, Spark a schema,
 #: not a database.
 DS_PLACE = {"presto": {"catalog": "memory", "schema_name": "gate", "username": "u"},
+            "redshift": {"database": "d", "username": "u", "password": "p"},
             "oracle": {"username": "u", "password": "p", "service_name": "s"},
             "spark": {"schema_name": "gate", "username": "u"}}
 
