@@ -195,6 +195,7 @@ A dataset outside any named semantic model is in a model named after its datasou
 | `METRIC(<aggregate>) AS name` | Makes a measure in a subquery or CTE, from aggregates or `AGG` calls. |
 | `GROUP BY ALL` | Groups by every select item that is not a measure or an aggregate. |
 | `SUM(x)`, `COUNT(*)` and other aggregates | Work as in SQL, over the joined rows. |
+| `AVG(SUM(x))`, `MAX(AGG(m))` | An aggregate over aggregates: the inner value per group, then the outer over those. Not under `ossie`. |
 
 `AGG` takes a measure, not a field. Write `AGG(a) + AGG(b)`, not `AGG(a + b)`. A measure keeps its meaning through
 a subquery or CTE. The subquery's `WHERE` and `LIMIT` limit the rows it computes over.
@@ -203,9 +204,10 @@ a subquery or CTE. The subquery's `WHERE` and `LIMIT` limit the rows it computes
 
 | Clause | Supported |
 |--------|-----------|
-| `FROM` | Datasets, subqueries and CTEs. A `SELECT` without `FROM` is allowed. |
+| `FROM` | Datasets, subqueries, CTEs and [`UNNEST`](#extensions). A `SELECT` without `FROM` is allowed. |
 | Joins | `INNER`, `LEFT`, `RIGHT`, `FULL` and `CROSS`, with `ON`, `USING` or `NATURAL`. |
 | `WHERE`, `HAVING` | Any condition. |
+| `QUALIFY` | A condition after the windows, before `DISTINCT` and `ORDER BY`. Not under `ossie`. |
 | `GROUP BY` | Columns, select aliases, positions, `ALL`, `ROLLUP`, `CUBE`, `GROUPING SETS` and `()`. |
 | `GROUPING(k, …)` | A bitmask of the keys a row's grouping set leaves out. |
 | `ORDER BY` | Aliases, columns and positions, with `ASC`, `DESC`, `NULLS FIRST`, `NULLS LAST` or `NULLS DEFAULT`. |
@@ -257,6 +259,7 @@ Flight SQL with a header. The shortcuts under `slayer`:
 | A select alias in `WHERE` or `HAVING` | The aliased item. |
 | Paths, `count(orders.*)`, `{variables}`, query functions, window functions, model metrics | As in a JSON query. |
 | An aggregate with `partition_by=` | A value per row. |
+| A metric whose formula has no aggregate | A value per row. |
 | A statement without `FROM` | A query with no population. |
 
 ### Extensions
@@ -297,6 +300,44 @@ SELECT status, AGG(orders.biggest) AS biggest FROM jaffle_shop.orders GROUP BY 1
 A relationship is `RELATIONSHIP name TO dataset ON (a) = (b)`, and takes `join_type`, `cardinality`, `trusted`,
 `description` and `meta`.
 
+**`PER`.** `AVG(SUM(sal) PER (job))` takes the sum per job inside each group, then averages those sums. It is the
+JSON query's `partition_by=plus(job)`. A nested `PER` adds its keys to the outer one.
+
+```sql
+SELECT deptno, AVG(SUM(sal) PER (job)) AS avg_job_payroll FROM scott_model.emp GROUP BY deptno;
+```
+
+**`WITH FILL`.** A `PER` key can fill in values that have no rows, so they count as 0 or NULL:
+
+| Key | Fills from |
+|-----|------------|
+| `deptno WITH FILL FROM (SELECT deptno FROM scott_model.dept)` | The query's distinct non-NULL values. |
+| `dept.deptno WITH FILL` | The field's own values. |
+| `date_trunc('year', time_spine.timestamp) WITH FILL` | The time spine, within the statement's bounds on `time_spine.timestamp`. |
+
+A fill never adds a result row.
+
+**`PARTITION BY EXCLUDING`.** `SUM(AGG(sum_sal)) OVER (PARTITION BY EXCLUDING job)` partitions by the statement's
+groups less `job`. It works only on a window over aggregates.
+
+**`QUALIFY`.** It filters on window values, after `HAVING`:
+
+```sql
+SELECT deptno, AGG(sum_sal) AS s FROM scott_model.emp GROUP BY deptno
+QUALIFY RANK() OVER (ORDER BY AGG(sum_sal) DESC) = 1;
+```
+
+**`UNNEST`.** `UNNEST(<path>) AS alias` joins the rows a path reaches from a table to its left, or from the outer
+query in a subquery's `FROM`.
+
+| Path | Rows |
+|------|------|
+| A list field, `UNNEST(c.tags) AS u(tag)` | One per element, NULLs left out. The column is `tag`, else the alias. |
+| A relationship, `UNNEST(c.orders) AS o` | The orders of each customer, with the orders' columns. |
+
+It joins with `CROSS JOIN`, `JOIN … ON` or `LEFT JOIN … ON`. Several arguments, `WITH ORDINALITY` and a literal list are
+not supported yet.
+
 **Values** in `WITH (…)` are `'text'`, numbers, `TRUE`, `FALSE`, `NULL`, lists `[…]` and maps `(k = v, …)`.
 
 ### Result columns
@@ -320,7 +361,7 @@ To run SLayer SQL from Python, see
 - **A rollup total is computed from the rows,** not averaged from the group values.
 - **`SUM`, `MIN` and `MAX` over a decimal field keep every digit.** `AVG` returns a float.
 - **Through MCP, a statement without its own `LIMIT` returns 20 rows.** A warning says when there are more.
-- **An aggregate over `AGG` is not supported yet,** such as `MAX(AGG(m))`. Compute `AGG(m)` in a subquery first.
+- **A window over aggregates sees only the groups `HAVING` keeps,** and every grouping set's rows together.
 - **One statement reads one datasource.**
 
 ## See also

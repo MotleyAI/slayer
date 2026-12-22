@@ -141,6 +141,7 @@ carve_outs:
   - {name: to_columns, file: slayer/core/syntax.py, reason: "Ossie's own wire name"}
   - {name: to_measure, file: slayer/core/syntax.py, reason: "Ossie Layer 2's measure column"}
   - {name: join_condition, file: slayer/core/syntax.py, reason: "SQL JOIN as an operation"}
+  - {name: _join_text, file: slayer/core/syntax.py, reason: "SQL JOIN as an operation"}
   - {name: FORMULA_AGGREGATES, file: slayer/core/syntax.py, reason: "the Ontology Working Group's formula language"}
   - {name: FormulaAggregate, file: slayer/core/syntax.py, reason: "the Ontology Working Group's formula language"}
   - {name: FormulaCall, file: slayer/core/syntax.py, reason: "the Ontology Working Group's formula language"}
@@ -491,6 +492,7 @@ carve_outs:
   - {name: _measure_form, file: slayer/lang/bind.py, reason: "Ossie Layer 2's measure column"}
   - {name: measure_hint, file: slayer/lang/bind.py, reason: "Ossie Layer 2's measure column"}
   - {name: measures, file: slayer/lang/bind.py, reason: "Ossie Layer 2's measure column"}
+  - {name: measure, file: slayer/lang/bind.py, reason: "Ossie Layer 2's measure column"}
   - {name: CatalogMeasure, file: slayer/lang/catalog.py, reason: "Ossie Layer 2's measure column"}
   - {name: CatalogModel, file: slayer/lang/catalog.py, reason: "Ossie's semantic model (the document)"}
   - {name: measures, file: slayer/lang/catalog.py, reason: "Ossie Layer 2's measure column"}
@@ -514,6 +516,15 @@ carve_outs:
   - {name: _JOIN_KEY_HINT, file: slayer/lang/lower.py, reason: "SQL JOIN as an operation"}
   - {name: DESCRIBE_COLUMNS, file: slayer/lang/lower.py, reason: "Ossie Layer 2's relation column"}
   - {name: of_measure, file: slayer/lang/lower.py, reason: "Ossie Layer 2's measure column"}
+  - {name: _RELATIONSHIP_COLUMNS, file: slayer/lang/lower.py, reason: "Ossie Layer 2's relation column"}
+  - {name: _metric_columns, file: slayer/lang/lower.py, reason: "Ossie Layer 2's relation column"}
+  - {name: dataset_columns, file: slayer/lang/lower.py, reason: "Ossie Layer 2's relation column"}
+  - {name: is_column, file: slayer/lang/lower.py, reason: "Ossie Layer 2's relation column"}
+  - {name: column, file: slayer/lang/printer.py, reason: "Ossie Layer 2's relation column"}
+  - {name: IsColumn, file: slayer/lang/staging.py, reason: "Ossie Layer 2's relation column"}
+  - {name: _column_name, file: slayer/lang/staging.py, reason: "Ossie Layer 2's relation column"}
+  - {name: column, file: slayer/lang/staging.py, reason: "Ossie Layer 2's relation column"}
+  - {name: is_column, file: slayer/lang/staging.py, reason: "Ossie Layer 2's relation column"}
   - {name: column, file: slayer/lang/scope.py, reason: "Ossie Layer 2's relation column"}
   - {name: Column, file: slayer/lang/scope.py, reason: "Ossie Layer 2's relation column"}
   - {name: columns, file: slayer/lang/scope.py, reason: "Ossie Layer 2's relation column"}

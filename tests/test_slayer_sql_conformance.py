@@ -491,3 +491,24 @@ async def test_each_extension_is_refused_under_ossie_l2(scott: SlayerQueryEngine
 async def test_no_from_is_refused_under_ossie_l2(scott: SlayerQueryEngine) -> None:
     refusal = await refused(scott, "SELECT AGG(emp.emp_count) AS n", UNSUPPORTED_ERROR, conformance=OSSIE)
     assert "FROM" in refusal.construct.upper()
+
+
+#: Each new extension → a statement carrying it, and what the ossie refusal names.
+NEW_EXTENSIONS = {
+    "a nested aggregate": ("SELECT AVG(SUM(sal)) AS a FROM scott_model.emp", "AVG"),
+    "per": ("SELECT AVG(SUM(sal) PER (job)) AS a FROM scott_model.emp", "PER"),
+    "with fill": ("SELECT AVG(COALESCE(AGG(emp_count), 0) PER (deptno WITH FILL FROM (SELECT deptno "
+                  "FROM scott_model.dept))) AS a FROM scott_model.emp", "FILL"),
+    "partition by excluding": ("SELECT deptno, job, SUM(AGG(sum_sal)) OVER (PARTITION BY EXCLUDING job) AS t "
+                               "FROM scott_model.emp GROUP BY deptno, job", "EXCLUDING"),
+    "qualify": ("SELECT ename FROM scott_model.emp QUALIFY RANK() OVER (ORDER BY sal) = 1", "QUALIFY"),
+    "unnest": ("SELECT 1 AS x FROM scott_model.emp e CROSS JOIN UNNEST(e.tags) AS u(tag)", "UNNEST"),
+}
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("name", sorted(NEW_EXTENSIONS))
+async def test_each_new_extension_is_refused_under_ossie_l2(scott: SlayerQueryEngine, name: str) -> None:
+    text, construct = NEW_EXTENSIONS[name]
+    refusal = await refused(scott, text, OSSIE_L2_ERROR, conformance=OSSIE)
+    assert construct in refusal.construct.upper(), refusal.construct

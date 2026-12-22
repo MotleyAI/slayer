@@ -591,7 +591,8 @@ REFUSALS = {
     "a set-operation column mismatch": (f"SELECT deptno FROM {EMP} UNION ALL SELECT ename FROM {EMP}", SLAYER,
                                         "42804"),
     "an invalid setting": (f"SELECT deptno FROM {EMP} WITH (nope = 1)", SLAYER, "22023"),
-    "a form not supported yet": (f"SELECT AVG(AGG(sum_sal)) FROM {EMP}", SLAYER, "0A000"),
+    "a form not supported yet": (f"SELECT 1 AS x FROM {EMP} e CROSS JOIN UNNEST(['a', 'b']) AS u", SLAYER,
+                                  "0A000"),
     "a measure used with no meaning": (f"SELECT AGG(sal) FROM {EMP}", SLAYER, "42000"),
     "a statement refused under ossie": (f"SELECT deptno, sum_sal FROM {EMP}", OSSIE, "42000"),
 }

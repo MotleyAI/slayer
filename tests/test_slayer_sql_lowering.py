@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Optional
 
 import pytest
 
+import slayer.lang.lower as lower_module
 from slayer.core.enums import Conformance
 from slayer.core.query import SlayerQuery
 from slayer.core.syntax import parse_statement
@@ -104,3 +105,25 @@ async def test_a_stage_over_an_earlier_stage_is_read_among_the_emitted_stages() 
     assert {"name" in query for query, _ in over} == {True, False}
     for query, stages in over:
         assert query["population"] in {s.get("name") for s in stages}
+
+
+class _Chained(_Catalog):
+    """``emp`` with metrics ``m0 = sal``, ``m1 = sal * 2`` and each later one the sum of the two before it."""
+
+    async def dataset(self, *, model: CatalogModel, name: str) -> CatalogDataset:
+        formulas = ["sal", "sal * 2", *(f"m{i - 1} + m{i - 2}" for i in range(2, CHAIN))]
+        return EMP.model_copy(update={"measures": [CatalogMeasure(name=f"m{i}", expression=e)
+                                                   for i, e in enumerate(formulas)]})
+
+
+CHAIN = 16
+
+
+async def test_shared_metric_dependencies_are_classified_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each metric's formula is parsed once per relation, not once per path that reads it."""
+    parsed: List[str] = []
+    real = lower_module.parse_expr
+    monkeypatch.setattr(lower_module, "parse_expr", lambda text, *a, **k: (parsed.append(text), real(text, *a, **k))[1])
+    await convert_statement(parse_statement("SELECT deptno FROM m.emp"), resolver=_Chained(),
+                            conformance=Conformance.SLAYER)
+    assert len([t for t in parsed if t.startswith("m") and "+" in t]) == CHAIN - 2
