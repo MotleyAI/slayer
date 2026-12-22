@@ -66,7 +66,7 @@ from slayer.core.syntax import (
     split_entity_agg_ref,
     walk_parsed_refs,
 )
-from slayer.core.names import entity_reference
+from slayer.core.names import entity_reference, match_name
 from slayer.core.vocabulary import deprecated_spelling
 from slayer.help import HELP_PREFIX, RENAMED_TOPICS, HelpCatalog, HelpTopic, default_catalog
 from slayer.memories.models import (
@@ -165,6 +165,32 @@ async def _all_datasets_in_datasource(
     return all_or_raise(await storage.load_datasets(data_source=data_source))
 
 
+def _quoted(reference: str) -> bool:
+    return reference.rstrip().endswith('"')
+
+
+async def _priority_order(storage: StorageBackend) -> list[str]:
+    """Every datasource, the priority list first."""
+    priority = await storage.get_datasource_priority()
+    return priority + [d for d in await storage.list_datasources() if d not in priority]
+
+
+async def _model_scoped_metric(storage: StorageBackend, data_source: str, *, name: str, quoted: bool) -> str | None:
+    """``<ds>.<metric>`` of the model-scoped metric of ``data_source`` that ``name`` names; ``None`` when none."""
+    declared = [m.name for m in await storage.list_model_scoped_metrics(data_source)]
+    found = match_name(name=name, declared=declared, quoted=quoted)
+    return entity_reference(data_source, found) if found is not None else None
+
+
+async def _first_model_scoped_metric(storage: StorageBackend, *, name: str, quoted: bool) -> str | None:
+    """The model-scoped metric ``name`` names in the first datasource, in priority order, that declares one."""
+    for ds in await _priority_order(storage):
+        found = await _model_scoped_metric(storage, ds, name=name, quoted=quoted)
+        if found is not None:
+            return found
+    return None
+
+
 async def _find_leaf_in_priority_winner(
     storage: StorageBackend, leaf: str
 ) -> tuple[str | None, list[SlayerDataset]]:
@@ -173,10 +199,7 @@ async def _find_leaf_in_priority_winner(
     metric / custom aggregation. ``matches`` may have multiple datasets
     (Case B1, ambiguous).
     """
-    priority = await storage.get_datasource_priority()
-    all_dses = await storage.list_datasources()
-    # Walk priority list first, then any unlisted datasources.
-    for ds in priority + [d for d in all_dses if d not in priority]:
+    for ds in await _priority_order(storage):
         datasets = await _all_datasets_in_datasource(storage, ds)
         matches = [m for m in datasets if _dataset_has_leaf(m, leaf)]
         if matches:
@@ -371,6 +394,10 @@ async def _resolve_reference(  # NOSONAR(S3776) — single linear dispatch match
             return EntityResolution(canonical_forms=[ds], warnings=warnings)
         dataset_name = rest[0]
         dataset = await storage.get_dataset(dataset_name, data_source=ds)
+        scoped = None if dataset is not None or len(rest) > 1 else await _model_scoped_metric(
+            storage, ds, name=dataset_name, quoted=_quoted(prefix))
+        if scoped is not None:
+            return EntityResolution(canonical_forms=[scoped], warnings=warnings)
         if dataset is None:
             raise EntityResolutionError(
                 f"No dataset '{dataset_name}' in datasource '{ds}'."
@@ -416,6 +443,12 @@ async def _resolve_reference(  # NOSONAR(S3776) — single linear dispatch match
                 canonical_forms=[entity_reference(ds_winner, dataset_name)],
                 warnings=warnings,
             )
+
+        # Outside a query, a model-scoped metric precedes a dataset member of that name.
+        if source_dataset is None:
+            scoped = await _first_model_scoped_metric(storage, name=leaf, quoted=_quoted(prefix))
+            if scoped is not None:
+                return EntityResolution(canonical_forms=[scoped], warnings=warnings)
 
         # No dataset match → search for field / metric / custom-agg in
         # priority-winner datasource.

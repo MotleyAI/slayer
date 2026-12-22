@@ -1545,7 +1545,7 @@ examples:
         action="store_false",
         dest="compact",
         default=True,
-        help="Show everything instead of the short description.",
+        help="Show everything, memories about the item in full, instead of the short description.",
     )
     inspect_parser.add_argument(
         "--format",

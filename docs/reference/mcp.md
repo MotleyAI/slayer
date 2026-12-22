@@ -304,7 +304,7 @@ A list of queries runs as stages. Every stage but the last has a `name`, and lat
 |-----------|---------|--------------|
 | `entity_type` | required | `datasource`, `dataset`, `field`, `metric`, `aggregation`, `memory`, `semantic_model`, `ontology`, `ontology_mapping` or `help`. |
 | `reference` | | One name, a list of names of one kind, or nothing to list every `dataset`, `datasource` or `help` topic. |
-| `compact` | `true` | `true` gives a short view. `false` gives the full one, with sample values and rows. A help topic is always whole. |
+| `compact` | `true` | `true` gives a short view, with one line per memory about the entity. `false` gives the full one, with sample values, rows and those memories in full. A help topic is always whole. |
 | `format` | `markdown` | `markdown` or `json`. |
 | `num_rows` | `3` | Sample rows for a dataset. |
 | `show_sql` | `false` | Adds a dataset's SQL. |

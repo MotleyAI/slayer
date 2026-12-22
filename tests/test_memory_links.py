@@ -6,7 +6,7 @@ everywhere; An ambiguous link names the candidates; An unknown anchor is refused
 and its links (A link-only memory is found by its entity; Tags and links together; Removing a link removes the entity;
 Neither tags nor links); › Stored text is never rewritten after its save (A deleted entity leaves the text alone; A
 hand-edited file); › inspect shows what a memory links (Linked entities are listed); › Learnings show the linking
-sections (A glossary shows its matching section; A tagged memory stays whole).
+sections (A glossary shows its matching section; A field shows its matching section; A tagged memory stays whole).
 """
 
 from __future__ import annotations
@@ -369,6 +369,13 @@ class TestLearnings:
     async def test_a_glossary_shows_its_matching_section(self, storage: YAMLStorage) -> None:
         await _save(storage, learning=GLOSSARY, id="glossary")
         learnings = await _inspect(storage, "shop.orders", entity_type="dataset")
+        assert "memory:glossary#amount" in learnings
+        assert "AMOUNTMARK" in learnings
+        assert "MARGINMARK" not in learnings
+
+    async def test_a_field_shows_its_matching_section(self, storage: YAMLStorage) -> None:
+        await _save(storage, learning=GLOSSARY, id="glossary")
+        learnings = await _inspect(storage, "shop.orders.amount", entity_type="field")
         assert "memory:glossary#amount" in learnings
         assert "AMOUNTMARK" in learnings
         assert "MARGINMARK" not in learnings
