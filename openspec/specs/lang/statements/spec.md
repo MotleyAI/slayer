@@ -8,7 +8,8 @@ identifier in an expression, and a typed refusal for each form whose meaning a l
 
 ### Requirement: One statement grammar is read whole
 SLayer SQL SHALL read one statement of this form, its expressions being Mode B expressions
-(`queries/expression-grammar`) and its extensions those of `lang/extensions`:
+(`queries/expression-grammar`) with an aggregate call's argument ending in `PER (…)` and a window's
+`PARTITION BY EXCLUDING …` (`lang/extensions`), and its extensions those of `lang/extensions`:
 
 ```
 statement   := <query> | DESCRIBE <relation name>
@@ -27,7 +28,9 @@ statement   := <query> | DESCRIBE <relation name>
                [WHERE <predicate>]
                [GROUP BY ALL | <element>, …]
                [HAVING <predicate>]
+               [QUALIFY <predicate>]
 <from-item> := <relation> [[AS] alias] | ( <from-item> )
+               | UNNEST(<expr>, …) [WITH ORDINALITY] [[AS] alias [(column, …)]]
                | <from-item> [NATURAL] [INNER | LEFT [OUTER] | RIGHT [OUTER] | FULL [OUTER]] JOIN <from-item>
                    [ON <predicate> | USING (<field>, …)]
                | <from-item> CROSS JOIN <from-item>
@@ -52,7 +55,7 @@ before `SELECT`, between clauses, a second trailing `WITH (…)`, or after a sta
 error.
 
 #### Scenario: Every clause is read
-- **WHEN** `WITH EXTEND emp (METRIC top_sal AS max(sal)), s AS (SELECT deptno, sum_sal AS payroll FROM scott_model.emp WHERE job = 'CLERK') SELECT DISTINCT deptno WITH (label = 'Dept'), AGG(payroll) AS p FROM s GROUP BY deptno HAVING AGG(payroll) > 0 ORDER BY p DESC NULLS DEFAULT LIMIT 5 OFFSET 0 WITH (time_zone = 'UTC')` is read
+- **WHEN** `WITH EXTEND emp (METRIC top_sal AS max(sal)), s AS (SELECT deptno, sum_sal AS payroll FROM scott_model.emp WHERE job = 'CLERK') SELECT DISTINCT deptno WITH (label = 'Dept'), AGG(payroll) AS p FROM s GROUP BY deptno HAVING AGG(payroll) > 0 QUALIFY RANK() OVER (ORDER BY AGG(payroll)) > 0 ORDER BY p DESC NULLS DEFAULT LIMIT 5 OFFSET 0 WITH (time_zone = 'UTC')` is read
 - **THEN** it is read without a syntax error
 
 #### Scenario: Grouping elements, set operators and subqueries are read
@@ -60,15 +63,15 @@ error.
 - **THEN** each is read without a syntax error
 
 #### Scenario: Every join form is read
-- **WHEN** statements hold `LEFT JOIN scott_model.dept d ON e.deptno = d.deptno`, `JOIN scott_model.dept USING (deptno)`, `NATURAL JOIN (SELECT 2 AS sal) b`, `CROSS JOIN scott_model.emp m`, `RIGHT OUTER JOIN`, `FULL JOIN` and `scott_model.emp e LEFT JOIN (scott_model.pet p JOIN scott_model.emp o ON p.empno = o.empno) ON e.empno = o.empno`
+- **WHEN** statements hold `LEFT JOIN scott_model.dept d ON e.deptno = d.deptno`, `JOIN scott_model.dept USING (deptno)`, `NATURAL JOIN (SELECT 2 AS sal) b`, `CROSS JOIN scott_model.emp m`, `RIGHT OUTER JOIN`, `FULL JOIN`, `scott_model.emp e LEFT JOIN (scott_model.pet p JOIN scott_model.emp o ON p.empno = o.empno) ON e.empno = o.empno`, `CROSS JOIN UNNEST(c.tags) AS u(tag)`, `LEFT JOIN UNNEST(c.orders) o ON TRUE` and `FROM UNNEST(c.orders) AS o` in a subquery
 - **THEN** each is read without a syntax error
 
 #### Scenario: Forms lowered later are still read
-- **WHEN** a statement holds `AVG(AGG(sum_sal))`
-- **THEN** it is read without a syntax error, and fails only as `lang/statements` › A form lowered by a later change is refused by name requires
+- **WHEN** a statement holds `CROSS JOIN UNNEST(c.tags) WITH ORDINALITY AS u(tag, n)`, another `UNNEST(c.tags, c.codes)`, and another `AVG(SUM(sal) PER (job, deptno WITH FILL FROM (SELECT deptno FROM scott_model.dept)))` with `OVER (PARTITION BY EXCLUDING job)`
+- **THEN** each is read without a syntax error; the first two fail only as `lang/relations` › UNNEST reads a list's elements or a relationship's rows as a joined operand requires
 
 #### Scenario: Text that is not a statement
-- **WHEN** `SELECT deptno FROM`, `SELECT 1 FROM scott_model.emp; SELECT 2 FROM scott_model.emp`, `SELECT 1 FROM scott_model.emp e JOIN scott_model.dept d` and `SELECT 1 FROM scott_model.emp e NATURAL JOIN scott_model.dept d ON e.deptno = d.deptno` are read
+- **WHEN** `SELECT deptno FROM`, `SELECT 1 FROM scott_model.emp; SELECT 2 FROM scott_model.emp`, `SELECT 1 FROM scott_model.emp e JOIN scott_model.dept d`, `SELECT 1 FROM scott_model.emp e NATURAL JOIN scott_model.dept d ON e.deptno = d.deptno`, `SELECT deptno FROM scott_model.emp QUALIFY` and `SELECT AVG(SUM(sal) PER ()) FROM scott_model.emp` are read
 - **THEN** each fails with the typed syntax error, naming the position
 
 #### Scenario: A misplaced WITH
@@ -88,37 +91,42 @@ Adding the statement grammar SHALL NOT change how any expression is read outside
 expression SHALL be read as before. Inside a statement, a statement keyword SHALL end an expression only
 where a clause can begin; a field, alias or relation whose name is a statement keyword SHALL be usable in
 double quotes everywhere, and bare wherever the grammar leaves no second reading. `agg`, `metric`, `measure`,
-`all`, `any`, `some`, `grouping`, `rollup`, `cube`, `extend`, `relationship` and `variables` as bare field names or
-aliases SHALL be read as such where no call or clause form applies. Inside a statement, `with` SHALL end an
-expression wherever it stands outside parentheses, so a field, alias or relation alias named `with` SHALL be written
-in double quotes there.
+`all`, `any`, `some`, `grouping`, `rollup`, `cube`, `extend`, `relationship`, `variables`, `per`, `fill`,
+`excluding`, `unnest` and `ordinality` as bare field names or aliases SHALL be read as such where no call or clause
+form applies. Inside a statement, `with` SHALL end an expression wherever it stands outside parentheses, so a field,
+alias or relation alias named `with` SHALL be written in double quotes there; `qualify` SHALL end an expression where
+a clause can begin, so a select alias named `qualify` written without `AS`, and a relation alias named `qualify`,
+SHALL be written in double quotes.
 
 #### Scenario: A native query still reads keyword-named fields
-- **WHEN** a native query's dimensions are fields named `select`, `from`, `union`, `limit`, `all`, `measure`, `to`, `with`, `extend`, `metric`, `relationship` and `variables`, written bare
+- **WHEN** a native query's dimensions are fields named `select`, `from`, `union`, `limit`, `all`, `measure`, `to`, `with`, `extend`, `metric`, `relationship`, `variables`, `per`, `qualify`, `unnest` and `excluding`, written bare
 - **THEN** each is read as a field reference, as before this change
 
 #### Scenario: Keyword-named fields inside a statement
-- **WHEN** a statement selects `"select"`, `"from"` and `"limit"` from a relation with those fields, another selects bare `measure`, `agg`, `extend`, `metric`, `relationship` and `variables` fields, and another selects `"with"` and filters `WHERE "with" > 0 AND extend + 1 > 0`
+- **WHEN** a statement selects `"select"`, `"from"` and `"limit"` from a relation with those fields, another selects bare `measure`, `agg`, `extend`, `metric`, `relationship`, `variables`, `per`, `fill`, `excluding` and `unnest` fields and aggregates `SUM(per)`, and another selects `"with"` and filters `WHERE "with" > 0 AND extend + 1 > 0`
 - **THEN** each is read as a field reference, while the same statement with a bare `with` in its `WHERE` fails with the typed syntax error
 
 #### Scenario: An alias named metric
 - **WHEN** upstream case `a12_aggregate_over_agg_values`, which names a column `metric` and orders by it, is read
 - **THEN** `metric` is read as the alias in the select list and in `ORDER BY`
 
+#### Scenario: An alias named qualify
+- **WHEN** `SELECT sal AS qualify FROM scott_model.emp WHERE qualify > 0`, `SELECT sal "qualify" FROM scott_model.emp` and `SELECT sal qualify FROM scott_model.emp` are read
+- **THEN** the first two read `qualify` as the alias and as the field it names; the third fails with the typed syntax error naming `QUALIFY`
+
 ### Requirement: A form lowered by a later change is refused by name
-A statement holding an aggregate whose argument holds an aggregate or `AGG` call, save under `native_names`
-(`lang/extensions`), SHALL fail, under every conformance, with one typed error naming the construct as written and
-stating that SLayer SQL does not support it yet. Under `ossie` a statement with no `FROM` that reads a dataset SHALL
-fail the same way; under `slayer` it is a root-less query (`lang/extensions`). The refusal SHALL be raised before any
-database is read.
+Under `ossie` a statement with no `FROM` that reads a dataset SHALL fail, before any database is read, with one typed
+error naming the missing `FROM` and stating that SLayer SQL does not support it under that conformance; under
+`slayer` it is a root-less query (`lang/extensions`). An aggregate whose argument holds an aggregate or `AGG` call
+SHALL be read as `lang/measures` › An aggregate over aggregates reads as the native nested aggregation requires.
 
 #### Scenario: A join
 - **WHEN** `SELECT d.dname, AGG(e.sum_sal) FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno GROUP BY d.dname` runs
 - **THEN** it is not refused, and returns `(ACCOUNTING, 8750.00)`, `(RESEARCH, 10875.00)`, `(SALES, 9400.00)` as a multiset
 
 #### Scenario: Grouping sets, set operators, subqueries and nested aggregates
-- **WHEN** statements hold `GROUP BY ROLLUP (deptno)`, `UNION ALL`, `WHERE sal > (SELECT AGG(avg_sal) FROM scott_model.emp)` and `AVG(AGG(sum_sal))`
-- **THEN** only the last fails, with the typed error naming its construct; the others run (`lang/grouping-sets`, `lang/set-operations`, `lang/subqueries`)
+- **WHEN** statements hold `GROUP BY ROLLUP (deptno)`, `UNION ALL`, `WHERE sal > (SELECT AGG(avg_sal) FROM scott_model.emp)` and `AVG(AGG(sum_sal))`, under `slayer`
+- **THEN** each runs (`lang/grouping-sets`, `lang/set-operations`, `lang/subqueries`, `lang/measures`); under `ossie` the last fails with the typed error naming its construct
 
 #### Scenario: No FROM
 - **WHEN** `SELECT AGG(emp.emp_count) AS n` and `SELECT 1 AS n` run under `ossie`, and under `slayer`
