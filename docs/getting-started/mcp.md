@@ -65,6 +65,24 @@ Population: stores (inferred)
 Row sources: orders
 ```
 
+## Let your agent set up your datasets
+
+Two skills teach your agent how to build datasets from your own database, and how to keep them up to date. Add them
+in Claude Code:
+
+```text
+/plugin marketplace add MotleyAI/slayer
+/plugin install slayer@slayer
+```
+
+Other agents can use the same files, from
+[skills](https://github.com/MotleyAI/slayer/tree/main/skills).
+
+| Skill | Ask your agent | What it does |
+|-------|----------------|--------------|
+| `slayer-bootstrap` | "Set up my semantic layer" | Collects the questions your team asks, builds the datasets and checks the numbers with you. |
+| `slayer-maintenance` | "Update my semantic layer" | Finds what changed in your database, fixes the datasets and tells you which numbers moved. |
+
 ## More
 
 - **[MCP server](../reference/mcp.md)**: every tool, the server options and read-only mode.
