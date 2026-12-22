@@ -138,5 +138,6 @@ class TestEmissionRefusesASecondAggregate:
             att.model_copy(update={"producer_plan": producer}) if a is att else a
             for a in outer.regroup_attach_plans
         ]})
+        generator = SQLGenerator(dialect=b.dialect)
         with pytest.raises(RuntimeError, match="aggregate-phase slot"):
-            SQLGenerator(dialect=b.dialect).generate_from_planned(planned_query=corrupted, bundle=b)
+            generator.generate_from_planned(planned_query=corrupted, bundle=b)

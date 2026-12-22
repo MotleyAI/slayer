@@ -358,7 +358,7 @@ class TestOneSlotList:
     @pytest.mark.parametrize("name", _PHASE_LISTS)
     def test_an_old_phase_list_argument_is_refused(self, name):
         with pytest.raises(ValidationError):
-            PlannedQuery(source_relation="orders", **{name: []})
+            PlannedQuery(source_relation="orders", **{name: []})  # pyright: ignore[reportArgumentType] — deliberately invalid field
 
 
 class TestSlotsInPhase:

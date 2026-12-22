@@ -165,6 +165,7 @@ from slayer.ir.planned import (
     TrailingWindowProducerKernel,
     TransformLayer,
     ValueSlot,
+    slots_in_phase,
 )
 from slayer.engine.ranked_planner import (
     explicit_ranking_key,
@@ -554,7 +555,7 @@ def _recorded_answer_slot(plan: PlannedQuery, root: ValueKey) -> SlotId:
 def _answer_slots(prebound: PreboundQuery, routed: PreboundQuery, plan: PlannedQuery) -> List[AnswerSlot]:
     """Each declared root's projected slot, by (root, phase): a grain key at row phase, a measure at its own; found by
     its declared name, else by its ``routed`` key (equal keys intern to one slot, named after its first declaration)."""
-    projected = [s for s in (*plan.row_slots, *plan.aggregate_slots, *plan.combined_expression_slots)
+    projected = [s for s in plan.slots
                  if s.id in set(plan.projection)]
     by_name = {s.declared_name: s.id for s in projected}
     by_key = {s.key: s.id for s in projected}
@@ -1064,7 +1065,7 @@ def _trailing_window_kernel(
     window_raw = window_kwarg_of(agg_key)
     bucket_sid = producer_plan.active_time_dimension_slot_id
     bucket_slot = next(
-        (s for s in producer_plan.row_slots if s.id == bucket_sid), None,
+        (s for s in slots_in_phase(producer_plan.slots, phase=Phase.ROW) if s.id == bucket_sid), None,
     )
     assert (
         isinstance(window_raw, str) and bucket_sid is not None
@@ -1259,7 +1260,7 @@ def _synthesize_wrap_attach(
     join_pairs: List[Tuple[ValueKey, SlotId]] = []
     for i, pk in enumerate(ordered_pks):
         slot_id = next(
-            (s.id for s in producer_plan.row_slots if s.key == pk), None,
+            (s.id for s in slots_in_phase(producer_plan.slots, phase=Phase.ROW) if s.key == pk), None,
         )
         if slot_id is None:
             slot_id = producer_grain_ids[i]
@@ -1412,7 +1413,7 @@ def _plan_shifted_attaches(
             domain_of=key,
             in_place={answer},
         )
-        if not any(s.key == answer for s in producer_plan.aggregate_slots):
+        if not any(s.key == answer for s in slots_in_phase(producer_plan.slots, phase=Phase.AGGREGATE)):
             # The answer nests as an attach carrying its own kernel.
             decision = None
         answer_slot = _recorded_answer_slot(producer_plan, answer)
@@ -1496,7 +1497,7 @@ def _shifted_join_pairs(
     grain_ids = list(producer_plan.projection)[:len(ordered_pks)]
     join_pairs: List[Tuple[ValueKey, SlotId]] = [
         (host_of.get(pk, pk), next(
-            (s.id for s in producer_plan.row_slots if s.key == pk), grain_ids[i],
+            (s.id for s in slots_in_phase(producer_plan.slots, phase=Phase.ROW) if s.key == pk), grain_ids[i],
         ))
         for i, pk in enumerate(ordered_pks)
     ]
@@ -2856,7 +2857,7 @@ def _synthesize_cross_dataset_producer(  # NOSONAR(S3776) — one cohesive targe
     join_pairs: List[Tuple[ValueKey, SlotId]] = []
     for i, rr in enumerate(ordered_pks):
         slot_id = next(
-            (s.id for s in producer_plan.row_slots if s.key == rr), None,
+            (s.id for s in slots_in_phase(producer_plan.slots, phase=Phase.ROW) if s.key == rr), None,
         )
         if slot_id is None:
             slot_id = producer_grain_ids[i]
@@ -3045,7 +3046,7 @@ def _witnessed_union(
 def _projected_keys(plan: PlannedQuery, *, names: Mapping[ValueKey, str]) -> List[ValueKey]:
     """The keys ``names`` names, in ``plan``'s projection order."""
     key_of = {n: k for k, n in names.items()}
-    slots = {s.id: s for s in plan.row_slots}
+    slots = {s.id: s for s in slots_in_phase(plan.slots, phase=Phase.ROW)}
     return [key_of[slots[sid].declared_name] for sid in plan.projection]
 
 
@@ -3971,7 +3972,7 @@ def _synthesize_reaggregation_producer(  # NOSONAR(S3776) — one cohesive secon
     join_pairs: List[Tuple[ValueKey, SlotId]] = []
     for i, g in enumerate(ordered_outer):
         slot_id = next(
-            (s.id for s in outer_plan.row_slots if s.key == g), None,
+            (s.id for s in slots_in_phase(outer_plan.slots, phase=Phase.ROW) if s.key == g), None,
         )
         # Join back on the ORIGINAL dimension key (the query slot's identity).
         join_pairs.append((
@@ -4040,7 +4041,7 @@ def _windowed_outer_kernel(
     transform's domain, its own)."""
     assert isinstance(window_raw, str) and bucket is not None, "a windowed outer resolves the active bucket"
     cell_time = substitute_value_keys(bucket, substitutions)
-    bucket_sid = next(s.id for s in outer_plan.row_slots if s.key == cell_time)
+    bucket_sid = next(s.id for s in slots_in_phase(outer_plan.slots, phase=Phase.ROW) if s.key == cell_time)
     # Over the operand's own cells the row filters restricted each constituent's supply already.
     src_ids = [] if drives else _plan_src_row_filters(producer_plan=outer_plan)
     # The endpoints' columns put the host's time buckets last; each outer key (an operand column) follows its host key.
@@ -4125,7 +4126,7 @@ def _build_carrier_attach(
     grain_ids = list(carrier_plan.projection)[: len(ordered_pks)]
     join_pairs: List[Tuple[ValueKey, SlotId]] = []
     for i, pk in enumerate(ordered_pks):
-        slot_id = next((s.id for s in carrier_plan.row_slots if s.key == pk), None)
+        slot_id = next((s.id for s in slots_in_phase(carrier_plan.slots, phase=Phase.ROW) if s.key == pk), None)
         join_pairs.append((pk, slot_id if slot_id is not None else grain_ids[i]))
     # A coarser constituent nests as a ROW attach whose placeholder lands in the
     # carrier's row slots; it is an answer field (grain-determined), not a grain key.
@@ -5046,7 +5047,7 @@ def _local_regroup_join_pairs(
 
 def _grain_slot(producer_plan: PlannedQuery, *, ordered_pks: Sequence[ValueKey], pk: ValueKey) -> SlotId:
     """``pk``'s producer slot: by structural identity, else by projection position."""
-    found = next((s.id for s in producer_plan.row_slots if s.key == pk), None)
+    found = next((s.id for s in slots_in_phase(producer_plan.slots, phase=Phase.ROW) if s.key == pk), None)
     return producer_plan.projection[list(ordered_pks).index(pk)] if found is None else found
 
 
@@ -5452,7 +5453,7 @@ def _walk_attached_reads(
 
 
 def _slot_ids(plan: PlannedQuery) -> FrozenSet[SlotId]:
-    return frozenset(s.id for s in (*plan.row_slots, *plan.aggregate_slots, *plan.combined_expression_slots))
+    return frozenset(s.id for s in plan.slots)
 
 
 def _answer_slot(template: RegroupAttachPlan, key: AttachedKey) -> Optional[SlotId]:
@@ -6383,18 +6384,17 @@ def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projec
         for attach in regroup_attach_plans
     ]
 
-    row_slots, agg_slots, combined_slots = _bucket_slots(
-        projection.registry.slots,
-    )
+    slots = _phase_ordered(projection.registry.slots)
     grain: Optional[List[SlotId]] = (
         list(dict.fromkeys(projection.public_projection[:n_dims + n_tds]))
         if distinct_dimension_values else None
     )
 
     # Raw-rows mode: any aggregate-phase slot came from a filter or order item, which the flag forbids.
-    if distinct_dimension_values is False and agg_slots:
+    raw_rows_aggregates = slots_in_phase(slots, phase=Phase.AGGREGATE)
+    if distinct_dimension_values is False and raw_rows_aggregates:
         check_raw_rows_no_aggregate_slots(
-            offender=_canonical_name(agg_slots[0].key),
+            offender=_canonical_name(raw_rows_aggregates[0].key),
         )
 
     # Detect the selected windowed slots (window TD = the resolved active TD).
@@ -6481,11 +6481,9 @@ def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projec
                     late_attach_answered.add(wrap_sid)
         # A transform / composite referenced only in ORDER BY materialises as a hidden slot at the outer wrap.
 
-    # Re-bucket: hidden order-wrap slots interned above must reach the aggregate bucket.
+    # Re-order: hidden order-wrap slots interned above must reach the aggregate group.
     if order_key_remap:
-        row_slots, agg_slots, combined_slots = _bucket_slots(
-            projection.registry.slots,
-        )
+        slots = _phase_ordered(projection.registry.slots)
 
     # Population disposition consumer (D1/D2): this plan (host base or a
     # host-rooted producer) restricts by association whatever it does not
@@ -6555,12 +6553,10 @@ def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projec
             slot_id=mask_sid, typing=ct.typing, stratum=ct.stratum, row_restriction=bf.row_restriction,
         ))
     if masks:
-        row_slots, agg_slots, combined_slots = _bucket_slots(
-            projection.registry.slots,
-        )
+        slots = _phase_ordered(projection.registry.slots)
     source_relation = host_dataset_name(scope)
     # Backstop: raise on a cross-dataset slot that survived the desugar (else it fan-multiplies).
-    for slot in agg_slots:
+    for slot in slots_in_phase(slots, phase=Phase.AGGREGATE):
         if slot.id in late_attach_answered or slot.key in order_wraps:
             continue  # an order wrap reads host rows or is answered by a late host-grain producer
         key = slot.key
@@ -6626,12 +6622,12 @@ def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projec
             if sid is not None:
                 regroup_combined_slot_ids.add(sid)
     regroup_combined_slot_ids |= _isolated_composites(
-        slots=[*agg_slots, *combined_slots], isolated={*windowed_slot_ids, *regroup_combined_slot_ids},
+        slots=[*slots_in_phase(slots, phase=Phase.AGGREGATE), *slots_in_phase(slots, phase=Phase.POST)], isolated={*windowed_slot_ids, *regroup_combined_slot_ids},
         registry=projection.registry,
     )
     empty_base_plan = _plan_empty_base_grain(
         projection=projection.public_projection,
-        agg_slots=agg_slots,
+        agg_slots=slots_in_phase(slots, phase=Phase.AGGREGATE),
         windowed_slot_ids=windowed_slot_ids,
         regroup_combined_slot_ids=regroup_combined_slot_ids,
         order_entries=order_entries,
@@ -6655,10 +6651,8 @@ def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projec
     )]
     # Assign every slot its materialisation stage / needs-field fact;
     # producer bodies were staged by their own compilation.
-    row_slots, agg_slots, combined_slots = stage_slots(
-        row_slots=row_slots,
-        aggregate_slots=agg_slots,
-        combined_expression_slots=combined_slots,
+    slots = stage_slots(
+        slots=slots,
         regroup_attach_plans=regroup_attach_plans,
         masks=masks,
         order=order_entries,
@@ -6666,18 +6660,17 @@ def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projec
         grain=grain,
     )
 
+    agg_slots = slots_in_phase(slots, phase=Phase.AGGREGATE)
     _assert_no_inline_kernel_aggregates(
-        slots=[*agg_slots, *combined_slots], kernel_answer=routed.kernel_answer,
+        slots=[*agg_slots, *slots_in_phase(slots, phase=Phase.POST)], kernel_answer=routed.kernel_answer,
         attaches=regroup_attach_plans,
     )
     planned = PlannedQuery(
         population_windows=routed.population_windows,
         source_relation=source_relation,
         field_relation=field_relation,
-        row_slots=row_slots,
-        aggregate_slots=agg_slots,
+        slots=slots,
         regroup_attach_plans=regroup_attach_plans,
-        combined_expression_slots=combined_slots,
         transform_layers=transform_layers,
         masks=masks,
         projection=projection.public_projection,
@@ -6716,8 +6709,8 @@ def _spine_if_read(planned: PlannedQuery, *, spine: Optional[FieldKey]) -> Plann
     referenced = {*(planned.grain or ()), *planned.projection, *(m.slot_id for m in planned.masks),
                   *(o.slot_id for o in planned.order), planned.active_time_dimension_slot_id}
     # A hidden row slot nothing materialises or references is read by no relation.
-    live = planned.model_copy(update={"row_slots": [
-        s for s in planned.row_slots if s.needs_field or s.id in referenced]})
+    live = planned.model_copy(update={"slots": [
+        s for s in planned.slots if s.phase is not Phase.ROW or s.needs_field or s.id in referenced]})
     reads = any(
         isinstance(k, FieldKey) and k.path == spine.path and k.leaf == spine.leaf
         for root in plan_own_value_keys(live) for k in walk_value_keys(root)
@@ -6845,14 +6838,7 @@ def _plan_src_row_filters(
     """The ids of the producer's field masks a windowed metric's ``_src`` scope applies: frame bounds dropped, row
     restrictions kept."""
     time_cols = frozenset(producer_plan.frame_bound_fields)
-    slots_by_id = {
-        s.id: s
-        for s in (
-            *producer_plan.row_slots,
-            *producer_plan.aggregate_slots,
-            *producer_plan.combined_expression_slots,
-        )
-    }
+    slots_by_id = {s.id: s for s in producer_plan.slots}
     restricted = list(dict.fromkeys(m.slot_id for m in producer_plan.masks if m.row_restriction))
     where_ids: List[str] = list(restricted)
     for m in producer_plan.masks:
@@ -6863,18 +6849,9 @@ def _plan_src_row_filters(
     return where_ids
 
 
-def _bucket_slots(slots: List[ValueSlot]):
-    row: List[ValueSlot] = []
-    agg: List[ValueSlot] = []
-    combined: List[ValueSlot] = []
-    for s in slots:
-        if s.phase == Phase.ROW:
-            row.append(s)
-        elif s.phase == Phase.AGGREGATE:
-            agg.append(s)
-        else:
-            combined.append(s)
-    return row, agg, combined
+def _phase_ordered(slots: List[ValueSlot]) -> List[ValueSlot]:
+    """``slots`` in plan order: stably grouped ROW, AGGREGATE, POST."""
+    return sorted(slots, key=lambda s: s.phase)
 
 
 def _value_anchor_path(key: ValueKey) -> KeyPath:

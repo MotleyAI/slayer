@@ -140,9 +140,12 @@ class TestPlanOrder:
         [mask] = [by_id[m.slot_id] for m in planned.masks]
         [wrap] = [by_id[o.slot_id] for o in planned.order]
         declared = max(_intern_index(by_id[sid]) for sid in planned.projection)
-        assert mask.hidden and wrap.hidden
-        assert isinstance(wrap.key, AggregateKey) and wrap.phase is Phase.AGGREGATE
-        assert _intern_index(mask) > declared and _intern_index(wrap) > declared
+        assert mask.hidden
+        assert wrap.hidden
+        assert isinstance(wrap.key, AggregateKey)
+        assert wrap.phase is Phase.AGGREGATE
+        assert _intern_index(mask) > declared
+        assert _intern_index(wrap) > declared
         assert {s.phase for s in planned.slots} == {Phase.ROW, Phase.AGGREGATE, Phase.POST}
 
         phases = [s.phase for s in planned.slots]

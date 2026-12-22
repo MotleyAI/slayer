@@ -31,5 +31,6 @@ def test_returns_the_one_aggregate_phase_slot():
 
 @pytest.mark.parametrize("slots", [(_DIM,), (_DIM, _COUNT, _SUM)], ids=["none", "two"])
 def test_refuses_a_plan_without_exactly_one(slots):
+    plan = _plan(*slots)
     with pytest.raises(RuntimeError, match="aggregate-phase slot"):
-        sole_aggregate_slot(_plan(*slots))
+        sole_aggregate_slot(plan)
