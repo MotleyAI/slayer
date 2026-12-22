@@ -99,6 +99,7 @@ from tests._dev2120_fixtures import (
 from tests._dev2137_fixtures import assignments_dataset, assignments_statements, check_lists
 from tests._dev2457_fixtures import server_statements as window_statements, window_datasets
 from tests._dev2457_matrix import CASE_IDS as WINDOW_CASE_IDS, CASES as WINDOW_CASES, WindowCase, check_case
+from tests._non_null_ingestion import NonNullIngestionChecks, NonNullSeed
 from tests._dotted_schema import (
     DottedSchemaChecks,
     Seed,
@@ -1933,3 +1934,24 @@ class SubMillisecondRefusalChecks:
         with pytest.raises(SlayerError, match=server.family.display) as refused:
             await base_env.execute(query, dry_run=dry_run)
         assert "10:00:00.0005" in str(refused.value)
+
+
+# ---------------------------------------------------------------------------
+# Reflected nullability (spec: models/fk-ingestion; the memory connector holds no unique key)
+# ---------------------------------------------------------------------------
+@contextlib.contextmanager
+def non_null_schema(server: Server, *, not_null: bool = True) -> Generator[DatasourceConfig]:
+    """A schema holding ``nn_people``, ``email`` NOT NULL unless ``not_null`` is false."""
+    email = "email VARCHAR NOT NULL" if not_null else "email VARCHAR"
+    with seeded_schema(server, [f"CREATE TABLE nn_people (id INTEGER, {email}, phone VARCHAR)"]) as schema:
+        yield server.datasource(schema)
+
+
+@pytest.fixture(scope="module")
+def non_null_ds(server: Server) -> Iterator[DatasourceConfig]:
+    with non_null_schema(server) as ds:
+        yield ds
+
+
+class FamilyNonNullIngestionChecks(NonNullIngestionChecks):
+    seed: ClassVar[NonNullSeed] = NonNullSeed(keys=False)

@@ -89,6 +89,7 @@ from tests._dotted_schema import (
     sql_client,
 )
 from tests._list_mixed_numbers import check_mixed_numbers, mixed_numbers_dataset, mixed_numbers_statements
+from tests._non_null_ingestion import NonNullIngestionChecks, non_null_ddl
 from tests._reserved_alias_probe import keyword_universe, sa_statement_fails, unquoted_alias_failures
 from tests.integration import _dev2458_matrix as dev2458
 from tests.integration._one_request import MARKERS, PATHS, assert_one_request_each, run_three
@@ -1323,3 +1324,16 @@ def test_with_case_sensitive_identifiers_the_request_finds_no_schema(shop_schema
         assert run_sync(storage.get_dataset("orders", data_source=ds.name)) is None
     finally:
         engine_factory.invalidate_engine(ds)
+
+
+# --------------------------------------------------------------------------- #
+# Reflected nullability and enforced_not_null (models/fk-ingestion)
+# --------------------------------------------------------------------------- #
+@pytest.fixture(scope="module")
+def non_null_ds(rs_schema: str, rs_seed: Callable[[list[str]], None]) -> DatasourceConfig:
+    rs_seed([non_null_ddl("nn_people")])
+    return _datasource(rs_schema, name="rs_non_null")
+
+
+class TestRedshiftNonNullIngestion(NonNullIngestionChecks):
+    pass

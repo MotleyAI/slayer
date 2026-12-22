@@ -70,6 +70,7 @@ from slayer.engine.cardinality.relationship_safety import (
     determination_broadcast_reason,
     grain_determines,
     grain_member_attributable,
+    grain_non_cell_keys,
     grain_witness,
     key_attributable_from_root,
     key_broadcast_reason,
@@ -3800,19 +3801,22 @@ def _synthesize_reaggregation_producer(  # NOSONAR(S3776) — one cohesive secon
             witness_of[g] = witness
     unattributable = list(witness_of)
 
+    non_cell_keys = grain_non_cell_keys(
+        grain=union_grain, host_dataset=host_dataset, datasets_by_name=datasets_by_name,
+    ) if unattributable else []
     # An explicit outer key is judged here only — never against the query root.
     if root.written_grain is not None:
         check_reaggregation_outer_keys_determined(
             alias=alias, policy=policy,
             undetermined_keys=[context.dim_display(g) for g in unattributable],
-            grain_display=_grain_display(union_grain, display=context.dim_display),
+            grain_display=_grain_display(union_grain, display=context.dim_display), non_cell_keys=non_cell_keys,
         )
     associate_dims: List[ValueKey] = []
     broadcast_dims: List[Tuple[str, str]] = []
     if unattributable:
         check_reaggregation_dims_attributable(
             alias=alias, policy=policy,
-            unattributable_names=[context.dim_display(g) for g in unattributable],
+            unattributable_names=[context.dim_display(g) for g in unattributable], non_cell_keys=non_cell_keys,
         )
         if policy.associates:
             associate_dims = unattributable
@@ -4010,6 +4014,7 @@ def _synthesize_reaggregation_producer(  # NOSONAR(S3776) — one cohesive secon
         **(_broadcast_replacement(root, attributable, context=context) if broadcast_dims else {}),
         associated_metric=alias if associate_dims else None,
         associated_dimensions=[context.dim_display(g) for g in associate_dims],
+        associated_non_cell_keys=non_cell_keys if associate_dims else [],
         degenerate_metric=alias if degenerate else None,
         degenerate_operand_grain=degenerate_display,
         degenerate_outer_grain=(

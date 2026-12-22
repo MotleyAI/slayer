@@ -1,0 +1,15 @@
+# metricflow-sql[server] and dbt-metricflow-sql[sidecar], with each extra's packages pinned.
+metricflow-sql==0.8.0
+starlette==1.10.0
+uvicorn==0.58.0
+pathspec==1.0.4
+ruamel-yaml==0.19.1
+dbt-metricflow-sql==0.8.0
+metricflow-sql-sidecar==0.8.0
+dbt-core==1.12.8
+dbt-duckdb==1.12.0
+duckdb==2.0.1
+pyyaml==6.0.5
+sqlglot==30.41.0
+sqlglotc==30.41.0
+pydantic==2.14.4

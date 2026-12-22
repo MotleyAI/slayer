@@ -1119,6 +1119,7 @@ class OssieRenderer:
                      for c in ds.slayer_fields],
             metrics=ds.slayer_metrics,
             enforced_keys=[list(k) for k in dataset.enforced_keys],
+            enforced_not_null=list(dataset.enforced_not_null),
             # The keys core cannot hold (a member is not a plain, unfiltered core field).
             primary_key=list(dataset.primary_key) if list(dataset.primary_key) != ds.primary_key else [],
             unique_keys=[list(k) for k in dataset.unique_keys if list(k) not in ds.unique_keys],

@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field, ModelWrapValidatorHandler, model_validato
 from typing_extensions import deprecated
 
 from slayer.core import vocabulary  # a module reference: vocabulary reaches this module through deprecation
+from slayer.core.errors import NonCellKey, non_cell_keys_text
 
 _caller_announces: ContextVar[bool] = ContextVar("slayer_caller_announces", default=False)
 
@@ -134,13 +135,16 @@ class AssociatedWarningPayload(SlayerWarning):
     metric: str
     location: str
     dimensions: list[str]
+    #: The unique keys the grain covers that are not cell keys, so do not pin their datasets.
+    non_cell_keys: list[NonCellKey] = Field(default_factory=list)
 
     def human_message(self) -> str:
         dims = ", ".join(self.dimensions)
+        explained = non_cell_keys_text(self.non_cell_keys)
         return (
             f"metric {self.metric!r} (at {self.location}) associated over "
             f"unattributable dimension(s) {dims}; cell populations may overlap "
-            f"and are not additive across them"
+            f"and are not additive across them" + (f"; {explained}" if explained else "")
         )
 
     @property

@@ -34,6 +34,7 @@ from slayer.core.models import (
     DatasetRelationship,
     DatasetMetric,
     SlayerDataset,
+    keys_without,
 )
 from slayer.core.query import QueryDimension, SlayerQuery, extension_dataset_names
 from slayer.core.time_spine import default_time_field
@@ -108,6 +109,8 @@ class RemoveSpec(BaseModel):
     relationship_edges: list[RelationshipEdgeRef] = Field(default_factory=list)
     # Enforced key sets the database no longer enforces; only the enforcement record is removed.
     enforced_keys: list[list[str]] = Field(default_factory=list)
+    # Enforced non-null entries that no longer hold; only the entry is removed.
+    enforced_not_null: list[str] = Field(default_factory=list)
 
     def add_relationship(self, *, dataset: SlayerDataset, relationship: DatasetRelationship) -> None:
         if is_addressable(dataset=dataset, relationship=relationship):
@@ -467,6 +470,8 @@ class LiveTable(BaseModel):
     readable: bool = True
     # The primary-key and unconditional unique key sets the database enforces; ``None`` = not read.
     key_sets: list[list[str]] | None = None
+    # Each live column's nullability, where the catalog states it.
+    nullable: dict[str, bool] = Field(default_factory=dict)
 
 
 # Type-bucket comparison
@@ -658,6 +663,31 @@ def _vanished_enforced_keys(
     return vanished, reasons
 
 
+def _stale_enforced_not_null(
+    *, dataset: SlayerDataset, live_table: LiveTable, dropped: Collection[str],
+) -> tuple[list[str], list[DeleteReason]]:
+    """Each enforced non-null entry whose live column is gone or reported nullable, or which no unique key holds once
+    the keys of ``dropped`` fields go; unknown nullability is no evidence."""
+    held = {n for k in keys_without(dataset, removed=set(dropped))["unique_keys"] for n in k}
+    stale: list[str] = []
+    reasons: list[DeleteReason] = []
+    for name in dataset.enforced_not_null:
+        field = dataset.get_field(name, exact=True)
+        spelled = field.physical_name if field is not None and field.is_base else name
+        if name in dropped or spelled not in live_table.columns:
+            why = f"its live column {spelled!r} is gone"
+        elif name not in held:
+            why = "no unique key holds it once the keys naming a removed field are dropped"
+        elif live_table.nullable.get(spelled) is True:
+            why = f"the live column {spelled!r} allows NULL"
+        else:
+            continue
+        stale.append(name)
+        reasons.append(DeleteReason(target=f"enforced_not_null:{name}",
+                                    reason=f"Enforced non-null entry {name!r} no longer holds: {why}"))
+    return stale, reasons
+
+
 def dropped_key_reasons(dataset: SlayerDataset, removed: Collection[str]) -> list[DeleteReason]:
     """One reason per key of ``dataset`` a removed field (``removed``) is a member of: the key is dropped whole."""
     keys = [("primary key", "primary_key", list(dataset.primary_key))] if dataset.primary_key else []
@@ -704,10 +734,13 @@ def diff_sql_table_dataset(
 
     vanished_keys, key_reasons = _vanished_enforced_keys(
         dataset=dataset, live_table=live_table, enforces_keys=enforces_keys)
-    if not dropped_cols and not dropped_relationships and not vanished_keys:
+    stale_not_null, not_null_reasons = _stale_enforced_not_null(
+        dataset=dataset, live_table=live_table, dropped=dropped_cols)
+    if not dropped_cols and not dropped_relationships and not vanished_keys and not stale_not_null:
         return None, set()
-    reasons = col_reasons + dropped_key_reasons(dataset, dropped_cols) + relationship_reasons + key_reasons
-    remove = RemoveSpec(fields=dropped_cols, enforced_keys=vanished_keys)
+    reasons = (col_reasons + dropped_key_reasons(dataset, dropped_cols) + relationship_reasons + key_reasons
+               + not_null_reasons)
+    remove = RemoveSpec(fields=dropped_cols, enforced_keys=vanished_keys, enforced_not_null=stale_not_null)
     for relationship in dropped_relationships:
         remove.add_relationship(dataset=dataset, relationship=relationship)
 
@@ -2140,6 +2173,7 @@ async def _introspect_one_table(*, client: SqlClient, table_name: str, ref: Sche
         columns={c.name: c.narrowed_type for c in cols},
         db_types={c.name: c.type_name for c in cols if c.type_name},
         key_sets=await _live_key_sets(client=client, table_name=table_name, ref=ref),
+        nullable={c.name: c.nullable for c in cols if c.nullable is not None},
     )
 
 

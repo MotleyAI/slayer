@@ -792,7 +792,8 @@ def apply_query_extensions(
     *, query: SlayerQuery, bundle: ResolvedSourceBundle,
 ) -> ResolvedSourceBundle:
     """``query``'s extensions applied to the stage's datasets: metrics overlaid, relationships merged into the relationship graph,
-    and each INNER join recorded as a population filter."""
+    each INNER join recorded as a population filter, and each dataset of its ``row_filters`` filtered by them."""
+    bundle = _with_row_filters(bundle, filters=query.row_filters)
     if not query.extensions:
         return bundle
     display = bundle.stage_displays.get(query.name) if query.name else None
@@ -819,6 +820,22 @@ def apply_query_extensions(
         "population": source,
         "referenced_datasets": [datasets.get(m.name, m) for m in bundle.referenced_datasets],
         "inner_restrictions": (*bundle.inner_restrictions, *restrictions),
+    })
+
+
+def _with_row_filters(bundle: ResolvedSourceBundle, *, filters: Mapping[str, Sequence[str]]) -> ResolvedSourceBundle:
+    """``bundle`` with each dataset ``filters`` names reading under its row filters, beside its own."""
+    if not filters:
+        return bundle
+
+    def filtered(dataset: SlayerDataset) -> SlayerDataset:
+        extra = [f for f in filters.get(dataset.name, ()) if f not in dataset.filters]
+        return dataset.model_copy(update={"filters": [*dataset.filters, *extra]}) if extra else dataset
+
+    population = bundle.population
+    return bundle.model_copy(update={
+        "population": filtered(population) if population is not None else None,
+        "referenced_datasets": [filtered(m) for m in bundle.referenced_datasets],
     })
 
 

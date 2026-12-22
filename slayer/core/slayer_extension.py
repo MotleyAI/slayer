@@ -182,6 +182,7 @@ class FieldContent(BaseModel):
     sampled: str | None = None
     sampled_values: list[str] | None = None
     distinct_count: int | None = None
+    not_null: bool = False
 
 
 class FieldPayload(_Payload):
@@ -216,6 +217,7 @@ class DatasetPayload(_Payload):
     metrics: list[Annotated[DatasetMetric, _Held, _HeldInput]] = []
     relationships: list[Annotated[DatasetRelationship, _Held, _HeldInput]] = []
     enforced_keys: list[list[str]] = []
+    enforced_not_null: list[str] = []
     #: The keys naming a field core does not hold.
     primary_key: list[str] = []
     unique_keys: list[list[str]] = []

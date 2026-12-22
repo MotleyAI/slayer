@@ -336,7 +336,7 @@ lists every problem. Other checks only report:
   refused. Changes from the database, such as [schema drift](schema-drift.md), still apply, with a warning. `inspect`
   then shows the mapping as unresolved and lists each problem, until you fix it.
 - **Duplicate rows are one thing.** A concept counts distinct identifiers, so two rows with the same order id are one
-  order.
+  order. A row whose identifier is NULL is no order.
 - **A missing link reads NULL.** An order with no store has a NULL `Order.sold_at.name`.
 - **A query fails if it reads a relationship SLayer cannot compute.** The error names the `derived_by` rule and the
   reason, before any database is read.

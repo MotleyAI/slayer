@@ -178,6 +178,10 @@ Removing a field also removes what depends on it:
 
 An enforced key that the database no longer enforces is removed too. Its relationships stay.
 
+An [`enforced_not_null`](datasets.md#cell-keys) entry is removed when its column now allows NULL, is gone, or is no
+longer in a unique key. It is listed as `enforced_not_null:<field>`. If the database does not say whether a column
+allows NULL, the entry stays. A field's own `not_null` is never removed.
+
 ### Report entries
 
 | Entry | What it means | Applied by `--force-clean` |
@@ -197,7 +201,7 @@ When a dataset gets both kinds of delete, only the `delete_dataset` entry is lis
 |-----|---------------|
 | `tool` | `edit_dataset` or `delete_dataset`: the MCP tool that makes the change. |
 | `dataset_name`, `data_source` | The dataset. |
-| `remove` | Lists of `fields`, `metrics`, `aggregations`, `relationships`, `relationship_edges` and `enforced_keys` to remove. |
+| `remove` | Lists of `fields`, `metrics`, `aggregations`, `relationships`, `relationship_edges`, `enforced_keys` and `enforced_not_null` to remove. |
 | `remove_filters` | Dataset filters to remove. |
 | `reasons` | One `{target, reason}` per item, such as `field:cost` or `primary_key:id`. |
 

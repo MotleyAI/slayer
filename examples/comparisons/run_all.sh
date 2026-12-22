@@ -18,11 +18,19 @@ echo "=== Cube ==="
   poetry run python examples/comparisons/cube/run_cube.py "$@") || status=1
 
 echo
-echo "=== MetricFlow ==="
+echo "=== MetricFlow v1 ==="
 (cd "$HERE/metricflow" && {
   [[ -x .venv/bin/python ]] || python3 -m venv .venv 2>/dev/null || uv venv --clear --python 3.12 .venv
 } && { .venv/bin/python -m pip install -q -r requirements.txt 2>/dev/null ||
   uv pip install -q --python .venv/bin/python -r requirements.txt; } &&  # NOSONAR(S8541) — pinned requirements; halo and dbt-core-experimental-parser are sdist-only
   .venv/bin/python run_metricflow.py "$@") || status=1
+
+echo
+echo "=== MetricFlow v2 ==="
+(cd "$HERE/metricflow_v2" && {
+  [[ -x .venv/bin/python ]] || python3.12 -m venv .venv 2>/dev/null || uv venv --clear --python 3.12 .venv
+} && { .venv/bin/python -m pip install -q -r requirements.txt 2>/dev/null ||
+  uv pip install -q --python .venv/bin/python -r requirements.txt; } &&  # NOSONAR(S8541) — pinned requirements
+  .venv/bin/python run_metricflow_v2.py "$@") || status=1
 
 exit $status

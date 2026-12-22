@@ -63,6 +63,7 @@ from tests._dev2000_fixtures import (
 )
 from tests._engine_helpers import disposable_engine
 from tests._dotted_schema import TABLE_COMMENT, DottedSchemaChecks, Seed
+from tests._non_null_ingestion import NonNullIngestionChecks, non_null_ddl
 from tests._reserved_alias_probe import keyword_universe, unquoted_alias_failures
 from tests.integration import _dev2458_matrix as dev2458
 
@@ -2917,3 +2918,26 @@ def mysql_decimals_env(mysql_container):
 @pytest.mark.integration
 async def test_decimals_are_exact_mysql(mysql_decimals_env: SlayerQueryEngine) -> None:
     await check_decimal_scenarios(mysql_decimals_env, dialect="mysql")
+
+
+# ---------------------------------------------------------------------------
+# Reflected nullability and enforced non-null key members (spec: models/fk-ingestion)
+# ---------------------------------------------------------------------------
+@pytest.fixture(scope="module")
+def non_null_ds(mysql_container) -> Iterator[DatasourceConfig]:
+    db_name = _create_module_db(mysql_container)
+    conn = _admin_connect(mysql_container, dbname=db_name)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(non_null_ddl("nn_people"))
+    finally:
+        conn.close()
+    try:
+        yield _ds_config(mysql_container, db_name)
+    finally:
+        _drop_module_db(mysql_container, db_name)
+
+
+@pytest.mark.integration
+class TestMySQLNonNullIngestion(NonNullIngestionChecks):
+    pass

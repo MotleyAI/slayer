@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import date, datetime, time
 from decimal import Decimal
 from zoneinfo import ZoneInfo
@@ -62,6 +62,7 @@ from slayer.sql.dialects.reflection import (
     TableLocation,
     all_of,
     call,
+    clickhouse_wraps_nullable,
     col,
     eq_literal,
     relation,
@@ -661,6 +662,10 @@ class ClickhouseDialect(SqlDialect):
             .from_(relation("columns", db="system"))
             .where(all_of([eq_literal(col("table"), location.name), exp.EQ(this=col("database"), expression=database)]))
         )
+
+    def inspector_nullable(self, reflected: Mapping[str, Any]) -> bool | None:
+        """A column is nullable exactly when its type wraps ``Nullable``, under ``LowCardinality`` included."""
+        return reflected.get("nullable") is True or clickhouse_wraps_nullable(reflected["type"])
 
     def catalog_types_query(self, location: TableLocation) -> Optional[exp.Select]:
         """``system.columns`` types (the driver cannot type ``JSON``)."""
