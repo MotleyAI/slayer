@@ -324,6 +324,11 @@ class RedshiftDialect(SqlDialect):
     ilike_native: ClassVar[bool] = True
     vendor_cast_types: ClassVar[frozenset[DType]] = frozenset({exp.DataType.Type.MONEY})
     ds_type_aliases: frozenset[str] = frozenset({"redshift"})
+    tier1: ClassVar[bool] = True
+    offline_placeholders: ClassVar[Mapping[str, str]] = {
+        "host": "offline", "database": "offline", "username": "offline",
+        "password": "offline",  # NOSONAR(S2068) — offline placeholder, never sent
+    }
     identifier_folding: ClassVar[IdentifierFolding] = "lower"
     sa_backend_names: frozenset[str] = frozenset({"redshift"})
     explain_prefix: str | None = "EXPLAIN"

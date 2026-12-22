@@ -25,7 +25,7 @@ BY_DEPT = "SELECT deptno, AGG(sum_sal) AS s FROM scott_model.emp GROUP BY deptno
 UNTYPED_CASE = "join_without_measures.7"
 #: Driver modules the derived block must hold, so a derivation that misses them fails loudly.
 DRIVERS = ("psycopg", "pymysql", "clickhouse_sqlalchemy", "pyodbc", "snowflake", "trino", "pyhive", "google",
-           "sqlalchemy_bigquery")
+           "sqlalchemy_bigquery", "redshift_connector", "sqlalchemy_redshift", "oracledb")
 
 _DRIVER = '''
 import io, json, sys

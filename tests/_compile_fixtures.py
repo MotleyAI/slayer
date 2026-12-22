@@ -38,6 +38,7 @@ _PLACEHOLDERS: dict[str, dict[str, Any]] = {
     "presto": {"host": "h", "username": "u"},
     "spark": {"host": "h", "username": "u"},
     "oracle": {"host": "h", "username": "u", "password": "p", "service_name": "s"},
+    "redshift": {"host": "h", "database": "d", "username": "u", "password": "p"},
     "motherduck": {"region": "us-east-1", "password": "p", "database": "d"},
 }
 _DEFAULT_PLACEHOLDERS = {"host": "h", "database": "d"}
