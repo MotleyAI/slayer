@@ -236,8 +236,8 @@ class TestReservedAliasQuoting:
         q = SlayerQuery.model_validate({"population": "grant", "dimensions": ["grant.namespace"], "metrics": ["count(grant.*)"]})
         sql = _norm(await _gen(q, _grant_dataset(), dialect=dialect))
         qg = _q("grant", dialect)
-        # FROM "Grant" AS "grant"  (table name already quoted; alias now quoted)
-        assert f"AS {qg}" in sql, sql
+        # FROM "Grant" AS "grant"  (table name already quoted; alias now quoted); Oracle has no AS before a table alias
+        assert (f'"Grant" {qg}' if dialect == "oracle" else f"AS {qg}") in sql, sql
         # qualifier "grant".namespace
         assert f"{qg}.namespace" in sql or f"{qg}.{_q('namespace', dialect)}" in sql, sql
         _assert_parses(sql, dialect)

@@ -42,8 +42,7 @@ LITERALS = [
 
 def _duckdb(literal: str) -> tuple[str, str, Any]:
     with duckdb.connect() as connection:
-        row = connection.sql(f"SELECT ({literal})::VARCHAR, typeof({literal}), {literal}").fetchone()
-    assert row is not None
+        [row] = connection.sql(f"SELECT ({literal})::VARCHAR, typeof({literal}), {literal}").fetchall()
     return row
 
 

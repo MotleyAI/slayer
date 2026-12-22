@@ -1,135 +1,235 @@
 # Datasources
 
-Datasources configure database connections. They are stored as individual YAML files in the `datasources/` directory.
+A datasource is a connection to one database. It says what kind of database it is, where it runs and how to sign in.
 
-## YAML Format
+You create one datasource per database, once. Each [dataset](../concepts/datasets.md) names its datasource in
+`data_source`, and SLayer runs that dataset's queries there. Your agent asks for datasets and fields by name, and
+SLayer reads the data through the datasource.
 
-```yaml
-# slayer_data/datasources/my_postgres.yaml
-name: my_postgres
-type: postgres
-host: localhost
-port: 5432
-database: myapp
-username: myuser
-password: mypassword
-schema_name: public          # Optional: default schema
+!!! example "What it looks like"
+
+    This example connects to a Postgres server. The bundled demo is a DuckDB datasource named `jaffle_shop`:
+    `slayer datasources create demo` creates it.
+
+    ```yaml
+    name: shop
+    type: postgres
+    host: db.example.com
+    database: shop
+    username: analyst
+    password: ${DB_PASSWORD}
+    ```
+
+    ```bash
+    slayer datasources test shop
+    ```
+
+    ```text
+    OK — connected to 'shop' (postgres).
+    ```
+
+    A dataset on this database says `data_source: shop`.
+
+## The parts of a datasource
+
+- **Name**: what datasets and commands call it, such as `shop`.
+- **Type**: the kind of database, such as `postgres` or `snowflake`. It picks the driver and the SQL dialect.
+- **Connection**: where the database is and how to sign in. Give separate keys, or one `connection_string`.
+- **Defaults**: settings its datasets share, such as the default schema and the time zone of stored timestamps.
+- **Description**: what the database holds. Your agent reads it through `inspect`.
+
+## Create a datasource
+
+Every way below stores the same datasource. To change one later, create it again with the same name. The CLI asks
+before it replaces one.
+
+### Over MCP
+
+Your agent can connect a database itself with the `create_datasource` tool. The tool tests the connection, then drafts
+datasets from the tables. Pass `auto_ingest=false` to skip the drafts.
+
+```text
+create_datasource(name="shop", type="postgres", host="db.example.com", database="shop",
+                  username="analyst", password="${DB_PASSWORD}")
 ```
 
-Or with a connection string:
+The tool takes the common keys. For the others, write a YAML file or pass a `connection_string`. See the
+[MCP reference](../reference/mcp.md#datasource-management).
 
-```yaml
-name: my_db
-type: postgres
-connection_string: postgresql://user:pass@host:5432/dbname
+### From the CLI
+
+`slayer datasources create` takes a connection URL. It names the datasource after the database, unless you pass
+`--name`.
+
+```bash
+slayer datasources create 'postgresql://analyst:${DB_PASSWORD}@db.example.com/shop' --name shop
 ```
 
-When configuring individual connection fields, enter credentials exactly as issued. SLayer URL-encodes
-reserved characters when building the connection string. When supplying `connection_string` directly,
-percent-encode reserved characters within credential components yourself; do not encode the URL's
-structural delimiters.
+Single quotes keep `${DB_PASSWORD}` as a reference, so the password itself is not stored. Add `--ingest` to draft
+datasets from the tables right away. See [Ingestion](../concepts/ingestion.md).
 
-## Environment Variables
+### As a YAML file
 
-Use `${VAR_NAME}` references for credentials — resolved at read time from the process environment:
+With [YAML storage](storage.md#yamlstorage-default), each datasource is a file in the `datasources/` folder. Name the
+file after the datasource, such as `datasources/shop.yaml`. A file can set every key.
+
+SLayer rereads the file when it changes, so a running server picks up your edits.
+
+### Over REST
+
+`POST /datasources` takes the keys as JSON. See the [REST API](../reference/rest-api.md).
+
+```bash
+curl -X POST http://localhost:5143/datasources -H 'Content-Type: application/json' \
+  -d '{"name": "shop", "type": "postgres", "host": "db.example.com", "database": "shop",
+       "username": "analyst", "password": "${DB_PASSWORD}"}'
+```
+
+```json
+{"status": "created", "name": "shop"}
+```
+
+## Examples
+
+### Keep secrets out of the file
+
+`${NAME}` in any value is read from the environment each time SLayer uses the datasource.
 
 ```yaml
-name: my_postgres
+name: shop
 type: postgres
 host: ${DB_HOST}
-port: 5432
-database: ${DB_NAME}
+database: shop
 username: ${DB_USER}
 password: ${DB_PASSWORD}
 ```
 
-## Supported Database Types
+### One connection string
 
-SLayer uses [sqlglot](https://github.com/tobymao/sqlglot) for dialect-aware SQL generation. Databases are supported at two tiers:
+A `connection_string` replaces the separate keys.
 
-### Database Drivers
+```yaml
+name: shop
+type: postgres
+connection_string: postgresql://analyst:${DB_PASSWORD}@db.example.com:5432/shop
+```
 
-#### First-class support
+### A default schema
 
-These databases are verified by integration tests and, except Presto and MotherDuck (a managed service), runnable
-Docker examples. Regressions are caught in CI. MotherDuck connects from typed fields (see
-[Typed-field connections](#typed-field-connections)) or a `connection_string`.
+Ingestion reads this schema when you name none.
 
-| Type | Install Extra | Connection String |
-|------|---------------|-------------------|
-| `sqlite` | (built-in, no extra needed) | `sqlite:///path/to/db.sqlite` |
-| `postgres` / `postgresql` | `motley-slayer[postgres]` (psycopg, the default driver) | `postgresql://user:pass@localhost:5432/db` |
-| `mysql` / `mariadb` | `motley-slayer[mysql]` (pymysql, the default driver) | `mysql+pymysql://user:pass@localhost:3306/db` |
-| `clickhouse` | `motley-slayer[clickhouse]` | `clickhouse+http://user:pass@localhost:8123/db` |
-| `duckdb` | (built-in, no extra needed) | `duckdb:///path/to/db.duckdb` |
-| `snowflake` | `motley-slayer[snowflake]` | `snowflake://?connection_name=default` (TOML-driven) or `snowflake://user:pw@account/db/schema?warehouse=wh&role=role` (inline). See [Snowflake](#snowflake) below. |
-| `mssql` / `sqlserver` / `tsql` | `motley-slayer[sqlserver]` (plus the system ODBC Driver 18) | `mssql+pyodbc://user:pass@host:1433/db?driver=ODBC+Driver+18+for+SQL+Server` |
-| `bigquery` | `motley-slayer[bigquery]` | `bigquery://project/dataset` |
-| `trino` | `motley-slayer[trino]` | `trino://user@host:8080/catalog/schema` |
-| `presto` | `motley-slayer[presto]` (PyHive) | `presto://user@host:8080/catalog/schema`, or typed fields (see [Typed-field connections](#typed-field-connections)) |
-| `motherduck` | `motley-slayer[postgres]` (psycopg, the only driver) | `postgresql://postgres:TOKEN@pg.eu-central-1-aws.motherduck.com:5432/db?sslmode=verify-full` |
+```yaml
+schema_name: analytics
+```
 
-A `connection_string` naming no driver (`postgresql://`, `mysql://`) uses the type's default driver (psycopg for Postgres, pymysql for MySQL/MariaDB); name one explicitly to use another.
-SLayer runs every statement and metadata read on the driver your `connection_string` names, and the extras install only the default driver, so install any other (psycopg2, asyncpg, aiomysql) yourself.
-On BigQuery the dataset in `bigquery://project/dataset` is the default schema, so a bare table `source` resolves there however many datasets the project holds.
+### Time zone and custom periods
 
-`duckdb` has no install extra because `duckdb` and `duckdb-engine` are core
-dependencies — the bundled demo datasource and the SQL API both need
-them, so they are always present.
+`time_zone` is the zone the database stores timestamps in. A custom granularity, here a fiscal year starting in April,
+works in every query on this datasource.
 
-A `duckdb` or `sqlite` datasource with no `database` and no `connection_string` is an in-memory database, as one
-with `database: ":memory:"` is; it creates no file.
+```yaml
+time_zone: UTC
+granularities:
+  - {name: fiscal_year, base: year, origin: "2000-04-01"}
+```
 
-#### Tier 2 with an install extra
+<!-- doc-check: needs-setup -->
+```json
+{
+  "metrics": ["count(orders.*)"],
+  "time_dimensions": [{"field": "orders.ordered_at", "granularity": "fiscal_year"}]
+}
+```
 
-SQL generation is covered by unit tests; Oracle also has a connection smoke test against a live server, and Spark
-runs the full live suite on Spark 3.5 and Spark 4. Each connects from typed fields (see [Typed-field connections](#typed-field-connections)) or a `connection_string`.
+### The demo database
 
-| Type | Install Extra | Connection String |
-|------|---------------|-------------------|
-| `databricks` | `motley-slayer[databricks]` (databricks-sqlalchemy, databricks-sdk) | `databricks://token:dapi…@adb-123.azuredatabricks.net?http_path=/sql/1.0/warehouses/abc&catalog=main&schema=sales` |
-| `oracle` | `motley-slayer[oracle]` (oracledb, thin mode: no Oracle client) | `oracle+oracledb://user:pass@host:1521/?service_name=svc` |
-| `athena` | `motley-slayer[athena]` (PyAthena) | `awsathena+rest://KEY_ID:SECRET@athena.eu-west-1.amazonaws.com:443/schema?s3_staging_dir=s3%3A%2F%2Fbucket%2F` |
-| `spark` | `motley-slayer[spark]` (impyla) | `impala://host:10000/database` |
+`slayer datasources create demo --ingest` builds the database of a small sandwich shop, and a datasource named `jaffle_shop`.
+Every example in these docs runs on it.
 
-#### Additional support
+- It has ten datasets, such as `orders`, `customers`, `stores` and `products`, with descriptions and saved metrics.
+- It is a DuckDB file in your store, with two years of orders.
+- You get the same rows as these docs show. Only the dates differ: they move with the day you build it.
+- `--years 4` builds more history. `--demo` on `slayer mcp` and `slayer serve` builds the demo when the server starts.
 
-SQL generation is covered by unit tests, but not verified against live instances. Install the appropriate SQLAlchemy driver manually.
+## Reference
 
-| Type | SQLAlchemy Driver | Install |
-|------|-------------------|---------|
-| `redshift` | `sqlalchemy-redshift` + `redshift_connector` | `pip install sqlalchemy-redshift redshift-connector` |
+### Keys
 
-!!! warning "SQL Server — requires SQL Server 2022+"
-    SLayer uses `DATETRUNC` for time-dimension queries, which was introduced in SQL Server 2022 (version 16.0).
-    SQL Server 2019 and earlier will return an error on time-dimension queries.
-    The Docker example uses `mcr.microsoft.com/mssql/server:2022-latest`.
+A datasource needs a `name`, and a `type` or a `connection_string`.
 
-!!! warning "SQL Server — TrustServerCertificate"
-    Auto-generated SQL Server connection strings include `TrustServerCertificate=yes`, which disables
-    TLS certificate validation. This is correct for local development and Docker environments that use
-    self-signed certificates, but **must not be used in production** — it allows a man-in-the-middle
-    attack on the database connection. For production, supply a `connection_string` field directly with
-    a valid CA certificate chain, or configure your SQL Server instance with a certificate signed by a
-    trusted CA and omit `TrustServerCertificate`.
+| Key | Type | What it does |
+|-----|------|--------------|
+| `name` | string | Required. Unique. It cannot contain `.`, `/`, `\` or `:`. |
+| `type` | string | The database type. See [Database drivers](#database-drivers). |
+| `host` | string | The server. Default `localhost`. |
+| `port` | int | The port. Default: the database's own. |
+| `database` | string | The database name, or the file for DuckDB and SQLite. |
+| `username` | string | The user to sign in as. |
+| `password` | string | The password, or the token on Databricks and MotherDuck. |
+| `connection_string` | string | A full URL, instead of the keys above. |
+| `schema_name` | string | The default schema. Ingestion reads it when you name none. |
+| `description` | string | What the database holds. Your agent reads it through `inspect`. |
+| `time_zone` | string | The IANA zone its timestamps are stored in. A field's own `time_zone` wins. See [Time zones](../concepts/time.md#time-zones). |
+| `granularities` | list | Custom periods, each `{name, base, multiple, origin}`. See [Custom granularities](../concepts/time.md#custom-granularities). |
+| `transaction_pooler` | bool | Postgres: set it behind a transaction-mode pooler such as PgBouncer. Default `false`. |
+| `connection_name` | string | Snowflake: a profile in `~/.snowflake/connections.toml`. See [Snowflake](#snowflake). |
+| `warehouse`, `role` | string | Snowflake: the warehouse and role to use. |
+| `credentials_json` | string | BigQuery: a service-account key file's contents. See [BigQuery](#bigquery). |
+| `oauth_credentials_json` | string | BigQuery: an end user's OAuth grant. |
+| `catalog` | string | Databricks, Athena, Presto: the catalog. |
+| `http_path` | string | Databricks: the warehouse's HTTP path. Spark: the path over `transport: http`. |
+| `client_id`, `client_secret` | string | Databricks: a service principal's OAuth sign-in. |
+| `service_name`, `sid` | string | Oracle: the service name or the SID. Give exactly one. |
+| `tls` | bool | Oracle, Presto, Spark: connect over TLS and verify the server. |
+| `ca_certificate` | string | Oracle, Presto, Spark, MotherDuck: the CA to verify TLS against, as PEM text. |
+| `region` | string | Athena: the AWS region. MotherDuck: its region, such as `eu-central-1`. |
+| `s3_staging_dir`, `workgroup` | string | Athena: where results go, and the workgroup. Give at least one. |
+| `transport` | string | Spark: `binary` (default) or `http`. |
+| `auth_mechanism` | string | Spark: `nosasl`, `plain` (default) or `ldap`. |
+| `connect_timeout` | number | Databricks, Oracle, Athena, Presto, Spark, MotherDuck, Redshift: seconds a connection may take to open. Default 30. |
+| `postgres_schema` | string | An older schema name the [Postgres endpoint](../interfaces/pg-facade.md) still accepts for this datasource. |
+| `version` | int | The format version. SLayer sets it, so you can leave it out. |
 
-!!! note
-    BigQuery, ClickHouse, and similar analytical warehouses typically don't have foreign keys, so auto-ingestion won't discover relationships. Define relationships manually in your dataset YAML. Snowflake is an exception — it stores declarative (non-enforced) FK constraints AND exposes them via the Inspector, so auto-ingestion discovers relationships like Postgres / MySQL / SQLite.
+### Database drivers
 
-!!! note "Statement timeouts"
-    SLayer sends ClickHouse's timeout as a per-request `max_execution_time` setting (a `SETTINGS` clause in your SQL wins), skips it for a `readonly = 1` user with a `statement_timeout_skipped` warning (grant `readonly = 2` to keep it), sets MariaDB's timeout with `max_statement_time`, and sends Trino's as the `query_max_run_time` session property of the query alone. A timeout set by a statement (Postgres, MySQL, MariaDB, Snowflake) is sent once per connection, and again only when the value a query needs changes (a `transaction_pooler` datasource sets it in each statement's transaction instead). MotherDuck's endpoint accepts a timeout statement and does not enforce it, so SLayer sends none and cancels an over-time statement itself; the query fails with `StatementTimedOut` and is not retried.
+Install the extra for your database, such as `pip install 'motley-slayer[postgres]'`. DuckDB and SQLite need none.
+
+| Type | Tier | Install | Connection string |
+|------|------|---------|-------------------|
+| `sqlite` | 1 | Built in | `sqlite:///path/to/db.sqlite` |
+| `duckdb` | 1 | Built in | `duckdb:///path/to/db.duckdb` |
+| `postgres`, `postgresql` | 1 | `motley-slayer[postgres]` | `postgresql://user:pass@host:5432/db` |
+| `mysql` | 1 | `motley-slayer[mysql]` | `mysql://user:pass@host:3306/db` |
+| `mariadb` | 1 | `motley-slayer[mysql]` | `mysql://user:pass@host:3306/db` |
+| `clickhouse` | 1 | `motley-slayer[clickhouse]` | `clickhouse+http://user:pass@host:8123/db` |
+| `mssql`, `sqlserver`, `tsql` | 1 | `motley-slayer[sqlserver]`, plus ODBC Driver 18 | `mssql+pyodbc://user:pass@host:1433/db?driver=ODBC+Driver+18+for+SQL+Server` |
+| `snowflake` | 1 | `motley-slayer[snowflake]` | `snowflake://?connection_name=default` |
+| `bigquery` | 1 | `motley-slayer[bigquery]` | `bigquery://project/dataset` |
+| `trino` | 1 | `motley-slayer[trino]` | `trino://user@host:8080/catalog/schema` |
+| `presto` | 1 | `motley-slayer[presto]` | `presto://user@host:8080/catalog/schema` |
+| `motherduck` | 1 | `motley-slayer[postgres]` | `postgresql://postgres:TOKEN@pg.eu-central-1-aws.motherduck.com:5432/db?sslmode=verify-full` |
+| `redshift` | 1 | `motley-slayer[redshift]` | `redshift+redshift_connector://user:pass@workgroup.123456789012.eu-central-1.redshift-serverless.amazonaws.com:5439/db` |
+| `oracle` | 1 | `motley-slayer[oracle]` | `oracle+oracledb://user:pass@host:1521/?service_name=svc` |
+| `spark` | 1 | `motley-slayer[spark]` | `impala://host:10000/database` |
+| `databricks` | 2 | `motley-slayer[databricks]` | `databricks://token:TOKEN@host?http_path=/sql/1.0/warehouses/abc` |
+| `athena` | 2 | `motley-slayer[athena]` | `awsathena+rest://KEY_ID:SECRET@athena.eu-west-1.amazonaws.com:443/schema?work_group=primary` |
+
+[Database support](../database-support.md#what-a-tier-means) says what a tier means and what each database can do.
+
+A URL that names no driver, such as `postgresql://`, gets the default one: psycopg for Postgres, pymysql for MySQL.
+To use another driver, name it in the URL and install it yourself.
+
+A type that is not listed gets Postgres-style SQL. It may still work.
 
 ### Snowflake
 
-The recommended path is the named-connection form, which delegates auth to
-`snowflake.connector.connect(connection_name=...)` reading
-`~/.snowflake/connections.toml`. This is the only path that supports key-pair,
-OAuth, SSO, and MFA.
+The recommended sign-in is a profile in `~/.snowflake/connections.toml`. It is also the only way to use key-pair, OAuth,
+SSO or MFA.
 
 ```toml
 # ~/.snowflake/connections.toml
 [default]
-account = "jp13593"           # Snowflake account identifier, NOT a hostname
+account = "jp13593"
 user = "YOUR_USER"
 password = "YOUR_PASSWORD"
 warehouse = "COMPUTE_WH"
@@ -138,69 +238,59 @@ schema = "PUBLIC"
 ```
 
 ```yaml
-# datasources/sf.yaml
 name: sf
 type: snowflake
 connection_name: default
 ```
 
-Or the inline form (host stores the Snowflake account identifier):
+Or give the keys inline. `host` is the account identifier, not a hostname.
 
 ```yaml
 name: sf
 type: snowflake
 host: jp13593
 username: YOUR_USER
-password: YOUR_PASSWORD
+password: ${SNOWFLAKE_PASSWORD}
 database: SLAYER_DEMO
 schema_name: PUBLIC
 warehouse: COMPUTE_WH
 role: PUBLIC
 ```
 
-Both forms flow through a shared engine factory that sends
-`USE ROLE / USE WAREHOUSE / USE DATABASE / USE SCHEMA` once, when each connection opens, when those
-typed fields are set. The `connection_name` profile's defaults are overridden
-by anything you set on the DatasourceConfig.
+Keys you set on the datasource override the profile's.
 
-Statement-level timeout is enforced via
-`ALTER SESSION SET STATEMENT_TIMEOUT_IN_SECONDS = N` on the connection.
+### BigQuery
 
-!!! warning "Snowflake identifier casing"
-    Snowflake stores unquoted identifiers in uppercase but resolves them
-    case-insensitively. sqlglot's snowflake dialect emits bare lowercase
-    identifiers, which resolve correctly against uppercase storage.
-    Mixed-case names like `"Revenue"` get double-quoted by sqlglot and
-    become case-sensitive — they must match the stored case exactly.
+The dataset in `bigquery://project/dataset` is the default schema. SLayer signs in one of three ways:
 
-### Typed-field connections
+| Key | Signs in as |
+|-----|-------------|
+| `oauth_credentials_json` | One end user, with their own permissions. The project comes from the URL or the grant's `quota_project_id`. |
+| `credentials_json` | A service account, shared by every caller. |
+| Neither | Application Default Credentials, such as `GOOGLE_APPLICATION_CREDENTIALS`. |
 
-Databricks, Oracle, Athena, Presto, Spark and MotherDuck connect from the typed fields below. Their fields are checked when the
-datasource is saved and again when it connects: a missing or conflicting field, or one the type does not read, is
-refused with an error naming the fields (never their values). With a `connection_string` the URL replaces the fields
-that form one; `connect_timeout` still applies, as do `ca_certificate` on Oracle, Presto, Spark and MotherDuck and `schema_name`
-on Oracle and MotherDuck. Databricks and Athena do not read `ca_certificate` and refuse it with or without a
-`connection_string`. On every other type such a field only warns at save. `schema_name` is the default namespace on
-all six.
+Setting both keys is an error. An OAuth grant does not work in `credentials_json`.
 
-**Connect limit.** Establishing a connection, and each single exchange with an HTTP-based server, is bounded by 30
-seconds unless `connect_timeout` (positive seconds) says otherwise; it does not bound how long a statement runs. A
-failure names the datasource and its limit. On Oracle it bounds reaching each address: a server that accepts the
-connection and then never answers the Oracle handshake is not bounded.
+### SQL Server
 
-**Retries.** A statement whose connection is refused or reset is retried as on every other type: up to 3 attempts,
-waiting 1 second and then 2. A retry starts only if its wait ends within the connect limit, and an attempt that got
-no answer within the limit is not retried, nor are refused credentials. Metadata reads and pings make one attempt.
+A URL built from separate keys trusts any server certificate (`TrustServerCertificate=yes`). That is fine for local
+development. In production, give a `connection_string` that verifies the certificate.
 
-**TLS.** With `tls: true` the driver verifies the server's certificate and that it matches the host, against
-`ca_certificate` (PEM text) when set and the host's trust store otherwise. No setting turns verification off, and a
-`connection_string` that skips it (impyla's `use_ssl=true` without `verify_cert=true`, Presto's `verify=false`,
-Oracle's `ssl_server_dn_match=false`) is refused. MotherDuck always connects over TLS and does not read `tls`.
+### Databricks, Oracle, Athena, Presto, Spark, MotherDuck and Redshift
 
-**Databricks** reads `host`, `http_path` (both required), `port`, `catalog`, `schema_name`, and exactly one sign-in:
-`password` (a personal access token) or `client_id` with `client_secret` (a Databricks-managed service principal,
-signed in through OAuth). A classic or pro warehouse that has stopped takes about four minutes to start, longer than
-the default limit: the first connection fails and a later one succeeds, or raise `connect_timeout`.
+<a id="typed-field-connections"></a><a id="tier-2-connections"></a><a id="tier-2-with-an-install-extra"></a>These types connect from the keys below, or
+from a `connection_string`. SLayer checks the keys when you save the datasource. It refuses a missing key, or a key
+the type does not read.
+
+| Type | Needs | Also reads |
+|------|-------|------------|
+| `databricks` | `host`, `http_path`, and a token in `password` or `client_id` with `client_secret` | `port`, `catalog`, `schema_name`, `connect_timeout` |
+| `oracle` | `host`, `username`, `password`, and `service_name` or `sid` | `port`, `schema_name`, `tls`, `ca_certificate`, `connect_timeout` |
+| `athena` | `region`, the access key ID in `username`, the secret key in `password`, and `s3_staging_dir` or `workgroup` | `catalog`, `schema_name`, `connect_timeout` |
+| `presto` | `host`, `username` | `port`, `catalog` (default `hive`), `schema_name`, `password`, `tls`, `ca_certificate`, `connect_timeout` |
+| `spark` | `host`, and `username` unless `auth_mechanism` is `nosasl` | `port` (default 10000, or 10001 over HTTP), `schema_name`, `password`, `tls`, `ca_certificate`, `transport`, `http_path`, `auth_mechanism`, `connect_timeout` |
+| `motherduck` | `region`, the access token in `password`, `database` | `schema_name`, `ca_certificate`, `connect_timeout` |
+| `redshift` | `host`, `database`, `username`, `password` | `port` (default 5439), `schema_name`, `connect_timeout` |
 
 ```yaml
 name: dbx
@@ -213,122 +303,48 @@ client_id: ${DATABRICKS_CLIENT_ID}
 client_secret: ${DATABRICKS_CLIENT_SECRET}
 ```
 
-**Oracle** reads `host`, `username`, `password` and exactly one of `service_name` and `sid` (required), `port`,
-`schema_name`, `tls` and `ca_certificate`. It needs no Oracle client library and Oracle Database 12.1 or later. Every
-connection is read-only (see [Read-only connections](../database-support.md#read-only-connections)).
+- **Connect limit.** Opening a connection may take 30 seconds, or `connect_timeout`. It does not limit how long a
+  query runs. A stopped Databricks warehouse takes about four minutes to start, so raise it there.
+- **TLS.** With `tls: true`, the server's certificate is always verified. MotherDuck always uses TLS.
+- **Presto** sends a password only over TLS. Set `tls: true` with `password`.
+- **Spark** needs `password` with `auth_mechanism: ldap`. Its `connection_string` starts with `impala://`.
+- **Athena** signs in only with the keys you give, never with the server's own AWS identity.
+- **Oracle, MotherDuck and Redshift** use `schema_name` as each connection's current schema. All three connections
+  are [read-only](../database-support.md#read-only-connections).
+- **Redshift** works with a Serverless workgroup or a provisioned cluster, and password sign-in. It connects through
+  `redshift_connector`, or a `redshift+psycopg2://` URL. It always verifies the server's certificate, and refuses a
+  URL that turns that off. It does not read `tls` or `ca_certificate`.
+- **MotherDuck** on a server needs `type: motherduck`. A `duckdb` datasource with `database: md:sales` also opens it,
+  but only use that on your own machine.
 
-`schema_name` becomes the current schema of every connection, so unqualified names resolve there and an ingestion
-given no schema ingests it; without it the connecting user's own schema is used. A plain name (a letter, then
-letters, digits, `_`, `$` or `#`) is read as Oracle reads an unquoted identifier, so `sales` is `SALES`; any other
-name is taken exactly as written. A schema the user cannot use fails the connection with an error naming
-`schema_name`.
+### Manage datasources
 
-**Athena** reads `region`, `username` (the access key ID), `password` (the secret access key), at least one of
-`s3_staging_dir` and `workgroup`, `catalog` and `schema_name`. It signs in only with those keys: never the server's
-AWS identity, environment, shared configuration or a role, so a datasource or `connection_string` without both keys,
-or naming `profile_name` or `role_arn`, is refused.
+| Task | MCP tool | CLI | REST |
+|------|----------|-----|------|
+| Create or replace | `create_datasource` | `slayer datasources create` | `POST /datasources` |
+| List | `list_datasources` | `slayer datasources list` | `GET /datasources` |
+| Show, with secrets masked | `describe_datasource` | `slayer datasources show` | `GET /datasources/{name}` |
+| Test the connection | `describe_datasource` | `slayer datasources test` | |
+| Change the description, time zone or granularities | `edit_datasource` | | |
+| Delete | `delete_datasource` | `slayer datasources delete` | `DELETE /datasources/{name}` |
+| Draft datasets from the tables | `ingest_datasource` | `slayer ingest` | `POST /ingest` |
+| Pick between datasources that share a dataset name | `set_datasource_priority` | | `PUT /datasources/priority` |
 
-**Presto** reads `host` and `username` (required), `port`, `catalog` (default `hive`), `schema_name`, `tls`,
-`ca_certificate` and `password`. A password travels only over TLS: one without `tls: true` is refused.
+`describe_datasource` also lists the schemas and tables. To ingest every datasource each time the server starts, see
+[Ingesting at startup](../concepts/ingestion.md#ingesting-at-startup).
 
-**Spark** (a Thrift server) reads `host` (required), `port` (default 10000, or 10001 over HTTP), `schema_name`, `username`, `password`, `tls`,
-`ca_certificate`, `transport` (`binary`, the default, or `http`), `http_path` (with `transport: http` only) and
-`auth_mechanism` (`nosasl`; `plain`, the default, which needs `username`; or `ldap`, which needs `username` and
-`password`). Its
-`connection_string` must name `impala://`: PyHive's `hive://` takes no connect limit and no CA, so it is refused.
+## Worth knowing
 
-**MotherDuck** reads `region`, `password` (the access token) and `database` (all required), `schema_name`,
-`ca_certificate` and `connect_timeout`. It connects to MotherDuck's Postgres endpoint,
-`pg.<region>-aws.motherduck.com`, with psycopg, and generates DuckDB's SQL; no DuckDB runs in the SLayer process.
+- **A `${NAME}` that is not set is an error** when SLayer uses the datasource. It is never read as empty.
+- **In a `connection_string`, percent-encode special characters in credentials:** `p@ss` becomes `p%40ss`. Separate
+  keys take them as they are.
+- **A missing DuckDB or SQLite file is an error.** SLayer never creates one. Leave out `database` for an in-memory
+  database.
+- **Secrets stay hidden.** `show` and `GET /datasources/{name}` mask passwords and connection strings.
 
-```yaml
-name: md
-type: motherduck
-region: eu-central-1
-password: ${MOTHERDUCK_TOKEN}
-database: sales
-schema_name: shop
-```
+## See also
 
-- **This is the route for a server.** A `duckdb` datasource with `database: md:sales` also opens a MotherDuck
-  database, inside an in-process DuckDB: use that on your own machine only. DuckDB keeps one instance per database
-  name in a process, so two accounts' same-named databases cannot both be open there, and it downloads and loads a
-  native extension into the process.
-- **TLS** always verifies the server's certificate and host name, against `ca_certificate` when set and the host's
-  default CA file otherwise; a host with no such file is refused naming `ca_certificate`. A `connection_string` must
-  set `sslmode=verify-full` and name psycopg or no driver; its own `sslrootcert` is replaced by that CA.
-- **`schema_name`** becomes the current schema of every connection, so unqualified names resolve there and an
-  ingestion given no schema ingests it; without it the current schema is `main`.
-- **Read-only.** Every statement runs in a transaction that begins read-only (see
-  [Read-only connections](../database-support.md#read-only-connections)).
-- **`connect_timeout`** is rounded up to a whole second and is at least 2. It also bounds how long a statement
-  cancelled at its timeout may take to end; after that its connection is dropped.
-- **Other databases.** The connection sees every database the token can read, by three-part name.
-
-!!! tip
-    If your database isn't listed but is supported by sqlglot, it may already work — SLayer falls back to Postgres-style SQL by default. Try it and [open an issue](https://github.com/MotleyAI/slayer/issues) if you hit a problem.
-
-## Field Reference
-
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `name` | string | Yes | Unique datasource name |
-| `type` | string | No | Database type (see above) |
-| `host` | string | No | Database host (default: localhost) |
-| `port` | int | No | Database port |
-| `database` | string | No | Database name (MotherDuck: required) |
-| `username` | string | No | Database username |
-| `password` | string | No | Database password (MotherDuck: the access token) |
-| `connection_string` | string | No | Full connection string (alternative to individual fields) |
-| `credentials_json` | string | No | BigQuery service-account key JSON |
-| `oauth_credentials_json` | string | No | BigQuery OAuth authorized-user grant JSON |
-| `schema_name` | string | No | Default schema name |
-| `catalog` | string | No | Databricks, Athena, Presto: the catalog |
-| `http_path` | string | No | Databricks: the warehouse's HTTP path; Spark: the path over `transport: http` |
-| `client_id` / `client_secret` | string | No | Databricks: a service principal's OAuth client ID and secret |
-| `service_name` / `sid` | string | No | Oracle: the service name or the SID (exactly one) |
-| `tls` | bool | No | Oracle, Presto, Spark: connect over TLS, verifying the server |
-| `ca_certificate` | string | No | Oracle, Presto, Spark, MotherDuck: PEM text of the CA to verify TLS against |
-| `region` | string | No | Athena: the AWS region; MotherDuck: its region, such as `eu-central-1` |
-| `s3_staging_dir` / `workgroup` | string | No | Athena: the query results location and the workgroup (at least one) |
-| `transport` | string | No | Spark: `binary` (default) or `http` |
-| `auth_mechanism` | string | No | Spark: `nosasl`, `plain` (default) or `ldap` |
-| `connect_timeout` | number | No | Databricks, Oracle, Athena, Presto, Spark, MotherDuck: seconds a connection may take to establish (default 30) |
-| `transaction_pooler` | bool | No | Postgres only: set it when the datasource is reached through a transaction-mode pooler (e.g. PgBouncer `pool_mode = transaction`), so the statement timeout is set per transaction instead of once per connection (default `false`) |
-| `granularities` | list | No | [Custom granularities](../concepts/time.md#custom-granularities) `{name, base, multiple, origin, renamed_from}` |
-| `time_zone` | string | No | IANA zone its datasets' `DateTime` columns are stored in, unless a field declares its own; see [Time zones](../concepts/time.md#time-zones) (CLI: `--time-zone`) |
-
-!!! note
-    Both `username` and `user` field names are accepted. The `user` alias is automatically mapped to `username` for compatibility with common database tooling conventions.
-
-### BigQuery credentials
-
-Three ways to authenticate, in the order SLayer prefers them:
-
-1. **`oauth_credentials_json`** — an OAuth *authorized user* grant, the shape `google.oauth2.credentials.Credentials.from_authorized_user_info` accepts (`token`, `refresh_token`, `client_id`, `client_secret`, `token_uri`). Queries run as that end user, against that user's own BigQuery permissions. An OAuth grant carries no project of its own, so one must come from the connection string — `bigquery://<project>/<dataset>` — or from a `quota_project_id` in the grant, which SLayer falls back to when the connection string omits it.
-2. **`credentials_json`** — a service-account key file's contents. One shared identity for every caller.
-3. **Neither** — Application Default Credentials (`GOOGLE_APPLICATION_CREDENTIALS`, or the attached compute identity).
-
-Setting both (1) and (2) is an error rather than a silent precedence win: they name different identities, and guessing is how a per-user query quietly runs as the shared service account.
-
-An authorized-user grant will **not** work in `credentials_json` — `sqlalchemy-bigquery` routes that field to `service_account.Credentials.from_service_account_info`, which only understands key files. SLayer detects the mix-up and says so.
-
-!!! note "Engine caching and credentials"
-    Cached engines are keyed by credentials as well as by URL, so two identities never share a connection pool. The cache is bounded (default 64 engines, `SLAYER_MAX_CACHED_ENGINES`) and evicts least-recently-used, which matters once per-user credentials make its size track *users* rather than datasources. For OAuth grants the key uses the durable part of the grant, so a refreshed access token reuses its engine instead of leaking a new one. An engine whose credentials get rejected — a revoked grant, a rotated key — is dropped and rebuilt on the next call.
-
-## Ingesting at Startup
-
-To run idempotent auto-ingestion across every configured datasource each time `slayer serve` or `slayer mcp` boots, pass `--ingest-on-startup` (or set `SLAYER_INGEST_ON_STARTUP=1`). See [Ingesting at Startup](../concepts/ingestion.md#ingesting-at-startup) for the full contract.
-
-## Connection Testing
-
-When creating a datasource via MCP (`create_datasource`) or `describe_datasource`, SLayer automatically tests the connection and reports success or failure with actionable error hints.
-
-Common error hints:
-
-| Error | Hint |
-|-------|------|
-| No password supplied | Check that username and password are correct |
-| Database does not exist | Verify the database name |
-| Connection refused | Check that the server is running and the port is correct |
-| Host not found | Check the host address |
+- [Datasets](../concepts/datasets.md): what you build on a datasource.
+- [Ingestion](../concepts/ingestion.md): draft datasets from a datasource's tables.
+- [Database support](../database-support.md): what each database can do.
+- [Storage](storage.md): where datasources are kept.

@@ -136,7 +136,7 @@ In Mode B, an order item of a window that omits `NULLS FIRST` and `NULLS LAST` S
 On each Tier-1 database every window function of "A window function is read in every Mode B position" over `SUM`, `COUNT`, `COUNT(*)`, `AVG`, `MIN`, `MAX`, `STDDEV`, `STDDEV_POP`, `STDDEV_SAMP`, `VARIANCE`, `VAR_POP` and `VAR_SAMP`, the ranking functions and the offset functions, with no frame or with one of Ossie's three frame forms, SHALL return the value this capability defines, whether the database has the construct or not. `COUNT(DISTINCT x)`, `MEDIAN` and `PERCENTILE_CONT` under `OVER` SHALL return that value on a database that evaluates them as window functions and SHALL otherwise fail with a typed error naming the function and the database. A frame outside Ossie's three forms SHALL return its value on a database that has it and SHALL otherwise fail with a typed error naming the frame and the database. A window with no `ORDER BY` SHALL treat every row of its partition as a peer of every other; where the database cannot run it, it SHALL fail with a typed error naming the function or frame and the database. No window SHALL reach a database as SQL it rejects.
 
 #### Scenario: The matrix
-- **WHEN** the scenarios "Each ranking function", "Each offset function", "Window aggregations" and "The three listed frames" run on Postgres, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto, BigQuery and Snowflake
+- **WHEN** the scenarios "Each ranking function", "Each offset function", "Window aggregations" and "The three listed frames" run on Postgres, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto, BigQuery, Snowflake, Spark, Oracle 18c, 21c and 23ai, and Redshift
 - **THEN** each returns the values those scenarios give
 
 #### Scenario: Value functions over RANGE frames on Snowflake
@@ -162,6 +162,14 @@ On each Tier-1 database every window function of "A window function is read in e
 #### Scenario: A holistic aggregate where the database does not
 - **WHEN** on SQLite and on Postgres a raw-row query lists `MEDIAN(orders.amount) OVER ()`, and another `COUNT(DISTINCT orders.region) OVER ()`
 - **THEN** each fails with a typed error naming the function and the database
+
+#### Scenario: An orderless window on Oracle
+- **WHEN** on Oracle a raw-row query lists `orders.id` and, in turn, `RANK() OVER (PARTITION BY orders.region)`, `SUM(orders.amount) OVER (RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)` and `FIRST_VALUE(orders.region) OVER (PARTITION BY orders.region)`
+- **THEN** every order carries `1`; `280`; and its own `region`
+
+#### Scenario: Holistic window aggregates on Oracle
+- **WHEN** on Oracle a raw-row query lists `orders.id` and `MEDIAN(orders.amount) OVER ()`, and another query's dimension is `COUNT(DISTINCT orders.region) OVER (ORDER BY orders.id)`
+- **THEN** every order of the first carries `40`, and the second fails with a typed error naming `COUNT(DISTINCT …)` and Oracle, before any SQL is run
 
 ### Requirement: first and last differ from FIRST_VALUE and LAST_VALUE on NULL keys
 
@@ -316,3 +324,19 @@ On Spark every window function "Every database runs the required windows or refu
 #### Scenario: A windowed distinct count is refused
 - **WHEN** on Spark a raw-row query lists `COUNT(DISTINCT orders.region) OVER ()`
 - **THEN** it fails with a typed error naming the function and Spark, before any SQL is run
+
+### Requirement: A measure-level window's PARTITION BY may be relative
+
+A window with an aggregate-valued operand SHALL accept `PARTITION BY plus(k, …)` or `PARTITION BY except(k, …)` as its whole partition list, partitioning by its context grain (`queries/partitioned-aggregates` › A relative partition_by is the context grain with keys added or removed) with the keys added or removed; the resolved keys SHALL obey every rule an absolute partition list obeys. A row-level window — in a dataset field, a field's `filter`, a dataset filter or a query — SHALL refuse a relative partition list with a typed error. A relative form inside a longer partition list SHALL be refused with a typed error.
+
+#### Scenario: A running total per everything but the month
+- **WHEN** on the spine seed a query by `customers.region` with the time dimension `orders.order_date` at month selects `SUM(SUM(orders.amount)) OVER (PARTITION BY except(orders.order_date) ORDER BY date_trunc('month', orders.order_date) ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)`
+- **THEN** N reads 100 in January and 170 in February, and S 50 in January
+
+#### Scenario: The same saved window adapts to a coarser query
+- **WHEN** the dataset `orders` saves that window as a metric and a query by month only reads it
+- **THEN** January reads 150 and February 220
+
+#### Scenario: A row-level window refuses a relative partition
+- **WHEN** a query lists the dimension `ROW_NUMBER() OVER (PARTITION BY except(orders.id) ORDER BY orders.order_date)`, and a dataset saves a field with that expression
+- **THEN** both fail with the typed error naming the relative partition

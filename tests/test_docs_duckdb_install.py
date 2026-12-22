@@ -34,7 +34,7 @@ def test_duckdb_remains_a_core_dependency() -> None:
     for name in ("duckdb", "duckdb-engine"):
         spec = deps[name]
         assert not isinstance(spec, dict) or not spec.get("optional"), (
-            f"{name} became optional; docs/getting-started/index.md and "
+            f"{name} became optional; docs/database-support.md and "
             f"docs/configuration/datasources.md must be updated to match"
         )
 
@@ -44,8 +44,8 @@ def test_duckdb_remains_a_core_dependency() -> None:
     )
 
 
-def test_getting_started_marks_duckdb_as_included() -> None:
-    text = (_DOCS / "getting-started" / "index.md").read_text()
+def test_database_support_marks_duckdb_as_included() -> None:
+    text = (_DOCS / "database-support.md").read_text()
     assert "DuckDB" in text
     row = next(
         line for line in text.splitlines()

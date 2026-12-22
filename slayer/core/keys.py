@@ -678,6 +678,8 @@ class AggregateKey(_FrozenKey, frozen=True):
     builtin: bool = Field(default=True, repr=False)
     # ``partition_keys`` is the query grain the aggregate has by default, not one the query wrote; not part of identity.
     grain_defaulted: bool = Field(default=False, repr=False)
+    # Its filled grain members, each also in ``partition_keys`` (semantics Axiom 15).
+    fills: Tuple["FillMemberKey", ...] = ()
 
     @field_validator("kwargs", mode="before")
     @classmethod
@@ -716,6 +718,7 @@ class AggregateKey(_FrozenKey, frozen=True):
         if self.filter is not None:
             embedded.append(self.filter)
         embedded.extend(self.order)
+        embedded.extend(self.fills)
         return tuple(embedded)
 
     def map_children(
@@ -732,6 +735,7 @@ class AggregateKey(_FrozenKey, frozen=True):
             ),
             "filter": None if self.filter is None else m(self.filter),
             "order": tuple(m(o) for o in self.order),
+            "fills": tuple(m(f) for f in self.fills),
         }
         return self.model_copy(update=update) if m.changed else self
 
@@ -749,6 +753,7 @@ class AggregateKey(_FrozenKey, frozen=True):
             self.order,
             self.descending,
             self.nulls_first,
+            self.fills,
         ))
 
     def __eq__(self, other: object) -> bool:
@@ -764,6 +769,7 @@ class AggregateKey(_FrozenKey, frozen=True):
             and self.filter == other.filter
             and (self.distinct, self.order, self.descending, self.nulls_first)
             == (other.distinct, other.order, other.descending, other.nulls_first)
+            and self.fills == other.fills
         )
 
 
@@ -1107,7 +1113,8 @@ class CastKey(_FrozenKey, frozen=True):
     try_: bool = False
     element_type: Optional[DataType] = None
     numeric_source: Optional[DataType] = None
-    #: Where a time of day is cast to or from: the source's type when a timestamp or a time of day.
+    #: Where a time of day is cast to or from, or a date or timestamp to: the source's type when a date, a
+    #: timestamp or a time of day.
     temporal_source: Optional[DataType] = None
     #: A query entry's declared ``datatype`` coercing its value, cast as the projection casts a declared type.
     declared: bool = False
@@ -1253,6 +1260,47 @@ def list_set_key(source: "ValueKey") -> "ListSetKey":
     return source if isinstance(source, ListSetKey) else ListSetKey(source=source)
 
 
+class RelativeGrainKey(_FrozenKey, frozen=True):
+    """An unresolved relative partition, the whole ``partition_by=`` of its call: the context grain with ``keys``
+    added (``plus``) or removed (``except``) (semantics Axiom 5)."""
+
+    op: str
+    keys: Tuple["ValueKey", ...] = ()
+
+    @property
+    def phase(self) -> Phase:
+        return max((k.phase for k in self.keys), default=Phase.ROW)
+
+    def children(self) -> Tuple["ValueKey", ...]:
+        return self.keys
+
+    def map_children(self, fn: Callable[["ValueKey"], "ValueKey"]) -> "RelativeGrainKey":
+        m = _ChildMapper(fn)
+        keys = tuple(m(k) for k in self.keys)
+        return self.model_copy(update={"keys": keys}) if m.changed else self
+
+
+class FillMemberKey(_FrozenKey, frozen=True):
+    """A filled grain member ``fill(member, values)``: ``member``'s cells are the distinct non-NULL values of
+    ``values`` (semantics Axiom 15). ``values`` is read at the query's own root, never an input of the aggregate
+    carrying it: no child."""
+
+    member: "ValueKey"
+    values: "ValueKey"
+
+    @property
+    def phase(self) -> Phase:
+        return self.member.phase
+
+    def children(self) -> Tuple["ValueKey", ...]:
+        return (self.member,)
+
+    def map_children(self, fn: Callable[["ValueKey"], "ValueKey"]) -> "FillMemberKey":
+        m = _ChildMapper(fn)
+        member = m(self.member)
+        return self.model_copy(update={"member": member}) if m.changed else self
+
+
 ValueKey = Union[
     FieldKey,
     FieldSqlKey,
@@ -1271,6 +1319,8 @@ ValueKey = Union[
     ListSetKey,
     WindowKey,
     AttachedKey,
+    RelativeGrainKey,
+    FillMemberKey,
 ]
 
 
@@ -1380,6 +1430,8 @@ InKey.model_rebuild()
 CastKey.model_rebuild()
 ListSetKey.model_rebuild()
 WindowKey.model_rebuild()
+RelativeGrainKey.model_rebuild()
+FillMemberKey.model_rebuild()
 TimeTruncKey.model_rebuild()
 AttachedKey.model_rebuild()
 # AggregateKey.source forward-references the expression composites.
@@ -1393,7 +1445,7 @@ VALUE_KEY_TYPES: Tuple[type, ...] = get_args(ValueKey)
 OPTIONAL_KEY_FIELDS = frozenset({"filter", "anchor"})
 #: Key fields spelled only when not their default, for the same reason: ``ARRAY_AGG``'s.
 DEFAULTED_KEY_FIELDS: Mapping[str, Any] = MappingProxyType({"distinct": False, "order": (), "descending": (),
-                                                            "nulls_first": ()})
+                                                            "nulls_first": (), "fills": ()})
 
 
 def spelled_key_field(name: str, value: Any) -> bool:
@@ -1437,6 +1489,8 @@ KIND_POLICY: dict[type, KindPolicy] = {
     ListSetKey: KindPolicy(slot_composite=True, materialised_order=True),
     WindowKey: KindPolicy(slottable=True, materialised_order=True),
     AttachedKey: KindPolicy(slottable=True),
+    RelativeGrainKey: KindPolicy(),
+    FillMemberKey: KindPolicy(),
 }
 SLOT_COMPOSITE_KINDS: Tuple[type, ...] = tuple(k for k, p in KIND_POLICY.items() if p.slot_composite)
 
@@ -1472,6 +1526,9 @@ def _map_value_key(key: _RerootableT, *, map_path) -> _RerootableT:
     mapped = key.map_children(lambda c: _map_value_key(c, map_path=map_path))
     if isinstance(mapped, WindowKey) and mapped.row_level and mapped.anchor is not None:
         mapped = mapped.model_copy(update={"anchor": tuple(map_path(mapped.anchor))})
+    if isinstance(mapped, FillMemberKey):
+        # Its fill values are read at the root too.
+        mapped = mapped.model_copy(update={"values": _map_value_key(mapped.values, map_path=map_path)})
     return cast(_RerootableT, mapped)
 
 
@@ -1775,6 +1832,7 @@ def compose_frame(
             "kwargs": tuple((k, _compose_nested(v, frame=frame, host_path=host_path)) for k, v in framed.kwargs),
             "partition_keys": None if key.partition_keys is None else Grain.of(
                 _composed_grain(p, frame=frame, host_path=host_path) for p in key.partition_keys),
+            "fills": tuple(_composed_grain(f, frame=frame, host_path=host_path) for f in key.fills),
         }))
     if isinstance(key, TransformKey):
         return cast(_RerootableT, key.model_copy(update={
@@ -1810,6 +1868,9 @@ def _composed_grain(key: _RerootableT, *, frame: str, host_path: Callable[[], Ke
             return k.model_copy(update={"path": (*host_path(), *k.path)})
         if isinstance(k, (AggregateKey, TransformKey)) or is_transform(k):
             return compose_frame(k, frame=frame, host_path=host_path)
+        if isinstance(k, FillMemberKey):
+            # Its fill values are read at the reader's root, keeping their anchored spelling.
+            return k.model_copy(update={"member": leaf(k.member), "values": leaf(k.values)})
         return k.map_children(leaf)
 
     return cast(_RerootableT, leaf(cast(ValueKey, key)))

@@ -69,6 +69,11 @@ transform input every key must be one of the query's dimensions (a time dimensio
 partitions by its bucket). The coarser total is computed over the rows that pass the
 row-level conditions; aggregate conditions and `limit` never change it.
 
+`partition_by=plus(k, ...)` / `partition_by=except(k, ...)` are relative: the enclosing
+aggregation's grain (else the query's dimensions) with the keys added or removed, so a saved
+metric adapts to each query: `avg(sum(orders.amount, partition_by=plus(orders.customer_id)))`
+averages customer totals per row; `except(orders.ordered_at)` drops each of its buckets.
+
 ## window
 
 `window='90d'` aggregates source rows in a trailing interval ending at each output
@@ -85,3 +90,9 @@ averages the per-city totals in each region: the outer aggregation runs over one
 inner group, never over the base rows. The top-level `partition_by` must be a subset of
 the query's dimensions; inner ones need not be. An outer aggregation's parameters must be
 fixed by the inner grain, e.g. `weight=count(orders.id, partition_by=[stores.region, stores.city])`.
+
+An inner key may be a finer time bucket (`plus(date_trunc('day', orders.ordered_at))`). A finer
+bucket of the time spine ([help:time](help:time); the spine needs a lower bound) or a
+`fill(k, V)` member is filled: every in-frame bucket, or every value of `V`, crossed with the
+other keys, empty cells taking the empty value: `avg(coalesce(sum(orders.amount,
+partition_by=plus(fill(orders.customer_id, customers.id))), 0))` counts customers without orders as 0.

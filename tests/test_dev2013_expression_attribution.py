@@ -19,6 +19,8 @@ from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.errors import ParameterGrainError, SlayerError
 from slayer.core.keys import (
     KIND_POLICY,
+    FillMemberKey,
+    RelativeGrainKey,
     AggregateKey,
     ArithmeticKey,
     ArrayLiteralKey,
@@ -678,6 +680,8 @@ DISPLAY_CASES: List[Tuple[ValueKey, List[str]]] = [
     (ArrayLiteralKey(values=(_lit("Alpha"), _lit("Beta"))), ["['Alpha', 'Beta']"]),
     (ListSetKey(source=FieldKey(leaf="tags")), ["tags"]),
     (AttachedKey(attach="a0", on=(("city", CITY),)), []),
+    (RelativeGrainKey(op="except", keys=(CITY,)), ["except(city)"]),
+    (FillMemberKey(member=CITY, values=FieldKey(path=("cities",), leaf="name")), ["fill(city, cities.name)"]),
 ]
 _REPR_MARKERS = ("Key(", "path=", "leaf=", "operands=", "op=", "refs=", "template=")
 

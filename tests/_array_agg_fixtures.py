@@ -8,6 +8,7 @@ orders (id, region, status, amount, placed):
 from __future__ import annotations
 
 import contextlib
+import re
 from collections.abc import AsyncGenerator, Callable
 from pathlib import Path
 from typing import Any, Optional
@@ -15,6 +16,7 @@ from typing import Any, Optional
 from pydantic import BaseModel, ConfigDict
 
 from slayer.core.enums import DataType
+from slayer.core.errors import SlayerError
 from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
@@ -38,9 +40,9 @@ UPGRADE_ORDERS = TableSpec(
 
 #: Databases that refuse ``ARRAY_AGG`` at plan time → the database name their refusal carries.
 REFUSING_DATABASES = {"clickhouse": "ClickHouse", "bigquery": "BigQuery", "sqlite": "SQLite", "mysql": "MySQL",
-                      "mariadb": "MariaDB", "tsql": "SQL Server", "oracle": "Oracle", "redshift": "Redshift"}
+                      "mariadb": "MariaDB", "tsql": "SQL Server", "oracle": "Oracle"}
 #: Databases that run ``ARRAY_AGG`` with SQL's meaning.
-SUPPORTING_DIALECTS = ("duckdb", "postgres", "trino", "presto", "snowflake", "spark", "databricks")
+SUPPORTING_DIALECTS = ("duckdb", "postgres", "trino", "presto", "snowflake", "spark", "databricks", "redshift")
 
 
 def orders_dataset(*, data_source: str = "test", sql_table: str = "orders", **kw: Any) -> SlayerDataset:
@@ -187,6 +189,24 @@ async def check_array_agg(engine: SlayerQueryEngine) -> None:
                 failures.append(f"{name}: got {resp.data!r}\nSQL:\n{resp.sql}")
         except Exception as exc:  # noqa: BLE001
             failures.append(f"{name}: {type(exc).__name__}: {exc}")
+    assert not failures, "\n\n".join(failures)
+
+
+def refusal_pattern(database: str) -> str:
+    """A refusal naming ``ARRAY_AGG``, ``database`` and the ``collect`` of its argument."""
+    return rf"(?is)(?=.*array_agg)(?=.*{re.escape(database)})(?=.*collect\(.+\))"
+
+
+async def check_array_agg_refused(engine: SlayerQueryEngine, *, database: str) -> None:
+    """Every ``CASES`` expression is refused at plan time naming ``ARRAY_AGG``, ``database`` and ``collect(x)``."""
+    failures: list[str] = []
+    for case in CASES:
+        try:
+            await run(engine, body(case.expression))
+            failures.append(f"{case.name}: ran, expected a refusal naming {database!r}")
+        except SlayerError as exc:
+            if not re.search(refusal_pattern(database), str(exc)):
+                failures.append(f"{case.name}: refusal does not name ARRAY_AGG, {database} and collect(x): {exc}")
     assert not failures, "\n\n".join(failures)
 
 

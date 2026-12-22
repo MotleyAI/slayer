@@ -2045,8 +2045,10 @@ class SlayerDataset(DatasetPart):
         dialect = dialect or self._reader
         if self.source is None or looks_like_query(self.source, read=self._reads(dialect)):
             return None
-        fold = dialect.unquoted_identifier if dialect is not None else str.lower
-        return slayer_spelling(self.source, read=self._reads(dialect), fold=fold)
+        if dialect is None:
+            return slayer_spelling(self.source, read=self._reads(dialect))
+        return slayer_spelling(self.source, read=self._reads(dialect), fold=dialect.unquoted_identifier,
+                               plain=dialect.reads_unquoted)
 
     def source_query(self, dialect: SqlDialect | None = None) -> str | None:
         """The query a SQL-backed dataset reads; ``None`` for a table or stages."""

@@ -20,6 +20,7 @@ from sqlglot.optimizer.normalize_identifiers import normalize_identifiers
 from sqlglot.optimizer.scope import Scope, ScopeType, traverse_scope
 
 from slayer.sql.naming import assert_unique_cte_names, dialect_folds_case
+from slayer.sql.stage_wrapper import navigates_a_list
 
 # ``session_policy._RLS_SRC``: the only legal correlated ref in post-RLS SQL.
 _RLS_SRC = "_rls_src"
@@ -192,9 +193,33 @@ def _leak_kind(scope: Scope, col: exp.Column, *, columns: "_Columns", allow_rls_
     source = _resolve_source(scope=scope, qualifier=qualifier)
     if source is None:
         source = _resolve_correlated(scope=scope, qualifier=qualifier)
+    if source is None and columns.dialect in _NAVIGATING:
+        owner = _navigated_owner(scope, col)
+        if owner is not None:
+            return _navigation_leak(owner, col, columns=columns)
     if source is None:
         return None if allow_rls_correlation and qualifier == _RLS_SRC else "unbound_table"
     if isinstance(source, Scope) and not columns.projects(source, col.name):
+        return "unprojected_column"
+    return None
+
+
+#: Databases where ``alias.column.key`` reads into a column of a bound source (Redshift ``SUPER``), not a schema.
+_NAVIGATING = frozenset({"redshift"})
+
+
+def _navigated_owner(scope: Scope, col: exp.Column):
+    """The bound source ``col``'s leading part names, which ``col`` navigates a column of; ``None`` if unbound."""
+    owner = col.db
+    if not owner:
+        return None
+    found = _resolve_source(scope=scope, qualifier=owner)
+    return found if found is not None else _resolve_correlated(scope=scope, qualifier=owner)
+
+
+def _navigation_leak(owner: object, col: exp.Column, *, columns: "_Columns") -> Optional[str]:
+    """C2 when ``owner`` is an inner SELECT not projecting the navigated column, else ``None``."""
+    if isinstance(owner, Scope) and not columns.projects(owner, col.table):
         return "unprojected_column"
     return None
 
@@ -234,9 +259,11 @@ def _resolve_correlated(scope: Scope, qualifier: str):
 
 
 def _is_lateral(scope: Scope) -> bool:
-    """A ``LATERAL (…)`` derived table: it reads the FROM items before it."""
+    """A ``LATERAL (…)`` derived table, or one navigating a list (Redshift ``FROM x.list AS e AT i``): it reads the
+    FROM items before it."""
     wrapper = scope.expression.parent
-    return isinstance(wrapper, exp.Subquery) and isinstance(wrapper.parent, exp.Lateral)
+    return (isinstance(wrapper, exp.Subquery) and isinstance(wrapper.parent, exp.Lateral)) or navigates_a_list(
+        scope.expression)
 
 
 #: Databases whose column names are case-insensitive though sqlglot normalises them case-sensitively.

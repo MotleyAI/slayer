@@ -40,9 +40,23 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        engine: [postgres, mysql, mariadb, clickhouse, tsql, trino, presto, snowflake, bigquery, motherduck]
+        engine: [postgres, mysql, mariadb, clickhouse, tsql, trino, presto, snowflake, bigquery, motherduck, redshift]
+        # Spark: one job per version.
+        include:
+          # Oracle runs every suite once per release, against one declared state per cell.
+          - engine: oracle
+            oracle-release: "18"
+          - engine: oracle
+            oracle-release: "21"
+          - engine: oracle
+            oracle-release: "23"
+          # Spark: one job per version.
+          - engine: spark
+            image: "apache/spark:3.5.10"
+          - engine: spark
+            image: "apache/spark:4.3.0"
     concurrency:
-      group: ${{ format('ossie-gate-{0}-{1}', matrix.engine, github.run_id) }}
+      group: ${{ format('ossie-gate-{0}{1}-{2}-{3}', matrix.engine, matrix.oracle-release, matrix.image, github.run_id) }}
       cancel-in-progress: false
       queue: max
     steps:
@@ -50,7 +64,7 @@ jobs:
         with:
           persist-credentials: false
 
-      # Missing Snowflake, BigQuery or MotherDuck secrets fail here.
+      # Missing Snowflake, BigQuery, MotherDuck or Redshift secrets fail here.
       - uses: ./.github/actions/engine-setup
         with:
           engine: ${{ matrix.engine }}
@@ -59,12 +73,18 @@ jobs:
           gcp-project-id: ${{ secrets.GCP_PROJECT_ID }}
           gcp-sa-key-b64: ${{ secrets.GCP_SA_KEY_B64 }}
           motherduck-token: ${{ secrets.SLAYER_MOTHERDUCK_TOKEN }}
+          redshift-host: ${{ secrets.REDSHIFT_HOST }}
+          redshift-user: ${{ secrets.REDSHIFT_USER }}
+          redshift-password: ${{ secrets.REDSHIFT_PASSWORD }}
 
-      - name: Run the compliance gate on ${{ matrix.engine }}
-        timeout-minutes: 30
+      - name: Run the compliance gate on ${{ matrix.engine }} ${{ matrix.oracle-release }}${{ matrix.image }}
+        timeout-minutes: 60
         env:
           # A named engine that cannot start fails rather than skips.
           SLAYER_GATE_ENGINES: ${{ matrix.engine }}
+          # Empty off Oracle and Spark.
+          SLAYER_GATE_ORACLE_RELEASE: ${{ matrix.oracle-release }}
+          SLAYER_SPARK_IMAGE: ${{ matrix.image }}
           SLAYER_SNOWFLAKE_CONNECTION: slayer_test
           SLAYER_MOTHERDUCK_TOKEN: ${{ secrets.SLAYER_MOTHERDUCK_TOKEN }}
           SLAYER_MOTHERDUCK_REGION: ${{ vars.SLAYER_MOTHERDUCK_REGION }}

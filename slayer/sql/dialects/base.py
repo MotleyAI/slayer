@@ -214,7 +214,7 @@ LIBRARY_FUNCTIONS = frozenset({
 REGEX_LIBRARY = frozenset({"regexp_like", "regexp_extract", "regexp_replace", "regexp_count"})
 #: Every library function plus ``TRY_CAST``: what a dialect translating the whole library declares.
 PORTABLE_LIBRARY = LIBRARY_FUNCTIONS | {"try_cast"}
-#: What Redshift and Oracle translate: LIKE / ILIKE, trimming, replacing, finding, extrema.
+#: What Oracle translates: LIKE / ILIKE, trimming, replacing, finding, extrema.
 TIER2_LIBRARY = frozenset({
     "like", "ilike", "trim", "ltrim", "rtrim", "replace", "instr", "strpos", "greatest", "least",
 })
@@ -1054,6 +1054,10 @@ _WINDOW_STATS: dict[str, StatAgg1Name] = {"stddev": "stddev_samp", "stddev_samp"
 _HOLISTIC_WINDOWS = {"count_distinct": "COUNT(DISTINCT …)", "median": "MEDIAN", "percentile_cont": "PERCENTILE_CONT"}
 
 
+#: A name most databases read unquoted: a letter or ``_``, then letters, digits or ``_``.
+GENERIC_UNQUOTED_NAME = re.compile(r"[^\W\d]\w*")
+
+
 class SqlDialect(BaseModel):
     """One database's quirks: neutral AST defaults, a typed refusal where a database's own SQL is needed."""
 
@@ -1172,8 +1176,8 @@ class SqlDialect(BaseModel):
 
     # Whether quoting an identifier changes which object it names, and how an unquoted one is folded.
     identifier_folding: ClassVar[IdentifierFolding] = "none"
-
-    # The names the database reads unquoted; any other is emitted quoted (``None``: sqlglot's quoting alone).
+    # The names the database reads unquoted; any other is emitted quoted (``None``: ``GENERIC_UNQUOTED_NAME``, and
+    # sqlglot's quoting alone).
     unquoted_name: ClassVar[re.Pattern[str] | None] = None
 
     # Whether a ``SELECT`` needs a ``FROM``; one without reads the one-row ``dual``.
@@ -1192,6 +1196,10 @@ class SqlDialect(BaseModel):
 
     # The statement making the current transaction read-only, guarding type probes; ``None`` without one.
     read_only_transaction_sql: ClassVar[str | None] = None
+
+    def reads_unquoted(self, name: str) -> bool:
+        """Whether the database reads ``name`` unquoted (reserved words aside)."""
+        return (self.unquoted_name or GENERIC_UNQUOTED_NAME).fullmatch(str(name)) is not None
 
     def unquoted_identifier(self, name: str) -> str:
         """The exact name the database resolves ``name``, written unquoted, to."""
@@ -1450,6 +1458,13 @@ class SqlDialect(BaseModel):
         """``rows`` with each cell of the ``Decimal`` ``columns`` as a decimal value; default: the driver's own."""
         return rows
 
+    def planned_cells(
+        self, rows: list[dict[str, Any]], *, column_types: Mapping[str, DataType],  # NOSONAR(S1172) — hook signature
+    ) -> list[dict[str, Any]]:
+        """``rows`` with each cell read as its column's planned type where the driver returns another; default: the
+        driver's own."""
+        return rows
+
     def result_statement(self, statement: Expr, *, lists: Mapping[str, Optional[DataType]]) -> Expr:  # NOSONAR(S1172) — hook signature
         """The statement executed for ``statement``, whose outer columns ``lists`` names are lists (with their element
         types); default: itself, the driver returning lists as they are."""
@@ -1580,8 +1595,10 @@ class SqlDialect(BaseModel):
 
     def build_author_cast(
         self, value: Expression, to: exp.DataType, *, source: Optional[DataType], try_: bool,
+        temporal: Optional[DataType] = None,  # NOSONAR(S1172) — hook parameter read by dialect overrides
     ) -> Expression:
-        """An author's ``CAST`` / ``TRY_CAST``, one meaning on every dialect; ``source``: ``CastKey.numeric_source``."""
+        """An author's ``CAST`` / ``TRY_CAST``, one meaning on every dialect; ``source``: ``CastKey.numeric_source``,
+        ``temporal``: ``CastKey.temporal_source``."""
         if to.is_type(exp.DataType.Type.BOOLEAN) and source is not None:
             return self.number_to_boolean(value)
         length = text_length(to)
@@ -2193,12 +2210,15 @@ class SqlDialect(BaseModel):
         relation = self.list_relation(values, alias=alias, element=element, leading=True)  # NOSONAR(S1172)
         return exp.Exists(this=exp.select(exp.Literal.number(1)).from_(relation.relation).where(predicate.copy()))
 
+    #: Native types whose columns carry no element type, read from the stored values at ingestion.
+    untyped_list_types: ClassVar[frozenset[str]] = frozenset()
+
     def list_element_types_query(self, *, table: exp.Table, column: exp.Identifier) -> Optional[exp.Select]:  # NOSONAR(S1172) — hook default
         """The query naming an untyped list column's element types (``None``: every list is typed here)."""
         return None
 
-    def list_element_type(self, names: Sequence[Any]) -> DataType:  # NOSONAR(S1172) — hook default
-        """The element type the ``list_element_types_query`` rows name."""
+    def list_element_type(self, names: Sequence[Any]) -> Optional[DataType]:  # NOSONAR(S1172) — hook default
+        """The element type the ``list_element_types_query`` rows name; ``None``: the column holds no list."""
         return DataType.OPAQUE
 
     def build_array_literal(self, values: Sequence[Expression]) -> Expression:
@@ -2439,6 +2459,10 @@ class SqlDialect(BaseModel):
         """``value // divisor`` for non-negative integers."""
         return exp.IntDiv(this=value, expression=divisor)
 
+    def is_one_row_source(self, table: exp.Table) -> bool:  # NOSONAR(S1172) — hook signature
+        """Whether ``table`` is a built-in one-row source holding no stored data; default: none is."""
+        return False
+
     def build_integer_sequence(self, *, size: int) -> exp.Select:
         """``SELECT i`` over the integers ``0 .. size - 1``; default: a recursive CTE."""
         seq = exp.to_identifier("_seq")
@@ -2527,6 +2551,10 @@ class SqlDialect(BaseModel):
             return self.build_try_cast(value, to)
         text = as_text(value)
         return case((self.build_regexp_like(text, parse_regex(TIME_OF_DAY_TEXT), False), exp.Cast(this=text.copy(), to=to)))
+
+    def declared_time_cast(self, value: Expression, to: exp.DataType) -> Expression:
+        """A value planned as a time of day, in this database's time-of-day type."""
+        return self.build_time_cast(value, to, source=None, try_=False)
 
     def build_time_text(self, value: Expression) -> Expression:
         """A time of day as ``HH:MM:SS``, followed by its fraction only when not zero."""
@@ -3158,6 +3186,11 @@ class SqlDialect(BaseModel):
         """Hook: the timeout statement scoped to the current transaction, or ``None``."""
         return None
 
+    def transaction_open(self, dbapi_connection: Any) -> bool:  # NOSONAR(S1172) — no-op hook default
+        """Hook: whether ``dbapi_connection`` holds an open transaction; a connection returned without one is not
+        rolled back (where overridden)."""
+        return True
+
     def autocommit_in_force(self, dbapi_connection: Any) -> bool:  # NOSONAR(S1172) — no-op hook default
         """Hook (``dialect_autocommit``): whether ``dbapi_connection`` is in autocommit."""
         return False
@@ -3329,13 +3362,23 @@ class SqlDialect(BaseModel):
             recover(connection)
         rows = fetch(connection, self.columns_query(location), dialect=self.sqlglot_name)
         comments = self._column_comments(connection=connection, location=location)
-        return [
-            column_from_type_string(
-                name=name, data_type=dtype, comment=comments.get(name), zoned_types=self.zoned_timestamp_db_types,
-                json_types=self.json_db_types, instant=self.is_instant_db_type,
-            )
-            for name, dtype in rows
-        ]
+        return [self.column_of_type_name(name=name, data_type=dtype, comment=comments.get(name)) for name, dtype in rows]
+
+    def column_of_type_name(self, *, name: str, data_type: str | None, comment: str | None) -> ReflectedColumn:
+        """Hook: a live column the catalog types as ``data_type``."""
+        return column_from_type_string(
+            name=name, data_type=data_type, comment=comment, zoned_types=self.zoned_timestamp_db_types,
+            json_types=self.json_db_types, instant=self.is_instant_db_type,
+        )
+
+    def column_of_sa_type(
+        self, *, name: str, sa_type: sa.types.TypeEngine, comment: str | None, sa_dialect: Any,
+    ) -> ReflectedColumn:
+        """Hook: a live column the Inspector types as ``sa_type``."""
+        return column_from_sa_type(
+            name=name, sa_type=sa_type, comment=comment, zoned_types=self.zoned_timestamp_db_types,
+            json_types=self.json_db_types, sa_dialect=sa_dialect, instant=self.is_instant_db_type,
+        )
 
     def columns_from_inspector(
         self, raw: list[dict[str, Any]], *, connection: CatalogConnection | None, inspector: Any,  # NOSONAR(S1172) — hook signature
@@ -3345,26 +3388,25 @@ class SqlDialect(BaseModel):
         type (``NullType``, e.g. ``JSON``) reads its catalog type."""
         sa_dialect = getattr(inspector, "dialect", None)
         columns = [
-            column_from_sa_type(
-                name=c["name"], sa_type=c["type"], comment=c.get("comment"),
-                zoned_types=self.zoned_timestamp_db_types, json_types=self.json_db_types, sa_dialect=sa_dialect,
-                instant=self.is_instant_db_type,
-            )
+            self.column_of_sa_type(name=c["name"], sa_type=c["type"], comment=c.get("comment"), sa_dialect=sa_dialect)
             for c in raw
         ]
-        untyped = {c["name"] for c in raw if is_untyped_sa_type(c["type"])}
+        untyped = {c["name"] for c in raw if self.needs_catalog_type(c["type"])}
         catalog = self.catalog_types_query(location) if untyped else None
         if catalog is None:
             return columns
         declared = dict(fetch(connection, catalog, dialect=self.sqlglot_name))
         return [
-            column_from_type_string(
-                name=c.name, data_type=declared.get(c.name), comment=c.comment,
-                zoned_types=self.zoned_timestamp_db_types, json_types=self.json_db_types,
-                instant=self.is_instant_db_type,
-            ) if c.name in untyped else c
+            self.column_of_type_name(name=c.name, data_type=declared.get(c.name), comment=c.comment).model_copy(
+                update={"quoted": c.quoted},
+            )
+            if c.name in untyped else c
             for c in columns
         ]
+
+    def needs_catalog_type(self, sa_type: sa.types.TypeEngine) -> bool:
+        """Hook: whether a column the Inspector types as ``sa_type`` reads its catalog type instead."""
+        return is_untyped_sa_type(sa_type)
 
     def catalog_types_query(self, location: TableLocation) -> Optional[exp.Select]:  # NOSONAR(S1172) — hook signature
         """``(column name, declared type)`` of one table, for the columns its driver cannot type; ``None``: such

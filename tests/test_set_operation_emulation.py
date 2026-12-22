@@ -17,11 +17,11 @@ from tests._ossie_gate import TIER1_DIALECTS, sqlglot_name
 
 #: Dialects emulating ``INTERSECT ALL`` / ``EXCEPT ALL`` over row numbers. ClickHouse has both, but with set-membership
 #: semantics (25.12: ``INTERSECT ALL`` keeps every matching left row, ``EXCEPT ALL`` drops every one), not SQL's counts.
-EMULATED = ("sqlite", "tsql", "snowflake", "bigquery", "clickhouse", "presto")
+EMULATED = ("sqlite", "tsql", "snowflake", "bigquery", "clickhouse", "presto", "redshift", "spark")
 #: Dialects that run both natively.
 NATIVE = ("duckdb", "postgres", "trino")
 #: Native from this server version, emulated below it and when the version is unknown.
-VERSION_GATED = {"mysql": (8, 0, 31), "mariadb": (10, 5, 0)}
+VERSION_GATED = {"mysql": (8, 0, 31), "mariadb": (10, 5, 0), "oracle": (21, 0, 0)}
 OPERATIONS = {"intersect": exp.Intersect, "except": exp.Except}
 
 T = SlayerDataset(name="t", source="t", data_source="shop", fields=[
@@ -83,3 +83,16 @@ async def test_mysql_emits_the_all_operators_from_8_0_31(monkeypatch: pytest.Mon
     tree = await _tree("mysql", operation)
     assert _native_all(tree, operation) is native, tree.sql(dialect="mysql")
     assert _row_numbered_by_every_column(tree) is not native, tree.sql(dialect="mysql")
+
+
+@pytest.mark.parametrize("operation", sorted(OPERATIONS))
+@pytest.mark.parametrize(("version", "native"), [
+    ((18, 0, 0), False), ((19, 0, 0), False), ((21, 0, 0), True), ((23, 0, 0), True), (None, False),
+], ids=["18c", "19c", "21c", "23ai", "unknown"])
+async def test_oracle_emits_the_all_operators_from_21c(monkeypatch: pytest.MonkeyPatch,
+                                                       version: Optional[tuple[int, int, int]], native: bool,
+                                                       operation: str) -> None:
+    patch_profile(monkeypatch, version=version)
+    tree = await _tree("oracle", operation)
+    assert _native_all(tree, operation) is native, tree.sql(dialect="oracle")
+    assert _row_numbered_by_every_column(tree) is not native, tree.sql(dialect="oracle")

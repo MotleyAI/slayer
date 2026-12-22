@@ -82,6 +82,16 @@ from tests._dev2018_fixtures import (
 )
 from tests._dev2137_fixtures import assignments_dataset, assignments_statements, check_lists
 from tests._list_mixed_numbers import check_mixed_numbers, mixed_numbers_dataset, mixed_numbers_statements
+from tests.integration._dollar_names import (
+    DOLLAR_SCHEMA_ROWS,
+    EXACT_ROWS,
+    FOLDED_ROWS,
+    DollarSeed,
+    check_dollar_default_schema,
+    check_dollar_schema,
+    check_dollar_table,
+    check_quoted_dollar_name,
+)
 from tests.integration._json_cells import check_json_cells
 from tests.integration._one_request import MARKERS, PATHS, assert_one_request_each, run_three
 from tests.integration import _dev2458_matrix as dev2458
@@ -1587,6 +1597,77 @@ async def test_all_schemas_leaves_out_information_schema(sf_datasource: Datasour
     in_scope = {ctx.identity(ref.location)[1] for ref in scope.schemas}
     assert ctx.identity(SchemaLocation(name=sf_transient_schema))[1] in in_scope
     assert "INFORMATION_SCHEMA" not in in_scope
+
+
+# ---------------------------------------------------------------------------
+# A live name holding ``$`` (spec: models/table-names)
+# ---------------------------------------------------------------------------
+
+#: Unique on the shared account; the prefixed table never collides with another schema's under ``all_schemas``.
+_DOLLAR = DollarSeed(sales=f"SALES_{_SUFFIX.upper()}", archive=f"ARCHIVE_{_SUFFIX.upper()}",
+                     dollar_schema=f"APP${_SUFFIX.upper()}", orders=f"D{_SUFFIX.upper()}_ORDERS")
+
+
+def _dollar_ddl(seed: DollarSeed) -> list[str]:
+    def table(name: str, n: int) -> list[str]:
+        values = ", ".join(f"({i})" for i in range(1, n + 1))
+        return [f"CREATE TABLE {name} (id NUMBER(38,0) PRIMARY KEY)", f"INSERT INTO {name} VALUES {values}"]
+
+    return [
+        f"CREATE TRANSIENT SCHEMA {seed.sales}",
+        f"CREATE TRANSIENT SCHEMA {seed.archive}",
+        f"CREATE TRANSIENT SCHEMA {seed.dollar_schema}",
+        *table(f"{seed.sales}.ORDERS$HIST", FOLDED_ROWS),
+        *table(f'{seed.archive}."orders$hist"', EXACT_ROWS),
+        *table(f"{seed.dollar_schema}.{seed.orders}", DOLLAR_SCHEMA_ROWS),
+    ]
+
+
+@pytest.fixture(scope="module")
+def dollar_ds(sf_transient_schema: str):
+    """A datasource on a server holding ``_DOLLAR``'s schemas and tables."""
+    profile = _profile_or_skip()
+    conn = snowflake.connector.connect(connection_name=_CONNECTION_NAME)
+    cur = conn.cursor()
+    try:
+        if profile.get("database"):
+            cur.execute(f"USE DATABASE {profile['database']}")
+        for statement in _dollar_ddl(_DOLLAR):
+            cur.execute(statement)
+        yield DatasourceConfig(name="sf_test", type="snowflake", connection_name=_CONNECTION_NAME,
+                               schema_name=sf_transient_schema)
+    finally:
+        try:
+            for schema in (_DOLLAR.sales, _DOLLAR.archive, _DOLLAR.dollar_schema):
+                cur.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
+        finally:
+            cur.close()
+            conn.close()
+
+
+async def test_a_table_name_holding_a_dollar_sign(dollar_ds: DatasourceConfig, tmp_path) -> None:
+    """Spec: models/table-names › A table name holding a dollar sign."""
+    await check_dollar_table(dollar_ds, path=str(tmp_path), seed=_DOLLAR)
+
+
+async def test_a_quoted_lower_case_dollar_name_stays_exact(dollar_ds: DatasourceConfig, tmp_path) -> None:
+    """Spec: models/table-names › A quoted lower-case name holding a dollar sign stays exact."""
+    await check_quoted_dollar_name(dollar_ds, path=str(tmp_path), seed=_DOLLAR)
+
+
+async def test_a_schema_name_holding_a_dollar_sign(dollar_ds: DatasourceConfig, tmp_path) -> None:
+    """Spec: models/table-names › A schema name holding a dollar sign."""
+    await check_dollar_schema(dollar_ds, path=str(tmp_path), seed=_DOLLAR)
+
+
+async def test_a_persisted_default_schema_holding_a_dollar_sign(dollar_ds: DatasourceConfig, tmp_path) -> None:
+    """Spec: models/table-names › A persisted default schema holding a dollar sign."""
+    ds = dollar_ds.model_copy(update={"name": "sf_dollar_default", "schema_name": _DOLLAR.dollar_schema.lower()})
+    engine_factory.invalidate_engine(ds)
+    try:
+        await check_dollar_default_schema(ds, path=str(tmp_path), seed=_DOLLAR)
+    finally:
+        engine_factory.invalidate_engine(ds)
 
 
 # ---------------------------------------------------------------------------

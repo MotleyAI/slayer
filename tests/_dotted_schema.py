@@ -28,6 +28,7 @@ from slayer.sql.render.parse import parse_table
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._cli_inprocess import run_cli_in_process
 from tests._engine_helpers import owned_query_engine
+from tests._multi_row_insert import insert_rows
 
 DOTTED = "sales.v1"
 QUOTED = '"sales.v1"'
@@ -64,17 +65,17 @@ class Seed(BaseModel):
 SEED = Seed()
 
 
-def seed_statements(*, schema: str | None = QUOTED, comment: bool = True) -> list[str]:
+def seed_statements(*, schema: str | None = QUOTED, comment: bool = True, dialect: str = "") -> list[str]:
     """ANSI DDL seeding the dotted schema (DuckDB, Postgres); ``schema=None`` seeds the current database (an
-    attached SQLite file)."""
+    attached SQLite file). On Oracle the schema is a user, created beforehand."""
     q = f"{schema}." if schema else ""
     return [
-        *([f"CREATE SCHEMA {schema}"] if schema else []),
+        *([f"CREATE SCHEMA {schema}"] if schema and dialect != "oracle" else []),
         f"CREATE TABLE {q}customers (id INTEGER PRIMARY KEY, name VARCHAR(20))",
         f"CREATE TABLE {q}orders (id INTEGER PRIMARY KEY, customer_id INTEGER REFERENCES {q}customers(id), "
         f"code VARCHAR(20) UNIQUE, amount INTEGER)",
-        f"INSERT INTO {q}customers VALUES (1, 'a'), (2, 'b')",
-        f"INSERT INTO {q}orders VALUES (1, 1, 'x', 10), (2, 2, 'y', 20)",
+        insert_rows(f"{q}customers", ["(1, 'a')", "(2, 'b')"], dialect=dialect),
+        insert_rows(f"{q}orders", ["(1, 1, 'x', 10)", "(2, 2, 'y', 20)"], dialect=dialect),
         *([f"COMMENT ON TABLE {q}orders IS '{TABLE_COMMENT}'"] if comment else []),
         f"CREATE VIEW {q}orders_v AS SELECT * FROM {q}orders",
     ]

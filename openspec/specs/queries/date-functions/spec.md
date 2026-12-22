@@ -354,8 +354,7 @@ measures and expression dimensions alike.
 - **THEN** the query plan reports DATE for the first and TIMESTAMP for the second
 
 ### Requirement: Date functions agree across dialects
-Every date function, part and unit SHALL produce the same result on every Tier-1 dialect
-(SQLite, Postgres, DuckDB, MySQL, MariaDB, ClickHouse, SQL Server, Snowflake, BigQuery, Trino, Presto), independent of
+Every date function, part and unit SHALL produce the same result on every Tier-1 dialect, independent of
 session settings such as the first day of the week, for every value the database's precision holds (Presto holds
 milliseconds). On SQLite, where a DATE / TIMESTAMP column can hold text that is not a valid date, a date function over
 such a value SHALL return NULL. Presto SHALL render every date function the way Trino does, except that the epoch keeps
@@ -387,6 +386,10 @@ milliseconds, and Athena SHALL render every date function the way Presto does.
 #### Scenario: The date-function matrix runs on Presto
 - **WHEN** the live date-function matrix and scenarios run on Presto
 - **THEN** every case yields the value it yields on Trino, each temporal result arriving as a date or timestamp, not as text
+#### Scenario: Oracle month ends and seconds
+- **WHEN** `date_add(d, 1, 'month')` runs on Oracle for a row whose `d` is 2024-01-31, and
+  `date_trunc('second', ts)` for a row whose `ts` is 2024-01-15 10:30:45.9
+- **THEN** the results are 2024-02-29 and the TIMESTAMP 2024-01-15 10:30:45, as on Postgres
 
 ### Requirement: Clock-dependent queries bypass the result cache
 A query whose computation includes `now()` in any stage, or `current_date()` in a stage without a

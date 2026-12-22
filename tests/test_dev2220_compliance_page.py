@@ -189,13 +189,20 @@ def test_the_page_has_a_motherduck_column() -> None:
     assert page_counts(section(page_text(), "2"))["MotherDuck"] == layer2_counts("motherduck")
 
 
+def test_the_page_has_a_spark_column() -> None:
+    """Spec scenario: The page has a Spark column."""
+    assert page_counts(section(page_text(), "1"))["Spark"] == declared_counts("spark")
+    assert page_counts(section(page_text(), "2"))["Spark"] == layer2_counts("spark")
+
+
 @pytest.mark.parametrize(("layer", "claimed"), [("2.", lambda: layer2_claimed(layer2_declarations())),
                                                 ("3.", lambda: layer3_claimed(layer3_declarations()))])
-def test_the_claims_name_all_twelve_databases(layer: str, claimed: Callable[[], set[str]]) -> None:
+def test_the_claims_name_all_fifteen_databases(layer: str, claimed: Callable[[], set[str]]) -> None:
     """Spec scenarios: The Layer 2 / Layer 3 claim names every database."""
     _, _, certified = summary_row(page_text(), layer)
     assert claimed() == set(DISPLAY.values())
-    assert len(claimed()) == 12
+    assert len(claimed()) == 15
+    assert {"MotherDuck", "Oracle", "Spark", "Redshift"} <= claimed()
     assert {name.strip() for name in certified.split(",")} == claimed()
 
 
@@ -237,11 +244,18 @@ def test_the_layer3_section_lists_exactly_its_default_refusals() -> None:
     assert listed(section(page_text(), "3"), "refused") == refused
 
 
-def test_the_page_names_twelve_tier1_databases() -> None:
-    assert len(TIER1) == len(DISPLAY) == 12
-    assert len({name.strip() for name in summary_row(page_text(), "3.")[2].split(",")}) == 12
+def test_the_page_names_fifteen_tier1_databases() -> None:
+    assert len(TIER1) == len(DISPLAY) == 15
+    assert len({name.strip() for name in summary_row(page_text(), "3.")[2].split(",")}) == 15
     assert set(page_counts(section(page_text(), "1"))) == set(page_counts(section(page_text(), "2"))) == set(
         DISPLAY.values())
+
+
+def test_the_page_names_oracles_releases_and_its_empty_text_rule() -> None:
+    """Spec scenario: The page names Oracle's releases."""
+    lines = [line for line in page_text().splitlines() if "Oracle" in line]
+    assert any(all(r in line for r in ("18c", "21c", "23ai")) for line in lines), "the page names no Oracle release"
+    assert any("empty" in line and "NULL" in line for line in lines), "the page states no Oracle empty-text rule"
 
 
 def test_the_full_layer1_claim_follows_the_gaps() -> None:

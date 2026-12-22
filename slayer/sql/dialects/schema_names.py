@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Optional
 
@@ -18,8 +17,6 @@ from slayer.sql.schema_spelling import SpelledPart, read_schema_spelling
 if TYPE_CHECKING:
     from slayer.sql.dialects.base import SqlDialect
 
-_PLAIN_PART_RE = re.compile(r"[^\W\d]\w*")
-
 
 def denoted_identifier(ident: exp.Identifier, *, dialect: Optional[SqlDialect]) -> str:
     """The exact name SLayer reads ``ident`` as: quoted or holding an upper-case letter as written, else folded."""
@@ -31,7 +28,9 @@ def denoted_identifier(ident: exp.Identifier, *, dialect: Optional[SqlDialect]) 
 def denoted_live(name: str, *, dialect: Optional[SqlDialect]) -> str:
     """The exact name a live name in SQLAlchemy's spelling denotes: a ``quoted_name`` or a name needing quotes as
     written (SQLAlchemy folds only a plain one), else folded."""
-    exact = getattr(name, "quote", None) is True or not _PLAIN_PART_RE.fullmatch(str(name))
+    if dialect is None:
+        return str(name)
+    exact = getattr(name, "quote", None) is True or not dialect.reads_unquoted(name)
     return denoted_identifier(exp.Identifier(this=str(name), quoted=exact), dialect=dialect)
 
 
@@ -70,17 +69,27 @@ def listing_has(
 
 def needs_quotes(part: str, *, dialect: SqlDialect) -> bool:
     """Whether a live name part needs quotes to read back as itself (reserved words: the generator quotes them)."""
-    if not _PLAIN_PART_RE.fullmatch(part):
+    if not dialect.reads_unquoted(part):
         return True
-    # SQLAlchemy's ``quoted_name``: a name SLayer would otherwise read with the database's folding.
-    return getattr(part, "quote", None) is True and denoted_identifier(exp.to_identifier(part), dialect=dialect) != part
+    # SQLAlchemy's ``quoted_name``: a name the database would fold to another.
+    return getattr(part, "quote", None) is True and _folds(part, dialect=dialect)
+
+
+def _folds(name: str, *, dialect: SqlDialect) -> bool:
+    return dialect.unquoted_identifier(str(name)) != name
+
+
+def identifier_live_name(text: str, *, quoted: bool, dialect: SqlDialect) -> str:
+    """A written identifier part in SQLAlchemy's spelling: ``text`` where ``denoted_live`` reads it back as SLayer
+    reads the part and it is no quoted plain name the database would fold; else a ``quoted_name`` of that reading."""
+    reading = denoted_identifier(exp.Identifier(this=text, quoted=quoted), dialect=dialect)
+    folded_quoted = quoted and dialect.reads_unquoted(text) and _folds(text, dialect=dialect)
+    return text if denoted_live(text, dialect=dialect) == reading and not folded_quoted else quoted_name(reading, True)
 
 
 def spelled_live_name(part: SpelledPart, *, dialect: SqlDialect) -> str:
-    """A spelled part in SQLAlchemy's spelling: a quoted one is a ``quoted_name`` where folding would change it."""
-    if not part.quoted or denoted_identifier(exp.Identifier(this=part.text, quoted=False), dialect=dialect) == part.text:
-        return part.text
-    return quoted_name(part.text, True)
+    """A spelled schema part in SQLAlchemy's spelling."""
+    return identifier_live_name(part.text, quoted=part.quoted, dialect=dialect)
 
 
 def schema_spelling(parts: Sequence[str], *, dialect: SqlDialect) -> str:
@@ -145,8 +154,8 @@ def read_schema_location(
         dialect.catalog_qualified_schema_tokens
         or _is_current(parts[0].text, dialect=dialect, current_catalog=current_catalog, equality=equality)
     ):
-        return SpelledSchema(location=SchemaLocation(name=parts[1].text, catalog=parts[0].text),
-                             typed_catalog=parts[0].text)
+        catalog, name = [spelled_live_name(p, dialect=dialect) for p in parts]
+        return SpelledSchema(location=SchemaLocation(name=name, catalog=catalog), typed_catalog=catalog)
     return _legacy_reading(text, dialect=dialect, current_catalog=current_catalog, equality=equality)
 
 
