@@ -8,6 +8,7 @@ import tempfile
 from typing import cast
 from unittest.mock import patch
 
+import duckdb
 import pytest
 import sqlglot
 from sqlglot import exp
@@ -27,6 +28,7 @@ from slayer.sql.dialects import (
 from slayer.sql.client import DelegatingSqlClient, ExecutionResult, ResultColumnType, SlayerSQLClient
 from slayer.storage.yaml_storage import YAMLStorage
 
+from tests._dev1915_fixtures import gen as dev1915_gen, month_td as dev1915_month_td, q as dev1915_q
 from tests._dev1965_fixtures import cumsum_chain, gen, outer_order, parse
 from tests._engine_helpers import _engine_generate
 
@@ -255,6 +257,124 @@ async def test_bigquery_outer_wrap_uses_backticks_for_aliases() -> None:
     projected = [e.sql(dialect="bigquery") for e in top.expressions]
     assert "`orders___created_at`" in projected, projected
     assert not [p for p in projected if '"' in p], projected
+
+
+# PERCENTILE_CONT is analytic only on BigQuery: median/percentile are an inline ARRAY_AGG aggregate.
+
+
+def _tickets_model() -> SlayerModel:
+    return SlayerModel(
+        name="tickets", sql_table="ds.tickets", data_source="test",
+        columns=[
+            Column(name="id", sql="id", type=DataType.INT, primary_key=True),
+            Column(name="team", sql="team", type=DataType.TEXT),
+            Column(name="rate", sql="rate", type=DataType.DOUBLE),
+            Column(name="hours", sql="hours", type=DataType.DOUBLE),
+            Column(name="flag", sql="flag", type=DataType.BOOLEAN),
+        ],
+    )
+
+
+def _sorted_arrays(sql: str) -> list[str]:
+    """Every ``ARRAY_AGG(… IGNORE NULLS …)`` in ``sql``, rendered for BigQuery."""
+    tree = sqlglot.parse_one(sql, dialect="bigquery")
+    return [n.sql(dialect="bigquery") for n in tree.find_all(exp.IgnoreNulls) if isinstance(n.this, exp.ArrayAgg)]
+
+
+def _assert_inline_percentile(sql: str, array: str) -> None:
+    assert "WITHIN GROUP" not in sql, sql
+    assert "PARTITION BY" not in sql, sql
+    assert "SAFE_OFFSET(" in sql, sql
+    assert array in _sorted_arrays(sql), sql
+
+
+@pytest.mark.parametrize("dimensions", [[], ["team"], ["rate"]], ids=["scalar", "grouped", "double_key"])
+async def test_median_and_percentile_emit_inline_array_agg(dimensions: list[str]) -> None:
+    query = SlayerQuery.model_validate({
+        "source_model": "tickets", "dimensions": dimensions,
+        "measures": ["hours:median", "percentile(hours, p=0.9)", "hours:sum"],
+        "order": [{"column": "hours:median", "direction": "desc"}],
+    })
+    sql = await _engine_generate(query=query, model=_tickets_model(), dialect="bigquery")
+    _assert_inline_percentile(sql, "ARRAY_AGG(tickets.hours IGNORE NULLS ORDER BY tickets.hours)")
+
+
+async def test_boolean_median_and_percentile_sort_numeric_values() -> None:
+    query = SlayerQuery.model_validate({
+        "source_model": "tickets", "measures": ["median(flag)", "percentile(flag, p=0.5)"],
+    })
+    sql = await _engine_generate(query=query, model=_tickets_model(), dialect="bigquery")
+    numeric = "CAST(tickets.flag AS INT64)"
+    _assert_inline_percentile(sql, f"ARRAY_AGG({numeric} IGNORE NULLS ORDER BY {numeric})")
+    assert len(_sorted_arrays(sql)) >= 2, sql
+    assert all(numeric in a for a in _sorted_arrays(sql)), sql
+
+
+@pytest.mark.parametrize(
+    ("kw", "array"),
+    [
+        ({"time_dimensions": dev1915_month_td(),
+          "measures": [ModelMeasure(formula="amount:median(window='90d')", name="w")]},
+         "ARRAY_AGG(_src._w_value IGNORE NULLS ORDER BY _src._w_value)"),
+        ({"dimensions": ["customers.tier"],
+          "measures": [ModelMeasure(formula="customers.spend:median", name="w")]},
+         "ARRAY_AGG(customers.spend IGNORE NULLS ORDER BY customers.spend)"),
+    ],
+    ids=["trailing_window", "cross_model"],
+)
+async def test_producer_medians_render_inline_on_bigquery(kw: dict, array: str) -> None:
+    sql = await dev1915_gen(dev1915_q(**kw), dialect="bigquery")
+    _assert_inline_percentile(sql, array)
+    tree = sqlglot.parse_one(sql, dialect="bigquery")
+    casts = [c for c in tree.find_all(exp.Cast) if c.to.is_type(exp.DataType.Type.DOUBLE) and c.find(exp.ArrayAgg)]
+    assert casts, sql
+
+
+# Value oracle: the hook's AST transpiled to DuckDB must equal DuckDB's quantile_cont.
+
+_ORACLE_ROWS = [
+    ("a", 1.0), ("a", 4.0), ("a", 2.0), ("a", None), ("a", 7.5),
+    ("b", None), ("b", None),
+    ("c", 3.0),
+    ("d", -2.5), ("d", 10.0), ("d", 0.0), ("d", 0.0),
+]
+
+
+def _oracle_rows(*, p: float | None, grouped: bool, where_false: bool) -> tuple[list[tuple], list[tuple]]:
+    """(hook rows, ``quantile_cont`` rows) over ``_ORACLE_ROWS``; ``p=None`` is the median."""
+    value = exp.column("v", table="t")
+    dialect = BigqueryDialect()
+    hook = (dialect.build_median(value) if p is None
+            else dialect.build_percentile(p=exp.Literal.number(str(p)), col_expr=value))
+    assert hook.find(exp.WithinGroup) is None, hook.sql(dialect="bigquery")
+    assert hook.find(exp.ArrayAgg) is not None, hook.sql(dialect="bigquery")
+    keys = [exp.column("g", table="t")] if grouped else []
+    select = exp.select(*keys, exp.alias_(hook, "r")).from_(exp.to_table("t"))
+    if where_false:
+        select = select.where(exp.false())
+    if grouped:
+        select = select.group_by(*keys)
+    tail = (" WHERE FALSE" if where_false else "") + (" GROUP BY t.g" if grouped else "")
+    native = f"SELECT {'t.g, ' if grouped else ''}quantile_cont(t.v, {0.5 if p is None else p}) FROM t{tail}"
+    con = duckdb.connect()
+    try:
+        con.execute("CREATE TABLE t (g VARCHAR, v DOUBLE)")
+        con.executemany("INSERT INTO t VALUES (?, ?)", _ORACLE_ROWS)
+        return (con.execute(select.sql(dialect="duckdb")).fetchall(), con.execute(native).fetchall())
+    finally:
+        con.close()
+
+
+@pytest.mark.parametrize("p", [0, 0.25, 0.5, 0.9, 1, None], ids=["p0", "p025", "p05", "p09", "p1", "median"])
+@pytest.mark.parametrize("grouped", [False, True], ids=["scalar", "grouped"])
+@pytest.mark.parametrize("where_false", [False, True], ids=["rows", "no_rows"])
+def test_inline_percentile_equals_quantile_cont(p: float | None, grouped: bool, where_false: bool) -> None:
+    got, expected = _oracle_rows(p=p, grouped=grouped, where_false=where_false)
+    if grouped:
+        assert {g: r for g, r in got} == {g: pytest.approx(r) for g, r in expected}
+    else:
+        assert [r for (r,) in got] == [pytest.approx(r) for (r,) in expected]
+    assert len(got) == len(expected)
 
 
 # Generic-hook dispatch — prove the generator/engine call the dialect hook,

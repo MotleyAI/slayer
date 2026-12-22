@@ -1,45 +1,46 @@
 ## 1. Discard the uncommitted analytic split
 
-- [ ] 1.1 Delete `slayer/sql/dialects/_ordered_set_split.py` and `tests/dialects/test_ordered_set_split.py`. Both are
+- [x] 1.1 Delete `slayer/sql/dialects/_ordered_set_split.py` and `tests/dialects/test_ordered_set_split.py`. Both are
   staged as new (`git rm -f`), so neither ever reaches a commit. Verify that `git status` no longer lists them.
-- [ ] 1.2 Revert the WIP `bigquery.py` additions: `_analytic`, `_percentile_columns`, `rewrite_statement`, the
+- [x] 1.2 Revert the WIP `bigquery.py` additions: `_analytic`, `_percentile_columns`, `rewrite_statement`, the
   `_ordered_set_split` import, and the `Expr` / `Sequence` imports if they become unused. Verify that ruff is clean and
   `grep -n rewrite_statement slayer/sql/dialects/bigquery.py` prints nothing.
 
 ## 2. Tests (pr-tests): each fails before section 3
 
-- [ ] 2.1 `tests/dialects/test_bigquery.py`: replace the WIP analytic assertions in
+- [x] 2.1 `tests/dialects/test_bigquery.py`: replace the WIP analytic assertions in
   `test_median_and_percentile_emit_analytic_percentiles` with the inline form. Cover scalar, grouped by `team`, and
   grouped by a DOUBLE dimension. Assert: no `WITHIN GROUP`, no `PARTITION BY`,
   `ARRAY_AGG(tickets.hours IGNORE NULLS ORDER BY tickets.hours)` and `SAFE_OFFSET(` present, and the SQL parses as
   BigQuery. Rename the test to match.
-- [ ] 2.2 Unit value oracle (design decision 11): render `BigqueryDialect().build_percentile` /
+- [x] 2.2 Unit value oracle (design decision 11): render `BigqueryDialect().build_percentile` /
   `build_median` into a GROUP BY SELECT, transpile it to DuckDB, and compare in-process with DuckDB's `quantile_cont`.
   Cover p ∈ {0, 0.25, 0.5, 0.9, 1}, grouped and scalar, a group with NULLs, a NULL-only group, and no rows (WHERE
   false). Compare approximately. Lives in `tests/dialects/test_bigquery.py`; it is a unit test, not marked
   integration.
-- [ ] 2.3 Boolean input: `median(flag)` / `percentile(flag, p=0.5)` on a BOOLEAN column, rendered for BigQuery, read
+- [x] 2.3 Boolean input: `median(flag)` / `percentile(flag, p=0.5)` on a BOOLEAN column, rendered for BigQuery, read
   a numeric value inside `ARRAY_AGG` (boolean-inputs spec) and parse as BigQuery.
-- [ ] 2.4 Spec scenario "Trailing-window and cross-model medians run on BigQuery", emission half: generate the full
+- [x] 2.4 Spec scenario "Trailing-window and cross-model medians run on BigQuery", emission half: generate the full
   BigQuery statement for `median(x, window='90d')` over a month time dimension and for a cross-model `median` read
   through a join. Assert no `WITHIN GROUP`, the `ARRAY_AGG` form inside the producer's `CAST(… AS FLOAT64)`, and that
   the full statement parses as BigQuery.
-- [ ] 2.5 Live, `tests/integration/test_integration_bigquery.py`: keep the WIP `test_median_and_percentile`
+- [x] 2.5 Live, `tests/integration/test_integration_bigquery.py`: keep the WIP `test_median_and_percentile`
   (scalar and grouped over `bq_amounts`). It is spec scenario 1, with expected values in `_MEDIANS`.
-- [ ] 2.6 Live: add one module-scoped fixture table (one CREATE + one INSERT + one ingest, to keep BigQuery CI time
+- [x] 2.6 Live: add one module-scoped fixture table (one CREATE + one INSERT + one ingest, to keep BigQuery CI time
   down; DEV-2750) with columns `g STRING`, `k FLOAT64`, `d DATE`, `x FLOAT64`. Rows give FLOAT64 keys 0.5, 0.5, 1.5,
-  0.0, -0.0 and NULL. Some `g` groups hold ordinary values plus NULLs; one holds NaN, +inf and -inf (in
-  `CAST('nan' AS FLOAT64)` form); `d` dates span several months. Against it:
-  - [ ] 2.6.1 Spec scenario "A FLOAT64 dimension groups as GROUP BY does": `median(x)` grouped by `k` gives
+  0.0, 0.0 and NULL. BigQuery stores -0.0 as 0.0 (probed 2026-12-22), so the model adds a DOUBLE dimension
+  `k_signed` = `IF(id = 5, -k, k)` that carries the -0.0 at query time. Some `g` groups hold ordinary values plus
+  NULLs; one holds NaN, +inf and -inf (in `CAST('nan' AS FLOAT64)` form); `d` dates span several months. Against it:
+  - [x] 2.6.1 Spec scenario "A FLOAT64 dimension groups as GROUP BY does": `median(x)` grouped by `k_signed` gives
     hand-computed expected values. The ±0 rows form one group and the NULL key its own.
-  - [ ] 2.6.2 Spec scenario "Results equal BigQuery's own PERCENTILE_CONT": `median(x)` and `percentile(x, p)` for
+  - [x] 2.6.2 Spec scenario "Results equal BigQuery's own PERCENTILE_CONT": `median(x)` and `percentile(x, p)` for
     p ∈ {0, 0.25, 0.9, 1}, grouped by `g`. Compare with `PERCENTILE_CONT(x, p) OVER (PARTITION BY g)` queried directly
     on the same table, partitioned by the STRING key because a FLOAT64 key cannot partition. Compare approximately,
     with NaN equal to NaN.
-  - [ ] 2.6.3 Spec scenario "Trailing-window and cross-model medians run on BigQuery", live half:
+  - [x] 2.6.3 Spec scenario "Trailing-window and cross-model medians run on BigQuery", live half:
     `median(x, window='90d')` over `d` at month grain returns each month's median over its trailing interval
     (hand-computed).
-- [ ] 2.7 Run the new and changed tests: the unit ones fail (or the live ones fail with the production
+- [x] 2.7 Run the new and changed tests: the unit ones fail (or the live ones fail with the production
   `Expected "(" but got keyword GROUP`) on the code without section 3. Live:
   `GCP_PROJECT_ID=motley-test poetry run pytest tests/integration/test_integration_bigquery.py -m integration`.
 
