@@ -70,5 +70,5 @@
 - [x] 5.1 Local test scope (`la-affected-tests --base origin/1.x` plus the goldens), `poetry run ruff check slayer/
   tests/`, `poetry run basedpyright` (no new errors vs the baseline), `poetry run la-arch-check`, and `openspec validate
   dev-2757-slayer-1101-bigquery-medianpercentile-as --strict`. All green.
-- [ ] 5.2 The PR targets `1.x`, not `main`. After it merges, the 1.10.1 bump and release are a separate bump PR (design
+- [x] 5.2 The PR targets `1.x`, not `main`. After it merges, the 1.10.1 bump and release are a separate bump PR (design
   non-goal), tracked on DEV-2757's done-when.
