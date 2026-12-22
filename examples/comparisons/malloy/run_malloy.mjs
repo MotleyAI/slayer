@@ -34,8 +34,9 @@ function sqlStatements(text) {
 }
 
 // `dayTclock`, plus the fraction's significant digits.
-function ts(day, clock, frac) {
-  const f = (frac || '').replace(/0+$/, '');
+function ts(day, clock, frac = '') {
+  let f = frac;
+  while (f.endsWith('0')) f = f.slice(0, -1);
   return f ? `${day}T${clock}.${f}` : `${day}T${clock}`;
 }
 
