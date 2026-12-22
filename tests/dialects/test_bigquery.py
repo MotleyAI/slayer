@@ -16,7 +16,7 @@ from sqlglot import exp
 from sqlglot.expressions.core import Expr, Expression
 
 from slayer.core.enums import DataType, TimeGranularity
-from slayer.core.errors import ExplainUnsupportedError, WindowFunctionError
+from slayer.core.errors import ExplainUnsupportedError, FieldExpressionError, WindowFunctionError
 from slayer.core.models import Aggregation, DatasetField, DatasourceConfig, SlayerDataset
 from slayer.core.query import OrderItem, QueryDimension, QueryMetric, SlayerQuery, TimeDimension
 from slayer.engine.query_engine import SlayerQueryEngine
@@ -384,7 +384,8 @@ async def test_a_filter_mask_sits_inside_count_and_array_agg() -> None:
     ], dimensions=["tickets.team"])
     tree = _assert_inline(sql)
     reads = [*tree.find_all(exp.Count), *tree.find_all(exp.ArrayAgg)]
-    assert any(isinstance(n, exp.Count) for n in reads) and any(isinstance(n, exp.ArrayAgg) for n in reads), sql
+    assert any(isinstance(n, exp.Count) for n in reads), sql
+    assert any(isinstance(n, exp.ArrayAgg) for n in reads), sql
     assert all("tickets.team = 'a'" in n.sql(dialect="bigquery") for n in reads), sql
 
 
@@ -409,6 +410,15 @@ def test_an_author_ordered_set_formula_is_typed_as_on_postgres(function: str, va
     on_postgres = template_result_type(template=template, bindings={"value": value}, dialect="postgres")
     assert on_postgres is (DataType.FLOAT if function == "PERCENTILE_CONT" else value)
     assert template_result_type(template=template, bindings={"value": value}, dialect="bigquery") is on_postgres
+
+
+def test_an_annotator_crash_is_a_typed_error() -> None:
+    def crash(*_args: object, **_kwargs: object) -> None:
+        raise AttributeError("'NoneType' object has no attribute 'type'")
+
+    with patch("slayer.sql.template_type.annotate_types", crash), pytest.raises(FieldExpressionError) as refused:
+        template_result_type(template="SUM({value}) + 0.125", bindings={"value": DataType.INTEGER}, dialect="bigquery")
+    assert "datatype" in str(refused.value)
 
 
 # Value oracle: the builder's node lowered by ``rewrite_statement``, transpiled to DuckDB, equals DuckDB's quantiles.
@@ -460,7 +470,8 @@ def _same(got: Optional[float], expected: Optional[float]) -> bool:
 
 def _assert_rows(got: list[tuple[Any, ...]], expected: list[tuple[Any, ...]]) -> None:
     keyed_got, keyed_expected = ({r[:-1]: r[-1] for r in rows} for rows in (got, expected))
-    assert len(got) == len(expected) and keyed_got.keys() == keyed_expected.keys(), (got, expected)
+    assert len(got) == len(expected), (got, expected)
+    assert keyed_got.keys() == keyed_expected.keys(), (got, expected)
     assert all(_same(keyed_got[k], v) for k, v in keyed_expected.items()), (got, expected)
 
 
@@ -692,9 +703,9 @@ async def test_a_windowed_ordered_set_formula_is_refused_before_any_sql_is_sent(
     engine = SlayerQueryEngine(storage=storage)
     client = _RecordingBigQueryClient(datasource=ds)
     engine._sql_clients[client_cache_key(ds)] = client
+    query = SlayerQuery.model_validate({"population": "tickets", "metrics": [{"metric": "dwin(tickets.hours)"}]})
     with pytest.raises(WindowFunctionError):
-        await engine.execute(SlayerQuery.model_validate(
-            {"population": "tickets", "metrics": [{"metric": "dwin(tickets.hours)"}]}))
+        await engine.execute(query)
     assert client.sent == []
 
 

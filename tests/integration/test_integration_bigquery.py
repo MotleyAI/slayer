@@ -653,7 +653,8 @@ async def test_float64_dimension_groups_as_group_by(bq_stats) -> None:
     # Keys 0.5: 1, 4 · zero: 2, 6 · NULL: 3, 9 · 1.5: NaN, -inf, +inf.
     expected = {0.5: [2.5, 3.7, 1.0, 1.75, 3.25, 4.0, 4.0], 0.0: [4.0, 5.6, 2.0, 3.0, 5.0, 6.0, 6.0],
                 None: [6.0, 8.4, 3.0, 4.5, 7.5, 9.0, 9.0], 1.5: [-_INF, _NAN, -_INF, _NAN, _NAN, _INF, _INF]}
-    assert len(resp.data) == 4 and got.keys() == expected.keys(), (resp.data, resp.sql)
+    assert len(resp.data) == 4, (resp.data, resp.sql)
+    assert got.keys() == expected.keys(), (resp.data, resp.sql)
     for key, values in expected.items():
         assert got[key] == [pytest.approx(v, nan_ok=True) for v in values], (key, resp.sql)
 

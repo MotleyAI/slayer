@@ -10,7 +10,7 @@ import contextlib
 import importlib
 import json
 import threading
-from collections.abc import Generator, Sequence
+from collections.abc import Generator
 from contextvars import ContextVar
 from datetime import date, datetime
 from decimal import Decimal
@@ -62,9 +62,6 @@ from slayer.sql.dialects.base import (
     operand_copy,
     text_try_cast,
     zone_name,
-)
-from slayer.sql.dialects._ordered_set_split import (
-    Columns, PercentileColumns, complement_fraction, discrete_percentile, split_percentile_selects,
 )
 from slayer.sql.dialects.patterns import RE2, RegexFlavour
 from slayer.sql.dialects.drivers import import_driver
@@ -161,24 +158,51 @@ def _durable_oauth_material(raw: str) -> str:
     return json.dumps(durable, sort_keys=True, default=str)
 
 
-def _analytic(function: type[exp.PercentileCont] | type[exp.PercentileDisc]) -> PercentileColumns:
-    """``F(v, p) OVER (PARTITION BY <keys>)`` per row, its MAX per group; a descending ``PERCENTILE_DISC`` is ranked
-    (no ascending fraction picks its value)."""
-
-    def columns(p: Expr, value: Expr, partition: Sequence[Expr], *, descending: bool) -> Columns:
-        if descending and function is exp.PercentileDisc:
-            return discrete_percentile(p, value, partition, descending=True)
-        fraction = complement_fraction(p) if descending else p
-        window = exp.Window(this=function(this=value.copy(), expression=fraction.copy()),
-                            partition_by=[k.copy() for k in partition])
-        return [window], lambda reads: exp.Max(this=reads[0])
-
-    return columns
+_ORDERED_SET = (exp.PercentileCont, exp.PercentileDisc)
+_INT64 = exp.DataType.build("BIGINT")
 
 
-def _percentile_columns(node: exp.WithinGroup) -> Optional[PercentileColumns]:
-    kind = type(node.this)
-    return _analytic(kind) if kind in (exp.PercentileCont, exp.PercentileDisc) else None
+def _int64(value: Expression) -> Expression:
+    return exp.Cast(this=value, to=_INT64.copy())
+
+
+def _inline_ordered_set(node: exp.WithinGroup) -> Expression:
+    """The group's non-NULL values sorted into an array, read at the percentile's position(s)."""
+    p, ordered = node.this.this, node.expression.expressions[0]
+    value, descending = ordered.this, bool(ordered.args.get("desc"))
+    count = exp.Count(this=value.copy())
+
+    def at(position: Expression) -> Expression:
+        values = exp.IgnoreNulls(this=exp.ArrayAgg(this=exp.Order(this=value.copy(), expressions=[
+            exp.Ordered(this=value.copy(), desc=descending or None, nulls_first=not descending)])))
+        return exp.Bracket(this=values, expressions=[position], offset=0, safe=True)
+
+    if isinstance(node.this, exp.PercentileDisc):
+        rank = exp.Greatest(this=_int64(exp.Ceil(this=exp.Mul(this=p.copy(), expression=count))),
+                            expressions=[exp.Literal.number(1)])
+        return at(exp.Sub(this=rank, expression=exp.Literal.number(1)))
+    h = exp.Mul(this=p.copy(), expression=exp.Paren(this=exp.Sub(this=count, expression=exp.Literal.number(1))))
+    f = exp.Paren(this=exp.Sub(this=h.copy(), expression=exp.Floor(this=h.copy())))
+    lo, hi = at(_int64(exp.Floor(this=h.copy()))), at(_int64(exp.Ceil(this=h.copy())))
+    lerp = exp.Add(
+        this=exp.Mul(this=lo.copy(), expression=exp.Paren(this=exp.Sub(this=exp.Literal.number(1), expression=f.copy()))),
+        expression=exp.Mul(this=hi, expression=f.copy()),
+    )
+    return exp.If(this=exp.EQ(this=f, expression=exp.Literal.number(0)), true=lo, false=lerp)
+
+
+def _lowered_ordered_set(node: Expr) -> Expr:
+    """An ordered-set node as its inline aggregate; one under ``OVER`` is refused."""
+    if not (isinstance(node, exp.WithinGroup) and isinstance(node.this, _ORDERED_SET)):
+        return node
+    call = node.parent if isinstance(node.parent, exp.Filter) else node
+    if isinstance(call.parent, exp.Window) and call.arg_key == "this":
+        name = "PERCENTILE_CONT" if isinstance(node.this, exp.PercentileCont) else "PERCENTILE_DISC"
+        raise WindowFunctionError(
+            summary=f"{name} … WITHIN GROUP cannot run as a window function on BigQuery.",
+            suggestion="Use it as an aggregation, without OVER.",
+        )
+    return _inline_ordered_set(node)
 
 
 #: Set while SLayer's client executes and fetches: the library's JSON cells stay the server's text.
@@ -408,8 +432,10 @@ class BigqueryDialect(DottedAliasManglingMixin, SqlDialect):
         return text_try_cast(value, to)
 
     def rewrite_statement(self, statement: Expression) -> Expression:
-        """``PERCENTILE_CONT`` and ``PERCENTILE_DISC`` are analytic only."""
-        return split_percentile_selects(statement.copy(), columns=_percentile_columns)
+        """``PERCENTILE_CONT`` / ``PERCENTILE_DISC … WITHIN GROUP`` lowered in place: BigQuery has neither aggregate."""
+        lowered = statement.transform(_lowered_ordered_set)
+        assert isinstance(lowered, Expression)
+        return lowered
 
     def cast_type_supported(self, data_type: exp.DataType) -> bool:
         """``BIGNUMERIC`` holds 38 integer and 38 fractional digits; a wider ``DECIMAL`` cannot be expressed."""

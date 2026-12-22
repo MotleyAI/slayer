@@ -187,7 +187,8 @@ The statistical ones depend on the database. On the Tier 1 databases and Databri
 | Redshift | yes | yes | yes | yes |
 | Oracle | yes | yes | yes | no |
 
-`median` and `percentile` are exact on every database in this table, on groups of any size.
+`median` and `percentile` are exact on every database in this table, on groups of any size. BigQuery limits the group
+size: see [BigQuery](#bigquery).
 
 ### Discrete and approximate percentiles
 
@@ -348,6 +349,8 @@ short form.
 - A dataset whose source is `SELECT * FROM GRAPH_EXPAND('<graph>')` can use BigQuery's graph measures. See
   [engine compliance](interfaces/engine-compliance.md).
 - BigQuery has no `EXPLAIN`. Use `dry_run` to see the SQL.
+- `median`, `percentile` and `percentile_disc` sort each group's values with `ARRAY_AGG`; one group's values must fit
+  one worker — 50M rows in one group ran, 200M exceeded BigQuery's resources.
 
 ### Presto
 

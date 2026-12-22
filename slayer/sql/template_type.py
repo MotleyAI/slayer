@@ -13,6 +13,7 @@ from sqlglot.errors import SqlglotError
 from sqlglot.optimizer.annotate_types import annotate_types
 
 from slayer.core.enums import DataType, finer_datatype
+from slayer.core.errors import FieldExpressionError
 from slayer.core.minting import mint
 from slayer.core.names import text_words
 from slayer.sql.dialects.reflection import info_schema_type
@@ -67,12 +68,32 @@ def _cached(
         root = sql_template(template, dialect).render(exprs)
     except (SqlTemplateError, SqlglotError):
         return None
+    root = root.transform(_ordered_set_stand_in)
+    assert isinstance(root, Expression)
     annotation_dialect = None if dialect in _NEUTRAL_ANNOTATION else dialect or None
-    typed = _annotate(root, schema=schema, dialect=annotation_dialect, table=table)
-    retyped = _booleans_as_integers(typed)
-    if retyped is not None:
-        typed = _annotate(retyped, schema=schema, dialect=annotation_dialect, table=table)
+    try:
+        typed = _annotate(root, schema=schema, dialect=annotation_dialect, table=table)
+        retyped = _booleans_as_integers(typed)
+        if retyped is not None:
+            typed = _annotate(retyped, schema=schema, dialect=annotation_dialect, table=table)
+    except (AttributeError, TypeError, KeyError, SqlglotError) as exc:
+        raise FieldExpressionError(
+            owner=f"Aggregation formula {template!r}",
+            reason=f"its result type cannot be derived on {dialect or 'the default dialect'} ({exc}).",
+            suggestion="Declare the aggregation's datatype.",
+        ) from exc
     return _data_type(typed.type)
+
+
+def _ordered_set_stand_in(node: Expr) -> Expr:
+    """An ordered-set node as a value of its type on every dialect: FLOAT, or the ordered value for a discrete pick."""
+    if not isinstance(node, exp.WithinGroup) or not isinstance(node.expression, exp.Order):
+        return node
+    if isinstance(node.this, exp.PercentileCont):
+        return exp.cast(exp.null(), to="DOUBLE")
+    if isinstance(node.this, exp.PercentileDisc):
+        return node.expression.expressions[0].this.copy()
+    return node
 
 
 def _bound(*, name: str, binding: TemplateBinding, schema: dict[str, str], dialect: str, table: str) -> Expression:
