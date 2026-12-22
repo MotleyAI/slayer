@@ -973,6 +973,7 @@ class SqliteDialect(SqlDialect):
     # Any type name is a column affinity on SQLite.
     vendor_cast_types: ClassVar[frozenset[DType]] = VENDOR_ONLY_CAST_TYPES
     ds_type_aliases: frozenset[str] = frozenset({"sqlite"})
+    tier1: ClassVar[bool] = True
     sa_backend_names: frozenset[str] = frozenset({"sqlite"})
     probes_integer_affinity: bool = True
     temporal_text_compatible: bool = True

@@ -682,6 +682,8 @@ class SparkDialect(SparkFamilyDialect):
     zoned_timestamp_db_types: ClassVar[frozenset[str]] = frozenset({"TIMESTAMP", "TIMESTAMP_LTZ"})
     time_of_day_parts: ClassVar[bool] = True
     ds_type_aliases: frozenset[str] = frozenset({"spark"})
+    tier1: ClassVar[bool] = True
+    offline_placeholders: ClassVar[Mapping[str, str]] = {"host": "offline", "username": "offline"}
     sa_backend_names: frozenset[str] = frozenset({_IMPALA})
     url_scheme: str | None = _IMPALA
     install_extra: str | None = "spark"

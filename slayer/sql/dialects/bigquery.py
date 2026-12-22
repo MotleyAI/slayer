@@ -319,6 +319,7 @@ class BigqueryDialect(DottedAliasManglingMixin, SqlDialect):
     })
     array_cast_types: ClassVar[bool] = True
     ds_type_aliases: frozenset[str] = frozenset({"bigquery"})
+    tier1: ClassVar[bool] = True
     sa_backend_names: frozenset[str] = frozenset({"bigquery"})
     primary_key_inspector_only: bool = True
     # BigQuery has no SQL-level EXPLAIN.
