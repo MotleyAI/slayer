@@ -107,6 +107,7 @@ from tests._list_mixed_numbers import (
     mixed_numbers_statements,
 )
 from tests._multi_row_insert import insert_rows
+from tests._non_null_ingestion import NonNullIngestionChecks, non_null_ddl
 from tests._reserved_alias_probe import (
     ORACLE_KEYWORDS_SQL,
     dialect_keywords,
@@ -2305,3 +2306,16 @@ async def test_minted_names_run_on_oracle(oracle: _Server, shape: str) -> None:
     rows = await _run_query(oracle.datasource(name=f"ora_{shape}"), query)
     got = [tuple(float(r[c]) if c == "m" else r[c] for c in columns) for r in rows]
     assert got == [tuple(pytest.approx(v) if isinstance(v, float) else v for v in row) for row in expected]
+
+
+# --------------------------------------------------------------------------- #
+# Reflected nullability and enforced_not_null (models/fk-ingestion)
+# --------------------------------------------------------------------------- #
+@pytest.fixture(scope="module")
+def non_null_ds(oracle: _Server) -> Iterator[DatasourceConfig]:
+    with _seeded_user(oracle, [non_null_ddl("nn_people", text="VARCHAR2(64)", integer="NUMBER(10)")]) as ds:
+        yield ds
+
+
+class TestOracleNonNullIngestion(NonNullIngestionChecks):
+    pass

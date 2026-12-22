@@ -103,6 +103,7 @@ from tests._dev2457_fixtures import server_statements as window_statements, wind
 from tests._dev2457_matrix import CASE_IDS as WINDOW_CASE_IDS, CASES as WINDOW_CASES, WindowCase, check_case
 from tests._exact_decimal_fixtures import SUM_AMOUNT, big_dataset, check_decimal_scenarios, decimal_statements
 from tests._list_mixed_numbers import check_mixed_numbers, mixed_numbers_dataset, mixed_numbers_statements
+from tests._non_null_ingestion import NonNullIngestionChecks, NonNullSeed, non_null_ddl
 from tests._reserved_alias_probe import SPARK_KEYWORDS, keyword_universe, unquoted_alias_failures
 from tests._tier2_connect import Pki, make_pki
 from tests.integration import _dev2458_matrix as dev2458
@@ -2153,3 +2154,17 @@ def test_spark_signs_in_through_ldap(ldap_server: Server) -> None:
 def test_a_wrong_ldap_password_fails_cleanly(ldap_server: Server) -> None:
     ds = _datasource(*ldap_server, name="spark_wrong", auth_mechanism="ldap", username="admin", password="wrong")
     assert_fails_cleanly(ds, probe="SELECT 1 AS one")
+
+
+# --------------------------------------------------------------------------- #
+# Reflected nullability and enforced_not_null (models/fk-ingestion; narrowed: Spark holds no unique key and enforces
+# no NOT NULL, and its DESCRIBE states no nullability)
+# --------------------------------------------------------------------------- #
+@pytest.fixture(scope="module")
+def non_null_ds(spark_server: Server) -> Iterator[DatasourceConfig]:
+    with _seeded_database(spark_server, [non_null_ddl("nn_people", text="STRING", integer="INT", keys=False)]) as db:
+        yield _datasource(*spark_server, schema_name=db)
+
+
+class TestSparkNonNullIngestion(NonNullIngestionChecks):
+    seed = NonNullSeed(keys=False, stated=False)

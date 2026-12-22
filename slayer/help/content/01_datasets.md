@@ -14,8 +14,10 @@ Exactly one of `source` — a table name (`"public.orders"`; quote a part to rea
 
 `primary_key` lists the fields identifying each row (`["order_id", "line_no"]` for a composite key);
 `unique_keys` lists further field sets unique on each row (`[["email"], ["first_name", "last_name"]]`).
-A relationship onto fields covering a key reaches one row; a grain covering a key determines the
-dataset's other fields. A key naming a field the dataset lacks is refused; removing a member drops its key.
+A relationship onto fields covering a key reaches one row; a grain covering the primary key, or a unique
+key whose members all hold no NULL (a field's `not_null: true`, or the database's `NOT NULL` that ingestion records in
+`enforced_not_null`), determines the dataset's other fields. A key naming a field the dataset lacks is refused;
+removing a member drops its key.
 
 ## Fields
 

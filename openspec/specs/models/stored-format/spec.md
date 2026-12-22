@@ -94,8 +94,8 @@ Every dataset, field, metric, relationship and model SHALL be stored with its Os
 - a field's and a metric's display label as `display_name`, and every `extended_metadata` property (`group_labels`, `hidden`, `desired_direction`, `default_aggregation`, `default_time_granularity`) in core, as `models/extended-metadata` specifies; a field's Ossie `label` as written.
 
 SLayer's versioning of what it stores SHALL be the `version` of each `SLAYER` payload; a document whose entities carry no `SLAYER` entry SHALL read as current. Each `SLAYER` entry SHALL be `{vendor_name: SLAYER, data}` with `data` holding `version` (4), `kind`, `entity`, `fingerprint` and, by kind:
-- `field`: `field` with `expression`, `filter`, `datatype`, `format`, `granularity`, `time_zone`, `allowed_aggregations`, `meta`, `element_type`, `db_type`, `sampled`, `sampled_values`, `distinct_count`;
-- `dataset`: `source` (`sql_table`, `source_kind`, `sql`, `filters`, `source_queries`, `query_variables`), `hidden`, `access_tags`, `default_time_dimension`, `meta`, `aggregations`, `fields`, `metrics`, `relationships` (SLayer-only members, many-to-many and unset-cardinality relationships among them, each with its cardinality), `enforced_keys`, and `primary_key` and `unique_keys` (only the keys naming a field core does not hold; a field member carries no key flag);
+- `field`: `field` with `expression`, `filter`, `datatype`, `format`, `granularity`, `time_zone`, `allowed_aggregations`, `meta`, `element_type`, `db_type`, `sampled`, `sampled_values`, `distinct_count`, `not_null`;
+- `dataset`: `source` (`sql_table`, `source_kind`, `sql`, `filters`, `source_queries`, `query_variables`), `hidden`, `access_tags`, `default_time_dimension`, `meta`, `aggregations`, `fields`, `metrics`, `relationships` (SLayer-only members, many-to-many and unset-cardinality relationships among them, each with its cardinality), `enforced_keys`, `enforced_not_null`, and `primary_key` and `unique_keys` (only the keys naming a field core does not hold; a field member carries no key flag);
 - `metric`: `dataset` and `metric`;
 - `relationship`: `declarations`, each a `dataset` (the relationship's `from`) and a `relationship` carrying no cardinality, its fingerprint covering the core `cardinality` (absent read as `ManyToOne`);
 - `semantic_model`: `metrics` (model-scoped metrics core cannot hold), `relationships` (relationships whose `from` dataset it holds and whose `to` dataset another model holds) and `documents` (boundaries of a merged export).
@@ -128,7 +128,7 @@ This shape SHALL NOT change without a new payload version that every later relea
 
 #### Scenario: A payload holds no defaults
 - **WHEN** `create_dataset` saves a dataset with a time zone on one field, a row filter, no access tags and no hidden members
-- **THEN** its `SLAYER` entry holds the field's `time_zone` and the filter, and no `hidden: false`, no empty list or mapping and no `query_variables` key at any depth
+- **THEN** its `SLAYER` entry holds the field's `time_zone` and the filter, and no `hidden: false`, no `not_null: false`, no empty list or mapping and no `query_variables` key at any depth
 
 #### Scenario: A relationship with default settings has no SLAYER entry
 - **WHEN** a one-to-many relationship named `customers_orders` is saved with a left join and default trust
@@ -141,6 +141,10 @@ This shape SHALL NOT change without a new payload version that every later relea
 #### Scenario: A fuller payload reads as its minimal form
 - **WHEN** a stored field's version-4 payload holds `hidden: false` and `allowed_aggregations: []` with a fingerprint version 1, and a stored relationship's payload holds only default settings
 - **THEN** both load with no upgrade warning and the meaning of their minimal forms, and their fingerprints verify
+
+#### Scenario: Non-null evidence is stored in the SLAYER entries
+- **WHEN** a dataset whose field `email` declares `not_null: true` and which lists `phone` in `enforced_not_null` is saved in YAML and in SQLite, and loaded
+- **THEN** the field's `SLAYER` entry holds `not_null: true`, the dataset's `SLAYER` entry holds `enforced_not_null: [phone]`, both payloads are version 4, and the dataset loads with both; a document stored before this release loads with no `not_null` and no `enforced_not_null`
 
 ### Requirement: Names are stored as written
 Every name SHALL be stored exactly as written, as any non-empty string, with no length limit, and SHALL load live (`queries/identifier-case` › Any non-empty string is a name). A dataset, field, metric or relationship name starting with `__slayer_` SHALL be no exception: it SHALL load with no warning, queries SHALL read it, search SHALL list it, and a save SLayer authors that adds one SHALL succeed.

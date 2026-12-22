@@ -93,7 +93,7 @@ def _inspector_columns(insp: Any, name: str) -> list[ReflectedColumn]:
     return [
         column_from_sa_type(
             name=c["name"], sa_type=c["type"], comment=c.get("comment"), zoned_types=dialect.zoned_timestamp_db_types,
-            json_types=dialect.json_db_types, sa_dialect=insp.dialect,
+            json_types=dialect.json_db_types, sa_dialect=insp.dialect, nullable=dialect.inspector_nullable(c),
         )
         for c in insp.get_columns(name)
     ]

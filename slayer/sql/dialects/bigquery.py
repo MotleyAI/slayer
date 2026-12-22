@@ -656,7 +656,7 @@ class BigqueryDialect(DottedAliasManglingMixin, SqlDialect):
         if location.catalog and "." not in dataset:
             dataset = f"{location.catalog}.{dataset}"
         return (
-            exp.select(col("column_name"), col("data_type"))
+            exp.select(col("column_name"), col("data_type"), col("is_nullable"))
             .from_(relation("COLUMNS", db="INFORMATION_SCHEMA", catalog=exp.to_identifier(dataset, quoted=True)))
             .where(eq_literal(col("table_name"), table))
             .order_by(col("ordinal_position"))

@@ -149,6 +149,8 @@ def apply_variables_to_query(
     # ``name`` may already be a minted stage identity the user-name validator refuses.
     data = {f: getattr(query, f) for f in query.model_fields_set | {"version"} if f != "name"}
     rebuilt = SlayerQuery.model_validate(data | changed)
+    # It keeps the private state (row filters, deprecated inputs, …) the unchanged path's copy keeps.
+    object.__setattr__(rebuilt, "__pydantic_private__", dict(query.__pydantic_private__ or {}))
     rebuilt = rebuilt.model_copy(update={"name": query.name}) if "name" in query.model_fields_set else rebuilt
     return _with_date_variables(_carrying(rebuilt, effective), date_variables)
 
