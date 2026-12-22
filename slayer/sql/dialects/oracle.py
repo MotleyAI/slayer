@@ -585,6 +585,11 @@ class OracleDialect(SqlDialect):
     })
     extremum_propagates_null: ClassVar[bool] = True
     ds_type_aliases: frozenset[str] = frozenset({"oracle"})
+    tier1: ClassVar[bool] = True
+    offline_placeholders: ClassVar[Mapping[str, str]] = {
+        "host": "offline", "username": "offline", "service_name": "offline",
+        "password": "offline",  # NOSONAR(S2068) — offline placeholder, never sent
+    }
     identifier_folding: ClassVar[IdentifierFolding] = "upper"
     unquoted_name: ClassVar[re.Pattern[str] | None] = _PLAIN_IDENTIFIER
     # Before 23ai.

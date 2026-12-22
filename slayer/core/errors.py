@@ -708,16 +708,28 @@ class UnsupportedServerFunctionError(QueryTypeError):
     """A library function the connected database cannot yet run with its portable meaning."""
 
 
+def list_databases_text(names: Sequence[str]) -> str:
+    """``a database with list fields (A, B or C)``; without names, the phrase alone."""
+    phrase = "a database with list fields"
+    if not names:
+        return phrase
+    listed = names[0] if len(names) == 1 else f"{', '.join(names[:-1])} or {names[-1]}"
+    return f"{phrase} ({listed})"
+
+
 class ArrayAggUnsupportedError(UnsupportedServerFunctionError):
     """``ARRAY_AGG`` on a database whose lists cannot hold its value (a NULL element, a NULL list)."""
 
-    def __init__(self, *, database: str, argument: str | None = None, native_lists: bool = True) -> None:
-        self.database, self.native_lists = database, native_lists
+    def __init__(
+        self, *, database: str, argument: str | None = None, native_lists: bool = True,
+        list_databases: Sequence[str] = (),
+    ) -> None:
+        self.database, self.native_lists, self.list_databases = database, native_lists, tuple(list_databases)
         value = argument or "x"
         suggestion = (f"collect({value}) is the list aggregate that runs on {database}: its distinct non-NULL values, "
                       f"sorted.") if native_lists else (
-            f"{database} has no native lists, so collect({value}) does not run there either; run it on a database "
-            f"with list fields (Postgres, DuckDB, Trino, Presto or Snowflake).")
+            f"{database} has no native lists, so collect({value}) does not run there either; run it on "
+            f"{list_databases_text(self.list_databases)}.")
         super().__init__(
             summary=f"ARRAY_AGG is not supported on {database}: it cannot hold SQL's ARRAY_AGG value (NULL elements, "
                     f"NULL over no rows).",
@@ -726,7 +738,8 @@ class ArrayAggUnsupportedError(UnsupportedServerFunctionError):
 
     def with_argument(self, argument: str | None) -> "ArrayAggUnsupportedError":
         """This refusal offering ``collect`` over ``argument``."""
-        return ArrayAggUnsupportedError(database=self.database, argument=argument, native_lists=self.native_lists)
+        return ArrayAggUnsupportedError(database=self.database, argument=argument, native_lists=self.native_lists,
+                                        list_databases=self.list_databases)
 
 
 class ArrayAggOrderError(SlayerError):

@@ -33,6 +33,8 @@ from slayer.sql.reserved_keywords import install_reserved_keywords
 
 
 __all__ = [
+    "LIST_DATABASES",
+    "UNTYPED_LIST_TYPES",
     "SqlDialect",
     "SqliteDialect",
     "PostgresDialect",
@@ -57,6 +59,8 @@ __all__ = [
     "SQLGLOT_NAMES",
     "get_dialect",
     "dialect_for_ds_type",
+    "tier1_dialects",
+    "tier1_ds_types",
     "ossie_token",
     "build_sa_backend_registry",
     "dialect_for_sa_backend",
@@ -93,6 +97,14 @@ SQLGLOT_NAMES: tuple[str, ...] = tuple(_BY_SQLGLOT_NAME)
 # Reached by ds-type only: they share a sqlglot name with a dialect above.
 _DS_TYPE_ONLY_DIALECTS: tuple[SqlDialect, ...] = (MariadbDialect(), AthenaDialect(), MotherDuckDialect())
 
+#: The databases with native lists, as refusals name them.
+LIST_DATABASES: tuple[str, ...] = tuple(dict.fromkeys(
+    d.database_name for d in (*_ALL_DIALECTS, *_DS_TYPE_ONLY_DIALECTS) if d.native_lists))
+
+#: Every dialect's untyped list types, whose element type ingestion reads from the data.
+UNTYPED_LIST_TYPES: frozenset[str] = frozenset().union(
+    *(d.untyped_list_types for d in (*_ALL_DIALECTS, *_DS_TYPE_ONLY_DIALECTS)))
+
 _BY_DS_TYPE: dict[str, SqlDialect] = {
     alias: d for d in (*_ALL_DIALECTS, *_DS_TYPE_ONLY_DIALECTS) for alias in d.ds_type_aliases
 }
@@ -125,6 +137,16 @@ def get_dialect(sqlglot_name: str) -> SqlDialect:
 def dialect_for_ds_type(ds_type: str | None) -> SqlDialect:
     """Lenient lookup by datasource type; ``None``, empty and unknown types get Postgres."""
     return _BY_DS_TYPE.get(ds_type or "", _BY_SQLGLOT_NAME["postgres"])
+
+
+def tier1_dialects() -> tuple[SqlDialect, ...]:
+    """The dialect of each datasource type marked Tier-1, once each."""
+    return tuple(d for d in (*_ALL_DIALECTS, *_DS_TYPE_ONLY_DIALECTS) if d.tier1)
+
+
+def tier1_ds_types() -> tuple[str, ...]:
+    """Every name and alias of the Tier-1 datasource types, sorted."""
+    return tuple(sorted(alias for d in tier1_dialects() for alias in d.ds_type_aliases))
 
 
 def ossie_token(ds_type: str | None) -> str:

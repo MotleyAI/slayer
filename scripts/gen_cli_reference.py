@@ -19,7 +19,7 @@ from slayer.cli import _add_debug_flags, _build_parser
 _GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("Connect data", ("datasources", "ingest", "validate-datasets")),
     ("Model data", ("datasets", "semantic-models", "ontologies", "ontology-mappings")),
-    ("Query and explore", ("query", "inspect", "search", "recommend-population", "memory")),
+    ("Query and explore", ("query", "compile", "inspect", "search", "recommend-population", "memory")),
     ("Run a server", ("serve", "mcp", "pg-serve", "flight-serve")),
     ("Import and export", ("import-dbt", "import-cube", "import-osi", "export-osi", "ossie-roundtrip")),
     ("Maintain", ("storage", "usage-reporting", "otel")),

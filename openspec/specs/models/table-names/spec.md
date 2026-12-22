@@ -76,7 +76,7 @@ Every writer of a dataset's `source` (a save, the stored-format upgrade, ingesti
 Every schema spelling SLayer reads — the CLI `--schema`, the REST and MCP `schemas`, the persisted `datasource.schema_name` (connection setup included), and a dbt or import scope — SHALL read by SLayer's identifier rule: a single part names a schema of the connection's current catalog; two parts name a catalog and a schema, the catalog having to be one the connection reaches (on DuckDB, any attached catalog; elsewhere, the connection's current catalog, which on Presto is the catalog its datasource connects to). Unquoted spellings this rule cannot read as a reachable schema keep their old reading, deprecated (see `compatibility/legacy-call-forms`). The CLI `--schema` and the MCP `schemas` SHALL split their list only on commas outside quotes, a doubled quote inside quotes standing for one quote and an empty entry being ignored. Every schema spelling SLayer prints — the other-schemas hint, a skipped schema's reason entry, the available-schemas message of an empty ingest — SHALL be the spelling that reads back by this rule as the same schema.
 
 #### Scenario: A quoted dotted schema is one schema on every database
-- **WHEN** `--schema '"sales.v1"'` is passed on DuckDB, SQLite, Postgres, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto or Snowflake, and schema `sales.v1` holds a table `orders`
+- **WHEN** `--schema '"sales.v1"'` is passed on DuckDB, SQLite, Postgres, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto, Snowflake or Redshift, and schema `sales.v1` holds a table `orders`
 - **THEN** that schema's table `orders` is ingested
 
 #### Scenario: A catalog-qualified spelling on DuckDB
@@ -113,7 +113,7 @@ Every schema spelling SLayer reads — the CLI `--schema`, the REST and MCP `sch
 
 ### Requirement: A schema whose name holds a dot is ingested, listed and qualified on every database that allows one
 
-On DuckDB, SQLite, Postgres, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto, Snowflake and Oracle, a schema whose name holds a dot SHALL be ingested, listed and qualified as one schema: `all_schemas` includes it, a request names it, its tables' `sql_table`s name it as one quoted part, and re-ingesting changes nothing. A user schema whose name holds a dot SHALL NOT be taken for a system schema because of a part of its name (`"temp.x"`, `"information_schema.x"`).
+On DuckDB, SQLite, Postgres, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto, Snowflake, Oracle and Redshift, a schema whose name holds a dot SHALL be ingested, listed and qualified as one schema: `all_schemas` includes it, a request names it, its tables' `sql_table`s name it as one quoted part, and re-ingesting changes nothing. A user schema whose name holds a dot SHALL NOT be taken for a system schema because of a part of its name (`"temp.x"`, `"information_schema.x"`).
 
 #### Scenario: All schemas includes a dotted schema
 - **WHEN** a DuckDB database holds schemas `main` and `"sales.v1"`, each with a table, and the datasource is ingested with `all_schemas=True`
@@ -140,7 +140,7 @@ On DuckDB, SQLite, Postgres, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Pres
 - **THEN** that schema's tables are ingested
 
 #### Scenario: Every Tier-1 database that allows a dotted schema
-- **WHEN** schema `sales.v1` holding table `orders` exists on SQLite (an attached database), Postgres, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto, Snowflake or Oracle (a user named `"sales.v1"`), and the datasource is ingested with `all_schemas=True`, then again with the schema requested by its quoted spelling
+- **WHEN** schema `sales.v1` holding table `orders` exists on SQLite (an attached database), Postgres, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Presto, Snowflake, Oracle (a user named `"sales.v1"`) or Redshift, and the datasource is ingested with `all_schemas=True`, then again with the schema requested by its quoted spelling
 - **THEN** both ingests produce a model reading `orders` from that schema whose query returns its rows, and a following `validate_datasets` reports no drift for it
 
 ### Requirement: Live names compare by the database's own name equality
@@ -149,6 +149,7 @@ Two live names — a catalog, schema or table name read from a stored `sql_table
 
 - Postgres, Oracle and ClickHouse: exact
 - Snowflake: exact; with `QUOTED_IDENTIFIERS_IGNORE_CASE` on for the connection, every name compared by full case folding
+- Redshift: with `enable_case_sensitive_identifier` off for the connection (its default), every name compared ignoring the case of ASCII letters only; with it on, exact
 - SQLite and DuckDB: catalog, schema and table names compared ignoring the case of ASCII letters only
 - MySQL: with `lower_case_table_names` 0, exact; with 1 or 2, database and table names compared after Unicode lower-casing
 - Trino and Presto: catalog, schema and table names compared after Unicode lower-casing
@@ -206,6 +207,10 @@ Where the database's name equality cannot be read, names SHALL compare exactly. 
 #### Scenario: A case-differing stored table name on Presto
 - **WHEN** a Presto catalog holds table `shop.orders` and a model's `sql_table` is `Shop.Orders` with that table's columns
 - **THEN** `validate_datasets` reports no drift for it, and the table's existence check finds it
+
+#### Scenario: A quoted request in another case on Redshift
+- **WHEN** a Redshift database with `enable_case_sensitive_identifier` off holds schema `shop` (created as `"Shop"`) with a table `orders`, and the datasource is ingested with `schemas=['"SHOP"']`
+- **THEN** the table's dataset has `sql_table` `shop.orders` and `validate_datasets` reports no drift for it; with the setting on for the connection, the same request finds no schema
 
 ### Requirement: A structured source names its table by its parts
 A dataset `source` of the form `{kind: table, identifier: [...]}` SHALL name the table whose name parts, outermost first, are exactly the `identifier` parts: each part one name as stored, matched exactly whatever its case, a `.` or a quote within a part literal. It SHALL name the same table as the string source whose parts are those names, each quoted, and every reader of a dataset's table (query generation, ingestion, schema-drift validation, import typing) SHALL read it so. The dataset's `sql_table` SHALL be shown in the spelling "A stored table name reads with SLayer's identifier rule" reads as that table, quoting only the parts that rule would not read exactly. A `source` object whose `kind` is not `table` SHALL make the document invalid with a typed error naming the dataset and the kind and stating that SLayer supports `table`.

@@ -2118,9 +2118,11 @@ class LiveSnapshotCache:
         return snapshot
 
     @asynccontextmanager
-    async def acquire(self, datasource: DatasourceConfig) -> AsyncGenerator[DriftSnapshot, None]:
-        """The datasource's snapshot, held exclusively for the block."""
-        key = client_cache_key(datasource)
+    async def acquire(
+        self, datasource: DatasourceConfig, *, key: ClientCacheKey | None = None,
+    ) -> AsyncGenerator[DriftSnapshot, None]:
+        """The datasource's snapshot (under its engine's client ``key``, when given), held exclusively for the block."""
+        key = client_cache_key(datasource) if key is None else key
         snapshot = self._entry(key)
         while True:
             async with snapshot.lock:

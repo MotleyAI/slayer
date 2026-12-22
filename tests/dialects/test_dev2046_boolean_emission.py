@@ -26,7 +26,7 @@ FLOAT_TYPES = frozenset({exp.DataType.Type.FLOAT, exp.DataType.Type.DOUBLE})
 LOWERED = (exp.Sum, exp.Avg, exp.Min, exp.Max)
 BOOLEAN_SOURCES = ["orders.flag", "orders.big_order", "coalesce(orders.flag, false)", "orders.amount > 15"]
 #: The dialects whose integer AVG is not a full-precision fraction (T-SQL truncates, MySQL keeps 4 decimals).
-FRACTIONAL_AVG_INPUT = frozenset({"tsql", "mysql"})
+FRACTIONAL_AVG_INPUT = frozenset({"tsql", "mysql", "redshift"})
 
 
 def _bool_type(dialect: str):

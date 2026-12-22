@@ -212,12 +212,12 @@ The library SHALL provide `div(a, b)` — the quotient truncated toward zero, IN
 
 ### Requirement: Every dialect translates a library function or refuses it
 
-Each dialect SHALL run a portable library function — the string, math, `greatest` / `least`, `split_part`, `LIKE` / `ILIKE`, `json_value` and regex functions, their operator and alias spellings, and `TRY_CAST` with the text-to-number coercion that reads through it — only where SLayer holds a translation written for that dialect. On any other dialect the query SHALL fail at plan time, before SQL reaches the database, with a typed error naming the function and the database, on execution and dry run alike; SQL written for another database SHALL never be emitted. Tier-1 dialects translate the whole library (subject to version gates, and the refusal of `regexp_count`, which MySQL and MariaDB have no translation for and Oracle has none for over a pattern that can match the empty string). Athena translates what Presto does. Spark translates the whole library. Databricks translates what Spark does except `current_time`. Redshift translates `like`, `ilike`, `trim`, `ltrim`, `rtrim`, `replace`, `instr` / `strpos`, `greatest` and `least`, and refuses every other library function and `TRY_CAST`. `docs/database-support.md` SHALL list, per dialect, the functions it translates, and SHALL agree with the code.
+Each dialect SHALL run a portable library function — the string, math, `greatest` / `least`, `split_part`, `LIKE` / `ILIKE`, `json_value` and regex functions, their operator and alias spellings, and `TRY_CAST` with the text-to-number coercion that reads through it — only where SLayer holds a translation written for that dialect. On any other dialect the query SHALL fail at plan time, before SQL reaches the database, with a typed error naming the function and the database, on execution and dry run alike; SQL written for another database SHALL never be emitted. Tier-1 dialects translate the whole library (subject to version gates, the refusal of `regexp_count`, which MySQL and MariaDB have no translation for and Oracle has none for over a pattern that can match the empty string, and Redshift's refusal of the functions Redshift cannot compute with the library's meaning, which `docs/database-support.md` lists). Athena translates what Presto does. Spark translates the whole library. Databricks translates what Spark does except `current_time`. `docs/database-support.md` SHALL list, per dialect, the functions it translates, and SHALL agree with the code.
 
 #### Scenario: Refused on a Tier-2 database
 
-- **WHEN** a query on a Redshift datasource has the dimension `json_value(payload, '$.a')`
-- **THEN** it fails at plan time with a typed error naming `json_value` and Redshift, and no SQL is emitted
+- **WHEN** a query on an Oracle datasource has the dimension `json_value(payload, '$.a')`
+- **THEN** it fails at plan time with a typed error naming `json_value` and Oracle, and no SQL is emitted
 
 #### Scenario: Translated on a Tier-2 database
 
@@ -282,6 +282,11 @@ Each dialect SHALL run a portable library function — the string, math, `greate
 
 - **WHEN** a query on an Oracle datasource has the dimensions `regexp_extract(notes, 'paid(.*)late', 1)`, `json_value(payload, '$.a.b')`, `split_part(path, '/', 2)` and `TRY_CAST(code AS INT)`, on Oracle 18c, 21c and 23ai
 - **THEN** each yields the value it yields on Postgres
+
+#### Scenario: Redshift reads text as a number through TRY_CAST
+
+- **WHEN** a query on a Redshift datasource filters `amount_txt > 100` with `amount_txt` a TEXT column holding `'150'`, `'50'` and `'n/a'`
+- **THEN** the SQL is Redshift SQL and keeps only the `'150'` row
 
 ### Requirement: Division and rounding follow Ossie's numeric semantics
 

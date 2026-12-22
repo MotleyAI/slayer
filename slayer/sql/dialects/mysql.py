@@ -173,6 +173,7 @@ class MysqlDialect(SqlDialect):
     integer_avg: bool = True
     avg_input_type: str = "DOUBLE"
     ds_type_aliases: frozenset[str] = frozenset({"mysql"})
+    tier1: ClassVar[bool] = True
     transaction_mode: ClassVar[TransactionMode] = "driver_autocommit"
     sa_backend_names: frozenset[str] = frozenset({"mysql"})
     regex_flavour: ClassVar[Optional[RegexFlavour]] = ICU
@@ -624,6 +625,7 @@ class MariadbDialect(MysqlDialect):
     enforces_unique_keys: ClassVar[bool] = True
 
     ds_type_aliases: frozenset[str] = frozenset({"mariadb"})
+    tier1: ClassVar[bool] = True
     database_name: ClassVar[str] = "MariaDB"
     sa_backend_names: frozenset[str] = frozenset({"mariadb"})
     regex_flavour: ClassVar[Optional[RegexFlavour]] = PCRE

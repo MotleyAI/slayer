@@ -36,10 +36,9 @@ CONSTRUCTS: dict[str, str] = {
     "field": "shifts.starts_at",
     "conditional": "coalesce(shifts.ends_at, TIME '23:59:59')",
 }
-#: Tier-2 databases that render a ``TIME`` cast today, and those that refuse it.
-TIER2_CASTS = ("redshift",)
+#: Tier-2 databases, which refuse a ``TIME`` cast.
 TIER2_NO_CAST = ("databricks",)
-TIER2 = (*TIER2_CASTS, *TIER2_NO_CAST)
+TIER2 = TIER2_NO_CAST
 #: Every database that holds a time of day.
 HOLDERS = TIER1_DIALECTS
 NEW_YEAR = "2025-01-01 03:30:00"  # 22:30 the day before in New York
@@ -164,14 +163,6 @@ class TestMariadb:
 
 
 class TestTier2:
-    @pytest.mark.parametrize("ds_type", TIER2_CASTS)
-    @pytest.mark.parametrize("text", ["CAST('10:30:00' AS TIME)", "TIME '10:30:00'"])
-    async def test_the_literal_and_the_cast_keep_the_cast(self, ds_type: str, text: str) -> None:
-        sql = await emit(q(dimensions=[d(text)]), dialect=ds_type)
-        casts = _time_casts(sql, ds_type=ds_type)
-        assert casts, sql
-        assert all(isinstance(c.this, exp.Literal) and c.this.name == "10:30:00" for c in casts), sql
-
     @pytest.mark.parametrize("ds_type", TIER2_NO_CAST)
     @pytest.mark.parametrize("text", ["CAST('10:30:00' AS TIME)", "TIME '10:30:00'"])
     async def test_a_database_without_the_type_still_refuses(self, ds_type: str, text: str) -> None:

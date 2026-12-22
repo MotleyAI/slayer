@@ -118,7 +118,7 @@ _LOG_GOLDEN = {
     ('snowflake', 2): 'LOG(2, revenue)',
     ('bigquery', 10): 'LOG(10, revenue)',
     ('bigquery', 2): 'LOG(2, revenue)',
-    ('redshift', 10): 'LOG10(revenue)',
+    ('redshift', 10): 'LOG(10, revenue)',
     ('redshift', 2): 'LOG(2, revenue)',
     ('trino', 10): 'LOG10(revenue)',
     ('trino', 2): 'LOG2(revenue)',
