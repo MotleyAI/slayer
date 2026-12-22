@@ -128,12 +128,14 @@ async def test_the_access_view_hides_it(storage: YAMLStorage) -> None:
     assert _linked(await inspect(view, "memory:m2", "memory", compact=False, format="json"))[ARPU]["dangling"] is True
 
 
-@pytest.mark.parametrize("removal", ["edit", "delete"])
+@pytest.mark.parametrize("removal", ["edit", "remove_metrics", "delete"])
 async def test_removing_the_metric_strips_its_tag(storage: YAMLStorage, removal: str) -> None:
     text = "Orders vs [arpu](shop.arpu)."
     await save(storage, learning=text, linked_entities=["shop.orders", ARPU], id="m")
     if removal == "edit":
         await storage.save_semantic_model_text(data_source=DS, name="kpis", text=KPIS_WITHOUT_ARPU)
+    elif removal == "remove_metrics":
+        await storage.edit_semantic_model("kpis", data_source=DS, remove_metrics=["arpu"])
     else:
         assert await storage.delete_semantic_model("kpis", data_source=DS)
     memory = await storage.get_memory("m")

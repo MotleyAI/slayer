@@ -2161,10 +2161,7 @@ class StorageBackend(ABC):
         model-scoped metrics it drops leave every memory's tags."""
         before = await self._document_metric_names(data_source=data_source, name=name)
         datasets = await self._store_semantic_model_text(data_source=data_source, name=name, text=text)
-        after = {n.casefold() for n in await self._document_metric_names(data_source=data_source, name=name)}
-        for metric in before:
-            if metric.casefold() not in after:
-                await self.strip_dangling_entities_from_memories(canonical_id=entity_reference(data_source, metric))
+        await self._strip_dropped_metrics(data_source=data_source, name=name, before=before)
         report_save_warnings(warnings_out, await self.ontology_mismatches(data_source=data_source, datasets=datasets))
 
     async def _store_semantic_model_text(self, *, data_source: str, name: str, text: str) -> list[str]:
@@ -2541,7 +2538,8 @@ class StorageBackend(ABC):
                                   warnings_out: list[SlayerWarning] | None = None) -> None:
         """Edit document ``name`` in place: its description and AI context, upserted or removed model-scoped metrics and
         relationships, datasets moved into it (standalone ones; on the stored format, of any model), and its
-        ``layout`` (``flat`` or ``split``). Every model-scoped metric written is checked first."""
+        ``layout`` (``flat`` or ``split``). Every model-scoped metric written is checked first; the ones it drops leave
+        every memory's tags."""
         self._check_layout(layout)
         stored = self._supports_stored_format()
         text = await self._resolved_text(data_source=data_source, name=name)
@@ -2594,18 +2592,17 @@ class StorageBackend(ABC):
         if stored:
             await self._edit_stored_model(name, data_source=data_source, edited=edited, moved=moved, adding=adding,
                                           create=text is None, layout=layout, reader=reader)
-            report_save_warnings(warnings_out, [*spellings.report(), *await self.ontology_mismatches(
-                data_source=data_source, datasets=[d.name for d in members])])
-            return
+        else:
+            def patch(raw: str) -> str:
+                return edit_text(raw, lambda doc: edited(with_datasets(doc, moved, reader=reader)))
 
-        def patch(raw: str) -> str:
-            return edit_text(raw, lambda doc: edited(with_datasets(doc, moved, reader=reader)))
-
-        assert text is not None  # only the stored format's datasource model is edited before it has a text
-        await self._guard_document(change=f"Editing semantic model {name!r}", data_source=data_source, name=name,
-                                   text=patch(text))
-        await self._moving_standalone(data_source=data_source, datasets=moved, write=lambda: self._patch_semantic_model_text(
-            data_source=data_source, name=name, patch=patch))
+            assert text is not None  # only the stored format's datasource model is edited before it has a text
+            await self._guard_document(change=f"Editing semantic model {name!r}", data_source=data_source, name=name,
+                                       text=patch(text))
+            await self._moving_standalone(data_source=data_source, datasets=moved,
+                                          write=lambda: self._patch_semantic_model_text(
+                                              data_source=data_source, name=name, patch=patch))
+        await self._strip_dropped_metrics(data_source=data_source, name=name, before=[m.name for m in current.metrics])
         report_save_warnings(warnings_out, [*spellings.report(), *await self.ontology_mismatches(
             data_source=data_source, datasets=[d.name for d in members])])
 
@@ -2686,6 +2683,13 @@ class StorageBackend(ABC):
     async def _document_metric_names(self, *, data_source: str, name: str) -> list[str]:
         """The model-scoped metrics document ``name`` of ``data_source`` declares."""
         return [m.name for m in await self.list_model_scoped_metrics(data_source) if m.semantic_model == name]
+
+    async def _strip_dropped_metrics(self, *, data_source: str, name: str, before: list[str]) -> None:
+        """Strip from every memory's tags each metric of ``before`` that document ``name`` no longer declares."""
+        after = {n.casefold() for n in await self._document_metric_names(data_source=data_source, name=name)}
+        for metric in before:
+            if metric.casefold() not in after:
+                await self.strip_dangling_entities_from_memories(canonical_id=entity_reference(data_source, metric))
 
     async def store_upgraded_model(self, name: str, *, data_source: str, read: dict[str, Any],
                                    upgraded: dict[str, Any]) -> bool:

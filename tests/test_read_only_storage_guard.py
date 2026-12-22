@@ -143,7 +143,7 @@ NOT_PRIMITIVES = frozenset({
     "_save_dataset", "_save_in_turn", "_save_run", "_write_document_dataset", "_write_folder_dataset", "_edit_folder",
     "_adopt_into_folder", "_store_semantic_model_text", "_drop_document", "_drop_inbound_relationships",
     "_delete_document_dataset", "_move_into", "_create_from_content", "_create_from_datasets", "_edit_stored_model",
-    "_write_documents", "_store_document_upgrades",
+    "_write_documents", "_store_document_upgrades", "_strip_dropped_metrics",
     # deprecated twins of public writes
     "save_model", "delete_model", "update_column_sampled",
     # validation, load-time upgrades and in-memory bookkeeping
