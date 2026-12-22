@@ -627,7 +627,7 @@ def bq_stats(bq_dataset, tmp_path_factory):
     storage = YAMLStorage(base_dir=str(tmp_path_factory.mktemp("bq_stats")))
     run_sync(storage.save_datasource(ds))
     (model,) = run_sync(_ingest(ds, include_tables=["stats"]))
-    k_signed = DatasetField(name="k_signed", expression=_K_SQL, datatype=DataType.FLOAT)
+    k_signed = DatasetField(name="k_signed", sql=_K_SQL, datatype=DataType.FLOAT)
     aggregations = [Aggregation(name=name, expression=sql) for name, sql in _AUTHOR_FORMULAS.items()]
     run_sync(storage.save_dataset(model.model_copy(update={
         "fields": [*model.fields, k_signed], "aggregations": [*model.aggregations, *aggregations]})))

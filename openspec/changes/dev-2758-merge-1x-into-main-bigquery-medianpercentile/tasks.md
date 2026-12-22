@@ -18,11 +18,11 @@
 - [x] 3.4 `slayer/sql/template_type.py`: one dialect-independent type for ordered-set nodes (`PERCENTILE_CONT` FLOAT, `PERCENTILE_DISC` the ordered value's type), so BigQuery's annotator never sees the `WITHIN GROUP` form; any remaining annotator exception there becomes a typed error. Verify: 2.3 passes
 - [x] 3.5 `docs/database-support.md`: BigQuery section bullet "`median`, `percentile` and `percentile_disc` sort each group's values with `ARRAY_AGG`; one group's values must fit one worker — 50M rows in one group ran, 200M exceeded BigQuery's resources."; the "exact … on groups of any size" sentence points to it. Verify: rendered page reads correctly; doc example checks pass
 - [x] 3.6 Re-bless the goldens via `ALLOWED_DELTAS`: `tests/golden/dev1841_sql_baseline.json` `assoc/median_by_status::bigquery`, `tests/golden/dev1915_sql_baseline.json` `median::bigquery` and `percentile_p09::bigquery`; manifests empty again afterwards. Verify: golden tests pass with empty manifests
-- [ ] 3.7 Commit, then run `poetry run python -m scripts.forward_merge_specs --base origin/main --head HEAD`; add the reported 1.x requirement to `openspec/forward-merge-ledger.yaml` with the title and hash copied from the guard output and reason "main keeps its own wording: the requirement lives in `aggregations/distinct-and-percentiles` as `Percentiles are exact on BigQuery`, which adds `percentile_disc` and author-written `WITHIN GROUP` formulas, descending included."; commit and re-run. Verify: guard prints `ok`
+- [x] 3.7 Commit, then run `poetry run python -m scripts.forward_merge_specs --base origin/main --head HEAD`; add the reported 1.x requirement to `openspec/forward-merge-ledger.yaml` with the title and hash copied from the guard output and reason "main keeps its own wording: the requirement lives in `aggregations/distinct-and-percentiles` as `Percentiles are exact on BigQuery`, which adds `percentile_disc` and author-written `WITHIN GROUP` formulas, descending included."; commit and re-run. Verify: guard prints `ok`
 
 ## 4. Verify
 
-- [ ] 4.1 `poetry run la-arch-check`, likec4 validate, `trmv-typecheck`, `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` — all green
-- [ ] 4.2 Local test scope (`la-affected-tests --base origin/main` + goldens + `tests/dialects/test_ordered_set_split.py`, `tests/dialects/test_dev2458_emission.py`, `tests/dialects/test_bigquery.py`, typing tests) passes
-- [ ] 4.3 Live BigQuery suite (`tests/integration/test_integration_bigquery.py`, motley-test via ADC) passes, including the existing `dev2458` matrix
-- [ ] 4.4 `openspec validate dev-2758-merge-1x-into-main-bigquery-medianpercentile --strict` passes
+- [x] 4.1 `poetry run la-arch-check`, likec4 validate, `trmv-typecheck`, `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` — all green
+- [x] 4.2 Local test scope (`la-affected-tests --base origin/main` + goldens + `tests/dialects/test_ordered_set_split.py`, `tests/dialects/test_dev2458_emission.py`, `tests/dialects/test_bigquery.py`, typing tests) passes
+- [x] 4.3 Live BigQuery suite (`tests/integration/test_integration_bigquery.py`, motley-test via ADC) passes, including the existing `dev2458` matrix
+- [x] 4.4 `openspec validate dev-2758-merge-1x-into-main-bigquery-medianpercentile --strict` passes

@@ -412,13 +412,26 @@ def test_an_author_ordered_set_formula_is_typed_as_on_postgres(function: str, va
     assert template_result_type(template=template, bindings={"value": value}, dialect="bigquery") is on_postgres
 
 
-def test_an_annotator_crash_is_a_typed_error() -> None:
+@pytest.mark.parametrize("crash_type", [AttributeError, ValueError, IndexError])
+def test_an_annotator_crash_is_a_typed_error(crash_type: type[Exception]) -> None:
     def crash(*_args: object, **_kwargs: object) -> None:
-        raise AttributeError("'NoneType' object has no attribute 'type'")
+        raise crash_type("annotator crashed")
 
+    template = f"SUM({{value}}) + 0.125 + {len(crash_type.__name__)}"  # unique per case: the typing is cached
     with patch("slayer.sql.template_type.annotate_types", crash), pytest.raises(FieldExpressionError) as refused:
-        template_result_type(template="SUM({value}) + 0.125", bindings={"value": DataType.INTEGER}, dialect="bigquery")
+        template_result_type(template=template, bindings={"value": DataType.INTEGER}, dialect="bigquery")
     assert "datatype" in str(refused.value)
+
+
+def test_a_window_over_a_grouped_median_stays_valid() -> None:
+    select = sqlglot.parse_one(
+        "SELECT g, SUM(PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY x)) OVER () FROM t GROUP BY g", read="postgres")
+    assert isinstance(select, exp.Select)
+    lowered = BigqueryDialect().rewrite_statement(select)
+    assert lowered.find(exp.WithinGroup) is None, lowered.sql(dialect="bigquery")
+    window = lowered.find(exp.Window)
+    assert window is not None
+    assert window.this.find(exp.ArrayAgg) is not None, lowered.sql(dialect="bigquery")
 
 
 # Value oracle: the builder's node lowered by ``rewrite_statement``, transpiled to DuckDB, equals DuckDB's quantiles.

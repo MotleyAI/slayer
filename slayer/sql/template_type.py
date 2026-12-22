@@ -76,7 +76,7 @@ def _cached(
         retyped = _booleans_as_integers(typed)
         if retyped is not None:
             typed = _annotate(retyped, schema=schema, dialect=annotation_dialect, table=table)
-    except (AttributeError, TypeError, KeyError, SqlglotError) as exc:
+    except Exception as exc:  # NOSONAR(S5754) — any annotator failure is re-raised typed
         raise FieldExpressionError(
             owner=f"Aggregation formula {template!r}",
             reason=f"its result type cannot be derived on {dialect or 'the default dialect'} ({exc}).",
