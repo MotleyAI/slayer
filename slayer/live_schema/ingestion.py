@@ -1612,8 +1612,8 @@ def _merged_enforced_not_null(
     members = {n for k in unique_keys for n in k} - set(primary_key)
     out = list(persisted.enforced_not_null)
     for name in fresh.enforced_not_null:
-        column = live.get(name, name)
-        out.extend(c.name for c in merged_fields if c.is_physical_reader and c.physical_name == column
+        spelling = live.get(name, name)
+        out.extend(c.name for c in merged_fields if c.is_physical_reader and c.physical_name == spelling
                    and c.name in members and c.name not in out)
     return out
 

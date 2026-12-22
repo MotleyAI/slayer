@@ -3412,9 +3412,9 @@ class SqlDialect(BaseModel):
         """Hook: whether a column the Inspector types as ``sa_type`` reads its catalog type instead."""
         return is_untyped_sa_type(sa_type)
 
-    def inspector_nullable(self, column: Mapping[str, Any]) -> bool | None:
+    def inspector_nullable(self, reflected: Mapping[str, Any]) -> bool | None:
         """Hook: an Inspector column dict's nullability; ``None`` when it states none."""
-        nullable = column.get("nullable")
+        nullable = reflected.get("nullable")
         return nullable if isinstance(nullable, bool) else None
 
     def catalog_types_query(self, location: TableLocation) -> Optional[exp.Select]:  # NOSONAR(S1172) — hook signature

@@ -662,9 +662,9 @@ class ClickhouseDialect(SqlDialect):
             .where(all_of([eq_literal(col("table"), location.name), exp.EQ(this=col("database"), expression=database)]))
         )
 
-    def inspector_nullable(self, column: Mapping[str, Any]) -> bool | None:
+    def inspector_nullable(self, reflected: Mapping[str, Any]) -> bool | None:
         """A column is nullable exactly when its type wraps ``Nullable``, under ``LowCardinality`` included."""
-        return column.get("nullable") is True or clickhouse_wraps_nullable(column["type"])
+        return reflected.get("nullable") is True or clickhouse_wraps_nullable(reflected["type"])
 
     def catalog_types_query(self, location: TableLocation) -> Optional[exp.Select]:
         """``system.columns`` types (the driver cannot type ``JSON``)."""
