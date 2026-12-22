@@ -37,7 +37,7 @@ rows:
   metricflow_v2:
     verdict: 'yes'
     how: "`SUM(AGG(revenue)) OVER (PARTITION BY EXCLUDING city)`"
-    caveat: "Any coarser grain under a row filter (verified). `HAVING` filters before windows, as in SQL, so a parent total that ignores it needs an outer query (verified). **Pre-release bug (0.8.0):** under a `HAVING`, `PARTITION BY EXCLUDING` becomes a grand total (verified). A window over a constellation metric at the query's grain is refused (documented as not yet supported)."
+    caveat: "Any coarser grain under a row filter (verified). `HAVING` filters before windows, as in SQL, so a parent total that ignores it needs an outer query (verified). **Pre-release bug ([#2173](https://github.com/dbt-labs/metricflow/issues/2173)):** under a `HAVING`, `PARTITION BY EXCLUDING` becomes a grand total (verified). A window over a constellation metric at the query's grain is refused (documented as not yet supported)."
   comment: "Malloy's `all/exclude`, SLayer's `partition_by=` and MetricFlow v2's `PARTITION BY EXCLUDING` are ad hoc; Cube Core ad hoc needs SQL over the results."
 - id: Q2
   group: Query semantics
@@ -242,7 +242,7 @@ rows:
   metricflow_v2:
     verdict: partial
     text: "Fan-out is prevented by dedup and grouping sets; a childless parent's count is 0 (verified)."
-    caveat: "**Silent cases (verified):** by design, an aggregate calculation outside `AGG` reads as NULL, so `WHERE revenue > 100` keeps no rows ([#2168](https://github.com/dbt-labs/metricflow/issues/2168)). Pre-release bugs: `IGNORE NULLS` is dropped in a filled `PER` ([#2166](https://github.com/dbt-labs/metricflow/issues/2166)), and under a `HAVING` `PARTITION BY EXCLUDING` becomes a grand total (Q1). `AGG` over a derived table fails only in the warehouse ([#2170](https://github.com/dbt-labs/metricflow/issues/2170)). No warnings channel."
+    caveat: "**Silent cases (verified):** by design, an aggregate calculation outside `AGG` reads as NULL, so `WHERE revenue > 100` keeps no rows ([#2168](https://github.com/dbt-labs/metricflow/issues/2168)). Pre-release bugs: `IGNORE NULLS` is dropped in a filled `PER` ([#2166](https://github.com/dbt-labs/metricflow/issues/2166)), and under a `HAVING` `PARTITION BY EXCLUDING` becomes a grand total ([#2173](https://github.com/dbt-labs/metricflow/issues/2173)). `AGG` over a derived table fails only in the warehouse ([#2170](https://github.com/dbt-labs/metricflow/issues/2170)). No warnings channel."
   comment: "SLayer has the most explicit machinery (modes, typed errors, warnings) and no open silent case in its probes; Cube and both MetricFlows prevent fan-out by construction, and MetricFlow v2's pre-release bugs are silent ones."
 - id: Q10
   group: Query semantics

@@ -5443,7 +5443,7 @@ probes:
         SELECT region, city, SUM(AGG(revenue)) OVER (PARTITION BY EXCLUDING city) AS region_total
         FROM orders_flat GROUP BY ALL HAVING AGG(revenue) > 250
       expect:
-        known_bug: 'pre-release: under a HAVING, PARTITION BY EXCLUDING compiles to OVER (), a grand total'
+        known_bug: 'pre-release, https://github.com/dbt-labs/metricflow/issues/2173; under a HAVING, PARTITION BY EXCLUDING compiles to OVER (), a grand total'
         buggy_rows:
         - [North, Bergen, 1680]
         - [South, Rome, 1680]

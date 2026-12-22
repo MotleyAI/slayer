@@ -228,9 +228,10 @@ of a dataset keyed on the query grain (`Q8c`, `B1`, `B1-assoc`, `C20-spine-per-g
 
 **MetricFlow v2** (pre-release, 0.8.0)
 
-1. Under a `HAVING`, `PARTITION BY EXCLUDING` compiles to `OVER ()`, a grand total, where the query's other grouped
-   columns should partition the window. New in 0.8.0. Probe: `Q1-mf2-having-excluding`.
-2. [dbt-labs/metricflow#2166](https://github.com/dbt-labs/metricflow/issues/2166): `IGNORE NULLS` is dropped from a
+1. [dbt-labs/metricflow#2173](https://github.com/dbt-labs/metricflow/issues/2173): under a `HAVING`, `PARTITION BY EXCLUDING` compiles to `OVER ()`, a grand
+   total, where the query's other grouped columns should partition the window. New in 0.8.0. Probe:
+   `Q1-mf2-having-excluding`.
+2. [#2166](https://github.com/dbt-labs/metricflow/issues/2166): `IGNORE NULLS` is dropped from a
    window inside a filled `PER` (`Q11-mf2-last-ignore-nulls`). Fixed in sqlglot, not yet released into MetricFlow.
 3. [#2170](https://github.com/dbt-labs/metricflow/issues/2170): `AGG` over a derived table passes the compiler and
    fails in the warehouse (`Q9-mf2-agg-derived-table`). Nested windows, the other case, work since 0.8.0.

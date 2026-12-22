@@ -73,7 +73,7 @@
     "metricflow_v2": {
      "verdict": "yes",
      "how": "<code>SUM(AGG(revenue)) OVER (PARTITION BY EXCLUDING city)</code>",
-     "caveat": "Any coarser grain under a row filter (verified). <code>HAVING</code> filters before windows, as in SQL, so a parent total that ignores it needs an outer query (verified). <b>Pre-release bug (0.8.0):</b> under a <code>HAVING</code>, <code>PARTITION BY EXCLUDING</code> becomes a grand total (verified). A window over a constellation metric at the query's grain is refused (documented as not yet supported)."
+     "caveat": "Any coarser grain under a row filter (verified). <code>HAVING</code> filters before windows, as in SQL, so a parent total that ignores it needs an outer query (verified). <b>Pre-release bug (<a href=\"https://github.com/dbt-labs/metricflow/issues/2173\">#2173</a>):</b> under a <code>HAVING</code>, <code>PARTITION BY EXCLUDING</code> becomes a grand total (verified). A window over a constellation metric at the query's grain is refused (documented as not yet supported)."
     }
    },
    "leaders": [
@@ -1902,7 +1902,7 @@
     "metricflow_v2": {
      "verdict": "partial",
      "text": "Fan-out is prevented by dedup and grouping sets; a childless parent's count is 0 (verified).",
-     "caveat": "<b>Silent cases (verified):</b> by design, an aggregate calculation outside <code>AGG</code> reads as NULL, so <code>WHERE revenue &gt; 100</code> keeps no rows (<a href=\"https://github.com/dbt-labs/metricflow/issues/2168\">#2168</a>). Pre-release bugs: <code>IGNORE NULLS</code> is dropped in a filled <code>PER</code> (<a href=\"https://github.com/dbt-labs/metricflow/issues/2166\">#2166</a>), and under a <code>HAVING</code> <code>PARTITION BY EXCLUDING</code> becomes a grand total (Q1). <code>AGG</code> over a derived table fails only in the warehouse (<a href=\"https://github.com/dbt-labs/metricflow/issues/2170\">#2170</a>). No warnings channel."
+     "caveat": "<b>Silent cases (verified):</b> by design, an aggregate calculation outside <code>AGG</code> reads as NULL, so <code>WHERE revenue &gt; 100</code> keeps no rows (<a href=\"https://github.com/dbt-labs/metricflow/issues/2168\">#2168</a>). Pre-release bugs: <code>IGNORE NULLS</code> is dropped in a filled <code>PER</code> (<a href=\"https://github.com/dbt-labs/metricflow/issues/2166\">#2166</a>), and under a <code>HAVING</code> <code>PARTITION BY EXCLUDING</code> becomes a grand total (<a href=\"https://github.com/dbt-labs/metricflow/issues/2173\">#2173</a>). <code>AGG</code> over a derived table fails only in the warehouse (<a href=\"https://github.com/dbt-labs/metricflow/issues/2170\">#2170</a>). No warnings channel."
     }
    },
    "leaders": [
