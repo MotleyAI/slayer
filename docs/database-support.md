@@ -349,8 +349,8 @@ short form.
 - A dataset whose source is `SELECT * FROM GRAPH_EXPAND('<graph>')` can use BigQuery's graph measures. See
   [engine compliance](interfaces/engine-compliance.md).
 - BigQuery has no `EXPLAIN`. Use `dry_run` to see the SQL.
-- `median`, `percentile` and `percentile_disc` sort each group's values with `ARRAY_AGG`; one group's values must fit
-  one worker — 50M rows in one group ran, 200M exceeded BigQuery's resources.
+- `median`, `percentile` and `percentile_disc` sort each group's values with `ARRAY_AGG`. One group's values must fit
+  one worker: 50M rows in one group ran, 200M exceeded BigQuery's resources.
 
 ### Presto
 
