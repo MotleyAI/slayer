@@ -186,6 +186,9 @@ environment variable, so the password stays out of the chat.
 
 ## Run the server
 
+SLayer speaks MCP over stdio and over HTTP. Use stdio when your agent runs on the machine that holds your datasets.
+Use HTTP to run one server that several agents connect to.
+
 ### Register it with your agent
 
 With SLayer installed, register `slayer mcp`. Your agent starts it when it needs it.

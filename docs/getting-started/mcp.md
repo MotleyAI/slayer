@@ -7,8 +7,14 @@ what it gets back.
 
 ## 1. Connect your agent
 
-Install SLayer as in the [Quickstart](index.md#1-install-slayer). Then let your agent start SLayer on your machine,
-or point it at a shared server.
+Install SLayer as in the [Quickstart](index.md#1-install-slayer). SLayer speaks MCP in two ways:
+
+- **stdio**: your agent starts SLayer on your machine. We recommend it when you work alone, with datasets stored on
+  your disk.
+- **HTTP**: you run SLayer as a server, and agents connect to its address. We recommend it to share one SLayer
+  between several agents or people.
+
+### On your machine, over stdio
 
 **Claude Code** starts SLayer by itself:
 
@@ -30,7 +36,9 @@ prints.
 
 **Cursor** and other agents take the same JSON as Claude Desktop, in their MCP settings.
 
-**A shared server** lets several agents use one SLayer. Start it once, then point each agent at it:
+### On a shared server, over HTTP
+
+Start the server once, then point each agent at it:
 
 ```bash
 slayer serve --demo
