@@ -54,8 +54,8 @@ class Compare(BaseModel):
 
 
 def _is_set(v: Any) -> bool:
-    """Identity checks, so an expected ``0`` still counts."""
-    return v is not None and v is not False and v != []
+    """Identity checks, so an expected ``0`` still counts; an empty string is unset, as evaluation reads it."""
+    return v is not None and v is not False and v != [] and v != ""
 
 
 class MfExpect(BaseModel):

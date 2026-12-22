@@ -4250,6 +4250,18 @@ probes:
     metricflow_v2: {sql: SELECT AGG(revenue) AS "orders.revenue" FROM orders WHERE order_date >= CURRENT_DATE - INTERVAL 1000
         DAY}
 
+  - id: Q20-mf2-days-ago-boundary
+    row: Q20
+    title: "N days ago, N counted from CURRENT_DATE so the cutoff lands on an order's day (any clock)"
+    note: the contrast is the cutoff one day later, which drops order 14
+    truth_sql: select sum(amount) from orders where order_date >= date '2025-03-31'
+    contrast_sql: select sum(amount) from orders where order_date >= date '2025-04-01'
+    compare: {values: [revenue]}
+    metricflow_v2:
+      sql: |
+        SELECT AGG(revenue) AS revenue FROM orders
+        WHERE order_date >= CURRENT_DATE - INTERVAL (DATE_DIFF('day', DATE '2025-03-31', CURRENT_DATE)) DAY
+
   - id: Q20-cube-last-years
     row: Q20
     title: "dateRange 'last 2 years' by month means the two previous calendar years"
