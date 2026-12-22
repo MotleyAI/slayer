@@ -245,6 +245,16 @@ Add `"population": "customers"` to list every customer, with 0 for those who hav
 A join has a `type` (`inner`, `left`, `right`, `full` or `cross`), a `dataset` and an optional `alias`. All types but
 `cross` also take `on`, `using` or `natural: true`.
 
+A join can read a path from an alias instead of a dataset, with `unnest`:
+
+```json
+{"type": "cross", "unnest": "c.tags", "alias": "u", "column": "tag"}
+```
+
+- Over a list field, it gives one row per element, NULLs left out. The column is named by `column`, else the alias.
+- Over a relationship path, of one hop or more, it gives the rows of the dataset the path reaches.
+- Its `type` is `cross`, `inner` or `left`. `inner` and `left` take an `on`.
+
 ### Query extensions
 
 `extensions` adds metrics or relationships to a dataset for one query. The stored dataset does not change.
