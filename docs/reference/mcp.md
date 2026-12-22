@@ -272,7 +272,6 @@ HTTPS address on port 443. That address would be open to anyone, so use the Clau
 SLayer address. Run OpenAI's Secure MCP Tunnel next to the server, then add a custom MCP server in ChatGPT and pick
 the tunnel. See
 [OpenAI's guide](https://help.openai.com/en/articles/12584461-developer-mode-and-full-mcp-connectors-in-chatgpt).
-It works in ChatGPT on the web, on the Business, Enterprise and Edu plans.
 
 ### Let the agent only read
 
