@@ -5,7 +5,7 @@ Each server suite seeds a ``NonNullSeed`` table: ``id`` (primary key where the d
 NULL and ``phone`` nullable, both UNIQUE where the database holds unique constraints (``keys``). Where it holds none
 (ClickHouse, BigQuery, Trino, Presto) the check is narrowed: reflection reports ``email`` not nullable and ``phone``
 nullable, and ingestion records no ``enforced_not_null``; Presto's memory connector refuses NOT NULL, so there both are
-nullable.
+nullable. Spark enforces no NOT NULL and its ``DESCRIBE`` states none, so there every column's nullability is unknown.
 """
 
 from __future__ import annotations
@@ -32,6 +32,8 @@ class NonNullSeed(BaseModel):
     keys: bool = True
     #: The database holds ``email`` NOT NULL (Presto's memory connector refuses it: both columns nullable).
     not_null: bool = True
+    #: The catalog states nullability (Spark's does not: every column reads unknown).
+    stated: bool = True
 
 
 def non_null_ddl(table: str, *, text: str = "VARCHAR(64)", integer: str = "INTEGER", keys: bool = True) -> str:
@@ -46,7 +48,8 @@ async def check_reflected(ds: DatasourceConfig, *, seed: NonNullSeed) -> None:
         columns = await client.reflect_columns(TableLocation(name=seed.table,
                                                              schema_name=seed.schema_name or ds.schema_name))
     nullable = {c.name.lower(): c.nullable for c in columns}
-    assert (nullable.get("email"), nullable.get("phone")) == (not seed.not_null, True), nullable
+    expected = (not seed.not_null, True) if seed.stated else (None, None)
+    assert (nullable.get("email"), nullable.get("phone")) == expected, nullable
 
 
 async def ingested(ds: DatasourceConfig, *, storage_dir: str, seed: NonNullSeed) -> SlayerDataset:
