@@ -31,6 +31,8 @@ from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.engine.plan import plan_query
 from slayer.sql.generator import SQLGenerator
+from slayer.ir.planned import slots_in_phase
+from slayer.core.keys import Phase
 
 from tests._cross_dataset_chain import (
     _countries,
@@ -153,7 +155,7 @@ class TestEmptyBaseGrainPlanNode:
                 for a in planned.regroup_attach_plans
                 for sub in a.substitutions
             }
-            slots_by_id = {s.id: s for s in planned.row_slots + planned.aggregate_slots}
+            slots_by_id = {s.id: s for s in slots_in_phase(planned.slots, phase=Phase.ROW) + slots_in_phase(planned.slots, phase=Phase.AGGREGATE)}
             isolated = {
                 sid for sid in planned.projection
                 if slots_by_id.get(sid) is not None

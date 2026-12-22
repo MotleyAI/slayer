@@ -9,9 +9,9 @@ from typing import Any, AsyncIterator, List
 import pytest
 
 from slayer.core.enums import TimeGranularity
-from slayer.core.keys import TransformKey
+from slayer.core.keys import TransformKey, Phase
 from slayer.core.query import OrderItem, QueryDimension, QueryMetric, SlayerQuery, TimeDimension
-from slayer.ir.planned import PlannedQuery, ValueSlot, TrailingWindowProducerKernel
+from slayer.ir.planned import PlannedQuery, ValueSlot, TrailingWindowProducerKernel, slots_in_phase
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.engine.plan import plan_query
@@ -99,11 +99,7 @@ def _interleaved_query() -> SlayerQuery:
 
 def _all_slots(planned: PlannedQuery) -> List[ValueSlot]:
     """Every slot a projection id can point at (row + aggregate + combined-expression)."""
-    return (
-        list(planned.row_slots)
-        + list(planned.aggregate_slots)
-        + list(planned.combined_expression_slots)
-    )
+    return list(planned.slots)
 
 
 def _expected_projection_aliases(query: SlayerQuery) -> List[str]:
@@ -315,17 +311,18 @@ class TestProjectionInvariant:
             query=_cm_declared_first_query(), bundle=_chain_bundle(),
         )
         hidden = [
-            s for s in list(planned.row_slots) + list(planned.aggregate_slots)
+            s for s in slots_in_phase(planned.slots, phase=Phase.ROW) + slots_in_phase(planned.slots, phase=Phase.AGGREGATE)
             if s.hidden
         ]
         if not hidden:
             # Synthesise a hidden slot so the invariant is tested even when this shape has none.
-            slot = planned.aggregate_slots[0].model_copy(
+            slot = slots_in_phase(planned.slots, phase=Phase.AGGREGATE)[0].model_copy(
                 update={"id": "hidden_x", "hidden": True,
                         "public_name": None, "public_aliases": []},
             )
             fields = dict(planned.__dict__)
-            fields["aggregate_slots"] = list(planned.aggregate_slots) + [slot]
+            fields["slots"] = [*slots_in_phase(planned.slots, phase=Phase.ROW), *slots_in_phase(planned.slots, phase=Phase.AGGREGATE), slot,
+                               *slots_in_phase(planned.slots, phase=Phase.POST)]
             fields["projection"] = list(planned.projection) + ["hidden_x"]
         else:
             fields = dict(planned.__dict__)
@@ -376,23 +373,13 @@ class TestProjectionInvariant:
             query=_cm_declared_first_query(), bundle=_chain_bundle(),
         )
         slots = {
-            s.id: s for s in list(planned.row_slots) + list(planned.aggregate_slots)
+            s.id: s for s in slots_in_phase(planned.slots, phase=Phase.ROW) + slots_in_phase(planned.slots, phase=Phase.AGGREGATE)
         }
         victim = planned.projection[0]
         broken_slot = slots[victim].model_copy(
             update={"hidden": True, "public_name": None, "public_aliases": []},
         )
-        # Replace the slot ONLY in the collection that owns it, or the belt could fire for an unrelated reason.
-        update = {}
-        if any(s.id == victim for s in planned.row_slots):
-            update["row_slots"] = [
-                broken_slot if s.id == victim else s for s in planned.row_slots
-            ]
-        else:
-            update["aggregate_slots"] = [
-                broken_slot if s.id == victim else s
-                for s in planned.aggregate_slots
-            ]
+        update = {"slots": [broken_slot if s.id == victim else s for s in planned.slots]}
         corrupted = planned.model_copy(update=update)
         bundle = _chain_bundle()
         gen = SQLGenerator(dialect="postgres")

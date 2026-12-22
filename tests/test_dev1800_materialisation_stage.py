@@ -33,7 +33,7 @@ from slayer.core.keys import (
 )
 from slayer.engine.compile.projection import _iter_slot_deps
 from slayer.engine.plan import plan_query
-from slayer.ir.planned import PlannedQuery, RegroupAttachPlan, Stage, StageKind, ValueSlot
+from slayer.ir.planned import PlannedQuery, RegroupAttachPlan, Stage, StageKind, ValueSlot, slots_in_phase
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.sql.generator import generate_from_planned as render_planned
 
@@ -58,7 +58,7 @@ def _plan(*, source_dataset: str = "orders", **kw) -> PlannedQuery:
 
 
 def _all_slots(pq: PlannedQuery, *, recurse: bool = True) -> list[ValueSlot]:
-    slots = list(pq.row_slots) + list(pq.aggregate_slots) + list(pq.combined_expression_slots)
+    slots = list(pq.slots)
     if recurse:
         for ap in pq.regroup_attach_plans:
             slots += _all_slots(pq=ap.producer_plan, recurse=True)
@@ -221,7 +221,7 @@ class TestStageOrderingInvariants:
 class TestConcreteStages:
     def test_local_aggregate_is_base(self) -> None:
         pq = _plan(metrics=[QueryMetric(metric="sum(orders.amount)", alias="a")], time_dimensions=[])
-        [agg] = [s for s in pq.aggregate_slots if isinstance(s.key, AggregateKey)]
+        [agg] = [s for s in slots_in_phase(pq.slots, phase=Phase.AGGREGATE) if isinstance(s.key, AggregateKey)]
         assert agg.stage == Stage(kind=StageKind.BASE)
 
     def test_time_shift_inner_is_derived_level_one(self) -> None:
@@ -250,13 +250,13 @@ class TestConcreteStages:
         """No transform operand → the combined-SELECT expression is COMBINED,
         strictly later than the PRODUCER placeholder it reads (D1 F5)."""
         pq = _plan(metrics=[QueryMetric(metric=f"{CM} + sum(orders.amount)", alias="c")])
-        [comp] = [s for s in pq.aggregate_slots if isinstance(s.key, ArithmeticKey)]
+        [comp] = [s for s in slots_in_phase(pq.slots, phase=Phase.AGGREGATE) if isinstance(s.key, ArithmeticKey)]
         assert comp.stage == Stage(kind=StageKind.COMBINED)
 
     def test_computed_dimension_is_base(self) -> None:
         pq = _plan(dimensions=[{"field": "orders.amount * 2", "alias": "amt2"}],
                    metrics=[QueryMetric(metric="sum(orders.amount)", alias="a")], time_dimensions=[])
-        [dim] = [s for s in pq.row_slots if s.is_dimension and isinstance(s.key, ArithmeticKey)]
+        [dim] = [s for s in slots_in_phase(pq.slots, phase=Phase.ROW) if s.is_dimension and isinstance(s.key, ArithmeticKey)]
         assert dim.stage == Stage(kind=StageKind.BASE)
 
 
@@ -338,7 +338,7 @@ class TestNeedsColumn:
     def test_hidden_operand_of_failing_composite_is_projected(self) -> None:
         pq = _plan(metrics=[QueryMetric(metric=f"change({CM}) + sum(orders.amount)", alias="c")])
         hidden_local = [
-            s for s in pq.aggregate_slots
+            s for s in slots_in_phase(pq.slots, phase=Phase.AGGREGATE)
             if isinstance(s.key, AggregateKey) and s.hidden
         ]
         assert hidden_local, "the hidden local operand should exist"
@@ -353,7 +353,7 @@ class TestNeedsColumn:
 
     def test_projected_measure_needs_a_column(self) -> None:
         pq = _plan(metrics=[QueryMetric(metric="sum(orders.amount)", alias="a")], time_dimensions=[])
-        [agg] = [s for s in pq.aggregate_slots if isinstance(s.key, AggregateKey)]
+        [agg] = [s for s in slots_in_phase(pq.slots, phase=Phase.AGGREGATE) if isinstance(s.key, AggregateKey)]
         assert agg.needs_field is True
 
     def test_measure_mask_over_hidden_lag_marks_the_chain(self) -> None:
@@ -395,7 +395,7 @@ class TestValidatorRejects:
                                public_aliases=["c"], phase=Phase.AGGREGATE, stage=Stage(kind=StageKind.BASE))
         with pytest.raises((MaterialisationStageError, ValidationError)) as ei:
             PlannedQuery(source_relation="orders",
-                         aggregate_slots=[agg_slot, arith_slot], projection=["outer_composite"])
+                         slots=[agg_slot, arith_slot], projection=["outer_composite"])
         msg = str(ei.value)
         assert "MaterialisationStageError" in msg or isinstance(ei.value, MaterialisationStageError)
         # the typed error names the offending value (cross-model-aggregates spec)
@@ -414,7 +414,7 @@ class TestValidatorRejects:
                                stage=Stage(kind=StageKind.DERIVED, level=1))
         with pytest.raises((MaterialisationStageError, ValidationError)):
             PlannedQuery(source_relation="orders",
-                         aggregate_slots=[inner_slot, outer_slot], projection=["t_outer"])
+                         slots=[inner_slot, outer_slot], projection=["t_outer"])
 
     def test_unmaterialised_transform_read_is_rejected(self) -> None:
         """A value reading a transform no slot materialises is malformed —
@@ -426,7 +426,7 @@ class TestValidatorRejects:
                                stage=Stage(kind=StageKind.DERIVED, level=2))
         with pytest.raises((MaterialisationStageError, ValidationError)) as ei:
             PlannedQuery(source_relation="orders",
-                         aggregate_slots=[outer_slot], projection=["t_outer"])
+                         slots=[outer_slot], projection=["t_outer"])
         assert "t_outer" in str(ei.value)
 
     def test_unstaged_slot_is_rejected(self) -> None:
@@ -434,15 +434,14 @@ class TestValidatorRejects:
                              public_name="amount_sum", public_aliases=["amount_sum"],
                              phase=Phase.AGGREGATE, stage=None)
         with pytest.raises((MaterialisationStageError, ValidationError)):
-            PlannedQuery(source_relation="orders", aggregate_slots=[agg_slot], projection=["a"])
+            PlannedQuery(source_relation="orders", slots=[agg_slot], projection=["a"])
 
     def test_unstaged_nested_producer_is_rejected(self) -> None:
         unstaged = ValueSlot(type=DataType.INTEGER, id="p1", key=_agg_key("spend"), declared_name="spend_sum",
                              public_name="spend_sum", public_aliases=["spend_sum"],
                              phase=Phase.AGGREGATE, stage=None)
         producer = PlannedQuery.model_construct(
-            source_relation="customers", row_slots=[], aggregate_slots=[unstaged],
-            combined_expression_slots=[], regroup_attach_plans=[], transform_layers=[],
+            source_relation="customers", slots=[unstaged], regroup_attach_plans=[], transform_layers=[],
             masks=[], projection=["p1"], order=[],
         )
         host_agg = ValueSlot(type=DataType.INTEGER, id="a", key=_agg_key(), declared_name="amount_sum",
@@ -453,7 +452,7 @@ class TestValidatorRejects:
         attach = RegroupAttachPlan.model_construct(producer_plan=producer, alias_hint="p")
         with pytest.raises((MaterialisationStageError, ValidationError)):
             PlannedQuery(
-                source_relation="orders", aggregate_slots=[host_agg],
+                source_relation="orders", slots=[host_agg],
                 regroup_attach_plans=[attach],
                 projection=["a"],
             )
@@ -462,9 +461,9 @@ class TestValidatorRejects:
 class TestGeneratorBelt:
     def test_belt_refuses_a_plan_unstaged_via_model_copy_bypass(self) -> None:
         pq = _plan(metrics=[QueryMetric(metric="sum(orders.amount)", alias="a")], time_dimensions=[])
-        target = pq.aggregate_slots[0]
+        target = slots_in_phase(pq.slots, phase=Phase.AGGREGATE)[0]
         bad = pq.model_copy(update={
-            "aggregate_slots": [target.model_copy(update={"stage": None})]
+            "slots": [target.model_copy(update={"stage": None}) if s is target else s for s in pq.slots]
         })
         bundle = _bundle()
         with pytest.raises(MaterialisationStageError):
@@ -495,7 +494,7 @@ class TestTraversalContract:
 
     def test_time_trunc_is_the_slot_not_its_column(self) -> None:
         pq = _plan(metrics=[QueryMetric(metric="sum(orders.amount)", alias="a")])
-        tt_slots = [s for s in pq.row_slots if type(s.key).__name__ == "TimeTruncKey"]
+        tt_slots = [s for s in slots_in_phase(pq.slots, phase=Phase.ROW) if type(s.key).__name__ == "TimeTruncKey"]
         assert tt_slots
         for s in tt_slots:
             assert list(_iter_slot_deps(s.key)) == [s.key]

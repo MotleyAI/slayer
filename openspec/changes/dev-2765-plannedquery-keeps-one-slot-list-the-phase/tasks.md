@@ -1,26 +1,26 @@
 ## 1. Tests (written first; they fail until section 2 is done)
 
-- [ ] 1.1 `tests/test_planned.py`: `PlannedQuery` has a `slots` field and no `row_slots` / `aggregate_slots` /
+- [x] 1.1 `tests/test_planned.py`: `PlannedQuery` has a `slots` field and no `row_slots` / `aggregate_slots` /
   `combined_expression_slots` field; constructing it with any of the three old names raises a pydantic
   `ValidationError`. Verify: the test fails on the current model.
-- [ ] 1.2 `tests/test_planned.py`: `slots_in_phase` returns one phase's slots in stored order, for each of ROW,
+- [x] 1.2 `tests/test_planned.py`: `slots_in_phase` returns one phase's slots in stored order, for each of ROW,
   AGGREGATE and POST, from a list that interleaves the phases. Verify: fails on import until 2.1.
-- [ ] 1.3 `tests/test_planned.py`: `slots_in_phase` selects by `ValueSlot.phase` for a slot whose `key.phase`
+- [x] 1.3 `tests/test_planned.py`: `slots_in_phase` selects by `ValueSlot.phase` for a slot whose `key.phase`
   differs (an `ArithmeticKey` over `AttachedKey`s filed with `phase=Phase.AGGREGATE`). Verify: fails on import
   until 2.1.
-- [ ] 1.4 A planner test (beside the existing plan-shape tests, e.g. `tests/test_stage_planner.py`): a compiled plan
+- [x] 1.4 A planner test (beside the existing plan-shape tests, e.g. `tests/test_stage_planner.py`): a compiled plan
   holding row, aggregate and post slots — including a hidden order wrap and a filter mask, both interned after the
   declared metrics — stores `slots` grouped ROW, AGGREGATE, POST, in intern order within each phase. Verify: fails
   until 2.3.
-- [ ] 1.5 A `sole_aggregate_slot` test (beside the `staged_plan` tests): it returns the one AGGREGATE-phase slot,
+- [x] 1.5 A `sole_aggregate_slot` test (beside the `staged_plan` tests): it returns the one AGGREGATE-phase slot,
   and raises `RuntimeError` for a plan with none and for a plan with two. Verify: fails on import until 2.2.
-- [ ] 1.6 An association-emission test: a compiled association producer plan given a second aggregate-phase slot
+- [x] 1.6 An association-emission test: a compiled association producer plan given a second aggregate-phase slot
   (`model_copy`) is refused with `RuntimeError` when rendered. Verify: fails until 2.5.
-- [ ] 1.7 Rewrite the 39 test files that name the three lists by the reader mapping in design.md — constructions
+- [x] 1.7 Rewrite the 39 test files that name the three lists by the reader mapping in design.md — constructions
   become `slots=[...]` in row, aggregate, post order; reads become `.slots` or `slots_in_phase(...)`;
   `model_copy(update=...)` mutations update `slots`. Mechanical only: no assertion changes meaning. Verify: no test
   file names the three lists as `PlannedQuery` fields.
-- [ ] 1.8 `tests/test_dev1777_emit_step_cte.py`: `_post_slot` builds `phase=Phase.POST` (design.md decision 5); the
+- [x] 1.8 `tests/test_dev1777_emit_step_cte.py`: `_post_slot` builds `phase=Phase.POST` (design.md decision 5); the
   assertion `["arith", "scalar"]` is unchanged. Verify: the test passes once section 2 is done.
 
 ## 2. Implementation

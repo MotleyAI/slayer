@@ -8,10 +8,13 @@ queries/cross-model-aggregates — "Producer filter routing".
 
 from __future__ import annotations
 
-from slayer.core.keys import FieldKey
+import pytest
+
+from slayer.core.keys import FieldKey, Phase
 from slayer.engine.plan import plan_query
-from slayer.ir.planned import AnswerSlot, AssociationProducerKernel, RegroupAttachPlan
+from slayer.ir.planned import AnswerSlot, AssociationProducerKernel, RegroupAttachPlan, slots_in_phase
 from slayer.ir.source_bundle import ResolvedSourceBundle
+from slayer.sql.generator import SQLGenerator
 
 from slayer.core.query import QueryMetric
 
@@ -43,7 +46,7 @@ def _akernel(att) -> AssociationProducerKernel:
 def _rerooted_paths(att: RegroupAttachPlan, leaf: str):
     """Producer-side (home-rooted) grain key paths for ``leaf`` — the producer
     slot each join_pair points at, where the reroot shows."""
-    slots = {s.id: s for s in att.producer_plan.row_slots}
+    slots = {s.id: s for s in slots_in_phase(att.producer_plan.slots, phase=Phase.ROW)}
     return [getattr(slots[sid].key, "path", None)
             for _, sid in att.join_pairs
             if sid in slots and getattr(slots[sid].key, "leaf", None) == leaf]
@@ -120,3 +123,20 @@ class TestNestedAttachedParameterProducer:
         nested_roots = [n.producer_root
                         for n in att.producer_plan.regroup_attach_plans]
         assert "orders" in nested_roots
+
+
+class TestEmissionRefusesASecondAggregate:
+    def test_a_producer_with_two_aggregate_phase_slots_is_refused(self):
+        b = bundle()
+        outer = plan_query(query=assoc_q(dimensions=["orders.status"], metrics=[CM]), bundle=b)
+        att = _assoc(outer)
+        [agg] = slots_in_phase(att.producer_plan.slots, phase=Phase.AGGREGATE)
+        extra = agg.model_copy(update={
+            "id": "extra", "hidden": True, "public_name": None, "public_aliases": [], "explicit_aliases": []})
+        producer = att.producer_plan.model_copy(update={"slots": [*att.producer_plan.slots, extra]})
+        corrupted = outer.model_copy(update={"regroup_attach_plans": [
+            att.model_copy(update={"producer_plan": producer}) if a is att else a
+            for a in outer.regroup_attach_plans
+        ]})
+        with pytest.raises(RuntimeError, match="aggregate-phase slot"):
+            SQLGenerator(dialect=b.dialect).generate_from_planned(planned_query=corrupted, bundle=b)
