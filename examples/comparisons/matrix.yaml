@@ -4,9 +4,9 @@
 tools:
 - {key: slayer, label: SLayer, version: 2.4.0, prerelease: false}
 - {key: malloy, label: Malloy, version: 0.0.443, prerelease: false}
-- {key: cube, label: Cube Core, version: 1.8.44, prerelease: false}
+- {key: cube, label: Cube Core, version: 1.8.46, prerelease: false}
 - {key: metricflow, label: MetricFlow v1, version: 0.214.0, prerelease: false}
-- {key: metricflow_v2, label: MetricFlow v2, version: 0.7.0, prerelease: true}
+- {key: metricflow_v2, label: MetricFlow v2, version: 0.8.0, prerelease: true}
 groups:
 - name: Query semantics
   note: "grains, transforms, joins, filters and composition"
@@ -37,7 +37,7 @@ rows:
   metricflow_v2:
     verdict: 'yes'
     how: "`SUM(AGG(revenue)) OVER (PARTITION BY EXCLUDING city)`"
-    caveat: "Any coarser grain, a row filter and `HAVING` respected (verified). A window over a constellation metric at the query's grain is refused (documented as not yet supported)."
+    caveat: "Any coarser grain under a row filter (verified). `HAVING` filters before windows, as in SQL, so a parent total that ignores it needs an outer query (verified). **Pre-release bug (0.8.0):** under a `HAVING`, `PARTITION BY EXCLUDING` becomes a grand total (verified). A window over a constellation metric at the query's grain is refused (documented as not yet supported)."
   comment: "Malloy's `all/exclude`, SLayer's `partition_by=` and MetricFlow v2's `PARTITION BY EXCLUDING` are ad hoc; Cube Core ad hoc needs SQL over the results."
 - id: Q2
   group: Query semantics
@@ -140,7 +140,7 @@ rows:
   metricflow_v2:
     verdict: partial
     text: "A band over per-customer `AGG` in a subquery, grouped and filtered in SQL outside; `HAVING`, `QUALIFY` and ordering on computed values (verified)."
-    caveat: "**Pre-release bug ([#2168](https://github.com/dbt-labs/metricflow/issues/2168)):** an aggregate calculation read as a row attribute is NULL, so every customer falls in one band, without an error."
+    caveat: "**By design ([#2168](https://github.com/dbt-labs/metricflow/issues/2168)):** an aggregate calculation read as a row attribute is NULL, so every customer falls in one band, without an error."
   comment: One inline dimension vs a derived source or nested SQL.
 - id: Q6
   group: Query semantics
@@ -190,8 +190,8 @@ rows:
     text: Each composition layer is a model-declared metric.
   metricflow_v2:
     verdict: 'yes'
-    text: "Windows over `AGG`, a `PER` per extra level, a filled `PER` for calendar shifts: all in one statement (verified)."
-    caveat: "Verbose. A window directly over a window must go through a `PER`; the nested form reaches the warehouse unrejected."
+    text: "Windows over `AGG`, windows over windows, a `PER` per extra level, a filled `PER` for calendar shifts: all in one statement (verified)."
+    caveat: "Verbose."
   comment: The biggest design difference. Stages and named measures are easier to inspect individually.
 - id: Q8
   group: Query semantics
@@ -242,7 +242,7 @@ rows:
   metricflow_v2:
     verdict: partial
     text: "Fan-out is prevented by dedup and grouping sets; a childless parent's count is 0 (verified)."
-    caveat: "**Pre-release bugs (verified):** an aggregate calculation outside `AGG` reads as NULL, so `WHERE revenue > 100` keeps no rows ([#2168](https://github.com/dbt-labs/metricflow/issues/2168)); `HAVING` under `GROUP BY ALL` regroups by a raw column ([#2165](https://github.com/dbt-labs/metricflow/issues/2165)); `IGNORE NULLS` is dropped in a filled `PER` ([#2166](https://github.com/dbt-labs/metricflow/issues/2166)); some invalid queries fail only in the warehouse ([#2170](https://github.com/dbt-labs/metricflow/issues/2170)). No warnings channel."
+    caveat: "**Silent cases (verified):** by design, an aggregate calculation outside `AGG` reads as NULL, so `WHERE revenue > 100` keeps no rows ([#2168](https://github.com/dbt-labs/metricflow/issues/2168)). Pre-release bugs: `IGNORE NULLS` is dropped in a filled `PER` ([#2166](https://github.com/dbt-labs/metricflow/issues/2166)), and under a `HAVING` `PARTITION BY EXCLUDING` becomes a grand total (Q1). `AGG` over a derived table fails only in the warehouse ([#2170](https://github.com/dbt-labs/metricflow/issues/2170)). No warnings channel."
   comment: "SLayer has the most explicit machinery (modes, typed errors, warnings) and no open silent case in its probes; Cube and both MetricFlows prevent fan-out by construction, and MetricFlow v2's pre-release bugs are silent ones."
 - id: Q10
   group: Query semantics
@@ -294,7 +294,7 @@ rows:
   metricflow_v2:
     verdict: 'yes'
     how: "`SUM(AGG(revenue)) OVER (... RANGE BETWEEN INTERVAL 89 DAY PRECEDING AND CURRENT ROW) PER (order_day.day WITH FILL)`"
-    caveat: "Time-based for every aggregation, count distinct included; a filter on the grouped month doesn't clip the lookback (verified). Verbose; a range in `HAVING` regroups the rows ([#2165](https://github.com/dbt-labs/metricflow/issues/2165), pre-release)."
+    caveat: "Time-based for every aggregation, count distinct included; a filter on the grouped month, in `WHERE` or `HAVING`, doesn't clip the lookback (verified). Verbose."
   comment: "SLayer and MetricFlow v2 have time-based windows ad hoc; the others count rows."
 - id: Q12
   group: Query semantics
@@ -853,7 +853,7 @@ rows:
   metricflow_v2:
     verdict: partial
     how: "`FROM orders_in_region(region => 1)` (dataset `parameters`)"
-    caveat: "Parameters work (verified); a misspelled argument name is ignored, the parameter NULL ([#2169](https://github.com/dbt-labs/metricflow/issues/2169), pre-release). Permissions with `where` apply only under dbt platform groups (verified unenforced locally)."
+    caveat: "Parameters work, and a misspelled argument for a parameter without a default is refused (verified). Permissions with `where` apply only under dbt platform groups (verified unenforced locally)."
   comment: Matters most for agent and embedded deployments.
 - id: C4
   group: Beyond query semantics
@@ -941,8 +941,8 @@ rows:
     how: "`dbt parse`, `mf validate-configs` (checks the warehouse too) and `--explain`."
   metricflow_v2:
     verdict: partial
-    text: "Compile errors name unknown fields and misused `AGG` (verified); model errors surface when the server loads the bundle."
-    caveat: "**Pre-release bug ([#2168](https://github.com/dbt-labs/metricflow/issues/2168)):** an aggregate calculation read without `AGG` returns NULL rows, no error (verified)."
+    text: "Compile errors name unknown fields, misused `AGG` and missing table arguments (verified); model errors surface when the server loads the bundle."
+    caveat: "**By design ([#2168](https://github.com/dbt-labs/metricflow/issues/2168)):** an aggregate calculation read without `AGG` returns NULL rows, no error (verified)."
   comment: SLayer has no editor tooling.
 - id: C8
   group: Beyond query semantics

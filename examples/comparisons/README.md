@@ -10,9 +10,9 @@ the same data. Some probes expect a specific error or warning instead of a resul
 |---|---|---|
 | SLayer | this repository at HEAD (2.4.0), Python `duckdb` 1.5.2 | `slayer/run_slayer.py` |
 | Malloy | `@malloydata/malloy` and `@malloydata/db-duckdb` 0.0.443 (bundled DuckDB 1.5.5) | `malloy/run_malloy.mjs` |
-| Cube Core | `@cubejs-backend/server` and `@cubejs-backend/duckdb-driver` 1.8.44 (bundled DuckDB 1.5.6) | `cube/run_cube.py` |
+| Cube Core | `@cubejs-backend/server` and `@cubejs-backend/duckdb-driver` 1.8.46 (bundled DuckDB 1.5.6) | `cube/run_cube.py` |
 | MetricFlow v1 | `metricflow` 0.214.0, `dbt-metricflow` 0.16.0, `dbt-core` 1.12.8, `dbt-duckdb` 1.12.0 (DuckDB 2.0.1) | `metricflow/run_metricflow.py` |
-| MetricFlow v2 (pre-release) | `metricflow-sql` (with its `server` extra) and `dbt-metricflow-sql` (with `metricflow-sql-sidecar`) 0.7.0, `dbt-core` 1.12.8, `dbt-duckdb` 1.12.0 (DuckDB 2.0.1); Python 3.12 or later | `metricflow_v2/run_metricflow_v2.py` |
+| MetricFlow v2 (pre-release) | `metricflow-sql` (with its `server` extra) and `dbt-metricflow-sql` (with `metricflow-sql-sidecar`) 0.8.0, sqlglot 30.41.0, `dbt-core` 1.12.8, `dbt-duckdb` 1.12.0 (DuckDB 2.0.1); Python 3.12 or later | `metricflow_v2/run_metricflow_v2.py` |
 
 The Node versions are pinned exactly in each `package.json` and `package-lock.json`; the MetricFlow versions in
 `metricflow/requirements.txt` and `metricflow_v2/requirements.txt`, each installed into its own venv because of
@@ -148,7 +148,7 @@ compares them directly.
 - Model-declared features are tagged `model_declared: true` and reported separately. These are multi-stage measures
   (`grain`, `time_shift`, `rank`), `rolling_window` and `sub_query` dimensions.
 - The comparison grades Cube on the default Tesseract planner. The legacy planner is deprecated and due for removal;
-  it still runs on 1.8.44, and its differences are recorded.
+  it still runs on 1.8.46, and its differences are recorded.
 - Probes whose result depends on the planner are tagged `planners: [...]` or carry `planner_expect`. The two
   planners choose different root cubes for the same query: Tesseract usually roots at the dimension's cube, legacy
   at the measure's cube. In the SQL API, the first cube in `FROM` is the root on both planners.
@@ -204,7 +204,7 @@ of a dataset keyed on the query grain (`Q8c`, `B1`, `B1-assoc`, `C20-spine-per-g
 2. [cube-js/cube#12024](https://github.com/cube-js/cube/issues/12024): `number_agg` without `multi_stage: true`
    fails schema validation, although the measures reference lists it as a plain type and Tesseract treats it as a
    built-in aggregation. Related: [#10799](https://github.com/cube-js/cube/issues/10799) (still reproduces on
-   1.8.44), [#10798](https://github.com/cube-js/cube/issues/10798). Probe: `Q3-cube-number-agg-plain`.
+   1.8.46), [#10798](https://github.com/cube-js/cube/issues/10798). Probe: `Q3-cube-number-agg-plain`.
 3. [cube-js/cube#12025](https://github.com/cube-js/cube/issues/12025) (closed as not planned: the legacy planner is
    deprecated and due for removal in the next minor release): the legacy planner silently ignores a multi-stage
    `grain` (`Q1-cube-keep-only`, `Q2-cube-share-of-region`, `Q3-cube-grain-include`), and drops months with no
@@ -226,17 +226,22 @@ of a dataset keyed on the query grain (`Q8c`, `B1`, `B1-assoc`, `C20-spine-per-g
 3. By design: a count metric is NULL, not 0, for a parent with no children, so a metric filter `= 0` matches nothing
    (`Q10-mf-antijoin-eq0`), and for a `metric_time` bucket with no rows (`Q26-per-month`).
 
-**MetricFlow v2** (pre-release, 0.7.0)
+**MetricFlow v2** (pre-release, 0.8.0)
 
-1. [dbt-labs/metricflow#2165](https://github.com/dbt-labs/metricflow/issues/2165): `HAVING` under `GROUP BY ALL` becomes an outer `WHERE` that adds its raw column to the grouping, so groups split.
-   Probe: `Q11-mf2-range-having`.
-2. [#2166](https://github.com/dbt-labs/metricflow/issues/2166): `IGNORE NULLS` is dropped from a window inside a filled `PER` (`Q11-mf2-last-ignore-nulls`);
-   [#2167](https://github.com/dbt-labs/metricflow/issues/2167): with `ORDER BY ... WITH FILL` the compiled SQL is invalid (`Q11-mf2-last-ignore-nulls-order-fill`).
-3. [#2168](https://github.com/dbt-labs/metricflow/issues/2168): an aggregate calculation read without `AGG` compiles to NULL instead of an error, so `WHERE revenue > 100` keeps no
+1. Under a `HAVING`, `PARTITION BY EXCLUDING` compiles to `OVER ()`, a grand total, where the query's other grouped
+   columns should partition the window. New in 0.8.0. Probe: `Q1-mf2-having-excluding`.
+2. [dbt-labs/metricflow#2166](https://github.com/dbt-labs/metricflow/issues/2166): `IGNORE NULLS` is dropped from a
+   window inside a filled `PER` (`Q11-mf2-last-ignore-nulls`). Fixed in sqlglot, not yet released into MetricFlow.
+3. [#2170](https://github.com/dbt-labs/metricflow/issues/2170): `AGG` over a derived table passes the compiler and
+   fails in the warehouse (`Q9-mf2-agg-derived-table`). Nested windows, the other case, work since 0.8.0.
+4. By design, upstream's ruling on [#2168](https://github.com/dbt-labs/metricflow/issues/2168): an aggregate
+   calculation read without `AGG` is NULL, not an error, so BI tools can select it, and `WHERE revenue > 100` keeps no
    rows. Probes: `Q9-mf-raw-where-alias`, `C7-mf2-aggregate-without-agg`.
-4. [#2169](https://github.com/dbt-labs/metricflow/issues/2169): an argument name a dataset doesn't declare is ignored, leaving the parameter NULL. Probe: `C3-mf2-parameter-typo`.
-5. [#2170](https://github.com/dbt-labs/metricflow/issues/2170): some invalid queries pass the compiler and fail in the warehouse: `AGG` over a derived table, nested windows.
-   Probes: `Q9-mf2-agg-derived-table`, `Q9-mf2-nested-window`.
-6. By design, locally: permissions (`where`, `mask`) apply only under the dbt platform's groups (`C3a`,
+5. By design, locally: permissions (`where`, `mask`) apply only under the dbt platform's groups (`C3a`,
    `C12-mf2-mask`), and `WITH FILL` spans only the first to the last value with rows, so a `WHERE` can shrink it
    (`C20-mf2-where-shrinks-fill`, `C14-slayer-quarter-hour-spine`).
+
+Fixed in 0.8.0: [#2165](https://github.com/dbt-labs/metricflow/issues/2165) (`HAVING` under `GROUP BY ALL` regrouped),
+[#2167](https://github.com/dbt-labs/metricflow/issues/2167) (`IGNORE NULLS` with `ORDER BY ... WITH FILL`) and
+[#2169](https://github.com/dbt-labs/metricflow/issues/2169) (a misspelled table argument is refused when its parameter
+has no default).

@@ -396,7 +396,7 @@ def main() -> int:
         p for p in probes
         if p.metricflow_v2 and (not args.row or p.row == args.row) and (not args.id or args.id in p.id)
     ]
-    names = ("metricflow-sql", "dbt-metricflow-sql", "dbt-core", "dbt-duckdb", "duckdb")
+    names = ("metricflow-sql", "dbt-metricflow-sql", "sqlglot", "dbt-core", "dbt-duckdb", "duckdb")
     print(f"=== MetricFlow v2 ({', '.join(f'{n} {version(n)}' for n in names)}) ===")
     with tempfile.TemporaryDirectory(prefix="metricflow-v2-probes-") as tmp_name:
         tmp = Path(tmp_name)

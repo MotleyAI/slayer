@@ -155,9 +155,12 @@ probes:
       query: |
         run: orders_flat -> { group_by: region, city; aggregate: revenue, region_total is all(revenue, region); having: revenue > 250 }
     metricflow_v2:
+      note: HAVING filters before windows, as in SQL; the filter goes in an outer query to keep the parent total
       sql: |
-        SELECT region, city, SUM(AGG(revenue)) OVER (PARTITION BY EXCLUDING city) AS region_total
-        FROM orders_flat GROUP BY ALL HAVING AGG(revenue) > 250
+        SELECT region, city, region_total FROM (
+          SELECT region, city, AGG(revenue) AS rev, SUM(AGG(revenue)) OVER (PARTITION BY EXCLUDING city) AS region_total
+          FROM orders_flat GROUP BY ALL) t
+        WHERE rev > 250
 
   - id: Q1f
     row: Q1
@@ -5144,18 +5147,14 @@ probes:
 
   - id: C3-mf2-parameter-typo
     row: C3
-    title: a misspelled parameter name is ignored, not refused
+    title: a misspelled parameter name is refused, the parameter having no default (dbt-labs/metricflow#2169, 0.8.0)
     truth_sql: select count(*) from orders o join customers c on o.customer_id = c.id where c.region_id = 1
     compare:
       values: [n]
     metricflow_v2:
       model_declared: true
       sql: SELECT AGG(n) AS n FROM orders_in_region(regio => 1)
-      expect:
-        known_bug: pre-release, https://github.com/dbt-labs/metricflow/issues/2169; an unknown named argument is accepted silently; the parameter stays NULL and the query returns 0
-        buggy_rows:
-        - [0]
-        buggy_row_count: 1
+      expect: {error: 'Missing argument region of "public"."orders_in_region", which has no default'}
 
   - id: C7-mf2-unknown-field
     row: C7
@@ -5180,8 +5179,8 @@ probes:
     metricflow_v2:
       sql: SELECT revenue FROM orders
       expect:
-        known_bug: 'pre-release, https://github.com/dbt-labs/metricflow/issues/2168; the compiler emits NULL for an aggregate calculation outside AGG (docs: "must be queried using AGG"),
-          so the mistake passes silently'
+        known_bug: 'by design (https://github.com/dbt-labs/metricflow/issues/2168, closed: NULL is kept so BI tools can select a calculation);
+          an aggregate calculation outside AGG reads NULL per row, without an error'
         buggy_rows:
         - [null]
         buggy_row_count: 20
@@ -5428,6 +5427,27 @@ probes:
       sql: |
         SELECT region, city, SUM(rev) OVER (PARTITION BY region) AS region_total FROM (
           SELECT customer.region_name AS region, customer.city AS city, AGG(revenue) AS rev FROM sales GROUP BY ALL) t
+
+  - id: Q1-mf2-having-excluding
+    row: Q1
+    title: under a HAVING, PARTITION BY EXCLUDING still partitions by the other grouped columns
+    truth_sql: |
+      with g as (select region, city, sum(amount) s from orders_flat group by 1, 2 having sum(amount) > 250)
+      select region, city, sum(s) over (partition by region) from g
+    compare:
+      keys: [region, city]
+      values: [region_total]
+    metricflow_v2:
+      note: standard SQL order, HAVING before the window; an explicit PARTITION BY region gives the truth
+      sql: |
+        SELECT region, city, SUM(AGG(revenue)) OVER (PARTITION BY EXCLUDING city) AS region_total
+        FROM orders_flat GROUP BY ALL HAVING AGG(revenue) > 250
+      expect:
+        known_bug: 'pre-release: under a HAVING, PARTITION BY EXCLUDING compiles to OVER (), a grand total'
+        buggy_rows:
+        - [North, Bergen, 1680]
+        - [South, Rome, 1680]
+        buggy_row_count: 4
 
   - id: Q4-mf-offset-no-row
     row: Q4
@@ -5764,8 +5784,10 @@ probes:
         buggy_row_count: 4
     metricflow_v2:
       sql: SELECT customer.name AS customer__name, AGG(revenue) AS revenue FROM orders WHERE revenue > 100 GROUP BY ALL
-      expect: {known_bug: 'pre-release, https://github.com/dbt-labs/metricflow/issues/2168; an aggregate calculation outside AGG compiles to NULL (WHERE NULL > 100), silently keeping no rows;
-          the docs say it can only be queried with AGG. HAVING AGG(revenue) > 100 is the spelling that works', buggy_row_count: 0}
+      expect:
+        known_bug: 'by design (https://github.com/dbt-labs/metricflow/issues/2168, closed: NULL is kept so BI tools can select a calculation);
+          WHERE revenue > 100 reads NULL > 100 and keeps no rows. HAVING AGG(revenue) > 100 is the spelling that works'
+        buggy_row_count: 0
 
   - id: Q9-mf2-agg-derived-table
     row: Q9
@@ -5781,7 +5803,7 @@ probes:
 
   - id: Q9-mf2-nested-window
     row: Q9
-    title: a window over a window of AGG passes the compiler and fails in the warehouse
+    title: a window over a window of AGG compiles and runs (failed in the warehouse in 0.7.0)
     truth_sql: |
       with m as (select date_trunc('month', order_date) as month, sum(amount) / sum(sum(amount)) over () as sh
                  from orders group by 1)
@@ -5790,14 +5812,10 @@ probes:
       keys: [m]
       values: [v]
     metricflow_v2:
-      note: wrapping the inner window in PER compiles (Q7-cube-rank-of-share)
       sql: |
         SELECT DATE_TRUNC('month', order_date) AS m,
           LAG(AGG(revenue) / SUM(AGG(revenue)) OVER ()) OVER (ORDER BY DATE_TRUNC('month', order_date)) AS v
         FROM orders GROUP BY ALL
-      expect:
-        known_bug: "pre-release, https://github.com/dbt-labs/metricflow/issues/2170; nested windows are not rejected at compile time"
-        buggy_error: window function calls cannot be nested
 
   - id: Q10-mf-any-order
     row: Q10
@@ -6037,7 +6055,7 @@ probes:
 
   - id: Q11-mf2-last-ignore-nulls-order-fill
     row: Q11
-    title: LAST_VALUE(...) IGNORE NULLS over a query filled by ORDER BY ... WITH FILL compiles to invalid SQL
+    title: LAST_VALUE(...) IGNORE NULLS over a query filled by ORDER BY ... WITH FILL; dbt-labs/metricflow#2167, fixed in 0.8.0
     truth_sql: |
       select d, (select amount from orders where order_date > d - interval 90 day and order_date <= d order by order_date desc limit 1)
       from generate_series(date '2025-03-28', date '2025-04-02', interval 1 day) t(d)
@@ -6051,9 +6069,6 @@ probes:
             RANGE BETWEEN INTERVAL 89 DAY PRECEDING AND CURRENT ROW) AS v
         FROM orders WHERE order_day.day BETWEEN DATE '2025-03-28' AND DATE '2025-04-02'
         GROUP BY ALL ORDER BY order_day.day WITH FILL
-      expect:
-        known_bug: 'pre-release, https://github.com/dbt-labs/metricflow/issues/2167; the fill moves the call LAST_VALUE(MAX(amount)) into its CTE and leaves "_fill_value_1" OVER (...) behind'
-        buggy_error: syntax error at or near "OVER"
 
   - id: W3-mf2-nested-filled-per
     row: Q11
@@ -6146,7 +6161,7 @@ probes:
 
   - id: Q11-mf2-range-having
     row: Q11
-    title: the 2025Q1 range as a HAVING on the grouped month (GROUP BY ALL) regroups by day
+    title: the 2025Q1 range as a HAVING on the grouped month (GROUP BY ALL); dbt-labs/metricflow#2165, fixed in 0.8.0
     truth_sql: |
       select m, (select sum(amount) from orders o
                  where o.order_date >= m + interval 1 month - interval 90 day and o.order_date < m + interval 1 month)
@@ -6162,12 +6177,6 @@ probes:
                  PER (order_day.day WITH FILL), order_day.day) AS v
         FROM orders GROUP BY ALL
         HAVING DATE_TRUNC('month', order_day.day) BETWEEN DATE '2025-01-01' AND DATE '2025-03-31'
-      expect:
-        known_bug: pre-release, https://github.com/dbt-labs/metricflow/issues/2165; HAVING on a GROUP BY ALL expression becomes an outer WHERE that adds its raw column to the grouping, so
-          rows split by day
-        buggy_rows:
-        - ['2025-01-01', 300]
-        buggy_row_count: 6
 
   - id: Q13-mf-order-unselected-dim
     row: Q13
