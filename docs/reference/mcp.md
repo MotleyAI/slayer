@@ -242,7 +242,8 @@ vendor's cloud. They need a public HTTPS address.
 | Cursor and other agents with a JSON config | Your machine | `{"type": "http", "url": "http://slayer.internal:5143/mcp"}` |
 | Claude Desktop | Your machine | Its config file, with a bridge. See below. |
 | Claude, as a custom connector | Anthropic's cloud | A public HTTPS address. See below. |
-| ChatGPT | OpenAI's cloud | OpenAI's tunnel. See below. |
+| ChatGPT desktop | Your machine | Its MCP settings. See below. |
+| ChatGPT on the web | OpenAI's cloud | OpenAI's tunnel. See below. |
 
 `slayer serve` has no sign-in. Anyone who can reach its address can query your data, so keep it on a private network.
 
@@ -268,10 +269,20 @@ later. Leave out `--allow-http` when the address starts with `https://`.
 works in Claude on the web and in Claude Desktop. Claude connects from Anthropic's cloud, so the server needs a public
 HTTPS address on port 443. That address would be open to anyone, so use the Claude Desktop config file instead.
 
-**ChatGPT.** ChatGPT connects from OpenAI's cloud, and signs in with OAuth or not at all. Do not give it a public
-SLayer address. Run OpenAI's Secure MCP Tunnel next to the server, then add a custom MCP server in ChatGPT and pick
-the tunnel. See
+**ChatGPT desktop.** Open **Settings**, then **Plugins**. Select **Add**, then **Add MCP server**. Choose
+**Streamable HTTP** and enter the address:
+
+```text
+http://slayer.internal:5143/mcp
+```
+
+Save, and the server shows under **MCPs**.
+
+**ChatGPT on the web.** ChatGPT connects from OpenAI's cloud, and signs in with OAuth or not at all. Do not give it a
+public SLayer address. Run OpenAI's Secure MCP Tunnel next to the server, then add a custom MCP server and pick the
+tunnel. See
 [OpenAI's guide](https://help.openai.com/en/articles/12584461-developer-mode-and-full-mcp-connectors-in-chatgpt).
+The **Add custom MCP server** dialog in the desktop app works the same way: it takes only a public HTTPS address.
 
 ### Let the agent only read
 
