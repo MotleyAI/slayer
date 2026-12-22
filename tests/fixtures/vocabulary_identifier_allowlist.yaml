@@ -1043,3 +1043,6 @@ carve_outs:
   - {name: measure_columns, file: slayer/ir/source_bundle.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
   - {name: measure_relation_of, file: slayer/sql/ossie_source.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
   - {name: measure, file: slayer/sql/render/aggregates.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
+  - {name: _first_model_scoped_metric, file: slayer/memories/resolver.py, reason: "Ossie's semantic model (the document)"}
+  - {name: _model_scoped_metric, file: slayer/memories/resolver.py, reason: "Ossie's semantic model (the document)"}
+  - {name: _live_model_scoped_metric, file: slayer/storage/base.py, reason: "Ossie's semantic model (the document)"}

@@ -412,7 +412,7 @@ the mismatches a save finds.
 |----------|--------------|
 | `reference` | One name, a list of names of one kind, or `None` to list every dataset, datasource or help topic. |
 | `entity_type` | Required. The kind: `datasource`, `dataset`, `field`, `metric`, `aggregation`, `memory`, `semantic_model`, `ontology`, `ontology_mapping` or `help`. |
-| `compact` | `True` (default) returns a short summary. `False` returns everything, with sample rows. |
+| `compact` | `True` (default) returns a short summary, with one line per memory about the entity. `False` returns everything, with sample rows and those memories in full. |
 | `format` | `"markdown"` (default) or `"json"`. |
 | `num_rows`, `show_sql`, `sections` | For a dataset: how many sample rows, whether to show SQL, and which sections. |
 | `descriptions_max_chars` | Cuts each description to this length. |

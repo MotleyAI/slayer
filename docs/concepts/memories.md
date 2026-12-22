@@ -4,8 +4,8 @@ A memory is a free-form note about your data, such as "order_total includes tax"
 fields or metrics.
 
 Memories are useful for storing any context that doesn't fit in datasets. You or your agents add them, if allowed.
-Your agent finds them through [`search`](search.md). `inspect` on a dataset lists the memories linked to it and to
-its fields and metrics.
+Your agent finds them through [`search`](search.md). `inspect` on a field, metric, dataset, datasource or memory lists
+the memories linked to it. On a dataset, that includes the memories linked to its fields and metrics.
 
 !!! example "How it works"
 
@@ -209,8 +209,8 @@ In a list, a name SLayer cannot find, or that matches more than one field, is an
 
 - **Deleting a datasource, dataset, metric or memory removes the links to it** from every memory's list. A link in the
   note's text stays, and `inspect` on the memory flags it as dangling.
-- **A dataset's `inspect` lists its memories in a Learnings section**, but only memories without a query, and only
-  with `compact` off.
+- **`inspect` lists the memories about an entity in a Learnings section.** By default each shows as one line. With
+  `compact` off, each shows in full, or only the sections that link the entity, with its query. A memory with a query shows only where its text links.
 - **A replaced memory keeps its first creation time.**
 - **SLayer's own help is not a memory.** Topics such as `help:intro` are read with `inspect`, with entity type `help`.
   See [Help topics](../reference/mcp.md#help-topics).

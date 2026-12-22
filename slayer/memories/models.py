@@ -2,9 +2,8 @@
 
 A ``Memory`` carries a free-form ``learning`` text, the canonical
 entities it is indexed under, and an optional ``query`` (a fully-
-materialised ``SlayerQuery``). Memories without a ``query`` are surfaced
-in a dataset ``inspect``'s Learnings section; query-bearing memories appear
-only via ``search`` (in the ``example_queries`` bucket).
+materialised ``SlayerQuery``). An ``inspect`` lists, under Learnings, the
+memories whose explicit entities name the inspected entity.
 
 Ids are non-empty strings. The default ``id=""`` is the
 "unassigned" sentinel the storage layer recognises (it allocates a
@@ -96,6 +95,7 @@ class Memory(BaseModel):
     created_at: datetime = Field(default_factory=_utcnow)
     # Runtime-only: link destinations the access view withholds from its reader; they read as dangling.
     _withheld_links: frozenset[str] = PrivateAttr(default_factory=frozenset)
+    _query_withheld: bool = PrivateAttr(default=False)
 
     @model_validator(mode="wrap")
     @classmethod
@@ -164,12 +164,29 @@ class Memory(BaseModel):
     def link_entities(self) -> list[str]:
         """The entity-link destinations of ``learning``, without anchors, in text order; none withheld from the
         reader."""
-        return [t for t in link_targets(self.learning) if t not in self._withheld_links]
+        return self.visible_links(self.learning)
 
-    def withholding(self, links: frozenset[str]) -> "Memory":
-        """A copy whose ``links`` read as dangling: not among its entities."""
-        out = self.model_copy(deep=True)
+    def visible_links(self, text: str) -> list[str]:
+        """The entity-link destinations of ``text`` (a part of ``learning``), without anchors; none withheld."""
+        return [t for t in link_targets(text) if t not in self._withheld_links]
+
+    @property
+    def explicit_tags(self) -> list[str]:
+        """The tags the memory names explicitly: all of them, unless they were extracted from its query."""
+        return [] if self.query is not None or self._query_withheld else self.entities
+
+    @property
+    def explicit_entities(self) -> list[str]:
+        """The explicit tags, then the link destinations not already among them."""
+        tags = self.explicit_tags
+        return [*tags, *(e for e in self.link_entities if e not in tags)]
+
+    def withholding(self, links: frozenset[str], *, query: bool = False) -> "Memory":
+        """A copy whose ``links`` read as dangling: not among its entities; with ``query``, without its query, its tags
+        still read as extracted from it."""
+        out = self.model_copy(deep=True, update={"query": None} if query else None)
         out._withheld_links = links
+        out._query_withheld = query or self._query_withheld
         return out
 
     @property
