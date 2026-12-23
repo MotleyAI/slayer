@@ -570,7 +570,7 @@ class QueryPart(BaseModel):
     call's operator), the ``stage`` holding it (``None`` for the final query) and its ``index`` in its entry list."""
 
     kind: PartKind
-    name: str | None = None
+    name: str | int | None = None
     stage: str | None = None
     index: int | None = None
 
@@ -635,7 +635,6 @@ class QueryTypeError(SlayerError):
                                         scope=self.scope, suggestion=suggestion, extras=state.get("extras"))
         Exception.__init__(exc, message)
         exc.__dict__.update({**state, "location": location, "suggestion": suggestion})
-        exc.__cause__, exc.__context__, exc.__traceback__ = self.__cause__, self.__context__, self.__traceback__
         exc.__notes__ = list(getattr(self, "__notes__", []))
         return exc
 
@@ -671,14 +670,6 @@ def located(entry: QueryPart | None) -> Generator[None]:
         if entry is not None:
             error.located(entry)
         raise
-
-    def reworded(self, fn: Callable[[str], str]) -> Self:
-        """This error with ``fn`` applied to its message and text attributes."""
-        args = tuple(fn(a) if isinstance(a, str) else a for a in self.args)
-        exc = type(self).__new__(type(self))
-        Exception.__init__(exc, *args)
-        exc.__dict__.update({k: fn(v) if isinstance(v, str) else v for k, v in self.__dict__.items()})
-        return exc
 
 
 class OssieErrorCode(StrEnum):

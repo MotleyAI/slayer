@@ -15,7 +15,7 @@ from slayer.core.field_expression import portable_text
 from slayer.core.models import DatasetField, SlayerDataset
 from slayer.core.ossie_conformance import parse_sql_conformance
 from slayer.core.warnings import ResponseTruncationWarning
-from slayer.core.query import DatasetExtension, SetQuery, SlayerQuery, query_list_entry
+from slayer.core.query import DatasetExtension, SlayerQuery, query_list_entry
 from slayer.core.vocabulary import one_document
 from slayer.core.syntax import (
     DottedRef, SqlDescribe, SqlQuery, bind_positionals, canonical_metric_text, parse_statement,
@@ -425,14 +425,18 @@ async def execute_slayer_sql(engine: "SlayerQueryEngine", text: str, *, variable
     return _cut(await _renamed(engine, conversion, response, data_source=data_source), cap, dry_run=dry_run)
 
 
-def _engine_queries(conversion: Conversion, entries: Sequence[Dict[str, Any]]) -> List[SlayerQuery | SetQuery]:
-    """``entries``, native queries of ``conversion``, as the engine runs them: each its statement lowered without
-    ``native_names`` marked as reading its placeholders as statement values."""
+def _engine_queries(conversion: Conversion, entries: Sequence[Dict[str, Any]]) -> List[SlayerQuery | dict]:
+    """``entries``, native queries of ``conversion``, as the engine runs them: each query object lowered without
+    ``native_names`` marked as reading its placeholders as statement values; every other entry as it is."""
+    out: List[SlayerQuery | dict] = []
     with one_document():
-        out = [query_list_entry(e) for e in entries]
-    for entry, query in zip(entries, out):
-        if isinstance(query, SlayerQuery) and conversion.statement_values(entry):
+        for entry in entries:
+            if "operation" in entry or not conversion.statement_values(entry):
+                out.append(entry)
+                continue
+            query = SlayerQuery.model_validate(entry)
             setattr(query, STATEMENT_VALUES_KEY, True)
+            out.append(query)
     return out
 
 

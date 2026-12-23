@@ -12,12 +12,17 @@ query object for everything the query object's fields describe: it is checked fi
 query(sql="SELECT deptno, AGG(sum_sal) AS payroll FROM scott_model.emp GROUP BY deptno ORDER BY deptno")
 ```
 
-Evaluate a saved metric with `AGG(<metric>)` at the statement's grain. `DESCRIBE <model>.<dataset>` returns one row
-per field, metric and relationship, with the columns `column_name`, `data_type` and `comment`.
+`FROM` takes `<datasource>.<dataset>`, the id `search` and `inspect` show (`FROM query.emp`), `<model>.<dataset>`
+(`FROM scott_model.emp`) or the bare dataset name. Evaluate a saved metric with `AGG(<metric>)` at the statement's
+grain. `DESCRIBE <model>.<dataset>` returns one row per field, metric and relationship, with the columns
+`column_name`, `data_type` and `comment`.
 
 ## Values
 
-- `{name}` placeholders take `variables`, as in a query object: `WHERE deptno = {d}` with `variables={"d": 10}`.
+- `{name}` placeholders take `variables`, written unquoted: `WHERE job = {j}` with `variables={"j": "CLERK"}`. A
+  placeholder binds a literal of its value's type, as `$1` does: a JSON string is text (`"007"` included; pass a number
+  for a number), a number or boolean itself, a list only as the whole right-hand side of `IN`. `'{j}'` is the text
+  `{j}`, never a variable.
 - `$1`, `$2`, … (or `?`, numbered in order) take `parameters`, a list in placeholder order:
   `WHERE deptno = $1 AND sal > $2` with `parameters=[10, 1500]`. A value is bound as a literal, never spliced as text.
 - A parameter is a JSON string, number, boolean or `null`, or a typed value
@@ -31,6 +36,12 @@ per field, metric and relationship, with the columns `column_name`, `data_type` 
   expressions, `WITH (…)` settings and extensions.
 - `conformance="ossie"` reads Ossie Layer 2 only: a metric only under `AGG(…)`, every expression Ossie's, and no
   `{name}` placeholders — pass values as `parameters`.
+
+## Worth knowing
+
+A look-back window (`change`, `time_shift`, a trailing window) still reads rows `WHERE` excludes: `change(m)` over
+`WHERE hiredate >= DATE '1981-01-01'` compares 1981 with 1980. A refusal names the statement's part and its fix in
+SQL.
 
 ## Rows
 
