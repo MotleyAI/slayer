@@ -1653,11 +1653,11 @@ def _check_range_key(dataset: "SlayerDataset", entry: RangeKey) -> None:
         if dataset.get_field(name) is None:
             raise RangeKeyError(summary=f"{label} names {name!r}, no field of the dataset",
                                 suggestion="name declared fields")
-    if entry.start == entry.end:
-        raise RangeKeyError(summary=f"{label}: start and end are one field, {entry.start!r}",
-                            suggestion="name the start and the end fields")
     start, end = dataset.get_field(entry.start), dataset.get_field(entry.end)
     assert start is not None and end is not None
+    if start.name == end.name:
+        raise RangeKeyError(summary=f"{label}: start and end are one field, {start.name!r}",
+                            suggestion="name the start and the end fields")
     if start.datatype is not None and end.datatype is not None and start.datatype is not end.datatype:
         raise RangeKeyError(summary=f"{label}: start {entry.start!r} ({start.datatype}) and end {entry.end!r} "
                                     f"({end.datatype}) are of different types",

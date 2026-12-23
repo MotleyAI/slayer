@@ -256,6 +256,27 @@ class TestRows:
                                        extensions=[extension]))
         assert by(resp, "orders.tier_at_sale.tier") == TIER_AT_SALE_REVENUE
 
+    async def test_a_query_declared_condition_on_a_stored_edge_s_pairs_is_its_own_edge(self, backend: str) -> None:
+        plain = rel("accounts", pairs=[("account_id", "id")], name="account")
+        extension = {"dataset": "orders", "relationships": [{
+            "to": "accounts", "name": "active_account", "from_columns": ["account_id"], "to_columns": ["id"],
+            "condition": ACTIVE}]}
+        async with engine(backend, all_datasets(orders=orders_dataset(relationships=[plain]))) as eng:
+            resp = await eng.execute(q(dimensions=["orders.active_account.name"], metrics=[REVENUE],
+                                       extensions=[extension]))
+        assert by(resp, "orders.active_account.name") == {"acme": 300.0, "gamma": 110.0, None: 340.0}
+
+    async def test_a_query_declared_join_naming_an_edge_with_another_condition_is_refused(self, backend: str) -> None:
+        extension = {"dataset": "orders", "relationships": [{
+            "to": "accounts", "name": "active_account", "from_columns": ["account_id"], "to_columns": ["id"]}]}
+        query = q(dimensions=["orders.active_account.name"], metrics=[REVENUE], extensions=[extension])
+        async with engine(backend) as eng:
+            with pytest.raises(SlayerError) as raised:
+                await eng.execute(query)
+        text = refusal(raised.value)
+        assert "active_account" in text, text
+        assert "condition" in text, text
+
     @pytest.mark.parametrize("population", [None, "orders"])
     async def test_an_inner_query_declared_join_with_no_key_pair_keeps_the_matched_rows(
         self, backend: str, population: str | None,

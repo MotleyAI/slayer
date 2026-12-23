@@ -93,7 +93,9 @@ class TestDeclaration:
         (range_key(["customer_id"], end="valid_until"), "valid_until"),
         (range_key(["account"]), "account"),
         (range_key(["customer_id"], end="valid_from"), "valid_from"),
-    ], ids=["undeclared end", "undeclared key field", "start and end one field"])
+        (range_key(["customer_id"], end="VALID_FROM"), "valid_from"),
+    ], ids=["undeclared end", "undeclared key field", "start and end one field",
+            "start and end one field spelled apart"])
     async def test_a_malformed_range_key_is_refused(self, tmp_path, entry: dict, named: str) -> None:
         dataset = tier_history_dataset(range_keys=[entry], relationships=[])
         with pytest.raises(ValueError) as raised:

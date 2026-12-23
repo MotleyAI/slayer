@@ -110,6 +110,13 @@ def _check_unique(matches: list[_Candidate], *, label: str) -> None:
         raise QueryExtensionError(f"The {label} matches {len(matches)} edges ({names}); name the edge it means.")
 
 
+def _same_condition(candidate: _Candidate, *, relationship: DatasetRelationship, declaring: str) -> bool:
+    """Does ``candidate`` join on ``relationship``'s condition? A condition reads from its declaring side."""
+    if candidate.relationship.condition is None and relationship.condition is None:
+        return True
+    return candidate.declaring == declaring and candidate.relationship.condition == relationship.condition
+
+
 def _cardinality_label(cardinality: RelationshipCardinality | None) -> str:
     return cardinality.value if cardinality is not None else "unset"
 
@@ -148,8 +155,14 @@ class EdgeMerge:
                     f"The {label} is named like the edge {relationship.name!r}, which joins on "
                     f"{sorted(match.pairs)}; use another name or the edge's from_columns and to_columns."
                 )
+            if not _same_condition(match, relationship=relationship, declaring=declaring):
+                raise QueryExtensionError(
+                    f"The {label} is named like the edge {relationship.name!r}, which joins on another condition; "
+                    f"use another name or the edge's condition."
+                )
             return self._reuse(match, relationship=relationship, extended=declaring, label=label, alias=None)
-        matches = [c for c in candidates if c.pairs == pairs]
+        matches = [c for c in candidates
+                   if c.pairs == pairs and _same_condition(c, relationship=relationship, declaring=declaring)]
         _check_unique(matches, label=label)
         target_spelling = target.spelling if target is not None else relationship.to
         declared = relationship.name if relationship.name != target_spelling else None
