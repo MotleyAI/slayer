@@ -14,7 +14,7 @@ is a 1.x holdover: a 1.x computed dimension's auto-filled `name` was read as "un
 - The 1.x meaning is settled once, where 1.x data enters: the deprecated `{expression, name}` dimension spelling whose
   `name` is its reference's parts joined by `_` reads as the unaliased reference, as today.
 - Stored documents keep their meaning: a stored-only migration (`SlayerQuery` v26, `SlayerModel` v37, `Memory` v20)
-  drops such an alias from stored dimension entries, silently; a load never writes.
+  drops such an alias from stored dimension entries outside a joined population, silently; a load never writes.
 - One code path: the joined-population special case and the legacy-reference no-op-alias handling are removed.
 
 ## Capabilities

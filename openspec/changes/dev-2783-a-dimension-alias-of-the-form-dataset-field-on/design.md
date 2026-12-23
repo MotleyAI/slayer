@@ -70,6 +70,9 @@ compiled ones — both read `is_computed`). No arc42 or model edit. The spec att
 12. **A stored text rewrite keeps a no-op alias a no-op.** A stored-only step that respells a dimension's field (the
     derived-names step) drops the entry's alias when it was the old field's parts joined by `_`, so the entry keeps
     meaning the unaliased reference instead of reading the stale alias as a chosen name. (codex)
+13. **A stored alias under a joined population is kept.** A joined population always named an aliased column by its
+    alias, so the stored-only step leaves every dimension of a query whose population is a joined relation as stored.
+    The deprecated `{expression, name}` spelling drops a no-op `name` everywhere: fresh input. (coderabbit)
 
 ## Risks / Trade-offs
 

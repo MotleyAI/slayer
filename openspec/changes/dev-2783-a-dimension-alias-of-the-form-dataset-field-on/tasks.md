@@ -64,3 +64,11 @@ Spec: `queries/computed-dimensions` › A named computed dimension keys by its n
   stays "the result key". Verify: grep shows no stale description.
 - [x] 2.8 `slayer/storage/rank_direction_migration.py` `_rewrite_dimension`: a rewrite that changes a dimension's field
   drops an alias that was a no-op for the old field. Verify: 1.12 passes; the stored-upgrade tests stay green.
+
+## 4. Review fixes
+
+- [x] 4.1 `slayer/storage/noop_alias_migration.py`: keep every dimension alias of a query whose population is a joined
+  relation, and leave a joined-relation population unstamped. Verify: a stored v25 query over a joined population
+  loads (it failed with "Unknown key 'version'"), keyed `o_id` for `{o.id, alias: o_id}` and `o.id` for `o.id`.
+- [x] 4.2 `slayer/engine/bind_inputs.py`: an aliased reference keeps the opaque-grouping refusal. Verify: grouping by
+  `{t.p, alias: t_p}` and `{t.p, alias: pk}` on an `Opaque` field raises `DimensionTypeError`, as `t.p` does.

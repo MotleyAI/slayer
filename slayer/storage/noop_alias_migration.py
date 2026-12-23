@@ -1,9 +1,10 @@
 """SlayerModel v36 / SlayerQuery v25 / Memory v19: a stored dimension alias equal to its reference's parts joined by
-``_`` named nothing, and is dropped, silently. Stored-only."""
+``_`` named nothing, and is dropped, silently; under a joined population it named its column, and is kept.
+Stored-only."""
 
 from typing import Any
 
-from slayer.core.vocabulary import is_noop_alias
+from slayer.core.vocabulary import is_joined_relation_data, is_noop_alias
 from slayer.storage.migrations import register_migration, stamp_stored
 from slayer.storage.rank_direction_migration import stamp_memory_query
 
@@ -16,7 +17,9 @@ def _dimension(item: Any) -> Any:
 
 
 def upgrade_query(data: dict) -> dict:
-    """Drop each such dimension alias; mark an inline dataset as stored."""
+    """Drop each such dimension alias outside a joined population; mark an inline dataset as stored."""
+    if is_joined_relation_data(data.get("population")):
+        return data
     if isinstance(data.get("dimensions"), list):
         data["dimensions"] = [_dimension(d) for d in data["dimensions"]]
     if isinstance(data.get("population"), dict):

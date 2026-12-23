@@ -152,6 +152,31 @@ class TestAnOssieDocumentsSourceQueries:
         assert _ids(resp, "qb.orders_id") == ORDER_IDS
 
 
+JOINED = {"dataset": "orders", "alias": "o",
+          "joins": [{"type": "left", "dataset": "customers", "alias": "c", "on": "o.customer_id = c.id"}]}
+O_ID = {"field": "o.id", "alias": "o_id"}
+
+
+def _over_joined(dimension: Any) -> dict[str, Any]:
+    return {"version": 25, "population": JOINED, "dimensions": [dimension], "metrics": ["count(*)"]}
+
+
+class TestAStoredAliasUnderAJoinedPopulation:
+    @pytest.mark.parametrize(("dimension", "key"), [(O_ID, "o_id"), ("o.id", "o.id")], ids=["aliased", "unaliased"])
+    async def test_loads_and_runs_keyed_as_before(self, exec_engine: SlayerQueryEngine, dimension: Any,
+                                                  key: str) -> None:
+        with recorded() as record:
+            resp = await exec_engine.execute(_over_joined(dimension))
+        assert messages(record) == []
+        assert not resp.warnings
+        assert resp.columns == [key, "_count"]
+        assert sorted(r[key] for r in resp.data) == ORDER_IDS
+
+    def test_dumps_with_the_alias(self) -> None:
+        query = SlayerQuery.model_validate(_over_joined(O_ID))
+        assert query.model_dump(mode="json", exclude_none=True)["dimensions"] == [O_ID]
+
+
 class TestFreshInput:
     def test_a_versionless_query_keeps_the_alias(self) -> None:
         query = SlayerQuery.model_validate(_stage(None))

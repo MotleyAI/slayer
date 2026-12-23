@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from slayer.core.errors import UnknownReferenceError
+from slayer.core.errors import DimensionTypeError, UnknownReferenceError
 from slayer.core.models import SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.engine.cardinality.unrelated import first_hop_names
@@ -20,6 +20,8 @@ from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.live_schema.schema_drift import _stage_refs
 from tests._deprecated_input_helpers import deprecated_in
 from tests._dev1739_fixtures import dev1739_datasets, make_exec_engine
+from tests._dev2243_fixtures import dataset, document_text, field
+from tests._dev2696_fixtures import names_engine, quoted
 
 REVENUE = {"metric": "sum(orders.amount)", "alias": "revenue"}
 SPEND = {"metric": "sum(customers.spend)", "alias": "sp"}
@@ -201,6 +203,17 @@ class TestTheDeprecatedSpellingKeepsItsMeaning:
         assert resp.columns == [column]
         olds = [w["old"] if isinstance(w, dict) else w.old for w in deprecated_in(resp.warnings)]
         assert any("expression" in old for old in olds), olds
+
+
+class TestAnAliasedOpaqueFieldIsNotGrouped:
+    @pytest.mark.parametrize("entry", ["t.p", {"field": "t.p", "alias": "t_p"}, {"field": "t.p", "alias": "pk"}],
+                             ids=["unaliased", "own_name", "other_alias"])
+    async def test_refused(self, entry: Any) -> None:
+        blobs = document_text(name="blobs", datasets=[dataset("t", source="my_orders", primary_key=["order_id"], fields=[
+            field("order_id"), field("p", quoted("x.y"), datatype="Opaque")])])
+        async with names_engine(documents=(blobs,)) as eng:
+            with pytest.raises(DimensionTypeError):
+                await eng.execute({"population": "t", "dimensions": [entry], "metrics": ["count(t.*)"]})
 
 
 async def test_slayer_sql_aliases_are_unchanged(exec_engine: SlayerQueryEngine) -> None:

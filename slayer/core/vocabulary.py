@@ -32,7 +32,7 @@ __all__ = [
     "converted_document", "converted_input", "current_spellings", "dataset", "deprecated_spelling", "dimension_entry",
     "expression_object", "extension", "extension_keys", "field", "input_object", "method_twin", "metric", "name_twins", "old_keywords",
     "one_document", "order_item", "query",
-    "is_noop_alias", "query_metric", "refinement",
+    "is_joined_relation_data", "is_noop_alias", "query_metric", "refinement",
     "relationship", "renamed_arguments", "renamed_input", "renamed_name", "respelled_token", "same_ignoring_deprecations",
     "stored_dataset", "stored_query", "time_dimension",
 ]
@@ -631,6 +631,14 @@ def query_metric(item: Any, spellings: Spellings) -> Any:
         return item
     item = _entry_form(item, {"formula": "metric", "name": "alias"}, spellings)
     return _datatype(spellings.rename(item, {"type": "datatype"}), "datatype", spellings)
+
+
+def is_joined_relation_data(source: Any) -> bool:
+    """Whether a raw population is a joined relation: it has ``alias``, or ``joins`` whose entries all carry ``type``."""
+    if not isinstance(source, Mapping):
+        return False
+    joins = source.get("joins")
+    return "alias" in source or (isinstance(joins, list) and all(isinstance(j, dict) and "type" in j for j in joins))
 
 
 def is_noop_alias(entry: Mapping[str, Any]) -> bool:
