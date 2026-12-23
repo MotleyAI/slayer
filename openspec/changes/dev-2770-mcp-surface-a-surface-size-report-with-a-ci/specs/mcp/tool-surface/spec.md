@@ -17,7 +17,7 @@ A null branch on a node whose default is not null SHALL be kept, because there n
 - **THEN** it is an integer schema with its description, with no `anyOf`, no null branch and no default
 
 #### Scenario: Meaningful null branches are kept
-- **WHEN** a client reads `edit_datasource`'s `time_zone`, `edit_dataset`'s `ai_context` and `meta`, `edit_semantic_model`'s `ai_context`, and the bounds of a time dimension's `date_range`
+- **WHEN** a client reads `edit_datasource`'s `time_zone`, `edit_dataset`'s `ai_context` and `meta`, `edit_semantic_model`'s `ai_context`, the bounds of a time dimension's `date_range`, and `query`'s `refine` `limit`, `offset`, `order`, `main_time_dimension` and `time_zone`
 - **THEN** each still admits null
 
 #### Scenario: Closed objects stay closed

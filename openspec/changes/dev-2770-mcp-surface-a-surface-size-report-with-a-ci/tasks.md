@@ -69,3 +69,10 @@
   is the total after compaction. Verify: the budget test passes with the user's value.
 - [x] 2.9 Run the local test scope, ruff, basedpyright and the enforcement bundle (`la-arch-check`, likec4
   validate). Verify: all green.
+
+## 3. Review fixes (pr-review)
+
+- [x] 3.1 `refine`'s `limit`, `offset`, `order`, `main_time_dimension` and `time_zone` publish no null default, so
+  their listed schemas admit null; `whole_periods_only` and `distinct_dimension_values` stay null-free. Verify: a
+  listed-surface test that fails before the fix, and an explicit-null `refine` through `call_tool` clears a saved
+  `limit`.

@@ -37,7 +37,11 @@ MEANINGFUL_NULLS = [
     ("edit_dataset", ("properties", "ai_context")),
     ("edit_dataset", ("properties", "meta")),
     ("edit_semantic_model", ("properties", "ai_context")),
+    *(("query", ("$defs", "QueryRefinement", "properties", name))
+      for name in ("limit", "offset", "order", "main_time_dimension", "time_zone")),
 ]
+#: Refinement settings that refuse null.
+NULL_FREE_REFINEMENTS = ("whole_periods_only", "distinct_dimension_values")
 FORMATS = {
     "query": {"markdown", "json", "csv"},
     "inspect": {"markdown", "json"},
@@ -169,6 +173,30 @@ class TestCompaction:
     async def test_meaningful_null_branches_are_kept(self, tmp_path: Path, tool: str, path: tuple[str, ...]) -> None:
         _, tools = await _listed(tmp_path)
         assert _admits_null(_at(tools[tool].input_schema, path))
+
+    @pytest.mark.parametrize("name", NULL_FREE_REFINEMENTS)
+    async def test_null_refusing_refinements_list_no_null(self, tmp_path: Path, name: str) -> None:
+        _, tools = await _listed(tmp_path)
+        assert not _admits_null(tools["query"].input_schema["$defs"]["QueryRefinement"]["properties"][name])
+
+    async def test_a_null_refine_limit_clears_the_saved_limit(self, tmp_path: Path) -> None:
+        storage = await _shop(tmp_path)
+        engine = SlayerQueryEngine(storage=storage)
+        try:
+            await engine.save_dataset(SlayerDataset(name="limited", data_source=DS, source_queries=[
+                SlayerQuery.model_validate({
+                    "population": "orders", "metrics": ["sum(orders.amount)"],
+                    "dimensions": ["orders.customer_id"], "limit": 1,
+                }),
+            ]))
+        finally:
+            await engine.aclose()
+            engine.close()
+        async with _connected(storage) as (_, client):
+            kept = await client.call_tool("query", {"query": "limited"})
+            cleared = await client.call_tool("query", {"query": "limited", "refine": {"limit": None}})
+        assert not cleared.is_error, _text(cleared)
+        assert len(_table_rows(_text(kept))) + 1 == len(_table_rows(_text(cleared)))
 
     async def test_date_range_bounds_still_admit_null(self, tmp_path: Path) -> None:
         _, tools = await _listed(tmp_path)

@@ -11,7 +11,9 @@ the issue's 80.7k.
   uses to validate `Mcp-Param-*` headers) and by SLayer's `_refuse_undeclared`, which reads top-level property names.
 - Null carries meaning on nodes without a null default: `edit_dataset.ai_context` / `meta`,
   `edit_datasource.time_zone` and `edit_semantic_model.ai_context` (null clears the value), and the `date_range`
-  bounds (null makes the range one-sided).
+  bounds (null makes the range one-sided). Null also carries meaning on `refine`'s `limit`, `offset`, `order`,
+  `main_time_dimension` and `time_zone`: null clears the saved value, omission keeps it. Their schemas publish no
+  null default, so their null branch is kept.
 - `inspect` accepts the deprecated `entity_type` spellings `model` / `column` / `measure` with a deprecation warning,
   and normalises `format` with `.lower().strip()`.
 - `raw_expression` is already hidden from the query schema by a model-level `json_schema_extra` hook in
@@ -103,6 +105,9 @@ declared and read. No arc42 contradiction, and no harness edit.
 17. **The report's read-only mode creates its scratch store writable, then reopens it read-only** (codex).
 18. **`structured_output=False` is set inside `_tool_registrar`, the only registration path; a wire test of
     `tools/call` through a client session pins that no `structuredContent` is returned** (codex).
+19. **`refine` fields whose null clears the saved value publish no `default`, so compaction keeps their null branch;
+    the compaction is unchanged** (CodeRabbit). Rejected: a marker keyword the compaction reads and strips, a second
+    mechanism for the same rule.
 
 ## Risks / Trade-offs
 

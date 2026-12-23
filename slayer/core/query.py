@@ -2250,13 +2250,20 @@ class SlayerQuery(QueryInput):
         return self.population_name
 
 
+def _no_default(schema: dict[str, Any]) -> None:
+    schema.pop("default", None)
+
+
 def _refinement_field(name: str) -> Any:
-    """``SlayerQuery``'s field ``name`` with a ``None`` default (supplied-ness is ``model_fields_set``)."""
+    """``SlayerQuery``'s field ``name`` with a ``None`` default (supplied-ness is ``model_fields_set``); a field whose
+    null clears the saved value publishes no default, so its null is not read as omission."""
     info = SlayerQuery.model_fields[name]
-    return Field(
-        default=None, description=f"Same syntax as the query object's {name}.",
-        json_schema_extra=info.json_schema_extra,
-    )
+    extra = info.json_schema_extra
+    if name in _NULL_CLEARING_SETTINGS:
+        if extra is not None:
+            raise TypeError(f"refine.{name} cannot both clear on null and carry its own schema hook")
+        extra = _no_default
+    return Field(default=None, description=f"Same syntax as the query object's {name}.", json_schema_extra=extra)
 
 
 SetOperationName = Literal["union", "intersect", "except"]
@@ -2316,6 +2323,8 @@ def query_stages(entries: Iterable["SlayerQuery | SetQuery"] | None) -> list[Sla
 
 
 _NON_NULLABLE_SETTINGS = ("whole_periods_only", "distinct_dimension_values")
+#: Refinement fields whose explicit null clears the saved value.
+_NULL_CLEARING_SETTINGS = ("limit", "offset", "order", "main_time_dimension", "time_zone")
 
 
 @vocabulary.input_object("refinement")
