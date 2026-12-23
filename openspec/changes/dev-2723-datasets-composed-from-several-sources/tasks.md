@@ -134,8 +134,8 @@ Standing conditions for every stage:
 
 ## 7. Storage and export
 
-- [ ] 7.1 Document mapping and the `SLAYER` entry: write, read, precedence of a hand-edited core; the core `source`
-  rendered through the engine. Verify the storage cases of 1.10.
+- [x] 7.1 Document mapping and the `SLAYER` entry: write, read, precedence of a hand-edited core; the core `source`
+  the composite's name, as a query-backed dataset's is. Verify the storage cases of 1.10.
 - [x] 7.2 `export-osi` with and without extensions, and its report lines. Verify the export cases of 1.10.
 
 ## 8. Data checks
