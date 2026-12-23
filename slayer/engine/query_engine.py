@@ -2549,18 +2549,7 @@ class SlayerQueryEngine:
                 prepared=prepared, client=client, cache=cache_obj
             )
 
-        result = await self._run_data_query(prepared=prepared, client=client)
-        columns = _projection_ordered(prepared.expected_columns, result.rows)
-        response = SlayerResponse(
-            data=result.rows, columns=columns, sql=prepared.sql,
-            attributes=prepared.attributes, warnings=[*prepared.slack_warnings, *result.warnings],
-            population=prepared.population,
-            population_inferred=prepared.population_inferred,
-            row_sources=prepared.row_sources,
-            time_zone=prepared.time_zone,
-            datasource=prepared.datasource,
-            column_types=prepared.column_types,
-        )
+        response = await self._data_response(prepared=prepared, client=client)
 
         if use_cache:
             assert key is not None
@@ -2637,6 +2626,20 @@ class SlayerQueryEngine:
         result = await client.execute(sql=probe.sql(dialect=dialect.sqlglot_name))
         value = next(iter(result.rows[0].values()), None) if result.rows else None
         return dialect.unresolved_zone_error(ZoneInfo(zone)) if value is None else None
+
+    async def _data_response(self, *, prepared: _Prepared, client: SqlClient) -> SlayerResponse:
+        """The prepared data query's response."""
+        result = await self._run_data_query(prepared=prepared, client=client)
+        return SlayerResponse(
+            data=result.rows, columns=_projection_ordered(prepared.expected_columns, result.rows), sql=prepared.sql,
+            attributes=prepared.attributes, warnings=[*prepared.slack_warnings, *result.warnings],
+            population=prepared.population,
+            population_inferred=prepared.population_inferred,
+            row_sources=prepared.row_sources,
+            time_zone=prepared.time_zone,
+            datasource=prepared.datasource,
+            column_types=prepared.column_types,
+        )
 
     @probes.probe(name="query.run", result=lambda executed: {"query.rows": len(executed.rows)})
     async def _run_data_query(
@@ -2802,18 +2805,7 @@ class SlayerQueryEngine:
         applicable, refresh_key_values = await self._scan_refresh_key_baselines(
             prepared=prepared, client=client, cache=self._cache
         )
-        result = await self._run_data_query(prepared=prepared, client=client)
-        columns = _projection_ordered(prepared.expected_columns, result.rows)
-        response = SlayerResponse(
-            data=result.rows, columns=columns, sql=prepared.sql,
-            attributes=prepared.attributes, warnings=[*prepared.slack_warnings, *result.warnings],
-            population=prepared.population,
-            population_inferred=prepared.population_inferred,
-            row_sources=prepared.row_sources,
-            time_zone=prepared.time_zone,
-            datasource=prepared.datasource,
-            column_types=prepared.column_types,
-        )
+        response = await self._data_response(prepared=prepared, client=client)
         return self._build_cache_entry(
             prepared=prepared,
             response=response,
