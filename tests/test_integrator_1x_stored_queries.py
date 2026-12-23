@@ -89,7 +89,7 @@ def test_every_stored_query_upgrades(tmp_path: Path, kind: str) -> None:
     result = _upgraded_through(kind, tmp_path)
     assert result.refused == []
     assert {name: _shown(value) for name, value in result.queries.items()} == EXPECTED
-    assert not any("columns" in e for e in result.queries["extension"].get("extensions") or [])
+    assert not any("columns" in e for e in _stages(result.queries["extension"])[0].get("extensions") or [])
     versions = [s["version"] for value in result.queries.values() for s in _stages(value)]
     assert versions == [CURRENT_VERSIONS["SlayerQuery"]] * len(versions)
 

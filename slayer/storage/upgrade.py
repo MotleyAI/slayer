@@ -15,8 +15,10 @@ import yaml
 from pydantic import BaseModel
 
 from slayer.async_utils import run_sync
+from slayer.core.deprecation import deprecations_ignored
 from slayer.core.errors import (
-    MemoryNotFoundError, ModelResolutionError, OssieDocumentInvalidError, UnreadableDocumentError,
+    DatasourceNotFoundError, MemoryNotFoundError, ModelResolutionError, OssieDocumentInvalidError,
+    UnreadableDocumentError,
 )
 from slayer.core.models import DatasourceConfig, SlayerDataset
 from slayer.core.semantic_model import OSSIE_VERSION, ossie_validity_errors
@@ -60,6 +62,13 @@ class UpgradedDatasets(BaseModel):
     """``upgrade_datasets``' result: the completed documents in the current format, and the refused ones."""
 
     documents: list[dict[str, Any]]
+    refused: list[Refusal]
+
+
+class UpgradedQueries(BaseModel):
+    """``upgrade_queries``' result: each completed query in the current form by the host's id, and the refused ids."""
+
+    queries: dict[str, dict[str, Any] | list[dict[str, Any]]]
     refused: list[Refusal]
 
 
@@ -612,3 +621,29 @@ def upgrade_datasets(
             return run_sync(_upgrade_datasets(snapshot, documents, data_source))
     finally:
         DATASOURCE_TYPES.reset(types_token)
+
+
+async def upgrade_queries(
+    *, queries: Mapping[str, dict[str, Any] | list[dict[str, Any]]], storage: StorageBackend,
+    data_source: str | None = None,
+) -> UpgradedQueries:
+    """Stored queries a host keeps, each one query or a stage list as written, upgraded as a memory's query loads, in
+    the current form; reads ``storage``, writes nothing. With ``data_source`` every query reads only that datasource
+    (``DatasourceNotFoundError`` when it holds no dataset), else its population's."""
+    if data_source is not None and all(ds != data_source for ds, _ in await storage._list_all_dataset_identities()):
+        raise DatasourceNotFoundError(data_source=data_source)
+    upgraded: dict[str, dict[str, Any] | list[dict[str, Any]]] = {}
+    refused: list[Refusal] = []
+    with warnings.catch_warnings(), deprecations_ignored(), one_upgrade_pass():
+        warnings.simplefilter("ignore", SlayerStoredUpgradeNeededWarning)
+        for key, value in queries.items():
+            stages = value if isinstance(value, list) else [value]
+            try:
+                validated = await storage._upgraded_stored_stages(copy.deepcopy(stages), data_source=data_source,
+                                                                  document=key)
+            except Exception as exc:  # noqa: BLE001
+                refused.append(Refusal(name=key, reason=str(exc)))
+                continue
+            dumped = [without_none(q.model_dump(mode="json")) for q in validated]
+            upgraded[key] = dumped if isinstance(value, list) else dumped[0]
+    return UpgradedQueries(queries=upgraded, refused=refused)

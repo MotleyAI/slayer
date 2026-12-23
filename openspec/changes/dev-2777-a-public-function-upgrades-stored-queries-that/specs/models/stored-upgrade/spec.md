@@ -78,7 +78,7 @@ The call SHALL emit no stored-upgrade warning and no 3.0 deprecation; each warni
 
 ### Requirement: A store without raw stored documents upgrades from its loaded ones
 
-When a store offers no raw stored dict for a dataset, every load-time upgrade of a stored query that reads that dataset's field types — the whole-day typing of an extension's own texts included — SHALL read them from the loaded dataset. When it offers no raw stored dict for a datasource, its granularity renames SHALL be read from the rename records of the loaded datasource config. Reading a loaded dataset SHALL never re-enter the upgrade of that same dataset.
+When a store offers no raw stored dict for a dataset, every load-time upgrade of a stored query that reads that dataset's field types — the whole-day typing of an extension's own texts included — SHALL read them from the loaded dataset. When it offers no raw stored dict for a datasource, the granularity renames of a stored query written below a rename gate that reads that datasource SHALL be read from the rename records of its loaded datasource config. Reading a loaded dataset SHALL never re-enter the upgrade of that same dataset.
 
 #### Scenario: A snapshot store keeps the whole-day reading in an extension
 - **WHEN** a store offering only loaded datasets holds `orders` with a TIMESTAMP `created_at`, and a version-6 query extends `orders` with a measure whose formula is `sum(iif(created_at <= '2024-12-31', 1, 0))`

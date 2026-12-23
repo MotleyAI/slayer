@@ -39,6 +39,18 @@ S1 = {"version": 6, "name": "s1", "source_model": "orders", "dimensions": ["stat
 S2 = {"version": 6, "source_model": "s1", "measures": ["rev:sum"], "filters": ["rev > 25"]}
 
 
+def query_of(result: UpgradedQueries, key: str) -> dict[str, Any]:
+    value = result.queries[key]
+    assert isinstance(value, dict)
+    return value
+
+
+def stages_of(result: UpgradedQueries, key: str) -> list[dict[str, Any]]:
+    value = result.queries[key]
+    assert isinstance(value, list)
+    return value
+
+
 async def _store(tmp_path: Path, **kwargs: Any) -> StorageBackend:
     return await uq.shop_store(str(tmp_path), **kwargs)
 
@@ -55,7 +67,7 @@ async def test_a_1x_query_upgrades_with_its_stored_meaning(tmp_path: Path, backe
     result = await _upgraded(storage, {"chart-1": CHART})
     assert uq.stored_documents(backend=backend, base=str(tmp_path)) == before
     assert result.refused == []
-    query = result.queries["chart-1"]
+    query = query_of(result, "chart-1")
     assert query["population"] == "orders"
     assert query["metrics"] == ["sum(orders.amount)"]
     assert query["dimensions"] == ["orders.status"]
@@ -81,7 +93,7 @@ async def test_a_stored_extension_field_is_inlined(tmp_path: Path) -> None:
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         result = await _upgraded(storage, {"ext-1": EXTENDED})
-    query = result.queries["ext-1"]
+    query = query_of(result, "ext-1")
     assert query["dimensions"] == [{"field": "upper(orders.tier)", "alias": "tier_label"}]
     assert not any("columns" in e or "fields" in e for e in query.get("extensions") or [])
     inlined = [str(w.message) for w in caught if isinstance(w.message, SlayerExtensionFieldInlinedWarning)]
@@ -93,7 +105,7 @@ async def test_a_stored_extension_field_is_inlined(tmp_path: Path) -> None:
 
 async def test_an_unaliased_entry_keeps_its_old_column_name(tmp_path: Path) -> None:
     result = await _upgraded(await _store(tmp_path), {"ratio": RATIO})
-    assert result.queries["ratio"]["metrics"] == [
+    assert query_of(result, "ratio")["metrics"] == [
         {"metric": "sum(orders.amount) / count(customers.*)", "alias": "amount_sum_customers_count"}]
 
 
@@ -133,22 +145,22 @@ async def test_an_untypable_date_only_comparison_is_logged_naming_the_id(
     untypable = {**PLAIN, "filters": ["upper(status) <= '2024-12-31'"]}
     with caplog.at_level(logging.WARNING):
         result = await _upgraded(await _store(tmp_path), {"chart-7": untypable})
-    assert result.queries["chart-7"]["filters"] == ["upper(orders.status) <= '2024-12-31'"]
+    assert query_of(result, "chart-7")["filters"] == ["upper(orders.status) <= '2024-12-31'"]
     assert any("'chart-7'" in r.getMessage() and "could not be typed" in r.getMessage() for r in caplog.records)
 
 
 async def test_a_stored_broadcast_setting_is_dropped(tmp_path: Path) -> None:
     result = await _upgraded(await _store(tmp_path), {"q": {**REGION, "to_many_handling": "broadcast"}})
     assert result.refused == []
-    assert "to_many_handling" not in result.queries["q"]
+    assert "to_many_handling" not in query_of(result, "q")
 
 
 async def test_a_version_less_query_is_read_as_version_1(tmp_path: Path) -> None:
     unversioned = {k: v for k, v in CHART.items() if k != "version"}
     result = await _upgraded(await _store(tmp_path), {"none": unversioned, "one": {**unversioned, "version": 1}})
-    assert result.queries["none"] == result.queries["one"]
-    assert result.queries["none"]["filters"] == ["orders.created_at < '2025-01-01'"]
-    assert result.queries["none"]["version"] == CURRENT
+    assert query_of(result, "none") == query_of(result, "one")
+    assert query_of(result, "none")["filters"] == ["orders.created_at < '2025-01-01'"]
+    assert query_of(result, "none")["version"] == CURRENT
 
 
 async def test_a_result_upgrades_to_itself(tmp_path: Path) -> None:
@@ -173,7 +185,7 @@ async def test_an_inaccessible_dataset_reads_as_missing(tmp_path: Path) -> None:
     storage = await _store(tmp_path, datasets=[uq.orders_doc(), uq.customers_doc(access_tags=["hr"])])
     view = AccessFilteredStorage(storage, tags=set(), bypass=False)
     result = await _upgraded(view, {"region": REGION, "plain": PLAIN})
-    assert result.queries["plain"]["metrics"] == ["sum(orders.amount)"]
+    assert query_of(result, "plain")["metrics"] == ["sum(orders.amount)"]
     [refusal] = result.refused
     assert refusal.name == "region"
     assert "customers" in refusal.reason
@@ -192,9 +204,10 @@ async def test_an_explicit_datasource_without_datasets_raises(tmp_path: Path, hi
                                                                             granularities=())])
     if hidden:
         storage = AccessFilteredStorage(storage, tags=set(), bypass=False)
-    with warnings.catch_warnings(record=True) as caught, pytest.raises(DatasourceNotFoundError) as raised:
+    with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        await _upgraded(storage, {"plain": PLAIN, "ext": EXTENDED}, data_source=uq.DS2)
+        with pytest.raises(DatasourceNotFoundError) as raised:
+            await _upgraded(storage, {"plain": PLAIN, "ext": EXTENDED}, data_source=uq.DS2)
     assert not any(isinstance(w.message, SlayerExtensionFieldInlinedWarning) for w in caught)  # raised before upgrading
     assert raised.value.data_source == uq.DS2
     assert uq.DS2 in str(raised.value)
@@ -211,7 +224,7 @@ async def test_the_call_is_quiet(tmp_path: Path) -> None:
 
 
 async def test_datasource_granularities_apply(tmp_path: Path) -> None:
-    query = (await _upgraded(await _store(tmp_path), {"bucketed": BUCKETED})).queries["bucketed"]
+    query = query_of(await _upgraded(await _store(tmp_path), {"bucketed": BUCKETED}), "bucketed")
     assert query["time_dimensions"] == [{"field": "orders.created_at", "granularity": "left_granularity"}]
     assert query["filters"] == ["date_trunc('mid_month', orders.created_at) >= '2025-02-01'"]
 
@@ -223,14 +236,14 @@ async def test_datasource_granularities_apply(tmp_path: Path) -> None:
 async def test_custom_bucket_calls_are_rewritten_below_version_11(tmp_path: Path, version: int, expected: str) -> None:
     stage = {"version": version, "source_model": "orders", "measures": [{"formula": "sum(amount)", "name": "s"}],
              "filters": ["mid_month(created_at) >= '2025-02-01'"]}
-    query = (await _upgraded(await _store(tmp_path), {"q": stage})).queries["q"]
+    query = query_of(await _upgraded(await _store(tmp_path), {"q": stage}), "q")
     assert query["filters"] == [expected]
 
 
 async def test_stages_of_one_list_at_different_versions(tmp_path: Path) -> None:
     latest = uq.current({"population": "orders", "metrics": ["count(orders.*)"]})
     result = await _upgraded(await _store(tmp_path), {"stages": [S1, latest]})
-    first, second = result.queries["stages"]
+    first, second = stages_of(result, "stages")
     assert first["metrics"] == [{"metric": "sum(orders.amount)", "alias": "rev"}]
     assert first["version"] == CURRENT
     assert second == latest
@@ -252,18 +265,18 @@ async def test_a_later_stage_reads_an_earlier_stage(tmp_path: Path, monkeypatch:
     monkeypatch.setattr(storage, "get_dataset", spied_get)
     monkeypatch.setattr(storage, "_load_raw_dataset_dict", spied_raw)
     result = await _upgraded(storage, {"stages": [S1, S2]})
-    _, second = result.queries["stages"]
+    _, second = stages_of(result, "stages")
     assert second["population"] == "s1"
     assert second["metrics"] == ["sum(s1.rev)"]
     assert second["filters"] == ["s1.rev > 25"]
     assert "s1" not in looked_up
-    rows = (await run_stages(storage, result.queries["stages"])).data
+    rows = (await run_stages(storage, stages_of(result, "stages"))).data
     assert [list(r.values()) for r in rows] == [[40.0]]  # paid's 40; open's 20 is filtered out
 
 
 async def run_stages(storage: StorageBackend, stages: list[dict[str, Any]]) -> Any:
     async with owned_query_engine(storage=storage) as engine:
-        return await engine.execute(stages)
+        return await engine.execute([*stages])
 
 
 async def test_without_a_datasource_name_each_query_reads_its_populations_datasource(tmp_path: Path) -> None:
@@ -276,9 +289,9 @@ async def test_without_a_datasource_name_each_query_reads_its_populations_dataso
     customers = {"version": 6, "source_model": "customers", "measures": ["*:count"], "dimensions": ["region"]}
     result = await _upgraded(storage, {"orders": PLAIN, "customers": customers})
     assert result.refused == []
-    assert result.queries["orders"]["metrics"] == ["sum(orders.amount)"]
-    assert result.queries["customers"]["metrics"] == ["count(customers.*)"]
-    assert result.queries["customers"]["dimensions"] == ["customers.region"]
+    assert query_of(result, "orders")["metrics"] == ["sum(orders.amount)"]
+    assert query_of(result, "customers")["metrics"] == ["count(customers.*)"]
+    assert query_of(result, "customers")["dimensions"] == ["customers.region"]
 
 
 async def test_without_a_datasource_name_an_unknown_population_is_refused(tmp_path: Path) -> None:
@@ -299,9 +312,9 @@ async def test_a_datasource_name_reads_only_that_datasource(tmp_path: Path) -> N
                                                                             granularities=())])
     in_shop = await _upgraded(storage, {"region": REGION}, data_source=uq.DS)
     assert in_shop.refused == []
-    assert in_shop.queries["region"]["dimensions"] == ["customers.region"]
+    assert query_of(in_shop, "region")["dimensions"] == ["customers.region"]
     in_shop2 = await _upgraded(storage, {"region": REGION, "plain": PLAIN}, data_source=uq.DS2)
-    assert in_shop2.queries["plain"]["metrics"] == ["sum(orders.amount)"]
+    assert query_of(in_shop2, "plain")["metrics"] == ["sum(orders.amount)"]
     [refusal] = in_shop2.refused
     assert refusal.name == "region"
     assert "customers" in refusal.reason

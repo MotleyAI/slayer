@@ -75,9 +75,11 @@ inaccessible ≡ deleted), system 5 (async-first), 6 (Pydantic, no dataclasses),
 10. **Readers without raw dicts fall back to loaded objects** in the base class (structural fix: a store without raw
     access otherwise loses the whole-day reading and the renames silently, for memories too): `_stored_datasets` reads
     `dataset_in(loaded.model_dump(), LEGACY_KEYS)` where `_cached_raw_dataset_dict` gives `None`, skipping datasets in
-    `_INLINING` so a dataset's own upgrade never re-enters it; the granularity rename table reads the loaded
-    `DatasourceConfig`s' `renamed_from` records where `_raw_datasource_dicts` is empty (as `upgrade_datasets`' `_Snapshot`
-    does). (default; codex for the recursion guard)
+    `_INLINING` so a dataset's own upgrade never re-enters it; a stored query's (a memory's or `upgrade_queries`')
+    granularity renames read the loaded `DatasourceConfig` of each datasource it reads, through `get_datasource` only,
+    where `_raw_datasource_dicts` is empty and the query is written below a rename gate; `list_datasources` is never
+    called, so a backend building its datasources pays nothing for current documents (`storage/custom-backends`).
+    (default; codex for the recursion guard; user for the scope)
 11. **`DatasourceNotFoundError(SlayerError)`** in `slayer.core.errors`, carrying `.data_source`, message `datasource
     '<x>' holds no dataset in this store`. (codex)
 12. **Warnings**: no stored-upgrade warning and no 3.0 deprecation (as `upgrade_datasets`); the conversion's own

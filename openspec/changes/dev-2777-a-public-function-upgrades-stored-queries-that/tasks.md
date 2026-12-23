@@ -17,27 +17,27 @@
   a two-stage list — through `tests/_integrator_1x.py`'s `ReadOnlyStorage`, through `AccessFilteredStorage` over a YAML
   store of the same documents (`tests/_storage_upgrade_cli.py`'s `warehouse_store`), and through a snapshot-style store
   of loaded datasets only; every value upgraded, nothing written. Verify: fails on import until 2.4.
-- [ ] 1.6 The existing memory stored-upgrade tests stay unchanged. Verify: they pass before and after section 2.
+- [x] 1.6 The existing memory stored-upgrade tests stay unchanged. Verify: they pass before and after section 2.
 
 ## 2. Implementation
 
-- [ ] 2.1 `slayer/core/errors.py`: `DatasourceNotFoundError(SlayerError)` with `.data_source` and the message of design.md
+- [x] 2.1 `slayer/core/errors.py`: `DatasourceNotFoundError(SlayerError)` with `.data_source` and the message of design.md
   decision 11. Verify: the explicit-datasource scenario of 1.1 reaches it.
-- [ ] 2.2 `slayer/storage/base.py`: factor the stored-stage-list upgrade out of `_upgraded_memory` per design.md decision 8
+- [x] 2.2 `slayer/storage/base.py`: factor the stored-stage-list upgrade out of `_upgraded_memory` per design.md decision 8
   (per-stage granularity renames gated by stage version, bucket calls below `_CUSTOM_BUCKET_CALLS_BELOW["SlayerQuery"] =
   11`, then `_converted_queries`); `_upgraded_memory` calls it with its memory-only inputs. Verify: 1.2 and 1.6 pass.
-- [ ] 2.3 `slayer/storage/base.py`: the loaded-object fallbacks of design.md decision 10 in `_stored_datasets` (with the
+- [x] 2.3 `slayer/storage/base.py`: the loaded-object fallbacks of design.md decision 10 in `_stored_datasets` (with the
   `_INLINING` guard) and the granularity rename table. Verify: 1.3 passes.
-- [ ] 2.4 `slayer/storage/upgrade.py`: `UpgradedQueries` and `async def upgrade_queries` per design.md decisions 1–6, 12
+- [x] 2.4 `slayer/storage/upgrade.py`: `UpgradedQueries` and `async def upgrade_queries` per design.md decisions 1–6, 12
   (per-value isolation, shape kept, explicit-datasource check, warnings filtered, id as document label, result dumped with
   `without_none(model_dump(mode="json"))`). Verify: 1.1 and 1.5 pass.
-- [ ] 2.5 `slayer/storage/base.py`: `qualified_stored_queries` emits the 3.0 deprecation through the repo's deprecation
+- [x] 2.5 `slayer/storage/base.py`: `qualified_stored_queries` emits the 3.0 deprecation through the repo's deprecation
   helpers, behaviour unchanged. Verify: 1.4 passes.
 
 ## 3. Docs and gates
 
-- [ ] 3.1 `docs/upgrading/2.0.md` › Python API, after `upgrade_datasets`: paragraph and example for `upgrade_queries`
+- [x] 3.1 `docs/upgrading/2.0.md` › Python API, after `upgrade_datasets`: paragraph and example for `upgrade_queries`
   (catching `DatasourceNotFoundError`), plus one line on the `qualified_stored_queries` deprecation. Verify: the doc-check
   tests over `docs/` pass.
-- [ ] 3.2 Lint, type check and architecture: `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new
+- [x] 3.2 Lint, type check and architecture: `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new
   errors vs the baseline), `poetry run la-arch-check`. Verify: all clean.

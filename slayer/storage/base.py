@@ -24,7 +24,7 @@ from collections.abc import Awaitable, Callable, Generator, Hashable, Iterable, 
 from pydantic import BaseModel, ConfigDict
 from typing_extensions import deprecated
 
-from slayer.core.deprecation import deprecated_stored_upgrade, outside_stacklevel
+from slayer.core.deprecation import deprecated_input, deprecated_stored_upgrade, outside_stacklevel
 from slayer.core.enums import DataType, RESERVED_NAMES, TimeGranularity
 from slayer.core.granularity import granularity_key, resolve_granularity, unknown_granularity_message
 from slayer.core.stored_rewrites import collecting_rewrites
@@ -130,18 +130,20 @@ from slayer.storage.field_expression_migration import FIELD_EXPRESSION_VERSION, 
 from slayer.storage.instant_field_migration import INSTANT_FIELD_VERSION, typed_instant_fields
 from slayer.storage.granularity_rename import (
     Renames,
+    Written,
+    below_a_rename_gate,
     datasource_renames,
     memory_source_dataset,
     pending_renames,
-    rename_in_memory,
     rename_in_dataset,
+    rename_in_query,
     renamed_datasource,
 )
 from slayer.storage.mode_b_texts import (
     canonical_spellings,
     custom_buckets_as_date_trunc,
-    rewrite_memory_doc,
     rewrite_dataset_doc,
+    rewrite_query_doc,
 )
 from slayer.storage.legacy_alias_rewrite import (
     apply_dunder_rewrite_to_dataset_dict,
@@ -646,7 +648,7 @@ def _write_dataset_sample(
 
 
 #: The versions below which a stored document's custom-granularity calls are bucket calls.
-_CUSTOM_BUCKET_CALLS_BELOW = {"SlayerModel": 20, "Memory": 9}
+_CUSTOM_BUCKET_CALLS_BELOW = {"SlayerModel": 20, "SlayerQuery": 11, "Memory": 9}
 
 
 def _raw_values(value: Any) -> Any:
@@ -3177,16 +3179,31 @@ class StorageBackend(ABC):
         await asyncio.sleep(0)
         return renamed_datasource(data) if isinstance(data, dict) else data
 
-    async def _memory_with_granularities_renamed(self, data: Any) -> Any:
-        """A stored memory dict with the renamed granularities of the datasource its query reads respelled."""
-        table = await self._granularity_renames()
-        if not table or not isinstance(data, dict):
-            return data
-        identities = await self._list_all_dataset_identities()
-        for data_source, renames in table.items():
-            if _memory_in_datasource(data, data_source=data_source, identities=identities):
-                data = rename_in_memory(data, renames=renames)
-        return data
+    async def _query_renames(self, probes: list[dict], *, data_source: str | None, below_gate: bool) -> list[Renames]:
+        """The granularity renames of each datasource stored queries read (``data_source``, else as the memory dicts
+        ``probes`` read): stored, else, below a rename gate, its loaded config's records."""
+        table, stored = await self._stored_datasource_facts()
+        if not table and not below_gate:
+            return []
+        if data_source is not None:
+            read = [data_source]
+        else:
+            identities = await self._list_all_dataset_identities()
+            unstored = sorted({d for d, _ in identities} - set(table) - set(stored)) if below_gate else []
+            read = [ds for ds in [*table, *unstored]
+                    if any(_memory_in_datasource(p, data_source=ds, identities=identities) for p in probes)]
+        out: list[Renames] = []
+        for ds in read:
+            renames = table.get(ds) if ds in table or ds in stored else (
+                await self._loaded_renames(ds) if below_gate else None)
+            if renames:
+                out.append(renames)
+        return out
+
+    async def _loaded_renames(self, data_source: str) -> Renames | None:
+        """The rename records of ``data_source``'s loaded config, for a backend without its stored dict."""
+        loaded = await self.get_datasource(data_source)
+        return datasource_renames(loaded.model_dump(mode="json")) if loaded is not None else None
 
     def _warn_upgraded(self, data_source: str, index: DocumentIndex) -> None:
         """One upgrade-needed warning per model ``index`` read in an older stored form."""
@@ -3612,6 +3629,62 @@ class StorageBackend(ABC):
             _INLINING.reset(token)
         return {**data, "source_queries": converted}
 
+    async def _upgraded_stages(
+        self, stages: list[Any], *, written: Written, renames: Sequence[Renames],
+        bucket_sources: Callable[[], Awaitable[list[str]]], data_source: str | None, legacy: bool | None,
+        convert: bool, document: str,
+    ) -> tuple[list[Any], bool]:
+        """A stored stage list with its granularity renames and custom bucket calls applied, then converted
+        (``_converted_queries``) where a gate calls for it or ``convert``; and whether that changed it. ``written``
+        judges a version-less stage; ``legacy=None`` repairs legacy literals where qualification is pending."""
+        entity, version = written
+        assert version is not None
+        keys = keys_for(entity=entity, version=version)
+        out = list(stages)
+        for table in renames:
+            out = [rename_in_query(q, renames=table, keys=keys, enclosing=written) if isinstance(q, dict) else q
+                   for q in out]
+        below = [_stage_below(q, document_version=version, entity=entity, at=_CUSTOM_BUCKET_CALLS_BELOW) for q in out]
+        if any(below):
+            calls = await self._custom_bucket_calls(data_sources=await bucket_sources())
+            out = [rewrite_query_doc(q, calls, keys=keys) if b else q for q, b in zip(out, below)]
+        changed = out != list(stages)
+        pending = [_unqualified(q, document_version=version, entity=entity) for q in out]
+        gates = [_stage_gates(q, document_version=version, entity=entity, legacy=p if legacy is None else legacy)
+                 for q, p in zip(out, pending)]
+        if not (convert or any(pending) or any(g.any for g in gates) or any(map(holds_removed_forms, out))):
+            return out, changed
+        converted = await self._converted_queries(queries=out, gates=gates, pending=pending, data_source=data_source,
+                                                  document=document)
+        return converted, True
+
+    async def _upgraded_stored_stages(
+        self, stages: list[dict], *, data_source: str | None, document: str,
+    ) -> list[SlayerQuery]:
+        """Stored stages a host keeps upgraded and validated, read in ``data_source``, else as a memory's query."""
+        stamped = [_mig.stamp_stored(s) for s in stages]
+        probes = [{"query": s} for s in stamped]
+        current = _mig.CURRENT_VERSIONS["SlayerQuery"]
+        renames = await self._query_renames(probes, data_source=data_source, below_gate=any(
+            below_a_rename_gate(s, enclosing=("SlayerQuery", current)) for s in stamped))
+        if data_source is not None:
+            qualify_in = data_source
+        else:
+            pinned = {await self._memory_upgrade_data_source(p) for p, s in zip(probes, stamped)
+                      if _unqualified(s, document_version=current, entity="SlayerQuery")} - {None}
+            qualify_in = next(iter(pinned)) if len(pinned) == 1 else None
+
+        async def bucket_sources() -> list[str]:
+            if data_source is not None:
+                return [data_source]
+            return sorted({ds for p in probes for ds in await self._memory_data_sources(p)})
+
+        upgraded, _ = await self._upgraded_stages(
+            stamped, written=("SlayerQuery", current), renames=renames,
+            bucket_sources=bucket_sources, data_source=qualify_in, legacy=None, convert=True, document=document)
+        with _mig.migrating_document(document, stored=True):
+            return [SlayerQuery.model_validate(q) for q in upgraded]
+
     async def _converted_queries(
         self, *, queries: list[dict], gates: list[LiteralGates], pending: list[bool], data_source: str | None,
         document: str,
@@ -3689,7 +3762,9 @@ class StorageBackend(ABC):
         self, queries: list[SlayerQuery], *, versions: list[int | None], data_source: str | None, document: str,
     ) -> list[SlayerQuery]:
         """``queries`` (stages read from a stored document, each written at ``versions``) with the pre-2.0 ones'
-        references qualified, keeping their meaning; an unversioned stage counts as current."""
+        references qualified, keeping their meaning; an unversioned stage counts as current. Deprecated."""
+        deprecated_input("slayer.storage.base.StorageBackend.qualified_stored_queries",
+                         "slayer.storage.upgrade.upgrade_queries", removal="3.0")
         pending = [v is not None and int(v) < _QUALIFIED_AT["SlayerQuery"] for v in versions]
         if len(pending) != len(queries) or not any(pending):
             return queries
@@ -3711,15 +3786,27 @@ class StorageBackend(ABC):
         return [without_none(q.model_dump(mode="json")) for q in converted]
 
     async def _stored_datasets(self, data_source: str | None) -> StoredDatasets:
-        """Every raw stored dataset dict of ``data_source``."""
+        """Every raw stored dataset dict of ``data_source``; a dataset without one, as loaded (never one inlining)."""
         if data_source is None:
             return StoredDatasets()
         datasets: dict[str, dict] = {}
         for ds, name in await self._list_all_dataset_identities():
-            raw = await self._cached_raw_dataset_dict(name=name, data_source=ds) if ds == data_source else None
+            if ds != data_source:
+                continue
+            raw = await self._cached_raw_dataset_dict(name=name, data_source=ds)
+            if raw is None and (ds, name) not in _INLINING.get():
+                raw = await self._loaded_dataset_dict(name=name, data_source=ds)
             if isinstance(raw, dict):
                 datasets[name] = dataset_in(raw, LEGACY_KEYS)
         return StoredDatasets(data_source=data_source, datasets=datasets)
+
+    async def _loaded_dataset_dict(self, *, name: str, data_source: str) -> dict | None:
+        """The loaded dataset dumped, for a backend without its raw stored dict; ``None`` when it does not load."""
+        try:
+            dataset = await self.get_dataset(name, data_source=data_source)
+        except StoredDocumentLoadError:
+            return None
+        return without_none(dataset.model_dump(mode="json")) if dataset is not None else None
 
     async def _dedup_exact_inverse_relationships(
         self, *, name: str, data: dict, data_source: str,
@@ -4047,27 +4134,24 @@ class StorageBackend(ABC):
 
     async def _upgraded_memory(self, *, memory_id: str, data: Any) -> tuple[Memory, bool]:
         """A stored memory dict upgraded and validated; and whether the upgrade changes the stored document."""
-        renamed = await self._memory_with_granularities_renamed(data)
-        changes = renamed != data
-        data = _mig.stamp_stored(renamed)
-        changes = changes or (isinstance(data, dict) and int(data["version"]) < _mig.CURRENT_VERSIONS["Memory"])
-        if isinstance(data, dict) and int(data["version"]) < _CUSTOM_BUCKET_CALLS_BELOW["Memory"]:
-            data = rewrite_memory_doc(data, await self._custom_bucket_calls(
-                data_sources=await self._memory_data_sources(data)),
-                keys=keys_for(entity="Memory", version=int(data["version"])))
-        query = data.get("query") if isinstance(data, dict) else None
-        if isinstance(query, dict):
+        changes = False
+        if isinstance(data, dict):
+            data = _mig.stamp_stored(data)
             version = int(data["version"])
-            pending = _unqualified(query, document_version=version, entity="Memory")
-            gates = _stage_gates(query, document_version=version, entity="Memory",
-                                 legacy=version < _MEMORY_FILTER_REPAIR_BELOW_VERSION)
-            if pending or gates.any or version < _EXTENSION_FIELDS_INLINED_AT or holds_removed_forms(query):
-                converted = await self._converted_queries(
-                    queries=[query], gates=[gates], pending=[pending],
+            changes = version < _mig.CURRENT_VERSIONS["Memory"]
+            query = data.get("query")
+            if isinstance(query, dict):
+                renames = await self._query_renames([data], data_source=None, below_gate=below_a_rename_gate(
+                    query, enclosing=("Memory", version)))
+                pending = _unqualified(query, document_version=version, entity="Memory")
+                stages, changed = await self._upgraded_stages(
+                    [query], written=("Memory", version), renames=renames,
+                    bucket_sources=partial(self._memory_data_sources, data),
                     data_source=await self._memory_upgrade_data_source(data) if pending else None,
-                    document=memory_id)
-                data = {**data, "query": converted[0]}
-                changes = True
+                    legacy=version < _MEMORY_FILTER_REPAIR_BELOW_VERSION,
+                    convert=version < _EXTENSION_FIELDS_INLINED_AT, document=memory_id)
+                data = {**data, "query": stages[0]}
+                changes = changes or changed
         with collecting_rewrites() as collected:
             memory = Memory.model_validate(data)
         return memory, changes or collected.rewritten
