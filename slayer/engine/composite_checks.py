@@ -10,13 +10,13 @@ from typing import Any, TypeVar
 from slayer.core.composite import expression_text, is_composite, resolve
 from slayer.core.models import SlayerDataset
 from slayer.core.names import qualified_reference
-from slayer.live_schema.schema_drift import CompleteMemberFinding, DeleteReason, DriftReportEntry, EditDatasetDelete, \
-    WholeDatasetDelete
+# A module import: ``schema_drift`` reaches this module through the engine while it is still loading.
+from slayer.live_schema import schema_drift
 
 #: Runs a query list, returning its rows.
 Execute = Callable[[list[dict[str, Any]]], Awaitable[list[dict[str, Any]]]]
 _SAMPLES = 5
-_Entry = TypeVar("_Entry", bound=DriftReportEntry)
+_Entry = TypeVar("_Entry", bound="schema_drift.DriftReportEntry")
 
 
 def _plain_key(dataset: SlayerDataset, *, entry: Any, parts: Sequence[str]) -> list[str] | None:
@@ -66,10 +66,10 @@ def complete_member_queries(dataset: SlayerDataset, *, peers: dict[str, SlayerDa
 
 
 async def complete_member_findings(datasets: Sequence[SlayerDataset], *, data_source: str,
-                                   execute: Execute) -> list[CompleteMemberFinding]:
+                                   execute: Execute) -> list[schema_drift.CompleteMemberFinding]:
     """Each key composite's complete member checked: the key tuples another member holds that it lacks."""
     peers = {d.name: d for d in datasets}
-    out: list[CompleteMemberFinding] = []
+    out: list[schema_drift.CompleteMemberFinding] = []
     for dataset in datasets:
         queries = complete_member_queries(dataset, peers=peers) if is_composite(dataset) else None
         if queries is None:
@@ -81,16 +81,16 @@ async def complete_member_findings(datasets: Sequence[SlayerDataset], *, data_so
         parts = list(dataset.composite.key or [])
         samples = [row[parts[0]] if len(parts) == 1 else [row[p] for p in parts] for row in rows[:_SAMPLES]]
         complete = next(m for m in dataset.composite.members if m.complete)
-        out.append(CompleteMemberFinding(dataset_name=dataset.name, data_source=data_source, member=complete.name,
+        out.append(schema_drift.CompleteMemberFinding(dataset_name=dataset.name, data_source=data_source, member=complete.name,
                                          missing=len(rows), samples=samples))
     return out
 
 
-def _after(entry: DriftReportEntry, peers: dict[str, SlayerDataset]) -> dict[str, SlayerDataset] | None:
+def _after(entry: schema_drift.DriftReportEntry, peers: dict[str, SlayerDataset]) -> dict[str, SlayerDataset] | None:
     """``peers`` as ``entry`` leaves them; ``None`` for an entry that deletes nothing."""
-    if isinstance(entry, WholeDatasetDelete):
+    if isinstance(entry, schema_drift.WholeDatasetDelete):
         return {n: d for n, d in peers.items() if n != entry.dataset_name}
-    if isinstance(entry, EditDatasetDelete) and entry.dataset_name in peers:
+    if isinstance(entry, schema_drift.EditDatasetDelete) and entry.dataset_name in peers:
         dataset = peers[entry.dataset_name]
         gone_fields, gone_metrics = set(entry.remove.fields), set(entry.remove.metrics)
         return {**peers, dataset.name: dataset.model_copy(update={
@@ -108,7 +108,7 @@ def with_composite_dependents(entries: list[_Entry], *, datasets: Sequence[Slaye
     out: list[_Entry] = []
     for entry in entries:
         after = _after(entry, peers)
-        if after is None or not isinstance(entry, (WholeDatasetDelete, EditDatasetDelete)):
+        if after is None or not isinstance(entry, (schema_drift.WholeDatasetDelete, schema_drift.EditDatasetDelete)):
             out.append(entry)
             continue
         reasons = list(entry.reasons)
@@ -118,7 +118,7 @@ def with_composite_dependents(entries: list[_Entry], *, datasets: Sequence[Slaye
             was = set(resolve(composite, peers=peers).problems)
             new = [p for p in resolve(composite, peers=after).problems if p not in was]
             if new:
-                reasons.append(DeleteReason(target=f"dataset:{composite.name}", reason=(
+                reasons.append(schema_drift.DeleteReason(target=f"dataset:{composite.name}", reason=(
                     f"composite dataset {composite.name!r} reads it and is left unresolved: {'; '.join(new)}")))
         out.append(entry.model_copy(update={"reasons": reasons}))
     return out
