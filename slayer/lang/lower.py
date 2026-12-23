@@ -403,7 +403,7 @@ class Lowering:
         #: Each ``{name}`` look-alike of a string literal, with the query it is in.
         self.look_alikes: List[Tuple[str, Optional[_SelectLowering]]] = []
         #: The queries being lowered, innermost last.
-        self.lowering: List[_SelectLowering] = []
+        self.open_queries: List[_SelectLowering] = []
         self.native_named: Set[str] = set()
         self.native_final = False
         self.written: List[WrittenPart] = []
@@ -438,7 +438,7 @@ class Lowering:
 
     def string_literal(self, text: str) -> None:
         """Note each ``{name}`` look-alike in a statement's string literal ``text``."""
-        query = self.lowering[-1] if self.lowering else None
+        query = self.open_queries[-1] if self.open_queries else None
         self.look_alikes.extend((name, query) for name in look_alike_names(text))
 
     def look_alike_warnings(self) -> List[VariableInStringWarning]:
@@ -1009,7 +1009,7 @@ class _SelectLowering:
     async def run(self) -> Lowered:
         """Lowered; a subquery whose correlation is not lowered where met is decorrelated and the query lowered
         again."""
-        self.owner.lowering.append(self)
+        self.owner.open_queries.append(self)
         try:
             while True:
                 mark = self.owner.mark()
@@ -1025,7 +1025,7 @@ class _SelectLowering:
                                   empty=a.empty, group_by=a.group_by, absent=a.absent, keyed=a.keyed,
                                   decorrelated=self.decorrelated | tuples, joined=True, stage=a.stage)
         finally:
-            self.owner.lowering.pop()
+            self.owner.open_queries.pop()
 
     @property
     def own_variables(self) -> Set[str]:
