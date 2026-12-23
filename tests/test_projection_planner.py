@@ -17,7 +17,7 @@ from slayer.core.keys import (
     Phase,
 )
 from decimal import Decimal
-from slayer.engine.compile.projection import ProjectionPlanner
+from slayer.engine.compile.projection import ProjectionPlanner, ReadPosition
 from tests._slot_typing_fixtures import SHOP_TYPING
 from slayer.ir.bound import DeclaredMetric, OrderSpec
 from slayer.ir.bound import BoundExpr, BoundFilter
@@ -106,6 +106,7 @@ class TestHiddenSlots:
                 ),
             ],
             order=[],
+            filter_positions=[ReadPosition.AFTER_AGGREGATION],
         )
         # amount:sum is allocated as a hidden slot — not in public projection.
         agg_slot_id = plan.registry.find_by_key(_amount_sum())
@@ -160,6 +161,7 @@ class TestHiddenSlots:
                 ),
             ],
             order=[],
+            filter_positions=[ReadPosition.AFTER_AGGREGATION],
         )
         agg_slot_id = plan.registry.find_by_key(_amount_sum())
         assert agg_slot_id in plan.public_projection
@@ -188,6 +190,7 @@ class TestPlanFilters:
             ],
             filters=[f],
             order=[],
+            filter_positions=[ReadPosition.PER_ROW],
         )
         assert len(plan.filters) == 1
 
@@ -214,6 +217,7 @@ class TestPlanFilters:
             ],
             filters=[f],
             order=[],
+            filter_positions=[ReadPosition.AFTER_AGGREGATION],
         )
         # Slots: status (public) + amount:sum (hidden). No more.
         assert len(plan.registry.slots) == 2

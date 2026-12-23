@@ -210,8 +210,9 @@ class TestReadPositionRule:
 
     def test_intern_takes_no_phase(self) -> None:
         registry = ValueRegistry(typing=SHOP_TYPING)
+        key = _attached()
         with pytest.raises(TypeError):
-            registry.intern(key=_attached(), declared_name="x", phase=Phase.ROW)  # type: ignore[call-arg]
+            registry.intern(key=key, declared_name="x", phase=Phase.ROW)  # type: ignore[call-arg]
 
     def test_a_hidden_window_inherits_the_metrics_position(self) -> None:
         share = ArithmeticKey(op="/", operands=(_attached(), _total(_attached())))
@@ -302,7 +303,8 @@ class TestPlanShape:
         assert _placement(_public(joined, "v")) == _placement(_public(local, "v"))
         windows = [[_placement(s) for s in p.slots if isinstance(s.key, WindowKey)] for p in plans]
         assert windows[0] == windows[1]
-        assert windows[0] and windows[0][0][0] is Phase.POST
+        assert windows[0]
+        assert windows[0][0][0] is Phase.POST
 
     async def test_a_hidden_order_key(self, engine: SlayerQueryEngine, capture: _Capture) -> None:
         plans = []
@@ -312,7 +314,8 @@ class TestPlanShape:
                 "order": [{"field": text, "direction": "desc"}]}))
         joined, local = ([_placement(s) for s in _hidden(p, ArithmeticKey)] for p in plans)
         assert joined == local
-        assert joined and joined[0][0] is Phase.POST
+        assert joined
+        assert joined[0][0] is Phase.POST
 
 
 class TestMeasureFilters:

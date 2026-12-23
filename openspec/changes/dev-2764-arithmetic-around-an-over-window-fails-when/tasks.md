@@ -35,7 +35,7 @@ Statements are SLayer SQL over `items` grouped by `products.type` unless stated.
   (`WHERE qty > 1`), one that matches none (`WHERE qty > 100`), and a population gate (a named population or
   semi-join filter the fixtures already express). Each returns the same row count as the same statement with
   `AGG(line_sales)` in place of the window. Verify: fails on `main` with the empty select list.
-- [ ] 1.3 The rule, as unit tests on the registry's phase assignment (build keys by hand; no database): read after
+- [x] 1.3 The rule, as unit tests on the registry's phase assignment (build keys by hand; no database): read after
   aggregation, `attached + 1` is AGGREGATE, a window over an attached value is POST, a composite of that window
   and an attached value is POST, a bare attached value is ROW; read per row, a composite over an attached value is
   ROW; read after aggregation, a window whose partition key is an attached value reached through a coordinate
@@ -60,16 +60,16 @@ Statements are SLayer SQL over `items` grouped by `products.type` unless stated.
 
 ## 2. Implementation
 
-- [ ] 2.1 The rule (design.md — The rule) as one function, and `ValueRegistry.intern` taking the read position in
+- [x] 2.1 The rule (design.md — The rule) as one function, and `ValueRegistry.intern` taking the read position in
   place of `phase`; `SlotTyping` gains the accessor for an attached value's original key if the function
   substitutes. Verify: 1.3 passes.
-- [ ] 2.2 `ProjectionPlanner.plan` and `intern_hidden` pass read positions: dimensions and time dimensions per
+- [x] 2.2 `ProjectionPlanner.plan` and `intern_hidden` pass read positions: dimensions and time dimensions per
   row; metrics and order keys after aggregation; each hidden dependency by the edge it is reached through. Remove
   `_attached_composite_phase`. Verify: 1.1, 1.4, 1.6, 1.7 pass.
-- [ ] 2.3 `slayer/engine/compile/stages.py`: the order-wrap and mask `registry.intern` calls and the join-member
+- [x] 2.3 `slayer/engine/compile/stages.py`: the order-wrap and mask `registry.intern` calls and the join-member
   `intern_hidden` call pass read positions (a METRIC-typed mask after aggregation, a FIELD-typed one and a join
   member per row). Verify: 1.2, 1.5, 1.8 pass; no caller passes a phase to `intern`.
-- [ ] 2.4 Audit the readers of `slot.phase` in `slayer/sql` (`generator.py`, `naming.py`) and of `ValueSlot.phase`
+- [x] 2.4 Audit the readers of `slot.phase` in `slayer/sql` (`generator.py`, `naming.py`) and of `ValueSlot.phase`
   in `slayer/engine` for one that relied on the old ROW phase of these slots; change none unless a test fails.
   Verify: the local test scope passes with no golden re-blessed.
 
@@ -77,6 +77,6 @@ Statements are SLayer SQL over `items` grouped by `products.type` unless stated.
 
 - [ ] 3.1 The local test scope (`la-affected-tests --base main`, plus every `*golden_sql` suite and the suites
   listed in design.md's probe table).
-- [ ] 3.2 `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors against the baseline),
+- [x] 3.2 `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors against the baseline),
   `poetry run la-arch-check`, `npx -y likec4@1.47.0 validate architecture`.
-- [ ] 3.3 `openspec validate dev-2764-arithmetic-around-an-over-window-fails-when --strict`.
+- [x] 3.3 `openspec validate dev-2764-arithmetic-around-an-over-window-fails-when --strict`.
