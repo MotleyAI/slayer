@@ -56,7 +56,7 @@ Statements are SLayer SQL over `items` grouped by `products.type` unless stated.
   measure-level window over an attached aggregate keeping `row_level` false in the checker and its anchor
   unchanged across attaching (decision 13). Use shapes the fixtures of `tests/test_dev2457_measure_windows.py`
   already express. Verify: record the result on `main`; they must pass after section 2.
-- [ ] 1.9 Codex review of the tests against this plan.
+- [x] 1.9 Codex review of the tests against this plan.
 
 ## 2. Implementation
 
