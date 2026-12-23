@@ -16,7 +16,7 @@ from collections.abc import AsyncGenerator, Mapping, Sequence
 from datetime import datetime
 from functools import partial
 from zoneinfo import ZoneInfo
-from typing import Any, Callable, Coroutine, Dict, FrozenSet, Iterable, Iterator, List, Optional, Protocol, Set, Tuple, TypeVar, Unpack
+from typing import Any, Callable, Coroutine, Dict, FrozenSet, Iterable, Iterator, List, Optional, Protocol, Set, Tuple, TypeVar, Unpack, cast
 
 from sqlglot import exp
 from sqlglot.expressions.core import Expr
@@ -242,6 +242,7 @@ from slayer.engine.stage_ordering import (
 from slayer.engine.statement_reads import StatementReads, statement_reads, time_of_day_construct
 from slayer.engine.binding import check_relative_keys_bind, collect_bind_records
 from slayer.engine.elaborate_env import check_result_names_case, check_stage_flatten_collision, saved_date_only_notices
+from slayer.engine.composite_queries import CompositeReadView, respelled
 from slayer.engine.concept_queries import read_dataset, rewritten
 from slayer.engine.extensions import with_own_extension
 from slayer.engine.plan import bind_dataset, bind_read_datasets, plan_stages
@@ -1333,6 +1334,8 @@ class SlayerQueryEngine:
         offline: bool = False,
     ):
         self.storage: StorageBackend = EngineStorage(storage, client_source=self.client_for)
+        # The store as a query reads it: every composite its reading.
+        self._reads = cast(StorageBackend, CompositeReadView(self.storage))
         self._client_factory = client_factory
         # Offline: one client refusing every call, and one constant connection identity.
         self._offline_client = OfflineClient() if offline else None
@@ -1366,7 +1369,7 @@ class SlayerQueryEngine:
     async def _read_dataset(self, dataset: SlayerDataset) -> SlayerDataset:
         """A stored query-backed ``dataset`` as a query reads it: its concept queries rewritten, then pinned as a saved
         query's root-less stages are."""
-        read = await read_dataset(dataset, storage=self.storage)
+        read = await self._read_stored(dataset)
         if read is dataset:
             return dataset
         return await self._pin_populations(dataset=read, prefer_data_source=read.data_source or None)
@@ -1850,7 +1853,8 @@ class SlayerQueryEngine:
             out.extend(deprecated_inputs_of(query_stages(queries)))
             queries, prefer_data_source = await rewritten(queries, storage=self.storage,
                                                           data_source=prefer_data_source)
-            queries = await qualified_input(queries, storage=self.storage, data_source=prefer_data_source, deprecations_out=out)
+            queries = await qualified_input(queries, storage=self._reads, data_source=prefer_data_source, deprecations_out=out)
+            queries = await respelled(queries, storage=self.storage, data_source=prefer_data_source)
             # Reorder so each stage follows the siblings it references (last stays
             # the entry point); validates names / dups / self-refs / cycles.
             queries = self._topologically_order_queries(queries)
@@ -1858,7 +1862,8 @@ class SlayerQueryEngine:
             named_queries = {q.name: q for q in queries[:-1] if q.name}
         else:
             out.extend(deprecated_inputs_of([query] if isinstance(query, SlayerQuery) else []))
-            [main_query] = await qualified_input([query], storage=self.storage, data_source=prefer_data_source, deprecations_out=out)
+            [main_query] = await qualified_input([query], storage=self._reads, data_source=prefer_data_source, deprecations_out=out)
+            [main_query] = await respelled([main_query], storage=self.storage, data_source=prefer_data_source)
             named_queries = {}
 
         # Merge ``variables=`` kwarg into query.variables (runtime wins); a set query's stages layer it themselves.
@@ -1914,7 +1919,7 @@ class SlayerQueryEngine:
             # A concept query's clauses read concepts, which no pre-2.0 spelling names.
             refinement = run.refinement if final.ontology else convert_refinement(
                 run.refinement, saved=final, conversions=conversions,
-                anchors=await anchor_names(self.storage, query_stages(dataset.source_queries or []),
+                anchors=await anchor_names(self._reads, query_stages(dataset.source_queries or []),
                                            data_source=prefer_data_source, refinement=run.refinement),
             )
             deprecations_out.extend(conversions.payloads)
@@ -1934,8 +1939,19 @@ class SlayerQueryEngine:
     ) -> "tuple[SlayerQuery, Dict[str, SlayerQuery]]":
         """A stored query-backed ``dataset``'s stages as a query plans them: its concept queries rewritten, then
         ``(main_query, named_queries)``, variables layered."""
-        return self._stages_of_dataset(dataset=await read_dataset(dataset, storage=self.storage),
-                                       runtime_kwarg=runtime_kwarg)
+        return self._stages_of_dataset(dataset=await self._read_stored(dataset), runtime_kwarg=runtime_kwarg)
+
+    async def _read_stored(self, dataset: SlayerDataset) -> SlayerDataset:
+        """A stored query-backed ``dataset`` with its concept queries rewritten and its reads through composites
+        respelled."""
+        read = await read_dataset(dataset, storage=self.storage)
+        stages = list(read.source_queries or [])
+        if not stages:
+            return read
+        respelled_stages = await respelled(stages, storage=self.storage, data_source=read.data_source or None)
+        if all(a is b for a, b in zip(respelled_stages, stages)):
+            return read
+        return read.model_copy(update={"source_queries": respelled_stages})
 
     @staticmethod
     def _stages_of_dataset(
@@ -2085,7 +2101,7 @@ class SlayerQueryEngine:
         localized, respelled_spine = await self._respell_spine(
             queries=localized, stage_names={d.name for d in stage_displays.values()}, data_source=prefer_data_source,
         )
-        scope = await model_scope(self.storage, localized, data_source=prefer_data_source)
+        scope = await model_scope(self._reads, localized, data_source=prefer_data_source)
         localized = [expand_model_scoped(q, scope=scope) for q in localized]
         query = localized[-1]
         named_queries = {q.name: q for q in localized[:-1] if q.name}
@@ -2113,7 +2129,7 @@ class SlayerQueryEngine:
         failures = DocumentLoadFailures()
         bundle = await slayer.engine.bundle_builder.build_resolved_source_bundle(
             query=query,
-            storage=self.storage,
+            storage=self._reads,
             data_source=prefer_data_source,
             runtime_variables=runtime_kwarg,
             named_queries=named_queries,
@@ -2344,7 +2360,7 @@ class SlayerQueryEngine:
         if is_spine_query(query):
             return await self._spine_population_of(query=query, free=free, data_source=data_source, siblings=siblings,
                                                    sibling_datasets=sibling_datasets)
-        rows = await infer_rows(query=free, storage=self.storage, data_source=data_source, sibling_stages=siblings,
+        rows = await infer_rows(query=free, storage=self._reads, data_source=data_source, sibling_stages=siblings,
                                 sibling_datasets=sibling_datasets, raw_rows=not query.distinct_dimension_values)
         anchor = DimensionAnchor(datasets=(query.population_name,)) if query.population_name else rows.anchor
         named = {stage.identity: name for name, stage in siblings.items()}
@@ -2361,7 +2377,7 @@ class SlayerQueryEngine:
         spine_ds = None
         if query.population_name == TIME_SPINE_DATASET:
             spine_ds = await spine_datasource(
-                queries=[query], storage=self.storage, data_source=data_source,
+                queries=[query], storage=self._reads, data_source=data_source,
                 sibling_stage_names=sibling_stage_names, sibling_datasets=sibling_datasets,
             )
         name = query.population_name
@@ -2378,13 +2394,13 @@ class SlayerQueryEngine:
         choice = (
             PopulationChoice(datasets=(query.population_name or "",), data_source=data_source or "")
             if query.population is not None and not spine_pin else
-            await infer_spine_population(query=free, storage=self.storage, data_source=data_source,
+            await infer_spine_population(query=free, storage=self._reads, data_source=data_source,
                                          sibling_stages=siblings, sibling_datasets=sibling_datasets)
         )
         p = choice.dataset_name
         data_source_p = choice.data_source or None
         if p == TIME_SPINE_DATASET and data_source_p is None:
-            data_source_p = await spine_datasource(queries=[query], storage=self.storage, data_source=data_source,
+            data_source_p = await spine_datasource(queries=[query], storage=self._reads, data_source=data_source,
                                                    sibling_stage_names=set(siblings),
                                                    sibling_datasets=sibling_datasets)
         inferred = query.model_copy(update={"population": p, "population_inferred": True})
@@ -2401,7 +2417,7 @@ class SlayerQueryEngine:
         """The one datasource every dataset a spine-reading query list names lives in, if there is one."""
         try:
             return await spine_datasource(
-                queries=queries, storage=self.storage, data_source=None, sibling_stage_names=stage_names,
+                queries=queries, storage=self._reads, data_source=None, sibling_stage_names=stage_names,
             )
         except PopulationInferenceError:
             return None
@@ -3052,7 +3068,7 @@ class SlayerQueryEngine:
         dataset = _render_probe_dataset(dataset, dialect=dialect_for_ds_type(datasource.type))
         bundle = await slayer.engine.bundle_builder.build_resolved_source_bundle(
             query=probe_query,
-            storage=self.storage,
+            storage=self._reads,
             data_source=dataset.data_source or None,
             runtime_variables={},
             named_queries={},

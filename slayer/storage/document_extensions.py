@@ -162,6 +162,12 @@ def dataset_values(core: dict[str, Any], entry: Entry | None, *, notes: list[Ext
                                             quoted=False) is not None:
         values["default_time_dimension"] = time_dimension
     written = _apply_source(values, name=core["name"], entry=entry, notes=notes, reader=reader)
+    if values.get("composite") is not None:
+        values.update(fields=list(payload.fields), metrics=list(payload.metrics),
+                      relationships=list(payload.relationships), primary_key=list(payload.primary_key),
+                      unique_keys=[list(k) for k in payload.unique_keys],
+                      default_time_dimension=payload.default_time_dimension)
+        return values, written
     values["metrics"] = [*core.get("metrics", []), *payload.metrics]
     values["relationships"] = [*core.get("relationships", []), *payload.relationships]
     return values, written
@@ -178,6 +184,9 @@ def _apply_source(update: dict[str, Any], *, name: str, entry: Entry, notes: lis
     if not entry.matched:
         notes.append(ExtensionNote(kind="dataset", entity=name,
                                    message=f"dataset {name!r}: {STALE}; its source is the document's"))
+        return ()
+    if source.composite is not None:
+        update.update(source=None, filters=list(source.filters or []), composite=dict(source.composite))
         return ()
     if not source.source_queries:
         held = update.get("source")

@@ -31,7 +31,9 @@ from slayer.core.stored_rewrites import collecting_rewrites
 from slayer.core.time_spine import (
     TIME_SPINE_DATASET, check_default_time_dimension, is_spine_spelling, spine_dataset, spine_variant_warnings,
 )
+from slayer.core.composite import resolve as resolve_composite
 from slayer.core.errors import (
+    CompositeDatasetInvalidError,
     AmbiguousDatasetError,
     AmbiguousReferenceError,
     BrokenDependent,
@@ -1649,6 +1651,10 @@ class StorageBackend(ABC):
         identities = await self._list_all_dataset_identities()
         if is_spine_spelling(dataset.name) and (dataset.data_source, dataset.name) not in identities:
             raise ReservedDatasetNameError(name=dataset.name)
+        if dataset.composite is not None:
+            await self._check_case_collisions(dataset)
+            await self._validate_composite(dataset, failures=failures or DocumentLoadFailures())
+            return
         _refuse_colon_metrics(dataset)
         _refuse_metric_cycles(dataset)
         check_enforced_keys(dataset)
@@ -1687,6 +1693,16 @@ class StorageBackend(ABC):
         _check_joined_populations(dataset, peers=peers)
         if failures.report:
             warn_broken_dependents(dataset=dataset, stored=stored, peers=peers, dialect=dialect)
+
+    async def _validate_composite(self, dataset: SlayerDataset, *, failures: DocumentLoadFailures) -> None:
+        """A composite refused with every problem a read through it would hit; its warnings warned."""
+        loaded, unloaded = await self._peers(data_source=dataset.data_source, exclude=dataset.name)
+        peers = {m.name: m for m in failures.skip((loaded, unloaded))}
+        resolution = resolve_composite(dataset, peers=peers)
+        if resolution.problems:
+            raise CompositeDatasetInvalidError(dataset=dataset.name, reasons=resolution.problems)
+        for message in resolution.warnings:
+            warnings.warn(message, UserWarning, stacklevel=outside_stacklevel())
 
     async def _check_case_collisions(self, dataset: SlayerDataset) -> None:
         """Refuse a name that newly collides by case with another in its namespace (the datasource's dataset names

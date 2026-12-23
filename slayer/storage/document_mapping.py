@@ -17,6 +17,7 @@ from slayer.core import slayer_extension as ext
 from slayer.core.enums import DataType, JoinType, to_ossie_cardinality
 from slayer.core.field_expression import DialectEntry, Expression, ExpressionObject, token
 from slayer.core.models import DatasetField, DatasetMetric, DatasetRelationship, SlayerDataset
+from slayer.core.names import spelled_name
 from slayer.core.ossie_content import ai_context_data
 from slayer.core.ossie_expression import OSIExpression
 from slayer.core.portable_sql import portable_sql
@@ -915,12 +916,59 @@ def _without_ossie_meta(dataset: SlayerDataset) -> SlayerDataset:
     })
 
 
+def composite_core(dataset: SlayerDataset) -> tuple[str, list[str]]:
+    """A composite's core ``source`` and field names: the SQL of its rows and own fields as last rendered, else a
+    query naming them."""
+    definition = dataset.composite
+    assert definition is not None
+    names = [*(definition.key or []), *(s.name for s in definition.shared or []), *(f.name for f in dataset.fields)]
+    names = list(dict.fromkeys(names))
+    sql = dataset.core_sql
+    if sql is None:
+        sql = "SELECT " + ", ".join(f"NULL AS {spelled_name(n)}" for n in names or ["_rows"]) if names else \
+            "SELECT 1 AS _rows"
+    return sql, names
+
+
+def _with_composite(doc: dict[str, Any], *, old: SlayerDataset | None, new: SlayerDataset,
+                    reader: str) -> dict[str, Any]:
+    """``doc`` with composite ``new`` written over ``old``: core holds its rows' SQL and its names, the ``SLAYER``
+    entry its definition."""
+    out = _own_copy(doc, name=old.name if old is not None else new.name)
+    sql, names = composite_core(new)
+    entry: dict[str, Any] = {"name": new.name, "source": sql,
+                             "fields": [{"name": n, "expression": {"sql": spelled_name(n)}} for n in names]}
+    if new.description is not None:
+        entry["description"] = new.description
+    write_ossie(entry, new=new)
+    key = list(new.composite.key or []) if new.composite is not None else []
+    if key:
+        entry["primary_key"] = key
+    structure = ext.SourceStructure(filters=list(new.filters) or None, composite=new.composite.model_dump(
+        mode="json", exclude_none=True, by_alias=True, exclude_defaults=True))
+    payload = ext.DatasetPayload(
+        entity=new.name, source=structure, hidden=new.hidden, access_tags=list(new.access_tags),
+        default_time_dimension=new.default_time_dimension, meta=new.meta, fields=list(new.fields),
+        metrics=list(new.metrics), relationships=list(new.relationships), primary_key=list(new.primary_key),
+        unique_keys=[list(k) for k in new.unique_keys])
+    set_slayer(entry, ext.encode(payload, ossie=source_digest(sql, reader=reader)))
+    datasets = out["datasets"]
+    at = next((i for i, d in enumerate(datasets) if d.get("name") in {new.name, old.name if old else new.name}), None)
+    if at is None:
+        datasets.append(entry)
+    else:
+        datasets[at] = entry
+    return out
+
+
 def with_dataset(doc: dict[str, Any], *, old: SlayerDataset | None, new: SlayerDataset, reader: str,
                  core: bool = True, dialect_known: bool = True, admission: Admission | None = None,
                  known: Collection[str] = (), warn: bool = True) -> dict[str, Any]:
     """``doc`` with ``new`` written over ``old`` (its decomposed current form; ``None`` adds it); ``core=False`` keeps
     Ossie core as it is, writing every change as ``SLAYER`` entries but a field's label and extended metadata. The ``osi_*`` stash goes into core, but for the
     entries core rejects, which stay in ``SLAYER`` metadata with a warning (unless not ``warn``)."""
+    if new.composite is not None:
+        return _with_composite(doc, old=old, new=new, reader=reader)
     if warn:
         _warn_rejected_stash(old=old, new=new)
 

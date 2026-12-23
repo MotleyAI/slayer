@@ -1,0 +1,462 @@
+"""A composite dataset read as an ordinary query-backed dataset of the same name over private copies of its members,
+each holding the rows the composite's rows reach (``queries/composite-datasets`` › A read through a composite is an
+ordinary query, › A member read through a composite holds the rows its rows reach; semantics Axiom 17)."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+from slayer.core.composite import Resolution, ResolvedMember, expression_text, target_key
+from slayer.core.enums import DataType, RelationshipCardinality
+from slayer.core.models import CompositeMember, DatasetField, DatasetRelationship, RelationshipBinding, SlayerDataset
+from slayer.core.names import qualified_reference, spelled_name
+from slayer.core.query import SetQuery, SlayerQuery
+from slayer.core.syntax import DottedRef, Literal, Ref, parse_expr, respell_references
+
+#: The prefix of a member's private reading: no stored dataset's name starts with it.
+COPY_PREFIX = "_slayer_member__"
+_SQL_TYPES = {DataType.INTEGER: "INTEGER", DataType.DECIMAL: "DECIMAL", DataType.FLOAT: "DOUBLE",
+              DataType.BOOLEAN: "BOOLEAN", DataType.DATE: "DATE", DataType.DATETIME: "TIMESTAMP"}
+_ONE_TO_ONE = RelationshipCardinality.ONE_TO_ONE
+_MANY_TO_ONE = RelationshipCardinality.MANY_TO_ONE
+_ONE_TO_MANY = RelationshipCardinality.ONE_TO_MANY
+
+
+def copy_name(composite: str, alias: str) -> str:
+    return f"{COPY_PREFIX}{composite}__{alias}"
+
+
+def is_copy(name: str) -> bool:
+    return name.startswith(COPY_PREFIX)
+
+
+def _null(datatype: DataType | None) -> str:
+    return f"CAST(NULL AS {_SQL_TYPES.get(datatype, 'VARCHAR') if datatype is not None else 'VARCHAR'})"
+
+
+def _computed(text: str, datatype: DataType | None) -> str:
+    """``text`` as a computed column of its type: a stage reading it inherits no edge of the dataset it reads."""
+    if datatype is None:
+        return text
+    return f"CAST({text} AS {_SQL_TYPES.get(datatype, 'VARCHAR')})"
+
+
+def _type_of(dataset: SlayerDataset | None, name: str) -> DataType | None:
+    field = dataset.get_field(name) if dataset is not None else None
+    return field.datatype if field is not None else None
+
+
+def under(text: str, *head: str) -> str:
+    """``text`` with every reference read from ``head``: ``x`` as ``head.x``."""
+    def respell(node: Any) -> Any:
+        if isinstance(node, Ref):
+            return DottedRef(parts=(*head, node.name))
+        if isinstance(node, DottedRef):
+            return DottedRef(parts=(*head, *node.parts))
+        return None
+    return respell_references(text, respell=respell)
+
+
+class _Copy(BaseModel):
+    """What a member's private copy adds to the member dataset."""
+
+    name: str
+    axis: Any = False
+    fields: dict[str, str] = Field(default_factory=dict)
+    relationships: list[DatasetRelationship] = Field(default_factory=list)
+    filters: list[str] = Field(default_factory=list)
+
+
+class _Reduction:
+    def __init__(self, resolution: Resolution, *, peers: Mapping[str, SlayerDataset]) -> None:
+        self.resolution = resolution
+        self.peers = peers
+        self.dataset = resolution.dataset
+        self.name = resolution.dataset.name
+        self.definition = resolution.definition
+        self.stages: list[SlayerQuery | SetQuery] = []
+        self.relationships: list[DatasetRelationship] = []
+        self.copies: dict[str, _Copy] = {}
+        #: Each member the final stage's filters read, by the name of its plain copy.
+        self.plain: dict[str, str] = {}
+
+    def stage_name(self, base: str) -> str:
+        return f"{self.name}__{base}"
+
+    def edge_name(self, alias: str, purpose: str) -> str:
+        return f"_slayer_{purpose}_{self.name}_{alias}"
+
+    def copy(self, member: ResolvedMember) -> _Copy:
+        if member.alias not in self.copies:
+            self.copies[member.alias] = _Copy(name=copy_name(self.name, member.alias))
+        return self.copies[member.alias]
+
+    def member(self, alias: str) -> ResolvedMember:
+        found = self.resolution.member(alias)
+        assert found is not None and found.dataset is not None
+        return found
+
+    def member_edge(self, member: ResolvedMember, *, from_columns: list[str], to_columns: list[str],
+                    cardinality: RelationshipCardinality | None, trusted: bool = False) -> None:
+        """The reading's edge to ``member``'s copy, named by its alias."""
+        self.relationships.append(DatasetRelationship(
+            name=member.alias, to=self.copy(member).name, from_columns=from_columns, to_columns=to_columns,
+            cardinality=cardinality, trusted=trusted))
+
+    def reach(self, member: ResolvedMember, *, to_columns: list[str]) -> None:
+        """``member``'s copy restricted to the rows the composite's rows reach, over the reading's edge to it."""
+        self.copy(member).filters.append(f"{spelled_name(member.alias)}.{spelled_name(to_columns[0])} IS NOT NULL")
+
+    # -- key --------------------------------------------------------------------------------------------------
+    def key_fields(self, entry: CompositeMember, member: ResolvedMember) -> list[str]:
+        """The member's field holding each key part: its binding, else a field the copy adds for it."""
+        out: list[str] = []
+        assert member.dataset is not None
+        for part in self.definition.key or []:
+            value = expression_text(entry.on[part]) or ""
+            if member.dataset.get_field(value) is not None:
+                out.append(value)
+                continue
+            name = f"_slayer_key_{part}"
+            self.copy(member).fields[name] = value
+            out.append(name)
+        return out
+
+    def key(self) -> None:
+        parts = list(self.definition.key or [])
+        entries = {e.name: e for e in self.definition.members}
+        complete = next((e for e in self.definition.members if e.complete), None)
+        for alias, entry in entries.items():
+            member = self.member(alias)
+            fields = self.key_fields(entry, member)
+            if complete is not None and alias != complete.name or self.dataset.filters or any(
+                    f.startswith("_slayer_key_") for f in fields):
+                self.reach(member, to_columns=parts)
+            else:
+                self.copy(member).filters += [f"{spelled_name(f)} IS NOT NULL" for f in fields]
+            self.member_edge(member, from_columns=parts, to_columns=fields,
+                             cardinality=_MANY_TO_ONE if member.to_one else _ONE_TO_MANY)
+        sources: list[str] = []
+        for alias in [complete.name] if complete is not None else list(entries):
+            member = self.member(alias)
+            assert member.dataset is not None
+            head = member.dataset.name
+            values = [under(expression_text(entries[alias].on[p]) or "", head) for p in parts]
+            name = self.stage_name(f"k_{alias}")
+            self.stages.append(SlayerQuery.model_validate({
+                "name": name, "population": head,
+                "dimensions": [{"field": _computed(v, self.key_part_type(p)), "alias": p} for v, p in zip(values, parts)],
+                "filters": [f"{v} IS NOT NULL" for v in values]}))
+            sources.append(name)
+        self.wrapped(sources, columns=parts, all_rows=False, filters=self.dataset.filters)
+
+    def key_part_type(self, part: str) -> DataType | None:
+        field = self.resolution.field(part)
+        return field.datatype if field is not None else None
+
+    def stored_edge(self, alias: str, *, name: str) -> DatasetRelationship | None:
+        """An edge from the composite's key parts to member ``alias``'s stored dataset, named ``name``."""
+        entry = next((e for e in self.definition.members if e.name == alias), None)
+        member = self.resolution.member(alias)
+        if entry is None or member is None or member.dataset is None or not self.definition.key:
+            return None
+        values = [expression_text(entry.on[p]) or "" for p in self.definition.key]
+        if any(member.dataset.get_field(v) is None for v in values):
+            return None
+        self.plain[alias] = f"{COPY_PREFIX}plain__{self.name}__{alias}"
+        return DatasetRelationship(name=name, to=self.plain[alias], from_columns=list(self.definition.key),
+                                   to_columns=values, cardinality=_MANY_TO_ONE if member.to_one else _ONE_TO_MANY)
+
+    # -- shared -----------------------------------------------------------------------------------------------
+    def shared(self) -> None:
+        shared = list(self.definition.shared or [])
+        time = self.definition.time
+        identities = {m.alias: list(m.dataset.primary_key) if m.dataset is not None else []
+                      for m in self.resolution.members}
+        widths = {s.name: self.shared_columns(s.name) for s in shared}
+        columns = [f"_slayer_row_{m}_{i}" for m, key in identities.items() for i in range(len(key))]
+        columns += [c for s in shared for c in widths[s.name]]
+        sources: list[str] = []
+        for entry in self.definition.members:
+            member = self.member(entry.name)
+            assert member.dataset is not None
+            copy = self.copy(member)
+            if time is not None:
+                bound = entry.on.get(time.name)
+                copy.axis = bound if isinstance(bound, str) else None
+            head = member.dataset.name
+            dimensions: list[dict[str, str]] = []
+            for alias, key in identities.items():
+                for i, part in enumerate(key):
+                    value = _computed(qualified_reference(head, part), self.key_type(alias, part)) \
+                        if alias == member.alias else _null(self.key_type(alias, part))
+                    dimensions.append({"field": value, "alias": f"_slayer_row_{alias}_{i}"})
+            for relationship in shared:
+                for column, value in zip(widths[relationship.name], self.bound(entry, member, relationship.name)):
+                    dimensions.append({"field": _computed(under(value, head), self.shared_type(relationship.name))
+                                       if value is not None else _null(self.shared_type(relationship.name)),
+                                       "alias": column})
+            name = self.stage_name(f"s_{member.alias}")
+            query: dict[str, Any] = {"name": name, "population": head, "dimensions": dimensions}
+            if self.dataset.filters:
+                query["filters"] = [self.member_filter(f, entry, member) for f in self.dataset.filters]
+            self.stages.append(SlayerQuery.model_validate(query))
+            sources.append(name)
+            key = identities[member.alias]
+            rows = [f"_slayer_row_{member.alias}_{i}" for i in range(len(key))]
+            if self.dataset.filters:
+                self.reach(member, to_columns=rows)
+            self.member_edge(member, from_columns=rows, to_columns=key, cardinality=_ONE_TO_ONE)
+        for relationship in shared:
+            if relationship.to is not None:
+                self.relationships.append(DatasetRelationship(
+                    name=relationship.name, to=relationship.to, from_columns=widths[relationship.name],
+                    to_columns=self.target_key(relationship.to), cardinality=_MANY_TO_ONE))
+        self.wrapped(sources, columns=columns, all_rows=True, filters=[])
+
+    def member_filter(self, predicate: str, entry: CompositeMember, member: ResolvedMember) -> str:
+        """A ``shared`` composite's filter over one member's rows: each shared relationship its binding, NULL where
+        it binds none."""
+        assert member.dataset is not None
+        head = member.dataset.name
+
+        def respell(node: Any) -> Any:
+            parts = node.parts if isinstance(node, DottedRef) else (node.name,) if isinstance(node, Ref) else None
+            if parts is None:
+                return None
+            if parts[0] == self.name and len(parts) > 1:
+                parts = parts[1:]
+            if len(parts) != 1:
+                return None
+            bound = self.bound(entry, member, parts[0])
+            if not bound or bound[0] is None:
+                return Literal(value=None)
+            return parse_expr(under(bound[0], head))
+        return respell_references(predicate, respell=respell)
+
+    def target_key(self, name: str) -> list[str]:
+        target = self.peers.get(name)
+        return target_key(target) if target is not None else []
+
+    def shared_columns(self, name: str) -> list[str]:
+        relationship = next(s for s in self.definition.shared or [] if s.name == name)
+        width = len(self.target_key(relationship.to)) if relationship.to is not None else 1
+        return [name] if width <= 1 else [f"{name}__{i}" for i in range(width)]
+
+    def shared_type(self, name: str) -> DataType | None:
+        field = self.resolution.field(name)
+        return field.datatype if field is not None else None
+
+    def bound(self, entry: CompositeMember, member: ResolvedMember, name: str) -> list[str | None]:
+        width = len(self.shared_columns(name))
+        binding = entry.on.get(name)
+        if binding is None:
+            return [None] * width
+        if isinstance(binding, RelationshipBinding):
+            assert member.dataset is not None
+            edge = next(r for r in member.dataset.relationships if (r.name or r.to) == binding.relationship)
+            relationship = next(s for s in self.definition.shared or [] if s.name == name)
+            order = {to: src for src, to in edge.column_pairs}
+            return [order.get(k) for k in self.target_key(relationship.to or "")] or [
+                src for src, _ in edge.column_pairs]
+        return list(binding) if isinstance(binding, list) else [binding]
+
+    def key_type(self, alias: str, part: str) -> DataType | None:
+        member = self.resolution.member(alias)
+        field = member.dataset.get_field(part) if member is not None and member.dataset is not None else None
+        return field.datatype if field is not None else None
+
+    # -- base -------------------------------------------------------------------------------------------------
+    def base(self) -> None:
+        base = self.resolution.members[0]
+        assert base.dataset is not None
+        head = base.dataset.name
+        key = list(base.dataset.primary_key)
+        dimensions = [{"field": _computed(qualified_reference(head, k), _type_of(base.dataset, k)),
+                       "alias": f"_slayer_row_{i}"} for i, k in enumerate(key)]
+        columns = [d["alias"] for d in dimensions]
+        self.reach(base, to_columns=list(columns))
+        routes: dict[str, tuple[str, ...]] = {base.alias: ()}
+        extensions: dict[str, list[dict[str, Any]]] = {}
+        filters: list[str] = []
+        for member in self.resolution.members[1:]:
+            entry = member.entry
+            assert isinstance(entry, CompositeMember)
+            parent = member.parent or base.alias
+            edge = self.stage_edge(member, entry, parent=self.member(parent), extensions=extensions)
+            routes[member.alias] = (*routes[parent], edge)
+            join: list[str] = []
+            for i, left in enumerate(entry.on):
+                column = f"_slayer_on_{member.alias}_{i}"
+                dimensions.append({"field": _computed(qualified_reference(head, *routes[parent], left),
+                                                      _type_of(self.member(parent).dataset, left)), "alias": column})
+                columns.append(column)
+                join.append(column)
+            right = [str(v) for v in entry.on.values()]
+            if (entry.type or "left") == "inner":
+                filters.append(f"{qualified_reference(head, *routes[member.alias], right[0])} IS NOT NULL")
+            self.reach(member, to_columns=join)
+            self.member_edge(member, from_columns=join, to_columns=right,
+                             cardinality=entry.cardinality or (_MANY_TO_ONE if member.to_one else None),
+                             trusted=bool(entry.trusted))
+        self.member_edge(base, from_columns=columns[:len(key)], to_columns=key, cardinality=_ONE_TO_ONE)
+        filters += [self.routed(f, head=head, routes=routes) for f in self.dataset.filters]
+        name = self.stage_name("rows")
+        query: dict[str, Any] = {"name": name, "population": head, "dimensions": dimensions}
+        if filters:
+            query["filters"] = filters
+        if extensions:
+            query["extensions"] = [{"dataset": d, "relationships": r} for d, r in extensions.items()]
+        self.stages.append(SlayerQuery.model_validate(query))
+        self.wrapped([name], columns=columns, all_rows=True, filters=[])
+
+    def stage_edge(self, member: ResolvedMember, entry: CompositeMember, *, parent: ResolvedMember,
+                   extensions: dict[str, list[dict[str, Any]]]) -> str:
+        """The edge the row stage takes from ``parent``'s dataset to ``member``'s: a stored one on the same keys, else
+        one the stage declares."""
+        assert parent.dataset is not None and member.dataset is not None
+        pairs = [(left, str(right)) for left, right in entry.on.items()]
+        stored = next((r for r in parent.dataset.relationships
+                       if r.to == member.dataset.name and r.column_pairs == pairs), None)
+        if stored is not None:
+            return stored.name or stored.to
+        edge = self.edge_name(member.alias, "stage")
+        extensions.setdefault(parent.dataset.name, []).append({
+            "name": edge, "to": member.dataset.name, "from_columns": [a for a, _ in pairs],
+            "to_columns": [b for _, b in pairs],
+            **({"cardinality": entry.cardinality.value} if entry.cardinality is not None else {})})
+        return edge
+
+    def routed(self, predicate: str, *, head: str, routes: Mapping[str, tuple[str, ...]]) -> str:
+        """``predicate``, over the composite's members, read from the base's rows."""
+        def respell(node: Any) -> Any:
+            if isinstance(node, DottedRef) and node.parts[0] in routes:
+                return DottedRef(parts=(head, *routes[node.parts[0]], *node.parts[1:]))
+            return None
+        return respell_references(self.expanded(predicate), respell=respell)
+
+    # -- relation ---------------------------------------------------------------------------------------------
+    def relation(self) -> None:
+        relation = self.definition.relation
+        dimensions: list[dict[str, str]] = []
+        for member in self.resolution.members:
+            dataset = member.dataset
+            if dataset is None:
+                continue
+            key = list(dataset.primary_key) or [dataset.fields[0].name]
+            dimensions += [{"field": qualified_reference(member.alias, k), "alias": f"_slayer_row_{member.alias}_{i}"}
+                           for i, k in enumerate(key)]
+        query: dict[str, Any] = {"population": relation.model_dump(mode="json", exclude_none=True),
+                                 "dimensions": dimensions, "distinct_dimension_values": False}
+        if self.dataset.filters:
+            query["filters"] = [self.expanded(f) for f in self.dataset.filters]
+        self.stages.append(SlayerQuery.model_validate(query))
+
+    # -- the final stage ------------------------------------------------------------------------------------------
+    def wrapped(self, sources: list[str], *, columns: list[str], all_rows: bool, filters: list[str]) -> None:
+        """The final stage over ``sources``: their union, under ``filters``."""
+        if len(sources) > 1:
+            union = self.stage_name("u")
+            self.stages.append(SetQuery.model_validate({"name": union, "operation": "union", "all": all_rows,
+                                                        "inputs": sources}))
+            sources = [union]
+        head = sources[0]
+        query: dict[str, Any] = {"population": head,
+                                 "dimensions": [{"field": qualified_reference(head, c), "alias": c} for c in columns]}
+        if all_rows:
+            query["distinct_dimension_values"] = False
+        if filters:
+            edges: dict[str, DatasetRelationship] = {}
+            query["filters"] = [self.filtered(f, head=head, edges=edges) for f in filters]
+            if edges:
+                query["extensions"] = [{"dataset": head, "relationships": [
+                    e.model_dump(mode="json", exclude_none=True) for e in edges.values()]}]
+        self.stages.append(SlayerQuery.model_validate(query))
+
+    def expanded(self, text: str) -> str:
+        """``text`` with each own field of the composite it reads replaced by its definition."""
+        own = own_field_expressions(self.resolution)
+
+        def respell(node: Any) -> Any:
+            parts = node.parts if isinstance(node, DottedRef) else (node.name,) if isinstance(node, Ref) else None
+            if parts is None:
+                return None
+            if parts[0] == self.name and len(parts) > 1:
+                parts = parts[1:]
+            if len(parts) == 1 and parts[0] in own:
+                return parse_expr(self.expanded(own[parts[0]]))
+            return None
+        return respell_references(text, respell=respell)
+
+    def filtered(self, predicate: str, *, head: str, edges: dict[str, DatasetRelationship]) -> str:
+        """A composite filter read over its final stage ``head``: its names on the stage, a member through an edge
+        of the stage's own."""
+        def respell(node: Any) -> Any:
+            parts = node.parts if isinstance(node, DottedRef) else (node.name,) if isinstance(node, Ref) else None
+            if parts is None:
+                return None
+            if parts[0] == self.name and len(parts) > 1:
+                parts = parts[1:]
+            fresh = self.edge_name(parts[0], "filter")
+            edge = self.stored_edge(parts[0], name=fresh) if len(parts) > 1 else None
+            if edge is not None:
+                edges[parts[0]] = edge
+                return DottedRef(parts=(head, fresh, *parts[1:]))
+            return DottedRef(parts=(head, *parts))
+        return respell_references(self.expanded(predicate), respell=respell)
+
+    # -- the whole --------------------------------------------------------------------------------------------
+    def copied(self) -> list[SlayerDataset]:
+        out: list[SlayerDataset] = []
+        for alias, copy in self.copies.items():
+            member = self.member(alias)
+            assert member.dataset is not None
+            dataset = member.dataset
+            update: dict[str, Any] = {
+                "name": copy.name, "relationships": [*dataset.relationships, *copy.relationships],
+                "filters": [*dataset.filters, *copy.filters]}
+            if copy.axis is not False:
+                update["default_time_dimension"] = copy.axis
+            if copy.fields:
+                update["fields"] = [*dataset.fields, *(DatasetField(name="_k", expression=e).model_copy(
+                    update={"name": n}) for n, e in copy.fields.items())]
+            out.append(dataset.model_copy(update=update))
+        for alias, name in self.plain.items():
+            plain = self.member(alias).dataset
+            assert plain is not None
+            out.append(plain.model_copy(update={"name": name}))
+        return out
+
+    def run(self) -> list[SlayerDataset]:
+        kind = self.definition.row_definition
+        {"key": self.key, "shared": self.shared, "base": self.base, "relation": self.relation}[kind]()
+        reading = SlayerDataset.model_validate({
+            "name": self.name, "data_source": self.dataset.data_source, "description": self.dataset.description,
+            "source_queries": self.stages, "hidden": self.dataset.hidden, "access_tags": list(self.dataset.access_tags),
+            "default_time_dimension": self.definition.time.name if self.definition.time is not None else None,
+            "relationships": [*self.relationships, *self.dataset.relationships],
+            "metrics": [m for m in self.resolution.metrics if m.name],
+        })
+        return [reading, *self.copied()]
+
+
+def reduced(resolution: Resolution, *, peers: Mapping[str, SlayerDataset]) -> list[SlayerDataset]:
+    """``resolution``'s composite as a query-backed dataset of its name, then the private member copies it reads."""
+    return _Reduction(resolution, peers=peers).run()
+
+
+def own_field_expressions(resolution: Resolution) -> dict[str, str]:
+    """Each own or flattened field of the composite as an expression over its own names and members."""
+    out: dict[str, str] = {}
+    for name in resolution.names:
+        if name.kind == "field":
+            field = next(f for f in resolution.dataset.fields if f.name == name.name)
+            text = expression_text(field.expression)
+            if text is not None and text.strip() != name.name:
+                out[name.name] = text
+        elif name.kind == "flat_field":
+            out[name.name] = qualified_reference(name.member or "", name.target or "")
+    return out

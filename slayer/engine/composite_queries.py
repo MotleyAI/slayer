@@ -1,0 +1,291 @@
+"""Queries through composite datasets: references checked against each composite's boundary and respelled onto its
+reading, and the store as a query reads it, every composite its reading (``queries/composite-datasets``)."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import Any
+
+from slayer.core.composite import Resolution, is_composite, resolve
+from slayer.core.errors import CompositeBoundaryError, UnresolvedCompositeError
+from slayer.core.models import SlayerDataset
+from slayer.core.query import JoinedRelation, SetQuery, SlayerQuery
+from slayer.core.syntax import DottedRef, Ref, parse_expr, respell_references
+from slayer.core.time_spine import TIME_SPINE_DATASET
+from slayer.core.written import Written, WrittenSpellings
+from slayer.engine.composite_reading import is_copy, own_field_expressions, reduced, under
+from slayer.storage.base import StorageBackend
+from slayer.storage.document_loading import DocumentLoadFailures
+
+Entry = SlayerQuery | SetQuery
+_ITEMS = (("dimensions", "field"), ("time_dimensions", "field"), ("metrics", "metric"))
+
+
+class _Store:
+    """The datasets of the datasources a query list reads, as stored, with each composite resolved once."""
+
+    def __init__(self, storage: StorageBackend) -> None:
+        self.storage = storage
+        self.peers: dict[str, dict[str, SlayerDataset]] = {}
+        self.resolutions: dict[tuple[str, str], Resolution] = {}
+
+    async def datasets(self, data_source: str) -> dict[str, SlayerDataset]:
+        if data_source not in self.peers:
+            loaded = DocumentLoadFailures().skip(await self.storage.load_datasets(data_source=data_source))
+            self.peers[data_source] = {d.name: d for d in loaded}
+        return self.peers[data_source]
+
+    async def dataset(self, name: str, *, data_source: str | None) -> SlayerDataset | None:
+        found = await self.storage.get_dataset(name, data_source=data_source)
+        if found is None:
+            return None
+        return (await self.datasets(found.data_source)).get(found.name, found)
+
+    async def resolution(self, dataset: SlayerDataset) -> Resolution:
+        key = (dataset.data_source, dataset.name)
+        if key not in self.resolutions:
+            self.resolutions[key] = resolve(dataset, peers=await self.datasets(dataset.data_source))
+        return self.resolutions[key]
+
+
+class _Respeller:
+    """One entry's references through composites: checked, then respelled onto their readings."""
+
+    def __init__(self, store: _Store, *, data_source: str | None, siblings: set[str]) -> None:
+        self.store = store
+        self.data_source = data_source
+        self.siblings = siblings
+        self.population: str | None = None
+        self.aliases: dict[str, str] = {}
+        self.changed = False
+        self.columns: dict[tuple[str, tuple[str, ...], str], tuple[str, tuple[str, ...], str]] = {}
+
+    async def text(self, text: str) -> str:
+        found: dict[int, Any] = {}
+        nodes: list[Any] = []
+
+        def collect(node: Any) -> Any:
+            nodes.append(node)
+            return None
+        respell_references(text, respell=collect)
+        for node in nodes:
+            new = await self.reference(node)
+            if new is not None:
+                found[id(node)] = new
+        if not found:
+            return text
+        self.changed = True
+        return respell_references(text, respell=lambda node: found.get(id(node)))
+
+    async def reference(self, node: Any) -> Any:
+        if isinstance(node, Ref):
+            if self.population is None or node.name in self.siblings:
+                return None
+            head = await self.store.dataset(self.population, data_source=self.data_source)
+            if not is_composite(head):
+                return None
+            parts: tuple[str, ...] = (self.population, node.name)
+        elif isinstance(node, DottedRef):
+            parts = node.parts
+        else:
+            return None
+        if parts[0] in self.siblings or parts[0] == TIME_SPINE_DATASET:
+            return None
+        head_name = self.aliases.get(parts[0], parts[0])
+        dataset = await self.store.dataset(head_name, data_source=self.data_source)
+        if dataset is None:
+            return None
+        return await self.walk(dataset, parts=parts, at=1)
+
+    async def walk(self, dataset: SlayerDataset, *, parts: tuple[str, ...], at: int) -> Any:
+        """``parts`` read from ``dataset`` at segment ``at``: its respelling, ``None`` when unchanged."""
+        while at < len(parts):
+            if is_composite(dataset):
+                return await self.composite(dataset, parts=parts, at=at)
+            if at == len(parts) - 1:
+                return None
+            segment = parts[at]
+            edge = next((r for r in dataset.relationships if (r.name or r.to) == segment or r.to == segment), None)
+            if edge is None:
+                return None
+            target = await self.store.dataset(edge.to, data_source=dataset.data_source)
+            if target is None:
+                return None
+            dataset, at = target, at + 1
+        return None
+
+    async def composite(self, dataset: SlayerDataset, *, parts: tuple[str, ...], at: int) -> Any:
+        resolution = await self.store.resolution(dataset)
+        if resolution.problems:
+            raise UnresolvedCompositeError(composite=dataset.name, problems=resolution.problems)
+        prefix, rest = parts[:at], parts[at:]
+        place = ".".join(prefix)
+        segment = rest[0]
+        if segment == "*":
+            return None
+        name = resolution.name(segment)
+        if name is None:
+            raise self.boundary(dataset.name, place, segment, resolution.reachable())
+        if name.kind == "member":
+            member = resolution.member(segment)
+            assert member is not None
+            if len(rest) == 1:
+                return None
+            if member.dataset is not None and is_composite(member.dataset):
+                return await self.composite(member.dataset, parts=parts, at=at + 1)
+            leaf = rest[1]
+            if leaf != "*" and leaf not in member.fields + member.metrics:
+                raise self.boundary(dataset.name, f"{place}.{segment}", leaf, [*member.fields, *member.metrics])
+            if len(rest) > 2:
+                raise self.boundary(dataset.name, f"{place}.{segment}.{leaf}", rest[2], [])
+            return None
+        if name.kind == "shared" and name.target is not None and len(rest) > 1:
+            target = await self.store.dataset(name.target, data_source=dataset.data_source)
+            if target is None:
+                return None
+            if is_composite(target):
+                return await self.composite(target, parts=parts, at=at + 1)
+            if len(rest) > 2:
+                offered = [f.name for f in target.fields] + [m.name for m in target.metrics if m.name]
+                raise self.boundary(dataset.name, f"{place}.{segment}", rest[2] if rest[1] in offered else rest[1],
+                                    offered)
+            return None
+        if name.kind == "relationship":
+            target = await self.store.dataset(name.target or "", data_source=dataset.data_source)
+            return None if target is None else await self.walk(target, parts=parts, at=at + 1)
+        if len(rest) > 1:
+            raise self.boundary(dataset.name, f"{place}.{segment}", rest[1], [])
+        if name.kind in ("field", "flat_field"):
+            expression = own_field_expressions(resolution).get(segment)
+            if expression is None:
+                return None
+            text = under(expression, *prefix)
+            self.columns[(prefix[0], (*prefix[1:],), segment)] = (prefix[0], (*prefix[1:],), segment)
+            inner = _Respeller(self.store, data_source=dataset.data_source, siblings=self.siblings)
+            text = await inner.text(text)
+            parsed = parse_expr(text)
+            if isinstance(parsed, DottedRef):
+                self.columns[(parsed.parts[0], parsed.parts[1:-1], parsed.parts[-1])] = (
+                    prefix[0], (*prefix[1:],), segment)
+            return parsed
+        return None
+
+    @staticmethod
+    def boundary(composite: str, place: str, segment: str, reachable: Sequence[str]) -> CompositeBoundaryError:
+        return CompositeBoundaryError(composite=composite, place=place, segment=segment, reachable=reachable)
+
+    async def entry(self, query: SlayerQuery) -> SlayerQuery:
+        population = query.population
+        self.population = population if isinstance(population, str) else None
+        if isinstance(population, JoinedRelation):
+            self.aliases = {population.alias or population.dataset: population.dataset,
+                            **{(j.alias or j.dataset): j.dataset for j in population.joins if j.dataset}}
+        if isinstance(population, str):
+            dataset = await self.store.dataset(population, data_source=self.data_source)
+            if is_composite(dataset):
+                assert dataset is not None
+                resolution = await self.store.resolution(dataset)
+                if resolution.problems:
+                    raise UnresolvedCompositeError(composite=dataset.name, problems=resolution.problems)
+        data = query.model_dump(mode="json", exclude_none=True)
+        written: dict[str, list[str | None]] = {}
+        for key, field in _ITEMS:
+            items: list[Any] = []
+            texts: list[str | None] = []
+            for item in data.get(key) or []:
+                text = item if isinstance(item, str) else item[field]
+                new = await self.text(text)
+                texts.append(text if new != text and (isinstance(item, str) or not item.get("alias")) else None)
+                items.append(new if isinstance(item, str) else {**item, field: new})
+            if items:
+                data[key] = items
+            written[key] = texts
+        if data.get("filters") is not None:
+            filters = data["filters"] if isinstance(data["filters"], list) else [data["filters"]]
+            data["filters"] = [await self.text(f) for f in filters]
+        if data.get("order"):
+            data["order"] = [{k: v for k, v in o.items() if k != "raw_expression"} | {
+                "field": await self.text(o["field"])} for o in data["order"]]
+        if data.get("main_time_dimension"):
+            data["main_time_dimension"] = await self.text(data["main_time_dimension"])
+        if not self.changed:
+            return query
+        out = SlayerQuery.model_validate(data)
+        spellings = WrittenSpellings(relations={}, columns=self.columns)
+        for key, texts in written.items():
+            for item, text in zip(getattr(out, key) or [], texts):
+                if text is not None:
+                    item._written = Written(text=text, spellings=spellings)
+        return out
+
+
+async def respelled(entries: Sequence[Any], *, storage: StorageBackend, data_source: str | None) -> list[Any]:
+    """``entries`` with each reference through a composite checked against its boundary and respelled onto its
+    reading; a composite left unresolved fails the read."""
+    store = _Store(storage)
+    siblings = {e.name for e in entries if getattr(e, "name", None)}
+    out: list[Any] = []
+    for entry in entries:
+        if not isinstance(entry, SlayerQuery):
+            out.append(entry)
+            continue
+        out.append(await _Respeller(store, data_source=data_source, siblings=siblings - {entry.name or ""}).entry(
+            entry))
+    return out
+
+
+class CompositeReadView:
+    """``inner`` as a query reads it: each resolved composite as its reading, each member copy by its name; an
+    unresolved composite reads as absent. Every other call goes to ``inner``."""
+
+    def __init__(self, inner: StorageBackend) -> None:
+        self._inner = inner
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+    @property
+    def inner(self) -> StorageBackend:
+        return self._inner
+
+    async def _readings(self, data_source: str) -> dict[str, SlayerDataset]:
+        loaded, _ = await self._inner.load_datasets(data_source=data_source)
+        peers = {d.name: d for d in loaded}
+        out: dict[str, SlayerDataset] = {}
+        for dataset in loaded:
+            if not is_composite(dataset):
+                continue
+            resolution = resolve(dataset, peers=peers)
+            if resolution.problems:
+                continue
+            for reading in reduced(resolution, peers=peers):
+                out[reading.name] = reading
+        return out
+
+    async def get_dataset(self, name: str, data_source: str | None = None) -> SlayerDataset | None:
+        if is_copy(name):
+            for ds in [data_source] if data_source else await self._inner.list_datasources():
+                found = (await self._readings(ds)).get(name)
+                if found is not None:
+                    return found
+            return None
+        found = await self._inner.get_dataset(name, data_source=data_source)
+        if found is None or not is_composite(found):
+            return found
+        return (await self._readings(found.data_source)).get(found.name)
+
+    async def load_datasets(self, *, data_source: str | None = None, exclude: str | None = None) -> Any:
+        loaded, failures = await self._inner.load_datasets(data_source=data_source, exclude=exclude)
+        if not any(is_composite(d) for d in loaded):
+            return loaded, failures
+        sources = sorted({d.data_source for d in loaded if is_composite(d)})
+        readings: dict[str, SlayerDataset] = {}
+        for ds in sources:
+            readings.update(await self._readings(ds))
+        out = [readings[d.name] if is_composite(d) else d for d in loaded if not is_composite(d) or d.name in readings]
+        out += [r for n, r in readings.items() if is_copy(n)]
+        return out, failures
+
+    async def list_datasets(self, data_source: str | None = None) -> list[str]:
+        return await self._inner.list_datasets(data_source)
+

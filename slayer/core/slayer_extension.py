@@ -202,6 +202,8 @@ class SourceStructure(BaseModel):
     filters: list[str] | None = None
     source_queries: list[dict[str, Any]] | None = None
     query_variables: dict[str, Any] = {}
+    #: A composite dataset's definition, as written.
+    composite: dict[str, Any] | None = None
 
 
 class DatasetPayload(_Payload):
