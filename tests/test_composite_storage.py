@@ -111,7 +111,7 @@ async def test_a_composite_round_trips_in_a_document(tmp_path: Path, kind: str) 
     document = await customer_document(kind=kind, base=tmp_path)
     validate_document(document)
     core = core_entry(document, "customer")
-    assert parse_source(core["source"]).is_query, core["source"]
+    assert core["source"] == "customer"
     assert {f["name"] for f in core.get("fields") or []} == OWN_FIELDS
     assert slayer_entries(core)
     loaded = dumped(await reopen(kind=kind, base=tmp_path).get_dataset("customer", data_source=SHOP_DS))

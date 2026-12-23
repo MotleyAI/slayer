@@ -917,16 +917,11 @@ def _without_ossie_meta(dataset: SlayerDataset) -> SlayerDataset:
 
 
 def composite_core(dataset: SlayerDataset) -> tuple[str, list[str]]:
-    """A composite's core ``source`` and field names: the SQL of its rows and own fields as last rendered, else a
-    query naming them."""
+    """A composite's core ``source`` and field names: its name, as a query-backed dataset's, and its own names."""
     definition = dataset.composite
     assert definition is not None
     names = [*(definition.key or []), *(s.name for s in definition.shared or []), *(f.name for f in dataset.fields)]
-    names = list(dict.fromkeys(names))
-    sql = dataset.core_sql
-    if sql is None:
-        sql = "SELECT " + ", ".join(f"NULL AS {spelled_name(n)}" for n in names) if names else "SELECT 1 AS _rows"
-    return sql, names
+    return dataset.name, list(dict.fromkeys(names))
 
 
 def _with_composite(doc: dict[str, Any], *, old: SlayerDataset | None, new: SlayerDataset,

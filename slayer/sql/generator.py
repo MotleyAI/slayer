@@ -6756,7 +6756,8 @@ class SQLGenerator:
         association: List[Expression] = []
         for text in filters:
             frame = self._scope_frame(dataset=dataset, relation=rows, bundle=bundle, allocator=allocator)
-            predicate = frame.enter_predicate(text, location=f"dataset filter {text!r} on dataset {dataset.name!r}")
+            predicate = self._dialect.typed_comparisons(
+                frame.enter_predicate(text, location=f"dataset filter {text!r} on dataset {dataset.name!r}"))
             paths = _prefix_closed(frame.relationship_paths.as_list())
             chains = {p: self._oriented_hop_chain(source_dataset=dataset, path=p, bundle=bundle) for p in paths}
             proven = all(

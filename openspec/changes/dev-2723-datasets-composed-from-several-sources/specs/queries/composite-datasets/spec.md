@@ -229,7 +229,7 @@ a query SHALL reach what the inner one exposes and nothing past it. A composite 
 #### Scenario: A composite as a shared relationship's target
 - **WHEN** `sales`'s `customer` shared relationship targets `customer` and a query with population `sales` selects
   `sum(sales.orders.amount)` by `sales.customer.channel`
-- **THEN** it returns `(ads, 70)`, `(NULL, 155)`
+- **THEN** it returns `(ads, 70)`, `(NULL, 155)`, `(seo, NULL)`
 
 #### Scenario: A composite as an operand
 - **WHEN** a query's population joins `orders o` `left` to `customer c` on `o.customer_id = c.id` and selects

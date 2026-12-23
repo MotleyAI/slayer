@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field, InstanceOf
 
 from slayer.core.composite import CompositeName, Resolution, ResolvedMember, expression_text, target_key
 from slayer.core.enums import DataType, RelationshipCardinality
-from slayer.core.models import CompositeMember, DatasetField, DatasetRelationship, RelationshipBinding, SlayerDataset
+from slayer.core.models import CompositeMember, DatasetField, DatasetMetric, DatasetRelationship, RelationshipBinding, SlayerDataset
 from slayer.core.names import qualified_reference, spelled_name
 from slayer.core.query import SetQuery, SlayerQuery
 from slayer.core.syntax import DottedRef, Literal, Ref, parse_expr, respell_references
@@ -240,7 +240,7 @@ class _Reduction:
             parts = node.parts if isinstance(node, DottedRef) else (node.name,) if isinstance(node, Ref) else None
             if parts is None:
                 return None
-            if parts[0] == self.name and len(parts) > 1:
+            if parts[0] == self.name and len(parts) > 1 and self.resolution.member(parts[0]) is None:
                 parts = parts[1:]
             if len(parts) != 1:
                 return None
@@ -405,7 +405,7 @@ class _Reduction:
             parts = node.parts if isinstance(node, DottedRef) else (node.name,) if isinstance(node, Ref) else None
             if parts is None:
                 return None
-            if parts[0] == self.name and len(parts) > 1:
+            if parts[0] == self.name and len(parts) > 1 and self.resolution.member(parts[0]) is None:
                 parts = parts[1:]
             if len(parts) == 1 and parts[0] in own:
                 return parse_expr(self.expanded(own[parts[0]]))
@@ -419,7 +419,7 @@ class _Reduction:
             parts = node.parts if isinstance(node, DottedRef) else (node.name,) if isinstance(node, Ref) else None
             if parts is None:
                 return None
-            if parts[0] == self.name and len(parts) > 1:
+            if parts[0] == self.name and len(parts) > 1 and self.resolution.member(parts[0]) is None:
                 parts = parts[1:]
             fresh = self.edge_name(parts[0], "filter")
             edge = self.stored_edge(parts[0], name=fresh) if len(parts) > 1 else None
@@ -428,6 +428,22 @@ class _Reduction:
                 return DottedRef(parts=(head, fresh, *parts[1:]))
             return DottedRef(parts=(head, *parts))
         return respell_references(self.expanded(predicate), respell=respell)
+
+    def own_metric(self, metric: DatasetMetric) -> DatasetMetric:
+        """``metric`` as the reading holds it: its own fields expanded and every reference read from the reading, so a
+        member aliased like the composite is read as that member."""
+        text = expression_text(metric.expression)
+        if text is None:
+            return metric
+
+        def respell(node: Any) -> Any:
+            parts = node.parts if isinstance(node, DottedRef) else (node.name,) if isinstance(node, Ref) else None
+            if parts is None:
+                return None
+            if parts[0] == self.name and self.resolution.member(parts[0]) is None:
+                return None
+            return DottedRef(parts=(self.name, *parts))
+        return metric.model_copy(update={"expression": respell_references(self.expanded(text), respell=respell)})
 
     # -- the whole --------------------------------------------------------------------------------------------
     def copied(self) -> list[SlayerDataset]:
@@ -461,7 +477,7 @@ class _Reduction:
             "source_queries": self.stages, "hidden": self.dataset.hidden, "access_tags": list(self.dataset.access_tags),
             "default_time_dimension": self.definition.time.name if self.definition.time is not None else None,
             "relationships": [*self.relationships, *self.dataset.relationships],
-            "metrics": [m for m in self.resolution.metrics if m.name],
+            "metrics": [self.own_metric(m) for m in self.resolution.metrics if m.name],
             "fields": [DatasetField(name="_c", datatype=self.types.get(c)).model_copy(update={"name": c})
                        for c in self.columns],
         })

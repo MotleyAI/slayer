@@ -148,6 +148,9 @@ def literal_int(node: Expression) -> Optional[int]:
 
 DecimalArithmeticOp = Literal["+", "-", "*", "%"]
 DecimalComparisonOp = Literal["=", "==", "!=", "<>", "<", "<=", ">", ">=", "is distinct from", "is not distinct from"]
+#: Each comparison node, by the operator ``build_decimal_comparison`` takes.
+_COMPARISON_OPS: dict[type, DecimalComparisonOp] = {exp.EQ: "=", exp.NEQ: "<>", exp.LT: "<", exp.LTE: "<=",
+                                                   exp.GT: ">", exp.GTE: ">="}
 DecimalScalarName = Literal["abs", "ceil", "ceiling", "floor", "round", "trunc", "mod"]
 DecimalAggregateName = Literal["sum", "min", "max"]
 
@@ -1449,6 +1452,20 @@ class SqlDialect(BaseModel):
     ) -> Optional[Expression]:
         """A comparison with a ``Decimal`` operand."""
         return None
+
+    def carries_decimal(self, value: Expression) -> bool:  # NOSONAR(S1172) — hook signature
+        """Whether ``value`` is a ``Decimal`` as ``carry_decimal`` marks it."""
+        return False
+
+    def typed_comparisons(self, predicate: Expression) -> Expression:
+        """``predicate``, rendered as written, with each comparison of a ``Decimal`` it carries compared as one."""
+        def compare(node: Expression) -> Expression:
+            op = _COMPARISON_OPS.get(type(node))
+            if op is None or not (self.carries_decimal(node.this) or self.carries_decimal(node.expression)):
+                return node
+            built = self.build_decimal_comparison(op, node.this, node.expression)
+            return built if built is not None else node
+        return predicate.transform(compare)
 
     def build_decimal_scalar(self, name: DecimalScalarName, args: Sequence[Expression]) -> Optional[Expression]:
         """``abs`` / ``ceil`` / ``floor`` / ``round`` / ``trunc`` / ``mod`` typed ``Decimal``."""

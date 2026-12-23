@@ -122,7 +122,7 @@ COMPOSITE_CASES: dict[str, list[dict[str, Any]]] = {
     "stage-over-a-composite": [
         {"name": "s1", "population": "order_desk", "dimensions": ["order_desk.customers.name"],
          "metrics": [m("sum(order_desk.amount)", "rev")]},
-        {"population": "s1", "dimensions": ["s1.name"], "metrics": [m("max(s1.rev)", "top")]}],
+        {"population": "s1", "dimensions": ["s1.customers__name"], "metrics": [m("max(s1.rev)", "top")]}],
 }
 
 

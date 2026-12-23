@@ -265,8 +265,8 @@ apply to every read of them through a composite.
 ### Requirement: A composite is stored as written
 
 A standalone composite SHALL be stored with its `composite` definition as saved, and SHALL load to an equal dataset. In
-a semantic-model document its definition SHALL be held in the dataset's `SLAYER` entry, its core `source` being the
-SQL of its rows and its own fields; on load the entry SHALL define the dataset while the core content is unchanged,
+a semantic-model document its definition SHALL be held in the dataset's `SLAYER` entry, its core `source` being its
+name, as a query-backed dataset's is, and its core fields its own names; on load the entry SHALL define the dataset while the core content is unchanged,
 and a hand-edited core SHALL win with the load warning other `SLAYER` entries give (`models/semantic-model-documents`).
 A document holding a composite SHALL stay Ossie-valid. A dataset stored before this change SHALL load unchanged, with
 no migration.

@@ -1967,18 +1967,6 @@ class SlayerDataset(DatasetPart):
     _given: dict[str, Any] | None = PrivateAttr(default=None)
     # Runtime-only: the dialect of the datasource a load read this dataset from; its default reading.
     _reader: SqlDialect | None = PrivateAttr(default=None)
-    # Runtime-only: a composite's rows and own fields as SQL, rendered by an engine for its document's core.
-    _core_sql: str | None = PrivateAttr(default=None)
-
-    @property
-    def core_sql(self) -> str | None:
-        return self._core_sql
-
-    def with_core_sql(self, sql: str | None) -> "SlayerDataset":
-        """A copy whose document core reads ``sql``."""
-        out = self.model_copy()
-        out._core_sql = sql
-        return out
 
     @property
     def binding_error(self) -> VariableError | None:

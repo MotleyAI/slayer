@@ -327,7 +327,7 @@ async def test_a_composite_as_a_shared_relationships_target(backend: Backend, tm
     async with shop_engine(backend, tmp_path, composites=[customer_def(), sales]) as engine:
         response = await engine.execute({"population": "sales", "dimensions": ["sales.customer.channel"],
                                          "metrics": ["sum(sales.orders.amount)"]})
-    assert_rows(response, [("ads", 70), (None, 155)], backend=backend, ordered=False)
+    assert_rows(response, [("ads", 70), (None, 155), ("seo", None)], backend=backend, ordered=False)
 
 
 @MODULE_LOOP

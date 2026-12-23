@@ -89,8 +89,8 @@ state. `datasets_read_by` follows members and shared-relationship targets, which
 `_is_placeholder` the right answer.
 
 **A7. Storage.** `SourceStructure` in the `SLAYER` payload gains `composite`; the payload version and the dataset
-schema version are bumped; no stored migration. The core `source` of a composite in a document is rendered through
-the engine, as `_expanded_query_backed` does for query-backed datasets.
+schema version are bumped; no stored migration. The core `source` of a composite in a document is its name, as a
+query-backed dataset's is; `export-osi` without extensions renders its SQL through the engine.
 
 **A8. Cube conversion.** Views convert after cubes, from the imported datasets:
 

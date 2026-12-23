@@ -456,7 +456,7 @@ class _Resolver:
     def reached(self, path: tuple[str, ...], *, label: str, metric: bool = False) -> ResolvedMember | None:
         """The member ``path`` reads (``None``: a name of the composite itself); a path it does not reach is a
         problem."""
-        if path[0] == self.dataset.name and len(path) > 1:
+        if path[0] == self.dataset.name and len(path) > 1 and self.member(path[0]) is None:
             path = path[1:]
         head = path[0]
         if len(path) == 1:
