@@ -71,7 +71,9 @@ creates relationships from foreign keys.
 A relationship may add a `condition` the joined rows also meet:
 `order_date >= tier_at_sale.valid_from and (tier_at_sale.valid_to is null or order_date < tier_at_sale.valid_to)`
 (a bare name reads this dataset, `<relationship name>.field` the target). Against a target's `range_keys` entry
-(`{key, start, end}`: per key, ranges never overlap) such a test joins one version per row. Inside a condition,
+(`{key, start, end}`: per key, ranges never overlap) such a test joins one version per row. An end is exclusive
+unless `end_inclusive: true`, a NULL end is open, and `contiguous: true` declares no gaps between a key's ranges;
+`validate_datasets` checks the data against both. Inside a condition,
 `as_of()` is the date the previous versioned hop on the path tested.
 
 ## Dataset filters

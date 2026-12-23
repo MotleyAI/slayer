@@ -29,7 +29,7 @@ def _relationship_schema(schema: dict[str, Any]) -> None:
     _without(schema, UNEXPORTED_ATTRIBUTES)
     # A query carries no datasource SQL: its condition is portable text.
     if "condition" in schema.get("properties", {}):
-        schema["properties"]["condition"] = {"type": "string", "description": "Boolean SQL the related rows satisfy."}
+        schema["properties"]["condition"] = {"type": "string"}
 
 
 class DatasetMetric(models.DatasetMetric):

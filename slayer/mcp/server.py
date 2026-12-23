@@ -369,9 +369,7 @@ _SOURCE_DOC = ('A table name ("public.orders"; quote a part to read it exactly: 
 _PRIMARY_KEY_DOC = "The fields identifying each row, e.g. [\"order_id\", \"line_no\"]; [] clears it."
 _UNIQUE_KEYS_DOC = 'Further field sets unique on each row, e.g. [["email"], ["first_name", "last_name"]]; [] clears them.'
 _EXTENSIONS_DOC = "Other vendors' entries, [{vendor_name, data}], kept as written."
-_RANGE_KEYS_DOC = (
-    '[{"key": ["customer_id"], "start": "valid_from", "end": "valid_to"}]: disjoint [start, end) ranges per key; a NULL '
-    "end is open; end_inclusive: true closes it; contiguous: true declares no gaps; [] clears them.")
+_RANGE_KEYS_DOC = "Disjoint ranges per key; see help:datasets. [] clears them."
 _QUERY_FORMATS: tuple[str, ...] = ("markdown", "json", "csv")
 _TextFormat = Annotated[str, Field(
     description='"markdown" (default) or "json".', json_schema_extra={"enum": list(VALID_FORMATS)},
@@ -1447,8 +1445,6 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
                 '"name", "condition", "cardinality": "many_to_one", "description", "ai_context", "meta"}, matched by '
                 "name, else target and key fields, else the sole relationship to the target; a second relationship to a target needs a name. "
                 "Keys name fields by name; a composite key lists several fields on each side, in pair order. "
-                "condition: SQL the related rows also satisfy (bare names read this dataset, <name>.x the target, "
-                "as_of() an earlier interval hop's instant); key lists may then be empty. "
                 "cardinality (one_to_one / one_to_many / many_to_one / many_to_many, read "
                 "source->target) decides paths only; omit it when unknown. trusted: true assumes it holds and "
                 "skips de-duplication (wrong on data violating it)."
