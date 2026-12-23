@@ -63,10 +63,7 @@
    "new": {
     "population": "orders",
     "dimensions": [
-     {
-      "field": "deep_pop",
-      "alias": "deep_pop"
-     }
+     "deep_pop"
     ],
     "metrics": [
      {
@@ -96,10 +93,7 @@
    "new": {
     "population": "orders",
     "dimensions": [
-     {
-      "field": "status",
-      "alias": "status"
-     }
+     "status"
     ],
     "metrics": [
      {
@@ -132,10 +126,7 @@
    "new": {
     "population": "orders",
     "dimensions": [
-     {
-      "field": "status",
-      "alias": "status"
-     }
+     "status"
     ],
     "metrics": [
      {
@@ -168,10 +159,7 @@
    "new": {
     "population": "orders",
     "dimensions": [
-     {
-      "field": "alias_local",
-      "alias": "alias_local"
-     }
+     "alias_local"
     ],
     "metrics": [
      {
@@ -201,10 +189,7 @@
    "new": {
     "population": "orders",
     "dimensions": [
-     {
-      "field": "deep_live",
-      "alias": "deep_live"
-     }
+     "deep_live"
     ],
     "metrics": [
      {
@@ -234,10 +219,7 @@
    "new": {
     "population": "orders",
     "dimensions": [
-     {
-      "field": "deep_pop",
-      "alias": "deep_pop"
-     }
+     "deep_pop"
     ],
     "metrics": [
      {
