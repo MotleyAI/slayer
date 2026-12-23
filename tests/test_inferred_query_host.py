@@ -132,6 +132,7 @@ def _refusal(reference: str, *paths: str) -> str:
 
 
 AMOUNT = _refusal("orders.amount", "regions.managers.orders.amount", "regions.customers.orders.amount")
+ROW_AMOUNT = _refusal("orders.row_amount", "regions.managers.orders.row_amount", "regions.customers.orders.row_amount")
 NAME = _refusal(VIA_CUSTOMERS, "regions.customers.regions.name", "regions.managers.orders.customers.regions.name")
 CUSTOMER_ID = _refusal("orders.customer_id", "regions.managers.orders.customer_id",
                        "regions.customers.orders.customer_id")
@@ -167,6 +168,11 @@ POSITIONS: dict[str, tuple[dict[str, Any], list[Any], list[tuple], str]] = {
                                          "DESC)", "alias": "w"}], [("North", 150, 1), ("South", 300, 1)], NAME),
     # passes today: the stage is re-hosted at orders
     "ranking_key": ({"filters": [f"RANK() OVER (ORDER BY {VIA_CUSTOMERS}) = 1"]}, [], [("North", 150)], NAME),
+    # passes today: the stage is re-hosted at orders; a row-valued saved metric reads its field through the route
+    "saved_row_metric_filter": ({"extensions": [{"dataset": "orders", "metrics": [{"name": "row_amount",
+                                                                                   "expression": "amount"}]}],
+                                 "filters": ["orders.row_amount > 60"]}, [], [("North", 100), ("South", 300)],
+                                ROW_AMOUNT),
 }
 #: fails today: the bind under regions refuses the fill values before the stage is re-hosted
 FILL = {"metric": "avg(coalesce(sum(orders.amount, partition_by=plus(fill(orders.customer_id, "

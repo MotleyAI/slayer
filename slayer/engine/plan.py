@@ -37,7 +37,7 @@ from slayer.core.scope import (
 from slayer.engine.compile import compile_query, row_supply
 from slayer.engine.compile import stages as compile_stages
 from slayer.engine.definitions import resolved_dataset
-from slayer.engine.elaborate import bind_inferred_stage, elaborate_query
+from slayer.engine.elaborate import bind_inferred_stage, check_inferred_stage, elaborate_query
 from slayer.engine.extensions import apply_query_extensions, query_reference_parts, with_own_extension
 from slayer.engine.joined import (
     carried_aliases, carried_fields, carried_stages, free_name, joined_population,
@@ -88,16 +88,14 @@ def plan_query(
     prebound: Optional[PreboundQuery] = None,
     producer_registry: Optional[Dict[Hashable, PlannedQuery]] = None,
     attaches: Optional[AttachTable] = None,
-    check_bound: bool = False,
 ) -> PlannedQuery:
     """Plan one user-authored query stage: elaborate, then compile (its attached values in its statement's
-    ``attaches``); ``check_bound``: ``prebound`` was bound without its checks."""
+    ``attaches``)."""
     elaborated = elaborate_query(
         query=query,
         bundle=bundle,
         stage_schemas=stage_schemas,
         prebound=prebound,
-        check_bound=check_bound,
     )
     planned = compile_query(
         elaborated=elaborated,
@@ -612,8 +610,10 @@ class _StagePlanner:
         self, query: SlayerQuery, *, bundle: ResolvedSourceBundle, single: bool,
         prebound: Optional[PreboundQuery] = None,
     ) -> PlannedQuery:
+        if prebound is not None:
+            check_inferred_stage(prebound, bundle=bundle)
         return plan_query(query=query, bundle=bundle, stage_schemas=None if single else self.state.schemas,
-                          attaches=self.attaches, prebound=prebound, check_bound=prebound is not None)
+                          attaches=self.attaches, prebound=prebound)
 
     def _refusal_stage(self, query: SlayerQuery) -> Optional[str]:
         """The stage a refusal of ``query`` names: as the query list spells it; a spliced stored stage by its label."""

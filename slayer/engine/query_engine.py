@@ -1999,7 +1999,7 @@ class SlayerQueryEngine:
         # (and the cache key) see the policy-rewritten SQL; no-op without a policy.
         statement = await self._apply_policy(statement=built.statement, dialect=dialect, datasource=datasource)
         attributes, expected_columns = build_response_metadata(
-            root_planned=root_planned, bundle=root_planned.stage_bundle or rendered.bundle,
+            root_planned=root_planned, bundle=root_planned.statement_bundle or rendered.bundle,
             statement=statement,
         )
         lists = list_columns(root_planned=root_planned)

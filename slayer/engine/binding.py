@@ -1342,6 +1342,18 @@ def _unrouted_reference(
     return framed
 
 
+def _deferred_or_raised(
+    parts: Tuple[str, ...], *, error: UnresolvableDimensionRelationshipError, scope: DatasetScope,
+    bundle: ResolvedSourceBundle, metric_ctx: MetricResolutionCtx, quoted: Tuple[bool, ...],
+) -> ValueKey:
+    """``error``'s reference deferred to its anchor's frame (``_unrouted_reference``), else ``error`` raised."""
+    deferred = _unrouted_reference(parts, anchor=_anchor_of(parts, scope=scope, bundle=bundle, quoted=quoted),
+                                   error=error, bundle=bundle, metric_ctx=metric_ctx, quoted=quoted)
+    if deferred is None:
+        raise error
+    return deferred
+
+
 def _with_anchor(key: ValueKey, *, anchor: SlayerDataset, rest: KeyPath, host: SlayerDataset) -> ValueKey:
     """A query reference keyed by its anchor and canonical route when the reading dataset is not its anchor
     (Principle 1)."""
@@ -1751,7 +1763,10 @@ def _resolve_anchored(
             name=".".join(parts), scope_kind="DatasetScope", scope_summary=_NO_ANCHOR_SCOPE_SUMMARY, suggestion=None,
         )
     host = scope.population
-    metric = _anchored_saved_metric(parts, scope=scope, bundle=bundle, metric_ctx=metric_ctx, quoted=quoted)
+    try:
+        metric = _anchored_saved_metric(parts, scope=scope, bundle=bundle, metric_ctx=metric_ctx, quoted=quoted)
+    except UnresolvableDimensionRelationshipError as error:
+        return _deferred_or_raised(parts, error=error, scope=scope, bundle=bundle, metric_ctx=metric_ctx, quoted=quoted)
     if metric is not None:
         return metric
     own = _joined_field(parts, host=host, quoted=quoted)
@@ -1761,11 +1776,7 @@ def _resolve_anchored(
     try:
         route, rest, flags = _anchored_parts(parts, scope=scope, bundle=bundle, quoted=quoted)
     except UnresolvableDimensionRelationshipError as error:
-        deferred = _unrouted_reference(parts, anchor=anchor, error=error, bundle=bundle, metric_ctx=metric_ctx,
-                                       quoted=quoted)
-        if deferred is None:
-            raise
-        return deferred
+        return _deferred_or_raised(parts, error=error, scope=scope, bundle=bundle, metric_ctx=metric_ctx, quoted=quoted)
     leaf = rest[-1]
     if not route and len(rest) == 1:
         return _resolve_terminal_leaf(

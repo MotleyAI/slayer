@@ -54,16 +54,12 @@ def elaborate_query(
     bundle: ResolvedSourceBundle,
     stage_schemas: Optional[Dict[str, StageSchema]] = None,
     prebound: Optional[PreboundQuery] = None,
-    check_bound: bool = False,
 ) -> ElaboratedStage:
     """Elaborate one user-authored query stage; ``prebound=`` skips the parse/bind
-    sub-phase (``check_bound``: one bound without its checks, run here). Splits host-rooted filter strings into
-    per-conjunct masks."""
+    sub-phase. Splits host-rooted filter strings into per-conjunct masks."""
     stage_schemas = stage_schemas or {}
     if prebound is None:
         prebound = bind_query_inputs(query=query, bundle=bundle, scope=resolve_scope(bundle=bundle))
-    elif check_bound:
-        check_bound_inputs(prebound, bundle=bundle, scope=resolve_scope(bundle=bundle))
     prebound = database_windows(prebound, bundle=bundle)
     scope = resolve_scope(bundle=bundle)
     if scope.population is not None:
@@ -118,6 +114,11 @@ def bind_inferred_stage(
     prebound = bind_query_inputs(query=query, bundle=bundle, scope=scope, checks=False, defer_routes=True)
     windowed = database_windows(prebound, bundle=bundle)
     return prebound, windowed, resolve_homes(windowed, bundle=bundle, scope=scope)
+
+
+def check_inferred_stage(prebound: PreboundQuery, *, bundle: ResolvedSourceBundle) -> None:
+    """The binder's checks of an inferred stage bound by ``bind_inferred_stage``, at the bundle it is emitted from."""
+    check_bound_inputs(prebound, bundle=bundle, scope=resolve_scope(bundle=bundle))
 
 
 def _check_product_hops(
