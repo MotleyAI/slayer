@@ -50,6 +50,9 @@ claude mcp add --transport http slayer http://localhost:5143/mcp
 Claude Desktop and ChatGPT reach a shared server in their own way. See
 [Connect each agent to a shared server](../reference/mcp.md#connect-each-agent-to-a-shared-server).
 
+To set one up for your team on your own database, follow
+[Connect your team's agents to your data](../examples/connect-team-agents.md).
+
 To check the connection, ask your agent which SLayer datasets it can query. With the demo, it lists ten, such as
 `orders` and `stores`.
 
