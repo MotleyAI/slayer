@@ -79,6 +79,10 @@ A computed dimension with a user-chosen `name` SHALL surface under that name —
 - **WHEN** a saved query, a query-backed dataset (whatever version it was stored at), a memory's query and an Ossie document's SLayer source queries, each stored before this change, have stage `s` declaring `{"field": "orders.id", "alias": "orders_id"}` and a later stage reading `s.id`
 - **THEN** each loads and runs without warnings, keyed as before this change, and saving it stores the dimension as `orders.id` without its alias
 
+#### Scenario: A stored no-op alias stays one when its field is respelled
+- **WHEN** a query-backed dataset stored before derived names were renamed has a stage over `s1` declaring dimension `{"field": "s1.sum_amount_1_2", "alias": "s1_sum_amount_1_2"}`, where `sum_amount_1_2` is `s1`'s old derived name for its metric `sum(orders.amount - 1) * 2`
+- **THEN** it loads without warnings, and the dimension is stored as `s1.amount_1_sum_2` without an alias
+
 #### Scenario: SLayer SQL aliases are unchanged
 - **WHEN** the SLayer SQL statement `SELECT orders.id AS orders_id FROM orders GROUP BY 1` runs
 - **THEN** its result column is `orders_id`

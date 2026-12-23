@@ -37,6 +37,9 @@ Spec: `queries/computed-dimensions` › A named computed dimension keys by its n
 - [x] 1.11 Align existing tests that pin the old no-op alias, if any surface — approval request to the user per file
   (none known: the `<parts>_` aliases in `test_dev2501_carried_measures.py`, `test_ossie_shapes_query_entries.py`,
   `test_dev2217_ossie_precedence.py` already expect the alias honoured). Verify: `la-affected-tests` scope green.
+- [x] 1.12 `tests/test_dev2783_stored_alias_migration.py`: a v32 dataset whose second stage over `s1` declares
+  `{"field": "s1.sum_amount_1_2", "alias": "s1_sum_amount_1_2"}` loads silently and dumps that dimension as
+  `s1.amount_1_sum_2`. Verify: fails before 2.8 (dumps the alias).
 
 ## 2. Implementation
 
@@ -59,3 +62,5 @@ Spec: `queries/computed-dimensions` › A named computed dimension keys by its n
   baseline, `la-arch-check` green.
 - [x] 2.7 Docs: grep `docs/` for a description of the old no-op alias (none known); `docs/concepts/` alias wording
   stays "the result key". Verify: grep shows no stale description.
+- [x] 2.8 `slayer/storage/rank_direction_migration.py` `_rewrite_dimension`: a rewrite that changes a dimension's field
+  drops an alias that was a no-op for the old field. Verify: 1.12 passes; the stored-upgrade tests stay green.

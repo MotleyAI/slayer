@@ -67,6 +67,9 @@ compiled ones — both read `is_computed`). No arc42 or model edit. The spec att
     `_apply_source` reads it); a round-trip scenario pins it. Stamping versionless payloads is rejected: one without a
     version was hand-written, i.e. fresh input. (rejected in part (codex))
 11. **Brief**: "look for the clean, structural solution". (user)
+12. **A stored text rewrite keeps a no-op alias a no-op.** A stored-only step that respells a dimension's field (the
+    derived-names step) drops the entry's alias when it was the old field's parts joined by `_`, so the entry keeps
+    meaning the unaliased reference instead of reading the stale alias as a chosen name. (codex)
 
 ## Risks / Trade-offs
 

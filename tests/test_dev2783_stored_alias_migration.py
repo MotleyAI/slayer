@@ -93,6 +93,21 @@ class TestAQueryBackedDataset:
         assert _ids(await exec_engine.execute({"population": "qb", "dimensions": ["qb.id"]}), "qb.id") == ORDER_IDS
 
 
+class TestARespelledField:
+    def test_a_no_op_alias_stays_one(self) -> None:
+        # ``sum_amount_1_2`` is s1's old derived name; the derived-names step respells it ``amount_1_sum_2``.
+        s1 = {"version": 20, "name": "s1", "population": "orders", "dimensions": ["orders.region"],
+              "metrics": ["sum(orders.amount - 1) * 2"]}
+        s2 = {"version": 20, "name": "s2", "population": "s1",
+              "dimensions": ["s1.region", {"field": "s1.sum_amount_1_2", "alias": "s1_sum_amount_1_2"}]}
+        with recorded() as record:
+            dataset = SlayerDataset.model_validate(
+                {"version": 32, "name": "qb", "data_source": "test", "source_queries": [s1, s2]})
+        assert messages(record) == []
+        dims = dataset.model_dump(mode="json", exclude_none=True)["source_queries"][1]["dimensions"]
+        assert dims == ["s1.region", "s1.amount_1_sum_2"]
+
+
 class TestAMemorysQuery:
     @pytest.mark.parametrize("query_version", [25, None], ids=["versioned", "versionless"])
     async def test_loads_and_runs_without_the_alias(self, exec_engine: SlayerQueryEngine,
