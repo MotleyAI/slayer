@@ -80,7 +80,7 @@ def elaborate_query(
         _check_population_entries(prebound, query=query, scope=scope, population=scope.population, bundle=bundle)
     check_combined_partition_keys(
         prebound, filter_typings=filter_typings, witness=query_grain_witness(scope=scope, bundle=bundle),
-        order_texts=[o.raw_expression or o.field for o in query.order or []],
+        order_texts=[o.raw_expression or o.field for o in query.order or []], population=scope.population,
     )
     return ElaboratedStage(query=query, **_environment_fields(
         prebound, filter_typings=filter_typings, bundle=bundle, scope=scope,

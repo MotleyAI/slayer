@@ -18,7 +18,9 @@ from slayer.core.query import JoinedRelation, QueryDimension, RelationJoin, Rela
 from slayer.core.relationship_walker import OrientedRelationship, resolve_hop
 from slayer.core.scope import CarriedAlias, DatasetScope, StageField, StageSchema
 from slayer.core.field_expression import portable_text
-from slayer.core.syntax import DottedRef, Ref, canonical_metric_text, map_refs, parse_expr, walk_parsed
+from slayer.core.syntax import (
+    DottedRef, Ref, canonical_metric_text, map_refs, parse_bound_expr, parse_expr, walk_parsed,
+)
 from slayer.engine.binding import bind_expr
 from slayer.engine.key_metadata import bundle_dialect
 from slayer.ir.planned import (
@@ -325,9 +327,11 @@ def _check_condition(key: ValueKey, *, name: str) -> None:
 def joined_population(
     *, relation: JoinedRelation, name: str, alias_names: Callable[[str], str], lookup: OperandLookup,
     sibling: Callable[[str], bool], bundle: ResolvedSourceBundle, data_source: str,
+    variables: Optional[Mapping[str, object]] = None,
 ) -> JoinedPopulation:
     """``relation`` as the dataset ``name`` and its aliases' rows (each named by ``alias_names``), with their stages;
-    ``lookup`` finds an operand, ``sibling`` tells a sibling stage from a stored dataset."""
+    ``lookup`` finds an operand, ``sibling`` tells a sibling stage from a stored dataset; ``variables`` fill a
+    condition's whole-``IN`` placeholder binding left."""
     builder = _Builder(relation=relation, name=name, lookup=lookup, sibling=sibling, bundle=bundle,
                        data_source=data_source)
     trees = _collect(builder, relation)
@@ -339,7 +343,8 @@ def joined_population(
                          data_source=data_source)
     binding = bundle.model_copy(update={"population": host, "referenced_datasets": [
         host, *alias_datasets.values(), *(m for m in bundle.referenced_datasets if m.name != host.name)]})
-    tree, _ = _bound_tree(trees, relation=relation, operands=operands, host=host, bundle=binding, keys=builder.keys)
+    tree, _ = _bound_tree(trees, relation=relation, operands=operands, host=host, bundle=binding, keys=builder.keys,
+                          variables=variables or {})
     staged = binding.model_copy(update={"referenced_datasets": [
         *binding.referenced_datasets, *(o for a, o in operands.items()
                                         if a not in builder.lists and binding.get_referenced_dataset(o.name) is None),
@@ -376,8 +381,8 @@ def _collect(builder: _Builder, relation: JoinedRelation) -> _Collected:
 
 
 def _bound_tree(collected: _Collected, *, relation: JoinedRelation, operands: Dict[str, SlayerDataset],
-                host: SlayerDataset, bundle: ResolvedSourceBundle,
-                keys: Mapping[int, str]) -> Tuple[JoinedTree, Dict[str, str]]:
+                host: SlayerDataset, bundle: ResolvedSourceBundle, keys: Mapping[int, str],
+                variables: Mapping[str, object]) -> Tuple[JoinedTree, Dict[str, str]]:
     """The bound tree, and each ``using`` / ``natural`` key merged in it."""
     head, rights = collected
     left = _Side(aliases=[head.first.alias])
@@ -387,13 +392,14 @@ def _bound_tree(collected: _Collected, *, relation: JoinedRelation, operands: Di
             right_tree, right = side, _Side(aliases=[side.alias])
         else:
             right_tree, merged = _bound_tree(side, relation=step.relation or relation, operands=operands, host=host,
-                                             bundle=bundle, keys=keys)
+                                             bundle=bundle, keys=keys, variables=variables)
             right = _Side(aliases=_aliases_of(right_tree), merged=merged)
         if step.unnest is not None:
             kind, text, merged = _unnest_condition(step, key=keys.get(id(step)))
         else:
             kind, text, merged = _condition(step, left=left, right=right, operands=operands)
-        condition = None if text is None else _bind_condition(text, name=step.name, host=host, bundle=bundle)
+        condition = None if text is None else _bind_condition(text, name=step.name, host=host, bundle=bundle,
+                                                              variables=variables)
         steps.append(JoinedStep(type=kind, right=right_tree, condition=condition))
         left = _Side(aliases=[*left.aliases, *right.aliases], merged={**left.merged, **right.merged, **merged})
     return JoinedTree(first=head.first, steps=tuple(steps)), left.merged
@@ -433,8 +439,9 @@ def _refuse_metrics(parsed: object, *, name: str, host: SlayerDataset) -> None:
                 f"a join condition reads fields, never a metric"))
 
 
-def _bind_condition(text: str, *, name: str, host: SlayerDataset, bundle: ResolvedSourceBundle) -> ValueKey:
-    parsed = parse_expr(text)
+def _bind_condition(text: str, *, name: str, host: SlayerDataset, bundle: ResolvedSourceBundle,
+                    variables: Mapping[str, object]) -> ValueKey:
+    parsed = parse_bound_expr(text, variables)
     _refuse_metrics(parsed, name=name, host=host)
     try:
         key = bind_expr(parsed, scope=DatasetScope(population=host, anchored=True), bundle=bundle).value_key

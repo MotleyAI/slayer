@@ -11,7 +11,9 @@ from typing import Callable, Dict, Iterable, Iterator, List, Optional, Sequence,
 from pydantic import BaseModel
 
 from slayer.core.enums import RelationshipCardinality
-from slayer.core.errors import AmbiguousRelationshipPathError, NonCellKey, UnresolvableDimensionRelationshipError
+from slayer.core.errors import (
+    AmbiguousRelationshipPathError, NonCellKey, QueryPart, UnresolvableDimensionRelationshipError,
+)
 from slayer.core.granularity import nests_into
 from slayer.core.relationship_search import HopFilter, routes
 from slayer.core.relationship_walker import (
@@ -809,7 +811,7 @@ def broadcast_reason(
 
 
 def assert_partition_key_analysable(
-    *, pk: ValueKey, label: str, scope: DatasetScope, bundle: ResolvedSourceBundle,
+    *, pk: ValueKey, label: QueryPart, scope: DatasetScope, bundle: ResolvedSourceBundle,
 ) -> None:
     """An aggregate's partition key fails closed in every mode only when a reference's closure is unanalysable from
     that reference's anchor (Principle 1); an unattributable one resolves at the mode gate."""

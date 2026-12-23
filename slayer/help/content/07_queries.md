@@ -86,7 +86,8 @@ its text inside quotes (`'{s}'`), a number, numeric string or boolean in a bare 
 list as the whole right-hand side of `IN` (`items.status in ({statuses})`) or as a list-function
 argument (`contains_all(items.tags, {wanted})`, the only place an empty list binds). A
 placeholder where a name belongs is an error. A `date_range` bound takes the value's text
-unquoted (`"date_range": ["{start}", "{end}"]`).
+unquoted (`"date_range": ["{start}", "{end}"]`). The quoted spelling is a query object's: a SLayer SQL statement
+writes a text placeholder unquoted (`job = {j}`), and reads `'{j}'` as text.
 
 ## Concept queries
 

@@ -7,6 +7,7 @@ from typing import Literal, Optional, Tuple
 from pydantic import BaseModel, ConfigDict, Field
 
 from slayer.core.enums import DataType
+from slayer.core.errors import QueryPart
 from slayer.core.format import NumberFormat
 from slayer.core.granularity import Granularity
 from slayer.core.keys import (
@@ -95,6 +96,8 @@ class DeclaredMetric(BaseModel):
     # A computed dimension is a ROW-phase composite projected AND grouped; the
     # flag distinguishes it from a bare-metric expression.
     is_dimension: bool = False
+    #: The native entry declaring it: its list, public name and index there.
+    origin: Optional[QueryPart] = None
 
 
 class OrderSpec(BaseModel):

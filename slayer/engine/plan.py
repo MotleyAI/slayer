@@ -17,7 +17,7 @@ from typing import (
 from pydantic import BaseModel, Field
 
 from slayer.core.minting import mint
-from slayer.core.errors import QueryBackedCycleError, UnresolvableDimensionRelationshipError
+from slayer.core.errors import QueryBackedCycleError, UnresolvableDimensionRelationshipError, staged_refusals
 from slayer.core.names import match_name
 from slayer.core.relationship_walker import observe_traversals
 from slayer.core.models import DatasetMetric, SlayerDataset
@@ -370,6 +370,7 @@ class _StagePlanner:
             relation=relation, name=name, alias_names=alias_name,
             lookup=lookup,
             sibling=lambda operand: operand in self.state.schemas, bundle=extended, data_source=self.data_source,
+            variables=query.bound_variables,
         )
         self.state.planned.extend(joined.planned)
         known = {m.name for m in self.bundle.referenced_datasets}
@@ -600,7 +601,7 @@ class _StagePlanner:
             label = f"stage {query.name!r}"
         else:
             label = f"stages[{len(self.state.planned)}]"
-        with collect_stale_spellings() as spellings:
+        with collect_stale_spellings() as spellings, staged_refusals(self._refusal_stage(query)):
             if single:
                 yield spellings
             else:
@@ -613,6 +614,13 @@ class _StagePlanner:
     ) -> PlannedQuery:
         return plan_query(query=query, bundle=bundle, stage_schemas=None if single else self.state.schemas,
                           attaches=self.attaches, prebound=prebound, check_bound=prebound is not None)
+
+    def _refusal_stage(self, query: SlayerQuery) -> Optional[str]:
+        """The stage a refusal of ``query`` names: as the query list spells it; a spliced stored stage by its label."""
+        display = self.state.displays.get(query.name) if query.name else None
+        if display is None:
+            return query.name
+        return display.name if display.dataset is None else display.label
 
     def _universe(
         self, query: SlayerQuery, *, stage_dataset: Optional[SlayerDataset], single: bool,
