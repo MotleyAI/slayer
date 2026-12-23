@@ -72,10 +72,10 @@ claude mcp add slayer_demo -- slayer mcp --demo
 
 ### Using your own data
 
-Set up your datasource, substituting the correct database, username, hostname, and db_name.
+Set up your datasource, substituting the correct database, username, hostname, and db_name. `--ingest` connects to it and drafts one dataset per table, so export `DB_PASSWORD` first.
 
 ```bash
-slayer datasources create 'postgresql://user:${DB_PASSWORD}@hostname/db_name'
+slayer datasources create 'postgresql://user:${DB_PASSWORD}@hostname/db_name' --ingest
 ```
 
 The password will be read by SLayer at init time, not saved to disk nor exposed to Claude.
@@ -83,7 +83,7 @@ The password will be read by SLayer at init time, not saved to disk nor exposed 
 Then add SLayer to Claude Code:
 
 ```bash
-claude mcp add slayer -- slayer mcp --ingest-on-startup
+claude mcp add slayer -- slayer mcp
 ```
 
 Now SLayer MCP will be visible in Claude Code next time you start it. Make sure to launch Claude Code from a shell where `DB_PASSWORD` is exported — the MCP subprocess inherits its environment from the launching process.
