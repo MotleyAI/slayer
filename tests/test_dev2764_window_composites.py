@@ -212,7 +212,7 @@ class TestReadPositionRule:
         registry = ValueRegistry(typing=SHOP_TYPING)
         key = _attached()
         with pytest.raises(TypeError):
-            registry.intern(key=key, declared_name="x", phase=Phase.ROW)  # type: ignore[call-arg]
+            registry.intern(key=key, declared_name="x", position=PER_ROW, phase=Phase.ROW)  # type: ignore[call-arg]
 
     def test_a_hidden_window_inherits_the_metrics_position(self) -> None:
         share = ArithmeticKey(op="/", operands=(_attached(), _total(_attached())))
