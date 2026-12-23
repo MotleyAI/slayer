@@ -326,8 +326,11 @@ class TestInternals:
     async def test_a_stored_query_carrying_population_inferred_still_runs(self, tmp_path: Path) -> None:
         storage = await _shop(tmp_path)
         stored = await storage.get_dataset("flagged", data_source=DS)
-        assert stored is not None and stored.source_queries is not None
-        assert stored.source_queries[0].population_inferred is True
+        assert stored is not None
+        assert stored.source_queries is not None
+        first = stored.source_queries[0]
+        assert isinstance(first, SlayerQuery)
+        assert first.population_inferred is True
         async with _connected(storage) as (_, client):
             flagged = await client.call_tool("query", {"query": "flagged"})
             plain = await client.call_tool("query", {"query": "plain"})

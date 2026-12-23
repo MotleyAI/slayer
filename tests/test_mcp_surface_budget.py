@@ -33,7 +33,7 @@ from tests._mcp_idiom_fixtures import (
 )
 
 DESCRIPTION_BUDGET = 2048
-#: The full server's tool-list size in chars; a placeholder until the measured total after compaction is chosen.
+#: The full server's tool-list size in chars: the total after compaction (61,293) plus a little headroom.
 TOTAL_SURFACE_BUDGET = 62_000
 _TOOL_CONFIG_ENV = ("SLAYER_READ_ONLY_STORAGE", "SLAYER_MCP_ALWAYS_LOAD_QUERY")
 FIVE_TOPICS = {"aggregations", "transforms", "time", "relationships", "queries"}

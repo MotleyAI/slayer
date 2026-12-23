@@ -45,27 +45,27 @@
 
 ## 2. Implementation (pr-implement)
 
-- [ ] 2.1 Compaction module in `slayer/mcp/` (one pure function, per design decisions 6 and 8). Verify: 1.2 passes.
-- [ ] 2.2 `_tool_registrar`: register with `structured_output=False`, then replace the registered SDK tool's
+- [x] 2.1 Compaction module in `slayer/mcp/` (one pure function, per design decisions 6 and 8). Verify: 1.2 passes.
+- [x] 2.2 `_tool_registrar`: register with `structured_output=False`, then replace the registered SDK tool's
   `parameters` with the compacted schema; remove `_with_deprecations`' `structured_content` branch. Verify: 1.3 and
   1.4 pass.
-- [ ] 2.3 Advertise the enums via `json_schema_extra` from the validating constants (`VALID_ENTITY_TYPES`, the format
+- [x] 2.3 Advertise the enums via `json_schema_extra` from the validating constants (`VALID_ENTITY_TYPES`, the format
   sets, the search kinds); Python types stay `str`. Verify: 1.5 passes.
-- [ ] 2.4 Model-level schema hooks hiding `population_inferred`, both `load_warning` fields and the
+- [x] 2.4 Model-level schema hooks hiding `population_inferred`, both `load_warning` fields and the
   `CustomGranularity` docstring, following the `raw_expression` precedent in `slayer/core/query.py`. Verify: 1.6
   passes.
-- [ ] 2.5 `slayer/cli.py`: one public helper registering the tool-config flags and one function mapping args plus
+- [x] 2.5 `slayer/cli.py`: one public helper registering the tool-config flags and one function mapping args plus
   env vars to `create_mcp_server` keyword arguments; `mcp` and `serve` use both. DEV-2771's `--toolset` /
   `--flavor` belong in this helper. Verify: the 1.7 CLI tests pass and `docs/reference/cli.md` regenerates unchanged.
-- [ ] 2.6 Make `gen_mcp_reference.py`'s `_GROUPS` public as `TOOL_GROUPS`; write `scripts/mcp_surface_report.py`
+- [x] 2.6 Make `gen_mcp_reference.py`'s `_GROUPS` public as `TOOL_GROUPS`; write `scripts/mcp_surface_report.py`
   (scratch store over the shared flags, created writable then reopened read-only under `--read-only-storage`).
   Verify: 1.7 passes and `poetry run python scripts/gen_mcp_reference.py` still runs.
-- [ ] 2.7 Confirm that no tool description, parameter description or help text changed: diff every `description`
+- [x] 2.7 Confirm that no tool description, parameter description or help text changed: diff every `description`
   string of the listed tools before and after this change (the CustomGranularity docstring is the one approved
   removal). Verify: the diff is empty.
-- [ ] 2.8 Measure and STOP: run the report and give the user the total, plus a per-step breakdown (titles; null
+- [x] 2.8 Measure and STOP: run the report and give the user the total, plus a per-step breakdown (titles; null
   defaults and branches; `additionalProperties: true`; output schemas; enums; CustomGranularity; internal fields)
   against the 80,827 baseline. The user chooses the budget constant; set it in the 1.8 test with a comment that it
   is the total after compaction. Verify: the budget test passes with the user's value.
-- [ ] 2.9 Run the local test scope, ruff, basedpyright and the enforcement bundle (`la-arch-check`, likec4
+- [x] 2.9 Run the local test scope, ruff, basedpyright and the enforcement bundle (`la-arch-check`, likec4
   validate). Verify: all green.

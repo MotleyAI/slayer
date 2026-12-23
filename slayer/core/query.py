@@ -25,6 +25,7 @@ from pydantic import (
     model_serializer,
     model_validator,
 )
+from pydantic.json_schema import SkipJsonSchema
 from typing_extensions import deprecated
 
 from slayer.core.assignment import AtomicAssignment
@@ -1800,7 +1801,7 @@ class SlayerQuery(QueryInput):
             "dimension, a filter, an aggregation's argument)."
         ),
     )
-    population_inferred: bool = Field(
+    population_inferred: SkipJsonSchema[bool] = Field(
         default=False,
         description="Set by saving; keeps the rows inferred while `population` pins the anchor.",
     )

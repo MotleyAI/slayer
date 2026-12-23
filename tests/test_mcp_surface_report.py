@@ -107,8 +107,9 @@ def test_tool_groups_cover_the_full_server_once(tmp_path: Path) -> None:
 
 def test_a_served_tool_missing_from_the_groups_fails() -> None:
     groups = tuple((title, tuple(n for n in names if n != "query")) for title, names in TOOL_GROUPS)
+    tools = _served()
     with pytest.raises(ValueError, match="query"):
-        report(tools=_served(), groups=groups)
+        report(tools=tools, groups=groups)
 
 
 @pytest.mark.parametrize("argv", [[], ["--read-only-storage"]])
