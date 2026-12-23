@@ -94,7 +94,7 @@ Standing conditions for every stage:
 
 ## 4. One tuple-union builder
 
-- [ ] 4.1 Move `Node`, `_Edge`, `_Names` and the stage, union, reach and edge helpers from
+- [x] 4.1 Move `Node`, `_Edge`, `_Names` and the stage, union, reach and edge helpers from
   `slayer/ontology/rewrite.py` to a new `slayer/core` module (use the rename-move procedure); the concept rewrite
   imports them. Verify the concept-query tests pass unchanged.
 

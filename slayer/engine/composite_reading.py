@@ -13,8 +13,9 @@ from slayer.core.composite import CompositeName, Resolution, ResolvedMember, exp
 from slayer.core.enums import DataType, RelationshipCardinality
 from slayer.core.models import CompositeMember, DatasetField, DatasetMetric, DatasetRelationship, RelationshipBinding, SlayerDataset
 from slayer.core.names import qualified_reference, spelled_name
-from slayer.core.query import SetQuery, SlayerQuery
+from slayer.core.query import SlayerQuery
 from slayer.core.syntax import DottedRef, Literal, Ref, parse_expr, respell_references
+from slayer.core.tuple_union import Names, TupleUnion, projection
 
 #: The prefix of a member's private reading: no stored dataset's name starts with it.
 COPY_PREFIX = "_slayer_member__"
@@ -79,7 +80,7 @@ class _Reduction:
         self.dataset = resolution.dataset
         self.name = resolution.dataset.name
         self.definition = resolution.definition
-        self.stages: list[SlayerQuery | SetQuery] = []
+        self.built = TupleUnion(names=Names([*peers, self.name]))
         self.relationships: list[DatasetRelationship] = []
         self.copies: dict[str, _Copy] = {}
         #: Each column of the reading's rows, with its type.
@@ -91,9 +92,6 @@ class _Reduction:
     def typed(self, column: str, datatype: DataType | None) -> DataType | None:
         self.types[column] = datatype
         return datatype
-
-    def stage_name(self, base: str) -> str:
-        return f"{self.name}__{base}"
 
     def edge_name(self, alias: str, purpose: str) -> str:
         return f"_slayer_{purpose}_{self.name}_{alias}"
@@ -157,13 +155,11 @@ class _Reduction:
             assert member.dataset is not None
             head = member.dataset.name
             values = [under(expression_text(entries[alias].on[p]) or "", head) for p in parts]
-            name = self.stage_name(f"k_{alias}")
-            self.stages.append(SlayerQuery.model_validate({
-                "name": name, "population": head,
+            sources.append(self.built.stage(f"{self.name}__k_{alias}", {
+                "population": head,
                 "dimensions": [{"field": _computed(v, self.typed(p, self.key_part_type(p))), "alias": p}
                                for v, p in zip(values, parts)],
                 "filters": [f"{v} IS NOT NULL" for v in values]}))
-            sources.append(name)
         self.wrapped(sources, columns=parts, all_rows=False, filters=self.dataset.filters)
 
     def key_part_type(self, part: str) -> DataType | None:
@@ -212,12 +208,10 @@ class _Reduction:
                     kind = self.typed(column, self.shared_type(relationship.name))
                     dimensions.append({"field": _computed(under(value, head), kind) if value is not None else _null(kind),
                                        "alias": column})
-            name = self.stage_name(f"s_{member.alias}")
-            query: dict[str, Any] = {"name": name, "population": head, "dimensions": dimensions}
+            query: dict[str, Any] = {"population": head, "dimensions": dimensions}
             if self.dataset.filters:
                 query["filters"] = [self.member_filter(f, entry, member) for f in self.dataset.filters]
-            self.stages.append(SlayerQuery.model_validate(query))
-            sources.append(name)
+            sources.append(self.built.stage(f"{self.name}__s_{member.alias}", query))
             key = identities[member.alias]
             rows = [f"_slayer_row_{member.alias}_{i}" for i in range(len(key))]
             if self.dataset.filters:
@@ -326,14 +320,12 @@ class _Reduction:
                              trusted=bool(entry.trusted))
         self.member_edge(base, from_columns=columns[:len(key)], to_columns=key, cardinality=_ONE_TO_ONE)
         filters += [self.routed(f, head=head, routes=routes) for f in self.dataset.filters]
-        name = self.stage_name("rows")
-        query: dict[str, Any] = {"name": name, "population": head, "dimensions": dimensions}
+        query: dict[str, Any] = {"population": head, "dimensions": dimensions}
         if filters:
             query["filters"] = filters
         if extensions:
             query["extensions"] = [{"dataset": d, "relationships": r} for d, r in extensions.items()]
-        self.stages.append(SlayerQuery.model_validate(query))
-        self.wrapped([name], columns=columns, all_rows=True, filters=[])
+        self.wrapped([self.built.stage(f"{self.name}__rows", query)], columns=columns, all_rows=True, filters=[])
 
     def stage_edge(self, member: ResolvedMember, entry: CompositeMember, *, parent: ResolvedMember,
                    extensions: dict[str, list[dict[str, Any]]]) -> str:
@@ -375,20 +367,14 @@ class _Reduction:
                                  "dimensions": dimensions, "distinct_dimension_values": False}
         if self.dataset.filters:
             query["filters"] = [self.expanded(f) for f in self.dataset.filters]
-        self.stages.append(SlayerQuery.model_validate(query))
+        self.built.stages.append(SlayerQuery.model_validate(query))
 
     # -- the final stage ------------------------------------------------------------------------------------------
     def wrapped(self, sources: list[str], *, columns: list[str], all_rows: bool, filters: list[str]) -> None:
         """The final stage over ``sources``: their union, under ``filters``."""
-        if len(sources) > 1:
-            union = self.stage_name("u")
-            self.stages.append(SetQuery.model_validate({"name": union, "operation": "union", "all": all_rows,
-                                                        "inputs": sources}))
-            sources = [union]
-        head = sources[0]
+        head = self.built.union(self.name, sources, all_rows=all_rows)
         self.columns = list(columns)
-        query: dict[str, Any] = {"name": self.stage_name("rows_read"), "population": head,
-                                 "dimensions": [{"field": qualified_reference(head, c), "alias": c} for c in columns]}
+        query: dict[str, Any] = {"population": head, "dimensions": projection(head, columns)}
         if all_rows:
             query["distinct_dimension_values"] = False
         if filters:
@@ -397,7 +383,7 @@ class _Reduction:
             if edges:
                 query["extensions"] = [{"dataset": head, "relationships": [
                     e.model_dump(mode="json", exclude_none=True) for e in edges.values()]}]
-        self.stages.append(SlayerQuery.model_validate(query))
+        self.built.stage(f"{self.name}__rows_read", query)
 
     def expanded(self, text: str) -> str:
         """``text`` with each own field of the composite it reads replaced by its definition."""
@@ -477,7 +463,7 @@ class _Reduction:
         {"key": self.key, "shared": self.shared, "base": self.base, "relation": self.relation}[kind]()
         reading = SlayerDataset.model_validate({
             "name": self.name, "data_source": self.dataset.data_source, "description": self.dataset.description,
-            "source_queries": self.stages, "hidden": self.dataset.hidden, "access_tags": list(self.dataset.access_tags),
+            "source_queries": self.built.stages, "hidden": self.dataset.hidden, "access_tags": list(self.dataset.access_tags),
             "query_variables": dict(self.dataset.query_variables),
             "default_time_dimension": self.definition.time.name if self.definition.time is not None else None,
             "relationships": [*self.relationships, *self.dataset.relationships],
